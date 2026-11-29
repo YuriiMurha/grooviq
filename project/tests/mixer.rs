@@ -453,6 +453,7 @@ fn routed() -> Mixer {
             from: 1,
             to: 2,
             tap: Tap::Post,
+            muted: false,
         }],
         sources: vec![
             Assignment {
@@ -908,13 +909,18 @@ fn a_mixer_built_in_memory_is_held_to_the_same_bounds() {
 
 // ---- Unsupported controls are refused wherever the project would play or be written ----
 
-/// The v3 fixture with [`routed`], as a version 4 file: readable, valid, unsupported.
-fn routed_file(dir: &Path) -> (std::path::PathBuf, Loaded) {
+/// The v3 fixture with [`routed`], as a version 4 file.
+fn routed_file(dir: &Path, explicit_unmuted: bool) -> (std::path::PathBuf, Loaded) {
     let legacy = open_bytes(dir, "base.grooviq", &v3());
     let mut project = legacy.project.clone();
     project.mixer = routed();
     project.validate_mixer().unwrap();
     let mut json = serde_json::to_value(&project).unwrap();
+    let row = json["mixer"]["sidechains"][0].as_object_mut().unwrap();
+    assert!(!row.contains_key("muted"));
+    if explicit_unmuted {
+        row.insert("muted".into(), false.into());
+    }
     let doc = json.as_object_mut().unwrap();
     doc.insert("format".into(), "grooviq-project".into());
     doc.insert("version".into(), 4.into());
@@ -940,26 +946,41 @@ fn routed_file(dir: &Path) -> (std::path::PathBuf, Loaded) {
 }
 
 #[test]
-fn compiling_a_bypassed_insert_is_refused() {
+fn mixer_controls_bypassed_insert_compiles() {
     let d = tempfile::tempdir().unwrap();
-    let (_, loaded) = routed_file(d.path());
-    let decoded = decode_samples(&loaded).samples;
-    let p = &loaded.project;
-    assert_eq!(
-        engine_state(p, &decoded),
-        Err(MixerError::UnsupportedBypass(2))
-    );
-    assert_eq!(
-        compile_channels(p, &decoded),
-        Err(MixerError::UnsupportedBypass(2))
-    );
-    assert!(compile_song(p, &decoded, None, 1_000_000).is_err());
-    // The same project with the legacy mixer compiles: the guard is the only refusal.
-    let mut legacy = p.clone();
-    legacy.mixer = Mixer::default();
-    assert!(engine_state(&legacy, &decoded).is_ok());
-    assert!(compile_channels(&legacy, &decoded).is_ok());
-    assert!(compile_song(&legacy, &decoded, None, 1_000_000).is_ok());
+    for explicit_unmuted in [false, true] {
+        let (_, loaded) = routed_file(d.path(), explicit_unmuted);
+        let decoded = decode_samples(&loaded).samples;
+        let mut project = loaded.project.clone();
+        project.mixer.tracks.swap(1, 2);
+        project.mixer.tracks[1].mute = true;
+        project.mixer.tracks[2].mute = true;
+        project.mixer.tracks[1].solo = true;
+        project.mixer.tracks[2].solo = true;
+        let mix = engine_state(&project, &decoded).unwrap().mix;
+        let e::mixer::MixSetup::Controlled { controls, .. } = mix else {
+            panic!("expected controlled mixer");
+        };
+        use e::mixer::{InsertBypass, InsertId, MixerTrackId};
+        assert_eq!(controls.muted_tracks, [MixerTrackId(1), MixerTrackId(2)]);
+        assert_eq!(controls.soloed_tracks, [MixerTrackId(1), MixerTrackId(2)]);
+        assert!(controls.muted_detectors.is_empty());
+        assert_eq!(
+            controls.bypass,
+            [
+                InsertBypass {
+                    insert: InsertId(1),
+                    bypassed: false
+                },
+                InsertBypass {
+                    insert: InsertId(2),
+                    bypassed: true
+                },
+            ]
+        );
+        assert!(compile_channels(&project, &decoded).is_ok());
+        assert!(compile_song(&project, &decoded, None, 1_000_000).is_ok());
+    }
 }
 
 fn listing(dir: &Path) -> Vec<String> {
@@ -972,9 +993,10 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn writing_a_bypassed_insert_is_refused_before_any_file_changes() {
+fn writing_an_invalid_mixer_is_refused_before_any_file_changes() {
     let d = tempfile::tempdir().unwrap();
-    let (_, loaded) = routed_file(d.path());
+    let (_, mut loaded) = routed_file(d.path(), false);
+    loaded.project.mixer.sidechains[0].from = 2; // Feed the insert from its own track.
     let out = d.path().join("out");
     std::fs::create_dir(&out).unwrap();
     let dest = out.join("song.grooviq");
@@ -1001,9 +1023,10 @@ fn writing_a_bypassed_insert_is_refused_before_any_file_changes() {
 }
 
 #[test]
-fn opening_a_bypassed_insert_changes_nothing_in_the_session() {
+fn opening_an_invalid_mixer_changes_nothing_in_the_session() {
     let d = tempfile::tempdir().unwrap();
-    let (path, routed) = routed_file(d.path());
+    let (path, mut routed) = routed_file(d.path(), false);
+    routed.project.mixer.sidechains[0].from = 2;
     let (controller, mut processor) = e::engine(e::EngineConfig {
         sample_rate: 48000.0,
     });
