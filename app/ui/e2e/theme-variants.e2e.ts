@@ -330,6 +330,41 @@ for (const { id } of themes) {
         }
         await app.screenshot({ path: info.outputPath("roll-c-major.png"), scale: "css", animations: "disabled" });
       }
+
+      const octave = app.getByRole("group", { name: "Piano keys" }).getByText("C4", { exact: true });
+      const facePoint = await octave.evaluate((key) => {
+        const caption = document.createRange();
+        caption.selectNodeContents(key);
+        const glyph = caption.getBoundingClientRect();
+        const face = key.getBoundingClientRect();
+        // Sample beside the text, inside the key face and clear of the left scale stripe.
+        return { x: glyph.left - face.left - 3, y: face.height / 2 };
+      });
+      const octavePaint = async (state: "rest" | "held" | "released") => {
+        const [face] = await pixelsAt(app, octave, [facePoint]);
+        const color = await octave.evaluate((key) => getComputedStyle(key).color);
+        const [red, green, blue] = face;
+        const ratio = contrastRatio(themeRgb({ color }, "color"), [red / 255, green / 255, blue / 255]);
+        if (state !== "released") await octave.screenshot({ path: info.outputPath(`c4-${state}.png`), scale: "css" });
+        return { face, color, ratio };
+      };
+
+      const rest = await octavePaint("rest");
+      expect(colourDistance(rest.face, bytes("--roll-key-white")), "C4 resting face").toBeLessThan(8);
+      expect(rest.ratio, "C4 resting caption contrast").toBeGreaterThanOrEqual(4.5);
+      await octave.hover({ position: facePoint });
+      const c4IsSounding = () => mock.eval<boolean>('(m) => m.state.live.has("1:60")');
+      await app.mouse.down();
+      try {
+        await expect.poll(c4IsSounding, { message: "C4 is sounding while held" }).toBe(true);
+        const held = await octavePaint("held");
+        expect(colourDistance(held.face, bytes("--roll-key-held")), "C4 held face").toBeLessThan(8);
+        expect.soft(held.ratio, "C4 held caption contrast").toBeGreaterThanOrEqual(4.5);
+      } finally {
+        await app.mouse.up();
+      }
+      await expect.poll(c4IsSounding, { message: "C4 is silent after pointer-up" }).toBe(false);
+      expect(await octavePaint("released"), "C4 resting paint returns after pointer-up").toEqual(rest);
     });
   }
 }

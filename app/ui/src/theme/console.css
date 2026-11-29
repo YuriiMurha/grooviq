@@ -55,6 +55,7 @@
   --roll-key-white: #ebe6d9;
   --roll-key-black: #29322f;
   --roll-key-held: #a56800;
+  --on-roll-key-held: #000;
   --roll-key-scale: var(--roll-key-held);
 
   --dev-amp: var(--ink-1);

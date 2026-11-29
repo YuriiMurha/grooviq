@@ -494,8 +494,9 @@ input[type="checkbox"] {
   border-bottom-color: transparent;
 }
 
-.roll-key.held {
+.roll-key.held:not(.black) {
   background: var(--roll-key-held);
+  color: var(--on-roll-key-held);
 }
 
 .roll-key.black.held {

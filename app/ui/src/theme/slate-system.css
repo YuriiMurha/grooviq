@@ -52,6 +52,7 @@
   --roll-playhead: var(--select);
   --roll-key-white: #c3cad2; /* muted steel keeps the shared dark octave labels readable */
   --roll-key-black: #21282f;
+  --on-roll-key-held: var(--paper);
 
   --dev-amp: #e17783;
   --dev-voice: #6a97ec;
