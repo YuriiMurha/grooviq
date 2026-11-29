@@ -73,6 +73,7 @@ export class CommitQueue {
   private epoch = 0;
   /** A replacement is on its way: nothing is queued or sent. */
   private closed = false;
+  private waitingForReplacementLoad = false;
   /** An edit or command was sent and its reply is not in yet. */
   private sending = false;
   /** Edits and commands refused or failed so far (see [`flush`]). */
@@ -199,6 +200,7 @@ export class CommitQueue {
    * reply still out is ignored when it comes, and nothing goes out until [`reopened`]. */
   replacing() {
     this.closed = true;
+    this.waitingForReplacementLoad = true;
     for (const barrier of [...this.barriers]) barrier.cancel("stale");
     this.epoch += 1;
     this.historyInvalidation = null;
@@ -295,6 +297,12 @@ export class CommitQueue {
       for (const w of this.waiters.splice(0)) w();
     }
   }
+
+  /** A replacement has to publish its own notes before the cursor can use the store. */
+  get notesReady(): boolean { return !this.waitingForReplacementLoad; }
+
+  /** The store's current id for a note the editor remembers. */
+  resolveNoteId(id: number): number { return this.mapId(id) ?? id; }
 
   private mapId = (id: number) => (id < 0 ? this.real.get(id) : id);
 
@@ -436,6 +444,7 @@ export class CommitQueue {
         const held = this.held();
         if (held) this.store.apply(held);
         this.store.setSelection(selected);
+        this.waitingForReplacementLoad = false;
         const progressed = revision > this.seen;
         this.seen = Math.max(this.seen, revision);
         // A revision announced while the fetch ran is fetched next, unless the engine's own

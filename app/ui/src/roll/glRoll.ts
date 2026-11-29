@@ -1,11 +1,12 @@
 import { INSTANCE_STRIDE } from "./noteStore";
 import { FALLBACK, parseColor, type Rgba } from "../rack/palette";
-import type { RollView } from "./view";
+import type { WireNote } from "../api/notes";
+import { drawNoteFocus, type RollView } from "./view";
 
 // The piano roll on WebGL2, in three passes: the grid (rows, black-key rows, step, beat and bar
 // lines, the area past the pattern's end) as one full-screen triangle worked out per pixel; the
 // notes as instanced quads in world space (tick, key), placed by the view uniforms; then the
-// playhead and the selection box. A drag moves the selected notes in the vertex shader
+// playhead, selection box and keyboard focus. A drag moves the selected notes in the vertex shader
 // (`uDragDelta`, `uResizeDelta`), so the instance buffer is rebuilt only when the notes change.
 
 /** The roll's colours, from the theme's custom properties. */
@@ -22,6 +23,7 @@ export interface RollPalette {
   beat: Rgba;
   bar: Rgba;
   select: Rgba;
+  focus: Rgba;
   playhead: Rgba;
   box: Rgba;
 }
@@ -35,6 +37,7 @@ const TOKENS = {
   beat: "--roll-beat",
   bar: "--roll-bar",
   select: "--roll-select",
+  focus: "--grid-focus",
   playhead: "--roll-playhead",
   box: "--roll-box",
 } as const;
@@ -65,6 +68,7 @@ export interface RollScene {
   resize: number;
   minLength: number;
   playhead: number | null;
+  focusedNote: WireNote | null;
   /** The selection box, in CSS pixels. */
   box: { x0: number; y0: number; x1: number; y1: number } | null;
 }
@@ -366,6 +370,7 @@ export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | nu
         fill(x, y, 1, h, p.select);
         fill(x + w - 1, y, 1, h, p.select);
       }
+      if (s.focusedNote) drawNoteFocus(v, s.focusedNote, (x, y, w, h) => fill(x, y, w, h, p.focus));
       gl.bindVertexArray(null);
     },
     dispose() {

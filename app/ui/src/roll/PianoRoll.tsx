@@ -1,6 +1,6 @@
 import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { subscribeThemeChange } from "../theme/changes";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
@@ -15,6 +15,7 @@ import { CommitQueue, type NotesApi } from "./commitQueue";
 import { createRollRenderer, readRollPalette, type RollPalette, type RollRenderer } from "./glRoll";
 import { KeyColumn } from "./KeyColumn";
 import { copy, duplicate, paste, type Clip } from "./clipboard";
+import { describeFocusedNote, NoteNavigation, type FocusedNote } from "./noteNavigation";
 import { NoteStore, buildInstances } from "./noteStore";
 import { useTransformAmounts } from "./useTransformAmounts";
 import { RollToolbar } from "./RollToolbar";
@@ -25,7 +26,7 @@ import { rollStats } from "./stats";
 import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes, type Gesture, type Pointer, type Step, type Tool, type ToolContext } from "./tools";
 import { changed, humanize, quantize, strum } from "./transforms";
 import { VelocityLane } from "./VelocityLane";
-import { Playhead, clampView, scrollBy, toWorld, zoomAt, type RollView } from "./view";
+import { Playhead, clampView, revealNote, scrollBy, toWorld, zoomAt, type RollView } from "./view";
 
 const API: NotesApi = { notesEdit, patternNotes };
 /** The counters (`stats.ts`) are kept outside production builds only: there this is a constant
@@ -35,6 +36,7 @@ const STATS = import.meta.env.MODE !== "production";
 const RESTORE_WAIT_MS = 2000;
 const STEP_TICKS = 240;
 const TICKS_PER_WHOLE = 3840;
+type FocusReveal = "moved" | "always" | "never";
 const EMPTY_HINT = "Click to draw a note, right-click to delete it. F6 goes back to the channel rack.";
 
 /** What Mod+C copied, kept while the roll is closed and reopened. */
@@ -60,6 +62,10 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   const { view: project, setView, apply } = useProject();
   const store = useMemo(() => new NoteStore(), []);
   const queue = useMemo(() => new CommitQueue(store, api), [store, api]);
+  const navigation = useMemo(() => new NoteNavigation(store, (id) => queue.resolveNoteId(id)), [store, queue]);
+  const keyboardHelp = useId();
+  const [announcement, setAnnouncement] = useState("");
+  const focusedNote = useRef<WireNote | null>(null);
   // The project the roll edits now: every edit carries it, and the engine refuses one made for a
   // project that was replaced since.
   const generation = project?.generation ?? 0;
@@ -170,6 +176,46 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     dirty.current = true;
   });
 
+  const showFocus = useCallback((focus: FocusedNote | null, reveal: FocusReveal = "moved") => {
+    const previous = focusedNote.current;
+    const note = focus?.note ?? null;
+    focusedNote.current = note;
+    dirty.current = true;
+    if (note && reveal !== "never" && (reveal === "always" || previous?.id !== note.id || previous.tick !== note.tick ||
+      previous.key !== note.key || previous.length !== note.length)) {
+      centred.current = note.channel;
+      centreKey.current = null;
+      view.current = revealNote(view.current, note);
+    }
+    setAnnouncement(focus ? describeFocusedNote(focus, scene.current.sig) : queue.notesReady ? "No notes." : "Loading notes.");
+  }, [queue]);
+
+  const refreshFocus = useCallback((reveal?: FocusReveal) => {
+    if (document.activeElement === wrap.current && !gesture.current) {
+      showFocus(queue.notesReady ? navigation.current() : null, reveal);
+    }
+  }, [navigation, queue, showFocus]);
+
+  useEffect(() => navigation.reset(channel), [channel, generation, navigation, patternId]);
+
+  // Load and replay can touch the store several times in a single queue turn.
+  // Reconcile once, after the visible notes and selection agree.
+  useEffect(() => {
+    let scheduled = false;
+    let active = true;
+    const refresh = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (active) refreshFocus();
+      });
+    };
+    const unsubscribe = store.subscribe(refresh);
+    refresh();
+    return () => { active = false; unsubscribe(); };
+  }, [channel, generation, patternId, refreshFocus, sig.beats, sig.unit, store]);
+
   // The notes: fetched when the engine's revision moves past the store's, and after a reload.
   const revision = project?.notesRevision;
   useEffect(() => {
@@ -189,15 +235,19 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       gesture.current = null;
       dirty.current = true;
       queue.replacing();
+      if (document.activeElement === wrap.current) showFocus(null);
     });
-    const after = onProjectReplaced(() => queue.reopened());
+    const after = onProjectReplaced(() => {
+      navigation.reset(scene.current.channel);
+      queue.reopened();
+    });
     const failed = onProjectReplaceFailed(() => queue.reopened());
     return () => {
       before();
       after();
       failed();
     };
-  }, [store, queue]);
+  }, [store, queue, navigation, showFocus]);
 
   // Another channel: nothing stays selected, and the view centres on its notes once loaded.
   useEffect(() => {
@@ -258,7 +308,8 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const ro = new ResizeObserver(() => {
       const v = { ...view.current, width: el.clientWidth, height: el.clientHeight };
       if (centreKey.current !== null) v.topKey = centreKey.current + v.height / v.keyPx / 2;
-      view.current = clampView(v);
+      const note = focusedNote.current;
+      view.current = note ? revealNote(clampView(v), note) : clampView(v);
       dirty.current = true;
     });
     ro.observe(el);
@@ -361,6 +412,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
           resize: g?.kind === "resize" ? g.dLength : 0,
           minLength: g?.kind === "resize" ? g.minLength : 1,
           playhead: at,
+          focusedNote: g ? null : focusedNote.current,
           box,
         },
         p,
@@ -468,6 +520,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     }
     gestureOrigin.current = queue.stamp();
     gesture.current = take(startGesture(ctx, pointer(e)));
+    refreshFocus("never");
   };
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const ctx = context();
@@ -491,11 +544,14 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     }
     gestureOrigin.current = null;
     dirty.current = true;
+    // Keep the pointer's view even when erasing the cursor's note recovers it offscreen.
+    refreshFocus("never");
   };
   const onPointerCancel = () => {
     if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
     gesture.current = null; gestureOrigin.current = null;
     dirty.current = true;
+    refreshFocus("never");
   };
 
   // What the toolbar buttons and the shortcuts do to the notes. Each works on the selected notes
@@ -575,6 +631,36 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const onGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing ||
+      e.altKey || e.ctrlKey || e.metaKey || gesture.current || modalIsOpen() || isProjectReplacing()) return;
+    if (e.key === "Escape" && !e.shiftKey) {
+      // Feel and Settings can still be open with focus outside their controls.
+      if (document.querySelector(".roll-feel[open], [role='dialog']:not([data-device-window])")) return;
+      e.preventDefault();
+      if (!e.repeat) store.setSelection([]);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.repeat || !queue.notesReady) return;
+      const focus = navigation.current();
+      if (!focus) return;
+      const id = focus.note.id;
+      const selected = e.shiftKey ? new Set(store.selectedIds()) : new Set<number>();
+      if (e.shiftKey && focus.selected) selected.delete(id);
+      else selected.add(id);
+      store.setSelection(selected);
+      return;
+    }
+    if (e.shiftKey) return;
+    const step = e.key === "ArrowLeft" ? "previous" : e.key === "ArrowRight" ? "next" :
+      e.key === "Home" ? "first" : e.key === "End" ? "last" : null;
+    if (!step) return;
+    e.preventDefault();
+    if (queue.notesReady) showFocus(navigation.move(step), "always");
+  };
+
   const keyAt = useCallback((y: number) => Math.floor(view.current.topKey - y / view.current.keyPx), []);
   const reportKey = useCallback((m: string) => report.current(m), []);
 
@@ -606,7 +692,16 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       />
       <div className="roll-body">
         <KeyColumn projectKey={project?.key ?? null} channel={channel} keyAt={keyAt} strip={strip} onError={reportKey} releaseKeys={releaseKeys} />
-        <div className="roll-wrap" ref={wrap}>
+        <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"
+          aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
+          onFocus={() => refreshFocus("always")}
+          onBlur={() => { focusedNote.current = null; dirty.current = true; setAnnouncement(""); }}>
+          <span id={keyboardHelp} className="visually-hidden">
+            Use Left and Right to move between notes, Home and End to jump. Enter selects one note, Shift+Enter toggles selection, and Escape clears it.
+          </span>
+          <span className="visually-hidden" role="status" aria-label="Focused piano roll note" aria-live="polite" aria-atomic="true">
+            {announcement}
+          </span>
           <canvas
             key={use2d ? "2d" : "webgl2"}
             ref={canvas}

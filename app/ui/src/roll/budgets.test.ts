@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeNotes, encodeNotes, type WireNote } from "../api/notes";
+import { NoteNavigation } from "./noteNavigation";
 import { NoteStore, buildInstances } from "./noteStore";
 
 // Normal suites guard counted work. GROOVIQ_ROLL_PERF=1 runs the original timing
@@ -191,6 +192,27 @@ describe("piano roll budgets", () => {
       for (const [tick, key] of points) if (store.hitTest(tick, key, 1) !== null) hits++;
     }, 0.2 * points.length, 100 * points.length);
     expect(hits).toBeGreaterThan(0);
+  });
+
+  it("steps through ten thousand notes without rescanning after navigation or selection", () => {
+    const store = loaded();
+    const navigation = new NoteNavigation(store);
+    navigation.reset(1);
+    const first = navigation.current()?.note.id;
+    store.setSelection([first!]);
+    let visited = 0;
+    const steps = 256;
+    measure(() => {
+      navigation.move("first");
+      let previous = first;
+      visited = 0;
+      for (let i = 0; i < steps; i++) {
+        const next = navigation.move("next")?.note.id;
+        if (next !== previous) visited++;
+        previous = next;
+      }
+    }, 4, 16 * steps);
+    expect(visited).toBe(steps);
   });
 
   it("box_selects_over_all_notes_in_4_ms", () => {
