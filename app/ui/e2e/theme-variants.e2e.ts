@@ -137,13 +137,8 @@ for (const { id } of themes) {
           expect(contrastRatio(rgb(ink), rgb(row)), `${ink} over ${row}`).toBeGreaterThanOrEqual(3);
         }
         const primary = ink.slice(0, -1);
-        if (id === "taste") {
-          // Taste's shade-only slide inks still collide with normal velocities. See #642.
-          expect(colourDistance(bytes(ink), bytes(primary)), `${ink} versus ${primary}`).toBeGreaterThanOrEqual(48);
-        } else {
-          expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
-            `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
-        }
+        expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
+          `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
       }
       expect(contrastRatio(rgb("--on-accent"), rgb("--accent")), "accent foreground").toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(rgb("--on-play"), rgb("--play")), "Play foreground").toBeGreaterThanOrEqual(4.5);
@@ -301,10 +296,7 @@ for (const { id } of themes) {
       expect(colourDistance(slideFill, bytes("--ink-4b")), "full-velocity Bass slide note").toBeLessThan(8);
       const halfVelocityInk = bytes("--ink-4").map((channel) => channel * (1 + quietNoteStrength) / 2);
       expect(colourDistance(halfVelocityFill, halfVelocityInk), "half-velocity Bass note").toBeLessThan(8);
-      // Taste's shade-only slide ink can read as a quieter normal note. See #642.
-      if (id !== "taste") {
-        expect(colourDistance(slideFill, halfVelocityFill), "slide versus half-velocity Bass note").toBeGreaterThanOrEqual(48);
-      }
+      expect(colourDistance(slideFill, halfVelocityFill), "slide versus half-velocity Bass note").toBeGreaterThanOrEqual(48);
       expect(colourDistance(bar, bytes("--ink-4")), "velocity bar").toBeLessThan(8);
 
       const [ghost, row] = await pixelsAt(app, canvas(app), [await local(app, 800, 64), await local(app, 3200, 64)]);
