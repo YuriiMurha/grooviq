@@ -60,6 +60,7 @@
   --roll-key-white: #d9d3c6;
   --roll-key-black: #20254c;
   --roll-key-held: var(--accent);
+  --on-roll-key-held: var(--bg);
   --roll-key-scale: var(--accent);
   --hair: rgba(243, 238, 228, 0.06);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
