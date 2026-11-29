@@ -136,7 +136,7 @@
 }
 
 .mx-tool:hover:not(:disabled, [aria-disabled="true"], :where([aria-pressed]:not(.solo))),
-.mx-icon-btn:hover:not(:disabled),
+.mx-icon-btn:hover:not(:disabled, [aria-disabled="true"]),
 .mx select:hover:not(:disabled) {
   border-color: var(--muted);
 }
@@ -163,6 +163,7 @@
 .mx-tool:disabled,
 .mx-tool[aria-disabled="true"],
 .mx-icon-btn:disabled,
+.mx-icon-btn[aria-disabled="true"],
 .mx select:disabled {
   color: var(--faint);
   cursor: default;
@@ -658,6 +659,14 @@
 
 .mx-insert-row {
   display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mx-detector-feed {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 4px;
 }

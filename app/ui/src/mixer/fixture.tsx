@@ -3,7 +3,8 @@
 // part of the app's build (a non-production Vite input).
 //
 // Query: ?tracks=<n> generated tracks (0 for none), ?long=1 long names and chains,
-// ?offscreen-send=1 makes the last generated track a send destination.
+// ?offscreen-send=1 makes the last generated track a send destination,
+// ?pre-detector=1 seeds a pre-fader detector feed on Bass.
 
 import "@fontsource-variable/manrope";
 import "../theme/styles";
@@ -15,7 +16,7 @@ import { initializeTheme } from "../theme/bootstrap";
 import { waitForStartupStyles } from "../theme/waitForStartupStyles";
 import { Mixer } from "./Mixer";
 import { StripProfiler } from "./stripProfiler";
-import type { MeterSource, MixerCommand, MixerError, MixerInsert, MixerMaster, MixerOption, MixerProps, MixerTrack } from "./mixerModel";
+import type { DetectorFeed, MeterSource, MixerCommand, MixerDetector, MixerError, MixerInsert, MixerMaster, MixerOption, MixerProps, MixerTrack } from "./mixerModel";
 
 const EFFECTS: MixerOption[] = [
   "EQ",
@@ -94,7 +95,7 @@ function wire(tracks: MixerTrack[], master: MixerMaster): MixerTrack[] {
     const outputs = candidates.filter((target) => !reaches(target.id, track.id)).map(option);
     const sendDestinations = returns.filter((target) => !reaches(target.id, track.id)).map(option);
     const inserts = track.inserts.map((slot) => DETECTOR.has(slot.name) && !slot.detector
-      ? { ...slot, detector: { options: detectorSources(tracks, track.id), sourceId: null } }
+      ? { ...slot, detector: { options: detectorSources(tracks, track.id), feeds: [] } }
       : slot);
     return { ...track, outputs, sendDestinations, inserts };
   });
@@ -143,6 +144,16 @@ function initial(): State {
       tracks[0].inserts = ["EQ", "Drum Shaper", "Saturation", "Compressor", "Clipper", "Utility", "Character Delay"].map((n) => insert(n));
       tracks[7].name = "Air return with a very long plate-style reverb name";
     }
+    if (q.has("pre-detector")) {
+      const [kick, , , bass] = tracks;
+      bass.inserts = bass.inserts.map((slot) => slot.name === "Compressor" ? {
+        ...slot,
+        detector: {
+          options: detectorSources(tracks, bass.id),
+          feeds: [{ sourceId: kick.id, sourceName: kick.name, pre: true, muted: false }],
+        },
+      } : slot);
+    }
   }
   return { tracks: wire(tracks, master), master, selectedId: tracks.find((t) => t.name === "Snare")?.id ?? tracks[0]?.id ?? master.id, error: null, refuse: null, opened: null };
 }
@@ -153,6 +164,26 @@ function update(state: State, id: string, f: (t: MixerTrack) => MixerTrack): Sta
 }
 
 const node = (state: State, id: string) => (id === state.master.id ? state.master : state.tracks.find((t) => t.id === id));
+
+type DetectorCommand = Extract<MixerCommand, { type: "setDetector" | "setDetectorMuted" }>;
+
+function editDetector(detector: MixerDetector, command: DetectorCommand): MixerDetector {
+  const { feeds, options } = detector;
+  const previous = command.type === "setDetectorMuted" ? command : command.previous;
+  const index = previous ? feeds.findIndex((feed) => feed.sourceId === previous.sourceId && feed.pre === previous.pre) : -1;
+  if (previous !== null && index < 0) return detector;
+  if (command.type === "setDetectorMuted") {
+    return { ...detector, feeds: feeds.map((feed, i) => i === index ? { ...feed, muted: command.muted } : feed) };
+  }
+  if (command.sourceId === null) return { ...detector, feeds: feeds.filter((_, i) => i !== index) };
+
+  const prior = feeds[index];
+  const pre = prior?.pre ?? false;
+  const source = options.find(({ id }) => id === command.sourceId);
+  if (!source || feeds.some((feed) => feed.sourceId === source.id && feed.pre === pre)) return detector;
+  const next: DetectorFeed = { sourceId: source.id, sourceName: source.name, pre, muted: prior?.muted ?? false };
+  return { ...detector, feeds: prior ? feeds.map((feed, i) => i === index ? next : feed) : [...feeds, next] };
+}
 
 /** The stand-in host: applies one command, or ignores one for a target that is gone. */
 function apply(state: State, c: MixerCommand): State {
@@ -179,7 +210,7 @@ function apply(state: State, c: MixerCommand): State {
     case "addInsert": {
       const fx = EFFECTS.find((e) => e.id === c.effectId);
       if (!fx) return state;
-      const slot: MixerInsert = DETECTOR.has(fx.name) ? { ...insert(fx.name), detector: { options: detectorSources(state.tracks, id), sourceId: null } } : insert(fx.name);
+      const slot: MixerInsert = DETECTOR.has(fx.name) ? { ...insert(fx.name), detector: { options: detectorSources(state.tracks, id), feeds: [] } } : insert(fx.name);
       return update(state, id, (x) => ({ ...x, inserts: [...x.inserts, slot] }));
     }
     case "openInsert": {
@@ -200,7 +231,8 @@ function apply(state: State, c: MixerCommand): State {
     case "removeInsert":
       return update(state, id, (x) => ({ ...x, inserts: x.inserts.filter((s) => s.id !== c.slotId) }));
     case "setDetector":
-      return update(state, id, (x) => ({ ...x, inserts: x.inserts.map((s) => (s.id === c.slotId && s.detector ? { ...s, detector: { ...s.detector, sourceId: c.sourceId } } : s)) }));
+    case "setDetectorMuted":
+      return update(state, id, (x) => ({ ...x, inserts: x.inserts.map((s) => (s.id === c.slotId && s.detector ? { ...s, detector: editDetector(s.detector, c) } : s)) }));
     case "addSend":
       return update(state, id, (x) => ({ ...x, sends: [...x.sends, { id: uid("send"), destinationId: c.destinationId, amount: c.amount, pre: c.pre }] }));
     case "setSendPre":

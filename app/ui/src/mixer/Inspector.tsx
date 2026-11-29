@@ -1,8 +1,9 @@
+import { useCallback, useRef } from "react";
 import { ListPicker } from "../layout/ListPicker";
 import { Icon } from "./icons";
 import { OutputChoice } from "./OutputChoice";
 import { UnsupportedButton } from "./UnsupportedButton";
-import { moveTarget, unusedOptionId, unsupportedReason, type MixerError, type MixerInsert, type MixerOption, type MixerProps, type MixerTrack } from "./mixerModel";
+import { availableDetectorSources, moveTarget, unsupportedReason, type MixerDetector, type MixerError, type MixerInsert, type MixerOption, type MixerProps, type MixerTrack } from "./mixerModel";
 import type { StripActions } from "./TrackStrip";
 
 interface InspectorProps {
@@ -79,7 +80,6 @@ function InsertRow({ track, slot, index, unsupported, command }: InsertRowProps)
   const { id: slotId, detector } = slot;
   const bypassReason = unsupportedReason(unsupported, "setInsertActive");
   const detectorReason = unsupportedReason(unsupported, "setDetector");
-  const noSource = unusedOptionId(detector?.options ?? []);
   const move = (dir: -1 | 1) => {
     const to = moveTarget(inserts, slotId, dir);
     if (to) command({ type: "moveInsert", nodeId, slotId, ...to });
@@ -106,20 +106,76 @@ function InsertRow({ track, slot, index, unsupported, command }: InsertRowProps)
         </button>
       </div>
       {detector && (
-        <div className="mx-field mx-detector">
-          <span>Sidechain input</span>
-          <ListPicker
-            label="Sidechain input"
-            options={[{ id: noSource, name: "None" }, ...detector.options]}
-            value={detector.options.some(({ id }) => id === detector.sourceId) ? detector.sourceId : noSource}
-            placeholder="None"
-            disabled={pending || detectorReason !== undefined}
-            reason={detectorReason}
-            onCommit={(id) => command({ type: "setDetector", nodeId, slotId, sourceId: id === noSource ? null : id })}
-          />
-          {detectorReason && <span className="mx-mini">{detectorReason}</span>}
-        </div>
+        <DetectorInputs detector={detector} nodeId={nodeId} slotId={slotId} pending={pending} reason={detectorReason} command={command} />
       )}
     </li>
+  );
+}
+
+function DetectorInputs({ detector, nodeId, slotId, pending, reason, command }: {
+  detector: MixerDetector;
+  nodeId: string;
+  slotId: string;
+  pending?: boolean;
+  reason?: string;
+  command: StripActions["command"];
+}) {
+  const section = useRef<HTMLDivElement>(null);
+  const keepFocus = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    // Accepted retargets and removals retire the old key. Keep focus in the picker group.
+    return () => {
+      if (row.contains(document.activeElement)) {
+        section.current?.querySelector<HTMLButtonElement>(":scope > .list-picker")?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+  const preOptions = availableDetectorSources(detector, true);
+  const postOptions = availableDetectorSources(detector, false);
+  const disabled = pending || reason !== undefined;
+  return (
+    <div className="mx-field" ref={section}>
+      <span>Sidechain input</span>
+      <ListPicker
+        label="Sidechain input"
+        options={postOptions}
+        value={null}
+        placeholder={postOptions.length ? "Add a source…" : "No sources available"}
+        disabled={disabled || postOptions.length === 0}
+        reason={reason}
+        onCommit={(sourceId) => command({ type: "setDetector", nodeId, slotId, sourceId, previous: null })}
+      />
+      {reason && <span className="mx-mini">{reason}</span>}
+      {detector.feeds.map(({ sourceId, sourceName, pre, muted }) => {
+        const tap = pre ? "Pre" : "Post";
+        const feedName = `${sourceName} · ${tap}-fader`;
+        const options = pre ? preOptions : postOptions;
+        const previous = { sourceId, pre };
+        return (
+          <div key={JSON.stringify([sourceId, pre])} ref={keepFocus} className="mx-detector-feed" role="group" aria-label={feedName}>
+            <ListPicker
+              label={`Source for ${tap.toLowerCase()}-fader feed`}
+              options={options}
+              value={null}
+              placeholder={sourceName}
+              disabled={disabled || options.length === 0}
+              reason={reason}
+              onCommit={(nextSourceId) => command({ type: "setDetector", nodeId, slotId, sourceId: nextSourceId, previous })}
+            />
+            <span>{tap}</span>
+            <UnsupportedButton type="button" className="mx-tool" aria-label={`Mute ${feedName}`} aria-pressed={muted}
+              aria-disabled={pending || undefined} title={`Mute ${feedName}`} reason={reason}
+              onClick={pending ? undefined : () => command({ type: "setDetectorMuted", nodeId, slotId, ...previous, muted: !muted })}>
+              Mute
+            </UnsupportedButton>
+            <UnsupportedButton type="button" className="mx-icon-btn" aria-label={`Remove ${feedName}`}
+              aria-disabled={pending || undefined} title="Remove sidechain feed" reason={reason}
+              onClick={pending ? undefined : () => command({ type: "setDetector", nodeId, slotId, sourceId: null, previous })}>
+              <Icon name="remove" />
+            </UnsupportedButton>
+          </div>
+        );
+      })}
+    </div>
   );
 }

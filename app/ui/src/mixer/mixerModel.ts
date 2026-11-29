@@ -13,6 +13,10 @@ export interface MixerOption {
   name: string;
 }
 
+export type DetectorFeedKey = { sourceId: string; pre: boolean };
+export type DetectorFeed = DetectorFeedKey & { sourceName: string; muted: boolean };
+export type MixerDetector = { options: readonly MixerOption[]; feeds: readonly DetectorFeed[] };
+
 /** One insert slot on a track's chain. */
 export interface MixerInsert {
   /** Stable while the slot exists; never reused for another slot. */
@@ -21,7 +25,7 @@ export interface MixerInsert {
   /** False while bypassed. */
   active: boolean;
   /** Present when the effect has a detector input the host can feed (a sidechain). */
-  detector?: { options: readonly MixerOption[]; sourceId: string | null };
+  detector?: MixerDetector;
 }
 
 /** One send from a track. */
@@ -112,7 +116,9 @@ export type MixerCommand =
   /** Moves the slot before `beforeSlotId` (null: to the end). */
   | { type: "moveInsert"; nodeId: string; slotId: string; beforeSlotId: string | null }
   | { type: "removeInsert"; nodeId: string; slotId: string }
-  | { type: "setDetector"; nodeId: string; slotId: string; sourceId: string | null }
+  /** Null previous adds a post-fader feed. A keyed previous retargets or removes that feed. */
+  | { type: "setDetector"; nodeId: string; slotId: string; sourceId: string | null; previous?: DetectorFeedKey | null }
+  | ({ type: "setDetectorMuted"; nodeId: string; slotId: string; muted: boolean } & DetectorFeedKey)
   /** A new send is post-fader and off: the host may refuse or adjust. */
   | { type: "addSend"; nodeId: string; destinationId: string; pre: false; amount: 0 }
   | { type: "setSendPre"; nodeId: string; sendId: string; pre: boolean }
@@ -141,17 +147,16 @@ export function unsupportedReason(unsupported: MixerProps["unsupported"], type: 
     case "mute": return unsupported?.mute;
     case "solo": return unsupported?.solo;
     case "setInsertActive": return unsupported?.bypass;
-    case "setDetector": return unsupported?.detector;
+    case "setDetector":
+    case "setDetectorMuted": return unsupported?.detector;
     default: return undefined;
   }
 }
 
-/** The detector's local None choice must not collide with a host's opaque id. */
-export function unusedOptionId(options: readonly MixerOption[]): string {
-  const ids = new Set(options.map(({ id }) => id));
-  let value = "";
-  while (ids.has(value)) value += " ";
-  return value;
+/** Each source can feed both taps. A muted feed still occupies its tap. */
+export function availableDetectorSources({ options, feeds }: MixerDetector, pre: boolean): MixerOption[] {
+  const assigned = new Set(feeds.filter((feed) => feed.pre === pre).map(({ sourceId }) => sourceId));
+  return options.filter(({ id }) => !assigned.has(id));
 }
 
 /** A current destination may need a display label even when the host excludes it from the picker. */
