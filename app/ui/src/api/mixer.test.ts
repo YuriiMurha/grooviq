@@ -107,6 +107,45 @@ describe("mixer wire", () => {
     expect(JSON.parse(encodeMixerEdit(stamp, keepGain))).toEqual({ ...stamp, edit: keepGain });
   });
 
+  it("encodes mixer switches and exact detector route identities", () => {
+    const previous = { from: 2, tap: "pre" } as const;
+    for (const edit of [
+      { kind: "setTrackMute", track: 2, mute: true },
+      { kind: "setTrackSolo", track: 0, solo: true },
+      { kind: "setInsertBypass", track: 0, insert: 8, bypass: true },
+      { kind: "setSidechain", track: 0, insert: 8, previous: null, from: 2 },
+      { kind: "setSidechain", track: 0, insert: 8, previous, from: 3 },
+      { kind: "setSidechain", track: 0, insert: 8, previous, from: null },
+      { kind: "setSidechainMute", track: 0, insert: 8, from: 2, tap: "post", muted: true },
+    ] as const) {
+      expect(JSON.parse(encodeMixerEdit(stamp, edit))).toEqual({ ...stamp, edit });
+    }
+
+    expect(() => encodeMixerEdit(stamp, {
+      kind: "setSidechain", track: 0, insert: 8, previous: null, from: null,
+    })).toThrow(/invalid mixer edit/i);
+    expect(() => encodeMixerEdit(stamp, {
+      kind: "setSidechain", track: 0, insert: 8, previous: { from: 0, tap: "pre" }, from: 2,
+    })).toThrow(/invalid mixer edit/i);
+  });
+
+  it("reads old active feeds and explicit mute while checking detector capabilities", () => {
+    const feed = snapshot.mixer.sidechains[0];
+    const state = {
+      ...snapshot,
+      effects: ["drum_shaper", "comp"],
+      detectorEffects: ["comp"],
+      unsupported: {},
+      mixer: { ...snapshot.mixer, sidechains: [feed, { ...feed, tap: "pre", muted: true }] },
+    };
+    expect(decodeMixerSnapshot(state)).toEqual(state);
+    expect(() => decodeMixerSnapshot({ ...state, detectorEffects: ["comp", "missing"] })).toThrow();
+    expect(() => decodeMixerSnapshot({ ...state, detectorEffects: ["comp", "comp"] })).toThrow();
+    expect(() => decodeMixerSnapshot({
+      ...state, mixer: { ...state.mixer, sidechains: [{ ...feed, muted: "true" }] },
+    })).toThrow();
+  });
+
   it("rejects unsafe outbound identities, lossy JSON numbers, and oversized UTF-8 requests", () => {
     expect(() => encodeMixerEdit({ ...stamp, generation: -1 }, { kind: "setOutput", track: 2, output: 0 })).toThrow();
     expect(() => encodeMixerEdit(stamp, { kind: "setOutput", track: 2 ** 32, output: 0 })).toThrow();
