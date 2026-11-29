@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import sys
 import time
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import merge_train as train
 from merge_train import ACTIONS_APP, GitHub, REQUIRED
@@ -925,6 +926,91 @@ class MergeTrainTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def run_cli(self, *, unattended=True):
+        with (TemporaryDirectory() as tmp,
+              patch.object(sys, "argv", ["merge_train.py", "--order", f"10={sha(10)}"] +
+                           (["--agent-deadline", str(time.monotonic() + 60)] if unattended else [])),
+              patch.object(train.subprocess, "check_output", return_value=tmp),
+              patch.object(train.Path, "home", return_value=Path(tmp)),
+              redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr):
+            code = train.main()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_only_unattended_initial_ref_timeout_has_a_distinct_exit(self):
+        for unattended in (True, False):
+            with self.subTest(unattended=unattended):
+                policy = ["gh", "api", "--method", "GET",
+                          "repos/YuriiMurha/grooviq/branches/main/protection/required_status_checks"]
+                refs = (["git", "-c", "core.hooksPath=/dev/null"] if unattended else ["git"]) + [
+                    "ls-remote", "--refs", "origin", "refs/heads/main", "refs/heads/merge-train/batch",
+                ]
+                commands = iter((policy, refs))
+
+                def run(command, *, timeout, **kwargs):
+                    self.assertEqual(command, next(commands, None))
+                    if command == policy:
+                        return subprocess.CompletedProcess(command, 0, json.dumps({
+                            "strict": False,
+                            "checks": [{"context": name, "app_id": ACTIONS_APP} for name in REQUIRED],
+                        }))
+                    self.assertEqual(timeout, 90)
+                    raise subprocess.TimeoutExpired(command, timeout)
+
+                with patch.object(train.subprocess, "run", side_effect=run):
+                    code, stdout, stderr = self.run_cli(unattended=unattended)
+                self.assertIsNone(next(commands, None))
+                self.assertEqual(stdout, "")
+                self.assertIn("timed out after 90 seconds", stderr)
+                if unattended:
+                    self.assertNotEqual(code, 1)
+                    self.assertEqual(code, train.INITIAL_REF_TIMEOUT_EXIT)
+                else:
+                    self.assertEqual(code, 1)
+
+    def test_other_subprocess_failures_keep_the_generic_exit(self):
+        refs = ["git", "ls-remote", "--refs", "origin", train.MAIN_REF, train.BATCH_REF]
+        for phase in ("policy", "initial non-timeout", "fetch", "later refs", "push", "squash"):
+            with self.subTest(phase=phase):
+                repo = Repo()
+                git = FakeGit(repo)
+                if phase in ("later refs", "squash"):
+                    git.batch([10])
+                marker = ""
+
+                def expire(command, *, timeout, **kwargs):
+                    if phase == "push":
+                        self.assertEqual(command[1:3], ["push", "origin"])
+                    else:
+                        self.assertEqual(command[1:4], ["api", "--method", "PUT"])
+                    raise subprocess.TimeoutExpired(command, timeout, stderr=b"HTTP 502")
+
+                if phase == "policy":
+                    repo.verify_policy = Mock(side_effect=subprocess.TimeoutExpired(["gh", "api"], 45))
+                elif phase == "initial non-timeout":
+                    git.refs = Mock(side_effect=subprocess.SubprocessError("unknown ref lookup failure"))
+                elif phase == "fetch":
+                    git.fetch = Mock(side_effect=subprocess.TimeoutExpired(["git", "fetch"], 90))
+                elif phase == "later refs":
+                    git.refs = Mock(side_effect=[(BASE, ACTIVE), subprocess.TimeoutExpired(refs, 90)])
+                    marker = "Stopped at #10"
+                elif phase == "push":
+                    git.publish = train.Git().publish
+                    marker = "Attempting Git push"
+                else:
+                    repo.merge = GitHub().merge
+                    marker = "Attempting GitHub PUT"
+
+                with (patch.object(train, "GitHub", return_value=repo),
+                      patch.object(train, "Git", return_value=git),
+                      patch.object(train.subprocess, "run", side_effect=expire) as run):
+                    code, _, stderr = self.run_cli()
+                self.assertEqual(code, 1, stderr)
+                if marker:
+                    self.assertIn(marker, stderr)
+                self.assertEqual(run.call_count, int(phase in ("push", "squash")))
+                self.assertEqual(repo.merged, [])
+                self.assertEqual(git.writes, [])
+
     def test_current_aggregate_failure_latches_unattended_before_any_squash(self):
         self.exercise_aggregate_failure(unattended=True, holds=True)
 
