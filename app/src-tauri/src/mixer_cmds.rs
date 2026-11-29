@@ -2,12 +2,12 @@
 use crate::{Audio, lock};
 use grooviq_engine::{BLOCK, InstrumentKind, mixer as engine_mixer};
 use grooviq_project::{
-    mixer::{EFFECTS, Insert, Level, Limits, Mixer, Send, SourceKey, Tap, Track},
+    mixer::{EFFECTS, Insert, Level, Limits, Mixer, Send, SidechainKey, SourceKey, Tap, Track},
     mixer_edit::{CreatedId, IdRef, MixerAck, MixerEdit, MixerView},
     session::Session,
 };
 use serde::{Deserialize, Serialize, de};
-use std::{fmt, time::Instant};
+use std::{collections::BTreeMap, fmt, time::Instant};
 use tauri::State;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -23,7 +23,8 @@ pub struct MixerSnapshot {
     route_inputs: Option<Vec<RouteInput>>,
     sources: Vec<SourceChoice>,
     effects: &'static [&'static str],
-    unsupported: UnsupportedControls,
+    detector_effects: Vec<&'static str>,
+    unsupported: BTreeMap<&'static str, &'static str>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -47,12 +48,8 @@ enum Instrument {
     Synth,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-struct UnsupportedControls {
-    mute: &'static str,
-    solo: &'static str,
-    bypass: &'static str,
-    detector: &'static str,
+fn accepts_detector(effect: &str) -> bool {
+    grooviq_dsp::param_ids(effect).is_some_and(|ids| ids.contains(&"external_sidechain"))
 }
 
 fn compile_route_inputs(mixer: &Mixer) -> Result<Vec<RouteInput>, engine_mixer::CompileError> {
@@ -122,12 +119,12 @@ fn snapshot_with_view(session: &Session, view: MixerView) -> MixerSnapshot {
         route_inputs,
         sources,
         effects: &EFFECTS,
-        unsupported: UnsupportedControls {
-            mute: "Mixer track mute is unavailable.",
-            solo: "Mixer track solo is unavailable.",
-            bypass: "Insert bypass is unavailable.",
-            detector: "Editing detector routes is unavailable.",
-        },
+        detector_effects: EFFECTS
+            .iter()
+            .copied()
+            .filter(|id| accepts_detector(id))
+            .collect(),
+        unsupported: BTreeMap::new(),
     }
 }
 
@@ -141,6 +138,13 @@ struct Request {
     generation: u64,
     revision: u64,
     edit: Edit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SidechainSource {
+    from: u32,
+    tap: Tap,
 }
 
 /// One stamped action per request. Create-and-assign expands into two domain operations.
@@ -170,6 +174,14 @@ enum Edit {
         level: Option<Level>,
         pan: Option<f32>,
     },
+    SetTrackMute {
+        track: u32,
+        mute: bool,
+    },
+    SetTrackSolo {
+        track: u32,
+        solo: bool,
+    },
     AddInsert {
         track: u32,
         index: usize,
@@ -190,6 +202,11 @@ enum Edit {
         insert: u32,
         #[serde(deserialize_with = "parameters")]
         params: Vec<f32>,
+    },
+    SetInsertBypass {
+        track: u32,
+        insert: u32,
+        bypass: bool,
     },
     ApplyPreset {
         track: u32,
@@ -213,6 +230,23 @@ enum Edit {
     RemoveSend {
         from: u32,
         send: u32,
+    },
+    SetSidechain {
+        track: u32,
+        insert: u32,
+        // Null is an explicit choice. A missing prior key must never become an add,
+        // and a missing source must never become a removal.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        previous: Option<SidechainSource>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        from: Option<u32>,
+    },
+    SetSidechainMute {
+        track: u32,
+        insert: u32,
+        from: u32,
+        tap: Tap,
+        muted: bool,
     },
 }
 
@@ -416,6 +450,14 @@ impl Edit {
                     pan: pan.unwrap_or(current.pan),
                 }
             }
+            Self::SetTrackMute { track, mute } => MixerEdit::SetTrackMute {
+                track: id(track),
+                mute,
+            },
+            Self::SetTrackSolo { track, solo } => MixerEdit::SetTrackSolo {
+                track: id(track),
+                solo,
+            },
             Self::AddInsert {
                 track,
                 index,
@@ -461,6 +503,17 @@ impl Edit {
                     preset,
                 }
             }
+            Self::SetInsertBypass {
+                track,
+                insert,
+                bypass,
+            } => {
+                find_insert(mixer, track, insert)?;
+                MixerEdit::SetInsertBypass {
+                    insert: id(insert),
+                    bypass,
+                }
+            }
             Self::ApplyPreset {
                 track,
                 insert,
@@ -503,6 +556,51 @@ impl Edit {
             Self::RemoveSend { from, send } => {
                 find_send(mixer, from, send)?;
                 MixerEdit::DeleteSend { send: id(send) }
+            }
+            Self::SetSidechain {
+                track,
+                insert,
+                previous,
+                from,
+            } => {
+                let slot = find_insert(mixer, track, insert)?;
+                let previous = previous.map(|source| SidechainKey {
+                    from: source.from,
+                    to: insert,
+                    tap: source.tap,
+                });
+                if let Some(from) = from {
+                    if !accepts_detector(&slot.device) {
+                        return Err("This insert has no external sidechain detector.");
+                    }
+                    MixerEdit::SetSidechain {
+                        previous,
+                        from: id(from),
+                        to: id(insert),
+                        tap: previous.map_or(Tap::Post, |source| source.tap),
+                    }
+                } else {
+                    MixerEdit::DeleteSidechain {
+                        sidechain: previous.ok_or("Choose an assigned sidechain feed.")?,
+                    }
+                }
+            }
+            Self::SetSidechainMute {
+                track,
+                insert,
+                from,
+                tap,
+                muted,
+            } => {
+                find_insert(mixer, track, insert)?;
+                MixerEdit::SetSidechainMute {
+                    sidechain: SidechainKey {
+                        from,
+                        to: insert,
+                        tap,
+                    },
+                    muted,
+                }
             }
         };
         Ok(vec![op])
@@ -786,6 +884,123 @@ mod tests {
             json!({"kind":"setFader","track":bus,"pan":-0.5}),
         );
         assert_refused(&mut session, &stale);
+    }
+
+    #[test]
+    fn stamped_detector_edits_keep_sibling_feeds_and_refuse_missing_identities() {
+        let (mut session, _processor) = setup();
+        let from = track(&mut session, "Kick");
+        let retarget = track(&mut session, "Snare");
+        let destination = track(&mut session, "Bass");
+        let slot = apply(
+            &mut session,
+            json!({"kind":"addInsert","track":destination,"index":0,"effectId":"comp"}),
+        )
+        .created_ids[0]
+            .id;
+        let previous = json!({"from":from,"tap":"pre"});
+        let insert_owner = IdRef::Id(slot);
+        let current = session.mixer_view();
+        session
+            .edit_mixer(
+                current.generation,
+                current.revision,
+                vec![MixerEdit::SetSidechain {
+                    previous: None,
+                    from: IdRef::Id(from),
+                    to: insert_owner,
+                    tap: Tap::Pre,
+                }],
+                Instant::now(),
+            )
+            .unwrap();
+        apply(
+            &mut session,
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":null,"from":from}),
+        );
+        apply(
+            &mut session,
+            json!({"kind":"setSidechainMute","track":destination,"insert":slot,"from":from,"tap":"pre","muted":true}),
+        );
+        let moved = apply(
+            &mut session,
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":previous,"from":retarget}),
+        );
+        let packet = serde_json::to_value(&moved.state).unwrap();
+        assert_eq!(packet["detectorEffects"], json!(["comp"]));
+        assert_eq!(packet["unsupported"], json!({}));
+        assert_eq!(
+            packet["mixer"]["sidechains"],
+            json!([
+                {"from":retarget,"to":slot,"tap":"pre","muted":true},
+                {"from":from,"to":slot,"tap":"post"},
+            ])
+        );
+        for invalid in [
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"from":retarget}),
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":{"from":retarget,"tap":"pre"}}),
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":previous,"from":null}),
+            json!({"kind":"setSidechainMute","track":from,"insert":slot,"from":retarget,"tap":"pre","muted":false}),
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":null,"from":destination}),
+        ] {
+            let invalid = request(&session, invalid);
+            assert_refused(&mut session, &invalid);
+        }
+        apply(
+            &mut session,
+            json!({"kind":"setSidechain","track":destination,"insert":slot,"previous":{"from":retarget,"tap":"pre"},"from":null}),
+        );
+        assert_eq!(session.project().mixer.sidechains.len(), 1);
+        assert_eq!(session.project().mixer.sidechains[0].tap, Tap::Post);
+        undo(&mut session);
+        assert_eq!(
+            session.project().mixer.sidechains,
+            moved.state.mixer.sidechains
+        );
+        let drum_shaper = insert(&mut session, destination);
+        let unsupported = request(
+            &session,
+            json!({"kind":"setSidechain","track":destination,"insert":drum_shaper,"previous":null,"from":from}),
+        );
+        assert_refused(&mut session, &unsupported);
+    }
+
+    #[test]
+    fn stamped_track_switches_and_bypass_preserve_the_full_insert_bank() {
+        let (mut session, _processor) = setup();
+        let bus = track(&mut session, "Bus");
+        let slot = insert(&mut session, bus);
+        let bank = find_insert(&session.project().mixer, bus, slot)
+            .unwrap()
+            .clone();
+        apply(
+            &mut session,
+            json!({"kind":"setTrackMute","track":bus,"mute":true}),
+        );
+        apply(
+            &mut session,
+            json!({"kind":"setTrackSolo","track":0,"solo":true}),
+        );
+        let wrong_owner = request(
+            &session,
+            json!({"kind":"setInsertBypass","track":0,"insert":slot,"bypass":true}),
+        );
+        assert_refused(&mut session, &wrong_owner);
+        apply(
+            &mut session,
+            json!({"kind":"setInsertBypass","track":bus,"insert":slot,"bypass":true}),
+        );
+        let mixer = &session.project().mixer;
+        assert!(find_track(mixer, bus).unwrap().mute);
+        assert!(find_track(mixer, 0).unwrap().solo);
+        let mut bypassed = bank.clone();
+        bypassed.bypass = true;
+        assert_eq!(find_insert(mixer, bus, slot).unwrap(), &bypassed);
+        undo(&mut session);
+        assert_eq!(
+            find_insert(&session.project().mixer, bus, slot).unwrap(),
+            &bank
+        );
     }
 
     #[test]

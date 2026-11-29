@@ -209,7 +209,7 @@ describe("mixer binding", () => {
     expect(binding.translate({ type: "select", nodeId: rack.id })).toEqual({ kind: "select", nodeId: rack.id });
     expect(binding.translate({ type: "clearClip", nodeId: rack.id })).toEqual({ kind: "clearClip", nodeId: rack.id });
     expect(binding.translate({ type: "mute", nodeId: rack.id, on: true })).toEqual({ kind: "unsupported", nodeId: rack.id, message: unsupported.mute });
-    expect(binding.translate({ type: "setDetector", nodeId: rack.id, slotId, sourceId: null })).toEqual({
+    expect(binding.translate({ type: "setDetector", nodeId: rack.id, slotId, sourceId: null, previous: null })).toEqual({
       kind: "unsupported", nodeId: rack.id, message: unsupported.detector,
     });
     expect(binding.translate({ type: "openInsert", nodeId: rack.id, slotId })).toEqual({ kind: "openInsert", target: { ...stamp, track: 1, insert: 1 } });

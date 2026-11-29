@@ -117,7 +117,7 @@ export type MixerCommand =
   | { type: "moveInsert"; nodeId: string; slotId: string; beforeSlotId: string | null }
   | { type: "removeInsert"; nodeId: string; slotId: string }
   /** Null previous adds a post-fader feed. A keyed previous retargets or removes that feed. */
-  | { type: "setDetector"; nodeId: string; slotId: string; sourceId: string | null; previous?: DetectorFeedKey | null }
+  | { type: "setDetector"; nodeId: string; slotId: string; sourceId: string | null; previous: DetectorFeedKey | null }
   | ({ type: "setDetectorMuted"; nodeId: string; slotId: string; muted: boolean } & DetectorFeedKey)
   /** A new send is post-fader and off: the host may refuse or adjust. */
   | { type: "addSend"; nodeId: string; destinationId: string; pre: false; amount: 0 }
