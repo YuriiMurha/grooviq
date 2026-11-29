@@ -234,22 +234,25 @@ fn global_history_routes_trim_and_redo_without_manufacturing_noop_steps() {
     assert_eq!(s.project().channels[0].sampler["end"], 1.0);
 }
 
-fn assert_trim_survives_pattern_edit(s: &mut Session, id: u32, edit: PatternEdit) {
-    let assert_region = |s: &Session, expected: [f32; 2]| {
-        let sampler = &s.project().channels[0].sampler;
-        assert_eq!(
-            [sampler["start"], sampler["end"]].map(f32::to_bits),
-            expected.map(f32::to_bits),
-        );
-    };
-    assert_region(s, [0.2, 0.7]);
+fn assert_trim_region(s: &Session, expected: [f32; 2]) {
+    let sampler = &s.project().channels[0].sampler;
+    assert_eq!(
+        [sampler["start"], sampler["end"]].map(f32::to_bits),
+        expected.map(f32::to_bits),
+    );
+}
+
+fn reset_trim(s: &mut Session, id: u32) {
+    assert_trim_region(s, [0.2, 0.7]);
     let trim = s.sampler_trim_view(id).unwrap();
     let reset = s
         .sampler_trim_reset(id, &trim.stamp, Instant::now())
         .unwrap();
     assert!(reset.changed);
-    assert_region(s, [0.0, 1.0]);
+    assert_trim_region(s, [0.0, 1.0]);
+}
 
+fn apply_pattern_edit(s: &mut Session, edit: PatternEdit) {
     let patterns = s.patterns();
     let edited = s
         .edit_patterns(patterns.generation, patterns.revision, edit, Instant::now())
@@ -258,17 +261,19 @@ fn assert_trim_survives_pattern_edit(s: &mut Session, id: u32, edit: PatternEdit
         edited.revision > patterns.revision,
         "pattern edit must apply"
     );
-    assert_region(s, [0.0, 1.0]);
+}
 
+fn undo_trim(s: &mut Session, id: u32) {
     let trim = s.sampler_trim_view(id).unwrap();
-    let token = trim
-        .undo
-        .as_deref()
-        .expect("trim Undo must survive the pattern edit");
-    s.sampler_trim_undo(id, &trim.stamp, token, Instant::now())
+    let token = trim.undo.as_deref().expect("trim Undo must be available");
+    let undo = s
+        .sampler_trim_undo(id, &trim.stamp, token, Instant::now())
         .unwrap();
-    assert_region(s, [0.2, 0.7]);
+    assert!(undo.changed);
+    assert_trim_region(s, [0.2, 0.7]);
+}
 
+fn redo_trim(s: &mut Session, id: u32) {
     let arrangement = s.arrangement_view();
     let redo = s
         .step_project_history(
@@ -278,13 +283,23 @@ fn assert_trim_survives_pattern_edit(s: &mut Session, id: u32, edit: PatternEdit
             Instant::now(),
         )
         .unwrap();
-    assert!(matches!(redo.effect, HistoryEffect::SamplerTrim { channel } if channel == id));
-    assert_region(s, [0.0, 1.0]);
+    assert!(
+        matches!(redo.effect, HistoryEffect::SamplerTrim { channel } if channel == id),
+        "expected sampler trim Redo for channel {id}, got {:?}",
+        redo.effect,
+    );
+    assert_trim_region(s, [0.0, 1.0]);
 }
 
-#[test]
-fn pattern_delete_preserves_trim_undo_and_redo() {
-    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+fn assert_trim_survives_pattern_edit(s: &mut Session, id: u32, edit: PatternEdit) {
+    reset_trim(s, id);
+    apply_pattern_edit(s, edit);
+    assert_trim_region(s, [0.0, 1.0]);
+    undo_trim(s, id);
+    redo_trim(s, id);
+}
+
+fn create_spare_pattern(s: &mut Session) -> u32 {
     let patterns = s.patterns();
     let created = s
         .edit_patterns(
@@ -296,15 +311,10 @@ fn pattern_delete_preserves_trim_undo_and_redo() {
             Instant::now(),
         )
         .unwrap();
-    let pattern = created.patterns[1].id;
-    assert_trim_survives_pattern_edit(&mut s, id, PatternEdit::Delete { pattern });
-    assert!(s.project().patterns.iter().all(|p| p.id != pattern));
+    created.patterns[1].id
 }
 
-#[test]
-fn pattern_make_unique_preserves_trim_undo_and_redo() {
-    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
-    let pattern = s.project().current_pattern;
+fn create_pattern_clip(s: &mut Session, pattern: u32) -> u32 {
     let arrangement = s.arrangement_view();
     let created = s
         .edit_arrangement(
@@ -330,13 +340,66 @@ fn pattern_make_unique_preserves_trim_undo_and_redo() {
             Instant::now(),
         )
         .unwrap();
-    let clip = created.created_ids[1];
+    created.created_ids[1]
+}
+
+#[test]
+fn pattern_delete_preserves_trim_undo_and_redo() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    let pattern = create_spare_pattern(&mut s);
+    assert_trim_survives_pattern_edit(&mut s, id, PatternEdit::Delete { pattern });
+    assert!(s.project().patterns.iter().all(|p| p.id != pattern));
+}
+
+#[test]
+fn pattern_make_unique_preserves_trim_undo_and_redo() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    let pattern = s.project().current_pattern;
+    let clip = create_pattern_clip(&mut s, pattern);
     assert_trim_survives_pattern_edit(&mut s, id, PatternEdit::MakeUnique { clip });
     assert!(matches!(
         s.project().arrangement.clips[0].content,
         ClipContent::Pattern { pattern: copy, .. }
             if copy != pattern && s.project().patterns.iter().any(|p| p.id == copy)
     ));
+}
+
+#[test]
+fn pattern_delete_preserves_pending_trim_redo() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    let pattern = create_spare_pattern(&mut s);
+    reset_trim(&mut s, id);
+    undo_trim(&mut s, id);
+
+    apply_pattern_edit(&mut s, PatternEdit::Delete { pattern });
+    assert!(s.project().patterns.iter().all(|p| p.id != pattern));
+    assert_trim_region(&s, [0.2, 0.7]);
+
+    redo_trim(&mut s, id);
+    assert!(s.project().patterns.iter().all(|p| p.id != pattern));
+}
+
+#[test]
+fn pattern_make_unique_preserves_pending_trim_redo() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    let pattern = s.project().current_pattern;
+    let clip = create_pattern_clip(&mut s, pattern);
+    reset_trim(&mut s, id);
+    undo_trim(&mut s, id);
+
+    apply_pattern_edit(&mut s, PatternEdit::MakeUnique { clip });
+    let copied_clip = s.project().arrangement.clips[0].clone();
+    assert_eq!(copied_clip.id, clip);
+    let ClipContent::Pattern { pattern: copy, .. } = copied_clip.content else {
+        panic!("Make Unique must retain a pattern clip");
+    };
+    assert_ne!(copy, pattern);
+    assert!(s.project().patterns.iter().any(|p| p.id == copy));
+    assert_trim_region(&s, [0.2, 0.7]);
+
+    redo_trim(&mut s, id);
+    assert_eq!(s.project().arrangement.clips[0], copied_clip);
+    assert!(s.project().patterns.iter().any(|p| p.id == copy));
 }
 
 #[test]
