@@ -15,13 +15,13 @@ use audio_thread_priority::{
 };
 use grooviq_golden::SAMPLE_RATE;
 use grooviq_golden::perf::report::{Row, b2_target, json, markdown, promotion_label, us};
-use grooviq_golden::perf::{PerfScene, measure_with_timed_loop, perf_scenes, song_m3};
+use grooviq_golden::perf::{
+    PerfScene, RENDER_BLOCKS, compensated, measure_with_timed_loop, perf_scenes, song_m3,
+};
 use grooviq_golden::song;
 
 #[path = "support/song_workload.rs"]
 mod song_workload;
-
-const BLOCKS: [usize; 3] = [64, 128, 256];
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -95,17 +95,21 @@ fn main() -> ExitCode {
     let mut scenes: Vec<_> = perf_scenes()
         .into_iter()
         .filter(|scene| matches(scene.name))
-        .map(|scene| (scene, frames))
+        .map(|scene| (scene, frames, None))
         .collect();
     if matches("song_m3") {
         let dir = tempfile::tempdir().unwrap();
         let session = song_workload::reopen(dir.path());
-        scenes.push((song_m3(&session), song_frames));
+        scenes.push((song_m3(&session), song_frames, None));
     }
-    for (scene, scene_frames) in scenes {
+    if matches(compensated::NAME) {
+        let (scene, expected) = compensated::scene();
+        scenes.push((scene, compensated::FRAMES, Some(expected)));
+    }
+    for (scene, scene_frames, expected) in scenes {
         let mut hashes = Vec::new();
-        for block in BLOCKS {
-            let row = match measure_row(&scene, block, scene_frames, reps) {
+        for block in RENDER_BLOCKS {
+            let row = match measure_row(&scene, block, scene_frames, reps, expected.as_deref()) {
                 Ok(row) => row,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -138,7 +142,7 @@ fn main() -> ExitCode {
         }
         if hashes.windows(2).any(|w| w[0] != w[1]) {
             eprintln!(
-                "error: {} renders different bits at block sizes {BLOCKS:?}",
+                "error: {} renders different bits at block sizes {RENDER_BLOCKS:?}",
                 scene.name
             );
             failed = true;
@@ -161,9 +165,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn measure_row(scene: &PerfScene, block: usize, frames: usize, reps: usize) -> Result<Row, String> {
+fn measure_row(
+    scene: &PerfScene,
+    block: usize,
+    frames: usize,
+    reps: usize,
+    expected: Option<&[f32]>,
+) -> Result<Row, String> {
     let mut rejections = Vec::with_capacity(reps);
-    let measurement = measure_with_timed_loop(scene, block, frames, reps, |render| {
+    let measurement = measure_with_timed_loop(scene, block, frames, reps, expected, |render| {
         // Mach may retain a time-constraint policy after demotion, so end the worker here.
         let rejection = std::thread::scope(|scope| {
             scope

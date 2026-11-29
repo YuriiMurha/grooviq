@@ -215,7 +215,10 @@ jobs:
           if len(runs) < 2:
               sys.exit(f"expected results from two runners, got {sorted(runs)}")
           names = sorted(runs)
-          keys = sorted(set().union(*runs.values()))
+          routed = {("compensated_routed", block) for block in (64, 128, 256)}
+          keys = sorted(routed.union(*runs.values()))
+          routed_hashes = {run[key] for run in runs.values() for key in routed if key in run}
+          same_partitions = len(routed_hashes) == 1
           lines = ["## Render hashes across platforms", "",
                    "| scene | block | " + " | ".join(names) + " | same |",
                    "|---|--:|" + "---|" * len(names) + "---|"]
@@ -226,10 +229,12 @@ jobs:
               bad += not same
               lines.append(f"| {key[0]} | {key[1]} | " + " | ".join(f"`{h}`" for h in hashes)
                            + f" | {'yes' if same else '**no**'} |")
+          if not same_partitions:
+              lines += ["", "Expected one compensated_routed hash across all platforms and partitions."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("\n".join(lines) + "\n")
           print("\n".join(lines))
-          sys.exit(1 if bad else 0)
+          sys.exit(1 if bad or not same_partitions else 0)
           PY
 
   instructions:
