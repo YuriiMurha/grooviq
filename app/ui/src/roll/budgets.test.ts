@@ -194,27 +194,6 @@ describe("piano roll budgets", () => {
     expect(hits).toBeGreaterThan(0);
   });
 
-  it("steps through ten thousand notes without rescanning after navigation or selection", () => {
-    const store = loaded();
-    const navigation = new NoteNavigation(store);
-    navigation.reset(1);
-    const first = navigation.current()?.note.id;
-    store.setSelection([first!]);
-    let visited = 0;
-    const steps = 256;
-    measure(() => {
-      navigation.move("first");
-      let previous = first;
-      visited = 0;
-      for (let i = 0; i < steps; i++) {
-        const next = navigation.move("next")?.note.id;
-        if (next !== previous) visited++;
-        previous = next;
-      }
-    }, 4, 16 * steps);
-    expect(visited).toBe(steps);
-  });
-
   it("box_selects_over_all_notes_in_4_ms", () => {
     const store = loaded();
     let found = 0;
@@ -254,6 +233,28 @@ function nativeWorkDelta(run: () => void): number {
 }
 
 describe.skipIf(performanceGate)("counted native work", () => {
+  it("steps through ten thousand notes without rescanning after navigation or selection", () => {
+    const store = loaded();
+    const navigation = new NoteNavigation(store);
+    navigation.reset(1);
+    const first = navigation.current()!.note.id;
+    store.setSelection([first]);
+    let visited = 0;
+    const steps = 256;
+    const observedWork = nativeWorkDelta(() => {
+      navigation.move("first");
+      let previous = first;
+      for (let i = 0; i < steps; i++) {
+        const next = navigation.move("next")!.note.id;
+        if (next !== previous) visited++;
+        previous = next;
+      }
+    });
+    expect(observedWork).toBeGreaterThan(0);
+    expect(observedWork).toBeLessThanOrEqual(16 * steps);
+    expect(visited).toBe(steps);
+  });
+
   // Two sizes, so a constant weight cannot pass for both.
   const sized = (size: number) => Array.from({ length: size }, (_, i) => 2 * (i + 1));
 

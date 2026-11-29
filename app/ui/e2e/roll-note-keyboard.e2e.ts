@@ -163,8 +163,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
   });
 }
 
-test("a lost WebGL context keeps the focused grid and its cursor through the 2D handoff", async ({ app, browserName }, info) => {
-  test.skip(browserName !== "chromium", "Chromium exercises WEBGL_lose_context");
+test("a lost WebGL context keeps the focused grid and its cursor through the 2D handoff", async ({ app }, info) => {
   await openRoll(app);
   expect((await stats(app)).renderer).toBe("webgl2");
   await tool(app, "Humanize").focus();
