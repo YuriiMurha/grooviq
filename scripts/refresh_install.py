@@ -53,6 +53,10 @@ class LockBusy(BlockingIOError):
         super().__init__('Initial lock admission busy: ' + str(path))
 
 
+class AppRunning(RuntimeError):
+    """An idle check refused to start an installation or enter placement."""
+
+
 @contextlib.contextmanager
 def locked(path):
     safe_tree(path)
@@ -126,7 +130,7 @@ class Refresh:
         output = self.run(['ps', '-axo', 'pid=,comm='], capture_output=True, text=True).stdout
         if any('/Contents/MacOS/grooviq' in line or line.split()[-1:] == ['grooviq']
                for line in output.splitlines()):
-            raise RuntimeError('Grooviq is running; refresh deferred')
+            raise AppRunning('Grooviq is running; refresh deferred')
 
     def verify(self, bundle):
         safe_tree(bundle)
@@ -340,9 +344,11 @@ class Refresh:
                 except OSError as error:
                     record['journal_warning'] = str(error)
             finally:
-                if stage.exists() and not (self.ops / 'install-intent.json').exists():
+                if os.path.lexists(stage) and not os.path.lexists(self.ops / 'install-intent.json'):
                     safe_tree(stage)
                     shutil.rmtree(stage)
+                    if os.path.lexists(stage):
+                        raise RuntimeError('Staged bundle cleanup did not settle')
             # Placement and its receipt are committed; legacy cleanup cannot undo that success.
             old = Path(prior['previous_app']) if prior.get('previous_app') else None
             if old and old != previous and old.parent == previous.parent and old.exists():

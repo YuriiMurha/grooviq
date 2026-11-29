@@ -14,7 +14,7 @@ import subprocess
 import sys
 import uuid
 
-from refresh_install import LockBusy, Refresh, atomic_json, atomic_text, locked, safe_path
+from refresh_install import AppRunning, LockBusy, Refresh, atomic_json, atomic_text, locked, safe_path
 
 LABEL = 'io.github.yuriimurha.grooviq.refresh'
 SNAPSHOT_FILES = ('refresh_agent.py', 'refresh_install.py')
@@ -196,13 +196,19 @@ class Agent:
                             # no installer body/transaction has been entered.
                             lease_path.unlink()
                             return self.record({'status': 'deferred', 'reason': str(error)})
+                        if (isinstance(error, AppRunning)
+                                and not os.path.lexists(self.ops / 'install-intent.json')):
+                            # Idle checks precede placement. A staging cleanup failure supersedes
+                            # the refusal, and any remaining journal still requires reconciliation.
+                            lease_path.unlink()
+                            return self.record({'status': 'deferred', 'reason': str(error)})
                         value = self.read(lease_path)
                         value.update(status='FAILED_PROTECTED_REFRESH', error=str(error))
                         atomic_json(lease_path, value)
                 except (OSError, ValueError):
                     pass
                 return self.record({'status': 'failed protected', 'reason': str(error)})
-            if isinstance(error, BlockingIOError) or 'running' in str(error).lower():
+            if isinstance(error, (AppRunning, BlockingIOError)):
                 return self.record({'status': 'deferred', 'reason': str(error)})
             return self.record({'status': 'failed', 'reason': str(error)})
 

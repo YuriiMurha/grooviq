@@ -28,11 +28,24 @@ class AgentTests(unittest.TestCase):
         self.latest, self.installed = 'b' * 40, 'a' * 40
         self.paths = ['app/src-tauri/src/lib.rs']
         self.calls, self.fail_build, self.running = [], False, False
+        self.start_app_during_build = False
+        self.candidate = self.home / 'candidate.app'
 
         class Refresh(m.Refresh):
-            def idle(self):
-                if owner.running:
-                    raise RuntimeError('Grooviq is running; refresh deferred')
+            def run(self, args, **kwargs):
+                owner.calls.append(tuple(args))
+                if args[0] == 'ditto':
+                    m.shutil.copytree(args[1], args[2])
+                stdout = '123 grooviq\n' if args[0] == 'ps' and owner.running else ''
+                return m.subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+            def git(self, *args):
+                return owner.agent.git(*args)
+
+            def build(self, revision, log):
+                owner.calls.append(('build', revision))
+                owner.running = owner.start_app_during_build
+                return owner.candidate
 
             def refresh(self):
                 owner.calls.append(('refresh', owner.latest))
@@ -57,6 +70,8 @@ class AgentTests(unittest.TestCase):
 
         self.agent = Fake(self.repo, self.home, refresh_type=Refresh)
         self.agent.ops.mkdir(parents=True)
+        self.agent.app = self.home / 'Applications/Grooviq.app'
+        self.agent.app.parent.mkdir()
         m.atomic_json(self.agent.ops / 'installed.json', {'source_sha': self.installed})
 
     def test_latest_main_installs_once_and_next_tick_skips(self):
@@ -123,6 +138,104 @@ class AgentTests(unittest.TestCase):
         self.running = True
         self.assertEqual(self.agent.tick()['status'], 'deferred')
         self.assertFalse(any(c[0] == 'refresh' for c in self.calls))
+
+    def prepared_bundles(self):
+        for path, contents in [(self.agent.app, b'old'), (self.candidate, b'new')]:
+            executable = path / 'Contents/MacOS/grooviq'
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(contents)
+            (path / 'Contents/Info.plist').write_bytes(m.plistlib.dumps({
+                'CFBundleIdentifier': 'io.github.yuriimurha.grooviq',
+                'CFBundleExecutable': 'grooviq',
+            }))
+        receipt = self.agent.ops / 'installed.json'
+        m.atomic_json(receipt, {
+            'source_sha': self.installed,
+            'installed_executable_sha256': m.hashlib.sha256(b'old').hexdigest(),
+        })
+        return receipt
+
+    def test_app_started_during_build_defers_and_retries_after_exit(self):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        self.start_app_during_build = True
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            result = self.agent.tick()
+            self.assertIn(('build', self.latest), self.calls)
+            self.assertTrue(any(call[0] == 'ditto' for call in self.calls))
+            self.assertEqual(receipt.read_bytes(), prior)
+            self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+            self.assertFalse(list(self.agent.app.parent.glob('.Grooviq-quality-stage-*')))
+            self.assertFalse((self.agent.ops / 'install-intent.json').exists())
+            self.assertEqual(result['status'], 'deferred')
+            self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+            self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
+            self.running = self.start_app_during_build = False
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+
+        landed = json.loads(receipt.read_text())
+        self.assertEqual(landed['source_sha'], self.latest)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'new')
+        self.assertEqual((Path(landed['previous_app']) / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+        self.assertFalse(self.agent.queue.exists())
+
+    def test_failed_stage_cleanup_after_app_started_preserves_protection(self):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        self.start_app_during_build = True
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(m.shutil, 'rmtree', side_effect=OSError('staging cleanup failed')):
+            result = self.agent.tick()
+        self.assertEqual(result['status'], 'failed protected')
+        self.assertEqual(result['reason'], 'staging cleanup failed')
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+        self.assertEqual(len(list(self.agent.app.parent.glob('.Grooviq-quality-stage-*'))), 1)
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+        self.assertTrue(self.agent.queue.exists())
+        self.running = False
+        self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertEqual(self.calls.count(('build', self.latest)), 1)
+
+    def test_app_started_during_build_preserves_unsettled_install_intent(self):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        self.start_app_during_build = True
+        intent = self.agent.ops / 'install-intent.json'
+        build = self.agent.refresh_type.build
+
+        def write_intent(refresh, revision, log):
+            bundle = build(refresh, revision, log)
+            intent.write_text('unsettled placement')
+            return bundle
+
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(self.agent.refresh_type, 'build', write_intent):
+            self.assertEqual(self.agent.tick()['status'], 'failed protected')
+        self.assertEqual(intent.read_text(), 'unsettled placement')
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual(len(list(self.agent.app.parent.glob('.Grooviq-quality-stage-*'))), 1)
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+
+    def test_foreign_lease_replacing_ours_during_deferral_is_preserved(self):
+        self.prepared_bundles()
+        self.start_app_during_build = True
+        lease = self.agent.ops / 'validation-lease.json'
+        foreign = self.agent.ops / 'foreign.json'
+        foreign.write_text('{"nonce":"foreign"}')
+        remove = m.shutil.rmtree
+
+        def cleanup(path):
+            remove(path)
+            foreign.replace(lease)
+
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(m.shutil, 'rmtree', side_effect=cleanup):
+            self.assertEqual(self.agent.tick()['status'], 'failed protected')
+        self.assertEqual(lease.read_text(), '{"nonce":"foreign"}')
+        self.assertTrue(self.agent.queue.exists())
 
     def test_busy_installer_lock_defers_without_build(self):
         self.agent.cache.mkdir(parents=True)
