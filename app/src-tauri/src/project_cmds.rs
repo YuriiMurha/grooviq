@@ -27,11 +27,11 @@ pub(crate) const EXPORT_PROGRESS: &str = "export-progress";
 /// The quietest peak an export reports, in dB (a silent file).
 const PEAK_FLOOR_DB: f32 = -120.0;
 /// The longest tail after the last loop of an export, in seconds.
-const EXPORT_TAIL_SECONDS: f32 = 10.0;
+pub(crate) const EXPORT_TAIL_SECONDS: f32 = 10.0;
 /// The most loops one export may play.
-const MAX_EXPORT_LOOPS: u32 = 999;
+pub(crate) const MAX_EXPORT_LOOPS: u32 = 999;
 /// Export rates the engine runs at.
-const EXPORT_RATES: (u32, u32) = (8_000, 384_000);
+pub(crate) const EXPORT_RATES: (u32, u32) = (8_000, 384_000);
 
 /// [`Session::open`]'s report, as the UI gets it: `{ view, warnings }`.
 pub type OpenResult = OpenReport;
@@ -48,17 +48,22 @@ pub struct RecoveryView {
 
 /// What `project_export` takes.
 #[derive(Clone, Copy, Debug, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
     sample_rate: u32,
     format: ExportFormat,
     loops: u32,
+    /// Song only: export the enabled loop region. Omission defaults to false.
     #[serde(default)]
+    // Keep the bool type while marking the defaulted input key optional.
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     song_region: bool,
 }
 
 /// `"pcm24"` or `"float32"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ExportFormat {
     Pcm24,
@@ -67,13 +72,20 @@ pub enum ExportFormat {
 
 /// What `project_export` wrote.
 #[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExportResult {
+    /// JSON range: 0 to less than 2^42. At 384 kHz and 20 BPM, 999 patterns of
+    /// 256 steps take under 74 billion frames. A 38.4 million-tick song plus
+    /// 600 seconds of source audio is shorter, and the 10-second tail still fits.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     frames: u64,
     seconds: f64,
     /// The loudest sample in dB full scale (above 0 if it clipped); -120 for silence.
     peak_db: f32,
     /// Samples above full scale (left and right counted apart).
+    /// JSON range: 0 to less than 2^43, at most two samples per exported frame.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     clipped: u64,
 }
 
@@ -563,6 +575,18 @@ mod tests {
             serde_json::from_str::<ExportRequest>(r#"{"sampleRate":1,"format":"mp3","loops":1}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn song_region_defaults_to_whole_song_when_omitted_and_rejects_null() {
+        let mut options = serde_json::json!({"sampleRate": 48000, "format": "pcm24", "loops": 1});
+        let omitted: ExportRequest = serde_json::from_value(options.clone()).unwrap();
+        assert!(!omitted.song_region);
+        options["songRegion"] = serde_json::json!(true);
+        let explicit: ExportRequest = serde_json::from_value(options.clone()).unwrap();
+        assert!(explicit.song_region);
+        options["songRegion"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ExportRequest>(options).is_err());
     }
 
     #[test]

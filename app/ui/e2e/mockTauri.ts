@@ -5,7 +5,7 @@
 // reference anything outside its own body.
 
 import type deviceParams from "../../../tests/fixtures/device-params.json";
-import type { CommandMap, DeferredCommands, Edit, OpenReport, ProjectView, TrimView } from "../src/api/generated/contract";
+import type { CommandMap, DeferredCommands, Edit, ExportFormat, ExportRequest, IPC_LIMITS, OpenReport, ProjectView, TrimReply, TrimView } from "../src/api/generated/contract";
 import type { ArrangementPage, ArrangementReply, AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
 
 // The native operation decoder accepts arbitrary instrument names before validating the candidate.
@@ -133,10 +133,12 @@ export interface MockSeed {
   autosave?: { disabled?: string | null; failure?: string | null };
 }
 
-export function installMockTauri(seed: MockSeed): void {
+type InstalledMockSeed = MockSeed & { ipcLimits: typeof IPC_LIMITS };
+
+export function installMockTauri(seed: InstalledMockSeed): void {
   const STEP_TICKS = 240;
   const PPQ = 960;
-  const MAX_STEPS = 256;
+  const { maxSteps: MAX_STEPS, bpmMin, bpmMax, bpmDefault, exportRateMin, exportRateMax, exportLoopsMax } = seed.ipcLimits;
   const MAX_CHANNELS = 256;
   const INKS = 6;
   const DEFAULT_VELOCITY = 0.8;
@@ -211,7 +213,7 @@ export function installMockTauri(seed: MockSeed): void {
   };
   const emptyProject = (): Project => ({
     name: "Untitled",
-    bpm: 140,
+    bpm: bpmDefault,
     timeSignature: { beats: 4, unit: 4 },
     channels: [],
     pattern: { id: 0, name: "Pattern 1", steps: 16, swing: 0, notes: [] },
@@ -778,7 +780,7 @@ export function installMockTauri(seed: MockSeed): void {
     slide: false,
   });
   /** Grows the pattern to the end of the bar holding the latest end of `touched` (the notes an
-   * edit added or moved; never shrinks, at most 256 steps). Notes left past a shortened end do
+   * edit added or moved; never shrinks, at most MAX_STEPS). Notes left past a shortened end do
    * not grow it back (project/src/notes.rs). */
   const growToNotes = (pat: Project["pattern"], touched: MockNote[]) => {
     const { beats, unit } = s.project.timeSignature;
@@ -852,8 +854,8 @@ export function installMockTauri(seed: MockSeed): void {
     trimUndo.sort((a,b) => a.order-b.order); trimRedo.sort((a,b) => b.order-a.order);
     changed();
   };
-  const trimMutation = async (channel: number, stamp: string, token?: string) => {
-    let reply;
+  const trimMutation = async (channel: number, stamp: string, token?: string): Promise<TrimReply> => {
+    let reply: TrimReply;
     try {
       const before = trimView(channel);
       if (before.stamp !== stamp) throw "Sample or trim changed; reload trim";
@@ -1007,7 +1009,7 @@ export function installMockTauri(seed: MockSeed): void {
         });
       }
       case "setTempo": {
-        const bpm = clamp(finite(e.bpm, "tempo"), 20, 400);
+        const bpm = clamp(finite(e.bpm, "tempo"), bpmMin, bpmMax);
         if (p.bpm === bpm) return false;
         reanchor();
         p.bpm = bpm;
@@ -1351,7 +1353,6 @@ export function installMockTauri(seed: MockSeed): void {
   };
 
   // --- Commands. ---
-  const LOOPS_MAX = 999;
   const checkStamp = (origin: unknown) => {
     const stamp = origin as { generation?: number; patternId?: number; revision?: number } | undefined;
     if (stamp && stamp.generation !== s.generation) throw "The project changed before this finished, so it was not applied.";
@@ -2381,8 +2382,8 @@ export function installMockTauri(seed: MockSeed): void {
       return synthObservation;
     },
     sampler_trim_view: (a) => trimView(a.channel),
-    sampler_trim_reset: (a) => trimMutation(Number(a.channel),String(a.stamp)),
-    sampler_trim_undo: (a) => trimMutation(Number(a.channel),String(a.stamp),String(a.token)),
+    sampler_trim_reset: (a) => trimMutation(a.channel, a.stamp),
+    sampler_trim_undo: (a) => trimMutation(a.channel, a.stamp, a.token),
     channel_param_live: (a) => {
       const c = s.project.channels[channelIndex(a.channel)];
       const { spec, value } = instrumentParam(c, a.param, a.value);
@@ -2475,13 +2476,13 @@ export function installMockTauri(seed: MockSeed): void {
     project_save: () => saveTo(null),
     project_save_as: (a) => saveTo(a.path),
     project_export: async (a) => {
-      const o = a.options as { sampleRate: number; format: string; loops: number };
-      if (!(o.sampleRate >= 8000 && o.sampleRate <= 384000)) {
-        throw "The sample rate must be 8000 Hz to 384000 Hz.";
+      const o = a.options;
+      if (!(o.sampleRate >= exportRateMin && o.sampleRate <= exportRateMax)) {
+        throw `The sample rate must be ${exportRateMin} Hz to ${exportRateMax} Hz.`;
       }
-      if (!(o.loops >= 1 && o.loops <= LOOPS_MAX)) throw `The pattern can play 1 to ${LOOPS_MAX} times.`;
+      if (!(o.loops >= 1 && o.loops <= exportLoopsMax)) throw `The pattern can play 1 to ${exportLoopsMax} times.`;
       if (s.export) throw "An export is already running.";
-      const path = withExtension(String(a.path), "wav", true);
+      const path = withExtension(a.path, "wav", true);
       // export.rs: written to `<path>.part`, renamed over `path` only when complete; a cancel
       // or an error deletes the part and leaves `path` as it was.
       const part = `${path}.part`;
@@ -2767,11 +2768,16 @@ export function installMockTauri(seed: MockSeed): void {
     const check = typeof kind === "string" && Object.hasOwn(EDITS, kind) ? EDITS[kind as Edit["kind"]] : undefined;
     return check ? checkFields(check, v) : `unknown variant ${JSON.stringify(kind ?? null)}`;
   });
-  const exportOptions = validator<unknown>((v) =>
-    fields({ sampleRate: u32, loops: u32 })(v) ??
-    (["pcm24", "float32"].includes((v as { format?: unknown }).format as string)
+  const exportFormats = { pcm24: true, float32: true } satisfies Record<ExportFormat, true>;
+  const exportFields = {
+    sampleRate: u32,
+    loops: u32,
+    format: validator<ExportFormat>((v) => typeof v === "string" && Object.hasOwn(exportFormats, v)
       ? null
-      : `format: unknown variant ${JSON.stringify((v as { format?: unknown }).format ?? null)}, expected \`pcm24\` or \`float32\``));
+      : `unknown variant ${JSON.stringify(v ?? null)}, expected \`pcm24\` or \`float32\``),
+    songRegion: validator<boolean | undefined>((v) => v === undefined ? null : bool(v)),
+  } satisfies Checks<ExportRequest>;
+  const exportOptions = validator<ExportRequest>((v) => checkFields(exportFields, v));
   type ArgChecks = {
     [K in keyof CommandMap as CommandMap[K]["args"] extends undefined ? never : K]:
       Checks<CommandMap[K]["args"]>;

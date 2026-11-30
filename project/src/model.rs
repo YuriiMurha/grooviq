@@ -42,7 +42,7 @@ pub const SCALES: [(&str, &[u8]); 12] = [
 ];
 
 /// Tempo range and default, in beats per minute.
-pub(crate) const BPM: (f32, f32, f32) = (20.0, 400.0, 140.0);
+pub const BPM: (f32, f32, f32) = (20.0, 400.0, 140.0);
 /// Channel volume range (linear gain, 1 = 0 dB).
 pub(crate) const VOLUME: (f32, f32) = (0.0, 2.0);
 /// Steps in a new pattern.

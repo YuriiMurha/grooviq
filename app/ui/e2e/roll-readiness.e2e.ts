@@ -1,11 +1,9 @@
-import { readFileSync } from "node:fs";
-import { test, expect, SYNTH_PARAMS, SYNTH_PRESETS } from "./fixture";
+import { test, expect, mockSeed } from "./fixture";
 import { installMockTauri } from "./mockTauri";
 import { canvas, openRoll, twoChannels } from "./rollHelpers";
 
 test("openRoll waits for the project before sending panel shortcuts", async ({ page }) => {
-  const { sampler } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/device-params.json", import.meta.url), "utf8"));
-  await page.addInitScript(installMockTauri, { samplerParams: sampler, project: twoChannels([]), synthParams: SYNTH_PARAMS, synthPresets: SYNTH_PRESETS });
+  await page.addInitScript(installMockTauri, mockSeed({ project: twoChannels([]) }));
   // Hold the initial view while the toolbar is already usable. No elapsed-time delay.
   await page.addInitScript(() => {
     const w = window as unknown as {
