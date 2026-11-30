@@ -26,6 +26,7 @@ import { extent, hitClip, projectClips, viewport, type RenderClip } from "./view
 import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, toggleSelection, togglesSelection, type ClipGroupInput, type GroupPreview } from "./groupGesture";
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
+import { visibleClipLabels } from "./visibleClipLabels";
 import "./playlist.css";
 
 type Props = Readonly<{ rulerPosition: { readonly current: number | null }; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
@@ -520,33 +521,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     void commit(snapshot, [{ kind: "setLoop", region }], false);
   };
   const shownLoop = loopPreview ?? snapshot?.loopRegion;
-  const visibleLabels = useMemo(() => {
-    const labels: RenderClip[] = [];
-    const single = preview;
-    const include = (clip: RenderClip, offset?: GroupPreview) => {
-      if (labels.length >= 1024) return;
-      const startTick = clip.startTick + (offset?.deltaTicks ?? 0);
-      const trackIndex = clip.trackIndex + (offset?.deltaTracks ?? 0);
-      const x = (startTick - view.scrollTick) * view.tickWidth;
-      const y = (trackIndex - view.scrollTrack) * view.rowHeight + 18;
-      if (x < view.width && x + Math.max(1, clip.lengthTicks * view.tickWidth) > 0 && y < view.height && y + 42 > 0) {
-        labels.push(offset ? { ...clip, id: offset.kind === "copy" ? null : clip.id, startTick, trackIndex } : clip);
-      }
-    };
-    for (let index = 0; index < clips.length && labels.length < 1024; index++) {
-      const clip = clips[index];
-      const offset = groupPreview?.kind === "move" && clip.id !== null && previewMembers.has(clip.id) ? groupPreview : undefined;
-      include(index === previewIndex && single ? single : clip, offset);
-    }
-    if (single && previewIndex === -1) include(single);
-    if (groupPreview?.kind === "copy" && labels.length < 1024) {
-      for (const clip of clips) {
-        if (clip.id !== null && previewMembers.has(clip.id)) include(clip, groupPreview);
-        if (labels.length >= 1024) break;
-      }
-    }
-    return labels;
-  }, [clips, preview, previewIndex, view, groupPreview, previewMembers]);
+  const visibleLabels = useMemo(() => visibleClipLabels({ clips, preview, previewIndex, view, groupPreview, previewMembers }),
+    [clips, preview, previewIndex, view, groupPreview, previewMembers]);
   const visibleIds = useMemo(() => new Set(visibleLabels.map(clip => clip.id)), [visibleLabels]);
   const clipOptions = useMemo(() => [
     { id: "", name: "None" },

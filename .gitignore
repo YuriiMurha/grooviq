@@ -14,3 +14,4 @@ app/ui/dist-e2e/
 app/ui/dist-prod/
 app/ui/playwright-report/
 app/ui/replay-results/
+app/ui/playlist-timing-results/
