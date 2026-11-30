@@ -44,13 +44,14 @@ export function initialPlacement(viewW: number, viewH: number, scale: number, in
   // Reserve an exposed title-bar strip for each of the first four openings.
   const lastProtectedStep = 3;
   const verticalSlack = maxY - centerY;
-  const canSeparate = maxX >= 2 * MARGIN_X && verticalSlack >= MARGIN_Y;
-  const lastStep = canSeparate ? Math.max(lastDiagonalIndex, lastProtectedStep) : lastDiagonalIndex;
+  const diagonalHasClearance = maxX - centerX >= (lastProtectedStep - 1) * CASCADE + MARGIN_X;
+  const reserveClearance = !diagonalHasClearance && maxX >= 2 * MARGIN_X && verticalSlack >= MARGIN_Y;
+  const lastStep = reserveClearance ? Math.max(lastDiagonalIndex, lastProtectedStep) : lastDiagonalIndex;
   const key = ({ x, y }: Placement) => y * (maxX + 1) + x;
   const used = new Set<number>();
   for (let step = 0; step <= lastStep; step++) {
     const place = diagonal(step);
-    if (canSeparate && step > 0 && step <= lastProtectedStep) {
+    if (reserveClearance && step > 0 && step <= lastProtectedStep) {
       if (verticalSlack >= lastProtectedStep * MARGIN_Y) {
         place.y = Math.min(place.y, maxY - (lastProtectedStep - step) * MARGIN_Y);
       } else {

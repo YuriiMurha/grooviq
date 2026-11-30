@@ -56,6 +56,14 @@ describe("device window placement", () => {
     }
   });
 
+  it.each([
+    { width: 1280, height: 570, positions: [{ x: 200, y: 9 }, { x: 224, y: 18 }, { x: 248, y: 18 }, { x: 272, y: 18 }] },
+    { width: 1920, height: 560, positions: [{ x: 520, y: 4 }, { x: 544, y: 8 }, { x: 568, y: 8 }, { x: 592, y: 8 }] },
+  ])("keeps the diagonal when the viewport is wide but shallow at $width × $height", ({ width, height, positions }) => {
+    const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+    expect([0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT))).toEqual(positions);
+  });
+
   it("wraps when the supplied scale leaves room on only one axis, then falls back", () => {
     const place = (index: number) => initialPlacement(DESIGN_W, DESIGN_H + HINT_BAR_HEIGHT + 2, 1, index, HINT_BAR_HEIGHT);
     expect([place(0), place(1), place(2)]).toEqual([{ x: 0, y: 1 }, { x: 0, y: 2 }, { x: 0, y: 0 }]);
