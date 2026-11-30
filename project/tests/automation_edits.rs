@@ -313,6 +313,101 @@ fn refuses_invalid_targets_priorities_and_non_automation_clips() {
 }
 
 #[test]
+fn names_the_priority_taken_by_an_earlier_operation_and_refuses_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(project(), dir.path());
+    let before = s.project().clone();
+    let view = s.view();
+    let at = s.arrangement_view();
+    let priority = at.next_id;
+    let create_track = Op::CreateTrack {
+        name: "New track".into(),
+        color: 0,
+    };
+    let refusal = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![
+                create_track.clone(),
+                Op::SetAutomationClip {
+                    clip: CLIP,
+                    target: volume(),
+                    priority,
+                },
+            ],
+            Instant::now(),
+        )
+        .unwrap_err();
+
+    assert_eq!(refusal.state.generation, at.generation);
+    assert_eq!(refusal.state.revision, at.revision);
+    assert_eq!(refusal.state.arrangement, at.arrangement);
+    assert_eq!(refusal.state.next_id, priority);
+    assert_eq!(s.arrangement_view().revision, at.revision);
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.view(), view);
+    assert_eq!(
+        refusal.message,
+        format!(
+            "Automation priority {priority} is already used by a project entity. Choose a different priority."
+        )
+    );
+    assert_eq!(edit(&mut s, vec![create_track]).unwrap(), [priority]);
+}
+
+#[test]
+fn accepts_current_shared_and_unused_priorities() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(project(), dir.path());
+    let set_priority = |clip, priority| Op::SetAutomationClip {
+        clip,
+        target: volume(),
+        priority,
+    };
+    let at = s.arrangement_view();
+    let unchanged = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![set_priority(CLIP, 4)],
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(!unchanged.changed);
+    assert_eq!(unchanged.state.revision, at.revision);
+    assert_eq!(unchanged.state.next_id, at.next_id);
+
+    let copy = edit(
+        &mut s,
+        vec![Op::Copy {
+            clip: CLIP,
+            track: 2,
+            start_tick: 480,
+        }],
+    )
+    .unwrap()[0];
+    let ClipContent::Automation {
+        priority: copy_priority,
+        ..
+    } = s.project().arrangement.clips[2].content
+    else {
+        panic!("expected an automation copy");
+    };
+    let next_id = s.project().next_id;
+    assert_ne!(copy_priority, 4);
+    assert!(copy_priority < next_id);
+    for priority in [4, copy_priority] {
+        edit(&mut s, vec![set_priority(copy, priority)]).unwrap();
+        assert!(matches!(
+            s.project().arrangement.clips[2].content,
+            ClipContent::Automation { priority: actual, .. } if actual == priority
+        ));
+        assert_eq!(s.project().next_id, next_id);
+    }
+}
+
+#[test]
 fn refusing_a_huge_priority_keeps_project_ids_available() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(project(), dir.path());

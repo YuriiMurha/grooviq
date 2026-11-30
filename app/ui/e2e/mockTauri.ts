@@ -1921,8 +1921,11 @@ export function installMockTauri(seed: MockSeed): void {
       const layers = new Map<number, { target: MockAutomationTarget; start: number; end: number }[]>();
       for (const { content, startTick } of arrangement.clips) {
         if (content.type !== "automation") continue;
-        if (content.priority === 0xffffffff || entityIds.has(content.priority)) {
+        if (content.priority === 0xffffffff) {
           throw "Invalid arrangement: bounds, identity, reference or native parameter range.";
+        }
+        if (entityIds.has(content.priority)) {
+          throw `Automation priority ${content.priority} is already used by a project entity. Choose a different priority.`;
         }
         if (startTick + content.lengthTicks >= 2 ** 64) throw "automation end overflow";
         const fragments = layers.get(content.priority) ?? [];

@@ -5018,7 +5018,7 @@
         "changed": false,
         "createdIds": [],
         "generation": 6,
-        "message": "Invalid arrangement: bounds, identity, reference or native parameter range.",
+        "message": "Automation priority 2 is already used by a project entity. Choose a different priority.",
         "reload": true,
         "request": null,
         "revision": 7,

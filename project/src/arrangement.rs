@@ -399,8 +399,13 @@ impl Project {
                 ..
             } = &clip.content
             {
-                if *priority == u32::MAX || ids.contains(priority) {
+                if *priority == u32::MAX {
                     return bad();
+                }
+                if ids.contains(priority) {
+                    return Err(format!(
+                        "Automation priority {priority} is already used by a project entity. Choose a different priority."
+                    ));
                 }
                 let end = clip
                     .start_tick
