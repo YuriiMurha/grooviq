@@ -377,6 +377,256 @@ fn start_note(channel: u32, id: u64) -> Command {
     }
 }
 
+fn neutral_master(ids: impl IntoIterator<Item = u32>) -> RoutedMix {
+    RoutedMix {
+        mixer: Mixer {
+            tracks: vec![track(0, None, &[])],
+            sources: ids
+                .into_iter()
+                .map(|id| SourceId::Channel(id.into()))
+                .chain([SystemSource::Tone, SystemSource::Synth].map(SourceId::System))
+                .map(|id| Source {
+                    id,
+                    destination: MASTER,
+                })
+                .collect(),
+            ..Mixer::default()
+        },
+        gains: vec![],
+        devices: vec![],
+    }
+}
+
+#[test]
+fn neutral_master_hands_off_both_fades_under_guard() {
+    let channels = [(1, -1.0), (2, 1.0)].map(|(id, pan)| {
+        ChannelSetup::synth(
+            ChannelId(id),
+            vec![],
+            ChannelMix {
+                pan,
+                ..ChannelMix::default()
+            },
+        )
+    });
+    let started = || {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: channels.to_vec(),
+                mix: MixSetup::Routed(neutral_master([1, 2])),
+                ..EngineState::default()
+            },
+        );
+        c.send(start_note(1, 1)).unwrap();
+        c.send(start_note(2, 2)).unwrap();
+        let mut warm = [0.0; 8 * BLOCK * 2];
+        realtime_process(&mut p, &mut warm);
+        assert!(warm.as_chunks::<2>().0.iter().any(|f| f[0].abs() > 0.001));
+        assert!(warm.as_chunks::<2>().0.iter().any(|f| f[1].abs() > 0.001));
+        c.remove_channel(ChannelId(1)).unwrap();
+        realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+        (c, p)
+    };
+    let (mut c, mut p) = started();
+    let (mut reference, mut renderer) = started();
+    reference.remove_channel(ChannelId(2)).unwrap();
+    c.set_sources_and_mix(edit(vec![2], vec![])).unwrap();
+    c.set_sources_and_mix(edit(vec![], vec![3])).unwrap();
+    let routed = MixSetup::Routed(neutral_master([3]));
+    assert_eq!(c.set_mix(routed.clone()), Err(ControlError::Busy));
+
+    let mut actual = [0.0; 4 * BLOCK * 2];
+    let mut expected = [0.0; 4 * BLOCK * 2];
+    realtime_process(&mut p, &mut actual);
+    realtime_process(&mut renderer, &mut expected);
+    assert_eq!(actual, expected, "both fades agree with staying routed");
+    assert!(actual.as_chunks::<2>().0.iter().any(|f| f[0].abs() > 0.001));
+    assert!(actual.as_chunks::<2>().0.iter().any(|f| f[1].abs() > 0.001));
+    for (i, frame) in actual.as_chunks::<2>().0.iter().enumerate() {
+        if i >= 239 - BLOCK {
+            assert_eq!(frame[0], 0.0);
+        }
+        if i >= 239 {
+            assert_eq!(frame[1], 0.0);
+        }
+    }
+    assert!(c.check_health().is_empty());
+    c.set_mix(routed).unwrap();
+    realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+}
+
+#[test]
+fn master_handoff_waits_for_carried_fader_and_gate_ramps() {
+    let neutral = MixSetup::Controlled {
+        mix: neutral_master([1]),
+        controls: MixerControls::default(),
+    };
+    let mut attenuated = neutral_master([1]);
+    attenuated.gains.push(TrackGain {
+        track: MASTER,
+        left: 0.5,
+        right: 0.25,
+    });
+    for old in [
+        MixSetup::Routed(attenuated),
+        MixSetup::Controlled {
+            mix: neutral_master([1]),
+            controls: MixerControls {
+                muted_tracks: vec![MASTER],
+                ..MixerControls::default()
+            },
+        },
+    ] {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: vec![synth(1)],
+                mix: old,
+                ..EngineState::default()
+            },
+        );
+        let refuse = |c: &mut Controller| {
+            let before = (c.state().clone(), c.mix_revision());
+            assert_eq!(
+                c.set_sources_and_mix(edit(vec![1], vec![])),
+                Err(ControlError::Busy)
+            );
+            assert_eq!((c.state().clone(), c.mix_revision()), before);
+        };
+        refuse(&mut c);
+        c.send(start_note(1, 1)).unwrap();
+        c.set_mix(neutral.clone()).unwrap();
+        refuse(&mut c); // The neutral targets are still queued.
+        realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+        c.set_sources_and_mix(SourceEdit {
+            mix: neutral.clone(),
+            ..edit(vec![], vec![])
+        })
+        .unwrap();
+        realtime_process(&mut p, &mut [0.0; 2 * BLOCK * 2]);
+        refuse(&mut c); // 192 frames cannot finish the 240-frame ramp.
+        realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+        c.set_sources_and_mix(edit(vec![1], vec![])).unwrap();
+        let mut faded = [0.0; 4 * BLOCK * 2];
+        realtime_process(&mut p, &mut faded);
+        assert!(faded.iter().any(|x| x.abs() > 0.001));
+        assert!(faded[239 * 2..].iter().all(|&x| x == 0.0));
+    }
+}
+
+#[test]
+fn master_handoff_refuses_incomplete_routes_or_a_different_sink() {
+    let mut incomplete = neutral_master([1]);
+    incomplete.mixer.sources.pop(); // Direct would unmute the system synth.
+    let mut bus = neutral_master([1]);
+    bus.mixer.tracks.push(track(1, Some(0), &[]));
+    bus.mixer.sources[0].destination = MixerTrackId(1);
+    let mut delayed = neutral_master([1]);
+    let limiter = describe_builtin_insert(InsertId(1), "limiter").unwrap();
+    assert!(limiter.latency_frames > 0);
+    delayed.mixer.tracks[0].inserts.push(limiter);
+    delayed.devices.push(device(1, "limiter", vec![]));
+    let solo = MixSetup::Controlled {
+        mix: neutral_master([1]),
+        controls: MixerControls {
+            soloed_tracks: vec![MASTER],
+            ..MixerControls::default()
+        },
+    };
+    for mix in [
+        MixSetup::Routed(incomplete),
+        MixSetup::Routed(bus),
+        MixSetup::Routed(delayed),
+        solo,
+    ] {
+        let (mut c, _p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: vec![synth(1)],
+                mix,
+                ..EngineState::default()
+            },
+        );
+        let before = (c.state().clone(), c.mix_revision());
+        assert_eq!(
+            c.set_sources_and_mix(edit(vec![1], vec![])),
+            Err(ControlError::Busy)
+        );
+        assert_eq!((c.state().clone(), c.mix_revision()), before);
+    }
+}
+
+#[test]
+fn neutral_master_handoff_waits_for_an_unrelated_route_to_retire() {
+    let mut bus = neutral_master([1]);
+    bus.mixer.tracks.push(track(1, Some(0), &[]));
+    bus.mixer.sources[0].destination = MixerTrackId(1);
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            channels: vec![synth(1)],
+            mix: MixSetup::Routed(bus),
+            ..EngineState::default()
+        },
+    );
+    c.remove_channel(ChannelId(1)).unwrap();
+    c.load_state(EngineState {
+        channels: vec![synth(2)],
+        mix: MixSetup::Routed(neutral_master([2])),
+        ..EngineState::default()
+    })
+    .unwrap();
+    let before = (c.state().clone(), c.mix_revision());
+    assert_eq!(
+        c.set_sources_and_mix(edit(vec![2], vec![])),
+        Err(ControlError::Busy)
+    );
+    assert_eq!((c.state().clone(), c.mix_revision()), before);
+    realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+    c.set_sources_and_mix(edit(vec![2], vec![])).unwrap();
+    realtime_process(&mut p, &mut [0.0; 4 * BLOCK * 2]);
+}
+
+#[test]
+fn neutral_master_handoff_needs_fade_capacity() {
+    let remaining = FADING_CAPACITY - 1;
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            channels: (0..FADING_CAPACITY).map(synth).collect(),
+            mix: MixSetup::Routed(neutral_master(0..FADING_CAPACITY)),
+            ..EngineState::default()
+        },
+    );
+    c.set_sources_and_mix(SourceEdit {
+        mix: MixSetup::Routed(neutral_master([remaining, 1000])),
+        ..edit((0..remaining).collect(), vec![1000])
+    })
+    .unwrap();
+    c.remove_channel(ChannelId(1000)).unwrap();
+    let before = (c.state().clone(), c.mix_revision());
+    assert_eq!(
+        c.set_sources_and_mix(edit(vec![remaining], vec![])),
+        Err(ControlError::Busy)
+    );
+    assert_eq!((c.state().clone(), c.mix_revision()), before);
+    realtime_process(&mut p, &mut [0.0; 4 * BLOCK * 2]);
+    c.set_sources_and_mix(edit(vec![remaining], vec![]))
+        .unwrap();
+    realtime_process(&mut p, &mut [0.0; 4 * BLOCK * 2]);
+}
+
 #[test]
 fn full_fading_room_refuses_until_retirement_under_guard() {
     let state = EngineState {

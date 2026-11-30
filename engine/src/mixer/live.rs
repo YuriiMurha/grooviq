@@ -12,9 +12,9 @@ use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
 use super::runtime::{BYPASS_TABLE_BYTES, PATH_TABLE_BYTES, STEREO_FRAME_BYTES, TRACK_TABLE_BYTES};
 use super::{
-    Budget, InsertBypass, InsertId, InsertIdentity, Mixer, MixerControls, MixerTrackId,
-    PrepareConfig, PreparedInsert, PreparedMixer, Source, SourceBuffers, SourceId, TrackGain,
-    compile,
+    Budget, InsertBypass, InsertId, InsertIdentity, MASTER, Mixer, MixerControls, MixerTrackId,
+    PrepareConfig, PreparedInsert, PreparedMixer, Source, SourceBuffers, SourceId, SystemSource,
+    TrackGain, compile,
 };
 use crate::BLOCK;
 use crate::controller::ControlError;
@@ -304,6 +304,36 @@ impl MixSetup {
         self.routed()
             .is_some_and(|mix| mix.mixer.tracks.iter().any(|t| t.id == track))
     }
+
+    /// Whether the admitted routing and targets are a dry unity sum, once any carried
+    /// fader or gate ramps finish. The caller also checks coverage of the live sources.
+    pub(crate) fn has_neutral_master(&self) -> bool {
+        let Some(mix) = self.routed() else {
+            return false;
+        };
+        let [master] = mix.mixer.tracks.as_slice() else {
+            return false;
+        };
+        master.id == MASTER
+            && master.output.is_none()
+            && master.inserts.is_empty()
+            && mix.devices.is_empty()
+            && mix.mixer.sends.is_empty()
+            && mix.mixer.sidechains.is_empty()
+            && mix
+                .mixer
+                .sources
+                .iter()
+                .all(|source| source.destination == MASTER)
+            && [SystemSource::Tone, SystemSource::Synth]
+                .into_iter()
+                .all(|id| self.destination(SourceId::System(id)) == Some(MASTER))
+            && mix
+                .gains
+                .iter()
+                .all(|g| g.track == MASTER && g.left == 1.0 && g.right == 1.0)
+            && !matches!(self, Self::Controlled { controls, .. } if *controls != MixerControls::default())
+    }
 }
 
 fn budget() -> Budget {
@@ -335,7 +365,8 @@ pub(crate) struct MixInstall {
     pub(crate) revision: u64,
     pub(crate) live: Option<Box<LiveMix>>,
     pub(crate) changes: MixChanges,
-    pub(crate) installed: bool,
+    /// Start of the block that accepted this install, for control-side ramp checks.
+    pub(crate) installed_at: Option<u64>,
 }
 
 /// Prepares `setup` for `rate`, off-thread, plus one engine-owned source per channel
@@ -663,10 +694,10 @@ mod tests {
                 revision,
                 live: Some(master_fader(&memory, target)),
                 changes: MixChanges::default(),
-                installed: false,
+                installed_at: None,
             };
-            graph.install_mix(&mut candidate);
-            candidate.installed
+            graph.install_mix(&mut candidate, 0);
+            candidate.installed_at.is_some()
         };
         let [mut left, mut right, mut dry_left, mut dry_right] = [[0.0; BLOCK]; 4];
         for graph in [&mut edited, &mut reference] {
@@ -726,10 +757,10 @@ mod tests {
                 revision,
                 changes: MixChanges::default(),
                 live: prepare(&setup, FADER_RATE, std::iter::empty(), &memory).unwrap(),
-                installed: false,
+                installed_at: None,
             };
-            graph.install_mix(&mut update);
-            update.installed
+            graph.install_mix(&mut update, 0);
+            update.installed_at.is_some()
         };
         let [mut left, mut right, mut expected_l, mut expected_r] = [[0.0; BLOCK]; 4];
         for graph in [&mut graph, &mut reference] {
@@ -875,10 +906,10 @@ mod tests {
             revision: 1,
             live: Some(candidate),
             changes: plan(&before, &after, &memory).unwrap(),
-            installed: false,
+            installed_at: None,
         };
-        graph.install_mix(&mut install);
-        assert!(install.installed);
+        graph.install_mix(&mut install, 0);
+        assert_eq!(install.installed_at, Some(0));
         assert_eq!(graph.render(&mut left, &mut right, &[]), (0, true));
         assert_eq!(
             right, [0.0; BLOCK],
