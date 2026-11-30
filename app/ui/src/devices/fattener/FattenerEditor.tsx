@@ -14,7 +14,8 @@ type Props = {
   pending?: boolean;
   sampleRate?: number;
   meters?: ReactNode;
-  onCommitBank: (bank: FattenerBank) => void;
+  /** Resolve whether the checked host accepted the edit. Keep pending true until readback settles. */
+  onCommitBank: (bank: FattenerBank) => Promise<boolean>;
   onApplyPreset: (preset: string) => void;
   onActiveChange?: (active: boolean) => void;
 };
@@ -26,7 +27,7 @@ const signedPercent = (value: number) => `${Math.round(value * 100) > 0 ? "+" : 
 /** A controlled editor. Gestures preview locally and submit one full bank to the guarded host. */
 export function FattenerEditor({ detail, trackName, pending = false, sampleRate, meters, onCommitBank, onApplyPreset, onActiveChange }: Props) {
   const { active, params, preset, factoryPresets } = detail;
-  const { bank, control, cancel } = useFattenerMacros(detail, fattenerBank(params), pending, onCommitBank);
+  const { bank, control, cancel, locked } = useFattenerMacros(detail, fattenerBank(params), pending, onCommitBank);
   const options = factoryPresets.map((name) => ({ id: name, name }));
   const actions = (
     <>
@@ -37,7 +38,7 @@ export function FattenerEditor({ detail, trackName, pending = false, sampleRate,
           role="switch"
           aria-label="Fattener enabled"
           aria-checked={active}
-          disabled={pending}
+          disabled={locked}
           onClick={() => { cancel(); onActiveChange(!active); }}
         >
           {active ? "On" : "Bypassed"}
@@ -48,9 +49,9 @@ export function FattenerEditor({ detail, trackName, pending = false, sampleRate,
         value={preset}
         options={options}
         placeholder={options.length ? "Choose preset…" : "No factory presets"}
-        disabled={pending || options.length === 0}
+        disabled={locked || options.length === 0}
         onCommit={(name) => {
-          if (pending) return;
+          if (locked) return;
           cancel();
           onApplyPreset(name);
         }}
@@ -74,20 +75,14 @@ export function FattenerEditor({ detail, trackName, pending = false, sampleRate,
         <div
           className="fattener-macros"
           role="group"
-          aria-disabled={pending || undefined}
+          aria-disabled={locked || undefined}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) cancel();
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && cancel()) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
-          }}
         >
-          <Knob id="amount" param={FATTENER_RANGES[0]} value={bank[0]} label="Amount" name="Amount"
+          <Knob id={FATTENER_RANGES[0].id} param={FATTENER_RANGES[0]} value={bank[0]} label="Amount" name="Amount"
             size={48} control={control(0)} format={percent} does="Adds drive and compression and blends in the processed signal." />
-          <Knob id="colour" param={FATTENER_RANGES[1]} value={bank[1]} label="Colour" name="Colour"
+          <Knob id={FATTENER_RANGES[1].id} param={FATTENER_RANGES[1]} value={bank[1]} label="Colour" name="Colour"
             size={48} control={control(1)} format={signedPercent} does="Tilts toward lows or highs before saturation." />
         </div>
       </InsertEditorSection>

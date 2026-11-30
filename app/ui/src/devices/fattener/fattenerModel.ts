@@ -1,12 +1,13 @@
 import { quantize, type ParamRange } from "../controls/paramDrag";
 
 export type FattenerBank = readonly [amount: number, colour: number];
+type FattenerParam = ParamRange & { id: string };
 
 // Index order and neutral values match dsp/src/fattener.rs.
 export const FATTENER_RANGES = [
-  { min: 0, max: 1, default: 0, curve: "lin", stepped: false },
-  { min: -1, max: 1, default: 0, curve: "lin", stepped: false },
-] as const satisfies readonly [ParamRange, ParamRange];
+  { id: "amount", min: 0, max: 1, default: 0, curve: "lin", stepped: false },
+  { id: "colour", min: -1, max: 1, default: 0, curve: "lin", stepped: false },
+] as const satisfies readonly [FattenerParam, FattenerParam];
 
 export const TILT_HZ = 700;
 

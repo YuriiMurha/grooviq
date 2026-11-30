@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fattenerBank, tiltDecibels } from "./fattenerModel";
+import { readFileSync } from "node:fs";
+import { FATTENER_RANGES, fattenerBank, tiltDecibels } from "./fattenerModel";
 
 // Fourier magnitude of the DSP recurrence's linear impulse, with the nonlinear stages omitted.
 function impulseResponse(frequency: number, sampleRate: number, amount: number, colour: number) {
@@ -46,6 +47,13 @@ describe("Fattener tilt preview", () => {
 });
 
 describe("Fattener parameter bank", () => {
+  it("matches the Rust-pinned insert IDs, ranges, defaults and step modes", () => {
+    const contract = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/effect-params.json", import.meta.url), "utf8"));
+    expect(FATTENER_RANGES.map(({ id, min, max, default: initial, stepped }) => (
+      { id, min, max, default: initial, stepped }
+    ))).toEqual(contract.fattener);
+  });
+
   it("shows neutral defaults for an empty bank", () => {
     expect(fattenerBank([])).toEqual([0, 0]);
   });

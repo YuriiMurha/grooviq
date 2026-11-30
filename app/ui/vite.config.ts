@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => ({
     emptyOutDir: true,
     assetsInlineLimit: 0,
     // Test and reference pages stay out of the app's production build.
-    rollupOptions: mode === "production" ? {} : { input: { main: "index.html", bench: "bench/roll.html", mixer: "mixer-fixture.html", gallery: "gallery/index.html" } },
+    rollupOptions: mode === "production" ? {} : { input: { main: "index.html", bench: "bench/roll.html", mixer: "mixer-fixture.html", fattener: "src/devices/fattener/fixture.html", gallery: "gallery/index.html" } },
   },
   test: {
     // Plain logic runs in Node; anything that renders React runs in jsdom.
