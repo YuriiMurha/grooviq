@@ -3,7 +3,7 @@ use grooviq_project::{
     AudioAsset, Clip, ClipContent, Loaded, PlayMode, PlaylistTrack, Project, SampleFile, SampleRef,
     arrangement_edit::ArrangementEdit,
     engine_state,
-    mixer::{Assignment, Level, Mixer, Mode, Send, SourceKey, Tap, Track},
+    mixer::{Assignment, Level, Mixer, Mode, Send, SidechainKey, SourceKey, Tap, Track},
     mixer_edit::{CreatedId, IdRef, MixerEdit as Op},
     session::Session,
 };
@@ -73,7 +73,7 @@ fn routed_state_keeps_source_namespaces_and_expands_master_defaults() {
         ..Mixer::default()
     };
     let state = engine_state(&project, &HashMap::new()).unwrap();
-    let live::MixSetup::Routed(mix) = state.mix else {
+    let live::MixSetup::Controlled { mix, .. } = state.mix else {
         panic!("routed input rendered in LegacyDirect");
     };
     let routes: HashMap<_, _> = mix
@@ -210,7 +210,7 @@ fn one_slot_publishes_new_playlist_source_with_its_mixer_route() {
     };
     let mut ctl = c.lock().unwrap();
     assert!(ctl.send(engine::Command::Stop).is_err());
-    let live::MixSetup::Routed(mix) = &ctl.state().mix else {
+    let live::MixSetup::Controlled { mix, .. } = &ctl.state().mix else {
         panic!("dry mix")
     };
     assert!(mix.mixer.sources.contains(&live::Source {
@@ -539,7 +539,7 @@ fn routed_bus_mix_is_installed_from_save_and_recovery() {
     );
     let stored_mix = session.project().mixer.clone();
     let live_mix = ctl.lock().unwrap().state().mix.clone();
-    assert!(matches!(live_mix, live::MixSetup::Routed(_)));
+    assert!(matches!(live_mix, live::MixSetup::Controlled { .. }));
 
     let job = session.begin_save(Some(&path)).unwrap();
     let result = job.write(&dir.path().join("backups"));
@@ -800,7 +800,7 @@ fn a_held_instrument_survives_routing_and_another_source_addition() {
     {
         let ctl = c.lock().unwrap();
         assert_eq!(ctl.channel_instance(engine::ChannelId(channel)), instance);
-        let live::MixSetup::Routed(mix) = &ctl.state().mix else {
+        let live::MixSetup::Controlled { mix, .. } = &ctl.state().mix else {
             panic!("dry mix")
         };
         assert!(mix.mixer.sources.contains(&live::Source {
@@ -1058,18 +1058,28 @@ fn deleting_pattern_drops_redo_for_routes_to_a_discarded_playlist_track() {
 }
 
 #[test]
-fn mixer_mute_and_solo_each_refuse_compile_and_save() {
-    for (mute, solo) in [(true, false), (false, true)] {
-        let mut project = Project::new();
-        project.mixer.mode = Mode::Routed;
-        project.mixer.tracks[0].mute = mute;
-        project.mixer.tracks[0].solo = solo;
-        let samples = HashMap::new();
-        assert!(matches!(
-            engine_state(&project, &samples),
-            Err(grooviq_project::mixer::MixerError::UnsupportedTrackControls(0))
-        ));
-        assert!(grooviq_project::validate_save(&project, &HashMap::new()).is_err());
+fn mixer_controls_master_mute_and_solo_compile_and_save() {
+    let (controller, _processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(controller)));
+    for op in [
+        Op::SetTrackMute {
+            track: IdRef::Id(0),
+            mute: true,
+        },
+        Op::SetTrackSolo {
+            track: IdRef::Id(0),
+            solo: true,
+        },
+    ] {
+        mixer(&mut session, vec![op]);
+        let project = session.project();
+        assert_eq!(project.mixer.mode, Mode::Routed);
+        assert!(engine_state(project, &HashMap::new()).is_ok());
+        grooviq_project::validate_save(project, &HashMap::new()).unwrap();
+        history(&mut session, true);
+        assert_eq!(session.project().mixer.mode, Mode::LegacyDirect);
     }
 }
 
@@ -1153,8 +1163,12 @@ fn configure_chain(session: &mut Session) {
                 track: IdRef::Created(1),
                 index: 0,
                 device: "comp".into(),
-                params: COMP_PARAMS.to_vec(),
-                preset: None,
+                params: {
+                    let mut saved = COMP_PARAMS;
+                    saved[7] = 0.0;
+                    saved.to_vec()
+                },
+                preset: Some("Saved compressor settings".into()),
             },
             Op::CreateSend {
                 from: IdRef::Created(0),
@@ -1421,7 +1435,8 @@ fn a_handwritten_v4_file_opens_only_at_a_supported_rate() {
                 "id": 0, "name": "Main", "level": {"db": -2.5}, "pan": -0.25,
                 "inserts": [{
                     "id": 8, "device": "bitcrusher", "seed": "18446744073709551614",
-                    "params": [4.0, 11.0, 0.35, 0.4, 1.0, 0.8]
+                    "params": [4.0, 11.0, 0.35, 0.4, 1.0, 0.8],
+                    "bypass": true
                 }]
             }],
             "nextTrackId": 1, "nextInsertId": 9, "nextSendId": 1
@@ -1442,6 +1457,7 @@ fn a_handwritten_v4_file_opens_only_at_a_supported_rate() {
     let mut native = Session::new(Arc::new(Mutex::new(c)));
     open(&mut native).unwrap();
     let v = native.mixer_view();
+    assert!(v.mixer.tracks[0].inserts[0].bypass);
     assert_eq!(v.mixer.tracks[0].inserts[0].seed, u64::MAX - 1);
     assert_eq!(v.mixer.tracks[0].inserts[0].params, BIT_PARAMS);
     let mut changed_params = BIT_PARAMS;
@@ -1630,4 +1646,364 @@ fn reverb_seeds_survive_insert_undo_redo_and_exact_reopen_export() {
         export(&session, "after.wav") == before,
         "reopened export bytes differ"
     );
+}
+
+const KEY_PRE: SidechainKey = SidechainKey {
+    from: 2,
+    to: 1,
+    tap: Tap::Pre,
+};
+const KEY_POST: SidechainKey = SidechainKey {
+    tap: Tap::Post,
+    ..KEY_PRE
+};
+
+fn assign_key(key: SidechainKey, previous: Option<SidechainKey>) -> Op {
+    Op::SetSidechain {
+        previous,
+        from: IdRef::Id(key.from),
+        to: IdRef::Id(key.to),
+        tap: key.tap,
+    }
+}
+
+fn mute_key(sidechain: SidechainKey, muted: bool) -> Op {
+    Op::SetSidechainMute { sidechain, muted }
+}
+
+fn detector_fixture() -> Loaded {
+    let mut loaded = audio_fixture(true);
+    let mut key = loaded.project.arrangement.clips[0].clone();
+    key.id = 6;
+    key.track = 3;
+    loaded.project.next_id = 7;
+    loaded.project.arrangement.clips.push(key);
+    loaded
+}
+
+fn configure_detector(session: &mut Session) -> Vec<f32> {
+    let mut saved_bank = COMP_PARAMS;
+    saved_bank[7] = 0.0;
+    mixer(
+        session,
+        vec![
+            Op::CreateTrack {
+                name: "Program".into(),
+                output: IdRef::Id(0),
+            },
+            Op::CreateTrack {
+                name: "Key".into(),
+                output: IdRef::Id(0),
+            },
+            Op::Assign {
+                source: SourceKey::AudioTrack(2),
+                destination: IdRef::Created(0),
+            },
+            Op::Assign {
+                source: SourceKey::AudioTrack(3),
+                destination: IdRef::Created(1),
+            },
+            Op::SetFader {
+                track: IdRef::Created(1),
+                level: Level::Db(-6.0),
+                pan: 1.0,
+            },
+            Op::AddInsert {
+                track: IdRef::Created(0),
+                index: 0,
+                device: "comp".into(),
+                params: saved_bank.to_vec(),
+                preset: Some("Saved settings".into()),
+            },
+        ],
+    );
+    sound(session)
+}
+
+fn left_rms(pcm: &[f32]) -> f32 {
+    let tail = &pcm[pcm.len() / 2..];
+    let mean = tail.iter().step_by(2).map(|v| v * v).sum::<f32>() / (tail.len() / 2) as f32;
+    mean.sqrt()
+}
+
+#[test]
+fn compressor_key_pcm_follows_individual_feeds_and_restores_the_saved_bank() {
+    let (controller, _processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(controller)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("detector.grooviq");
+    let loaded = detector_fixture();
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session.open(&path, loaded, decoded).unwrap();
+    let self_keyed = configure_detector(&mut session);
+    let saved = session.project().mixer.tracks[1].inserts[0].clone();
+    // Insert the feeds in reverse key order to exercise sorting independently of row order.
+    mixer(
+        &mut session,
+        vec![assign_key(KEY_POST, None), assign_key(KEY_PRE, None)],
+    );
+    let default_on = sound(&session);
+    let default_rms = left_rms(&default_on);
+    let self_rms = left_rms(&self_keyed);
+    assert!(
+        default_rms < 0.8 * self_rms,
+        "two assigned taps ({default_rms}) should compress harder than the program alone ({self_rms})"
+    );
+
+    mixer(
+        &mut session,
+        vec![Op::SetTrackMute {
+            track: IdRef::Id(2),
+            mute: true,
+        }],
+    );
+    let source_muted = sound(&session);
+    // The key's audible output was hard right. Both taps must still key the compressor.
+    assert!(
+        default_on
+            .iter()
+            .step_by(2)
+            .eq(source_muted.iter().step_by(2))
+    );
+    assert_ne!(default_on, source_muted);
+    mixer(
+        &mut session,
+        vec![
+            Op::SetTrackMute {
+                track: IdRef::Id(2),
+                mute: false,
+            },
+            Op::SetTrackSolo {
+                track: IdRef::Id(1),
+                solo: true,
+            },
+        ],
+    );
+    assert_eq!(sound(&session), source_muted);
+
+    mixer(&mut session, vec![mute_key(KEY_PRE, true)]);
+    let post_only = sound(&session);
+    mixer(
+        &mut session,
+        vec![mute_key(KEY_PRE, false), mute_key(KEY_POST, true)],
+    );
+    let pre_only = sound(&session);
+    mixer(&mut session, vec![mute_key(KEY_PRE, true)]);
+    let connected_silence = sound(&session);
+    assert!(left_rms(&source_muted) < left_rms(&pre_only));
+    assert!(left_rms(&pre_only) < 0.8 * left_rms(&post_only));
+    assert!(0.5 * left_rms(&connected_silence) > left_rms(&post_only));
+    assert!(0.5 * left_rms(&connected_silence) > left_rms(&self_keyed));
+
+    mixer(
+        &mut session,
+        vec![mute_key(KEY_PRE, false), mute_key(KEY_POST, false)],
+    );
+    assert_eq!(sound(&session), source_muted);
+    mixer(
+        &mut session,
+        vec![Op::SetInsertBypass {
+            insert: IdRef::Id(1),
+            bypass: true,
+        }],
+    );
+    assert_eq!(sound(&session), connected_silence);
+    history(&mut session, true);
+    assert_eq!(sound(&session), source_muted);
+    assert_eq!(session.project().mixer.tracks[1].inserts[0], saved);
+
+    mixer(&mut session, vec![mute_key(KEY_PRE, true)]);
+    assert_eq!(sound(&session), post_only);
+    let stored = session.project().mixer.clone();
+    let job = session.begin_save(Some(&path)).unwrap();
+    let written = job.write(&dir.path().join("backups"));
+    session.end_save(&job, written).unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_reader(zip.by_name("project.json").unwrap()).unwrap();
+    assert_eq!(
+        json["mixer"]["sidechains"],
+        serde_json::json!([
+            {"from": 2, "to": 1, "tap": "post"},
+            {"from": 2, "to": 1, "tap": "pre", "muted": true},
+        ])
+    );
+    drop(zip);
+    let loaded = grooviq_project::load(&path).unwrap();
+    assert_eq!(loaded.project.mixer, stored);
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session.open(&path, loaded, decoded).unwrap();
+    assert_eq!(sound(&session), post_only);
+
+    let root = dir.path().join("recovery");
+    let (recovery, _) = grooviq_project::recovery::RecoveryDir::start(&root).unwrap();
+    recovery
+        .write_autosave(session.project(), &job.samples, Some(&path))
+        .unwrap();
+    drop(recovery);
+    let (_recovery, entries) = grooviq_project::recovery::RecoveryDir::start(&root).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("expected one recovery file")
+    };
+    let loaded = grooviq_project::load(&entry.file).unwrap();
+    assert_eq!(loaded.project.mixer, stored);
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session
+        .open_recovered(entry.original.as_deref(), loaded, decoded, Instant::now())
+        .unwrap();
+    assert_eq!(sound(&session), post_only);
+
+    mixer(
+        &mut session,
+        vec![
+            Op::DeleteSidechain {
+                sidechain: KEY_POST,
+            },
+            Op::DeleteSidechain { sidechain: KEY_PRE },
+            Op::SetTrackSolo {
+                track: IdRef::Id(1),
+                solo: false,
+            },
+        ],
+    );
+    assert_eq!(sound(&session), self_keyed);
+    assert_eq!(session.project().mixer.tracks[1].inserts[0], saved);
+}
+
+#[test]
+fn stamped_detector_history_and_refusals_use_the_complete_key() {
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(controller));
+    let mut session = Session::new(controller.clone());
+    let loaded = detector_fixture();
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session
+        .open("detector.grooviq".as_ref(), loaded, decoded)
+        .unwrap();
+    configure_detector(&mut session);
+    mixer(&mut session, vec![assign_key(KEY_PRE, None)]);
+    let unmuted = session.mixer_view();
+    let history_before_mute = session.history_usage().0;
+    let muted = mixer(&mut session, vec![mute_key(KEY_PRE, true)]).state;
+    assert!(muted.mixer.sidechains[0].muted);
+    assert_eq!(session.history_usage().0, history_before_mute + 1);
+    assert_eq!(muted.revision, unmuted.revision + 1);
+
+    let assert_refused = |session: &mut Session, stamp: (u64, u64), ops| {
+        let before = (
+            session.mixer_view(),
+            session.history_usage(),
+            session.view(),
+        );
+        let engine_before = {
+            let ctl = controller.lock().unwrap();
+            (ctl.mix_revision(), ctl.state().clone())
+        };
+        session
+            .edit_mixer(stamp.0, stamp.1, ops, Instant::now())
+            .unwrap_err();
+        assert_eq!(
+            (
+                session.mixer_view(),
+                session.history_usage(),
+                session.view()
+            ),
+            before
+        );
+        let ctl = controller.lock().unwrap();
+        assert_eq!((ctl.mix_revision(), ctl.state().clone()), engine_before);
+    };
+    assert_refused(
+        &mut session,
+        (unmuted.generation, unmuted.revision),
+        vec![mute_key(KEY_PRE, false)],
+    );
+    let stamp = session.mixer_stamp();
+    assert_refused(&mut session, stamp, vec![mute_key(KEY_POST, false)]);
+    let wrong_insert = SidechainKey { to: 2, ..KEY_PRE };
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![Op::DeleteSidechain {
+            sidechain: wrong_insert,
+        }],
+    );
+    let wrong_source = SidechainKey { from: 1, ..KEY_PRE };
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![assign_key(KEY_POST, Some(wrong_source))],
+    );
+    while controller
+        .lock()
+        .unwrap()
+        .send(engine::Command::Stop)
+        .is_ok()
+    {}
+    assert_refused(&mut session, stamp, vec![mute_key(KEY_PRE, false)]);
+    processor.process(&mut [0.0; 128], 2);
+
+    // Even the only, muted detector edge still prevents the reverse main route.
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![Op::SetOutput {
+            track: IdRef::Id(1),
+            output: IdRef::Id(2),
+        }],
+    );
+    let cyclic_key = SidechainKey { from: 0, ..KEY_PRE };
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![assign_key(cyclic_key, Some(KEY_PRE))],
+    );
+
+    let no_op = mixer(&mut session, vec![assign_key(KEY_PRE, Some(KEY_PRE))]);
+    assert!(!no_op.changed);
+    assert_eq!(no_op.state, muted);
+    history(&mut session, true);
+    assert_eq!(session.project().mixer, unmuted.mixer);
+    history(&mut session, false);
+    assert_eq!(session.project().mixer, muted.mixer);
+
+    let retargeted = mixer(&mut session, vec![assign_key(KEY_POST, Some(KEY_PRE))]).state;
+    assert_eq!(retargeted.mixer.sidechains[0].key(), KEY_POST);
+    assert!(retargeted.mixer.sidechains[0].muted);
+    let stamp = session.mixer_stamp();
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![Op::DeleteSidechain { sidechain: KEY_PRE }],
+    );
+    history(&mut session, true);
+    assert_eq!(session.project().mixer, muted.mixer);
+    history(&mut session, false);
+    assert_eq!(session.project().mixer, retargeted.mixer);
+
+    mixer(&mut session, vec![assign_key(KEY_PRE, None)]);
+    let stamp = session.mixer_stamp();
+    assert_refused(
+        &mut session,
+        stamp,
+        vec![assign_key(KEY_PRE, Some(KEY_POST))],
+    );
+    mixer(
+        &mut session,
+        vec![Op::DeleteSidechain {
+            sidechain: KEY_POST,
+        }],
+    );
+    let rows = &session.project().mixer.sidechains;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key(), KEY_PRE);
+    assert!(!rows[0].muted);
+    history(&mut session, true);
+    let rows = &session.project().mixer.sidechains;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.key() == KEY_POST && row.muted));
 }

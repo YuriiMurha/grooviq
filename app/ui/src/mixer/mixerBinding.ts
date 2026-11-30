@@ -1,6 +1,6 @@
 import type { ArrangementStamp } from "../api/arrangement";
 import type { MixerEdit, MixerInsertTarget, MixerSend as WireSend, MixerSnapshot, MixerSourceKey, MixerTrack as WireTrack } from "../api/mixer";
-import { LEVEL, unsupportedReason, type MixerCommand, type MixerMaster, type MixerOption, type MixerProps, type MixerTrack, type ParamTarget } from "./mixerModel";
+import { LEVEL, unsupportedReason, type DetectorFeedKey, type MixerCommand, type MixerDetector, type MixerMaster, type MixerOption, type MixerProps, type MixerTrack, type ParamTarget } from "./mixerModel";
 
 export type MixerIntent =
   | { kind: "edit"; stamp: ArrangementStamp; edit: MixerEdit }
@@ -28,6 +28,7 @@ export type MixerBinding = Readonly<{
 }>;
 
 type RouteChoices = Pick<MixerTrack, "outputs" | "sendDestinations">;
+type WireSidechain = MixerSnapshot["mixer"]["sidechains"][number];
 const NO_ROUTES: RouteChoices = { outputs: [], sendDestinations: [] };
 const MASTER_ID = 0;
 // Keep a window and its pinned strips warm without retaining a row for every strip scrolled past.
@@ -57,12 +58,12 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
 
   const tracksByNode = new Map<string, WireTrack>();
   const trackChoices = new Map<number, MixerOption>();
-  const slotsById = new Map<string, { track: number; insert: number; index: number }>();
+  const slotsById = new Map<string, { track: number; insert: number; index: number; device: string }>();
   for (const track of snapshot.mixer.tracks) {
     const id = trackKey(track.id);
     tracksByNode.set(id, track);
     trackChoices.set(track.id, { id, name: track.name });
-    track.inserts.forEach(({ id }, index) => slotsById.set(slotKey(id), { track: track.id, insert: id, index }));
+    track.inserts.forEach(({ id, device }, index) => slotsById.set(slotKey(id), { track: track.id, insert: id, index, device }));
   }
 
   const sendsById = new Map<string, WireSend>();
@@ -96,8 +97,17 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
 
   const effects = snapshot.effects.map((id) => ({ id, name: effectLabel(id) }));
   const effectNames = new Map(effects.map(({ id, name }) => [id, name]));
+  const detectorEffects = new Set(snapshot.detectorEffects);
+  const sidechainsByInsert = new Map<number, WireSidechain[]>();
+  for (const feed of snapshot.mixer.sidechains) {
+    const group = sidechainsByInsert.get(feed.to);
+    if (group) group.push(feed);
+    else sidechainsByInsert.set(feed.to, [feed]);
+  }
   const routes = snapshot.routeInputs && new Map(snapshot.routeInputs.map((row) => [row.track, row]));
   const routesCache = new Map<number, RouteChoices>();
+  let successors: Map<number, number[]> | undefined;
+  let lastDetectorChoices: { destination: number; options: MixerOption[] } | undefined;
 
   function routeChoices(track: WireTrack): RouteChoices {
     if (track.id === MASTER_ID || routes === null) return NO_ROUTES;
@@ -138,6 +148,49 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
     return choices;
   }
 
+  function detectorChoices(destination: number): readonly MixerOption[] {
+    if (routes === null) return [];
+    if (lastDetectorChoices?.destination === destination) return lastDetectorChoices.options;
+    if (!successors) {
+      successors = new Map();
+      for (const row of routes.values()) {
+        for (const source of row.from) {
+          const group = successors.get(source);
+          if (group) group.push(row.track);
+          else successors.set(source, [row.track]);
+        }
+      }
+    }
+    // Adding an incoming feed is unsafe when its source is downstream of the insert.
+    const blocked = new Set([MASTER_ID, destination]);
+    const pending = [destination];
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      for (const next of successors.get(id) ?? []) {
+        if (blocked.has(next)) continue;
+        blocked.add(next);
+        pending.push(next);
+      }
+    }
+    const options = [...trackChoices].filter(([id]) => !blocked.has(id)).map(([, choice]) => choice);
+    lastDetectorChoices = { destination, options };
+    return options;
+  }
+
+  function projectDetector(track: number, insert: number, device: string): MixerDetector | undefined {
+    const canAssign = detectorEffects.has(device);
+    const feeds = sidechainsByInsert.get(insert);
+    if (!canAssign && !feeds?.length) return undefined;
+    return {
+      get options() { return canAssign ? detectorChoices(track) : []; },
+      feeds: (feeds ?? []).map(({ from, tap, muted }) => ({
+        sourceId: trackKey(from),
+        sourceName: trackChoices.get(from)?.name ?? `Track ${from}`,
+        pre: tap === "pre",
+        muted: muted ?? false,
+      })),
+    };
+  }
+
   function projectTrack(track: WireTrack): MixerTrack {
     return {
       id: trackKey(track.id),
@@ -154,6 +207,7 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
         id: slotKey(insert.id),
         name: effectNames.get(insert.device) ?? effectLabel(insert.device),
         active: !insert.bypass,
+        detector: projectDetector(track.id, insert.id, insert.device),
       })),
       sends: (sendsBySource.get(track.id) ?? []).map((send) => ({
         id: sendKey(send.id),
@@ -178,14 +232,16 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
       nodeId,
       message: unsupportedReason(snapshot.unsupported, command.type) ?? "This mixer control is unavailable.",
     });
+    const blocked = unsupportedReason(snapshot.unsupported, command.type) !== undefined;
 
     switch (command.type) {
       case "select":
       case "clearClip":
         return { kind: command.type, nodeId };
       case "mute":
+        return blocked ? unavailable() : edit({ kind: "setTrackMute", track: track.id, mute: command.on });
       case "solo":
-        return unavailable();
+        return blocked ? unavailable() : edit({ kind: "setTrackSolo", track: track.id, solo: command.on });
       case "param": {
         const { target, value } = command;
         if (!Number.isFinite(value)) return refused("The mixer value must be finite.");
@@ -223,12 +279,43 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
       case "removeInsert":
       case "setInsertActive":
       case "setDetector":
+      case "setDetectorMuted":
       case "moveInsert": {
         const slot = slotsById.get(command.slotId);
         if (slot?.track !== track.id) return refused("This insert is no longer on the mixer track.");
         if (command.type === "openInsert") return { kind: "openInsert", target: { ...stamp, track: track.id, insert: slot.insert } };
         if (command.type === "removeInsert") return edit({ kind: "removeInsert", track: track.id, insert: slot.insert });
-        if (command.type === "setInsertActive" || command.type === "setDetector") return unavailable();
+        if (command.type === "setInsertActive") {
+          return blocked ? unavailable() : edit({ kind: "setInsertBypass", track: track.id, insert: slot.insert, bypass: !command.active });
+        }
+        if (command.type === "setDetector" || command.type === "setDetectorMuted") {
+          if (blocked) return unavailable();
+          const feeds = sidechainsByInsert.get(slot.insert) ?? [];
+          const findFeed = ({ sourceId, pre }: DetectorFeedKey) =>
+            feeds.find(({ from, tap }) => trackKey(from) === sourceId && (tap === "pre") === pre);
+          const target = { track: track.id, insert: slot.insert };
+          if (command.type === "setDetectorMuted") {
+            const feed = findFeed(command);
+            if (!feed) return refused("This sidechain feed is no longer assigned.");
+            return edit({ kind: "setSidechainMute", ...target, from: feed.from, tap: feed.tap, muted: command.muted });
+          }
+          const prior = command.previous ? findFeed(command.previous) : undefined;
+          if (command.previous && !prior) return refused("This sidechain feed is no longer assigned.");
+          const previous = prior ? { from: prior.from, tap: prior.tap } : null;
+          if (command.sourceId === null) {
+            return previous ? edit({ kind: "setSidechain", ...target, previous, from: null }) : { kind: "ignore" };
+          }
+          const from = tracksByNode.get(command.sourceId)?.id;
+          if (from === undefined || !detectorEffects.has(slot.device)
+            || !detectorChoices(track.id).some(({ id }) => id === command.sourceId)) {
+            return refused("This mixer track cannot feed that sidechain.");
+          }
+          if (previous?.from === from) return { kind: "ignore" };
+          if (feeds.some((feed) => feed.from === from && feed.tap === (previous?.tap ?? "post"))) {
+            return refused("This sidechain feed is already assigned.");
+          }
+          return edit({ kind: "setSidechain", ...target, previous, from });
+        }
 
         let index = track.inserts.length - 1;
         if (command.beforeSlotId !== null) {

@@ -3,7 +3,7 @@
 use crate::Project;
 use crate::mixer::{Level, MixerError, Mode, SourceKey, Tap};
 use grooviq_engine::mixer as engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn tap(tap: Tap) -> engine::Tap {
     match tap {
@@ -19,18 +19,19 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
     if mixer.mode == Mode::LegacyDirect {
         return Ok(engine::MixSetup::LegacyDirect);
     }
-    for track in &mixer.tracks {
-        if track.mute || track.solo {
-            return Err(MixerError::UnsupportedTrackControls(track.id));
-        }
-        if let Some(insert) = track.inserts.iter().find(|i| i.bypass) {
-            return Err(MixerError::UnsupportedBypass(insert.id));
-        }
-    }
+    let assigned_detectors: HashSet<_> = mixer.sidechains.iter().map(|s| s.to).collect();
+    let mut controls = engine::MixerControls::default();
     let mut tracks = Vec::with_capacity(mixer.tracks.len());
     let mut gains = Vec::with_capacity(mixer.tracks.len());
     let mut devices = Vec::new();
     for track in &mixer.tracks {
+        let id = engine::MixerTrackId(track.id.into());
+        if track.mute {
+            controls.muted_tracks.push(id);
+        }
+        if track.solo {
+            controls.soloed_tracks.push(id);
+        }
         let mut inserts = Vec::with_capacity(track.inserts.len());
         for insert in &track.inserts {
             let id = engine::InsertId(insert.id.into());
@@ -38,14 +39,26 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
                 engine::describe_builtin_insert(id, &insert.device)
                     .ok_or(MixerError::UnsupportedInsert(insert.id))?,
             );
+            let mut params = insert.params.clone();
+            if assigned_detectors.contains(&insert.id)
+                && let Some(index) = grooviq_dsp::param_ids(&insert.device)
+                    .and_then(|ids| ids.iter().position(|&id| id == "external_sidechain"))
+            {
+                // A connected but muted detector receives silence. Keep it in external mode
+                // and leave the user's stored bank available if they remove the route.
+                params[index] = 1.0;
+            }
             devices.push(engine::InsertDevice {
                 insert: id,
                 kind: insert.device.clone(),
                 seed: insert.seed,
-                params: insert.params.clone(),
+                params,
+            });
+            controls.bypass.push(engine::InsertBypass {
+                insert: id,
+                bypassed: insert.bypass,
             });
         }
-        let id = engine::MixerTrackId(track.id.into());
         tracks.push(engine::Track {
             id,
             output: track.output.map(|id| engine::MixerTrackId(id.into())),
@@ -81,12 +94,24 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
     let sidechains = mixer
         .sidechains
         .iter()
-        .map(|s| engine::Sidechain {
-            from: engine::MixerTrackId(s.from.into()),
-            to: engine::InsertId(s.to.into()),
-            tap: tap(s.tap),
+        .map(|s| {
+            let from = engine::MixerTrackId(s.from.into());
+            let to = engine::InsertId(s.to.into());
+            let tap = tap(s.tap);
+            if s.muted {
+                controls.muted_detectors.push(engine::DetectorFeed {
+                    from,
+                    insert: to,
+                    tap,
+                });
+            }
+            engine::Sidechain { from, to, tap }
         })
         .collect();
+    controls.muted_tracks.sort_unstable();
+    controls.soloed_tracks.sort_unstable();
+    controls.muted_detectors.sort_unstable();
+    controls.bypass.sort_unstable_by_key(|target| target.insert);
 
     let assigned: HashMap<_, _> = mixer
         .sources
@@ -110,16 +135,19 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
             destination: engine::MASTER,
         }),
     );
-    let mix = engine::MixSetup::Routed(engine::RoutedMix {
-        mixer: engine::Mixer {
-            tracks,
-            sends,
-            sidechains,
-            sources,
+    let mix = engine::MixSetup::Controlled {
+        mix: engine::RoutedMix {
+            mixer: engine::Mixer {
+                tracks,
+                sends,
+                sidechains,
+                sources,
+            },
+            gains,
+            devices,
         },
-        gains,
-        devices,
-    });
+        controls,
+    };
     mix.validate_for_channels(
         project
             .channels

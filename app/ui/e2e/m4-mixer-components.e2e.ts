@@ -187,9 +187,12 @@ test("inserts: add, bypass, open, reorder and remove by slot id", async ({ fixtu
   await expect(insp.getByRole("button", { name: "Move Fattener earlier" })).toBeDisabled();
   await expect(insp.getByRole("button", { name: "Move Compressor later" })).toBeDisabled();
   // A detector-capable insert offers the host's sources: a detector input, not an audible send.
-  const detector = insp.getByRole("listitem", { name: "Compressor" }).getByRole("button", { name: "Sidechain input" });
-  await choose(page, detector, "Kick");
-  await choose(page, detector, "None");
+  const detector = insp.getByRole("listitem", { name: "Compressor" });
+  await choose(page, detector.getByRole("button", { name: "Sidechain input" }), "Kick");
+  const kick = detector.getByRole("group", { name: "Kick · Post-fader" });
+  await expect(kick).toBeVisible();
+  await kick.getByRole("button", { name: "Remove Kick · Post-fader" }).click();
+  await expect(kick).toHaveCount(0);
   await insp.getByRole("button", { name: "Remove Fattener" }).click();
   await expect(chain).toHaveText([/Saturation/, /Compressor/]);
 
@@ -202,11 +205,95 @@ test("inserts: add, bypass, open, reorder and remove by slot id", async ({ fixtu
     { type: "setInsertActive", nodeId: "n-bass", slotId: slot, active: false },
     { type: "moveInsert", nodeId: "n-bass", slotId: slot, beforeSlotId: compressor },
     { type: "openInsert", nodeId: "n-bass", slotId: slot },
-    { type: "setDetector", nodeId: "n-bass", slotId: compressor, sourceId: "n-kick" },
-    { type: "setDetector", nodeId: "n-bass", slotId: compressor, sourceId: null },
+    { type: "setDetector", nodeId: "n-bass", slotId: compressor, sourceId: "n-kick", previous: null },
+    { type: "setDetector", nodeId: "n-bass", slotId: compressor, sourceId: null, previous: { sourceId: "n-kick", pre: false } },
     { type: "removeInsert", nodeId: "n-bass", slotId: expect.any(String) },
   ]);
   expect(new Set(cmds.map(nodeOf))).toEqual(new Set(["n-bass"]));
+});
+
+test("sidechain feed controls address one source and tap on the soloed destination", async ({ fixture }) => {
+  const page = await fixture("?pre-detector=1");
+  const bass = strip(page, "Bass");
+  await bass.getByRole("button", { name: "Bass", exact: true }).click();
+  await clearLog(page);
+  const solo = bass.getByRole("button", { name: "Solo Bass" });
+  await solo.click();
+  await expect(solo).toHaveAttribute("aria-pressed", "true");
+
+  const detector = inspector(page).getByRole("listitem", { name: "Compressor" });
+  const add = detector.getByRole("button", { name: "Sidechain input" });
+  await choose(page, add, "Kick"); // The seeded pre-fader tap doesn't occupy the post-fader tap.
+  const choices = await openPicker(page, add);
+  await expect(choices.getByRole("option", { name: "Kick", exact: true })).toHaveCount(0);
+  await choices.getByRole("option", { name: "Snare", exact: true }).click();
+
+  const kickPre = detector.getByRole("group", { name: "Kick · Pre-fader" });
+  const kickPost = detector.getByRole("group", { name: "Kick · Post-fader" });
+  const snarePost = detector.getByRole("group", { name: "Snare · Post-fader" });
+  const muteKickPre = kickPre.getByRole("button", { name: /^Mute/ });
+  const muteKickPost = kickPost.getByRole("button", { name: /^Mute/ });
+  const muteSnarePost = snarePost.getByRole("button", { name: /^Mute/ });
+  const retarget = kickPre.getByRole("button", { name: "Source for pre-fader feed: Kick" });
+  const removeKickPre = kickPre.getByRole("button", { name: /^Remove/ });
+  await expect(muteKickPost).toHaveAttribute("aria-pressed", "false");
+  await expect(muteSnarePost).toHaveAttribute("aria-pressed", "false");
+  await muteKickPre.click();
+  await expect(muteKickPre).toHaveAttribute("aria-pressed", "true");
+  await expect(retarget.getByText("Kick", { exact: true })).toBeVisible();
+  await expect(kickPre.getByText("Pre", { exact: true })).toBeVisible();
+  await expect(muteKickPost).toHaveAttribute("aria-pressed", "false");
+  await expect(muteSnarePost).toHaveAttribute("aria-pressed", "false");
+  await expect(solo).toHaveAttribute("aria-pressed", "true");
+  await expect(inspector(page).getByRole("heading", { name: "Bass" })).toBeVisible();
+
+  await page.evaluate(() => window.mixerFixture.setPending("n-bass", true));
+  for (const control of [add, retarget, muteKickPre, removeKickPre]) await expect(control).toBeDisabled();
+  await muteKickPre.evaluate((element: HTMLButtonElement) => element.click());
+  await expect(muteKickPre).toHaveAttribute("aria-pressed", "true");
+  expect(await log(page)).toHaveLength(4);
+  await page.evaluate(() => window.mixerFixture.setPending("n-bass", false));
+  await expect(muteKickPre).toBeEnabled();
+
+  await page.evaluate(() => window.mixerFixture.refuseNext("Sidechain edit refused."));
+  await muteKickPre.press("Enter");
+  await expect(inspector(page).getByRole("status")).toHaveText("Sidechain edit refused.");
+  await expect(muteKickPre).toHaveAttribute("aria-pressed", "true");
+  await expect(muteKickPre).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(muteKickPre).toHaveAttribute("aria-pressed", "false");
+  await expect(muteKickPre).toBeFocused();
+  await expect(inspector(page).getByRole("status")).toBeEmpty();
+  await page.keyboard.press("Space");
+  await expect(muteKickPre).toHaveAttribute("aria-pressed", "true");
+
+  await choose(page, retarget, "Snare");
+  const snarePre = detector.getByRole("group", { name: "Snare · Pre-fader" });
+  await expect(kickPre).toHaveCount(0);
+  await expect(snarePre.getByRole("button", { name: /^Mute/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(add).toBeFocused();
+  await snarePre.getByRole("button", { name: /^Remove/ }).press("Enter");
+  await expect(snarePre).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(muteKickPost).toHaveAttribute("aria-pressed", "false");
+  await expect(muteSnarePost).toHaveAttribute("aria-pressed", "false");
+
+  const commands = commits(await log(page));
+  const destination = { nodeId: "n-bass", slotId: commands.find((command) => command.type === "setDetector")?.slotId };
+  expect(destination.slotId).toEqual(expect.any(String));
+  const kickPreKey = { sourceId: "n-kick", pre: true };
+  const mute = { type: "setDetectorMuted", ...destination, ...kickPreKey };
+  expect(commands).toEqual([
+    { type: "solo", nodeId: "n-bass", on: true },
+    { type: "setDetector", ...destination, sourceId: "n-kick", previous: null },
+    { type: "setDetector", ...destination, sourceId: "n-snare", previous: null },
+    { ...mute, muted: true },
+    { ...mute, muted: false }, // Refused by the host.
+    { ...mute, muted: false },
+    { ...mute, muted: true },
+    { type: "setDetector", ...destination, sourceId: "n-snare", previous: kickPreKey },
+    { type: "setDetector", ...destination, sourceId: null, previous: { sourceId: "n-snare", pre: true } },
+  ]);
 });
 
 test("visible sends use host options and send their own pre/post, amount and remove commands", async ({ fixture }) => {
