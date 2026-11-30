@@ -29,7 +29,7 @@ describe("device window placement", () => {
     const height = 560;
     const scale = fitScale(width, height, HINT_BAR_HEIGHT);
     const placements = [0, 1, 2, 3].map((index) => initialPlacement(width, height, scale, index, HINT_BAR_HEIGHT));
-    expect(placements.slice(0, 2)).toEqual([{ x: 10, y: 4 }, { x: 20, y: 8 }]);
+    expect(placements).toEqual([{ x: 10, y: 4 }, { x: 20, y: 8 }, { x: 0, y: 8 }, { x: 10, y: 8 }]);
     for (const placement of placements) {
       expect(placement.x).toBeGreaterThanOrEqual(0);
       expect(placement.y).toBeGreaterThanOrEqual(0);
@@ -39,7 +39,7 @@ describe("device window placement", () => {
     expect(new Set(placements.map(({ x, y }) => `${x},${y}`)).size).toBe(placements.length);
   });
 
-  it("uses all contained positions when only one axis has room, then falls back", () => {
+  it("wraps when the supplied scale leaves room on only one axis, then falls back", () => {
     const place = (index: number) => initialPlacement(DESIGN_W, DESIGN_H + HINT_BAR_HEIGHT + 2, 1, index, HINT_BAR_HEIGHT);
     expect([place(0), place(1), place(2)]).toEqual([{ x: 0, y: 1 }, { x: 0, y: 2 }, { x: 0, y: 0 }]);
     expect(place(3)).toEqual(place(1));

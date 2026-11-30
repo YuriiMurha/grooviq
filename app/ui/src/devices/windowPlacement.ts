@@ -45,12 +45,15 @@ export function initialPlacement(viewW: number, viewH: number, scale: number, in
   const used = new Set<number>();
   for (let step = 0; step <= lastDiagonalIndex; step++) used.add(key(diagonal(step)));
 
-  // Wrap to the top row and alternate its left and right edges for visible separation.
+  // Wrap left along the bottom edge first, leaving the earlier title bars exposed.
+  const columnStep = Math.min(CASCADE, Math.max(1, Math.floor(maxX / 2)));
+  const lastColumn = Math.ceil(maxX / columnStep);
+  const lastRow = Math.ceil(maxY / CASCADE);
   let remaining = index - lastDiagonalIndex - 1;
-  for (let y = 0; y <= maxY; y++) {
-    for (let column = 0; column <= maxX; column++) {
-      const inset = Math.floor(column / 2);
-      const x = column % 2 === 0 ? inset : maxX - inset;
+  for (let row = 0; row <= lastRow; row++) {
+    const y = Math.max(0, maxY - row * CASCADE);
+    for (let column = 0; column <= lastColumn; column++) {
+      const x = Math.min(maxX, column * columnStep);
       if (used.has(key({ x, y }))) continue;
       if (remaining === 0) return { x, y };
       remaining--;
