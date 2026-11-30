@@ -31,6 +31,8 @@ class AgentTests(unittest.TestCase):
         self.tested, self.tree = 'd' * 40, 'e' * 40
         self.trees = {self.latest: self.tree, self.tested: self.tree}
         self.known_commits = {self.latest, self.tested}
+        self.train_base = self.installed
+        self.first_parents = {self.latest: self.installed}
         self.paths = ['app/src-tauri/src/lib.rs']
         self.calls, self.fail_build, self.running = [], False, False
         self.start_app_during_build = False
@@ -76,10 +78,19 @@ class AgentTests(unittest.TestCase):
                     return str(owner.common_repo / '.git') if args[1] == '--git-common-dir' else owner.latest
                 if args[0] == 'diff': return '\n'.join(owner.paths)
                 if args[:2] == ('show', '--no-patch'):
-                    return (f'Merge train batch\n\nTrain-Base: {owner.installed}\n'
+                    return (f'Merge train batch\n\nTrain-Base: {owner.train_base}\n'
                             f'Train-PR: 12 {"f" * 40}\n').encode()
                 if args[0] == 'rev-list':
-                    return f'{owner.latest}\n{owner.installed}'
+                    _, traversal, limit, commit = args
+                    owner.assertEqual(traversal, '--first-parent')
+                    owner.assertTrue(limit.startswith('--max-count='))
+                    history = []
+                    for _ in range(int(limit.removeprefix('--max-count='))):
+                        if commit is None:
+                            break
+                        history.append(commit)
+                        commit = owner.first_parents.get(commit)
+                    return '\n'.join(history)
                 if args[0] == 'show': return b'merged source\n'
                 return ''
 
@@ -165,6 +176,16 @@ class AgentTests(unittest.TestCase):
         self.trees[self.latest] = '1' * 40
         self.assert_evidence_denied(self.prepared_bundles())
 
+    def test_train_rejects_a_base_outside_the_recorded_first_parent_history(self):
+        self.train_base = '1' * 40
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def test_train_rejects_an_extra_commit_between_the_base_and_landing(self):
+        extra = '1' * 40
+        self.first_parents[self.latest] = extra
+        self.first_parents[extra] = self.train_base
+        self.assert_evidence_denied(self.prepared_bundles())
+
     def test_train_evidence_symlinks_are_refused(self):
         receipt = self.prepared_bundles()
         external = self.home / 'external'
@@ -248,27 +269,37 @@ class AgentTests(unittest.TestCase):
         receipt = self.prepared_bundles()
         admitted = self.latest
         newer = 'c' * 40
-        git = self.agent.git
         intent = self.agent.ops / 'install-intent.json'
+        build = self.agent.refresh_type.build
+        staged_sources = []
 
-        def advance(*args):
-            if args[0] == 'diff' and len(args) > 5:
-                self.latest = newer
-            return git(*args)
+        def advance(refresh):
+            m.Refresh.reconcile(refresh)
+            self.assertEqual(sum(call[0] == 'git' and call[1][0] == 'fetch' for call in self.calls), 2)
+            self.latest = newer
 
-        def check_intent(*args):
-            self.assertEqual(json.loads(intent.read_text())['record']['source_sha'], admitted)
-            place(*args)
+        def build_with_revision(refresh, revision, log):
+            bundle = build(refresh, revision, log)
+            (bundle / 'Contents/MacOS/grooviq').write_text(revision)
+            return bundle
 
-        with patch.object(self.agent, 'git', side_effect=advance), \
+        def observe_placement(stage, app, previous, verify):
+            staged_sources.append((json.loads(intent.read_text())['record']['source_sha'],
+                                   (stage / 'Contents/MacOS/grooviq').read_text()))
+            place(stage, app, previous, verify)
+
+        with patch.object(self.agent.refresh_type, 'reconcile', advance), \
+                patch.object(self.agent.refresh_type, 'build', build_with_revision), \
                 patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
-                patch('refresh_install.place', side_effect=check_intent):
+                patch('refresh_install.place', side_effect=observe_placement):
             result = self.agent.tick()
         self.assertEqual(result['status'], 'installed')
         self.assertEqual(result['main_after_install'], newer)
         self.assertEqual(result['source_sha'], admitted)
         self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', admitted)])
         self.assertEqual(json.loads(receipt.read_text())['source_sha'], admitted)
+        self.assertEqual(staged_sources, [(admitted, admitted)])
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_text(), admitted)
 
     def test_foreign_origin_refuses_before_fetch_or_build(self):
         original = self.agent.git
@@ -441,8 +472,10 @@ class AgentTests(unittest.TestCase):
         self.ledger.unlink()
         self.assert_evidence_denied(receipt)
         older = self.latest
+        stale = self.train_row()
         self.latest = 'c' * 40
-        stale = dict(self.train_row(), landed_tip=older, landed_prefix=[[12, older]])
+        self.train_base = older
+        self.first_parents[self.latest] = older
         self.write_train()
         self.ledger.write_text(json.dumps(stale) + '\n' + self.ledger.read_text())
         with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
