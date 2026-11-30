@@ -2510,6 +2510,204 @@ fn the_time_signature_reaches_the_engine() {
     assert_eq!(session.export_state().unwrap().time_signature, (7, 8));
 }
 
+fn step_signature_history(session: &mut Session, undo: bool) -> bool {
+    let stamp = session.arrangement_view();
+    let ack = session
+        .step_project_history(stamp.generation, stamp.revision, undo, Instant::now())
+        .unwrap();
+    !matches!(
+        ack.effect,
+        grooviq_project::arrangement_edit::HistoryEffect::Empty
+    )
+}
+
+#[test]
+fn time_signature_history_restores_the_model_metronome_and_saved_position() {
+    let (mut session, controller, _) = rig();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meter.grooviq");
+    let backups = dir.path().join("backups");
+    session.save(Some(&path), &backups).unwrap();
+
+    let check = |session: &Session, value, dirty| {
+        assert_eq!(session.export_state().unwrap().time_signature, value);
+        assert_eq!(controller.lock().unwrap().state().time_signature, value);
+        assert_eq!(session.view().dirty, dirty);
+    };
+    session
+        .apply(Edit::SetTimeSignature { beats: 7, unit: 8 }, Instant::now())
+        .unwrap();
+    check(&session, (7, 8), true);
+    assert!(session.view().project_can_undo);
+    assert!(step_signature_history(&mut session, true));
+    check(&session, (4, 4), false);
+    assert!(!step_signature_history(&mut session, true));
+    assert!(step_signature_history(&mut session, false));
+    check(&session, (7, 8), true);
+
+    session.save(None, &backups).unwrap();
+    let saved = load(&path).unwrap().project.time_signature;
+    assert_eq!((saved.beats, saved.unit), (7, 8));
+    assert!(step_signature_history(&mut session, true));
+    check(&session, (4, 4), true);
+    assert!(step_signature_history(&mut session, false));
+    check(&session, (7, 8), false);
+    assert!(!step_signature_history(&mut session, false));
+}
+
+#[test]
+fn time_signature_history_interleaves_with_notes_and_branches_over_project_redo() {
+    let (mut session, _, _) = rig();
+    let now = Instant::now();
+    let channel = add(&mut session, "kick", now);
+    session.apply(Edit::SetTempo { bpm: 123.0 }, now).unwrap();
+    assert!(!session.view().project_can_undo);
+    for edit in [
+        Edit::ToggleStep { channel, step: 0 },
+        Edit::SetTimeSignature { beats: 7, unit: 4 },
+        Edit::ToggleStep { channel, step: 1 },
+    ] {
+        session.apply(edit, now).unwrap();
+    }
+    let check = |session: &Session, beats, notes: [bool; 2]| {
+        let view = session.view();
+        assert_eq!(view.time_signature.beats, beats);
+        assert_eq!(view.bpm, 123.0);
+        let row = &view.pattern.cells[&channel];
+        assert_eq!([row[0].is_some(), row[1].is_some()], notes);
+    };
+    for (undo, beats, notes) in [
+        (true, 7, [true, false]),
+        (true, 4, [true, false]),
+        (true, 4, [false, false]),
+        (false, 4, [true, false]),
+        (false, 7, [true, false]),
+        (false, 7, [true, true]),
+        (true, 7, [true, false]),
+        (true, 4, [true, false]),
+    ] {
+        assert!(step_signature_history(&mut session, undo));
+        check(&session, beats, notes);
+    }
+    session
+        .apply(Edit::SetTimeSignature { beats: 5, unit: 4 }, now)
+        .unwrap();
+    assert!(!step_signature_history(&mut session, false));
+    check(&session, 5, [true, false]);
+}
+
+#[test]
+fn time_signature_history_refusals_preserve_model_and_retryable_redo() {
+    let (mut session, controller, mut processor) = rig();
+    let now = Instant::now();
+    let edit = |beats, unit| Edit::SetTimeSignature { beats, unit };
+    session.apply(edit(7, 8), now).unwrap();
+    assert!(step_signature_history(&mut session, true));
+    let before = session.view();
+    let stamp = session.arrangement_view();
+    let usage = session.history_usage();
+    assert_eq!(session.apply(edit(4, 4), now).unwrap(), before);
+    assert!(session.apply(edit(0, 4), now).is_err());
+    assert_eq!(
+        session
+            .apply_in(stamp.generation + 1, edit(5, 4), now)
+            .unwrap(),
+        before
+    );
+    assert!(
+        session
+            .step_project_history(stamp.generation + 1, stamp.revision, false, now)
+            .is_err()
+    );
+
+    let limits = grooviq_project::HistoryLimits::default();
+    session.set_history_limits(grooviq_project::HistoryLimits { bytes: 0, ..limits });
+    assert!(session.apply(edit(5, 4), now).is_err());
+    assert!(
+        session
+            .step_project_history(stamp.generation, stamp.revision, false, now)
+            .is_err()
+    );
+    session.set_history_limits(limits);
+
+    session.set_precommit_validator(Some(Arc::new(|_| Err("test refusal".into()))));
+    assert!(session.apply(edit(5, 4), now).is_err());
+    assert!(
+        session
+            .step_project_history(stamp.generation, stamp.revision, false, now)
+            .is_err()
+    );
+    session.set_precommit_validator(None);
+
+    saturate_ui_queue(&controller);
+    assert!(matches!(
+        session.apply(edit(5, 4), now),
+        Err(SessionError::Engine(_))
+    ));
+    assert!(
+        session
+            .step_project_history(stamp.generation, stamp.revision, false, now)
+            .is_err()
+    );
+    assert_eq!(session.view(), before);
+    assert_eq!(session.arrangement_view().revision, stamp.revision);
+    assert_eq!(session.history_usage(), usage);
+    assert_eq!(controller.lock().unwrap().state().time_signature, (4, 4));
+    render(&mut processor, 1);
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(controller.lock().unwrap().state().time_signature, (7, 8));
+
+    saturate_ui_queue(&controller);
+    let stamp = session.arrangement_view();
+    assert!(
+        session
+            .step_project_history(stamp.generation, stamp.revision, true, now)
+            .is_err()
+    );
+    assert_eq!(session.export_state().unwrap().time_signature, (7, 8));
+    render(&mut processor, 1);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(controller.lock().unwrap().state().time_signature, (4, 4));
+}
+
+#[test]
+fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
+    use grooviq_project::pattern_edit::PatternEdit;
+
+    let (mut session, _, _) = rig();
+    let now = Instant::now();
+    let channel = add(&mut session, "kick", now);
+    let patterns = session.patterns();
+    let patterns = session
+        .edit_patterns(
+            patterns.generation,
+            patterns.revision,
+            PatternEdit::Create {
+                name: "Other".into(),
+            },
+            now,
+        )
+        .unwrap();
+    let other = patterns.patterns[1].id;
+    session
+        .apply(Edit::SetTimeSignature { beats: 7, unit: 4 }, now)
+        .unwrap();
+    session.apply(Edit::RemoveChannel { channel }, now).unwrap();
+    assert!(step_signature_history(&mut session, true));
+    assert!(session.project().channels.is_empty());
+    assert_eq!(session.view().time_signature.beats, 4);
+    session
+        .edit_patterns(
+            patterns.generation,
+            patterns.revision,
+            PatternEdit::Delete { pattern: other },
+            now,
+        )
+        .unwrap();
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(session.view().time_signature.beats, 7);
+}
+
 #[test]
 fn waveform_peaks_cover_the_sample() {
     let (mut session, _, _) = rig();

@@ -31,6 +31,7 @@ pub(crate) struct Change {
     pub media: Vec<(MediaVersion, MediaVersion)>,
     pub region: Option<(Option<LoopRegion>, Option<LoopRegion>)>,
     pub mixer: Option<Box<MixerChange>>,
+    pub time_signature: Option<(TimeSignature, TimeSignature)>,
     pub order: u64,
 }
 fn diff<T: Clone + PartialEq, K: Copy + Ord + std::hash::Hash>(
@@ -173,6 +174,20 @@ impl MixerChange {
 }
 
 impl Change {
+    pub fn time_signature(before: TimeSignature, after: TimeSignature) -> Self {
+        Self {
+            clips: Vec::new(),
+            tracks: Vec::new(),
+            patterns: Vec::new(),
+            assets: Vec::new(),
+            media: Vec::new(),
+            region: None,
+            mixer: None,
+            time_signature: Some((before, after)),
+            order: crate::undo::next_order(),
+        }
+    }
+
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
             assets: diff(
@@ -191,10 +206,15 @@ impl Change {
                 )
             }),
             mixer: MixerChange::between(&a.mixer, &b.mixer),
+            time_signature: None,
             order: crate::undo::next_order(),
         }
     }
     pub fn apply(&self, p: &mut Project, undo: bool) {
+        if let Some((before, after)) = self.time_signature {
+            p.time_signature = if undo { before } else { after };
+            return;
+        }
         apply(&mut p.arrangement.audio_assets, &self.assets, undo, |a| {
             a.id
         });
@@ -278,6 +298,7 @@ impl Change {
             || !self.media.is_empty()
             || self.region.is_some()
             || self.mixer.is_some()
+            || self.time_signature.is_some()
     }
 
     pub fn notes(&self) -> usize {
