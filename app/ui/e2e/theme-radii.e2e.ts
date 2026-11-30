@@ -41,6 +41,25 @@ type TauriWindow = Window & {
 const rackRegion = (page: Page) => page.getByRole("region", { name: "Channel rack" });
 const contextCalls = (surface: Locator) => surface.evaluate((el: CanvasContexts) => el.radiusTestContexts);
 
+async function noteCorner(page: Page, roll: Locator, origin: { x: number; y: number }, color: number[]) {
+  const offsets = [-1, 0, 1];
+  const { x, y } = origin;
+  // A clipped screenshot can shift by a pixel at a fractional canvas origin. Locate each
+  // straight edge away from the corner before checking their intersection in the same image.
+  const [top, left, corners] = [
+    offsets.map((dy) => ({ x: x + 8, y: y + dy })),
+    offsets.map((dx) => ({ x: x + dx, y: y + 7 })),
+    offsets.flatMap((dy) => offsets.map((dx) => ({ x: x + dx, y: y + dy }))),
+  ];
+  const pixels = await pixelsAt(page, roll, [...top, ...left, ...corners]);
+  const matches = (pixel: number[]) => colourDistance(pixel, color) < 8;
+  const row = pixels.slice(0, top.length).findIndex(matches);
+  const column = pixels.slice(top.length, top.length + left.length).findIndex(matches);
+  expect(row, "the top of the note is painted").toBeGreaterThanOrEqual(0);
+  expect(column, "the left side of the note is painted").toBeGreaterThanOrEqual(0);
+  return pixels[top.length + left.length + row * offsets.length + column];
+}
+
 for (const backend of ["webgl2", "canvas2d"] as const) {
   test.describe(backend, () => {
     test.beforeEach(async ({ page }) => {
@@ -127,7 +146,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       const center = await local(app, 480, 60);
       const top = center.y - keyPx / 2;
       const fill = { x: center.x + 8, y: center.y };
-      const corner = { x: Math.round(center.x), y: Math.ceil(top - 0.001) };
+      const corner = { x: Math.round(center.x), y: Math.round(top) };
       const focus = { x: center.x - 2, y: top - 2 };
       const slide = await local(app, 1440, 64);
       const slideSamples = [
@@ -138,9 +157,9 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       const body = () => pixelsAt(app, roll, [fill, corner, focus]);
       const baseInk = await token(app, "--ink-2");
       await expect.poll(async () => colourDistance((await body())[0], baseInk)).toBeLessThan(8);
-      const baseBody = await body();
-      if (backend === "webgl2") expect(colourDistance(baseBody[1], baseInk), "Riso GL note corner is rounded").toBeGreaterThan(20);
-      else expect(colourDistance(baseBody[1], baseInk), "Canvas 2D already paints a square Riso note").toBeLessThan(8);
+      const baseCorner = await noteCorner(app, roll, corner, baseInk);
+      if (backend === "webgl2") expect(colourDistance(baseCorner, baseInk), "Riso GL note corner is rounded").toBeGreaterThan(20);
+      else expect(colourDistance(baseCorner, baseInk), "Canvas 2D already paints a square Riso note").toBeLessThan(8);
 
       await app.keyboard.press("Enter");
       await expect(status).toContainText(/C4.*, selected/i);
@@ -157,7 +176,8 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       const ink = await token(app, "--ink-2");
       const select = await token(app, "--roll-select");
       await expect.poll(async () => colourDistance((await body())[0], ink)).toBeLessThan(8);
-      const [, selectedCorner, bracket] = await body();
+      const [, , bracket] = await body();
+      const selectedCorner = await noteCorner(app, roll, corner, select);
       await capture(roll, info, "industrial-selected");
       expect.soft(colourDistance(selectedCorner, select), "Industrial selected note reaches its corner").toBeLessThan(8);
       expect(colourDistance(bracket, await token(app, "--grid-focus")), "focus bracket remains visible").toBeLessThan(8);
@@ -184,7 +204,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await expect(status).toContainText(/C4.*unselected/i);
       await setTheme(app, "industrial");
       await expect.poll(async () => colourDistance((await body())[0], ink)).toBeLessThan(8);
-      expect.soft(colourDistance((await body())[1], ink), "Industrial ordinary note reaches its corner").toBeLessThan(8);
+      expect.soft(colourDistance(await noteCorner(app, roll, corner, ink), ink), "Industrial ordinary note reaches its corner").toBeLessThan(8);
       expect(await sessionNotes(mock)).toEqual(notes);
     });
   });

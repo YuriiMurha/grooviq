@@ -188,6 +188,6 @@ test.each(themes)("$id source satisfies the renderer token contract", ({ id }) =
   const incompatible = [...own].filter(([, value]) => /\b(?:color-mix|oklch)\(/i.test(value)).map(([name]) => name);
   expect(incompatible, `${id} source uses renderer-compatible color syntax before the build`).toEqual([]);
 
-  const resolved = resolveThemeDeclarations(new Map([...base, ...own, ...radiusDefaults, ...radiusOverrides]));
+  const resolved = resolveThemeDeclarations(new Map([...base, ...radiusDefaults, ...own, ...radiusOverrides]));
   expect(themeTokenProblems((name) => resolved.get(name) ?? "")).toEqual([]);
 });
