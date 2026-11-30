@@ -35,10 +35,15 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
         let mut inserts = Vec::with_capacity(track.inserts.len());
         for insert in &track.inserts {
             let id = engine::InsertId(insert.id.into());
-            inserts.push(
-                engine::describe_builtin_insert(id, &insert.device)
+            let (_, highest_rate) = grooviq_dsp::sample_rate_range(&insert.device)
+                .ok_or(MixerError::UnsupportedInsert(insert.id))?;
+            inserts.push(engine::Insert {
+                id,
+                latency_frames: grooviq_dsp::max_latency_frames(&insert.device, highest_rate)
                     .ok_or(MixerError::UnsupportedInsert(insert.id))?,
-            );
+                // The project has no sample rate. Live preparation charges the registry payload.
+                memory_bytes: 0,
+            });
             let mut params = insert.params.clone();
             if assigned_detectors.contains(&insert.id)
                 && let Some(index) = grooviq_dsp::param_ids(&insert.device)
@@ -154,6 +159,6 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
             .iter()
             .map(|c| grooviq_engine::ChannelId(c.id)),
     )
-    .map_err(|err| MixerError::Graph(format!("live mixer admission: {err}")))?;
+    .map_err(|err| MixerError::Graph(format!("live mixer topology: {err}")))?;
     Ok(mix)
 }

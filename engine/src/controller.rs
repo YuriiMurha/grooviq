@@ -46,6 +46,12 @@ pub enum ControlError {
     Rejected,
     /// Valid state could not be built; the previous state is preserved.
     BuildFailed,
+    /// One routed mixer exceeds its preparation allowance at the effective rate.
+    MixerBudget {
+        /// IEEE-754 bits of the effective sample rate, so the error remains exactly comparable.
+        rate_bits: u32,
+        largest_insert: &'static str,
+    },
     /// Fixed-second audio exceeds the admitted overlap budget.
     AudioVoiceLimit,
     /// The queue had no room.
@@ -68,6 +74,9 @@ impl std::fmt::Display for ControlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::AudioVoiceLimit => "audio needs more than 256 simultaneous instances at 400 BPM; shorten trims, remove overlaps or lengthen the loop",
+            Self::MixerBudget { rate_bits, largest_insert } => {
+                return write!(f, "mixer exceeds its memory limit at {} Hz (largest insert: {largest_insert})", f32::from_bits(*rate_bits));
+            }
             Self::Rejected => "a value is out of range or not a number",
             Self::BuildFailed => "the sound engine could not build the project",
             Self::Full => "the engine's command queue is full",
@@ -767,6 +776,23 @@ impl Controller {
         Ok(())
     }
 
+    /// Checks mixer admission for a replacement before the caller settles an active recording.
+    /// Loading still reserves and builds the mixer at the rate in effect when it commits.
+    pub fn check_load_mixer(&self, state: &EngineState) -> Result<(), ControlError> {
+        let aliases = state.channels.iter().filter(|channel| {
+            state
+                .mix
+                .destination(crate::mixer::SourceId::Channel(u64::from(channel.id.0)))
+                .is_some()
+        });
+        crate::mixer::live::check_preparation(
+            &state.mix,
+            self.sample_rate,
+            aliases.count() as u64,
+            &self.mixer_memory,
+        )
+    }
+
     /// Replaces the whole state: stops the transport, sets the tempo and the time signature,
     /// queues a recording barrier ([`Self::record_mark`]), then swaps in one graph
     /// built from `state` (cutting every note; the test tone and the synth keep their
@@ -1212,7 +1238,7 @@ impl Controller {
         Ok(())
     }
 
-    fn try_build_graph(&mut self) -> Result<Box<Graph>, ControlError> {
+    pub(crate) fn try_build_graph(&mut self) -> Result<Box<Graph>, ControlError> {
         let mix = catch_unwind(AssertUnwindSafe(|| {
             self.prepare_replay_mix(self.sample_rate)
         }))
@@ -1231,6 +1257,7 @@ impl Controller {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn build_graph(&mut self) -> Box<Graph> {
         self.try_build_graph().expect("the mirrored graph prepares")
     }

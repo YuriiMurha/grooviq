@@ -172,11 +172,66 @@ fn registry_payload_cannot_be_understated_by_a_caller() {
     };
     mix.devices[0].kind = "delay".into();
     mix.devices[0].params.clear();
-    let (_, highest) = grooviq_dsp::sample_rate_range("delay").unwrap();
-    assert!(grooviq_dsp::max_memory_bytes("delay", highest).unwrap() > limit);
-    assert_eq!(c.set_mix(expensive), Err(ControlError::Rejected));
+    assert!(grooviq_dsp::max_memory_bytes("delay", 48_000.0).unwrap() > limit);
+    assert!(matches!(
+        c.set_mix(expensive),
+        Err(ControlError::MixerBudget {
+            largest_insert: "delay",
+            ..
+        })
+    ));
     assert_eq!(c.mix_revision(), 0);
     assert_eq!(c.set_mix(setup(49)), Ok(1));
+}
+
+#[test]
+fn delay_admission_uses_the_rate_and_retains_queued_and_retired_mixers() {
+    let (mut c, mut p) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut mix = setup(0);
+    let MixSetup::Routed(routed) = &mut mix else {
+        unreachable!()
+    };
+    routed.devices[0].kind = "delay".into();
+    routed.devices[0].params.clear();
+
+    // One live graph plus one preparation fits at 48 kHz. Another candidate cannot
+    // fit while the previous install still owns its payload.
+    c.set_mixer_memory_limit(4_800_000);
+    assert_eq!(c.set_mix(mix.clone()), Ok(1));
+    block(&mut p);
+    assert_eq!(c.set_mix(mix.clone()), Ok(2));
+    assert_eq!(c.set_mix(mix.clone()), Err(ControlError::Full));
+    block(&mut p);
+    assert_eq!(c.set_mix(mix.clone()), Err(ControlError::Full));
+    c.free_trash();
+    assert_eq!(c.set_mix(mix.clone()), Ok(3));
+    block(&mut p);
+    c.free_trash();
+
+    let before = (
+        c.state().clone(),
+        c.live(),
+        c.record_mark(),
+        c.mix_revision(),
+    );
+    assert!(!c.reconfigure(
+        &mut p,
+        EngineConfig {
+            sample_rate: 96_000.0
+        }
+    ));
+    assert_eq!(c.sample_rate(), 48_000.0);
+    assert_eq!(
+        (
+            c.state().clone(),
+            c.live(),
+            c.record_mark(),
+            c.mix_revision()
+        ),
+        before
+    );
 }
 
 #[test]

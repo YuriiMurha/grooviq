@@ -1541,34 +1541,251 @@ fn a_handwritten_v4_file_opens_only_at_a_supported_rate() {
     );
 }
 
-#[test]
-fn saving_a_mix_refuses_inserts_whose_full_rate_payload_exceeds_the_graph_budget() {
-    use grooviq_project::mixer::{Insert, MixerError};
-    let mut project = Project::new();
-    project.mixer.mode = Mode::Routed;
-    project.mixer.next_insert_id = 34;
-    // Even the legacy 384 kHz Delay has two 2^21-sample float rings; 33 are over 512 MiB.
-    // No DSP should be constructed to reject this shape.
-    let params = vec![0.0, 4.0, 40.0, 0.35, 0.0, 20.0, 7000.0, 1.0, 120.0];
-    project.mixer.tracks[0].inserts = (1..=33)
-        .map(|id| Insert {
-            id,
+fn delay_adds() -> Vec<Op> {
+    // 30 native Delay payloads are 69,132,720 bytes at 48 kHz and 552,972,720
+    // at 384 kHz. The latter exceeds 512 MiB before any other mixer storage.
+    (0..30)
+        .map(|index| Op::AddInsert {
+            track: IdRef::Id(0),
+            index,
             device: "delay".into(),
-            params: params.clone(),
+            params: grooviq_dsp::param_spec("delay")
+                .unwrap()
+                .iter()
+                .map(|&(_, _, default)| default)
+                .collect(),
             preset: None,
-            seed: u64::from(id),
-            bypass: false,
         })
-        .collect();
-    project.validate_mixer().unwrap();
-    assert!(matches!(
-        grooviq_project::mixer_compile::compile_mix(&project),
-        Err(MixerError::Graph(_))
-    ));
+        .collect()
+}
+
+#[test]
+fn delay_chain_save_reopen_and_rate_rebuild_use_the_effective_rate() {
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut session = Session::new(c.clone());
+    mixer(&mut session, delay_adds());
+    processor.process(&mut [0.0; 128], 2);
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("large.grooviq");
-    assert!(grooviq_project::save(&project, &HashMap::new(), &path).is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let path = dir.path().join("Delay chain.grooviq");
+    session.save(Some(&path), dir.path()).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let expected = session.project().mixer.clone();
+    session.new_project().unwrap();
+    processor.process(&mut [0.0; 128], 2);
+    c.lock().unwrap().check_health();
+    let loaded = grooviq_project::file::load_for_open(&path, &session.media_budget()).unwrap();
+    let decoded = grooviq_project::decode_samples(loaded.loaded());
+    session.open(&path, loaded, decoded).unwrap();
+    assert_eq!(session.project().mixer, expected);
+    assert!(!session.needs_confirmation());
+    session.save(None, dir.path()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    processor.process(&mut [0.0; 128], 2);
+    let mut c = c.lock().unwrap();
+    assert!(c.reconfigure(
+        &mut processor,
+        engine::EngineConfig {
+            sample_rate: 96_000.0
+        }
+    ));
+    let before = (
+        c.state().clone(),
+        c.live(),
+        c.mix_revision(),
+        c.record_mark(),
+    );
+    assert!(!c.reconfigure(
+        &mut processor,
+        engine::EngineConfig {
+            sample_rate: 384_000.0
+        }
+    ));
+    assert_eq!(c.sample_rate(), 96_000.0);
+    assert_eq!(
+        (
+            c.state().clone(),
+            c.live(),
+            c.mix_revision(),
+            c.record_mark()
+        ),
+        before
+    );
+}
+
+#[test]
+fn refused_mixer_edits_preserve_undo_and_redo() {
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 384_000.0,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut session = Session::new(c.clone());
+    mixer(
+        &mut session,
+        vec![Op::SetFader {
+            track: IdRef::Id(0),
+            level: Level::Db(-3.0),
+            pan: 0.0,
+        }],
+    );
+    let edited = session.project().mixer.clone();
+    history(&mut session, true);
+    let before = (
+        session.view(),
+        session.mixer_view(),
+        c.lock().unwrap().state().clone(),
+    );
+    let stamp = session.mixer_view();
+    {
+        let mut controller = c.lock().unwrap();
+        let bpm = controller.state().bpm;
+        while controller.send(engine::Command::SetTempo { bpm }).is_ok() {}
+    }
+    assert!(matches!(
+        session.edit_mixer(
+            stamp.generation,
+            stamp.revision,
+            vec![Op::SetFader {
+                track: IdRef::Id(0),
+                level: Level::Db(-6.0),
+                pan: 0.0
+            }],
+            Instant::now(),
+        ),
+        Err(grooviq_project::session::SessionError::Engine(
+            engine::ControlError::Full
+        ))
+    ));
+    assert_eq!(
+        (
+            session.view(),
+            session.mixer_view(),
+            c.lock().unwrap().state().clone()
+        ),
+        before
+    );
+    processor.process(&mut [0.0; 128], 2);
+    c.lock().unwrap().check_health();
+    let error = session
+        .edit_mixer(
+            stamp.generation,
+            stamp.revision,
+            delay_adds(),
+            Instant::now(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("delay") && error.contains("384000"),
+        "{error}"
+    );
+    assert_eq!(
+        (
+            session.view(),
+            session.mixer_view(),
+            c.lock().unwrap().state().clone()
+        ),
+        before
+    );
+    history(&mut session, false);
+    assert_eq!(session.project().mixer, edited);
+    history(&mut session, true);
+    assert_eq!(session.project().mixer, before.1.mixer);
+}
+
+#[test]
+fn over_budget_open_and_restore_do_not_disarm_recording() {
+    let mut project = Project::new();
+    grooviq_project::mixer_edit::apply(&mut project, delay_adds()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Delay chain.grooviq");
+    grooviq_project::save(&project, &HashMap::new(), &path).unwrap();
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 384_000.0,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut session = Session::new(c.clone());
+    session.add_synth_channel("Init", Instant::now()).unwrap();
+    session.play().unwrap();
+    session.set_recording(true).unwrap();
+    processor.process(&mut [0.0; 128], 2);
+    let before = (
+        session.view(),
+        session.mixer_view(),
+        c.lock().unwrap().state().clone(),
+    );
+    let mark = c.lock().unwrap().record_mark();
+    assert!(c.lock().unwrap().live().playing);
+    for recover in [false, true] {
+        let loaded = grooviq_project::load(&path).unwrap();
+        let decoded = grooviq_project::decode_samples(&loaded);
+        let error = if recover {
+            session.open_recovered(Some(&path), loaded, decoded, Instant::now())
+        } else {
+            session.open(&path, loaded, decoded)
+        }
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("delay") && error.contains("384000"),
+            "{error}"
+        );
+        processor.process(&mut [0.0; 128], 2);
+        let c = c.lock().unwrap();
+        assert!(c.live().playing);
+        assert!(c.recording_armed());
+        assert_eq!(c.record_mark(), mark);
+        assert_eq!(
+            (session.view(), session.mixer_view(), c.state().clone()),
+            before
+        );
+    }
+}
+
+#[test]
+fn over_budget_export_keeps_the_target_and_stale_part() {
+    use std::fs::{self, File, FileTimes};
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, SystemTime};
+
+    let mut project = Project::new();
+    grooviq_project::mixer_edit::apply(&mut project, delay_adds()).unwrap();
+    let state = engine_state(&project, &HashMap::new()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delay.wav");
+    let stale = dir
+        .path()
+        .join(".delay.wav.grooviq-1-0123456789abcdef.part");
+    fs::write(&path, b"existing target").unwrap();
+    fs::write(&stale, b"old partial").unwrap();
+    File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(1_200)))
+        .unwrap();
+    let error = engine::export_wav(
+        state,
+        &engine::ExportOptions {
+            sample_rate: 384_000,
+            ..Default::default()
+        },
+        &path,
+        &mut |_| panic!("refused export rendered audio"),
+        &AtomicBool::new(false),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("delay") && error.contains("384000"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"existing target");
+    assert_eq!(fs::read(&stale).unwrap(), b"old partial");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]
