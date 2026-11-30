@@ -176,15 +176,18 @@ const readSource = (id: string) => readFileSync(new URL(`./${id}.css`, import.me
 test.each(themes)("$id source satisfies the renderer token contract", ({ id }) => {
   const base = parseThemeDeclarations(readSource(DEFAULT_THEME), ":root");
   const own = id === DEFAULT_THEME ? base : parseThemeDeclarations(readSource(id), `:root[data-theme="${id}"]`);
+  const radiusDefaults = parseThemeDeclarations(readSource("radii"), ":root");
+  const radiusOverrides = id === "industrial" ? parseThemeDeclarations(readSource("industrial-radii"), ':root[data-theme="industrial"]') : [];
   expect(own.size, `${id} declares its palette`).toBeGreaterThan(0);
 
   // Shared Riso aliases resolve against this palette. A missing literal override would silently use Riso.
-  const missing = REQUIRED_THEME_TOKENS.filter((name) => !own.get(name) && !/^var\(\s*--[\w-]+\s*\)$/.test(base.get(name) ?? ""));
-  expect(missing, `${id} declares every required token except shared aliases`).toEqual([]);
+  const missing = REQUIRED_THEME_TOKENS.filter((name) =>
+    !own.get(name) && !radiusDefaults.has(name) && !/^var\(\s*--[\w-]+\s*\)$/.test(base.get(name) ?? ""));
+  expect(missing, `${id} declares every required token except shared roles`).toEqual([]);
 
   const incompatible = [...own].filter(([, value]) => /\b(?:color-mix|oklch)\(/i.test(value)).map(([name]) => name);
   expect(incompatible, `${id} source uses renderer-compatible color syntax before the build`).toEqual([]);
 
-  const resolved = resolveThemeDeclarations(new Map([...base, ...own]));
+  const resolved = resolveThemeDeclarations(new Map([...base, ...own, ...radiusDefaults, ...radiusOverrides]));
   expect(themeTokenProblems((name) => resolved.get(name) ?? "")).toEqual([]);
 });
