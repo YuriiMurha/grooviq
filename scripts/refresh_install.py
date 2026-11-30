@@ -15,6 +15,29 @@ import tarfile
 import time
 import uuid
 
+MAIN_REF = 'refs/remotes/origin/main'
+FULL_SHA = re.compile(r'[0-9a-f]{40}')
+
+
+def full_sha(value):
+    return isinstance(value, str) and FULL_SHA.fullmatch(value) is not None
+
+
+def git_environment(env):
+    # A caller's checkout or object store must not override the registered repo.
+    local = ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_OBJECT_DIRECTORY',
+             'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_GRAFT_FILE')
+    return {key: value for key, value in env.items() if key not in local}
+
+
+def fetch_main(git):
+    git('fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin',
+        '+refs/heads/main:' + MAIN_REF)
+    revision = git('rev-parse', '--verify', MAIN_REF + '^{commit}')
+    if not full_sha(revision):
+        raise RuntimeError('invalid origin/main SHA')
+    return revision
+
 
 def safe_path(path):
     path = Path(path).absolute()
@@ -55,6 +78,10 @@ class LockBusy(BlockingIOError):
 
 class AppRunning(RuntimeError):
     """An idle check refused to start an installation or enter placement."""
+
+
+class SourceChanged(RuntimeError):
+    """The installer fetched a different main before entering the transaction."""
 
 
 @contextlib.contextmanager
@@ -109,7 +136,7 @@ def atomic_text(path, text):
 class Refresh:
     def __init__(self, repo, cache, ops, app):
         self.repo, self.cache, self.ops, self.app = map(Path, (repo, cache, ops, app))
-        self.env = os.environ.copy()
+        self.env = git_environment(os.environ)
         self.env.update(DEVELOPER_DIR='/Library/Developer/CommandLineTools',
                         CARGO_TARGET_DIR=str(self.cache / 'target'), CARGO_BUILD_JOBS='2',
                         CARGO_INCREMENTAL='0', CI='1')
@@ -123,7 +150,7 @@ class Refresh:
         return subprocess.run(args, env=self.env, check=True, **kwargs)
 
     def git(self, *args):
-        return self.run(['git', '-C', str(self.repo), *args], capture_output=True,
+        return self.run(['git', '--no-replace-objects', '-C', str(self.repo), *args], capture_output=True,
                         text=True).stdout.strip()
 
     def idle(self):
@@ -162,7 +189,8 @@ class Refresh:
         atomic_json(marker, {'source_sha': revision})
         source.mkdir()
         archive = safe_path(self.cache / 'source.tar')
-        self.run(['git', '-C', str(self.repo), 'archive', '--format=tar', '-o', str(archive), revision])
+        self.run(['git', '--no-replace-objects', '-C', str(self.repo), 'archive',
+                  '--format=tar', '-o', str(archive), revision])
         with tarfile.open(archive) as stream:
             # Refuse links even when tar's data filter would allow an internal link.
             if any(not (x.isfile() or x.isdir()) for x in stream.getmembers()):
@@ -269,7 +297,7 @@ class Refresh:
             shutil.rmtree(stage)
         intent_path.unlink()
 
-    def refresh(self):
+    def refresh(self, *, _admitted_source=None):
         # Only canonical locations are exposed by the CLI; constructor injection is for fixtures.
         for path in (self.cache, self.ops, self.app):
             safe_path(path)
@@ -277,9 +305,12 @@ class Refresh:
         self.ops.mkdir(parents=True, exist_ok=True)
         with locked(self.cache / 'install.lock'):
             self.idle()
+            # The scheduled path must defer before even reconciling an install.
+            # After the comparison, build and publish only the admitted commit.
+            if _admitted_source is not None and fetch_main(self.git) != _admitted_source:
+                raise SourceChanged('origin/main changed before build; retry qualification on the next tick')
             self.reconcile()
-            self.git('fetch', 'origin', '--prune')
-            revision = self.git('rev-parse', 'origin/main')
+            revision = _admitted_source if _admitted_source is not None else fetch_main(self.git)
             receipt = safe_path(self.ops / 'installed.json')
             prior = json.loads(receipt.read_text()) if receipt.exists() else {}
             if self.app.exists():
@@ -359,7 +390,7 @@ class Refresh:
                     record['cleanup_warning'] = str(error)
                     record['retained_previous_app'] = str(old)
             try:
-                record['main_after_install'] = self.git('rev-parse', 'origin/main')
+                record['main_after_install'] = self.git('rev-parse', '--verify', MAIN_REF + '^{commit}')
             except (OSError, subprocess.CalledProcessError) as error:
                 record['metadata_warning'] = str(error)
             return record
