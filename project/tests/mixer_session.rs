@@ -825,6 +825,187 @@ fn a_held_instrument_survives_routing_and_another_source_addition() {
 }
 
 #[test]
+fn removing_the_only_explicit_master_route_fades_and_reopens_direct() {
+    use grooviq_project::{
+        notes::{NewNote, NotesEdit},
+        session::{Edit, SessionError},
+    };
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routed-v4.grooviq");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file("project.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(
+        br#"{
+            "format": "grooviq-project", "version": 4, "name": "Master only",
+            "nextId": 3,
+            "channels": [
+                {"id": 1, "name": "Removed", "instrument": "synth", "pan": -1.0},
+                {"id": 2, "name": "Survivor", "instrument": "synth", "pan": 1.0}
+            ],
+            "patterns": [{"id": 0, "name": "Pattern", "steps": 16, "notes": []}],
+            "currentPattern": 0,
+            "mixer": {
+                "mode": "routed", "tracks": [{"id": 0, "name": "Master"}],
+                "sources": [{"source": {"channel": 1}, "destination": 0}],
+                "nextTrackId": 1, "nextInsertId": 1, "nextSendId": 1
+            }
+        }"#,
+    )
+    .unwrap();
+    zip.finish().unwrap();
+
+    let open = || {
+        let (ctl, mut processor) = engine::engine(engine::EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let ctl = Arc::new(Mutex::new(ctl));
+        let mut session = Session::new(ctl.clone());
+        let loaded = grooviq_project::load(&path).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let decoded = grooviq_project::decode_samples(&loaded);
+        session.open(&path, loaded, decoded).unwrap();
+        assert_eq!(session.project().mixer.tracks, [Track::master()]);
+        assert_eq!(session.project().mixer.mode, Mode::Routed);
+        assert_eq!(session.project().mixer.sources.len(), 1);
+        processor.process(&mut [0.0; 128], 2);
+        (session, ctl, processor)
+    };
+    let (mut session, ctl, mut processor) = open();
+    let (reference, reference_ctl, mut reference_processor) = open();
+    let now = Instant::now();
+    session
+        .edit_notes(
+            NotesEdit {
+                generation: session.generation(),
+                pattern_id: session.project().current_pattern,
+                base_revision: session.notes_revision(),
+                add: vec![NewNote {
+                    channel: 2,
+                    tick: 240,
+                    length: 120,
+                    key: 67,
+                    velocity: 0.5,
+                    slide: false,
+                }],
+                update: vec![],
+                delete: vec![],
+            },
+            now,
+        )
+        .unwrap();
+    history(&mut session, true);
+    for s in [&session, &reference] {
+        s.live_note_on(1, 60, 0.5).unwrap();
+        s.live_note_on(2, 67, 0.5).unwrap();
+    }
+    let mut pcm = [0.0; 1024];
+    let mut dry = [0.0; 1024];
+    processor.process(&mut pcm, 2);
+    reference_processor.process(&mut dry, 2);
+    assert_eq!(pcm, dry);
+    assert!(pcm.as_chunks::<2>().0.iter().any(|f| f[0].abs() > 0.001));
+    assert!(pcm.as_chunks::<2>().0.iter().any(|f| f[1].abs() > 0.001));
+
+    let fill = |controller: &Mutex<engine::Controller>| {
+        let mut ctl = controller.lock().unwrap();
+        (0..)
+            .take_while(|_| ctl.send(engine::Command::Stop).is_ok())
+            .count()
+    };
+    let slots = fill(&ctl);
+    assert_eq!(fill(&reference_ctl), slots);
+    let snapshot = |s: &Session| {
+        let ctl = ctl.lock().unwrap();
+        (
+            s.project().clone(),
+            s.view(),
+            s.mixer_view(),
+            s.history_usage(),
+            ctl.state().clone(),
+            ctl.mix_revision(),
+        )
+    };
+    let before = snapshot(&session);
+    let remove = Edit::RemoveChannel { channel: 1 };
+    let full = session.apply(remove.clone(), now).unwrap_err();
+    assert_eq!(snapshot(&session), before);
+    processor.process(&mut pcm, 2);
+    reference_processor.process(&mut dry, 2);
+    assert_eq!(pcm, dry, "refusal must leave both held voices untouched");
+    for controller in [&ctl, &reference_ctl] {
+        let mut ctl = controller.lock().unwrap();
+        for _ in 1..slots {
+            ctl.send(engine::Command::Stop).unwrap();
+        }
+    }
+
+    if let Err(err) = session.apply(remove, now) {
+        assert_eq!(snapshot(&session), before);
+        processor.process(&mut pcm, 2);
+        reference_processor.process(&mut dry, 2);
+        assert_eq!(pcm, dry, "refusal with room must leave playback untouched");
+        panic!("master removal with room returned {err:?}; full queue returned {full:?}");
+    }
+    assert!(matches!(
+        full,
+        SessionError::Engine(engine::ControlError::Full)
+    ));
+    assert_eq!(session.project().mixer.mode, Mode::LegacyDirect);
+    assert!(session.project().mixer.sources.is_empty());
+    assert!(session.view().dirty);
+    {
+        let mut ctl = ctl.lock().unwrap();
+        assert_eq!(ctl.state().mix, live::MixSetup::LegacyDirect);
+        assert_eq!(ctl.mix_revision(), before.5 + 1);
+        assert_eq!(
+            ctl.send_at(0, engine::Command::Stop),
+            Err(engine::ControlError::Full)
+        );
+    }
+    processor.process(&mut pcm, 2);
+    reference_processor.process(&mut dry, 2);
+    for (i, (actual, reference)) in pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(dry.as_chunks::<2>().0)
+        .enumerate()
+    {
+        let gain = (239.0 - i as f32).max(0.0) / 240.0;
+        assert_eq!(actual[1], reference[1], "survivor changed at frame {i}");
+        if gain == 0.0 {
+            assert_eq!(actual[0], 0.0, "removed channel at frame {i}");
+        } else {
+            assert!(
+                (actual[0] - reference[0] * gain).abs() < 2e-6,
+                "removed channel at frame {i}: got {}, expected {}",
+                actual[0],
+                reference[0] * gain
+            );
+        }
+    }
+    assert!(pcm.as_chunks::<2>().0.iter().any(|f| f[0].abs() > 0.001));
+
+    history(&mut session, false);
+    assert_eq!(session.project().patterns[0].notes[0].channel, 2);
+    let saved = dir.path().join("direct.grooviq");
+    session.save(Some(&saved), dir.path()).unwrap();
+    let reloaded = grooviq_project::load(&saved).unwrap();
+    assert!(reloaded.warnings.is_empty(), "{:?}", reloaded.warnings);
+    assert_eq!(reloaded.project.mixer, Mixer::default());
+    assert_eq!(reloaded.project.channels.len(), 1);
+    let decoded = grooviq_project::decode_samples(&reloaded);
+    session.open(&saved, reloaded, decoded).unwrap();
+    assert_eq!(
+        ctl.lock().unwrap().state().mix,
+        live::MixSetup::LegacyDirect
+    );
+}
+
+#[test]
 fn promotion_after_legacy_removal_waits_for_fade_collection() {
     let (c, mut processor) = engine::engine(engine::EngineConfig {
         sample_rate: 48_000.0,

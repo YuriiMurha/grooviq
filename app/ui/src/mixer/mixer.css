@@ -283,7 +283,7 @@
   overflow: hidden;
   background: var(--well);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius-meter-well);
 }
 
 .mx-meter-bar {
@@ -305,7 +305,7 @@
   height: 8px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius-clip-light);
   background: var(--well);
 }
 
@@ -359,7 +359,7 @@
   left: calc(4px + (100% - 8px) * var(--pan));
   width: 6px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-pan-marker);
   background: var(--paper);
   transform: translateX(-50%);
 }

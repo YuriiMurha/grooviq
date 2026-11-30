@@ -4,6 +4,10 @@
   --radius-pill: 999px;
   --radius-wave-marker: 4px;
   --radius-fader-cap: 3px;
+  --radius-meter-well: 3px;
+  --radius-clip-light: 2px;
+  --radius-pan-marker: 2px;
+  --radius-meter-track: 1px;
   --radius-swing: 3px;
   --radius-progress: 2px;
 }

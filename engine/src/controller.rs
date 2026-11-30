@@ -136,6 +136,14 @@ struct Fade {
     epoch: u64,
 }
 
+/// A neutral mixer can inherit a ramp from the routed mixer it replaced.
+enum MasterRamp {
+    /// Revision that first restored unity, even if later neutral installs carried its ramp.
+    Pending(u64),
+    /// A conservative deadline on the rendered frame clock, including the whole ramp.
+    EndsAt(u64),
+}
+
 /// One atomic change of the engine's source set and mix (see
 /// [`Controller::set_sources_and_mix`]).
 #[derive(Clone, Debug)]
@@ -201,6 +209,7 @@ pub struct Controller {
     /// The revision of the mix the queued messages lead to; never reused (a loaded state
     /// takes a new one), so an install prepared against any other revision is stale.
     mix_revision: u64,
+    master_ramp: Option<MasterRamp>,
     /// Counts `reconfigure` calls. Every graph carries the generation it was built in, and the
     /// processor drops a replacement from an earlier one.
     generation: u64,
@@ -256,6 +265,7 @@ impl Controller {
             next_instance: 0,
             generation: 0,
             mix_revision: 0,
+            master_ramp: None,
             fades: Vec::new(),
             graph_epoch: 0,
             record_mark: 0,
@@ -583,10 +593,9 @@ impl Controller {
             revision,
             live: prepared,
             changes,
-            installed: false,
+            installed_at: None,
         })))?;
-        self.mix_revision = revision;
-        self.state.mix = mix;
+        self.mirror_mix(mix, revision);
         Ok(revision)
     }
 
@@ -601,7 +610,7 @@ impl Controller {
     /// changes nothing. A routed mix must name every resulting channel and every playlist
     /// track the song's audio clips use. Returns the new mix revision.
     pub fn set_sources_and_mix(&mut self, edit: SourceEdit) -> Result<u64, ControlError> {
-        use crate::mixer::{SourceId, live};
+        use crate::mixer::{MASTER, MixSetup, SourceId, live};
         let SourceEdit {
             remove,
             add,
@@ -682,6 +691,22 @@ impl Controller {
                 epoch: self.graph_epoch,
             }
         }));
+        // Both render paths apply the channel fade before summing. Only a settled dry
+        // Master can hand those fades to the direct sum without changing gain or timing.
+        if !remove.is_empty()
+            && mix == MixSetup::LegacyDirect
+            && self.state.mix.has_neutral_master()
+            && self.state.mix.covers(&self.state.channels, &self.state.song).is_ok()
+            && self.master_ramp.as_ref().is_none_or(|ramp| {
+                matches!(ramp, MasterRamp::EndsAt(frame) if self.live.frame_clock() >= *frame)
+            })
+            && (bpm, mode, region) == (self.state.bpm, self.state.playback_mode, self.state.song_loop)
+            && fades.iter().all(|fade| fade.track == Some(MASTER))
+        {
+            for fade in &mut fades {
+                fade.track = None;
+            }
+        }
         let aliases = aliases(&mix, &instances, &fades)?;
         let rate = self.sample_rate;
         let ramp = ramp_len(rate);
@@ -725,7 +750,7 @@ impl Controller {
                 revision,
                 live: prepared,
                 changes,
-                installed: false,
+                installed_at: None,
             },
             applied: false,
         };
@@ -745,9 +770,18 @@ impl Controller {
             self.state.playback_mode = mode;
             self.state.song_loop = region;
         }
-        self.state.mix = mix;
-        self.mix_revision = revision;
+        self.mirror_mix(mix, revision);
         Ok(revision)
+    }
+
+    fn mirror_mix(&mut self, mix: crate::mixer::MixSetup, revision: u64) {
+        if !mix.has_neutral_master() || self.state.mix.routed().is_none() {
+            self.master_ramp = None;
+        } else if !self.state.mix.has_neutral_master() {
+            self.master_ramp = Some(MasterRamp::Pending(revision));
+        }
+        self.mix_revision = revision;
+        self.state.mix = mix;
     }
 
     /// Charge every accepted removal until its node or graph comes back, including
@@ -842,6 +876,7 @@ impl Controller {
                 return Err(error);
             }
         };
+        self.master_ramp = None;
         self.next_instance = next_instance;
         if self.state.playback_mode == crate::PlaybackMode::Song {
             self.recording_armed = false;
@@ -1126,6 +1161,7 @@ impl Controller {
                             Some(now + Duration::from_millis(250 << (self.attempts - 1)));
                         if let Ok(graph) = result {
                             if self.commands.push(Msg::ReplaceGraph(graph)).is_ok() {
+                                self.master_ramp = None;
                                 self.seen_faults = faults;
                                 self.restart_owed = true;
                             }
@@ -1241,6 +1277,7 @@ impl Controller {
             self.restart_owed = true;
         }
         processor.restart(self.sample_rate, graph);
+        self.master_ramp = None;
         // The old graph, and every channel fading in it, is gone; the queue no longer
         // holds a removal (see `rebuilt_queue`).
         self.fades.clear();
@@ -1393,8 +1430,20 @@ impl Controller {
                     let epoch = graph.epoch();
                     self.fades.retain(|f| f.epoch > epoch);
                 }
+                Trash::Mix(install) => self.observe_mix_install(install),
+                Trash::Sources(transaction) => self.observe_mix_install(&transaction.mix),
                 _ => {}
             }
+        }
+    }
+
+    fn observe_mix_install(&mut self, install: &crate::mixer::live::MixInstall) {
+        if matches!(self.master_ramp, Some(MasterRamp::Pending(revision)) if revision == install.revision)
+            && let Some(frame) = install.installed_at
+        {
+            self.master_ramp = Some(MasterRamp::EndsAt(
+                frame.saturating_add(u64::from(ramp_len(self.sample_rate))),
+            ));
         }
     }
 

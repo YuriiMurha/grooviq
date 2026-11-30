@@ -602,7 +602,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       </div>
     </div></div>
     <div className="playlist-status">
-      <span id="playlist-help">In Select, modifier-click toggles clips and a drag from empty space selects a box. Drag a group to move it or Alt-drag to copy it. Escape cancels.</span>
+      <span id="playlist-help">Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels.</span>
       <span aria-live="polite">{selectedIds.length} selected</span>
       <span role="status">{status}</span>
       {state.media && <button type="button" disabled={state.cancelRequested} aria-label={state.media === "import" ? "Cancel audio import" : "Cancel audio relink"} onClick={event => {

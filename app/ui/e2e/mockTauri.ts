@@ -299,6 +299,9 @@ export function installMockTauri(seed: MockSeed): void {
     before: [number | undefined, number | undefined]; after: [number | undefined, number | undefined] };
   let trimUndo: TrimChange[] = [];
   let trimRedo: TrimChange[] = [];
+  type Signature = Project["timeSignature"];
+  type SignatureChange = { order: number; before: Signature; after: Signature };
+  let signatureUndo: SignatureChange[] = [], signatureRedo: SignatureChange[] = [];
   type Arrangement = NonNullable<Project["arrangement"]>;
   // Copy clip metadata for edits and history while retaining immutable point data.
   // Save/Open carries explicit source IDs across the JSON round trip.
@@ -470,8 +473,8 @@ export function installMockTauri(seed: MockSeed): void {
       recording: s.recording,
       canUndo: s.history.undo.length > 0,
       canRedo: s.history.redo.length > 0,
-      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || clipUndo.length > 0,
-      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || clipRedo.length > 0,
+      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || clipUndo.length > 0 || signatureUndo.length > 0,
+      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || clipRedo.length > 0 || signatureRedo.length > 0,
       generation: s.generation,
       patternRevision: patternsRevision,
     };
@@ -617,12 +620,17 @@ export function installMockTauri(seed: MockSeed): void {
     .filter(([id]) => id !== s.project.pattern.id).map(([, entry]) => entry.history)];
   const pruneWorkspaceHistory = () => {
     const histories = noteHistories();
-    while (histories.reduce((count, history) => count + history.undo.length + history.redo.length, 0) + trimUndo.length + trimRedo.length + clipUndo.length + clipRedo.length > MAX_UNDO) {
+    while (histories.reduce((count, history) => count + history.undo.length + history.redo.length, 0)
+      + trimUndo.length + trimRedo.length + clipUndo.length + clipRedo.length + signatureUndo.length + signatureRedo.length > MAX_UNDO) {
       const note = histories.flatMap((history) => [...history.undo,...history.redo].map((step) => ({ history, step })))
         .sort((a,b) => (a.step.order ?? 0)-(b.step.order ?? 0))[0];
       const trim = [...trimUndo,...trimRedo].sort((a,b) => a.order-b.order)[0];
       const clip = [...clipUndo,...clipRedo].sort((a,b) => a.order-b.order)[0];
-      if (clip && (!note || clip.order < (note.step.order ?? 0)) && (!trim || clip.order < trim.order)) {
+      const signature = [...signatureUndo, ...signatureRedo].sort((a, b) => a.order - b.order)[0];
+      if (signature && signature.order < Math.min(note?.step.order ?? Infinity, trim?.order ?? Infinity, clip?.order ?? Infinity)) {
+        signatureUndo = signatureUndo.filter(entry => entry !== signature);
+        signatureRedo = signatureRedo.filter(entry => entry !== signature);
+      } else if (clip && (!note || clip.order < (note.step.order ?? 0)) && (!trim || clip.order < trim.order)) {
         clipUndo = clipUndo.filter(entry => entry !== clip); clipRedo = clipRedo.filter(entry => entry !== clip);
       } else if (trim && (!note || trim.order < (note.step.order ?? 0))) {
         trimUndo = trimUndo.filter((entry) => entry !== trim); trimRedo = trimRedo.filter((entry) => entry !== trim);
@@ -647,11 +655,13 @@ export function installMockTauri(seed: MockSeed): void {
   const clearOtherNoteRedo = () => {
     for (const h of noteHistories()) if (h !== s.history) clearRedo(h);
     clipRedo = [];
+    signatureRedo = [];
   };
   const clearWorkspaceRedo = () => {
     for (const h of noteHistories()) clearRedo(h);
     trimRedo = [];
     clipRedo = [];
+    signatureRedo = [];
   };
   /** undo.rs `NoteHistory::add`: a note change clears redo (and its growth leaves the log); the
    * first step starts the log at `steps`. */
@@ -1010,7 +1020,12 @@ export function installMockTauri(seed: MockSeed): void {
           throw `${beats}/${unit} is not a time signature Grooviq supports (1 to 16 beats of 2, 4, 8 or 16).`;
         }
         if (p.timeSignature.beats === beats && p.timeSignature.unit === unit) return false;
-        p.timeSignature = { beats, unit };
+        const timeSignature = { beats, unit };
+        workspaceAdmit({ ...p, timeSignature });
+        clearWorkspaceRedo();
+        signatureUndo.push({ order: historyOrder++, before: p.timeSignature, after: timeSignature });
+        p.timeSignature = timeSignature;
+        pruneWorkspaceHistory();
         return true;
       }
       default: {
@@ -1084,6 +1099,7 @@ export function installMockTauri(seed: MockSeed): void {
     midiDiscardKeys();
     s.generation += 1;
     trimIdentities.clear(); trimUndo = []; trimRedo = []; clipUndo = []; clipRedo = []; arrangementRevision = 0; workspaceRefusal = null;
+    signatureUndo = []; signatureRedo = [];
     s.project = normalise(clone(p));
     for (const intent of pendingMedia.values()) intent.cancelled = true;
     pendingMedia.clear();
@@ -1490,9 +1506,21 @@ export function installMockTauri(seed: MockSeed): void {
       const note = undo ? notes.at(-1) : notes[0];
       const trim = (undo ? trimUndo : trimRedo).at(-1);
       const clip = (undo ? clipUndo : clipRedo).at(-1);
+      const [signatureSource, signatureDestination] = undo ? [signatureUndo, signatureRedo] : [signatureRedo, signatureUndo];
+      const signature = signatureSource.at(-1);
       const earlier = (a: number, b: number) => undo ? a > b : a < b;
       let effect: { kind: "empty" } | { kind: "arrangement" } | { kind: "notes"; pattern: number } | { kind: "samplerTrim"; channel: number } = { kind: "empty" };
-      if (clip && (!note || earlier(clip.order, note.change.order ?? 0)) && (!trim || earlier(clip.order, trim.order))) {
+      if (signature && (!note || earlier(signature.order, note.change.order ?? 0))
+        && (!trim || earlier(signature.order, trim.order)) && (!clip || earlier(signature.order, clip.order))) {
+        const timeSignature = undo ? signature.before : signature.after;
+        workspaceAdmit({ ...s.project, timeSignature });
+        for (const history of noteHistories()) closeTakes(history);
+        s.project.timeSignature = timeSignature;
+        signatureSource.pop();
+        signatureDestination.push(signature);
+        changed();
+        effect = { kind: "arrangement" };
+      } else if (clip && (!note || earlier(clip.order, note.change.order ?? 0)) && (!trim || earlier(clip.order, trim.order))) {
         const candidate: Project = { ...s.project, arrangement: cloneArrangement(undo ? clip.before : clip.after) };
         const bank = new Map(patternBank);
         for (const added of clip.addedPatterns) {
