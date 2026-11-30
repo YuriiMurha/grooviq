@@ -134,6 +134,34 @@ test("Space chooses a time signature in the open list without toggling playback"
   expect((await mock.calls()).filter((call) => call.cmd.startsWith("transport_"))).toEqual([]);
 });
 
+test("a confirmed time signature is one project Undo and Redo step", async ({ app, mock }) => {
+  const beats = app.getByRole("button", { name: /^Beats per bar:/ });
+  const list = app.getByRole("listbox", { name: "Beats per bar" });
+  const pick = async (value: string) => {
+    await beats.click();
+    await list.getByRole("option", { name: value, exact: true }).click();
+    await expect(list).toBeHidden();
+    await expect(beats).toHaveAccessibleName(`Beats per bar: ${value}`);
+  };
+  const menu = (redo: boolean) => mock.eval(`m => m.emit("edit-history", ${redo})`);
+
+  await beats.press("Enter");
+  await list.press("ArrowDown");
+  await list.press("Escape");
+  await expect(beats).toHaveAccessibleName("Beats per bar: 4");
+  await pick("4");
+  expect(await mock.view()).toMatchObject({ projectCanUndo: false });
+
+  await pick("7");
+  await pick("7");
+  await menu(false);
+  await expect(beats).toHaveAccessibleName("Beats per bar: 4");
+  expect(await mock.view()).toMatchObject({ projectCanUndo: false, projectCanRedo: true });
+  await menu(true);
+  await expect(beats).toHaveAccessibleName("Beats per bar: 7");
+  expect(await mock.view()).toMatchObject({ projectCanUndo: true, projectCanRedo: false });
+});
+
 test.describe("swing while playing (check 10)", () => {
   test("released outside the slider, the swing changes on release", async ({ app, mock }, info) => {
     await app.getByRole("button", { name: "Play", exact: true }).click();
