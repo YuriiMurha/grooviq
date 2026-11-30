@@ -32,8 +32,12 @@
   --radius-s: 0px;
   --radius-m: 0px;
   --radius-l: 0px;
-  --paper: #eeede8;
+  --paper-rgb: 238, 237, 232;
+  --paper: rgb(var(--paper-rgb));
   --well: #070808;
+  --overlay-shadow: rgba(7, 8, 8, 0.9);
+  --overlay-scrim: rgba(7, 8, 8, 0.66);
+  --control-shadow: rgba(7, 8, 8, 0.5);
   --rec: #f54561;
   --hair: rgba(238, 237, 232, 0.08);
   --step-a: #2a2c31;

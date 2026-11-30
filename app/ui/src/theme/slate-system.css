@@ -29,8 +29,12 @@
   --radius-l: 10px;
 
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --paper: #f0f3f6;
+  --paper-rgb: 240, 243, 246;
+  --paper: rgb(var(--paper-rgb));
   --well: #171c23; /* the inset slate shade composited over the canvas */
+  --overlay-shadow: rgba(23, 28, 35, 0.9);
+  --overlay-scrim: rgba(23, 28, 35, 0.66);
+  --control-shadow: rgba(23, 28, 35, 0.5);
   --rec: #e36b65;
   --on-rec: var(--bg);
   --hair: rgba(48, 55, 64, 0.64);

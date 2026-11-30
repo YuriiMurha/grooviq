@@ -26,8 +26,12 @@
   --radius-l: 13px;
 
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --paper: #f3f4f8;
+  --paper-rgb: 243, 244, 248;
+  --paper: rgb(var(--paper-rgb));
   --well: #0a0b0d; /* 26% black over the graphite stage, baked for the canvases */
+  --overlay-shadow: rgba(10, 11, 13, 0.9);
+  --overlay-scrim: rgba(10, 11, 13, 0.66);
+  --control-shadow: rgba(10, 11, 13, 0.5);
   --rec: #ff6b61;
   --on-rec: var(--bg);
   --hair: rgba(255, 255, 255, 0.07);
