@@ -42,7 +42,7 @@ function nearestVelocityShadeDistance(primary: number[], slide: number[]) {
 }
 
 for (const { id } of themes) {
-  test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }) => {
+  test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }, info) => {
     await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
     await app.reload();
     await workspaceReady(app);
@@ -80,6 +80,28 @@ for (const { id } of themes) {
       return fill;
     }, soloColor);
     await expect(mixerSolo).toHaveCSS("background-color", tintedFill);
+
+    const { foreground, background } = await mixerSolo.evaluate((button) => {
+      const style = getComputedStyle(button);
+      // Normalize both rgb() and color(srgb …) to the same sRGB channels.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) throw new Error("Mixer Solo contrast needs a 2D canvas");
+      context.globalCompositeOperation = "copy";
+      const opaqueRgb = (value: string) => {
+        context.fillStyle = "transparent";
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+        const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+        if (alpha !== 255) throw new Error(`Expected an opaque Mixer Solo color: ${value}`);
+        return [red / 255, green / 255, blue / 255] as const;
+      };
+      return { foreground: opaqueRgb(style.color), background: opaqueRgb(style.backgroundColor) };
+    });
+    const soloContrast = contrastRatio(foreground, background);
+    await info.attach("pressed Mixer Solo contrast", { body: soloContrast.toFixed(3), contentType: "text/plain" });
+    expect(soloContrast, `${id} pressed Mixer Solo text over its tinted fill`).toBeGreaterThanOrEqual(4.5);
 
     const mixerMute = app.getByRole("button", { name: "Mute Kick", exact: true });
     const muteColor = `rgb(${bytes("--mute").map(Math.round).join(", ")})`;
