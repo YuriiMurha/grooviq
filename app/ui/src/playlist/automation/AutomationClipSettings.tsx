@@ -30,6 +30,7 @@ function sameClip(left: AutomationClipSummary, right: AutomationClipSummary): bo
     left.startTick === right.startTick && left.muted === right.muted &&
     left.content.offsetTick === right.content.offsetTick && left.content.lengthTicks === right.content.lengthTicks &&
     left.content.pointCount === right.content.pointCount && left.content.priority === right.content.priority &&
+    left.content.sourceId === right.content.sourceId &&
     automationTargetKey(left.content.target) === automationTargetKey(right.content.target);
 }
 

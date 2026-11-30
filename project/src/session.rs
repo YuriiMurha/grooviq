@@ -3857,7 +3857,7 @@ mod dirty_tests {
     }
 
     #[test]
-    fn clean_v4_open_saves_identical_bytes() {
+    fn clean_current_format_open_saves_identical_bytes() {
         let (mut s, dir, now) = rig();
         // Four frames of mono 48 kHz, 16-bit PCM.
         let file = crate::SampleFile {
@@ -3888,7 +3888,7 @@ mod dirty_tests {
     }
 
     #[test]
-    fn mixer_undo_returns_to_a_clean_v4_open() {
+    fn mixer_undo_returns_to_a_clean_current_format_open() {
         let (mut s, dir, now) = rig();
         let path = save(&mut s, &dir);
         assert!(!open_file(&mut s, &path).view.dirty);
@@ -3901,21 +3901,23 @@ mod dirty_tests {
 
     #[test]
     fn a_migrated_open_stays_dirty_after_undo() {
-        use std::io::Write;
-
         let (mut s, dir, now) = rig();
         for version in 1..crate::model::VERSION {
             let path = dir.path().join("legacy.grooviq");
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
             zip.start_file("project.json", zip::write::SimpleFileOptions::default())
                 .unwrap();
-            zip.write_all(
-                format!(
-                    r#"{{"format":"grooviq-project","version":{version},"name":"legacy","nextId":1,"patterns":[{{"id":0,"nextNoteId":1}}]}}"#
-                )
-                .as_bytes(),
-            )
-            .unwrap();
+            let mut manifest = serde_json::json!({
+                "format": crate::model::FORMAT,
+                "version": version,
+                "name": "legacy",
+                "nextId": 1,
+                "patterns": [{"id": 0, "nextNoteId": 1}],
+            });
+            if version >= 4 {
+                manifest["mixer"] = serde_json::to_value(crate::mixer::Mixer::default()).unwrap();
+            }
+            serde_json::to_writer(&mut zip, &manifest).unwrap();
             zip.finish().unwrap();
             let report = open_file(&mut s, &path);
             assert!(report.warnings.is_empty(), "{:?}", report.warnings);

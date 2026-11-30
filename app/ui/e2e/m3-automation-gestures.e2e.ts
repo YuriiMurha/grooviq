@@ -11,7 +11,7 @@ const curve = {
     { tick: 9600, value: 1, mode: "linear" },
   ],
 } satisfies AutomationContent;
-type Clip = { id: number; track: number; name: string; startTick: number; muted: boolean; content: AutomationContent | PatternContent };
+type Clip = { id: number; track: number; name: string; startTick: number; muted: boolean; content: (AutomationContent & { sourceId?: number }) | PatternContent };
 const automation = { id: 4, track: 2, name: "Volume curve", startTick: 1920, muted: false, content: curve } satisfies Clip;
 const pattern = { id: 5, track: 2, name: "Beat", startTick: 6720, muted: false,
   content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 1920 },
@@ -94,7 +94,8 @@ test("moves and Alt-copies an automation clip across tracks, with one Undo each"
   await app.mouse.up();
   await app.keyboard.up("Alt");
   await expectEdit(mock, canvas, beforeCopy, 1, [{ kind: "copy", clip: 4, track: 3, startTick: 3840 }],
-    [...originals, { ...automation, id: 10, track: 3, startTick: 3840, content: { ...curve, priority: 11 } }]);
+    [{ ...automation, content: { ...curve, sourceId: 10 } }, pattern, outside,
+      { ...automation, id: 10, track: 3, startTick: 3840, content: { ...curve, sourceId: 10, priority: 11 } }]);
   await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ })).toHaveAccessibleName(
     "Selected playlist clip: Volume curve · Track 2 · 3840 ticks",
   );
@@ -147,10 +148,10 @@ test("waits for the complete curve before allowing a trim but can still slice", 
 });
 
 const split = [
-  { ...automation, content: { ...curve, lengthTicks: 1920 } },
+  { ...automation, content: { ...curve, sourceId: 10, lengthTicks: 1920 } },
   pattern,
   outside,
-  { ...automation, id: 10, startTick: 3840, content: { ...curve, offsetTick: 6720, lengthTicks: 1920 } },
+  { ...automation, id: 10, startTick: 3840, content: { ...curve, sourceId: 10, offsetTick: 6720, lengthTicks: 1920 } },
 ];
 
 test("slices only inside, preserves linked fragments, and saves and reopens them", async ({ app, mock }) => {
@@ -206,6 +207,86 @@ test("slices only inside, preserves linked fragments, and saves and reopens them
   expect((await mock.view()).canUndo).toBe(false);
 });
 
+test("detaches a reopened automation copy through the existing Make unique and global history actions", async ({ app, mock }) => {
+  const { playlist, canvas } = await setup(app);
+  await chooseAutomation(app, canvas, playlist);
+  const makeUnique = playlist.getByRole("button", { name: "Make selected clip unique" });
+  await expect(makeUnique).toBeDisabled();
+  await playlist.getByRole("button", { name: "Duplicate clip", exact: true }).click();
+  await expect(makeUnique).toBeEnabled();
+
+  const path = "/qa/projects/linked-automation.grooviq";
+  await mock.eval(`m => m.queueDialog('${path}', '${path}')`);
+  await app.keyboard.press("ControlOrMeta+s");
+  await expect.poll(async () => (await mock.view()).path).toBe(path);
+  const before = await state(app);
+  await app.keyboard.press("ControlOrMeta+o");
+  await expect.poll(async () => (await state(app)).generation).toBe(before.generation + 1);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await chooseAutomation(app, canvas, playlist);
+  await expect(makeUnique).toBeEnabled();
+
+  await app.getByRole("button", { name: "Edit the Kick sampler" }).click();
+  const editor = app.getByRole("dialog", { name: "Kick sampler", exact: true });
+  const tune = editor.locator('[data-param="tune"]');
+  const previousTune = await tune.getAttribute("aria-valuetext");
+  await mock.eval('m => m.holdCommand("project_edit")');
+  try {
+    await tune.press("ArrowRight");
+    await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+    await makeUnique.press("Enter");
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  } finally {
+    await mock.eval('m => m.releaseCommand("project_edit")');
+  }
+  await expect(tune).not.toHaveAttribute("aria-valuetext", previousTune!);
+  await editor.getByRole("button", { name: "Close the Kick sampler" }).click();
+  await expect(playlist.getByRole("group", { name: "Automation curve" })).toHaveAttribute("aria-disabled", "false");
+  await expect(makeUnique).toBeEnabled();
+  const summary = async () => (await state(app)).clips;
+  const linked = await summary();
+  expect(linked.find(clip => clip.id === 4)?.content).toMatchObject({ sourceId: 10 });
+  expect(linked.find(clip => clip.id === 10)?.content).toMatchObject({ sourceId: 10 });
+  expect(linked.find(clip => clip.id === 6)?.content).not.toHaveProperty("sourceId");
+  const patterns = await mock.calls("pattern_edit");
+  const beforeEdit = await state(app);
+  await makeUnique.press("Enter");
+  await expect(makeUnique).toBeDisabled();
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  const [create, detach] = await mock.calls("arrangement_edit");
+  expect(JSON.parse(String(create.args.editsJson))).toEqual([expect.objectContaining({ kind: "copy", clip: 4 })]);
+  expect(detach.args).toMatchObject({ generation: beforeEdit.generation, revision: beforeEdit.revision });
+  expect(JSON.parse(String(detach.args.editsJson))).toEqual([{ kind: "makeUnique", clip: 4 }]);
+  const detached = await summary();
+  const withoutLink = (content: Record<string, unknown>) => {
+    const detached = { ...content };
+    delete detached.sourceId;
+    return detached;
+  };
+  expect(detached).toEqual(linked.map(clip => clip.id === 4 ? { ...clip, content: withoutLink(clip.content) } : clip));
+  expect(await mock.calls("pattern_edit")).toEqual(patterns);
+
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(makeUnique).toBeEnabled();
+  expect(await summary()).toEqual(linked);
+  await app.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(makeUnique).toBeDisabled();
+  await expect.poll(summary).toEqual(detached);
+  expect(await mock.calls("arrangement_history")).toHaveLength(2);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+
+  const afterRedo = await state(app);
+  await mock.eval(`m => m.queueDialog('${path}')`);
+  await app.keyboard.press("ControlOrMeta+s");
+  await expect.poll(async () => (await mock.view()).dirty).toBe(false);
+  await app.keyboard.press("ControlOrMeta+o");
+  await expect.poll(async () => (await state(app)).generation).toBe(afterRedo.generation + 1);
+  await expect.poll(summary).toEqual(detached);
+  await chooseAutomation(app, canvas, playlist);
+  await expect(makeUnique).toBeDisabled();
+});
+
 test("a marquee subset moves, copies, nudges, mutes, duplicates and deletes in mixed batches", async ({ app, mock }) => {
   const { playlist, canvas } = await setup(app);
   await playlist.getByRole("button", { name: "Select", exact: true }).click();
@@ -242,7 +323,8 @@ test("a marquee subset moves, copies, nudges, mutes, duplicates and deletes in m
   await expectEdit(mock, canvas, beforeCopy, 2, [
     { kind: "copy", clip: 4, track: 2, startTick: 2880 },
     { kind: "copy", clip: 5, track: 2, startTick: 7680 },
-  ], [...originals, { ...moved[0], id: 10, content: { ...curve, priority: 11 } }, { ...moved[1], id: 12 }]);
+  ], [{ ...automation, content: { ...curve, sourceId: 10 } }, pattern, outside,
+    { ...moved[0], id: 10, content: { ...curve, sourceId: 10, priority: 11 } }, { ...moved[1], id: 12 }]);
   await undo(app, mock, canvas, originals);
 
   await selectSubset();
@@ -264,7 +346,8 @@ test("a marquee subset moves, copies, nudges, mutes, duplicates and deletes in m
   await expectEdit(mock, canvas, beforeDuplicate, 4, [
     { kind: "copy", clip: 4, track: 2, startTick: 8640 },
     { kind: "copy", clip: 5, track: 2, startTick: 13440 },
-  ], [...originals, { ...automation, id: 13, startTick: 8640, content: { ...curve, priority: 14 } },
+  ], [{ ...automation, content: { ...curve, sourceId: 13 } }, pattern, outside,
+    { ...automation, id: 13, startTick: 8640, content: { ...curve, sourceId: 13, priority: 14 } },
     { ...pattern, id: 15, startTick: 13440 }]);
   await undo(app, mock, canvas, originals);
 

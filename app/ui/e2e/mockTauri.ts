@@ -12,7 +12,7 @@ import type { ArrangementPage, ArrangementReply, AudioContent, AutomationContent
 type MockAutomationTarget =
   | { type: "channelVolume" | "channelPan"; channel: number }
   | { type: "instrumentParam"; channel: number; instrument: string; param: string };
-type MockAutomationContent = Omit<AutomationContent, "target"> & { target: MockAutomationTarget };
+type MockAutomationContent = Omit<AutomationContent, "target"> & { target: MockAutomationTarget; sourceId?: number };
 type MockClipContent = PatternContent | AudioContent | MockAutomationContent;
 
 /** A file in the mock's file system. */
@@ -300,8 +300,8 @@ export function installMockTauri(seed: MockSeed): void {
   let trimUndo: TrimChange[] = [];
   let trimRedo: TrimChange[] = [];
   type Arrangement = NonNullable<Project["arrangement"]>;
-  // Curves are immutable allocations. Copy clip metadata for edits and history while retaining
-  // those allocations. The JSON clone in Save/Open deliberately decodes each clip independently.
+  // Copy clip metadata for edits and history while retaining immutable point data.
+  // Save/Open carries explicit source IDs across the JSON round trip.
   const cloneArrangement = ({ clips, ...metadata }: Arrangement): Arrangement => ({
     ...clone(metadata),
     clips: clips.map(clip => ({ ...clip, content: { ...clip.content } })),
@@ -309,7 +309,8 @@ export function installMockTauri(seed: MockSeed): void {
   const arrangementIds = (arrangement: Arrangement | undefined) => arrangement ? [
     ...arrangement.tracks.map(track => track.id),
     ...arrangement.audioAssets.map(asset => asset.id),
-    ...arrangement.clips.flatMap(clip => clip.content.type === "automation" ? [clip.id, clip.content.priority] : [clip.id]),
+    ...arrangement.clips.flatMap(({ content, id }) => content.type === "automation"
+      ? [id, content.priority, ...(content.sourceId === undefined ? [] : [content.sourceId])] : [id]),
   ] : [];
   type AddedPattern = { initial: Project["pattern"]; dormant?: PatternEntry };
   type AudioSource = { bytes: number[]; data: DataView; rate: number; frames: number; channels: number; fromWorker: boolean };
@@ -1783,6 +1784,10 @@ export function installMockTauri(seed: MockSeed): void {
           if (op.kind === "copy") {
             const copy = { ...source, content: { ...source.content }, id: allocate(), track: destination, startTick: start };
             assignAutomationPriority(copy.content);
+            if (source.content.type === "automation" && copy.content.type === "automation") {
+              source.content.sourceId ??= copy.id;
+              copy.content.sourceId = source.content.sourceId;
+            }
             arrangement.clips.push(copy); ids.push(copy.id);
           }
           else { source.track = destination; source.startTick = start; }
@@ -1825,6 +1830,10 @@ export function installMockTauri(seed: MockSeed): void {
             left.lengthTicks = cut;
           }
           const right = { ...source, id: allocate(), startTick: tick, content: rightContent };
+          if (left.type === "automation" && rightContent.type === "automation") {
+            left.sourceId ??= right.id;
+            rightContent.sourceId = left.sourceId;
+          }
           arrangement.clips.push(right); ids.push(right.id);
         } else if (op.kind === "resize") {
           const source = clip(op.clip);
@@ -1881,14 +1890,15 @@ export function installMockTauri(seed: MockSeed): void {
               ...replacement,
               ...original.filter(point => point.tick >= end),
             ];
-            for (const { content: sibling } of arrangement.clips) {
-              if (sibling.type === "automation" && sibling.points === original) sibling.points = merged;
+            for (const { id, content: sibling } of arrangement.clips) {
+              if (sibling.type === "automation" &&
+                (id === source.id || (content.sourceId !== undefined && sibling.sourceId === content.sourceId))) sibling.points = merged;
             }
           } else {
             const target = required(decodedTarget, "target"), priority = required(decodedPriority, "priority");
             if (!sameAutomationTarget(content.target, target)) {
               const sibling = arrangement.clips.find(clip => clip !== source &&
-                clip.content.type === "automation" && clip.content.points === content.points &&
+                clip.content.type === "automation" && content.sourceId !== undefined && clip.content.sourceId === content.sourceId &&
                 !sameAutomationTarget(clip.content.target, target));
               if (sibling) {
                 throw `Clip ${source.id} shares its automation source with clip ${sibling.id} (${sibling.name}) on a different target; make it unique first.`;
@@ -1904,6 +1914,12 @@ export function installMockTauri(seed: MockSeed): void {
           arrangement.clips = arrangement.clips.filter(candidate => candidate.id !== source.id);
         } else if (op.kind === "makeUnique") {
           const target = clip(op.clip);
+          if (target.content.type === "automation") {
+            const sourceId = target.content.sourceId;
+            if (sourceId !== undefined && arrangement.clips.some(clip => clip.id !== target.id &&
+              clip.content.type === "automation" && clip.content.sourceId === sourceId)) delete target.content.sourceId;
+            return;
+          }
           if (target.content.type !== "pattern") throw "Only pattern content is supported by this finite fixture";
           const source = sourcePattern(target.content.pattern);
           if (!source) throw "Unknown pattern source";

@@ -124,6 +124,7 @@ pub enum ClipContent {
         priority: u32,
         offset_tick: u32,
         length_ticks: u64,
+        #[serde(flatten, serialize_with = "serialize_curve")]
         points: CurvePoints,
     },
 }
@@ -160,47 +161,85 @@ pub struct AutomationPoint {
     pub value: f32,
     pub mode: SegmentMode,
 }
-/// Immutable shared curve allocation. Serialization remains the v3 point array; bounded
-/// decoding still runs through Points before converting to shared storage.
+/// Point data can share storage; only a saved source identity makes edits propagate.
 #[derive(Clone, Debug)]
-pub struct CurvePoints(std::sync::Arc<Vec<AutomationPoint>>);
+pub struct CurvePoints {
+    values: std::sync::Arc<Vec<AutomationPoint>>,
+    source_id: Option<u32>,
+}
 impl PartialEq for CurvePoints {
     fn eq(&self, other: &Self) -> bool {
-        self.shares_allocation(other) || self.0 == other.0
+        self.source_id == other.source_id
+            && (self.shares_allocation(other) || self.values == other.values)
     }
 }
 impl From<Vec<AutomationPoint>> for CurvePoints {
     fn from(points: Vec<AutomationPoint>) -> Self {
-        Self(std::sync::Arc::new(points))
+        Self {
+            values: std::sync::Arc::new(points),
+            source_id: None,
+        }
     }
 }
 impl std::ops::Deref for CurvePoints {
     type Target = [AutomationPoint];
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.values
     }
 }
 impl CurvePoints {
+    pub fn source_id(&self) -> Option<u32> {
+        self.source_id
+    }
+    pub(crate) fn with_source_id(mut self, source_id: Option<u32>) -> Self {
+        self.source_id = source_id;
+        self
+    }
+    fn same_point_bits(&self, other: &Self) -> bool {
+        self.shares_allocation(other)
+            || (self.len() == other.len()
+                && self.iter().zip(other.iter()).all(|(a, b)| {
+                    a.tick == b.tick && a.mode == b.mode && a.value.to_bits() == b.value.to_bits()
+                }))
+    }
     pub fn shares_allocation(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
+        std::sync::Arc::ptr_eq(&self.values, &other.values)
     }
     pub(crate) fn allocation(&self) -> (usize, usize) {
         (
-            std::sync::Arc::as_ptr(&self.0) as usize,
+            std::sync::Arc::as_ptr(&self.values) as usize,
             std::mem::size_of::<Vec<AutomationPoint>>()
                 + 2 * std::mem::size_of::<usize>()
-                + self.0.capacity() * std::mem::size_of::<AutomationPoint>(),
+                + self.values.capacity() * std::mem::size_of::<AutomationPoint>(),
         )
     }
     /// Explicit copy-on-write for source editing; ordinary geometry never calls this.
     pub fn make_mut(&mut self) -> &mut Vec<AutomationPoint> {
-        std::sync::Arc::make_mut(&mut self.0)
+        std::sync::Arc::make_mut(&mut self.values)
     }
 }
 impl Serialize for CurvePoints {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.as_slice().serialize(serializer)
+        self.values.as_slice().serialize(serializer)
     }
+}
+
+fn serialize_curve<S: serde::Serializer>(
+    curve: &CurvePoints,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Fields<'a> {
+        points: &'a [AutomationPoint],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_id: Option<u32>,
+    }
+    Fields {
+        points: curve,
+        source_id: curve.source_id,
+    }
+    .serialize(serializer)
 }
 
 // Flat readers deliberately avoid serde's internally-tagged Content buffer. Unknown fields
@@ -223,6 +262,8 @@ struct ContentFields {
     target: Option<AutomationTarget>,
     priority: Option<u32>,
     points: Option<Points>,
+    #[serde(default, deserialize_with = "crate::reading::automation_source_id")]
+    source_id: Option<u32>,
 }
 #[derive(Deserialize)]
 #[serde(transparent)]
@@ -256,7 +297,8 @@ impl<'de> Deserialize<'de> for ClipContent {
                 priority: required(f.priority, "priority")?,
                 offset_tick: required(f.offset_tick, "offsetTick")?,
                 length_ticks: required(f.length_ticks, "lengthTicks")?,
-                points: required(f.points, "points")?.0.into(),
+                points: CurvePoints::from(required(f.points, "points")?.0)
+                    .with_source_id(f.source_id),
             },
             _ => {
                 return Err(D::Error::unknown_variant(
@@ -389,6 +431,7 @@ impl Project {
                 return bad();
             }
         }
+        let mut sources = HashMap::<u32, (&AutomationTarget, &CurvePoints)>::new();
         let mut priorities =
             std::collections::BTreeMap::<u32, Vec<(&AutomationTarget, u64, u64)>>::new();
         for clip in &a.clips {
@@ -396,6 +439,7 @@ impl Project {
                 priority,
                 target,
                 length_ticks,
+                points,
                 ..
             } = &clip.content
             {
@@ -406,6 +450,18 @@ impl Project {
                     return Err(format!(
                         "Automation priority {priority} is already used by a project entity. Choose a different priority."
                     ));
+                }
+                if let Some(id) = points.source_id {
+                    if id == u32::MAX {
+                        return Err("Invalid automation source id".into());
+                    }
+                    let (original_target, original_points) =
+                        sources.entry(id).or_insert((target, points));
+                    if *original_target != target || !original_points.same_point_bits(points) {
+                        return Err(format!(
+                            "Automation source {id} has conflicting targets or points."
+                        ));
+                    }
                 }
                 let end = clip
                     .start_tick
@@ -560,11 +616,17 @@ impl Project {
 }
 impl Arrangement {
     pub(crate) fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.entity_ids()
-            .chain(self.clips.iter().filter_map(|c| match c.content {
-                ClipContent::Automation { priority, .. } => Some(priority),
-                _ => None,
-            }))
+        self.entity_ids().chain(
+            self.clips
+                .iter()
+                .flat_map(|c| match &c.content {
+                    ClipContent::Automation {
+                        priority, points, ..
+                    } => [Some(*priority), points.source_id],
+                    _ => [None, None],
+                })
+                .flatten(),
+        )
     }
 
     pub(crate) fn entity_ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -573,6 +635,18 @@ impl Arrangement {
             .map(|x| x.id)
             .chain(self.clips.iter().map(|x| x.id))
             .chain(self.audio_assets.iter().map(|x| x.id))
+    }
+
+    /// Called after validation has checked that every declaration agrees.
+    pub(crate) fn restore_curve_links(&mut self) {
+        let mut sources = HashMap::new();
+        for clip in &mut self.clips {
+            if let ClipContent::Automation { points, .. } = &mut clip.content
+                && let Some(id) = points.source_id
+            {
+                *points = sources.entry(id).or_insert_with(|| points.clone()).clone();
+            }
+        }
     }
 }
 

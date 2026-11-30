@@ -68,7 +68,13 @@ pub fn arrangement_view(
   let content=match &c.content{
    ClipContent::Pattern{pattern,offset_tick,length_ticks}=>serde_json::json!({"type":"pattern","pattern":pattern,"offsetTick":offset_tick,"lengthTicks":length_ticks}),
    ClipContent::Audio{asset,source_start,source_end,gain,reverse,fade_in,fade_out}=>serde_json::json!({"type":"audio","asset":asset,"sourceStart":source_start,"sourceEnd":source_end,"gain":gain,"reverse":reverse,"fadeIn":fade_in,"fadeOut":fade_out}),
-   ClipContent::Automation{target,priority,offset_tick,length_ticks,points}=>serde_json::json!({"type":"automation","target":target,"priority":priority,"offsetTick":offset_tick,"lengthTicks":length_ticks,"pointCount":points.len()}),
+   ClipContent::Automation{target,priority,offset_tick,length_ticks,points}=>{
+     let mut summary = serde_json::json!({"type":"automation","target":target,"priority":priority,"offsetTick":offset_tick,"lengthTicks":length_ticks,"pointCount":points.len()});
+     if let Some(source_id) = points.source_id() {
+       summary["sourceId"] = serde_json::json!(source_id);
+     }
+     summary
+   },
   };serde_json::json!({"id":c.id,"track":c.track,"name":c.name,"startTick":c.start_tick,"muted":c.muted,"content":content})
  }).collect();
     let stamp = s.arrangement_view();

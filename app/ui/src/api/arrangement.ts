@@ -11,7 +11,7 @@ export type PatternContent = { type: "pattern"; pattern: number; offsetTick: num
 export type AudioContent = { type: "audio"; asset: number; sourceStart: number; sourceEnd: number; gain: number; reverse: boolean; fadeIn: number; fadeOut: number };
 export type AutomationContent = { type: "automation"; target: AutomationTarget; priority: number; offsetTick: number; lengthTicks: number; points: readonly CurvePoint[] };
 export type ClipContent = PatternContent | AudioContent | AutomationContent;
-export type ClipSummary = { id: number; track: number; name: string; startTick: number; muted: boolean; content: PatternContent | AudioContent | (Omit<AutomationContent, "points"> & { pointCount: number }) };
+export type ClipSummary = { id: number; track: number; name: string; startTick: number; muted: boolean; content: PatternContent | AudioContent | (Omit<AutomationContent, "points"> & { pointCount: number; sourceId?: number }) };
 export type ArrangementPage = ArrangementStamp & {
   offset: number; total: number; clips: readonly ClipSummary[];
   tracks: readonly { id: number; name: string; color: number; mute: boolean }[];

@@ -262,12 +262,13 @@ fn load_rejects_non_zip_truncated_missing_json_and_newer_versions() {
         ),
         Err(LoadError::Corrupt(_))
     ));
-    match check(
-        "v2.grooviq",
-        &json_zip(r#"{"format":"grooviq-project","version":5,"somethingNew":true}"#),
-    ) {
+    let future = format!(
+        r#"{{"format":"grooviq-project","version":{},"somethingNew":true}}"#,
+        VERSION + 1
+    );
+    match check("future.grooviq", &json_zip(&future)) {
         Err(LoadError::NewerVersion { found, supported }) => {
-            assert_eq!((found, supported), (5, 4));
+            assert_eq!((found, supported), (VERSION + 1, VERSION));
         }
         other => panic!("{other:?}"),
     }
@@ -1296,28 +1297,28 @@ fn out_of_range_v2_values_are_clamped_with_warnings() {
 }
 
 #[test]
-fn a_v5_file_is_refused_as_newer() {
-    let json =
-        serde_json::json!({"format": FORMAT, "version": 5, "channels": "whatever", "mixer": 7});
-    match migrate(&mut Project::new(), 5) {
+fn a_future_file_is_refused_as_newer() {
+    let future = VERSION + 1;
+    let json = serde_json::json!({"format": FORMAT, "version": future, "channels": "whatever", "mixer": 7});
+    match migrate(&mut Project::new(), future) {
         Err(LoadError::NewerVersion { found, supported }) => {
-            assert_eq!((found, supported), (5, 4));
+            assert_eq!((found, supported), (future, VERSION));
         }
         other => panic!("{other:?}"),
     }
     let dir = tempfile::tempdir().unwrap();
     let path = write(
         dir.path(),
-        "v5.grooviq",
+        "future.grooviq",
         &json_zip(&serde_json::to_string(&json).unwrap()),
     );
     let err = load(&path).unwrap_err();
     assert!(matches!(
         err,
         LoadError::NewerVersion {
-            found: 5,
-            supported: 4
-        }
+            found,
+            supported: VERSION
+        } if found == future
     ));
     assert!(
         err.to_string().contains("newer version of Grooviq"),

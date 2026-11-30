@@ -867,6 +867,7 @@ fn load_inner(
         .ok_or_else(|| LoadError::Corrupt(format!("{PROJECT_JSON} reads differently twice")))?;
     let mut warnings = project.validate_read(&read);
     project.validate_arrangement().map_err(LoadError::Corrupt)?;
+    project.arrangement.restore_curve_links();
     // Strict, and after the legacy channel repairs: sources name the channels that are kept.
     project
         .validate_mixer()
@@ -1108,6 +1109,7 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 ///   order, with `next_note_id` n + 1.
 /// * 2 → 3: Pattern play mode and an empty arrangement.
 /// * 3 → 4: the legacy direct mixer, which plays exactly as before.
+/// * 4 → 5: optional explicit automation links; old point arrays remain independent.
 ///
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {
@@ -1373,11 +1375,11 @@ mod tests {
     #[test]
     fn file_mixer_keys_refuse_future_header_before_typed_fields() {
         assert!(matches!(
-            load_mixer_fixture(5, r#", "mixer":false, "mixer":{}, "channels":[[]]"#),
+            load_mixer_fixture(VERSION + 1, r#", "mixer":false, "mixer":{}, "channels":[[]]"#),
             Err(LoadError::NewerVersion {
-                found: 5,
-                supported: 4
-            })
+                found,
+                supported: VERSION
+            }) if found == VERSION + 1
         ));
     }
 
