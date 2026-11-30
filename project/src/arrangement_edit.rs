@@ -240,6 +240,18 @@ fn fresh_priority(
     }
     Ok(())
 }
+
+fn link_automation_copy(original: &mut ClipContent, copy: &mut ClipContent, copy_id: u32) {
+    if let (
+        ClipContent::Automation { points: left, .. },
+        ClipContent::Automation { points: right, .. },
+    ) = (original, copy)
+    {
+        let source_id = left.source_id().or(Some(copy_id));
+        *left = left.clone().with_source_id(source_id);
+        *right = left.clone();
+    }
+}
 /// IDs returned in operation order; all allocations occur on the candidate only.
 pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, String> {
     if ops.len() > MAX_CLIPS {
@@ -344,11 +356,17 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                 start_tick,
             } => {
                 track(p, t)?;
-                let mut c = p.arrangement.clips[clip(p, c)?].clone();
+                let original = clip(p, c)?;
+                let mut c = p.arrangement.clips[original].clone();
                 c.id = id(p, &mut issued)?;
                 fresh_priority(p, &mut c.content, &mut issued)?;
                 c.track = t;
                 c.start_tick = start_tick;
+                link_automation_copy(
+                    &mut p.arrangement.clips[original].content,
+                    &mut c.content,
+                    c.id,
+                );
                 ids.push(c.id);
                 p.arrangement.clips.push(c);
             }
@@ -471,6 +489,7 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                 }
                 right.id = id(p, &mut issued)?;
                 right.start_tick = tick;
+                link_automation_copy(&mut left.content, &mut right.content, right.id);
                 ids.push(right.id);
                 p.arrangement.clips[i] = left;
                 p.arrangement.clips.push(right);
@@ -504,7 +523,7 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                             points: q,
                             ..
                         },
-                    ) => a == b && x == y && p == q,
+                    ) => a == b && x == y && **p == **q,
                     _ => false,
                 };
                 if !compatible {
@@ -611,15 +630,17 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                 // An edit followed by its inverse leaves no point delta. Keep the original
                 // allocation so a Copy in the same batch still links after undo/redo.
                 let replacement = if merged.as_slice() == &*origin {
-                    origin
+                    origin.with_source_id(source.source_id())
                 } else {
-                    let replacement = CurvePoints::from(merged);
+                    let replacement = CurvePoints::from(merged).with_source_id(source.source_id());
                     curve_origins.insert(replacement.allocation().0, origin);
                     replacement
                 };
                 for sibling in &mut p.arrangement.clips {
                     if let ClipContent::Automation { points, .. } = &mut sibling.content
-                        && points.shares_allocation(&source)
+                        && (sibling.id == c
+                            || (source.source_id().is_some()
+                                && points.source_id() == source.source_id()))
                     {
                         *points = replacement.clone();
                     }
@@ -648,7 +669,8 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                                 ..
                             } = &sibling.content
                             && *sibling_target != target
-                            && points.shares_allocation(source)
+                            && source.source_id().is_some()
+                            && points.source_id() == source.source_id()
                         {
                             return Err(format!(
                                 "Clip {c} shares its automation source with clip {} ({}) on a different target; make it unique first.",
@@ -686,6 +708,21 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                 p.arrangement.clips.remove(i);
             }
             ArrangementEdit::MakeUnique { clip: c } => {
+                let i = clip(p, c)?;
+                if let ClipContent::Automation { points, .. } = &p.arrangement.clips[i].content {
+                    if let Some(source_id) = points.source_id()
+                        && p.arrangement.clips.iter().any(|sibling| {
+                            sibling.id != c && matches!(&sibling.content,
+                                ClipContent::Automation { points, .. } if points.source_id() == Some(source_id))
+                        })
+                    {
+                        let detached = CurvePoints::from(points.to_vec());
+                        if let ClipContent::Automation { points, .. } = &mut p.arrangement.clips[i].content {
+                            *points = detached;
+                        }
+                    }
+                    continue;
+                }
                 ids.push(
                     crate::pattern_edit::apply(
                         p,

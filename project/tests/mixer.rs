@@ -213,11 +213,11 @@ fn legacy_files_upgrade_to_legacy_direct_with_data_and_sound_unchanged() {
         assert_eq!(data_hash(&loaded.project), data, "{name}: data changed");
         assert_eq!(fnv(&play(reloaded(&loaded))), pcm, "{name}: sound changed");
 
-        // Saved as version 4, reopened: the same project and the same sound.
-        let path = d.path().join(format!("{name}-v4.grooviq"));
+        // Saved in the current format, reopened: the same project and the same sound.
+        let path = d.path().join(format!("{name}-current.grooviq"));
         save(&loaded.project, &loaded.samples, &path).unwrap();
         let json = project_json(&path);
-        assert_eq!(json["version"], 4, "{name}");
+        assert_eq!(json["version"], grooviq_project::VERSION, "{name}");
         assert_eq!(json["mixer"]["mode"], "legacyDirect", "{name}");
         let again = load(&path).unwrap();
         assert_eq!(again.project, loaded.project, "{name}");
@@ -381,16 +381,18 @@ fn a_version_4_file_needs_a_strict_mixer() {
         );
     }
     // A newer version is refused as newer whatever its mixer holds.
+    let supported = grooviq_project::VERSION;
+    let found = supported + 1;
     assert!(matches!(
         json_file(
             d.path(),
-            "v5",
-            r#"{"format":"grooviq-project","version":5,"mixer":[[]]}"#
+            "newer",
+            &format!(r#"{{"format":"grooviq-project","version":{found},"mixer":[[]]}}"#)
         ),
         Err(LoadError::NewerVersion {
-            found: 5,
-            supported: 4
-        })
+            found: actual,
+            supported: limit,
+        }) if actual == found && limit == supported
     ));
 }
 

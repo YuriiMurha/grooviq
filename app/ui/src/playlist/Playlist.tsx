@@ -48,7 +48,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     ? selectedState.ids.filter(id => liveIds.has(id)) : [], [selectedState, snapshot, liveIds]);
   const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
   const actionClips = useMemo(() => selectedClips(snapshot?.clips ?? [], selection), [snapshot, selection]);
-  const setAutomationSelection = useAutomationCreation()?.setSelection;
+  const automation = useAutomationCreation();
+  const setAutomationSelection = automation?.setSelection;
   useLayoutEffect(() => {
     if (!setAutomationSelection || !snapshot) return;
     setAutomationSelection({
@@ -101,6 +102,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const selectedAutomation = selectedClip?.content.type === "automation" ? { ...selectedClip, content: selectedClip.content } : null;
   const automationCurve = useAutomationCurve(snapshot, selectedAutomation?.id ?? null, selectedAutomation?.content.pointCount ?? null);
   const selectedPattern = selectedClip?.content.type === "pattern" ? selectedClip : null;
+  const sourceId = selectedAutomation?.content.sourceId;
+  const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
+    clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [snapshot, selected, sourceId]);
+  const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedAutomation : null);
   const missingAssets = useMemo(() => missingAudioAssets(snapshot?.warnings ?? []), [snapshot]);
   const selectedAudio = selectedClip?.content.type === "audio" ? { ...selectedClip, content: selectedClip.content } : null;
   const selectedAsset = selectedAudio ? audioAssets.get(selectedAudio.content.asset) : null;
@@ -287,12 +292,18 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const selectedAction = async (action: ClipAction | "makeUnique") => {
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
     const operations: Parameters<typeof mutate>[1] = action === "makeUnique"
-      ? selectedPattern ? [{ kind: "makeUnique", clip: selectedPattern.id }] : []
+      ? makeUniqueClip ? [{ kind: "makeUnique", clip: makeUniqueClip.id }] : []
       : buildClipAction(action, actionClips, audioAssets, bpm);
     if (!operations.length) return;
+    let still;
+    if (action === "makeUnique" && makeUniqueClip?.content.type === "automation") {
+      const guard = automation?.captureEditGuard(snapshot);
+      if (!guard || guard === "devicePending") return;
+      still = guard;
+    }
     // A key action during a held preview owns that input: its later release sends nothing.
     cancel();
-    const result = await mutate({ generation: snapshot.generation, revision: snapshot.revision }, operations);
+    const result = await mutate(snapshot, operations, still);
     if (result.status !== "applied") return;
     if (action === "duplicate" && result.reply.createdIds.length) {
       setSelected(current => current === selectedState ? {
@@ -613,7 +624,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
         }}
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
-      <button type="button" aria-label="Make selected clip unique" disabled={busy || !selectedPattern} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
+      <button type="button" aria-label="Make selected clip unique" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
       {missingAsset !== null && <button type="button" disabled={busy} onClick={() => { void relink(); }}>Relink missing audio</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>

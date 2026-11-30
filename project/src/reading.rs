@@ -142,6 +142,18 @@ pub(crate) fn supplied_by_migration() -> bool {
     CONTEXT.with(|c| c.borrow().as_ref().is_some_and(|c| c.version == 1))
 }
 
+/// A source identity is meaningful only when reading a linked-curve project file.
+pub(crate) fn automation_source_id<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    if CONTEXT.with(|c| c.borrow().as_ref().is_some_and(|c| c.version >= 5)) {
+        Option::deserialize(d)
+    } else {
+        IgnoredAny::deserialize(d)?;
+        Ok(None)
+    }
+}
+
 /// The project's `mixer`. Before version 4 it was an unknown field, so whatever it holds is
 /// skipped unread (as an unknown field always was) and the legacy identity stands. Kept apart
 /// from [`supplied_by_migration`], which is version 1 only.

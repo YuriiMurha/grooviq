@@ -2807,6 +2807,7 @@
               "offsetTick": 240,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -2825,6 +2826,7 @@
               "offsetTick": 240,
               "pointCount": 2,
               "priority": 7,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3206,6 +3208,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3237,6 +3240,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 10,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3255,6 +3259,7 @@
               "offsetTick": 360,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3357,6 +3362,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3388,6 +3394,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 10,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3406,6 +3413,7 @@
               "offsetTick": 360,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3477,6 +3485,7 @@
               "offsetTick": 240,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3495,6 +3504,7 @@
               "offsetTick": 240,
               "pointCount": 2,
               "priority": 7,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3585,6 +3595,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3616,6 +3627,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 10,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3634,6 +3646,7 @@
               "offsetTick": 360,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3784,6 +3797,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3815,6 +3829,7 @@
               "offsetTick": 120,
               "pointCount": 2,
               "priority": 10,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -3833,6 +3848,7 @@
               "offsetTick": 360,
               "pointCount": 2,
               "priority": 5,
+              "sourceId": 6,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4003,6 +4019,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4039,6 +4056,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 12,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4057,6 +4075,7 @@
               "offsetTick": 150,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4311,6 +4330,7 @@
               "offsetTick": 100,
               "pointCount": 5,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4347,6 +4367,7 @@
               "offsetTick": 100,
               "pointCount": 5,
               "priority": 8,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4365,6 +4386,7 @@
               "offsetTick": 150,
               "pointCount": 5,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4483,6 +4505,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4519,6 +4542,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 12,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -4537,6 +4561,7 @@
               "offsetTick": 150,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5140,6 +5165,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5176,6 +5202,7 @@
               "offsetTick": 100,
               "pointCount": 6,
               "priority": 12,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5194,6 +5221,7 @@
               "offsetTick": 150,
               "pointCount": 6,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5505,6 +5533,7 @@
               "offsetTick": 100,
               "pointCount": 5,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5543,6 +5572,7 @@
               "offsetTick": 100,
               "pointCount": 5,
               "priority": 12,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5561,6 +5591,7 @@
               "offsetTick": 150,
               "pointCount": 5,
               "priority": 4,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5592,6 +5623,7 @@
               "offsetTick": 100,
               "pointCount": 5,
               "priority": 17,
+              "sourceId": 7,
               "target": {
                 "channel": 1,
                 "type": "channelVolume"
@@ -5794,11 +5826,6 @@
             "value": 0.10000000149011612
           },
           {
-            "mode": "linear",
-            "tick": 100,
-            "value": 0.44999998807907104
-          },
-          {
             "mode": "hold",
             "tick": 150,
             "value": 0.6000000238418579
@@ -5826,11 +5853,6 @@
             "mode": "linear",
             "tick": 99,
             "value": 0.10000000149011612
-          },
-          {
-            "mode": "linear",
-            "tick": 100,
-            "value": 0.44999998807907104
           },
           {
             "mode": "hold",
@@ -6033,6 +6055,384 @@
         "revision": 4,
         "status": "applied",
         "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 8,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 5,
+        "status": "applied",
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "clip": 9,
+        "generation": 8,
+        "points": [
+          {
+            "mode": "linear",
+            "tick": 99,
+            "value": 0.10000000149011612
+          },
+          {
+            "mode": "hold",
+            "tick": 100,
+            "value": 0.699999988079071
+          },
+          {
+            "mode": "hold",
+            "tick": 150,
+            "value": 0.6000000238418579
+          },
+          {
+            "mode": "linear",
+            "tick": 199,
+            "value": 2.0
+          },
+          {
+            "mode": "linear",
+            "tick": 200,
+            "value": 0.30000001192092896
+          }
+        ],
+        "revision": 5
+      }
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 8,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 6,
+        "status": "applied",
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [],
+        "clips": [
+          {
+            "content": {
+              "lengthTicks": 50,
+              "offsetTick": 100,
+              "pointCount": 5,
+              "priority": 18,
+              "target": {
+                "channel": 1,
+                "type": "channelVolume"
+              },
+              "type": "automation"
+            },
+            "id": 3,
+            "muted": false,
+            "name": "Shared",
+            "startTick": 960,
+            "track": 2
+          }
+        ],
+        "generation": 8,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 6,
+        "songError": null,
+        "total": 6,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 2,
+            "mute": false,
+            "name": "Automation edits"
+          },
+          {
+            "color": 0,
+            "id": 11,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 13,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 15,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 19,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 20,
+            "mute": false,
+            "name": "Allocator probe"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 8,
+        "revision": 7,
+        "status": "applied"
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [],
+        "clips": [
+          {
+            "content": {
+              "lengthTicks": 50,
+              "offsetTick": 100,
+              "pointCount": 5,
+              "priority": 18,
+              "sourceId": 7,
+              "target": {
+                "channel": 1,
+                "type": "channelVolume"
+              },
+              "type": "automation"
+            },
+            "id": 3,
+            "muted": false,
+            "name": "Shared",
+            "startTick": 960,
+            "track": 2
+          }
+        ],
+        "generation": 8,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 7,
+        "songError": null,
+        "total": 6,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 2,
+            "mute": false,
+            "name": "Automation edits"
+          },
+          {
+            "color": 0,
+            "id": 11,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 13,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 15,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 19,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 20,
+            "mute": false,
+            "name": "Allocator probe"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 8,
+        "revision": 8,
+        "status": "applied"
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [],
+        "clips": [
+          {
+            "content": {
+              "lengthTicks": 50,
+              "offsetTick": 100,
+              "pointCount": 5,
+              "priority": 18,
+              "target": {
+                "channel": 1,
+                "type": "channelVolume"
+              },
+              "type": "automation"
+            },
+            "id": 3,
+            "muted": false,
+            "name": "Shared",
+            "startTick": 960,
+            "track": 2
+          }
+        ],
+        "generation": 8,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 8,
+        "songError": null,
+        "total": 6,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 2,
+            "mute": false,
+            "name": "Automation edits"
+          },
+          {
+            "color": 0,
+            "id": 11,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 13,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 15,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 19,
+            "mute": false,
+            "name": "Allocator probe"
+          },
+          {
+            "color": 0,
+            "id": 20,
+            "mute": false,
+            "name": "Allocator probe"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 8,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 9,
+        "status": "applied",
+        "warnings": []
+      }
+    },
+    {
+      "ok": {
+        "clip": 3,
+        "generation": 8,
+        "points": [
+          {
+            "mode": "linear",
+            "tick": 99,
+            "value": 0.10000000149011612
+          },
+          {
+            "mode": "linear",
+            "tick": 100,
+            "value": 0.20000000298023224
+          },
+          {
+            "mode": "hold",
+            "tick": 150,
+            "value": 0.6000000238418579
+          },
+          {
+            "mode": "linear",
+            "tick": 199,
+            "value": 2.0
+          },
+          {
+            "mode": "linear",
+            "tick": 200,
+            "value": 0.30000001192092896
+          }
+        ],
+        "revision": 9
+      }
+    },
+    {
+      "ok": {
+        "clip": 9,
+        "generation": 8,
+        "points": [
+          {
+            "mode": "linear",
+            "tick": 99,
+            "value": 0.10000000149011612
+          },
+          {
+            "mode": "hold",
+            "tick": 100,
+            "value": 0.699999988079071
+          },
+          {
+            "mode": "hold",
+            "tick": 150,
+            "value": 0.6000000238418579
+          },
+          {
+            "mode": "linear",
+            "tick": 199,
+            "value": 2.0
+          },
+          {
+            "mode": "linear",
+            "tick": 200,
+            "value": 0.30000001192092896
+          }
+        ],
+        "revision": 9
       }
     }
   ],
@@ -8249,6 +8649,91 @@
         "revision": 4
       },
       "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"clip\":3,\"kind\":\"setAutomationPoints\",\"points\":[{\"mode\":\"hold\",\"tick\":100,\"value\":0.7}]}]",
+        "generation": 8,
+        "revision": 4
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "clip": 9,
+        "generation": 8,
+        "revision": 5
+      },
+      "command": "arrangement_curve"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"clip\":3,\"kind\":\"makeUnique\"}]",
+        "generation": 8,
+        "revision": 5
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "generation": 8,
+        "revision": 6,
+        "undo": true
+      },
+      "command": "arrangement_history"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "generation": 8,
+        "revision": 7,
+        "undo": false
+      },
+      "command": "arrangement_history"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"clip\":3,\"kind\":\"setAutomationPoints\",\"points\":[{\"mode\":\"linear\",\"tick\":100,\"value\":0.2}]}]",
+        "generation": 8,
+        "revision": 8
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "clip": 3,
+        "generation": 8,
+        "revision": 9
+      },
+      "command": "arrangement_curve"
+    },
+    {
+      "args": {
+        "clip": 9,
+        "generation": 8,
+        "revision": 9
+      },
+      "command": "arrangement_curve"
     }
   ]
 }

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 /// `project.json`'s `format` value.
 pub const FORMAT: &str = "grooviq-project";
 /// The file format version this build writes and reads.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// A project file's extension, without the dot.
 pub const EXTENSION: &str = "grooviq";
 /// Velocity of a hit added with a click.

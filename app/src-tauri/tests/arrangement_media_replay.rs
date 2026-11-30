@@ -840,6 +840,24 @@ fn automation_edit_steps() -> Vec<Value> {
             unused_region["region"] = json!([0, 960, true]);
             edit_at(8, 4, vec![unused_region])
         },
+        // The reopened left and right fragments still see one curve.
+        edit_at(8, 4, vec![points(3, vec![point(100, 0.7, "hold")])]),
+        curve(8, 5, 9),
+        edit_at(8, 5, vec![json!({"kind":"makeUnique","clip":3})]),
+        step("arrangement_view", json!({"offset":0,"limit":1})),
+        step(
+            "arrangement_history",
+            json!({"generation":8,"revision":6,"undo":true}),
+        ),
+        step("arrangement_view", json!({"offset":0,"limit":1})),
+        step(
+            "arrangement_history",
+            json!({"generation":8,"revision":7,"undo":false}),
+        ),
+        step("arrangement_view", json!({"offset":0,"limit":1})),
+        edit_at(8, 8, vec![points(3, vec![point(100, 0.2, "linear")])]),
+        curve(8, 9, 3),
+        curve(8, 9, 9),
     ]
 }
 
