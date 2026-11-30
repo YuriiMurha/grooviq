@@ -30,6 +30,7 @@ fn schedule_rejects_forward_edges_and_overflow() {
     assert_eq!(schedule.max_width(), 3);
 }
 
+#[derive(Debug)]
 struct Gate {
     entered: AtomicBool,
     released: AtomicBool,
@@ -39,6 +40,7 @@ struct Gate {
 // Single-writer observations in microseconds from the test's shared origin.
 // Zero means unobserved, and a recorded time is offset by one. A panic can
 // inspect the trace while another thread is still recording its final events.
+// The fields in that snapshot need not represent the same instant.
 #[derive(Debug, Default)]
 struct GateTrace {
     origin: Option<Instant>,
@@ -57,6 +59,8 @@ struct GateTrace {
     held_callback_started: AtomicU64,
     held_callback_ready: AtomicU64,
     held_callback_expired: AtomicU64,
+    callback_delay_started: AtomicU64,
+    callback_delay_ended: AtomicU64,
     generation_admitted: AtomicU64,
     generation_acknowledged: AtomicU64,
     quiescence_started: AtomicU64,
@@ -69,6 +73,9 @@ impl GateTrace {
         field.store(origin.elapsed().as_micros() as u64 + 1, Ordering::Relaxed);
     }
 }
+
+// Indexed by job, then slot (0 is inline). Entries use the GateTrace clock.
+type JobEntries<const JOBS: usize, const SLOTS: usize> = [[AtomicU64; SLOTS]; JOBS];
 
 impl Gate {
     fn new() -> Self {
@@ -95,7 +102,23 @@ impl Gate {
         }
     }
 
+    fn record_entry<const JOBS: usize, const SLOTS: usize>(
+        &self,
+        entries: &JobEntries<JOBS, SLOTS>,
+        job: JobId,
+        slot: WorkerSlot,
+    ) {
+        if let Some(trace) = &self.trace {
+            trace.mark(&entries[job as usize][slot]);
+        }
+    }
+
     fn record_outcome(&self, outcome: &BlockOutcome<'_>) {
+        self.record_result(outcome);
+        self.mark(|t| &t.block_returned);
+    }
+
+    fn record_result(&self, outcome: &BlockOutcome<'_>) {
         if let Some(trace) = &self.trace {
             let (kind, job, not_run) = match outcome {
                 BlockOutcome::Complete => (1, 0, 0),
@@ -109,7 +132,6 @@ impl Gate {
             trace.block_job.store(job, Ordering::Relaxed);
             trace.not_run_mask.store(not_run, Ordering::Relaxed);
             trace.block_outcome.store(kind, Ordering::Relaxed);
-            trace.mark(&trace.block_returned);
         }
     }
 
@@ -136,12 +158,19 @@ impl Gate {
     }
 
     fn spin_until_release(&self, until: Instant) {
+        self.spin_until(
+            || self.released.load(Ordering::Acquire),
+            || Instant::now() >= until,
+        );
+    }
+
+    fn spin_until(&self, released: impl Fn() -> bool, expired: impl Fn() -> bool) {
         loop {
-            if self.released.load(Ordering::Acquire) {
+            if released() {
                 self.mark(|t| &t.observed_release);
                 return;
             }
-            if Instant::now() >= until {
+            if expired() {
                 self.mark(|t| &t.expired);
                 return;
             }
@@ -150,9 +179,13 @@ impl Gate {
     }
 
     fn hold_callback_until_entry(&self, expired: impl Fn() -> bool) {
+        self.hold_callback_until(|| self.entered.load(Ordering::Acquire), expired);
+    }
+
+    fn hold_callback_until(&self, ready: impl Fn() -> bool, expired: impl Fn() -> bool) {
         self.mark(|t| &t.held_callback_started);
         loop {
-            if self.entered.load(Ordering::Acquire) {
+            if ready() {
                 self.mark(|t| &t.held_callback_ready);
                 return;
             }
@@ -189,9 +222,18 @@ unsafe impl Jobs for GatedJobs {
 }
 
 fn wait_for(f: impl Fn() -> bool) {
+    wait_for_with_trace(f, None);
+}
+
+fn wait_for_with_trace(f: impl Fn() -> bool, trace: Option<&GateTrace>) {
     let until = Instant::now() + Duration::from_secs(3);
     while !f() {
-        assert!(Instant::now() < until, "timed out");
+        if Instant::now() >= until {
+            if let Some(trace) = trace {
+                panic!("timed out; {trace:?}");
+            }
+            panic!("timed out");
+        }
         thread::yield_now();
     }
 }
@@ -211,7 +253,7 @@ fn claimed_job_faults_with_transitive_successors_then_recovers() {
     let config = config(1);
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
-    let gate = Arc::new(Gate::new());
+    let gate = Arc::new(Gate::traced(Instant::now()));
     let calls = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
     let generation = pool
         .admit(
@@ -223,29 +265,43 @@ fn claimed_job_faults_with_transitive_successors_then_recovers() {
         )
         .unwrap();
     let budget = Duration::from_millis(40);
+    let trace = (&gate.trace, &calls);
+    gate.mark(|t| &t.block_started);
     let start = Instant::now();
     let result = runner.run_block(generation, Mode::Pool, budget);
     let elapsed = start.elapsed();
+    gate.record_outcome(&result);
     let fault = match result {
         BlockOutcome::Faulted { job, not_run } => (job, not_run.iter().collect::<Vec<_>>()),
-        _ => panic!("expected a claimed worker job to fault"),
+        other => panic!("expected a claimed worker job to fault, got {other:?}; {trace:?}"),
     };
     gate.wait();
-    assert_eq!(fault, (1, vec![1, 2, 3]));
-    assert!(elapsed < budget + Duration::from_millis(150), "{elapsed:?}");
+    assert_eq!(fault, (1, vec![1, 2, 3]), "{trace:?}");
+    assert!(
+        elapsed < budget + Duration::from_millis(150),
+        "{elapsed:?}; {trace:?}"
+    );
     assert_eq!(
         calls.each_ref().map(|n| n.load(Ordering::Relaxed)),
-        [1, 1, 0, 0, 1, 1]
+        [1, 1, 0, 0, 1, 1],
+        "{trace:?}"
     );
     for mode in [Mode::Serial, Mode::Pool] {
-        let BlockOutcome::Faulted { job: 1, not_run } = runner.run_block(generation, mode, budget)
-        else {
-            panic!("the late claim must refuse the entire block");
+        let refused = runner.run_block(generation, mode, budget);
+        let BlockOutcome::Faulted { job: 1, not_run } = refused else {
+            panic!(
+                "the late claim must refuse the entire {mode:?} block, got {refused:?}; {trace:?}"
+            );
         };
-        assert_eq!(not_run.iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            not_run.iter().collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5],
+            "{mode:?}; {trace:?}"
+        );
         assert_eq!(
             calls.each_ref().map(|n| n.load(Ordering::Relaxed)),
-            [1, 1, 0, 0, 1, 1]
+            [1, 1, 0, 0, 1, 1],
+            "{mode:?}; {trace:?}"
         );
     }
     gate.release();
@@ -254,15 +310,16 @@ fn claimed_job_faults_with_transitive_successors_then_recovers() {
         match runner.run_block(generation, Mode::Serial, budget) {
             BlockOutcome::Recovered { job: 1 } => break,
             BlockOutcome::Faulted { job: 1, .. } if Instant::now() < until => thread::yield_now(),
-            other => panic!("expected recovery, got {other:?}"),
+            other => panic!("expected recovery, got {other:?}; {trace:?}"),
         }
     }
-    assert_eq!(calls[1].load(Ordering::Relaxed), 1);
-    assert!(matches!(
-        runner.run_block(generation, Mode::Serial, budget),
-        BlockOutcome::Complete
-    ));
-    assert_eq!(calls[1].load(Ordering::Relaxed), 2);
+    assert_eq!(calls[1].load(Ordering::Relaxed), 1, "{trace:?}");
+    let resumed = runner.run_block(generation, Mode::Serial, budget);
+    assert!(
+        matches!(resumed, BlockOutcome::Complete),
+        "{resumed:?}; {trace:?}"
+    );
+    assert_eq!(calls[1].load(Ordering::Relaxed), 2, "{trace:?}");
 }
 
 #[test]
@@ -270,7 +327,7 @@ fn retired_generation_keeps_a_late_claim_and_all_of_its_data_alive() {
     let config = config(1);
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
-    let gate = Arc::new(Gate::new());
+    let gate = Arc::new(Gate::traced(Instant::now()));
     let calls = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
     let old = pool
         .admit(
@@ -282,10 +339,14 @@ fn retired_generation_keeps_a_late_claim_and_all_of_its_data_alive() {
         )
         .unwrap();
     let budget = Duration::from_millis(35);
-    assert!(matches!(
-        runner.run_block(old, Mode::Pool, budget),
-        BlockOutcome::Faulted { job: 1, .. }
-    ));
+    let trace = (&gate.trace, &calls);
+    gate.mark(|t| &t.block_started);
+    let outcome = runner.run_block(old, Mode::Pool, budget);
+    gate.record_outcome(&outcome);
+    assert!(
+        matches!(outcome, BlockOutcome::Faulted { job: 1, .. }),
+        "{outcome:?}; {trace:?}"
+    );
     let next = pool
         .admit(
             Schedule::build(1, &[], &config).unwrap(),
@@ -295,22 +356,33 @@ fn retired_generation_keeps_a_late_claim_and_all_of_its_data_alive() {
             },
         )
         .unwrap();
-    assert!(!pool.quiescent(old));
-    assert!(pool.reclaim(old).is_none());
-    assert!(matches!(
-        runner.run_block(old, Mode::Serial, budget),
-        BlockOutcome::Inactive
-    ));
-    assert!(matches!(
-        runner.run_block(next, Mode::Serial, budget),
-        BlockOutcome::Complete
-    ));
+    gate.mark(|t| &t.generation_admitted);
+    gate.mark(|t| &t.quiescence_started);
+    let quiescent = pool.quiescent(old);
+    gate.mark(|t| &t.quiescence_returned);
+    assert!(
+        !quiescent,
+        "retired generation became quiescent before release; {trace:?}"
+    );
+    assert!(pool.reclaim(old).is_none(), "{trace:?}");
+    let retired = runner.run_block(old, Mode::Serial, budget);
+    assert!(
+        matches!(retired, BlockOutcome::Inactive),
+        "{retired:?}; {trace:?}"
+    );
+    let current = runner.run_block(next, Mode::Serial, budget);
+    assert!(
+        matches!(current, BlockOutcome::Complete),
+        "{current:?}; {trace:?}"
+    );
     gate.release();
-    wait_for(|| pool.quiescent(old));
-    let (_, returned) = pool.reclaim(old).unwrap();
-    assert!(Arc::ptr_eq(&calls, &returned.calls));
-    assert_eq!(calls[1].load(Ordering::Relaxed), 1);
-    assert!(pool.reclaim(old).is_none());
+    wait_for_with_trace(|| pool.quiescent(old), gate.trace.as_ref());
+    let (_, returned) = pool
+        .reclaim(old)
+        .unwrap_or_else(|| panic!("could not reclaim old generation; {trace:?}"));
+    assert!(Arc::ptr_eq(&calls, &returned.calls), "{trace:?}");
+    assert_eq!(calls[1].load(Ordering::Relaxed), 1, "{trace:?}");
+    assert!(pool.reclaim(old).is_none(), "{trace:?}");
     let newest = pool
         .admit(
             Schedule::build(0, &[], &config).unwrap(),
@@ -320,9 +392,9 @@ fn retired_generation_keeps_a_late_claim_and_all_of_its_data_alive() {
             },
         )
         .unwrap();
-    wait_for(|| pool.quiescent(next));
-    assert!(pool.reclaim(next).is_some());
-    assert!(!pool.quiescent(newest));
+    wait_for_with_trace(|| pool.quiescent(next), gate.trace.as_ref());
+    assert!(pool.reclaim(next).is_some(), "{trace:?}");
+    assert!(!pool.quiescent(newest), "{trace:?}");
 }
 
 struct Node {
@@ -593,18 +665,24 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
 #[test]
 fn an_offer_that_never_gets_claimed_falls_back_in_canonical_order() {
     static POLLING: AtomicBool = AtomicBool::new(false);
-    struct Calls(AtomicU32, AtomicUsize);
+    struct Calls {
+        order: AtomicU32,
+        worker_calls: AtomicUsize,
+        gate: Arc<Gate>,
+        entries: Arc<JobEntries<4, 2>>,
+    }
     // SAFETY: the order recorder and worker count are atomic.
     unsafe impl Jobs for Calls {
         fn run(&self, job: JobId, slot: WorkerSlot) {
+            self.gate.record_entry(&self.entries, job, slot);
             if slot == 0 {
                 let _ = self
-                    .0
+                    .order
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
                         Some(seen.wrapping_mul(10).wrapping_add(job + 1))
                     });
             } else {
-                self.1.fetch_add(1, Ordering::Relaxed);
+                self.worker_calls.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -614,31 +692,57 @@ fn an_offer_that_never_gets_claimed_falls_back_in_canonical_order() {
     };
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
+    let gate = Arc::new(Gate::traced(Instant::now()));
+    let entries = Arc::new(JobEntries::default());
+    let jobs = || Calls {
+        order: AtomicU32::new(0),
+        worker_calls: AtomicUsize::new(0),
+        gate: gate.clone(),
+        entries: entries.clone(),
+    };
     let first = pool
         .admit(
             Schedule::build(4, &[(2, 1), (3, 2)], &config).unwrap(),
-            Calls(AtomicU32::new(0), AtomicUsize::new(0)),
+            jobs(),
         )
         .unwrap();
+    gate.mark(|t| &t.block_started);
     let start = Instant::now();
-    assert!(matches!(
-        runner.run_block(first, Mode::Pool, Duration::from_secs(2)),
-        BlockOutcome::Complete
-    ));
+    let outcome = runner.run_block(first, Mode::Pool, Duration::from_secs(2));
+    gate.record_outcome(&outcome);
+    assert!(
+        matches!(outcome, BlockOutcome::Complete),
+        "{outcome:?}; {:?}; job/slot entries {entries:?}",
+        gate.trace
+    );
     assert!(
         start.elapsed() < Duration::from_secs(1),
-        "waited for the worker deadline"
+        "waited for the worker deadline; {:?}; job/slot entries {entries:?}",
+        gate.trace
     );
     POLLING.store(true, Ordering::Release);
-    pool.admit(
-        Schedule::build(0, &[], &config).unwrap(),
-        Calls(AtomicU32::new(0), AtomicUsize::new(0)),
-    )
-    .unwrap();
-    wait_for(|| pool.quiescent(first));
-    let (_, jobs) = pool.reclaim(first).unwrap();
-    assert_eq!(jobs.0.into_inner(), 1234);
-    assert_eq!(jobs.1.into_inner(), 0);
+    pool.admit(Schedule::build(0, &[], &config).unwrap(), jobs())
+        .unwrap();
+    gate.mark(|t| &t.generation_admitted);
+    wait_for_with_trace(|| pool.quiescent(first), gate.trace.as_ref());
+    let (_, jobs) = pool.reclaim(first).unwrap_or_else(|| {
+        panic!(
+            "could not reclaim first generation; {:?}; job/slot entries {entries:?}",
+            gate.trace
+        )
+    });
+    assert_eq!(
+        jobs.order.into_inner(),
+        1234,
+        "{:?}; job/slot entries {entries:?}",
+        gate.trace
+    );
+    assert_eq!(
+        jobs.worker_calls.into_inner(),
+        0,
+        "{:?}; job/slot entries {entries:?}",
+        gate.trace
+    );
 }
 
 #[test]
@@ -663,25 +767,23 @@ fn multiple_late_workers_report_the_union_and_recover_each_job() {
     struct Multi {
         entered: Arc<AtomicUsize>,
         released: Arc<AtomicUsize>,
+        gates: Arc<[Gate; 5]>,
+        entries: Arc<JobEntries<5, 3>>,
     }
     // SAFETY: atomic rendezvous, with bounded delays to force the fault path.
     unsafe impl Jobs for Multi {
         fn run(&self, job: JobId, slot: WorkerSlot) {
             let start = Instant::now();
+            let gate = &self.gates[job as usize];
+            gate.record_entry(&self.entries, job, slot);
+            let expired = || start.elapsed() >= Duration::from_secs(2);
             if job == 0 {
-                while self.entered.load(Ordering::Acquire) != 0b110
-                    && start.elapsed() < Duration::from_secs(2)
-                {
-                    std::hint::spin_loop();
-                }
+                gate.hold_callback_until(|| self.entered.load(Ordering::Acquire) == 0b110, expired);
             } else if slot != 0 {
                 let bit = 1 << job;
+                gate.mark(|t| &t.entered);
                 self.entered.fetch_or(bit, Ordering::Release);
-                while self.released.load(Ordering::Acquire) & bit == 0
-                    && start.elapsed() < Duration::from_secs(2)
-                {
-                    std::hint::spin_loop();
-                }
+                gate.spin_until(|| self.released.load(Ordering::Acquire) & bit != 0, expired);
             }
         }
     }
@@ -691,37 +793,55 @@ fn multiple_late_workers_report_the_union_and_recover_each_job() {
     let mut runner = pool.take_runner().unwrap();
     let entered = Arc::new(AtomicUsize::new(0));
     let released = Arc::new(AtomicUsize::new(0));
+    let origin = Instant::now();
+    let gates = Arc::new(std::array::from_fn(|_| Gate::traced(origin)));
+    let entries = Arc::new(JobEntries::default());
     let id = pool
         .admit(
             Schedule::build(5, &[(3, 1), (4, 2)], &config).unwrap(),
             Multi {
                 entered,
                 released: released.clone(),
+                gates: gates.clone(),
+                entries: entries.clone(),
             },
         )
         .unwrap();
+    gates[0].mark(|t| &t.block_started);
     let outcome = runner.run_block(id, Mode::Pool, Duration::from_millis(75));
+    gates[0].record_outcome(&outcome);
     let BlockOutcome::Faulted { job: 1, not_run } = outcome else {
-        panic!("expected both worker claims to outlive the deadline");
+        panic!(
+            "expected both worker claims to outlive the deadline, got {outcome:?}; job gates {gates:?}; job/slot entries {entries:?}"
+        );
     };
-    assert_eq!(not_run.iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+    assert_eq!(
+        not_run.iter().collect::<Vec<_>>(),
+        [1, 2, 3, 4],
+        "job gates {gates:?}; job/slot entries {entries:?}"
+    );
+    gates[0].mark(|t| &t.release_requested);
     released.store(0b110, Ordering::Release);
     let until = Instant::now() + Duration::from_secs(2);
     loop {
         match runner.run_block(id, Mode::Serial, Duration::ZERO) {
             BlockOutcome::Recovered { job: 1 } => break,
             BlockOutcome::Faulted { .. } if Instant::now() < until => thread::yield_now(),
-            other => panic!("expected first recovery, got {other:?}"),
+            other => panic!(
+                "expected first recovery, got {other:?}; job gates {gates:?}; job/slot entries {entries:?}"
+            ),
         }
     }
-    assert!(matches!(
-        runner.run_block(id, Mode::Pool, Duration::ZERO),
-        BlockOutcome::Recovered { job: 2 }
-    ));
-    assert!(matches!(
-        runner.run_block(id, Mode::Serial, Duration::ZERO),
-        BlockOutcome::Complete
-    ));
+    let recovered = runner.run_block(id, Mode::Pool, Duration::ZERO);
+    assert!(
+        matches!(recovered, BlockOutcome::Recovered { job: 2 }),
+        "{recovered:?}; job gates {gates:?}; job/slot entries {entries:?}"
+    );
+    let resumed = runner.run_block(id, Mode::Serial, Duration::ZERO);
+    assert!(
+        matches!(resumed, BlockOutcome::Complete),
+        "{resumed:?}; job gates {gates:?}; job/slot entries {entries:?}"
+    );
 }
 
 #[test]
@@ -738,17 +858,14 @@ fn jobs_mut_is_available_exactly_when_worker_borrows_have_ended() {
         fn run(&self, job: JobId, slot: WorkerSlot) {
             let until = Instant::now() + Duration::from_secs(2);
             if job == 0 && self.block_worker {
-                while !self.gate.entered.load(Ordering::Acquire) && Instant::now() < until {
-                    std::hint::spin_loop();
-                }
+                self.gate
+                    .hold_callback_until_entry(|| Instant::now() >= until);
             }
             if job == 1 {
                 self.seen.store(self.input, Ordering::Relaxed);
                 if slot != 0 && self.block_worker {
-                    self.gate.entered.store(true, Ordering::Release);
-                    while !self.gate.released.load(Ordering::Acquire) && Instant::now() < until {
-                        std::hint::spin_loop();
-                    }
+                    self.gate.enter();
+                    self.gate.spin_until_release(until);
                 }
             }
         }
@@ -757,7 +874,7 @@ fn jobs_mut_is_available_exactly_when_worker_borrows_have_ended() {
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
     let seen = Arc::new(AtomicUsize::new(0));
-    let gate = Arc::new(Gate::new());
+    let gate = Arc::new(Gate::traced(Instant::now()));
     let generation = pool
         .admit(
             Schedule::build(2, &[], &config).unwrap(),
@@ -769,6 +886,7 @@ fn jobs_mut_is_available_exactly_when_worker_borrows_have_ended() {
             },
         )
         .unwrap();
+    let trace = (&gate.trace, &seen);
     let mut admitted = runner.admitted(generation).unwrap();
     admitted.jobs_mut().unwrap().input = 1;
     assert!(matches!(
@@ -781,57 +899,69 @@ fn jobs_mut_is_available_exactly_when_worker_borrows_have_ended() {
     inputs.block_worker = true;
 
     let budget = Duration::from_millis(75);
-    assert!(matches!(
-        admitted.run_block(Mode::Pool, budget),
-        BlockOutcome::Faulted { job: 1, .. }
-    ));
-    assert_eq!(admitted.jobs().input, 2);
-    assert_eq!(seen.load(Ordering::Relaxed), 2);
+    gate.mark(|t| &t.block_started);
+    let outcome = admitted.run_block(Mode::Pool, budget);
+    gate.record_outcome(&outcome);
+    assert!(
+        matches!(outcome, BlockOutcome::Faulted { job: 1, .. }),
+        "{outcome:?}; {trace:?}"
+    );
+    assert_eq!(admitted.jobs().input, 2, "{trace:?}");
+    assert_eq!(seen.load(Ordering::Relaxed), 2, "{trace:?}");
     let denied = admitted.jobs_mut().is_none();
     gate.release();
-    assert!(denied, "a late worker still had a shared borrow");
+    assert!(denied, "a late worker still had a shared borrow; {trace:?}");
 
     let until = Instant::now() + Duration::from_secs(2);
     loop {
         match admitted.run_block(Mode::Serial, Duration::ZERO) {
             BlockOutcome::Recovered { job: 1 } => break,
             BlockOutcome::Faulted { .. } if Instant::now() < until => thread::yield_now(),
-            other => panic!("expected recovery, got {other:?}"),
+            other => panic!("expected recovery, got {other:?}; {trace:?}"),
         }
     }
-    let inputs = admitted.jobs_mut().unwrap();
+    let inputs = admitted
+        .jobs_mut()
+        .unwrap_or_else(|| panic!("mutable jobs unavailable after recovery; {trace:?}"));
     inputs.input = 3;
     inputs.block_worker = false;
-    assert!(matches!(
-        admitted.run_block(Mode::Pool, budget),
-        BlockOutcome::Complete
-    ));
-    assert!(admitted.jobs_mut().is_some());
-    assert_eq!(seen.load(Ordering::Relaxed), 3);
+    let resumed = admitted.run_block(Mode::Pool, budget);
+    assert!(
+        matches!(resumed, BlockOutcome::Complete),
+        "{resumed:?}; {trace:?}"
+    );
+    assert!(admitted.jobs_mut().is_some(), "{trace:?}");
+    assert_eq!(seen.load(Ordering::Relaxed), 3, "{trace:?}");
 }
 
 #[test]
 fn deadline_settlement_never_reruns_an_already_completed_worker_job() {
     static COMPLETED_POLL: AtomicBool = AtomicBool::new(false);
 
-    struct Calls(Arc<[AtomicUsize; 2]>);
+    struct Calls {
+        counts: Arc<[AtomicUsize; 2]>,
+        gate: Arc<Gate>,
+        entries: Arc<JobEntries<2, 2>>,
+    }
     // SAFETY: all shared test state is atomic and the artificial spin is bounded.
     unsafe impl Jobs for Calls {
-        fn run(&self, job: JobId, _: WorkerSlot) {
-            self.0[job as usize].fetch_add(1, Ordering::Relaxed);
+        fn run(&self, job: JobId, slot: WorkerSlot) {
+            self.counts[job as usize].fetch_add(1, Ordering::Relaxed);
+            self.gate.record_entry(&self.entries, job, slot);
             if job == 0 {
                 let start = Instant::now();
                 // Wait for the real poll to publish completion, then cross the deadline
                 // while still in callback-owned work so run_level cannot collect it.
-                while !COMPLETED_POLL.load(Ordering::Acquire)
-                    && start.elapsed() < Duration::from_secs(2)
-                {
-                    std::hint::spin_loop();
-                }
+                self.gate.hold_callback_until(
+                    || COMPLETED_POLL.load(Ordering::Acquire),
+                    || start.elapsed() >= Duration::from_secs(2),
+                );
                 let delay = Instant::now();
+                self.gate.mark(|t| &t.callback_delay_started);
                 while delay.elapsed() < Duration::from_millis(30) {
                     std::hint::spin_loop();
                 }
+                self.gate.mark(|t| &t.callback_delay_ended);
             }
         }
     }
@@ -848,22 +978,36 @@ fn deadline_settlement_never_reruns_an_already_completed_worker_job() {
     };
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let calls = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let gate = Arc::new(Gate::traced(Instant::now()));
+    let entries = Arc::new(JobEntries::default());
     let id = pool
         .admit(
             Schedule::build(2, &[], &config).unwrap(),
-            Calls(calls.clone()),
+            Calls {
+                counts: calls.clone(),
+                gate: gate.clone(),
+                entries: entries.clone(),
+            },
         )
         .unwrap();
     let mut runner = pool.take_runner().unwrap();
-    assert!(matches!(
-        runner.run_block(id, Mode::Pool, Duration::from_millis(10)),
-        BlockOutcome::Complete
-    ));
+    let trace = (&gate.trace, &entries, &calls);
+    gate.mark(|t| &t.block_started);
+    let outcome = runner.run_block(id, Mode::Pool, Duration::from_millis(10));
+    gate.record_outcome(&outcome);
+    assert!(
+        matches!(outcome, BlockOutcome::Complete),
+        "{outcome:?}; {trace:?}"
+    );
     assert!(
         COMPLETED_POLL.load(Ordering::Acquire),
-        "worker did not claim job 1"
+        "worker did not claim job 1; {trace:?}"
     );
-    assert_eq!(calls.each_ref().map(|n| n.load(Ordering::Relaxed)), [1, 1]);
+    assert_eq!(
+        calls.each_ref().map(|n| n.load(Ordering::Relaxed)),
+        [1, 1],
+        "{trace:?}"
+    );
 }
 
 #[test]
@@ -872,6 +1016,8 @@ fn later_level_fault_never_reruns_a_collected_worker_job() {
 
     struct Calls {
         counts: Arc<[AtomicUsize; 4]>,
+        entries: Arc<JobEntries<4, 2>>,
+        first: Arc<Gate>,
         later: Arc<Gate>,
     }
 
@@ -879,18 +1025,29 @@ fn later_level_fault_never_reruns_a_collected_worker_job() {
     unsafe impl Jobs for Calls {
         fn run(&self, job: JobId, slot: WorkerSlot) {
             self.counts[job as usize].fetch_add(1, Ordering::Relaxed);
-            let flag = match (job, slot) {
-                (0, 0) => &FIRST_POLL_COMPLETED,
-                (2, 0) => &self.later.entered,
-                (3, 1) => {
-                    self.later.entered.store(true, Ordering::Release);
-                    &self.later.released
+            self.first.record_entry(&self.entries, job, slot);
+            match (job, slot) {
+                (0, 0) => {
+                    let start = Instant::now();
+                    self.first.hold_callback_until(
+                        || FIRST_POLL_COMPLETED.load(Ordering::Acquire),
+                        || start.elapsed() >= Duration::from_secs(2),
+                    );
                 }
-                _ => return,
-            };
-            let start = Instant::now();
-            while !flag.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
-                std::hint::spin_loop();
+                (2, 0) => {
+                    let start = Instant::now();
+                    self.later
+                        .hold_callback_until_entry(|| start.elapsed() >= Duration::from_secs(2));
+                }
+                (3, 1) => {
+                    self.later.enter();
+                    let start = Instant::now();
+                    self.later.spin_until(
+                        || self.later.released.load(Ordering::Acquire),
+                        || start.elapsed() >= Duration::from_secs(2),
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -908,26 +1065,44 @@ fn later_level_fault_never_reruns_a_collected_worker_job() {
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
     let counts = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
-    let later = Arc::new(Gate::new());
+    let entries = Arc::new(JobEntries::default());
+    let origin = Instant::now();
+    let first = Arc::new(Gate::traced(origin));
+    let later = Arc::new(Gate::traced(origin));
     let id = pool
         .admit(
             Schedule::build(4, &[(2, 0), (2, 1), (3, 0), (3, 1)], &config).unwrap(),
             Calls {
                 counts: counts.clone(),
+                entries: entries.clone(),
+                first: first.clone(),
                 later: later.clone(),
             },
         )
         .unwrap();
 
-    wait_for(|| pool.shared.workers[0].acknowledged() == id.number);
+    first.mark(|t| &t.generation_admitted);
+    wait_for_with_trace(
+        || pool.shared.workers[0].acknowledged() == id.number,
+        first.trace.as_ref(),
+    );
+    first.mark(|t| &t.generation_acknowledged);
+    later.mark(|t| &t.block_started);
     let outcome = runner.run_block(id, Mode::Pool, Duration::from_millis(40));
+    later.mark(|t| &t.block_returned);
     later.release();
+    later.record_result(&outcome);
     assert!(
         matches!(outcome, BlockOutcome::Faulted { job: 3, .. }),
-        "{outcome:?}"
+        "{outcome:?}; first completion wait {:?}; later gate {:?}; job/slot entries {entries:?}; counts {counts:?}",
+        first.trace,
+        later.trace
     );
     assert_eq!(
         counts.each_ref().map(|n| n.load(Ordering::Relaxed)),
-        [1, 1, 1, 1]
+        [1, 1, 1, 1],
+        "first completion wait {:?}; later gate {:?}; job/slot entries {entries:?}",
+        first.trace,
+        later.trace
     );
 }
