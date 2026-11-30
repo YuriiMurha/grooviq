@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 
 #[test]
 fn schedule_rejects_forward_edges_and_overflow() {
@@ -33,6 +33,41 @@ fn schedule_rejects_forward_edges_and_overflow() {
 struct Gate {
     entered: AtomicBool,
     released: AtomicBool,
+    trace: Option<GateTrace>,
+}
+
+// Single-writer observations in microseconds from the test's shared origin.
+// Zero means unobserved, and a recorded time is offset by one. A panic can
+// inspect the trace while another thread is still recording its final events.
+#[derive(Debug, Default)]
+struct GateTrace {
+    origin: Option<Instant>,
+    block_started: AtomicU64,
+    block_returned: AtomicU64,
+    // 1 = complete, 2 = faulted, 3 = recovered, 4 = inactive.
+    block_outcome: AtomicU32,
+    block_job: AtomicU32,
+    not_run_mask: AtomicU64,
+    waiter_started: AtomicU64,
+    waiter_expired: AtomicU64,
+    entered: AtomicU64,
+    release_requested: AtomicU64,
+    observed_release: AtomicU64,
+    expired: AtomicU64,
+    held_callback_started: AtomicU64,
+    held_callback_ready: AtomicU64,
+    held_callback_expired: AtomicU64,
+    generation_admitted: AtomicU64,
+    generation_acknowledged: AtomicU64,
+    quiescence_started: AtomicU64,
+    quiescence_returned: AtomicU64,
+}
+
+impl GateTrace {
+    fn mark(&self, field: &AtomicU64) {
+        let origin = self.origin.unwrap();
+        field.store(origin.elapsed().as_micros() as u64 + 1, Ordering::Relaxed);
+    }
 }
 
 impl Gate {
@@ -40,19 +75,93 @@ impl Gate {
         Self {
             entered: AtomicBool::new(false),
             released: AtomicBool::new(false),
+            trace: None,
+        }
+    }
+
+    fn traced(origin: Instant) -> Self {
+        Self {
+            trace: Some(GateTrace {
+                origin: Some(origin),
+                ..GateTrace::default()
+            }),
+            ..Self::new()
+        }
+    }
+
+    fn mark(&self, field: impl FnOnce(&GateTrace) -> &AtomicU64) {
+        if let Some(trace) = &self.trace {
+            trace.mark(field(trace));
+        }
+    }
+
+    fn record_outcome(&self, outcome: &BlockOutcome<'_>) {
+        if let Some(trace) = &self.trace {
+            let (kind, job, not_run) = match outcome {
+                BlockOutcome::Complete => (1, 0, 0),
+                BlockOutcome::Faulted { job, not_run } => {
+                    let mask = not_run.iter().fold(0, |mask, id| mask | (1 << id));
+                    (2, *job, mask)
+                }
+                BlockOutcome::Recovered { job } => (3, *job, 0),
+                BlockOutcome::Inactive => (4, 0, 0),
+            };
+            trace.block_job.store(job, Ordering::Relaxed);
+            trace.not_run_mask.store(not_run, Ordering::Relaxed);
+            trace.block_outcome.store(kind, Ordering::Relaxed);
+            trace.mark(&trace.block_returned);
         }
     }
 
     fn wait(&self) {
+        self.mark(|t| &t.waiter_started);
         let until = Instant::now() + Duration::from_secs(3);
         while !self.entered.load(Ordering::Acquire) {
-            assert!(Instant::now() < until, "job never arrived at gate");
+            if Instant::now() >= until {
+                self.mark(|t| &t.waiter_expired);
+                panic!("job never arrived at gate; {:?}", self.trace);
+            }
             thread::yield_now();
         }
     }
 
     fn release(&self) {
+        self.mark(|t| &t.release_requested);
         self.released.store(true, Ordering::Release);
+    }
+
+    fn enter(&self) {
+        self.mark(|t| &t.entered);
+        self.entered.store(true, Ordering::Release);
+    }
+
+    fn spin_until_release(&self, until: Instant) {
+        loop {
+            if self.released.load(Ordering::Acquire) {
+                self.mark(|t| &t.observed_release);
+                return;
+            }
+            if Instant::now() >= until {
+                self.mark(|t| &t.expired);
+                return;
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn hold_callback_until_entry(&self, expired: impl Fn() -> bool) {
+        self.mark(|t| &t.held_callback_started);
+        loop {
+            if self.entered.load(Ordering::Acquire) {
+                self.mark(|t| &t.held_callback_ready);
+                return;
+            }
+            if expired() {
+                self.mark(|t| &t.held_callback_expired);
+                return;
+            }
+            std::hint::spin_loop();
+        }
     }
 }
 
@@ -69,15 +178,11 @@ unsafe impl Jobs for GatedJobs {
             // Job 0 keeps the callback busy until the worker claims job 1.
             let until = Instant::now() + Duration::from_secs(2);
             if job == 0 {
-                while !gate.entered.load(Ordering::Acquire) && Instant::now() < until {
-                    std::hint::spin_loop();
-                }
+                gate.hold_callback_until_entry(|| Instant::now() >= until);
             }
             if job == 1 && slot != 0 {
-                gate.entered.store(true, Ordering::Release);
-                while !gate.released.load(Ordering::Acquire) && Instant::now() < until {
-                    std::hint::spin_loop();
-                }
+                gate.enter();
+                gate.spin_until_release(until);
             }
         }
     }
@@ -365,7 +470,7 @@ fn a_late_worker_within_budget_completes_exactly_once() {
     let config = config(1);
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
-    let gate = Arc::new(Gate::new());
+    let gate = Arc::new(Gate::traced(Instant::now()));
     let calls = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
     let generation = pool
         .admit(
@@ -381,10 +486,15 @@ fn a_late_worker_within_budget_completes_exactly_once() {
             gate.wait();
             gate.release();
         });
-        assert!(matches!(
-            runner.run_block(generation, Mode::Pool, Duration::from_secs(1)),
-            BlockOutcome::Complete
-        ));
+        gate.mark(|t| &t.block_started);
+        let outcome = runner.run_block(generation, Mode::Pool, Duration::from_secs(1));
+        gate.record_outcome(&outcome);
+        assert!(
+            matches!(outcome, BlockOutcome::Complete),
+            "expected complete, got {outcome:?}; {:?}; calls {:?}",
+            gate.trace,
+            calls.each_ref().map(|n| n.load(Ordering::Relaxed))
+        );
     });
     assert_eq!(calls.each_ref().map(|n| n.load(Ordering::Relaxed)), [1; 6]);
 }
@@ -404,11 +514,7 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
                 // Job 2 has been offered. Keep callback work running until the worker
                 // claims it so the empty-tail fast path cannot take back the offer.
                 let start = Instant::now();
-                while !worker.entered.load(Ordering::Acquire)
-                    && start.elapsed() < Duration::from_secs(2)
-                {
-                    std::hint::spin_loop();
-                }
+                worker.hold_callback_until_entry(|| start.elapsed() >= Duration::from_secs(2));
                 return;
             }
             let gate = match (job, slot) {
@@ -417,11 +523,9 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
                 _ => None,
             };
             if let Some(gate) = gate {
-                gate.entered.store(true, Ordering::Release);
+                gate.enter();
                 let until = Instant::now() + Duration::from_secs(2);
-                while !gate.released.load(Ordering::Acquire) && Instant::now() < until {
-                    std::hint::spin_loop();
-                }
+                gate.spin_until_release(until);
             }
         }
     }
@@ -429,8 +533,9 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
     let config = config(1);
     let mut pool = WorkerPool::start(config.clone()).unwrap();
     let mut runner = pool.take_runner().unwrap();
-    let before_dispatch = Arc::new(Gate::new());
-    let while_claimed = Arc::new(Gate::new());
+    let origin = Instant::now();
+    let before_dispatch = Arc::new(Gate::traced(origin));
+    let while_claimed = Arc::new(Gate::traced(origin));
     let old = pool
         .admit(
             Schedule::build(3, &[(1, 0), (2, 0)], &config).unwrap(),
@@ -442,10 +547,10 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
         .unwrap();
     thread::scope(|scope| {
         let callback = scope.spawn(|| {
-            matches!(
-                runner.run_block(old, Mode::Pool, Duration::from_millis(350)),
-                BlockOutcome::Faulted { job: 2, .. }
-            )
+            before_dispatch.mark(|t| &t.block_started);
+            let outcome = runner.run_block(old, Mode::Pool, Duration::from_millis(350));
+            before_dispatch.record_outcome(&outcome);
+            matches!(outcome, BlockOutcome::Faulted { job: 2, .. })
         });
         before_dispatch.wait();
         let new = pool
@@ -457,16 +562,27 @@ fn a_worker_can_acknowledge_the_new_generation_before_claiming_the_old() {
                 },
             )
             .unwrap();
+        before_dispatch.mark(|t| &t.generation_admitted);
         wait_for(|| pool.shared.workers[0].acknowledged() == new.number);
+        before_dispatch.mark(|t| &t.generation_acknowledged);
         assert!(!pool.quiescent(old), "callback still has a pin");
         before_dispatch.release();
         assert!(
             callback.join().unwrap(),
-            "the acknowledged worker must hold job 2 past the deadline"
+            "the acknowledged worker must hold job 2 past the deadline; callback {:?}; worker {:?}",
+            before_dispatch.trace,
+            while_claimed.trace
         );
         assert!(while_claimed.entered.load(Ordering::Acquire));
         // The pin has been cleared and the worker already acknowledged the new generation.
-        assert!(!pool.quiescent(old), "worker still has an old claim");
+        while_claimed.mark(|t| &t.quiescence_started);
+        let quiescent = pool.quiescent(old);
+        while_claimed.mark(|t| &t.quiescence_returned);
+        assert!(
+            !quiescent,
+            "worker still has an old claim; callback {:?}; worker {:?}",
+            before_dispatch.trace, while_claimed.trace
+        );
         assert!(pool.reclaim(old).is_none());
         while_claimed.release();
         wait_for(|| pool.quiescent(old));
