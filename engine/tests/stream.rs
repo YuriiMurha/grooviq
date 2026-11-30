@@ -294,6 +294,12 @@ fn dropping_the_server_ends_every_client_quickly() {
     // A client that connects and never reads a byte.
     let (mut silent, _) = tungstenite::connect(url.as_str()).unwrap();
     wait_for("three clients", || server.clients() == 3);
+    let read_timeout = Duration::from_millis(200);
+    let streams = [&mut stalled, raw(&mut ws), raw(&mut silent)];
+    // Configure the sockets while their peers are still connected.
+    for stream in &streams {
+        stream.set_read_timeout(Some(read_timeout)).unwrap();
+    }
     let port = server.port;
     let start = Instant::now();
     drop(server);
@@ -305,11 +311,8 @@ fn dropping_the_server_ends_every_client_quickly() {
     // Every client thread is gone by the time drop returns, so each socket reaches EOF or a
     // reset; allow 200 ms for the FIN to land (slow runners). A surviving thread keeps the
     // socket open: the read then times out, or frames keep arriving past the window.
-    for stream in [&mut stalled, raw(&mut ws), raw(&mut silent)] {
-        stream
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
-        let window = Instant::now() + Duration::from_millis(200);
+    for stream in streams {
+        let window = Instant::now() + read_timeout;
         let mut buf = [0u8; 4096];
         let ended = loop {
             if Instant::now() > window {
