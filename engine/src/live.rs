@@ -30,6 +30,7 @@ pub struct LiveSnapshot {
 #[derive(Debug, Default)]
 pub struct LiveShared {
     recovery: AtomicU64,
+    pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
     pub(crate) synth: crate::synth_meter::SynthMeterShared,
     peak_l: AtomicU32,
