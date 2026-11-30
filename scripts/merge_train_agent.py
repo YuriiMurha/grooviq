@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from merge_train import Batch, INITIAL_REF_TIMEOUT_EXIT
+from merge_train import Batch, GITHUB_READ_TIMEOUT_EXIT, INITIAL_REF_TIMEOUT_EXIT
 from refresh_install import LockBusy, atomic_json, atomic_text, locked, safe_path
 
 LABEL = "io.github.yuriimurha.grooviq.merge-train"
@@ -678,10 +678,13 @@ class Agent:
                 print(stderr, end="", file=sys.stderr, flush=True)
             code = result.returncode
             stdout_lines, stderr_lines = stdout.splitlines(), stderr.splitlines()
+            output = stdout + "\n" + stderr
             network = ((code == INITIAL_REF_TIMEOUT_EXIT
-                        or (code == 1 and NETWORK_FAILURE.search(stdout + "\n" + stderr)))
+                        or (code == GITHUB_READ_TIMEOUT_EXIT and not AUTH_FAILURE.search(stderr))
+                        or (code == 1 and NETWORK_FAILURE.search(output)))
                        and not any(WRITE_OUTPUT.match(line) for line in stdout_lines + stderr_lines)
-                       and not WRITE_ERROR.search(stderr))
+                       and not WRITE_ERROR.search(stderr)
+                       and "BYPASS" not in output)
             # Keep the pending scratch recoverable until the landing is in the ledger.
             record["stdout"] = stdout_lines
             self.record_landing(record)

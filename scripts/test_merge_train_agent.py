@@ -576,13 +576,13 @@ class AgentTests(unittest.TestCase):
     def test_network_failures_latch_after_three_and_clean_ticks_reset_streak(self):
         self.agent.set_order(ORDER)
         results = [
-            (1, "HTTP/2 502", "retry: network"),
+            (81, "Command timed out after 45 seconds", "retry: network"),
             (75, "Could not resolve host", "skipped: busy"),
-            (1, "HTTP/2 502", "retry: network"),
+            (merge_train.INITIAL_REF_TIMEOUT_EXIT, "Command timed out after 90 seconds", "retry: network"),
             (0, "waiting", "completed"),
             (1, "HTTP/2 502", "retry: network"),
             (1, "Could not resolve host: github.com", "retry: network"),
-            (1, "connection timed out", "stopped"),
+            (81, "Command timed out after 45 seconds", "stopped"),
         ]
         for code, message, status in results:
             self.agent.run_tick.return_value = subprocess.CompletedProcess([], code, "", message)
@@ -591,7 +591,7 @@ class AgentTests(unittest.TestCase):
         records = [json.loads(line) for line in self.agent.ticks.read_text().splitlines()]
         self.assertEqual([record["network_streak"] for record in records if "network_streak" in record], [1, 2, 0, 1, 2, 3])
         self.assertTrue(records[-1]["reason"][0].startswith("Three consecutive ticks"))
-        self.assertIn("connection timed out", records[-1]["reason"])
+        self.assertIn("Command timed out after 45 seconds", records[-1]["reason"])
         self.assertEqual(self.agent.tick()["status"], "latched")
 
     def test_train_recognizes_git_transport_errors_before_any_write(self):
@@ -618,6 +618,39 @@ class AgentTests(unittest.TestCase):
         ):
             with self.subTest(stdout=stdout, stderr=stderr):
                 self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, stdout, stderr + "HTTP 502")
+                self.assertEqual(self.agent.tick()["status"], "stopped")
+                self.assertEqual(json.loads(self.agent.ticks.read_text().splitlines()[-1])["network_streak"], 0)
+                self.agent.resume()
+
+    def test_typed_get_timeout_respects_write_and_bypass_evidence(self):
+        self.agent.set_order(ORDER)
+        evidence = (
+            (f"Pushed batch {TESTED}\n", ""),
+            (f"Merged #12 at {LANDED}\n", ""),
+            (f"#12 BYPASS: member landed outside the recovered prefix at {LANDED}\n", ""),
+            ("", "Attempting GitHub PUT pulls/12/merge\n"),
+            ("", "Attempting GitHub POST issues/12/comments\n"),
+            ("", "Attempting GitHub DELETE issues/12/labels/merge-train\n"),
+            ("", "Attempting Git push refs/heads/merge-train/batch\n"),
+        )
+        for stdout, stderr in evidence:
+            with self.subTest(stdout=stdout, stderr=stderr):
+                self.agent.run_tick.return_value = subprocess.CompletedProcess(
+                    [], 81, stdout, stderr + "Command timed out after 45 seconds\n",
+                )
+                self.assertEqual(self.agent.tick()["status"], "stopped")
+                self.assertEqual(json.loads(self.agent.ticks.read_text().splitlines()[-1])["network_streak"], 0)
+                self.agent.resume()
+
+    def test_untagged_timeout_and_auth_stop_instead_of_retrying(self):
+        self.agent.set_order(ORDER)
+        for code, error in (
+            (1, "Command ['gh', 'api'] timed out after 45 seconds"),
+            (1, "HTTP 401"),
+            (81, "Authentication failed after connection reset"),
+        ):
+            with self.subTest(code=code, error=error):
+                self.agent.run_tick.return_value = subprocess.CompletedProcess([], code, "", error)
                 self.assertEqual(self.agent.tick()["status"], "stopped")
                 self.assertEqual(json.loads(self.agent.ticks.read_text().splitlines()[-1])["network_streak"], 0)
                 self.agent.resume()
@@ -839,7 +872,7 @@ class AgentTests(unittest.TestCase):
         self.agent.run_tick = agent_module.Agent.run_tick.__get__(self.agent)
         self.agent.set_order(ORDER)
         self.scratch.mkdir()
-        for code in (0, merge_train.INITIAL_REF_TIMEOUT_EXIT):
+        for code in (0, merge_train.INITIAL_REF_TIMEOUT_EXIT, 81):
             with self.subTest(code=code):
                 process = Mock(returncode=code)
                 child = Mock()
@@ -956,8 +989,11 @@ class AgentTests(unittest.TestCase):
     def test_unconfirmed_squash_attempt_never_retries_a_network_error(self):
         self.agent.set_order(ORDER)
         stdout = f"Tested batch {TESTED}\nSquash attempt #12 {HEAD} after {NEXT}\n"
-        unavailable = subprocess.CalledProcessError(1, "gh", stderr="HTTP 503")
-        for code in (1, merge_train.INITIAL_REF_TIMEOUT_EXIT):
+        for code, unavailable in (
+            (1, subprocess.CalledProcessError(1, "gh", stderr="HTTP 503")),
+            (merge_train.INITIAL_REF_TIMEOUT_EXIT, subprocess.TimeoutExpired("gh", 30)),
+            (81, subprocess.TimeoutExpired("gh", 30)),
+        ):
             with self.subTest(code=code), patch.object(agent_module.subprocess, "run", side_effect=unavailable):
                 self.agent.run_tick.return_value = subprocess.CompletedProcess([], code, stdout, "connection reset")
                 self.assertEqual(self.agent.tick()["status"], "stopped")
@@ -1627,8 +1663,53 @@ Agent({str(self.repo)!r}, home={str(self.home)!r}, origins=({str(self.origin)!r}
         self.assertNotIn("must never run", self.agent.log.read_text())
 
     def test_initial_train_ref_timeout_uses_the_bounded_network_streak(self):
-        # The supervisor uses real local Git. Only the child gets these subprocess doubles.
+        self.exercise_child_read_timeout("refs", merge_train.INITIAL_REF_TIMEOUT_EXIT, 90)
+
+    def test_child_pull_get_timeout_uses_the_bounded_network_streak(self):
+        self.exercise_child_read_timeout("pulls/12", 81, 45)
+
+    def test_child_e2e_confirmation_get_timeout_latches_with_failure_evidence(self):
         fixture = """
+real_run = subprocess.run
+
+def run(command, *args, **kwargs):
+    if command == ["git", "-c", "core.hooksPath=/dev/null", "rev-parse",
+                   "--path-format=absolute", "--git-common-dir"]:
+        return real_run(command, *args, **kwargs)
+    assert command[:4] == ["gh", "api", "--method", "GET"], command
+    path = command[4]
+    if path.startswith(f"repos/{REPO}/commits/{'b' * 40}/check-runs?"):
+        return subprocess.CompletedProcess(command, 0, json.dumps([{"check_runs": [{
+            "name": "e2e", "head_sha": "b" * 40, "app": {"id": ACTIONS_APP},
+            "status": "completed", "conclusion": "failure", "details_url": f"{ACTIONS_RUN_URL}123/job/456",
+            "id": 456, "check_suite": {"id": 789},
+        }]}]))
+    assert path.startswith(f"repos/{REPO}/actions/workflows/ci.yml/runs?"), command
+    raise subprocess.TimeoutExpired(command, kwargs["timeout"], stderr=b"HTTP 503")
+
+def tick(repo, git, *args, **kwargs):
+    repo.failed_e2e_run("b" * 40)
+
+subprocess.run = run
+"""
+        sources = self.reviewed_sources()
+        sources["merge_train.py"] = sources["merge_train.py"].replace(
+            'if __name__ == "__main__":', fixture + '\nif __name__ == "__main__":',
+        )
+        self.pin_fixture(self.publish(sources))
+        self.agent.set_order(ORDER)
+        self.assertEqual(self.agent.tick()["status"], "stopped")
+        record = json.loads(self.agent.ticks.read_text())
+        self.assertEqual((record["exit_code"], record["network_streak"], record["timed_out"]), (1, 0, False))
+        evidence = "\n".join(record["reason"])
+        self.assertIn(f"Held batch {TESTED}", evidence)
+        self.assertIn("/actions/runs/123", evidence)
+        self.assertIn("current-attempt verification unavailable", evidence)
+        self.assertNotIn("HTTP 503", evidence)
+
+    def exercise_child_read_timeout(self, endpoint, expected_code, seconds):
+        # The supervisor uses real local Git. Only the child gets these subprocess doubles.
+        fixture = f"target = {endpoint!r}\n" + """
 import json
 import subprocess
 
@@ -1648,7 +1729,20 @@ def run(command, *args, **kwargs):
     if command == ["git", "-c", "core.hooksPath=/dev/null", "ls-remote", "--refs", "origin",
                    "refs/heads/main", "refs/heads/merge-train/batch"] and reads == ["policy"]:
         reads.append("refs")
+        if target != "refs":
+            return real_run(command, *args, **kwargs)
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    if target == "pulls/12":
+        if command[:4] == ["gh", "api", "--method", "GET"] and reads[:2] == ["policy", "refs"]:
+            if command[4].startswith("repos/YuriiMurha/grooviq/issues?"):
+                return subprocess.CompletedProcess(command, 0, '[[{"number":12,"pull_request":{}}]]')
+            if command[4] == "repos/YuriiMurha/grooviq/pulls/12":
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        if command[:4] == ["git", "-c", "core.hooksPath=/dev/null", "fetch"]:
+            return real_run(command, *args, **kwargs)
+        if command[:6] == ["git", "-c", "core.hooksPath=/dev/null", "show", "-s", "--format=%B"]:
+            message = Batch("e" * 40, [(12, "a" * 40)], []).message()
+            return subprocess.CompletedProcess(command, 0, message)
     raise AssertionError(f"Unexpected child subprocess: {command!r}")
 
 subprocess.run = run
@@ -1667,11 +1761,11 @@ subprocess.run = run
             for streak, status in enumerate(("retry: network", "retry: network", "stopped"), 1):
                 result = self.agent.tick()
                 self.assertEqual(result["status"], status, self.agent.log.read_text())
-                self.assertEqual(result["exit_code"], merge_train.INITIAL_REF_TIMEOUT_EXIT)
+                self.assertEqual(result["exit_code"], expected_code)
                 row = json.loads(self.agent.ticks.read_text().splitlines()[-1])
                 self.assertEqual((row["network_streak"], row["timed_out"]), (streak, False))
                 self.assertEqual((row["before"], row["after"]), (tips, tips))
-                self.assertIn("timed out after 90 seconds", row["stderr"][-1])
+                self.assertIn(f"timed out after {seconds} seconds", row["stderr"][-1])
                 self.assertEqual(row["stdout"], [])
                 self.assertEqual(self.git(self.origin, "show-ref"), refs)
                 self.assertEqual(self.git(self.repo, "worktree", "list", "--porcelain"), worktrees)

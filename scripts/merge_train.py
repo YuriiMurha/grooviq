@@ -31,6 +31,7 @@ MAIN_REF = "refs/heads/main"
 BATCH_BRANCH = "merge-train/batch"
 BATCH_REF = f"refs/heads/{BATCH_BRANCH}"
 INITIAL_REF_TIMEOUT_EXIT = 80
+GITHUB_READ_TIMEOUT_EXIT = 81
 AGENT_LABEL = "io.github.yuriimurha.grooviq.merge-train"
 ATTENDED_TRAIN = ("Run make merge-train-agent-disable, then make merge-train ORDER=… with approved heads, "
                   "then make merge-train-order ORDER=… with the heads still approved, "
@@ -49,6 +50,10 @@ class TickDeadline(RuntimeError):
 
 class InitialRefTimeout(RuntimeError):
     """The initial read of main and batch refs expired before any train writes."""
+
+
+class GitHubReadTimeout(subprocess.TimeoutExpired):
+    """An explicit GitHub GET timed out."""
 
 
 def check_deadline(deadline, operation):
@@ -372,6 +377,8 @@ def merge_batch(repo, git, active, batch, order, mismatch_file, *, agent_deadlin
         # This is a snapshot. Failures published after the lookup can escape detection.
         try:
             failed_run = repo.failed_e2e_run(active)
+        except GitHubReadTimeout:
+            raise
         except E2E_READ_ERRORS:
             print(f"Could not read advisory aggregate e2e evidence for batch {active}.", file=sys.stderr)
             failed_run = None
@@ -502,15 +509,20 @@ class GitHub:
         argv = ["gh", "api", "--method", method, f"repos/{REPO}/{path}"]
         if paginate:
             argv += ["--paginate", "--slurp"]
+        payload = "" if body is None else json.dumps(body)
         if body is not None:
             argv += ["--input", "-"]
         if method != "GET":
-            print(f"Attempting GitHub {method} {path}", file=sys.stderr)
+            print(f"Attempting GitHub {method} {path}", file=sys.stderr, flush=True)
         # The caller reconciles remote state before retrying a failed write.
-        result = subprocess.run(
-            argv, input="" if body is None else json.dumps(body),
-            text=True, capture_output=True, check=True, timeout=45,
-        )
+        try:
+            result = subprocess.run(
+                argv, input=payload, text=True, capture_output=True, check=True, timeout=45,
+            )
+        except subprocess.TimeoutExpired as error:
+            if method == "GET":
+                raise GitHubReadTimeout(error.cmd, error.timeout, error.output, error.stderr) from error
+            raise
         return json.loads(result.stdout) if result.stdout else None
 
     def enrolled(self):
@@ -564,10 +576,14 @@ class GitHub:
         if not candidates:
             return None
 
-        def read_confirmation(path, run_ids):
+        def read_confirmation(path, run_ids, key):
             try:
-                return self.api(path)
-            except E2E_READ_ERRORS as error:
+                payload = self.api(path)
+                count, records = payload["total_count"], payload[key]
+                if not isinstance(count, int) or not isinstance(records, list):
+                    raise ValueError("Invalid aggregate e2e confirmation response")
+                return count, records
+            except E2E_READ_ERRORS + (KeyError, TypeError) as error:
                 # Keep the observed failure in the stop record. Raw transport errors
                 # would send the agent through its transient-network retry path.
                 links = ", ".join(f"{ACTIONS_RUN_URL}{run_id}" for run_id in sorted(run_ids))
@@ -579,11 +595,11 @@ class GitHub:
         # The Checks API can expose history for the same SHA. Confirm the suite and latest job
         # against the batch push's CI workflow. An ambiguous push or job is insufficient evidence.
         query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 1})
-        runs = read_confirmation(f"actions/workflows/ci.yml/runs?{query}",
-                                 {run_id for run_id, _, _ in candidates})
-        if runs["total_count"] != 1 or len(runs["workflow_runs"]) != 1:
+        run_count, runs = read_confirmation(f"actions/workflows/ci.yml/runs?{query}",
+                                            {run_id for run_id, _, _ in candidates}, "workflow_runs")
+        if run_count != 1 or len(runs) != 1:
             return None
-        run = runs["workflow_runs"][0]
+        run = runs[0]
         if (run.get("head_sha") != sha or run.get("head_branch") != BATCH_BRANCH
                 or run.get("event") != "push" or run.get("path") != ".github/workflows/ci.yml"):
             return None
@@ -591,10 +607,11 @@ class GitHub:
         if not any(candidate[:2] == (run_id, suite_id) for candidate in candidates):
             return None
 
-        jobs = read_confirmation(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100", (run_id,))
-        if jobs["total_count"] != len(jobs["jobs"]):
+        job_count, jobs = read_confirmation(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                                            (run_id,), "jobs")
+        if job_count != len(jobs):
             return None
-        aggregate = [job for job in jobs["jobs"] if job.get("name") == "e2e"]
+        aggregate = [job for job in jobs if job.get("name") == "e2e"]
         if len(aggregate) != 1:
             return None
         job = aggregate[0]
@@ -717,7 +734,7 @@ class Git:
 
     def publish(self, head, expected):
         check_deadline(self.agent_deadline, "publishing the batch")
-        print(f"Attempting Git push {BATCH_REF}", file=sys.stderr)
+        print(f"Attempting Git push {BATCH_REF}", file=sys.stderr, flush=True)
         self.run("push", "origin", f"{head}:{BATCH_REF}", f"--force-with-lease={BATCH_REF}:{expected}")
 
 
@@ -773,6 +790,9 @@ def main():
     except InitialRefTimeout as error:
         print(f"Merge train stopped: {error}", file=sys.stderr)
         return INITIAL_REF_TIMEOUT_EXIT if unattended else 1
+    except GitHubReadTimeout as error:
+        print(f"Merge train stopped: {error_detail(error)}", file=sys.stderr)
+        return GITHUB_READ_TIMEOUT_EXIT if unattended else 1
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as error:
         print(f"Merge train stopped: {error_detail(error)}", file=sys.stderr)
         return 1
