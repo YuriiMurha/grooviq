@@ -2207,6 +2207,7 @@ export function installMockTauri(seed: MockSeed): void {
     mixer_view: nativeMixerOnly,
     mixer_edit: nativeMixerOnly,
     mixer_insert_detail: nativeMixerOnly,
+    mixer_insert_meter: nativeMixerOnly,
     mixer_meter: nativeMixerOnly,
     // Native menu state has no platform menu in this headless fixture.
     edit_history_enabled: () => null,
@@ -2660,6 +2661,10 @@ export function installMockTauri(seed: MockSeed): void {
   const isInt = (v: unknown, max: number) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
   const u8 = validator<number>((v) => (isInt(v, 255) ? null : `invalid value: ${JSON.stringify(v)}, expected u8`));
   const u32 = validator<number>((v) => (isInt(v, 0xffffffff) ? null : `invalid value: ${JSON.stringify(v)}, expected u32`));
+  const insertMeterLease = (v: unknown) =>
+    typeof v === "string" && v.length > 0 && v.length <= 20 && v[0] !== "0"
+      && !/[^0-9]/.test(v) && BigInt(v) <= 0xffff_ffff_ffff_ffffn
+      ? null : "expected canonical nonzero decimal u64 string";
   const wireU64 = validator<number>((v) => isInt(v, 2 ** 64) && Number(v) < 2 ** 64 ? null : "expected u64");
   // A u64 as JavaScript numbers carry it exactly (the presses the shell hands out stay far below).
   const u64 = validator<number>((v) => (isInt(v, Number.MAX_SAFE_INTEGER) ? null : `invalid value: ${JSON.stringify(v)}, expected u64`));
@@ -2735,6 +2740,14 @@ export function installMockTauri(seed: MockSeed): void {
     arrangement_curve: { generation: u64, revision: u64, clip: u32 },
     mixer_edit: { requestJson: str },
     mixer_insert_detail: { generation: u64, revision: u64, track: u32, insert: u32 },
+    mixer_insert_meter: {
+      generation: u64,
+      revision: u64,
+      track: u32,
+      insert: (v) => v === 0 ? "expected nonzero insert ID" : u32(v),
+      lease: insertMeterLease,
+      active: bool,
+    },
     mixer_meter: { generation: u64, revision: u64, tracks: list(u32) },
     audio_import: { generation: u64, revision: u64, track: u32, startTick: u64, name: str, path: str, ticket: wireU64 },
     audio_relink: { generation: u64, revision: u64, asset: u32, path: str, ticket: wireU64 },

@@ -45,6 +45,7 @@ const DEFERRED: &[(&str, &str)] = &[
     ("mixer_cmds::mixer_edit", "mixer"),
     ("mixer_cmds::mixer_insert_detail", "mixer"),
     ("mixer_meter_cmd::mixer_meter", "mixer"),
+    ("mixer_meter_cmd::mixer_insert_meter", "mixer"),
     ("menu::edit_history_enabled", "shell"),
     ("commands::audio_outputs", "audio"),
     ("commands::audio_select", "audio"),
