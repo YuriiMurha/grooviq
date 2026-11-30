@@ -1,4 +1,4 @@
-// Vite development fixture with a controlled bank and no audio or IPC.
+// Silent Vite fixture with a controlled bank and no audio or IPC.
 import "@fontsource-variable/manrope";
 import "../../theme/styles";
 import "../../app.css";
@@ -71,7 +71,7 @@ export function Fixture() {
           gestures.cancelAll();
           setParams([0.5]);
         }}>Malformed bank</button>
-        <output aria-label="Host writes">{writes}</output>
+        <output aria-label="Host writes" data-bank={JSON.stringify(params)}>{writes}</output>
       </div>
     </main>
   );
