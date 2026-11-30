@@ -546,6 +546,8 @@ fn master_handoff_waits_for_a_ramp_started_by_a_source_edit() {
         assert_eq!((c.state().clone(), c.mix_revision()), before);
     };
     c.send(start_note(1, 1)).unwrap();
+    realtime_process(&mut p, &mut [0.0; 4 * BLOCK * 2]);
+    assert_eq!(c.live().frames, 4 * BLOCK as u64);
     c.set_sources_and_mix(SourceEdit {
         mix: MixSetup::Routed(neutral_master([1, 2])),
         ..edit(vec![], vec![2])
@@ -553,7 +555,7 @@ fn master_handoff_waits_for_a_ramp_started_by_a_source_edit() {
     .unwrap();
     refuse(&mut c); // The source edit restoring unity is still queued.
     realtime_process(&mut p, &mut [0.0; 3 * BLOCK * 2]);
-    refuse(&mut c); // 192 frames cannot finish the 240-frame ramp.
+    refuse(&mut c); // Frame 448 is before the deadline at 256 + 240.
     realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
     c.set_sources_and_mix(edit(vec![1], vec![]))
         .expect("the source edit's completed Master ramp releases Busy");
