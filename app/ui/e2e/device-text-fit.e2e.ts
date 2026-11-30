@@ -299,6 +299,44 @@ async function measure(dialog: Locator, state: string, findings: Set<string>) {
   }
 }
 
+type FitEdit = { kind?: string; channel?: number; param?: string; value?: number };
+type FitView = { channels?: { id: number; sampler?: Record<string, number> }[] };
+type FitWindow = Window & {
+  __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { edit?: FitEdit }, options?: unknown) => Promise<unknown> };
+  __grooviqMock: { view: () => FitView };
+  __fitJournal?: unknown[];
+};
+
+async function installFitJournal(app: Page) {
+  await app.evaluate(() => {
+    const injected = window as unknown as FitWindow;
+    const shell = injected.__TAURI_INTERNALS__;
+    const original = shell.invoke.bind(shell);
+    const events: unknown[] = [];
+    injected.__fitJournal = events;
+    const record = (entry: unknown) => {
+      if (events.length < 100) events.push({ at: performance.now(), entry });
+    };
+    shell.invoke = (cmd, args, options) => {
+      const edit = args?.edit;
+      if (cmd !== "project_edit" || edit?.kind !== "setInstrumentParam"
+        || (edit.param !== "sustain" && edit.param !== "vel_amp")) {
+        return original(cmd, args, options);
+      }
+      const { channel, param, value } = edit;
+      record({ kind: "invoke", channel, param, value });
+      const result = original(cmd, args, options);
+      void result.then((reply) => {
+        const stored = (reply as FitView | undefined)?.channels?.find(({ id }) => id === channel)?.sampler?.[param];
+        record({ kind: "reply", channel, param, value, stored });
+      }, (error) => {
+        record({ kind: "refused", channel, param, value, message: String(error).slice(0, 180) });
+      });
+      return result;
+    };
+  });
+}
+
 async function measureExtremes(dialog: Locator, state: string, findings: Set<string>) {
   await measure(dialog, state, findings);
   // All segmented labels are already present. Batch independent controls' key events to avoid
@@ -308,7 +346,16 @@ async function measureExtremes(dialog: Locator, state: string, findings: Set<str
   for (const key of ["Home", "End"]) {
     const target = key === "Home" ? "aria-valuemin" : "aria-valuemax";
     await knobs.evaluateAll((elements, key) => {
-      for (const element of elements) element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const journal = (window as unknown as FitWindow).__fitJournal;
+      for (const element of elements) {
+        const param = element.getAttribute("data-param");
+        const before = element.getAttribute("aria-valuenow");
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        element.dispatchEvent(event);
+        if (journal && journal.length < 100 && (param === "sustain" || param === "vel_amp")) {
+          journal.push({ at: performance.now(), entry: { kind: "dispatch", key, param, before, handled: event.defaultPrevented } });
+        }
+      }
     }, key);
     await expect.poll(() => knobs.evaluateAll((elements, target) => elements.filter((element) => {
       const value = Number(element.getAttribute("aria-valuenow"));
@@ -335,7 +382,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
   test.describe(`${viewport.width}×${viewport.height}`, () => {
     test.use({ viewport });
 
-    test("sampler and synth editor text fits", async ({ app }) => {
+    test("sampler and synth editor text fits", async ({ app }, info) => {
       const findings = new Set<string>();
       const loaded = await openEditor(app, "Percussion sampler");
       await expect(loaded.getByRole("img", { name: "Percussion waveform" })).toBeVisible();
@@ -349,7 +396,24 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
 
       const missing = await openEditor(app, "Missing sampler");
       await expect(missing.getByRole("button", { name: "Relink Missing" })).toBeVisible();
-      await measureExtremes(missing, "sampler / missing file", findings);
+      await installFitJournal(app);
+      try {
+        await measureExtremes(missing, "sampler / missing file", findings);
+      } finally {
+        const evidence = await missing.evaluate((dialog) => {
+          const injected = window as unknown as FitWindow;
+          const fields = ["sustain", "vel_amp"];
+          const rendered = Object.fromEntries(fields.map((param) => {
+            const slider = dialog.querySelector('[data-param="' + param + '"]');
+            return [param, slider?.getAttribute("aria-valuenow")];
+          }));
+          const stored = injected.__grooviqMock.view().channels?.map(({ id, sampler }) =>
+            ({ id, values: Object.fromEntries(fields.map((param) => [param, sampler?.[param]])) }));
+          return { events: injected.__fitJournal, rendered, stored };
+        });
+        console.log("MISSING_SAMPLER_EXTREMA " + JSON.stringify(evidence));
+        await info.attach("missing-sampler-extrema", { body: JSON.stringify(evidence, null, 2), contentType: "application/json" });
+      }
       await missing.getByRole("button", { name: "Close the Missing sampler" }).click();
 
       const synth = await openEditor(app, "Bass synth");
