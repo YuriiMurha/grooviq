@@ -2,7 +2,7 @@ use grooviq_engine as engine;
 use grooviq_project::{
     AutomationPoint, AutomationTarget, Clip, ClipContent, CurvePoints, DecodedSamples, Note,
     PlayMode, PlaylistTrack, Project, SampleFiles, SegmentMode,
-    arrangement_edit::{ArrangementAck, ArrangementEdit, HistoryEffect},
+    arrangement_edit::{ArrangementAck, ArrangementEdit, HistoryEffect, parse_batch},
     load, save,
     session::Session,
 };
@@ -205,6 +205,84 @@ fn linked_sources_reject_inconsistent_file_declarations() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn create_commands_cannot_import_saved_curve_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("create.grooviq");
+    save(&project(), &SampleFiles::new(), &path).unwrap();
+    let mut session = open_session(&path);
+    let linked = copy(&mut session);
+    let first_id = session.project().next_id;
+    let ops = serde_json::json!([
+        {
+            "kind": "createClip", "track": 2, "name": "Independent", "startTick": 5760,
+            "muted": false, "content": {
+                "type": "automation", "target": {"type": "channelVolume", "channel": 1},
+                "priority": 0, "offsetTick": 0, "lengthTicks": 960, "points": [point(0.25)],
+                "sourceId": linked
+            }
+        },
+        {"kind": "createTrack", "name": "Track 2", "color": 0},
+        {
+            "kind": "createClipOnCreatedTrack", "trackOperation": 1, "name": "Independent",
+            "startTick": 7680, "muted": false, "content": {
+                "type": "automation", "target": {"type": "channelVolume", "channel": 1},
+                "priority": 0, "offsetTick": 0, "lengthTicks": 960, "points": [point(0.25)],
+                "sourceId": first_id + 20
+            }
+        }
+    ]);
+    let ops = parse_batch(&ops.to_string()).unwrap();
+    for op in [&ops[0], &ops[2]] {
+        let content = match op {
+            ArrangementEdit::CreateClip { content, .. }
+            | ArrangementEdit::CreateClipOnCreatedTrack { content, .. } => content,
+            _ => panic!("expected a clip creation"),
+        };
+        let ClipContent::Automation { points, .. } = content else {
+            panic!("expected an automation clip");
+        };
+        assert_eq!(points.source_id(), None);
+    }
+    let created = edit(&mut session, ops);
+    assert_eq!(created.created_ids, [first_id, first_id + 2, first_id + 3]);
+    for id in [first_id, first_id + 3] {
+        assert_eq!(points(session.project(), id).source_id(), None);
+    }
+    assert_eq!(session.project().next_id, first_id + 5);
+
+    let content = session.project().arrangement.clips[0].content.clone();
+    let created = edit(
+        &mut session,
+        vec![ArrangementEdit::CreateClip {
+            track: 2,
+            name: "Created from typed content".into(),
+            start_tick: 9600,
+            muted: false,
+            content,
+        }],
+    );
+    assert_eq!(created.created_ids, [first_id + 5]);
+    assert_eq!(points(session.project(), first_id + 5).source_id(), None);
+    assert_eq!(session.project().next_id, first_id + 7);
+
+    edit(
+        &mut session,
+        vec![ArrangementEdit::SetAutomationPoints {
+            clip: ORIGINAL,
+            points: vec![point(0.5)],
+        }],
+    );
+    assert_eq!(&**points(session.project(), linked), &[point(0.5)]);
+    for id in [first_id, first_id + 3, first_id + 5] {
+        assert_eq!(&**points(session.project(), id), &[point(0.25)]);
+    }
+    session.save(None, &dir.path().join("backups")).unwrap();
+    let loaded = load(&path).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.project.next_id, first_id + 7);
 }
 
 #[test]

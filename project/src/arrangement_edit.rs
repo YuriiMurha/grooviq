@@ -235,8 +235,15 @@ fn fresh_priority(
     content: &mut ClipContent,
     issued: &mut std::collections::HashSet<u32>,
 ) -> Result<(), String> {
-    if let ClipContent::Automation { priority, .. } = content {
+    if let ClipContent::Automation {
+        priority, points, ..
+    } = content
+    {
         *priority = id(p, issued)?;
+        if points.source_id().is_some() {
+            // Create starts independent. Copy establishes its link from the original below.
+            *points = points.clone().with_source_id(None);
+        }
     }
     Ok(())
 }
@@ -830,11 +837,10 @@ pub fn parse_batch(json: &str) -> Result<Vec<ArrangementEdit>, String> {
         }
     }
     use serde::de::Deserializer;
-    crate::reading::with_context(crate::VERSION, Default::default(), || {
+    crate::reading::with_arrangement_batch(|| {
         let mut d = serde_json::Deserializer::from_str(json);
         let ops = (&mut d).deserialize_seq(Batch).map_err(|e| e.to_string())?;
         d.end().map_err(|e| e.to_string())?;
         Ok(ops)
     })
-    .0
 }
