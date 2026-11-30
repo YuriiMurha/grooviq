@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { RoutePreview } from "./RoutePreview";
 import { useSendRouting } from "./useSendRouting";
 import { Inspector } from "./Inspector";
@@ -22,7 +22,7 @@ function barLength(peak: number): number {
 
 /** The mixer: windowed vertical strips, the pinned master and the selected track's inspector. A
  * controlled component: the host's props are the truth, and every change is a command. */
-export function Mixer(props: MixerProps) {
+export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
   const { tracks, master, effects, selectedId, error, meters, unsupported } = props;
   const latest = useRef(props);
   const byId = useMemo(() => {
@@ -99,6 +99,8 @@ export function Mixer(props: MixerProps) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const focusNext = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const insertOpener = useRef<HTMLButtonElement | null>(null);
+  const hasInsertEditor = props.insertEditor != null;
   const { routing, preview, notice } = useSendRouting(props, byId, scroller, root);
   const indexOf = useMemo(() => new Map(tracks.map((t, i) => [t.id, i])), [tracks]);
 
@@ -109,6 +111,21 @@ export function Mixer(props: MixerProps) {
     const strip = [...(root.current?.querySelectorAll<HTMLElement>(".mx-strip[data-node]") ?? [])].find((el) => el.dataset.node === id);
     strip?.querySelector<HTMLElement>(".mx-pick")?.focus({ preventScroll: true });
   });
+  useLayoutEffect(() => {
+    if (hasInsertEditor || !insertOpener.current) return;
+    const opener = insertOpener.current;
+    insertOpener.current = null;
+    if (document.activeElement !== document.body) return;
+    if (opener.isConnected) {
+      opener.focus();
+      return;
+    }
+    const selectedStrip = [...(root.current?.querySelectorAll<HTMLElement>(".mx-strip[data-node]") ?? [])]
+      .find((strip) => strip.dataset.node === selectedId);
+    const fallback = selectedStrip?.querySelector<HTMLElement>(".mx-pick")
+      ?? root.current?.querySelector<HTMLElement>(".mx-inspector");
+    fallback?.focus();
+  }, [hasInsertEditor, selectedId]);
 
   // ---------------- meters ----------------
   const meterEls = useRef(new Map<string, HTMLElement>());
@@ -228,6 +245,8 @@ export function Mixer(props: MixerProps) {
         actions={actions}
         nodes={byId}
         unsupported={unsupported}
+        insertEditor={props.insertEditor}
+        rememberInsertOpener={(button) => { insertOpener.current = button; }}
       />
       {preview && <RoutePreview preview={preview} />}
       <div className="mx-route-status" role="status" aria-live="polite" aria-atomic="true">

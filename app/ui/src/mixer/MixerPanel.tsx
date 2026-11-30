@@ -26,6 +26,10 @@ export type MixerPanelProps = Readonly<{
 
 type SourceRouting = NonNullable<ReturnType<typeof useMixerHost>["routing"]>;
 
+function focusInsertClose(button: HTMLButtonElement | null) {
+  button?.focus();
+}
+
 function SourceAssignments({ routing, pending }: { routing: SourceRouting; pending: boolean }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const source = routing.sources.find(({ id }) => id === selectedId) ?? routing.sources[0];
@@ -81,6 +85,22 @@ export function MixerPanel({ focusRef, latestLive, meters, clearClip, renderInse
     applyPreset: insert.applyPreset,
     close: insert.close,
   });
+  const insertEditor = insert && (
+    <section key={insert.slotId} className="mx-panel-insert" aria-label="Insert editor">
+      <div className="mx-panel-actions">
+        <button ref={focusInsertClose} type="button" className="btn mx-panel-button" aria-label="Close insert editor" onClick={insert.close}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.repeat) {
+              event.preventDefault();
+              event.stopPropagation();
+              insert.close();
+            }
+          }}>Close</button>
+      </div>
+      {editor ?? (insert.loading ? <p className="mx-mini" role="status">Loading insert…</p>
+        : <p className="mx-mini">Insert editor unavailable.</p>)}
+    </section>
+  );
 
   return (
     <section ref={focusRef} tabIndex={-1} aria-label="Mixer" className="mx-panel">
@@ -90,17 +110,8 @@ export function MixerPanel({ focusRef, latestLive, meters, clearClip, renderInse
             {error?.nodeId === null && <button type="button" className="btn mx-panel-button" onClick={() => void refresh()}>Retry refresh</button>}
             <button type="button" className="btn mx-panel-button" disabled={pending} onClick={() => void routing.addTrack()}>Add track</button>
           </div>
-          <Mixer {...props} />
+          <Mixer {...props} insertEditor={insertEditor} />
           <SourceAssignments routing={routing} pending={pending} />
-          {insert && (
-            <section className="mx-panel-insert" aria-label="Insert editor">
-              <div className="mx-panel-actions">
-                <button type="button" className="btn mx-panel-button" aria-label="Close insert editor" onClick={insert.close}>Close</button>
-              </div>
-              {insert.loading ? <p className="mx-mini" role="status">Loading insert…</p>
-                : editor ?? <p className="mx-mini">Insert editor unavailable.</p>}
-            </section>
-          )}
         </>
       ) : (
         <div className="mx-panel-status">

@@ -124,7 +124,8 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const reopened = previousInsert && binding.translate({
       type: "openInsert", nodeId: previousInsert.nodeId, slotId: previousInsert.slotId,
     });
-    const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert, detail: null } : null;
+    // translate resolves both opaque IDs against the current generation and track.
+    const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert } : null;
     const selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
       ? state.selectedId : binding.props.master.id;
     update({ binding, selectedId, insert, error });

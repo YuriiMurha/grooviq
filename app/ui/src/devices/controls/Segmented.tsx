@@ -16,15 +16,18 @@ export interface SegmentedProps {
   /** Called with the chosen value when it changes. */
   onChange: (value: number) => void;
   className?: string;
+  disabled?: boolean;
+  describedBy?: string;
 }
 
 /** A row of buttons for an enum parameter, one per value: click, or the arrow keys (a radio
  * group, so Tab enters and leaves it as one stop). */
-export function Segmented({ id, name, options, icons, min, value, does, onChange, className }: SegmentedProps) {
+export function Segmented({ id, name, options, icons, min, value, does, onChange, className, disabled = false, describedBy }: SegmentedProps) {
   const group = useRef<HTMLDivElement>(null);
   const index = Math.round(value) - min;
 
   const choose = (i: number, focus: boolean) => {
+    if (disabled) return;
     const j = Math.min(options.length - 1, Math.max(0, i));
     if (focus) group.current?.querySelectorAll<HTMLButtonElement>("button")[j]?.focus();
     if (j !== index) onChange(j + min);
@@ -46,6 +49,7 @@ export function Segmented({ id, name, options, icons, min, value, does, onChange
       className={`dseg${className ? ` ${className}` : ""}`}
       role="radiogroup"
       aria-label={name}
+      aria-describedby={describedBy}
       data-param={id}
       data-hint={`${does} Click one, or use the arrow keys.`}
       onKeyDown={onKeyDown}
@@ -56,6 +60,7 @@ export function Segmented({ id, name, options, icons, min, value, does, onChange
           type="button"
           role="radio"
           aria-checked={i === index}
+          aria-disabled={disabled || undefined}
           aria-label={icons ? label : undefined}
           title={icons ? label : undefined}
           tabIndex={i === index ? 0 : -1}
