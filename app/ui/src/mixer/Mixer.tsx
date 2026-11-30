@@ -116,9 +116,16 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
     const opener = insertOpener.current;
     insertOpener.current = null;
     if (document.activeElement !== document.body) return;
-    if (opener.isConnected) opener.focus();
-    else root.current?.querySelector<HTMLButtonElement>('.mx-pick[tabindex="0"]')?.focus();
-  }, [hasInsertEditor]);
+    if (opener.isConnected) {
+      opener.focus();
+      return;
+    }
+    const selectedStrip = [...(root.current?.querySelectorAll<HTMLElement>(".mx-strip[data-node]") ?? [])]
+      .find((strip) => strip.dataset.node === selectedId);
+    const fallback = selectedStrip?.querySelector<HTMLElement>(".mx-pick")
+      ?? root.current?.querySelector<HTMLElement>(".mx-inspector");
+    fallback?.focus();
+  }, [hasInsertEditor, selectedId]);
 
   // ---------------- meters ----------------
   const meterEls = useRef(new Map<string, HTMLElement>());

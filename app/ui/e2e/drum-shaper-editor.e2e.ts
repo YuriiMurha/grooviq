@@ -111,7 +111,6 @@ test("Drum Shaper keeps checked controls focused and commits only completed edit
   const attack = editor.getByRole("slider", { name: "Attack" });
   const sustain = editor.getByRole("slider", { name: "Sustain" });
   const picker = editor.getByRole("button", { name: /^Preset:/ });
-  const knobs = editor.getByRole("group", { name: "Shaping" });
   const scope = editor.getByRole("img");
   await open.nth(0).press("Enter");
   await expect(attack).toHaveAttribute("aria-valuenow", "0");
@@ -152,10 +151,15 @@ test("Drum Shaper keeps checked controls focused and commits only completed edit
   expect(await writes()).toHaveLength(1);
   await app.mouse.up();
   await expect.poll(writes).toHaveLength(2);
-  await expect(knobs.locator("..")).toHaveAttribute("aria-disabled", "true");
-  await expect(attack).toHaveAttribute("aria-valuenow", "2");
   await expect(attack).toBeFocused();
+  await attack.press("Space");
+  await expect.poll(async () => (await mock.calls("transport_play")).length).toBe(1);
+  await attack.press("Space");
+  await expect.poll(async () => (await mock.calls("transport_stop")).length).toBe(1);
+  await expect(attack).toHaveAttribute("aria-disabled", "true");
+  await expect.poll(async () => Number(await attack.getAttribute("aria-valuenow"))).toBeCloseTo(8, 0);
   await attack.press("Home");
+  await expect.poll(async () => Number(await attack.getAttribute("aria-valuenow"))).toBeCloseTo(8, 0);
   expect(await writes()).toHaveLength(2);
   await fixture("releaseDetail");
   await expect.poll(async () => Number(await attack.getAttribute("aria-valuenow"))).toBeCloseTo(8, 0);
@@ -207,6 +211,7 @@ test("Drum Shaper keeps checked controls focused and commits only completed edit
   await expect(open.nth(1)).toBeFocused();
   await open.nth(1).press("Enter");
   await expect(editor.getByRole("slider", { name: "Attack" })).toHaveAttribute("aria-valuenow", "0");
+  await expect(editor.getByRole("radiogroup", { name: "Curve" })).toHaveAccessibleDescription("Natural 40% · Smooth 60%");
   await attack.press("End");
   await expect(attack).toHaveAttribute("aria-valuenow", "12");
   expect((await writes()).at(-1)).toMatchObject({ kind: "setInsert", insert: 2, params: [12, 0, 0.25, expect.closeTo(1.6), 0, 1, 0] });

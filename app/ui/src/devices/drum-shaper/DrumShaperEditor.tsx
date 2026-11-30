@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useId, type KeyboardEvent } from "react";
 import { ListPicker } from "../../layout/ListPicker";
 import type { MixerPanelInsertEditor } from "../../mixer/MixerPanel";
 import { Knob } from "../controls/Knob";
@@ -32,6 +32,7 @@ const INIT_OPTION = "Init";
 
 export function DrumShaperEditor(editor: MixerPanelInsertEditor) {
   const { detail, close } = editor;
+  const blendId = useId();
   const valid = detail.params.length === INIT.length;
   const bank = useInsertBank(editor, valid);
   const isInit = detail.preset === null && INIT.every((value, index) => detail.params[index] === value);
@@ -71,21 +72,13 @@ export function DrumShaperEditor(editor: MixerPanelInsertEditor) {
       )}
       <PeakComparison />
       {valid && (
-        <div
-          className="ds-parameters"
-          aria-disabled={bank.locked || undefined}
-          onKeyDownCapture={(event) => {
-            if (bank.locked && event.key !== "Tab" && event.key !== "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-            }
-          }}
-        >
+        <div className="ds-parameters">
           {SELECTORS.map(({ index, id, name, options, does }) => {
-            const value = detail.params[index];
+            const value = bank.shown?.index === index ? bank.shown.value : detail.params[index];
             const lower = Math.floor(value);
             const blended = lower >= 0 && lower < options.length - 1 && lower !== value;
             const blend = Math.round((value - lower) * 100);
+            const description = blended ? `${blendId}-${id}` : undefined;
             return (
               <div key={id} className="ds-selector">
                 <span>{name}</span>
@@ -97,23 +90,24 @@ export function DrumShaperEditor(editor: MixerPanelInsertEditor) {
                   }
                 }}>
                   <Segmented id={id} name={name} min={0} options={options} value={value} does={does}
-                    onChange={(next) => bank.set(index, next)} />
+                    disabled={bank.locked} describedBy={description} onChange={(next) => bank.set(index, next)} />
                 </div>
-                {blended && <span className="ds-blend">{options[lower]} {100 - blend}% · {options[lower + 1]} {blend}%</span>}
+                {blended && <span id={description} className="ds-blend">{options[lower]} {100 - blend}% · {options[lower + 1]} {blend}%</span>}
               </div>
             );
           })}
           <div className="ds-knobs" role="group" aria-label="Shaping">
             {KNOBS.map(({ index, id, label, param, format, does }) => (
               <Knob key={id} id={id} label={label} name={label} param={param} size={38}
-                value={bank.draft?.index === index ? bank.draft.value : detail.params[index]} format={format} does={does}
+                disabled={bank.locked} value={bank.shown?.index === index ? bank.shown.value : detail.params[index]}
+                format={format} does={does}
                 control={{ begin: () => bank.begin(index), set: (value) => bank.set(index, value) }} />
             ))}
           </div>
         </div>
       )}
       <div className="ds-write-state" role="status">
-        {!valid ? "Parameter bank unavailable." : bank.locked ? "Updating insert…" : bank.refused ? "Change wasn’t applied." : null}
+        {!valid ? "Parameter bank unavailable." : bank.writing ? "Updating insert…" : bank.refused ? "Change wasn’t applied." : null}
       </div>
     </section>
   );

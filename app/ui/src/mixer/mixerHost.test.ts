@@ -327,7 +327,7 @@ describe("mixer host ordering", () => {
   });
 
   it("keeps the same insert visible on revalidation but only writes its checked bank", async () => {
-    const { host, seed, details, edits, reads, open } = setup();
+    const { host, seed, details, edits, reads, open, projectReads } = setup();
     await seed();
     void open(0);
     details[0].reply.resolve(detail(details[0].target));
@@ -342,9 +342,10 @@ describe("mixer host ordering", () => {
     const change = { kind: "setInsert", params: [3] } as const;
     expect(await host.applyInsert(original, change)).toBe(false);
     const stale = host.applyInsert(revalidating, change);
-    await tick();
-    expect(edits).toHaveLength(0);
+    expect(host.current().pending).toBe(false);
     expect(await stale).toBe(false);
+    expect(projectReads()).toBe(0);
+    expect(edits).toHaveLength(0);
 
     details[1].reply.resolve(detail(details[1].target));
     await tick();

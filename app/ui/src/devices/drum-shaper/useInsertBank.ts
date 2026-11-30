@@ -10,11 +10,16 @@ type Draft = { index: number; value: number };
 export function useInsertBank(editor: MixerPanelInsertEditor, valid: boolean) {
   const latest = useLatest(editor);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [submitted, setSubmitted] = useState<{ detail: MixerPanelInsertEditor["detail"]; change: Draft } | null>(null);
   const [writing, setWriting] = useState(false);
   const [refused, setRefused] = useState(false);
   const active = useRef<object | null>(null);
   const write = useRef<object | null>(null);
   const locked = writing || editor.pending || !valid;
+  // The checked bank takes over on readback. A no-op write may settle without a new detail.
+  if (submitted && (submitted.detail !== editor.detail || (!writing && !editor.pending))) {
+    setSubmitted(null);
+  }
   const blocked = () => write.current !== null || latest.current.pending || !valid || isProjectReplacing();
 
   const cancel = useCallback(() => {
@@ -48,18 +53,26 @@ export function useInsertBank(editor: MixerPanelInsertEditor, valid: boolean) {
     };
   }, [cancel]);
 
-  async function submit(action: (checked: MixerPanelInsertEditor) => Promise<boolean>) {
+  async function submit(action: (checked: MixerPanelInsertEditor) => Promise<boolean>, change?: Draft) {
     if (blocked()) return;
     cancel();
     const request = {};
     write.current = request;
+    const checked = latest.current;
+    setSubmitted(change ? { detail: checked.detail, change } : null);
     setWriting(true);
     setRefused(false);
     try {
-      const accepted = await action(latest.current);
-      if (write.current === request) setRefused(!accepted);
+      const accepted = await action(checked);
+      if (!accepted && write.current === request) {
+        setSubmitted(null);
+        setRefused(true);
+      }
     } catch {
-      if (write.current === request) setRefused(true);
+      if (write.current === request) {
+        setSubmitted(null);
+        setRefused(true);
+      }
     } finally {
       if (write.current === request) {
         write.current = null;
@@ -74,7 +87,7 @@ export function useInsertBank(editor: MixerPanelInsertEditor, valid: boolean) {
       const bank = [...detail.params];
       bank[index] = value;
       return setParams(bank);
-    });
+    }, { index, value });
   }
 
   function begin(index: number): Gesture {
@@ -100,5 +113,6 @@ export function useInsertBank(editor: MixerPanelInsertEditor, valid: boolean) {
     };
   }
 
-  return { draft, locked, refused, begin, set, submit, cancel };
+  const shown = draft ?? (submitted?.detail === editor.detail ? submitted.change : null);
+  return { shown, writing, locked, refused, begin, set, submit, cancel };
 }

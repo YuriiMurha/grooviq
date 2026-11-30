@@ -24,7 +24,7 @@ interface InspectorProps {
 export function Inspector({ track, master, masterOutput, removed, effects, error, actions, nodes, unsupported, insertEditor, rememberInsertOpener }: InspectorProps) {
   const errorTrack = error?.nodeId != null && error.nodeId !== track?.id ? nodes.get(error.nodeId) : undefined;
   return (
-    <aside className="mx-inspector" aria-label="Selected mixer track" aria-busy={track?.pending || undefined}>
+    <aside className="mx-inspector" aria-label="Selected mixer track" tabIndex={-1} aria-busy={track?.pending || undefined}>
       {track ? (
         <>
           <header className="mx-ihead">

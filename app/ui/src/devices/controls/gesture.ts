@@ -30,10 +30,10 @@ export function useLatest<T>(value: T): RefObject<T> {
 /** A vertical drag (Shift for fine) and the wheel on one parameter. The drag keeps its own
  * unrounded position, so stepped values move after enough travel. A pointer cancel, or a capture
  * lost before the button came up, cancels the gesture; so does the editor (Escape, focus lost). */
-export function useVerticalDrag(param: ParamRange, value: number, control: ParamControl, el: RefObject<HTMLElement | SVGSVGElement | null>) {
+export function useVerticalDrag(param: ParamRange, value: number, control: ParamControl, el: RefObject<HTMLElement | SVGSVGElement | null>, disabled = false) {
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ y: number; n: number; last: number; moved: boolean; scale: number; gesture: Gesture } | null>(null);
-  const latest = useLatest({ param, value, control });
+  const latest = useLatest({ param, value, control, disabled });
 
   const stop = () => {
     const d = drag.current;
@@ -42,7 +42,7 @@ export function useVerticalDrag(param: ParamRange, value: number, control: Param
     return d;
   };
   const onPointerDown = (e: ReactPointerEvent<Element>) => {
-    if (e.button !== 0) return;
+    if (disabled || e.button !== 0) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).focus?.({ preventScroll: true });
     try {
@@ -82,8 +82,9 @@ export function useVerticalDrag(param: ParamRange, value: number, control: Param
     if (!node) return;
     let wheel: { gesture: Gesture; value: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
     const onWheel = (e: WheelEvent) => {
+      const { param: p, value: v, control: c, disabled } = latest.current;
+      if (disabled) return;
       e.preventDefault();
-      const { param: p, value: v, control: c } = latest.current;
       // A turn the editor already ended (Escape, focus lost, a preset) is over: start afresh.
       if (wheel && !wheel.gesture.alive()) {
         if (wheel.timer) clearTimeout(wheel.timer);

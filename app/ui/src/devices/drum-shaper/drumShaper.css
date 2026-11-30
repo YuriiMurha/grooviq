@@ -55,8 +55,8 @@
 }
 
 .drum-shaper .btn[aria-disabled="true"],
-.ds-parameters[aria-disabled="true"] .dctl,
-.ds-parameters[aria-disabled="true"] .dseg button {
+.ds-parameters .dctl[aria-disabled="true"],
+.ds-parameters .dseg button[aria-disabled="true"] {
   cursor: default;
 }
 
