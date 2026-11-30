@@ -459,10 +459,10 @@ test("device text contrast sees filters on ink and on the painted group", async 
         if (legible) filtered.toBeGreaterThanOrEqual(3);
         else filtered.toBeCloseTo(1, 1);
       } finally {
-        await effect.evaluate((el) => el.remove());
+        await effect.evaluate((el) => { el.parentNode?.removeChild(el); });
       }
     } finally {
-      await base.evaluate((el) => el.remove());
+      await base.evaluate((el) => { el.parentNode?.removeChild(el); });
     }
   }
 });
