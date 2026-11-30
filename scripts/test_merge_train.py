@@ -1059,8 +1059,21 @@ class CliTests(unittest.TestCase):
                     self.exercise_aggregate_failure(unattended=True, holds=True,
                                                     unavailable=path, read_error=error)
 
+    def test_malformed_confirmation_preserves_failure_evidence_without_squash(self):
+        for path, key, record in ((E2E_WORKFLOW_PATH, "workflow_runs", E2E_WORKFLOW),
+                                  (E2E_JOBS_PATH, "jobs", E2E_JOB)):
+            for response in ({"total_count": "1", key: [record]},
+                             {"total_count": 1, key: {}}):
+                with self.subTest(path=path, response=response):
+                    self.exercise_aggregate_failure(unattended=True, holds=True,
+                                                    unavailable=path, read_response=response)
+
+    def test_get_timeout_after_uncertain_squash_reports_unconfirmed_landing(self):
+        self.exercise_aggregate_failure(unattended=True, reported_late=True, squash_timeout=True)
+
     def exercise_aggregate_failure(self, *, unattended, holds=False, reported_late=False,
-                                   unavailable=None, read_error=None, retry=False):
+                                   unavailable=None, read_error=None, read_response=None,
+                                   retry=False, squash_timeout=False):
         fixture = Repo()
         git = FakeGit(fixture)
         git.batch([10])
@@ -1071,6 +1084,8 @@ class CliTests(unittest.TestCase):
             if method != "GET":
                 writes.append((method, path))
                 if (method, path) == ("PUT", "pulls/10/merge"):
+                    if squash_timeout:
+                        raise subprocess.TimeoutExpired("gh", 45)
                     return {"merged": True, "sha": fixture.merge(10, body["sha"])}
                 raise AssertionError((method, path))
             if path == "branches/main/protection/required_status_checks":
@@ -1080,6 +1095,8 @@ class CliTests(unittest.TestCase):
             if path.startswith("issues?"):
                 return [[{"number": 10, "pull_request": {}}]]
             if path == "pulls/10":
+                if squash_timeout and writes:
+                    raise subprocess.TimeoutExpired("gh", 45)
                 return fixture.pull(10)
             if path.startswith("commits/"):
                 head = path.split("/")[1]
@@ -1096,7 +1113,7 @@ class CliTests(unittest.TestCase):
             if unavailable == path:
                 if read_error is not None:
                     raise read_error
-                return None
+                return read_response
             if path == E2E_WORKFLOW_PATH:
                 return {"total_count": 1, "workflow_runs": [E2E_WORKFLOW]}
             if path == E2E_JOBS_PATH:
@@ -1134,6 +1151,14 @@ class CliTests(unittest.TestCase):
                 self.assertNotIn("HTTP 503", message)
                 expected_reads = [E2E_WORKFLOW_PATH, E2E_JOBS_PATH]
                 self.assertEqual(aggregate_reads, expected_reads[:expected_reads.index(unavailable) + 1])
+        elif squash_timeout:
+            self.assertEqual(code, 1, stderr)
+            self.assertEqual(writes, [("PUT", "pulls/10/merge")])
+            self.assertFalse(git.writes)
+            self.assertIn("Attempting GitHub PUT pulls/10/merge", stderr)
+            self.assertIn("Stopped at #10", stderr)
+            self.assertIn("Merged so far: none confirmed. Unconfirmed: #10.", stderr)
+            self.assertIn("Could not verify #10", stdout)
         else:
             self.assertEqual(code, 0, stderr)
             self.assertEqual(writes, [("PUT", "pulls/10/merge")])
