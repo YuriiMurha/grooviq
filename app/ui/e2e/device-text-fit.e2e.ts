@@ -300,7 +300,7 @@ async function measure(dialog: Locator, state: string, findings: Set<string>) {
 }
 
 type FitEdit = { kind?: string; channel?: number; param?: string; value?: number };
-type FitView = { channels?: { id: number; sampler?: Record<string, number> }[] };
+type FitView = { channels?: { id: number; sampler?: Record<string, number>; synth?: Record<string, number> }[] };
 type FitWindow = Window & {
   __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { edit?: FitEdit }, options?: unknown) => Promise<unknown> };
   __grooviqMock: { view: () => FitView };
@@ -320,14 +320,15 @@ async function installFitJournal(app: Page) {
     shell.invoke = (cmd, args, options) => {
       const edit = args?.edit;
       if (cmd !== "project_edit" || edit?.kind !== "setInstrumentParam"
-        || (edit.param !== "sustain" && edit.param !== "vel_amp")) {
+        || (edit.param !== "sustain" && edit.param !== "vel_amp" && edit.param !== "filter_keytrack")) {
         return original(cmd, args, options);
       }
       const { channel, param, value } = edit;
       record({ kind: "invoke", channel, param, value });
       const result = original(cmd, args, options);
       void result.then((reply) => {
-        const stored = (reply as FitView | undefined)?.channels?.find(({ id }) => id === channel)?.sampler?.[param];
+        const target = (reply as FitView | undefined)?.channels?.find(({ id }) => id === channel);
+        const stored = (param === "filter_keytrack" ? target?.synth : target?.sampler)?.[param];
         record({ kind: "reply", channel, param, value, stored });
       }, (error) => {
         record({ kind: "refused", channel, param, value, message: String(error).slice(0, 180) });
@@ -350,10 +351,11 @@ async function measureExtremes(dialog: Locator, state: string, findings: Set<str
       for (const element of elements) {
         const param = element.getAttribute("data-param");
         const before = element.getAttribute("aria-valuenow");
+        const connectedBefore = element.isConnected;
         const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
         element.dispatchEvent(event);
-        if (journal && journal.length < 100 && (param === "sustain" || param === "vel_amp")) {
-          journal.push({ at: performance.now(), entry: { kind: "dispatch", key, param, before, handled: event.defaultPrevented } });
+        if (journal && journal.length < 100 && (param === "sustain" || param === "vel_amp" || param === "filter_keytrack")) {
+          journal.push({ at: performance.now(), entry: { kind: "dispatch", key, param, before, connectedBefore, connectedAfter: element.isConnected, handled: event.defaultPrevented } });
         }
       }
     }, key);
@@ -421,7 +423,20 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
       await app.keyboard.down("z");
       try {
         await expect(status).toContainText("1 voice");
-        await measureExtremes(synth, "synth / live Output", findings);
+        try {
+          await measureExtremes(synth, "synth / live Output", findings);
+        } finally {
+          const evidence = await synth.evaluate((dialog) => {
+            const injected = window as unknown as FitWindow;
+            const param = "filter_keytrack";
+            const control = dialog.querySelector('[data-param="filter_keytrack"]');
+            const stored = injected.__grooviqMock.view().channels?.map(({ id, synth }) =>
+              ({ id, value: synth?.[param] }));
+            return { events: injected.__fitJournal, rendered: control?.getAttribute("aria-valuenow"), stored };
+          });
+          console.log("BASS_SYNTH_EXTREMA " + JSON.stringify(evidence));
+          await info.attach("bass-synth-extrema", { body: JSON.stringify(evidence, null, 2), contentType: "application/json" });
+        }
       } finally {
         await app.keyboard.up("z");
       }
