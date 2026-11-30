@@ -863,7 +863,7 @@ input[type="checkbox"] {
   width: 120px;
   height: 5px;
   margin: 0;
-  border-radius: 3px;
+  border-radius: var(--radius-swing);
   background: linear-gradient(90deg, var(--ink-3) 0 var(--fill), var(--line) var(--fill));
   appearance: none;
   -webkit-appearance: none;
@@ -1307,7 +1307,7 @@ label.field {
   margin-bottom: 8px;
   overflow: hidden;
   background: var(--line-soft);
-  border-radius: 2px;
+  border-radius: var(--radius-progress);
 }
 
 .progress-fill {

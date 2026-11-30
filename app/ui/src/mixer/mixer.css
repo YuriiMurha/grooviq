@@ -236,7 +236,7 @@
   height: 15px;
   margin: 0 0 -7.5px -12.5px;
   border: 1px solid var(--muted);
-  border-radius: 3px;
+  border-radius: var(--radius-fader-cap);
   background: var(--raised);
   box-shadow: 0 2px 4px color-mix(in srgb, var(--well) 65%, transparent);
 }

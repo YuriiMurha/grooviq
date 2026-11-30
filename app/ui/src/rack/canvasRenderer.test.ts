@@ -36,6 +36,7 @@ test.each(cases)("draws the second ink only with a nonzero offset ($offset)", ({
     focus: surface,
     playhead: surface,
     offset,
+    radius: 4,
     missing: [],
   };
 

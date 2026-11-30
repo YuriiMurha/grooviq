@@ -1,4 +1,4 @@
-import { RADIUS, RING_GAP, RING_WIDTH, PLAYHEAD_MIX } from "./glRenderer";
+import { RING_GAP, RING_WIDTH, PLAYHEAD_MIX } from "./glRenderer";
 import {
   EDGE,
   FLAG_BAR,
@@ -42,6 +42,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, EDGE * dpr, EDGE * dpr);
+      const { radius } = palette;
       const [ox, oy] = palette.offset;
 
       // A coincident shadow would show through the antialiased corners of the fill.
@@ -50,7 +51,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
           const velocity = instances[o + 5];
           if (velocity < 0 || instances[o + 6] & FLAG_BAR) continue;
           ctx.fillStyle = css(palette.inksB[instances[o + 4]] ?? palette.inksB[0]);
-          roundRect(ctx, instances[o] + ox, instances[o + 1] + oy, instances[o + 2], instances[o + 3], RADIUS);
+          roundRect(ctx, instances[o] + ox, instances[o + 1] + oy, instances[o + 2], instances[o + 3], radius);
           ctx.fill();
         }
       }
@@ -68,7 +69,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
         if (flags & FLAG_BAR) {
           // A roll preview's note bar: solid ink.
           ctx.fillStyle = css(ink);
-          roundRect(ctx, x, y, w, h, Math.min(RADIUS, w / 2, h / 2));
+          roundRect(ctx, x, y, w, h, Math.min(radius, w / 2, h / 2));
           ctx.fill();
           continue;
         }
@@ -76,7 +77,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
         let base = lit ? palette.stepLit : flags & FLAG_BEAT_B ? palette.stepB : palette.stepA;
         if (!lit && playhead) base = mix(base, palette.playhead, PLAYHEAD_MIX);
         ctx.fillStyle = css(base);
-        roundRect(ctx, x, y, w, h, RADIUS);
+        roundRect(ctx, x, y, w, h, radius);
         ctx.fill();
         if (lit) {
           const fill = fillHeight(h, velocity);
@@ -92,7 +93,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
           const out = RING_GAP + RING_WIDTH / 2;
           ctx.strokeStyle = css(focus ? palette.focus : palette.playhead);
           ctx.lineWidth = RING_WIDTH;
-          roundRect(ctx, x - out, y - out, w + 2 * out, h + 2 * out, RADIUS + out);
+          roundRect(ctx, x - out, y - out, w + 2 * out, h + 2 * out, radius === 0 ? 0 : radius + out);
           ctx.stroke();
         }
       }

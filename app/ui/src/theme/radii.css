@@ -1,0 +1,19 @@
+:root {
+  --radius-step: 4px;
+  --radius-roll-note: 2px;
+  --radius-pill: 999px;
+  --radius-wave-marker: 4px;
+  --radius-fader-cap: 3px;
+  --radius-swing: 3px;
+  --radius-progress: 2px;
+}
+
+:root[data-theme="industrial"] {
+  --radius-step: 0px;
+  --radius-roll-note: 0px;
+  --radius-pill: 0px;
+  --radius-wave-marker: 0px;
+  --radius-fader-cap: 0px;
+  --radius-swing: 0px;
+  --radius-progress: 0px;
+}
