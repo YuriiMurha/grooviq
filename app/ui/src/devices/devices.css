@@ -184,11 +184,12 @@
 }
 
 .dw-grid.minor {
-  stroke: rgba(243, 238, 228, 0.03);
+  /* Keep the legacy rgba compositing of the plot strokes in WebKit. */
+  stroke: rgba(var(--paper-rgb), 0.03);
 }
 
 .dw-grid.dash {
-  stroke: rgba(243, 238, 228, 0.1);
+  stroke: rgba(var(--paper-rgb), 0.1);
   stroke-dasharray: 2 3;
 }
 

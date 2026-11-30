@@ -27,8 +27,12 @@
   --radius-l: 9px;
 
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --paper: #f5f3f0;
+  --paper-rgb: 245, 243, 240;
+  --paper: rgb(var(--paper-rgb));
   --well: #070c12;
+  --overlay-shadow: rgba(8, 9, 10, 0.9);
+  --overlay-scrim: rgba(8, 9, 10, 0.66);
+  --control-shadow: rgba(8, 9, 10, 0.5);
   --rec: #f45553;
   --hair: rgba(150, 185, 225, 0.075);
   --step-a: #28323d;
