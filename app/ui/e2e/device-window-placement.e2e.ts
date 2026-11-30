@@ -6,8 +6,12 @@ demo.channels.push({
   id: 2, name: "Bass", color: 1, sample: null, volume: 1, pan: 0,
   mute: false, solo: false, sampler: {}, kind: "synth",
   synth: presetValues("808 Glide"), preset: "808 Glide",
+}, {
+  id: 3, name: "Lead", color: 2, sample: null, volume: 1, pan: 0,
+  mute: false, solo: false, sampler: {}, kind: "synth",
+  synth: presetValues("Trap Lead"), preset: "Trap Lead",
 });
-demo.nextId = 3;
+demo.nextId = 4;
 test.use({ seed: { project: demo, files: soundsFor(["Kick"]) }, viewport: { width: 900, height: 560 }, reducedMotion: "reduce" });
 
 async function expectAboveHintBar(app: Page, dialog: Locator) {
@@ -64,4 +68,26 @@ test("an editor stays above the hint bar when resized to the minimum", async ({ 
   await expect(synth).toBeVisible();
   await app.setViewportSize({ width: 900, height: 560 });
   await expectAboveHintBar(app, synth);
+});
+
+test("the third device title bar opens at a distinct position in the compact viewport", async ({ app }, info) => {
+  await workspaceReady(app);
+  for (const name of ["Kick sampler", "Bass synth", "Lead synth"]) {
+    const opener = app.getByRole("button", { name: `Edit the ${name}`, exact: true });
+    // The editors cover the rack at this size. Activate the real rack button without moving a window.
+    await opener.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(app.getByRole("dialog", { name, exact: true })).toBeVisible();
+  }
+  await expect(app.locator(".device-window")).toHaveCount(3);
+
+  const bass = app.getByRole("dialog", { name: "Bass synth", exact: true });
+  const lead = app.getByRole("dialog", { name: "Lead synth", exact: true });
+  await expectAboveHintBar(app, lead);
+  const [secondBar, thirdBar] = await Promise.all([
+    bass.locator(".device-bar").boundingBox(),
+    lead.locator(".device-bar").boundingBox(),
+  ]);
+  if (!secondBar || !thirdBar) throw new Error("Both device title bars must have visible bounds");
+  await info.attach("three-device-editors", { body: await app.screenshot({ animations: "disabled", scale: "css" }), contentType: "image/png" });
+  expect(thirdBar, `Second and third title bar bounds: ${JSON.stringify([secondBar, thirdBar])}`).not.toEqual(secondBar);
 });

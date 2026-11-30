@@ -24,6 +24,27 @@ describe("device window placement", () => {
     expect(initialPlacement(900, 560, 1, 0, HINT_BAR_HEIGHT)).toEqual({ x: 10, y: 4 });
   });
 
+  it("opens four editors at distinct contained positions at the supported minimum", () => {
+    const width = 900;
+    const height = 560;
+    const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+    const placements = [0, 1, 2, 3].map((index) => initialPlacement(width, height, scale, index, HINT_BAR_HEIGHT));
+    expect(placements.slice(0, 2)).toEqual([{ x: 10, y: 4 }, { x: 20, y: 8 }]);
+    for (const placement of placements) {
+      expect(placement.x).toBeGreaterThanOrEqual(0);
+      expect(placement.y).toBeGreaterThanOrEqual(0);
+      expect(placement.x + DESIGN_W * scale).toBeLessThanOrEqual(width);
+      expect(placement.y + DESIGN_H * scale).toBeLessThanOrEqual(height - HINT_BAR_HEIGHT);
+    }
+    expect(new Set(placements.map(({ x, y }) => `${x},${y}`)).size).toBe(placements.length);
+  });
+
+  it("uses all contained positions when only one axis has room, then falls back", () => {
+    const place = (index: number) => initialPlacement(DESIGN_W, DESIGN_H + HINT_BAR_HEIGHT + 2, 1, index, HINT_BAR_HEIGHT);
+    expect([place(0), place(1), place(2)]).toEqual([{ x: 0, y: 1 }, { x: 0, y: 2 }, { x: 0, y: 0 }]);
+    expect(place(3)).toEqual(place(1));
+  });
+
   it("a_dragged_window_stays_reachable", () => {
     const p = clampPlacement({ x: -5000, y: -40 }, 1280, 800, 1);
     expect(p.x + DESIGN_W).toBeGreaterThanOrEqual(80);
@@ -50,14 +71,14 @@ describe("device window placement", () => {
 
   it("anchors new windows when the minimum physical size cannot fit", () => {
     expect(initialPlacement(100, 80, fitScale(100, 80, HINT_BAR_HEIGHT), 3, HINT_BAR_HEIGHT)).toEqual({ x: 0, y: 0 });
+    expect(initialPlacement(1000, 80, fitScale(1000, 80, HINT_BAR_HEIGHT), 3, HINT_BAR_HEIGHT)).toEqual({ x: 462, y: 0 });
   });
 
   it("windows_open_centred_then_cascade", () => {
     const first = initialPlacement(1280, 800, 1, 0, HINT_BAR_HEIGHT);
     expect(first).toEqual({ x: (1280 - DESIGN_W) / 2, y: (800 - HINT_BAR_HEIGHT - DESIGN_H) / 2 });
-    const second = initialPlacement(1280, 800, 1, 1, HINT_BAR_HEIGHT);
-    expect(second.x).toBeGreaterThan(first.x);
-    expect(second.y).toBeGreaterThan(first.y);
+    expect(initialPlacement(1280, 800, 1, 1, HINT_BAR_HEIGHT)).toEqual({ x: first.x + 24, y: first.y + 24 });
+    expect(initialPlacement(1280, 800, 1, 7, HINT_BAR_HEIGHT)).toEqual({ x: first.x + 168, y: 248 });
   });
 });
 

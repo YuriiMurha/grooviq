@@ -9,7 +9,7 @@ const MARGIN_X = 10;
 const MARGIN_Y = 4;
 /** How much of a dragged window must stay on screen to grab it again. */
 const KEEP = 80;
-/** Each window opened after the first starts this much further down and right. */
+/** How far the opening diagonal steps down and right. */
 const CASCADE = 24;
 
 export interface Placement {
@@ -26,11 +26,37 @@ export function fitScale(viewW: number, viewH: number, reserveBottom: number): n
 
 /** Where the `index`th open window first appears: centred, then cascading. */
 export function initialPlacement(viewW: number, viewH: number, scale: number, index: number, reserveBottom: number): Placement {
-  const x = (viewW - DESIGN_W * scale) / 2 + index * CASCADE;
-  const usableH = viewH - reserveBottom;
-  const y = (usableH - DESIGN_H * scale) / 2 + index * CASCADE;
-  // Opening contains the full editor while preserving rounded cascade positions.
-  return containPlacement({ x: Math.round(x), y: Math.round(y) }, viewW, viewH, scale, reserveBottom);
+  const freeX = viewW - DESIGN_W * scale;
+  const freeY = viewH - reserveBottom - DESIGN_H * scale;
+  const centerX = Math.round(freeX / 2);
+  const centerY = Math.round(freeY / 2);
+  const diagonal = (step: number) => containPlacement({
+    x: centerX + step * CASCADE,
+    y: centerY + step * CASCADE,
+  }, viewW, viewH, scale, reserveBottom);
+  if (freeX < 0 || freeY < 0) return diagonal(index);
+
+  const maxX = Math.floor(freeX);
+  const maxY = Math.floor(freeY);
+  const lastDiagonalIndex = Math.ceil(Math.max(maxX - centerX, maxY - centerY) / CASCADE);
+  if (index <= lastDiagonalIndex || index >= (maxX + 1) * (maxY + 1)) return diagonal(index);
+
+  const key = ({ x, y }: Placement) => y * (maxX + 1) + x;
+  const used = new Set<number>();
+  for (let step = 0; step <= lastDiagonalIndex; step++) used.add(key(diagonal(step)));
+
+  // Wrap to the top row and alternate its left and right edges for visible separation.
+  let remaining = index - lastDiagonalIndex - 1;
+  for (let y = 0; y <= maxY; y++) {
+    for (let column = 0; column <= maxX; column++) {
+      const inset = Math.floor(column / 2);
+      const x = column % 2 === 0 ? inset : maxX - inset;
+      if (used.has(key({ x, y }))) continue;
+      if (remaining === 0) return { x, y };
+      remaining--;
+    }
+  }
+  return diagonal(index);
 }
 
 /** Keeps enough of the window, and all of its title bar's height, on screen. */
