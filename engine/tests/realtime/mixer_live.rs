@@ -520,6 +520,50 @@ fn master_handoff_waits_for_carried_fader_and_gate_ramps() {
 }
 
 #[test]
+fn master_handoff_waits_for_a_ramp_started_by_a_source_edit() {
+    let mut attenuated = neutral_master([1]);
+    attenuated.gains.push(TrackGain {
+        track: MASTER,
+        left: 0.5,
+        right: 0.25,
+    });
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            channels: vec![synth(1)],
+            mix: MixSetup::Routed(attenuated),
+            ..EngineState::default()
+        },
+    );
+    let refuse = |c: &mut Controller| {
+        let before = (c.state().clone(), c.mix_revision());
+        assert_eq!(
+            c.set_sources_and_mix(edit(vec![1], vec![])),
+            Err(ControlError::Busy)
+        );
+        assert_eq!((c.state().clone(), c.mix_revision()), before);
+    };
+    c.send(start_note(1, 1)).unwrap();
+    c.set_sources_and_mix(SourceEdit {
+        mix: MixSetup::Routed(neutral_master([1, 2])),
+        ..edit(vec![], vec![2])
+    })
+    .unwrap();
+    refuse(&mut c); // The source edit restoring unity is still queued.
+    realtime_process(&mut p, &mut [0.0; 3 * BLOCK * 2]);
+    refuse(&mut c); // 192 frames cannot finish the 240-frame ramp.
+    realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+    c.set_sources_and_mix(edit(vec![1], vec![]))
+        .expect("the source edit's completed Master ramp releases Busy");
+    let mut faded = [0.0; 4 * BLOCK * 2];
+    realtime_process(&mut p, &mut faded);
+    assert!(faded.iter().any(|x| x.abs() > 0.001));
+    assert!(faded[239 * 2..].iter().all(|&x| x == 0.0));
+}
+
+#[test]
 fn master_handoff_refuses_incomplete_routes_or_a_different_sink() {
     let mut incomplete = neutral_master([1]);
     incomplete.mixer.sources.pop(); // Direct would unmute the system synth.
