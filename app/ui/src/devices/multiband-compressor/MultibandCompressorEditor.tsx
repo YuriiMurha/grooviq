@@ -1,8 +1,9 @@
-import { useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ListPicker } from "../../layout/ListPicker";
 import { Knob } from "../controls/Knob";
 import { Segmented } from "../controls/Segmented";
 import type { ParamControl } from "../controls/gesture";
+import { InsertEditorSection, InsertEditorShell } from "../insert-editor/InsertEditorShell";
 import {
   BAND_NAMES, BAND_PARAMETERS, MULTIBAND_PARAMS, checkedMultibandBank, estimatedSplits, multibandSampleRate,
   type MultibandBand, type MultibandIndex,
@@ -10,20 +11,7 @@ import {
 import { MultibandCrossover, MultibandTransfer } from "./MultibandResponse";
 import "./multibandCompressor.css";
 
-type ShellProps = {
-  title: string;
-  trackName: string;
-  actions?: ReactNode;
-  display: ReactNode;
-  meters?: ReactNode;
-  children: ReactNode;
-};
-
-type SectionProps = { title: string; className?: string; children: ReactNode };
-
 type Props = {
-  Shell: ComponentType<ShellProps>;
-  Section: ComponentType<SectionProps>;
   trackName: string;
   params: readonly number[];
   preset: string | null;
@@ -41,7 +29,7 @@ const hz = (value: number) => `${Math.round(value).toLocaleString("en-US")} Hz`;
 
 /** The caller supplies the displayed bank and owns stale-target and pending gesture cancellation. */
 export function MultibandCompressorEditor({
-  Shell, Section, trackName, params, preset, factoryPresets, pending = false, sampleRate, meters,
+  trackName, params, preset, factoryPresets, pending = false, sampleRate, meters,
   actions, control, onApplyPreset,
 }: Props) {
   const [band, setBand] = useState<MultibandBand>(1);
@@ -49,9 +37,9 @@ export function MultibandCompressorEditor({
   const bank = checkedMultibandBank(params);
   if (!bank) {
     return (
-      <Shell title="Multiband Compressor" trackName={trackName} actions={actions} meters={meters} display={null}>
+      <InsertEditorShell title="Multiband Compressor" trackName={trackName} actions={actions} meters={meters} display={null}>
         <p className="multiband-caption" role="status">Multiband Compressor parameters unavailable.</p>
-      </Shell>
+      </InsertEditorShell>
     );
   }
 
@@ -80,7 +68,7 @@ export function MultibandCompressorEditor({
   };
 
   return (
-    <Shell title="Multiband Compressor" trackName={trackName} meters={meters}
+    <InsertEditorShell title="Multiband Compressor" trackName={trackName} meters={meters}
       actions={(
         <>
           {actions}
@@ -91,19 +79,19 @@ export function MultibandCompressorEditor({
         </>
       )}
       display={(
-        <Section title="Crossover" className="multiband-crossover">
+        <InsertEditorSection title="Crossover" className="multiband-crossover">
           <MultibandCrossover splits={splits} sampleRate={rate} band={band} />
           {knobs([7, 8], "multiband-pair")}
           <p className="multiband-caption">
             Estimated at {rate / 1000} kHz · Low / Mid {hz(splits[0])} · Mid / High {hz(splits[1])}
           </p>
-        </Section>
+        </InsertEditorSection>
       )}>
       <div className="multiband-sections">
-        <Section title="Global dynamics" className="multiband-global">
+        <InsertEditorSection title="Global dynamics" className="multiband-global">
           {knobs([0, 1, 2, 3], "multiband-global-knobs")}
-        </Section>
-        <Section title="Band controls" className="multiband-band-section">
+        </InsertEditorSection>
+        <InsertEditorSection title="Band controls" className="multiband-band-section">
           <div className="multiband-band" data-band={band}>
             <Segmented name="Band to edit" options={bandOptions} min={0} value={band}
               does="Selects the band to edit. All three bands process."
@@ -114,14 +102,14 @@ export function MultibandCompressorEditor({
             <p className="multiband-caption">{nominalRange} nominal · All three bands process</p>
             {knobs(BAND_PARAMETERS[band], "multiband-band-knobs", `${bandName} `)}
           </div>
-        </Section>
-        <Section title={`${bandName} transfer`} className="multiband-transfer">
+        </InsertEditorSection>
+        <InsertEditorSection title={`${bandName} transfer`} className="multiband-transfer">
           <MultibandTransfer bank={bank} band={band} />
-        </Section>
-        <Section title="I/O" className="multiband-io">
+        </InsertEditorSection>
+        <InsertEditorSection title="I/O" className="multiband-io">
           {knobs([10, 9], "multiband-pair")}
-        </Section>
+        </InsertEditorSection>
       </div>
-    </Shell>
+    </InsertEditorShell>
   );
 }
