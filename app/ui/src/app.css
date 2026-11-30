@@ -134,7 +134,7 @@ input {
   height: 6px;
   overflow: hidden;
   background: var(--line-soft);
-  border-radius: 1px;
+  border-radius: var(--radius-meter-track);
 }
 
 .meter-bar {
