@@ -69,17 +69,25 @@ for (const { id } of themes) {
     const mixerSolo = app.getByRole("button", { name: "Solo Kick", exact: true });
     await mixerSolo.click();
     await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+    await expect(mixerSolo).toBeEnabled();
     await expect(mixerSolo).toHaveCSS("border-top-color", soloColor);
-    // Let each browser serialize the sRGB mix used for the mixer button's tinted fill.
-    const tintedFill = await app.evaluate((solo) => {
+    // Resolve the theme colors in the button's scope using each browser's CSS serialization.
+    const { tintedFill, textColor, faintColor } = await mixerSolo.evaluate((button, solo) => {
       const probe = document.createElement("span");
       probe.style.backgroundColor = `color-mix(in srgb, ${solo} 17%, var(--raised))`;
-      document.body.append(probe);
-      const fill = getComputedStyle(probe).backgroundColor;
+      probe.style.color = "var(--text)";
+      button.append(probe);
+      const style = getComputedStyle(probe);
+      const tintedFill = style.backgroundColor;
+      const textColor = style.color;
+      probe.style.color = "var(--faint)";
+      const faintColor = style.color;
       probe.remove();
-      return fill;
+      return { tintedFill, textColor, faintColor };
     }, soloColor);
     await expect(mixerSolo).toHaveCSS("background-color", tintedFill);
+    await expect(mixerSolo).toHaveCSS("color", textColor);
+    expect(textColor, "enabled and disabled Mixer Solo foreground tokens").not.toBe(faintColor);
 
     const { foreground, background } = await mixerSolo.evaluate((button) => {
       const style = getComputedStyle(button);
@@ -102,6 +110,26 @@ for (const { id } of themes) {
     const soloContrast = contrastRatio(foreground, background);
     await info.attach("pressed Mixer Solo contrast", { body: soloContrast.toFixed(3), contentType: "text/plain" });
     expect(soloContrast, `${id} pressed Mixer Solo text over its tinted fill`).toBeGreaterThanOrEqual(4.5);
+
+    await test.step("native-disabled pending pressed Mixer Solo uses --faint", async () => {
+      await app.evaluate(() => window.mixerFixture.setPending("n-kick", true));
+      await expect(mixerSolo).toHaveJSProperty("disabled", true);
+      await expect(mixerSolo).not.toHaveAttribute("aria-disabled", "true");
+      await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(mixerSolo, "native-disabled pending foreground").toHaveCSS("color", faintColor);
+      await app.evaluate(() => window.mixerFixture.setPending("n-kick", false));
+    });
+
+    await test.step("ARIA-disabled pressed Mixer Solo uses --faint", async () => {
+      await expect(mixerSolo).toBeEnabled();
+      // The unsupported fixture starts unpressed. Set only the ARIA state on the pressed button.
+      await mixerSolo.evaluate((button) => button.setAttribute("aria-disabled", "true"));
+      await expect(mixerSolo).toHaveAttribute("aria-disabled", "true");
+      await expect(mixerSolo).toHaveJSProperty("disabled", false);
+      await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(mixerSolo, "ARIA-disabled foreground").toHaveCSS("color", faintColor);
+      await mixerSolo.evaluate((button) => button.removeAttribute("aria-disabled"));
+    });
 
     const mixerMute = app.getByRole("button", { name: "Mute Kick", exact: true });
     const muteColor = `rgb(${bytes("--mute").map(Math.round).join(", ")})`;
