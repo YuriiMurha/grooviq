@@ -39,17 +39,38 @@ export function initialPlacement(viewW: number, viewH: number, scale: number, in
   const maxX = Math.floor(freeX);
   const maxY = Math.floor(freeY);
   const lastDiagonalIndex = Math.ceil(Math.max(maxX - centerX, maxY - centerY) / CASCADE);
-  if (index <= lastDiagonalIndex || index >= (maxX + 1) * (maxY + 1)) return diagonal(index);
+  if (index >= (maxX + 1) * (maxY + 1)) return diagonal(index);
 
+  // Reserve an exposed title-bar strip for each of the first four openings.
+  const lastProtectedStep = 3;
+  const verticalSlack = maxY - centerY;
+  const canSeparate = maxX >= 2 * MARGIN_X && verticalSlack >= MARGIN_Y;
+  const lastStep = canSeparate ? Math.max(lastDiagonalIndex, lastProtectedStep) : lastDiagonalIndex;
   const key = ({ x, y }: Placement) => y * (maxX + 1) + x;
   const used = new Set<number>();
-  for (let step = 0; step <= lastDiagonalIndex; step++) used.add(key(diagonal(step)));
+  for (let step = 0; step <= lastStep; step++) {
+    const place = diagonal(step);
+    if (canSeparate && step > 0 && step <= lastProtectedStep) {
+      if (verticalSlack >= lastProtectedStep * MARGIN_Y) {
+        place.y = Math.min(place.y, maxY - (lastProtectedStep - step) * MARGIN_Y);
+      } else {
+        // With less height, put the next bars at the right and left edges, then between them.
+        place.y = maxY;
+        if (step === 2) place.x = 0;
+        if (step === 3) place.x = centerX;
+      }
+    }
+    const position = key(place);
+    if (used.has(position)) continue;
+    if (used.size === index) return place;
+    used.add(position);
+  }
 
-  // Wrap left along the bottom edge first, leaving the earlier title bars exposed.
+  // Wrap through the remaining spaced positions, starting along the bottom edge.
   const columnStep = Math.min(CASCADE, Math.max(1, Math.floor(maxX / 2)));
   const lastColumn = Math.ceil(maxX / columnStep);
   const lastRow = Math.ceil(maxY / CASCADE);
-  let remaining = index - lastDiagonalIndex - 1;
+  let remaining = index - used.size;
   for (let row = 0; row <= lastRow; row++) {
     const y = Math.max(0, maxY - row * CASCADE);
     for (let column = 0; column <= lastColumn; column++) {

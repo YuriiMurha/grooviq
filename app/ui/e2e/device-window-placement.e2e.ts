@@ -74,43 +74,46 @@ test("an editor stays above the hint bar when resized to the minimum", async ({ 
   await expectAboveHintBar(app, synth);
 });
 
-test("three and four cascaded device editors retain draggable title bars", async ({ app }, info) => {
-  await workspaceReady(app);
-  const windows = app.locator(".device-window");
-  for (const [index, name] of ["Kick sampler", "Bass synth", "Lead synth", "Pad synth"].entries()) {
-    const opener = app.getByRole("button", { name: `Edit the ${name}`, exact: true });
-    // The editors cover the rack at this size. Activate the real rack button without moving a window.
-    await opener.evaluate((button: HTMLButtonElement) => button.click());
-    const dialog = app.getByRole("dialog", { name, exact: true });
-    await expect(dialog).toBeVisible();
-    await expectAboveHintBar(app, dialog);
-    if (index < 2) continue;
+for (const width of [900, 960]) {
+  test(`three and four cascaded device editors retain draggable title bars at ${width}×560`, async ({ app }, info) => {
+    await app.setViewportSize({ width, height: 560 });
+    await workspaceReady(app);
+    const windows = app.locator(".device-window");
+    for (const [index, name] of ["Kick sampler", "Bass synth", "Lead synth", "Pad synth"].entries()) {
+      const opener = app.getByRole("button", { name: `Edit the ${name}`, exact: true });
+      // The editors cover the rack at this size. Activate the real rack button without moving a window.
+      await opener.evaluate((button: HTMLButtonElement) => button.click());
+      const dialog = app.getByRole("dialog", { name, exact: true });
+      await expect(dialog).toBeVisible();
+      await expectAboveHintBar(app, dialog);
+      if (index < 2) continue;
 
-    const count = index + 1;
-    await expect(windows).toHaveCount(count);
-    const bars = windows.locator(".device-bar");
-    await expect(bars).toHaveCount(count);
-    const covered = await bars.evaluateAll((elements) => {
-      const hasDragTarget = (bar: Element) => {
-        const rect = bar.getBoundingClientRect();
-        const canGrab = (x: number, y: number) => {
-          const hit = document.elementFromPoint(x, y);
-          return bar.contains(hit) && !hit?.closest("button, [role='slider'], [role='radiogroup']");
-        };
-        // Require an area rather than a single exposed pixel. The title controls are not drag handles.
-        const probeWidth = 5; // Distance between the first and last sampled pixel centres.
-        const probeHeight = 2;
-        for (let y = rect.top + 0.5; y + probeHeight < rect.bottom; y += 3) {
-          for (let x = rect.left + 0.5; x + probeWidth < rect.right; x += 3) {
-            if (canGrab(x, y) && canGrab(x + probeWidth, y) &&
-                canGrab(x, y + probeHeight) && canGrab(x + probeWidth, y + probeHeight)) return true;
+      const count = index + 1;
+      await expect(windows).toHaveCount(count);
+      const bars = windows.locator(".device-bar");
+      await expect(bars).toHaveCount(count);
+      const covered = await bars.evaluateAll((elements) => {
+        const hasDragTarget = (bar: Element) => {
+          const rect = bar.getBoundingClientRect();
+          const canGrab = (x: number, y: number) => {
+            const hit = document.elementFromPoint(x, y);
+            return bar.contains(hit) && !hit?.closest("button, [role='slider'], [role='radiogroup']");
+          };
+          // Require an area rather than a single exposed pixel. The title controls are not drag handles.
+          const probeWidth = 5; // Distance between the first and last sampled pixel centres.
+          const probeHeight = 2;
+          for (let y = rect.top + 0.5; y + probeHeight < rect.bottom; y += 3) {
+            for (let x = rect.left + 0.5; x + probeWidth < rect.right; x += 3) {
+              if (canGrab(x, y) && canGrab(x + probeWidth, y) &&
+                  canGrab(x, y + probeHeight) && canGrab(x + probeWidth, y + probeHeight)) return true;
+            }
           }
-        }
-        return false;
-      };
-      return elements.filter((bar) => !hasDragTarget(bar)).map((bar) => bar.closest(".device-window")?.getAttribute("aria-label"));
-    });
-    await info.attach(`${count}-device-editors`, { body: await app.screenshot({ animations: "disabled", scale: "css" }), contentType: "image/png" });
-    expect(covered, `Editors without a reachable drag handle among ${count} open`).toEqual([]);
-  }
-});
+          return false;
+        };
+        return elements.filter((bar) => !hasDragTarget(bar)).map((bar) => bar.closest("[role=dialog]")?.getAttribute("aria-label"));
+      });
+      await info.attach(`${count}-device-editors`, { body: await app.screenshot({ animations: "disabled", scale: "css" }), contentType: "image/png" });
+      expect(covered, `Editors without a reachable drag handle among ${count} open`).toEqual([]);
+    }
+  });
+}

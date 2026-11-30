@@ -39,6 +39,23 @@ describe("device window placement", () => {
     expect(new Set(placements.map(({ x, y }) => `${x},${y}`)).size).toBe(placements.length);
   });
 
+  it("keeps a title-bar strip for the first four openings across compact sizes", () => {
+    const sizes = [
+      ...Array.from({ length: 501 }, (_, i) => [900 + i, 560]),
+      ...Array.from({ length: 341 }, (_, i) => [900, 560 + i]),
+    ];
+    for (const [width, height] of sizes) {
+      const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+      const placements = [0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT));
+      for (const [i, { x, y }] of placements.entries()) {
+        const above = placements.slice(i + 1);
+        const hasStrip = above.every((p) => p.y >= y + 4) ||
+          above.every((p) => p.x >= x + 10) || above.every((p) => p.x <= x - 10);
+        expect(hasStrip, `${width}×${height}, editor ${i + 1}`).toBe(true);
+      }
+    }
+  });
+
   it("wraps when the supplied scale leaves room on only one axis, then falls back", () => {
     const place = (index: number) => initialPlacement(DESIGN_W, DESIGN_H + HINT_BAR_HEIGHT + 2, 1, index, HINT_BAR_HEIGHT);
     expect([place(0), place(1), place(2)]).toEqual([{ x: 0, y: 1 }, { x: 0, y: 2 }, { x: 0, y: 0 }]);
