@@ -90,6 +90,10 @@ fn canceled_or_replaced_editor_cannot_resume_even_for_the_same_target() {
     c.cancel_insert_meter(TARGET, LEASE);
     assert!(c.insert_meter(TARGET, LEASE).is_none());
     render(&mut p);
+    assert!(
+        c.insert_meter(TARGET, LEASE).is_none(),
+        "canceled token renewed"
+    );
     assert!(c.insert_meter(TARGET, next).is_none());
     c.cancel_insert_meter(TARGET, LEASE);
     assert!(c.insert_meter(TARGET, LEASE).is_none());
