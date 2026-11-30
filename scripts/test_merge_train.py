@@ -1011,6 +1011,29 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(repo.merged, [])
                 self.assertEqual(git.writes, [])
 
+    def test_invalid_initial_refs_keep_the_generic_exit(self):
+        for output, diagnostic in (
+            ("", "origin has no main branch."),
+            ("malformed remote ref output\n", "too many values to unpack"),
+        ):
+            with self.subTest(output=output):
+                repo = Repo()
+                git = FakeGit(repo)
+                git.refs = train.Git(hooks=False).refs
+                result = subprocess.CompletedProcess([], 0, stdout=output)
+                with (patch.object(train, "GitHub", return_value=repo),
+                      patch.object(train, "Git", return_value=git),
+                      patch.object(train.subprocess, "run", return_value=result) as run):
+                    code, stdout, stderr = self.run_cli()
+                self.assertEqual(code, 1, stderr)
+                self.assertIn(diagnostic, stderr)
+                self.assertEqual(stdout, "")
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][-5:],
+                                 ["ls-remote", "--refs", "origin", train.MAIN_REF, train.BATCH_REF])
+                self.assertEqual(repo.merged, [])
+                self.assertEqual(git.writes, [])
+
     def test_current_aggregate_failure_latches_unattended_before_any_squash(self):
         self.exercise_aggregate_failure(unattended=True, holds=True)
 
