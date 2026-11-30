@@ -4,7 +4,7 @@ import type { PatternStamp } from "../api/patterns";
 import { useEffect, useRef, type PointerEvent, type RefObject } from "react";
 import type { CommitQueue } from "./commitQueue";
 import { FALLBACK } from "../rack/palette";
-import { subscribeThemeChange } from "../theme/changes";
+import { subscribePixelRatioChange, subscribeThemeChange } from "../ui/signals";
 import { readRollPalette, type RollPalette } from "./glRoll";
 import type { NoteStore } from "./noteStore";
 import { laneEdit, laneSet, velocityAt } from "./velocity";
@@ -56,6 +56,11 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
     };
     refreshPalette();
     const unsubscribeTheme = subscribeThemeChange(refreshPalette);
+    let dpr = 1;
+    const unsubscribePixelRatio = subscribePixelRatioChange((ratio) => {
+      dpr = ratio;
+      redraw.current = true;
+    });
     const css = (c: number[]) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
     let width = 0;
     const ro = new ResizeObserver(() => {
@@ -74,7 +79,6 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
       if (!colours) return;
       seen = { version: store.version, scroll: v.scrollTick, px: v.tickPx, rev };
       redraw.current = false;
-      const dpr = window.devicePixelRatio || 1;
       const w = Math.round(width * dpr);
       const h = Math.round(LANE_HEIGHT * dpr);
       if (el.width !== w || el.height !== h) {
@@ -105,6 +109,7 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
     raf = requestAnimationFrame(frame);
     return () => {
       unsubscribeTheme();
+      unsubscribePixelRatio();
       cancelAnimationFrame(raf);
       ro.disconnect();
     };

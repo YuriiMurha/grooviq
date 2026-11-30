@@ -12,6 +12,7 @@ import type { ProjectView } from "../api/project";
 import { HintBar } from "../hint/HintBar";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
+import { publishPlaybackStart } from "../ui/signals";
 import { CELL, EDGE, FLAG_FOCUS, FLAG_PLAYHEAD, GAP, STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
@@ -80,11 +81,6 @@ function setup(
   const fallback = recorder();
   const failingGl = vi.fn<(canvas: HTMLCanvasElement) => GridRenderer | null>(() => null);
   const latest = opts.latest ?? createRef<LiveFrame | null>();
-  let playbackStart: (() => void) | undefined;
-  const subscribePlaybackStart = (wake: () => void) => {
-    playbackStart = wake;
-    return () => { playbackStart = undefined; };
-  };
   const errors: string[] = [];
   const { unmount } = render(
     <>
@@ -95,7 +91,6 @@ function setup(
             pattern={v.pattern}
             bpm={v.bpm}
             latest={latest}
-            subscribePlaybackStart={subscribePlaybackStart}
             sampleRate={48000}
             createRenderer={opts.renderer === false ? undefined : opts.glFails ? failingGl : rec.factory}
             createFallbackRenderer={opts.renderer === false ? undefined : fallback.factory}
@@ -105,7 +100,7 @@ function setup(
       <HintBar />
     </>,
   );
-  return { rec, fallback, failingGl, latest, errors, unmount, engine: engine.current, startPlayback: () => playbackStart?.() };
+  return { rec, fallback, failingGl, latest, errors, unmount, engine: engine.current, startPlayback: publishPlaybackStart };
 }
 
 /** The grid once it is on screen and its effects (renderer, a 2D swap) have run: the first view
