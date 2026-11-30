@@ -591,7 +591,7 @@ impl AudioProcessor {
                             );
                             t.timeline = Some((update, mode_changed, loop_changed));
                         }
-                        self.graph.apply_transaction_mix(&mut t);
+                        self.graph.apply_transaction_mix(&mut t, start);
                         t.applied = true;
                     } else if detached
                         && fade_room
@@ -606,7 +606,7 @@ impl AudioProcessor {
                 }
                 Msg::SetMix(mut install) => {
                     if !self.faulted {
-                        self.graph.install_mix(&mut install);
+                        self.graph.install_mix(&mut install, start);
                     }
                     self.discard(Trash::Mix(install));
                 }
@@ -1360,14 +1360,14 @@ mod tests {
             )
             .unwrap(),
             changes: Default::default(),
-            installed: false,
+            installed_at: None,
         }))
     }
 
     /// The retired envelope: whether it installed, and whether it carries a mix.
     fn retired(trash: &mut Consumer<Trash>) -> (bool, bool) {
         match trash.pop() {
-            Ok(Trash::Mix(m)) => (m.installed, m.live.is_some()),
+            Ok(Trash::Mix(m)) => (m.installed_at.is_some(), m.live.is_some()),
             _ => panic!("a mix install always retires its envelope"),
         }
     }
@@ -1609,7 +1609,7 @@ mod tests {
                 [ChannelId(1000), ChannelId(1002)]
             );
             assert_eq!(t.timeline.unwrap().0.pattern.length, 480);
-            assert!(!t.mix.installed && t.mix.live.is_some());
+            assert!(t.mix.installed_at.is_none() && t.mix.live.is_some());
             if room == 0 {
                 assert!(matches!(p.unsent, Some(Trash::Timeline(_))));
                 p.retry_trash();

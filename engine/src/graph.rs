@@ -135,9 +135,9 @@ impl Graph {
     /// refused and stays in `install`. Surviving devices move into the new mix first. The
     /// leaving mix ends up in `install` either way, to retire off-thread. Real-time safe:
     /// boxes and devices are swapped, nothing is allocated or freed.
-    pub(crate) fn install_mix(&mut self, install: &mut crate::mixer::live::MixInstall) {
+    pub(crate) fn install_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if self.mix_installable(install) {
-            self.apply_mix(install);
+            self.apply_mix(install, at);
         }
     }
 
@@ -145,13 +145,13 @@ impl Graph {
         install.generation == self.generation && install.base == self.mix_revision
     }
 
-    fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall) {
+    fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
             new.adopt(old, &install.changes);
         }
         std::mem::swap(&mut self.mix, &mut install.live);
         self.mix_revision = install.revision;
-        install.installed = true;
+        install.installed_at = Some(at);
     }
 
     pub(crate) fn mixer_kernel(&self) -> Option<&crate::mixer::PreparedMixer> {
@@ -233,8 +233,12 @@ impl Graph {
         }
     }
 
-    pub(crate) fn apply_transaction_mix(&mut self, t: &mut crate::command::SourceTransaction) {
-        self.apply_mix(&mut t.mix);
+    pub(crate) fn apply_transaction_mix(
+        &mut self,
+        t: &mut crate::command::SourceTransaction,
+        at: u64,
+    ) {
+        self.apply_mix(&mut t.mix, at);
     }
 
     /// The channels that are not leaving.
