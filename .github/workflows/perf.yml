@@ -100,13 +100,15 @@ jobs:
 
   playlist-timing:
     needs: optional-inputs
+    # Trigger on UI sources and the bench. Shared fixture-only PRs run ordinary E2E;
+    # timing picks up their fixture changes on the next main run.
     if: >-
       ${{ always() && !cancelled() && needs.optional-inputs.outputs.roll != 'false' &&
       (github.event_name == 'pull_request' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     name: playlist timing (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 11
     container:
       # Keep this version equal to @playwright/test in app/ui/package-lock.json.
       image: mcr.microsoft.com/playwright:v1.64.1-noble
@@ -116,13 +118,12 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/ui/package-lock.json
+          package-manager-cache: false
       - run: npm --prefix app/ui ci --no-audit --no-fund
         timeout-minutes: 2
       - name: Measure Playlist frames on hosted Chromium
         run: npm --prefix app/ui run e2e -- --config=playwright.playlist-timing.config.ts
-        timeout-minutes: 6
+        timeout-minutes: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

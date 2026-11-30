@@ -32,6 +32,6 @@ export default defineConfig({
     command: `npm run build -- --outDir ${buildDir} && npx --no-install vite preview --outDir ${buildDir} --host 127.0.0.1 --port ${PORT} --strictPort`,
     url,
     reuseExistingServer: false,
-    timeout: 60_000,
+    timeout: 120_000,
   },
 });

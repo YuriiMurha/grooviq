@@ -157,10 +157,19 @@ describe("dense playlist work budgets", () => {
 
     // Capture copies the arrays. Observe the owned arrays too, so a later scan of that
     // copy counts whether it uses a native method or an explicitly indexed loop.
+    const wrapped: string[] = [];
     for (const key of Object.keys(gesture)) {
       const value: unknown = Reflect.get(gesture, key);
-      if (Array.isArray(value)) Reflect.set(gesture, key, work.observe(value));
+      if (!Array.isArray(value)) continue;
+      const observed = work.observe(value);
+      expect(Reflect.set(gesture, key, observed)).toBe(true);
+      expect(Reflect.get(gesture, key)).toBe(observed);
+      wrapped.push(key);
     }
+    expect(wrapped.sort()).toEqual(["clips", "tracks"]);
+    const membership = work.observeMembership(gesture.memberIds);
+    expect(Reflect.set(gesture, "memberIds", membership)).toBe(true);
+    expect(gesture.memberIds).toBe(membership);
     const pointerEntryBudget = 0; // Updates should only use the captured scalar bounds.
     for (let step = 1; step <= 64; step++) {
       const deltaTicks = step * quantum, deltaTracks = step % 5;
@@ -173,7 +182,7 @@ describe("dense playlist work budgets", () => {
     const dragLabelBudget = 2 * clips.length; // At most one visit and one membership lookup per clip.
     const labels = work.check("drag label candidates and membership", dragLabelBudget, () => visibleClipLabels({
       ...noPreview, clips: work.observe(clips), view: dragView, groupPreview: gesture.preview,
-      previewMembers: work.observeMembership(gesture.memberIds),
+      previewMembers: membership,
     }));
     expect(labels.map(({ id, startTick, trackIndex }) => ({ id, startTick, trackIndex }))).toEqual(
       grid(11, 8, 16, 5).map(({ id, column, row }) => ({ id, startTick: 240 + (column + 1) * COLUMN_TICKS, trackIndex: row + 1 })),
