@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -654,6 +655,23 @@ class ReclaimTests(unittest.TestCase):
         self.assertIn(f"Skipped {stash}: remote branch still exists", output)
         self.assertTrue((stash / "artifact").is_file())
 
+    def test_recovery_stash_busy_on_initial_snapshot_is_skipped_in_dry_run(self):
+        target = self.worktree("candidate")
+        stash = target.with_name(".target-reclaim-42")
+        target.rename(stash)
+        idle_output = self.reclaim(apply=False)
+        self.assertRegex(idle_output, rf"(?m)^Would reclaim .*: {re.escape(str(stash))}$")
+
+        def runner(args, **kwargs):
+            if args[0] == "lsof":
+                return self.lsof_record(args, "5", stash / "artifact")
+            return self.run_command(args, **kwargs)
+
+        output = self.reclaim(apply=False, runner=runner)
+        self.assertIn(f"Skipped {stash}: open handle", output)
+        self.assertNotIn("Would reclaim", output)
+        self.assertEqual((stash / "artifact").read_text(), "binary")
+
     def test_recovery_stash_busy_on_second_snapshot_is_kept(self):
         target = self.worktree("candidate")
         stash = target.with_name(".target-reclaim-42")
@@ -678,6 +696,19 @@ class ReclaimTests(unittest.TestCase):
         output = self.reclaim()
         self.assertIn(f"Skipped {target}: dirty detached worktree", output)
         self.assertTrue((target / "artifact").is_file())
+
+    def test_untracked_numbered_reclaim_file_keeps_detached_cache(self):
+        target = self.worktree("candidate")
+        clean_output = self.reclaim(apply=False)
+        self.assertRegex(clean_output, rf"(?m)^Would reclaim .*: {re.escape(str(target))}$")
+        notes = target.with_name(".target-reclaim-7")
+        notes.write_text("keep my notes")
+
+        output = self.reclaim(apply=False)
+        self.assertIn(f"Skipped {target}: dirty detached worktree", output)
+        self.assertNotIn("Would reclaim", output)
+        self.assertEqual((target / "artifact").read_text(), "binary")
+        self.assertEqual(notes.read_text(), "keep my notes")
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS F_GETPATH")
     def test_wrong_case_registered_worktree_keeps_cache(self):
