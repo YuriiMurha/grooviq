@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { channelSelect } from "../api/notes";
 import { errorText, type ChannelView } from "../api/project";
 import { DeviceWindows } from "../devices/DeviceWindows";
+import { DrumShaperEditor } from "../devices/drum-shaper/DrumShaperEditor";
 import { useTypingKeyboard } from "../keyboard/useTypingKeyboard";
 import type { LiveFrame } from "../live/decode";
 import { MixerPanel } from "../mixer/MixerPanel";
@@ -329,7 +330,10 @@ export function Workspace({ latest, subscribePlaybackStart, sampleRate, onError,
       </div>
       </div>
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
-            {mixerVisible && <MixerPanel focusRef={mixerFocus} latestLive={latest} />}
+            {mixerVisible && <MixerPanel focusRef={mixerFocus} latestLive={latest} renderInsertEditor={(editor) => {
+              const { effectId, generation, track, insert } = editor.detail;
+              return effectId === "drum_shaper" ? <DrumShaperEditor key={`${generation}:${track}:${insert}`} {...editor} /> : null;
+            }} />}
           </div>
         </div>
       </div>

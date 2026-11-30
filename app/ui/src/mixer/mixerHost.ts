@@ -124,7 +124,12 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const reopened = previousInsert && binding.translate({
       type: "openInsert", nodeId: previousInsert.nodeId, slotId: previousInsert.slotId,
     });
-    const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert, detail: null } : null;
+    const retained = previousInsert?.detail;
+    const insert = previousInsert && reopened?.kind === "openInsert" ? {
+      ...previousInsert,
+      detail: retained && retained.generation === reopened.target.generation
+        && retained.track === reopened.target.track && retained.insert === reopened.target.insert ? retained : null,
+    } : null;
     const selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
       ? state.selectedId : binding.props.master.id;
     update({ binding, selectedId, insert, error });
@@ -252,6 +257,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
 
   function applyInsert(owner: OpenInsert, action: MixerInsertAction): Promise<boolean> {
     if (state.insert !== owner || !owner.detail) return Promise.resolve(false);
+    if (!sameStamp(state.binding?.stamp, owner.detail)) return Promise.resolve(false);
     const { track, insert, generation, revision } = owner.detail;
     const edit: MixerEdit = action.kind === "setInsert"
       ? { kind: "setInsert", track, insert, params: [...action.params] }

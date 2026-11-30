@@ -326,6 +326,56 @@ describe("mixer host ordering", () => {
     expect(host.current().insert).toBeNull();
   });
 
+  it("keeps the same insert visible on revalidation but only writes its checked bank", async () => {
+    const { host, seed, details, edits, reads, open } = setup();
+    await seed();
+    void open(0);
+    details[0].reply.resolve(detail(details[0].target));
+    await tick();
+    const original = host.current().insert!;
+
+    const refresh = host.refresh();
+    reads[1].resolve(mixer(2));
+    await refresh;
+    const revalidating = host.current().insert!;
+    expect(revalidating.detail).toBe(original.detail);
+    const change = { kind: "setInsert", params: [3] } as const;
+    expect(await host.applyInsert(original, change)).toBe(false);
+    const stale = host.applyInsert(revalidating, change);
+    await tick();
+    expect(edits).toHaveLength(0);
+    expect(await stale).toBe(false);
+
+    details[1].reply.resolve(detail(details[1].target));
+    await tick();
+    const checked = host.applyInsert(host.current().insert!, change);
+    await tick();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ stamp: { revision: 2 }, edit: { track: 1, insert: 1, params: [3] } });
+    edits[0].reply.resolve(applied(mixer(3)));
+    expect(await checked).toBe(true);
+  });
+
+  it("drops a queued bank write when a different insert opens at the same revision", async () => {
+    const { host, seed, details, edits, queue, open } = setup();
+    await seed();
+    void open(0);
+    details[0].reply.resolve(detail(details[0].target));
+    await tick();
+
+    const hold = deferred<void>();
+    void queue.enqueue(() => hold.promise, false);
+    const write = host.applyInsert(host.current().insert!, { kind: "setInsert", params: [3] });
+    void open(1);
+    details[1].reply.resolve(detail(details[1].target));
+    await tick();
+    hold.resolve();
+    await tick();
+    expect(edits).toHaveLength(0);
+    expect(await write).toBe(false);
+    expect(host.current().insert?.detail?.insert).toBe(2);
+  });
+
   it("does no native work for live/cancel and drops a held gesture across a revision", async () => {
     const { host, seed, edits, reads, commit } = setup();
     await seed();
