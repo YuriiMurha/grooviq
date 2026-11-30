@@ -39,11 +39,15 @@ test("Fattener retains committed values and cancels stale knob gestures", async 
   await page.keyboard.press("Escape");
   await expect(amount).toHaveAttribute("aria-valuenow", "0");
   await expect(picker).toBeFocused();
+  await page.clock.runFor(301);
+  await expect(writes).toHaveText("3");
 
   await wheel();
   await expect(amount).toHaveAttribute("aria-valuenow", "0.025");
   await page.getByRole("button", { name: "Advance revision" }).evaluate((button: HTMLButtonElement) => button.click());
   await expect(amount).toHaveAttribute("aria-valuenow", "0");
+  await page.clock.runFor(301);
+  await expect(writes).toHaveText("3");
   await wheel();
   await expect(amount).toHaveAttribute("aria-valuenow", "0.025");
   await page.getByRole("button", { name: "Hold host" }).evaluate((button: HTMLButtonElement) => button.click());
@@ -51,7 +55,6 @@ test("Fattener retains committed values and cancels stale knob gestures", async 
   await picker.press("Enter");
   await expect(page.getByRole("option", { name: "Soft Body" })).toHaveCount(0);
 
-  // A successful wheel write also proves the preceding cancelled turns didn't commit late.
   await page.getByRole("button", { name: "Hold host" }).click();
   await wheel();
   await page.clock.runFor(301);
