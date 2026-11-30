@@ -48,6 +48,7 @@ async function inspectTextVisibility(dialog: Locator) {
   return dialog.evaluate((root) => {
     type Rgb = readonly [number, number, number];
     type Rgba = readonly [number, number, number, number];
+    type PaintFilter = readonly [name: string, amount: number];
 
     const tolerance = 1;
     const issues: string[] = [];
@@ -62,14 +63,79 @@ async function inspectTextVisibility(dialog: Locator) {
       styles.set(el, style);
       return style;
     };
-    const opacityOf = (style: CSSStyleDeclaration) => {
-      let opacity = Number(style.opacity);
-      // Other filters can depend on surrounding pixels or an external SVG filter graph.
-      // Contrast here models solid paint and scalar opacity, without rasterizing those effects.
-      for (const [, value, percent] of style.filter.matchAll(/(?:^|\s)opacity\(\s*([\d.]+(?:e[+-]?\d+)?)(%)?\s*\)/gi)) {
-        opacity *= Number(value) / (percent ? 100 : 1);
+    const clamp = (channel: number) => Math.max(0, Math.min(1, channel));
+    const angleUnits = new Map([["deg", Math.PI / 180], ["grad", Math.PI / 200], ["rad", 1], ["turn", 2 * Math.PI]]);
+    const parsedFilters = new Map<string, PaintFilter[]>();
+    const filtersOf = (value: string): PaintFilter[] => {
+      const cached = parsedFilters.get(value);
+      if (cached) return cached;
+      const filters: PaintFilter[] = [];
+      let depth = 0;
+      let name = "";
+      let start = 0;
+      // Consume whole top-level functions so nested arguments and quoted URLs are opaque.
+      // Blur, drop-shadow and SVG filter graphs are outside the solid-paint model.
+      for (const { 0: token, 1: functionName, index } of value.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\.|([a-z-]*)\(|\)/gi)) {
+        if (functionName !== undefined) {
+          if (depth++ === 0) {
+            name = functionName;
+            start = index + token.length;
+          }
+          continue;
+        }
+        if (token !== ")" || --depth !== 0) continue;
+        const argument = value.slice(start, index).trim();
+        if (!argument) {
+          filters.push([name, name === "hue-rotate" ? 0 : 1]);
+          continue;
+        }
+        const numeric = argument.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]+)?$/i);
+        if (!numeric) continue;
+        const [, number, unit] = numeric;
+        const amount = Number(number);
+        if (name === "hue-rotate") filters.push([name, amount * (angleUnits.get(unit) ?? 1)]);
+        else if (!unit || unit === "%") filters.push([name, amount / (unit === "%" ? 100 : 1)]);
       }
-      return opacity;
+      parsedFilters.set(value, filters);
+      return filters;
+    };
+    const opacityOf = (style: CSSStyleDeclaration) => filtersOf(style.filter).reduce(
+      (opacity, [name, amount]) => name === "opacity" ? opacity * clamp(amount) : opacity, Number(style.opacity),
+    );
+    // Filter Effects 1 §13 uses unpremultiplied sRGB channels for these shorthands.
+    const applyFilter = (colour: Rgba, [name, amount]: PaintFilter): Rgba => {
+      const [red, green, blue, alpha] = colour;
+      const mapRgb = (map: (channel: number) => number): Rgba =>
+        [clamp(map(red)), clamp(map(green)), clamp(map(blue)), alpha];
+      switch (name) {
+        case "opacity": return [red, green, blue, alpha * clamp(amount)];
+        case "brightness": return mapRgb((channel) => channel * amount);
+        case "invert": {
+          const mix = clamp(amount);
+          return mapRgb((channel) => channel + mix * (1 - 2 * channel));
+        }
+        case "contrast": return mapRgb((channel) => (channel - 0.5) * amount + 0.5);
+        case "grayscale": {
+          const grey = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+          return mapRgb((channel) => channel + clamp(amount) * (grey - channel));
+        }
+        case "saturate": {
+          const grey = 0.213 * red + 0.715 * green + 0.072 * blue;
+          return mapRgb((channel) => grey + amount * (channel - grey));
+        }
+        case "hue-rotate": {
+          const grey = 0.213 * red + 0.715 * green + 0.072 * blue;
+          const cosine = Math.cos(amount);
+          const sine = Math.sin(amount);
+          return [
+            clamp(grey + cosine * (red - grey) + sine * (blue - grey)),
+            clamp(grey + cosine * (green - grey) + sine * (0.143 * red + 0.140 * green - 0.283 * blue)),
+            clamp(grey + cosine * (blue - grey) + sine * (-0.787 * red + 0.715 * green + 0.072 * blue)),
+            alpha,
+          ];
+        }
+        default: return colour;
+      }
     };
     // Let the browser resolve computed RGB and color(srgb …) from color-mix alike.
     const canvas = document.createElement("canvas");
@@ -89,15 +155,22 @@ async function inspectTextVisibility(dialog: Locator) {
       parsedColours.set(value, colour);
       return colour;
     };
-    const over = ([red, green, blue, alpha]: Rgba, background: Rgb): Rgb => [
-      red * alpha + background[0] * (1 - alpha),
-      green * alpha + background[1] * (1 - alpha),
-      blue * alpha + background[2] * (1 - alpha),
-    ];
-    const backgrounds = new Map<Element, Rgb>();
-    const backgroundOf = (el: Element | null): Rgb => {
-      if (!el) return [1, 1, 1]; // The browser's default white canvas.
-      const cached = backgrounds.get(el);
+    const transparent: Rgba = [0, 0, 0, 0];
+    const over = (ink: Rgba, backdrop: Rgba): Rgba => {
+      if (ink[3] === 0) return backdrop;
+      if (ink[3] === 1 || backdrop[3] === 0) return ink;
+      const behind = backdrop[3] * (1 - ink[3]);
+      const alpha = ink[3] + behind;
+      return [
+        (ink[0] * ink[3] + backdrop[0] * behind) / alpha,
+        (ink[1] * ink[3] + backdrop[1] * behind) / alpha,
+        (ink[2] * ink[3] + backdrop[2] * behind) / alpha,
+        alpha,
+      ];
+    };
+    const layers = new Map<Element, Rgba>();
+    const backgroundLayer = (el: Element): Rgba => {
+      const cached = layers.get(el);
       if (cached) return cached;
       const style = styleOf(el);
       const solid = rgba(style.backgroundColor);
@@ -106,11 +179,45 @@ async function inspectTextVisibility(dialog: Locator) {
       const layer = solid[3] === 0 && el.matches(".dwell") && style.backgroundImage !== "none"
         ? rgba(style.getPropertyValue("--well").trim())
         : solid;
-      const background: Rgb = layer[3] === 1
-        ? [layer[0], layer[1], layer[2]]
-        : over(layer, backgroundOf(el.parentElement));
-      backgrounds.set(el, background);
-      return background;
+      layers.set(el, layer);
+      return layer;
+    };
+    const backgroundOf = (el: Element | null): Rgba => {
+      if (!el) return [1, 1, 1, 1]; // The browser's default white canvas.
+      const layer = backgroundLayer(el);
+      return layer[3] === 1 ? layer : over(layer, backgroundOf(el.parentElement));
+    };
+    const outsideEditor = backgroundOf(root.parentElement);
+    const paintGroup = (el: Element, source: Rgba): Rgba => {
+      const style = styleOf(el);
+      const [red, green, blue, alpha] = filtersOf(style.filter).reduce(applyFilter, source);
+      return [red, green, blue, alpha * Number(style.opacity)];
+    };
+    const contrastPaints = (el: Element, ink: Rgba, fill?: Element) => {
+      let fillGroup: Element | null = fill ?? null;
+      let chart = transparent;
+      if (fill) {
+        const css = styleOf(fill);
+        const [red, green, blue, alpha] = rgba(css.fill);
+        chart = [red, green, blue, alpha * Number(css.fillOpacity)];
+        // The chart fill paints below the text and joins it at their shared ancestor.
+        while (fillGroup && !fillGroup.contains(el)) {
+          chart = paintGroup(fillGroup, chart);
+          fillGroup = fillGroup.parentElement;
+        }
+      }
+      let foreground = ink;
+      let background = transparent;
+      // Paint each group twice, with and without the glyph. Only composite the outside
+      // backdrop after applying the group's filters and CSS opacity to its own pixels.
+      for (let group: Element | null = el; group && root.contains(group); group = group.parentElement) {
+        const layer = backgroundLayer(group);
+        const behind = group === fillGroup ? over(chart, layer) : layer;
+        foreground = paintGroup(group, over(foreground, behind));
+        background = paintGroup(group, over(background, behind));
+      }
+      const rgb = ([red, green, blue]: Rgba): Rgb => [red, green, blue];
+      return { foreground: rgb(over(foreground, outsideEditor)), background: rgb(over(background, outsideEditor)) };
     };
     const describe = (el: Element) => {
       const param = el.closest("[data-param]");
@@ -154,9 +261,7 @@ async function inspectTextVisibility(dialog: Locator) {
       }
       const svg = el instanceof SVGTextElement ? el.ownerSVGElement : null;
       const [red, green, blue, alpha] = rgba(svg && style.fill !== "currentcolor" ? style.fill : style.color);
-      // Use the full editor opacity product against the resolved background for a conservative check.
-      const ink: Rgba = [red, green, blue, alpha * opacity * (svg ? Number(style.fillOpacity) : 1)];
-      const background = backgroundOf(el);
+      const ink: Rgba = [red, green, blue, alpha * (svg ? Number(style.fillOpacity) : 1)];
       const chartFills = new Set<Element>();
       let sampledPlainBackground = !svg;
       // Shell overlays (e.g. the QA toast) are outside this editor.
@@ -190,13 +295,8 @@ async function inspectTextVisibility(dialog: Locator) {
           }
         }
       }
-      if (sampledPlainBackground) colours.push({ selector, foreground: over(ink, background), background });
-      for (const fill of chartFills) {
-        const css = styleOf(fill);
-        const [fillRed, fillGreen, fillBlue, fillAlpha] = rgba(css.fill);
-        const painted = over([fillRed, fillGreen, fillBlue, fillAlpha * Number(css.fillOpacity) * opacityOf(css)], background);
-        colours.push({ selector, foreground: over(ink, painted), background: painted });
-      }
+      if (sampledPlainBackground) colours.push({ selector, ...contrastPaints(el, ink) });
+      for (const fill of chartFills) colours.push({ selector, ...contrastPaints(el, ink, fill) });
       for (const control of neighbours) issues.push(`${selector}: overlaps ${describe(control)}`);
       for (const hit of occluders) issues.push(`${selector}: occluded by ${hit ? describe(hit) : "the viewport edge"}`);
     };
@@ -330,6 +430,42 @@ async function measureExtremes(dialog: Locator, state: string, findings: Set<str
     }
   }
 }
+
+test("device text contrast sees filters on ink and on the painted group", async ({ app }) => {
+  const dialog = await openEditor(app, "Percussion sampler");
+  const field = '.dfield[data-param="root"]';
+  const value = `${field} .dk-value`;
+  const ratio = async () => {
+    const { colours } = await inspectTextVisibility(dialog);
+    const measured = colours.filter(({ selector }) => selector.startsWith('[data-param="root"] span.dk-value '));
+    expect(measured, "the real root-note value is measured").toHaveLength(1);
+    return contrastRatio(measured[0].foreground, measured[0].background);
+  };
+
+  for (const { filter, group, ink, backdrop, legible = false } of [
+    { filter: "brightness(0)", group: value, ink: "white", backdrop: "black" },
+    { filter: "invert(1)", group: value, ink: "#f4d9c0", backdrop: "#0b263f" },
+    { filter: "contrast(0)", group: field, ink: "white", backdrop: "#161616" },
+    { filter: "invert(1)", group: field, ink: "#f4d9c0", backdrop: "#0b263f", legible: true },
+    { filter: "brightness(200%) invert(1)", group: value, ink: "#aaa", backdrop: "black" },
+  ]) {
+    const base = await app.addStyleTag({ content: `${field} { background: ${backdrop}; } ${value} { color: ${ink}; }` });
+    try {
+      const caseName = `${filter} on ${group === field ? "the field" : "the value"}`;
+      expect.soft(await ratio(), `before ${caseName}`).toBeGreaterThanOrEqual(3);
+      const effect = await app.addStyleTag({ content: `${group} { filter: ${filter}; }` });
+      try {
+        const filtered = expect.soft(await ratio(), `after ${caseName}`);
+        if (legible) filtered.toBeGreaterThanOrEqual(3);
+        else filtered.toBeCloseTo(1, 1);
+      } finally {
+        await effect.evaluate((el) => el.remove());
+      }
+    } finally {
+      await base.evaluate((el) => el.remove());
+    }
+  }
+});
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 }]) {
   test.describe(`${viewport.width}×${viewport.height}`, () => {
