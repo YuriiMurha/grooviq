@@ -197,9 +197,7 @@ fn linked_sources_reject_inconsistent_file_declarations() {
         let mut tampered = manifest.clone();
         tampered["arrangement"]["clips"][1]["content"][field] = conflicting;
         write_manifest(&path, &tampered);
-        let err = load(&path)
-            .err()
-            .expect("a conflicting link must be refused");
+        let err = load(&path).expect_err("a conflicting link must be refused");
         assert!(
             err.to_string().contains("conflicting targets or points"),
             "{err}"
