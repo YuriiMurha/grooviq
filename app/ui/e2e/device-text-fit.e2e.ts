@@ -119,6 +119,15 @@ async function inspectTextVisibility(dialog: Locator) {
           const grey = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
           return mapRgb((channel) => channel + clamp(amount) * (grey - channel));
         }
+        case "sepia": {
+          const mix = clamp(amount);
+          return [
+            clamp(red + mix * (0.393 * red + 0.769 * green + 0.189 * blue - red)),
+            clamp(green + mix * (0.349 * red + 0.686 * green + 0.168 * blue - green)),
+            clamp(blue + mix * (0.272 * red + 0.534 * green + 0.131 * blue - blue)),
+            alpha,
+          ];
+        }
         case "saturate": {
           const grey = 0.213 * red + 0.715 * green + 0.072 * blue;
           return mapRgb((channel) => grey + amount * (channel - grey));
@@ -442,12 +451,15 @@ test("device text contrast sees filters on ink and on the painted group", async 
     return contrastRatio(measured[0].foreground, measured[0].background);
   };
 
-  for (const { filter, group, ink, backdrop, legible = false } of [
+  for (const { filter, group, ink, backdrop, expectedRatio = 1, legible = false } of [
     { filter: "brightness(0)", group: value, ink: "white", backdrop: "black" },
     { filter: "invert(1)", group: value, ink: "#f4d9c0", backdrop: "#0b263f" },
     { filter: "contrast(0)", group: field, ink: "white", backdrop: "#161616" },
     { filter: "invert(1)", group: field, ink: "#f4d9c0", backdrop: "#0b263f", legible: true },
     { filter: "brightness(200%) invert(1)", group: value, ink: "#aaa", backdrop: "black" },
+    { filter: "brightness(200%) brightness(50%)", group: value, ink: "white", backdrop: "#808080" },
+    { filter: "grayscale(1)", group: value, ink: "#ff0000", backdrop: "#363636" },
+    { filter: "sepia(1)", group: value, ink: "#00ff00", backdrop: "#7c7c7c", expectedRatio: 1.95 },
   ]) {
     const base = await app.addStyleTag({ content: `${field} { background: ${backdrop}; } ${value} { color: ${ink}; }` });
     try {
@@ -457,7 +469,7 @@ test("device text contrast sees filters on ink and on the painted group", async 
       try {
         const filtered = expect.soft(await ratio(), `after ${caseName}`);
         if (legible) filtered.toBeGreaterThanOrEqual(3);
-        else filtered.toBeCloseTo(1, 1);
+        else filtered.toBeCloseTo(expectedRatio, 1);
       } finally {
         await effect.evaluate((el) => { el.parentNode?.removeChild(el); });
       }
