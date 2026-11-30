@@ -217,12 +217,15 @@ impl NoteHistory {
         }
     }
     pub(crate) fn clear_redo(&mut self) {
+        self.clear_redo_preserving_takes();
+        self.close();
+    }
+    pub(crate) fn clear_redo_preserving_takes(&mut self) {
         self.notes -= self.redo.iter().map(|s| s.change.size()).sum::<usize>();
         let gone: HashSet<_> = self.redo.drain(..).map(|s| s.id).collect();
         self.log
             .retain(|l| !matches!(l,Length::Grew{owner:Some(id),..} if gone.contains(id)));
         self.compact();
-        self.close();
     }
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()

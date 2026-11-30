@@ -496,9 +496,16 @@ impl Histories {
     }
 
     pub fn clear_redo(&mut self) {
-        self.current.clear_redo();
+        self.clear_redo_preserving_takes();
+        self.current.close();
         for h in self.patterns.values_mut() {
-            h.clear_redo();
+            h.close();
+        }
+    }
+    pub fn clear_redo_preserving_takes(&mut self) {
+        self.current.clear_redo_preserving_takes();
+        for h in self.patterns.values_mut() {
+            h.clear_redo_preserving_takes();
         }
         self.arrangement.redo.clear();
         self.trim.redo.clear();

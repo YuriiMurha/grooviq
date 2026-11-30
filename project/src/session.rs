@@ -2155,7 +2155,8 @@ impl Session {
                     signature,
                 );
                 let mut histories = self.staged_histories();
-                histories.clear_redo();
+                // A metronome change can occur in the middle of a recorded take.
+                histories.clear_redo_preserving_takes();
                 histories.protected.insert(change.order);
                 histories.arrangement.undo.push(change);
                 self.publish_time_signature(candidate, histories)?;

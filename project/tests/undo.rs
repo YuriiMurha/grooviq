@@ -1683,6 +1683,28 @@ fn a_takes_growths_with_different_bars_stay_apart() {
     assert_eq!(lengths, vec![32, 16, 32]);
 }
 
+#[test]
+fn undoing_a_time_signature_closes_an_open_recording_take() {
+    let (mut s, c, mut p, ch, _) = three_notes();
+    s.set_recording(true).unwrap();
+    start_take(&mut s, &c, &mut p);
+    inject(&mut s, ch, 301, 70, 1);
+    s.apply(Edit::SetTimeSignature { beats: 3, unit: 4 }, Instant::now())
+        .unwrap();
+    inject(&mut s, ch, 301, 71, 2);
+
+    let stamp = s.arrangement_view();
+    s.step_project_history(stamp.generation, stamp.revision, true, Instant::now())
+        .unwrap();
+    assert_eq!(s.view().time_signature.beats, 4);
+    assert!(keys(&s).contains(&70) && keys(&s).contains(&71));
+
+    inject(&mut s, ch, 301, 72, 3);
+    undo(&mut s);
+    assert!(keys(&s).contains(&70) && keys(&s).contains(&71));
+    assert!(!keys(&s).contains(&72));
+}
+
 /// One take of two presses of key 60 on `ch`: the rack's preview (velocity 0.8) for `outer`
 /// blocks, and a typed press (velocity 0.4) that starts `before` blocks in and is let go after
 /// `inner` blocks. Both releases come before recording is switched off.
