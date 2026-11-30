@@ -1,0 +1,123 @@
+.fattener-section {
+  --kc: var(--dev-filter);
+}
+
+.fattener-bypass {
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--raised);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.fattener-bypass[aria-checked="true"] {
+  color: var(--text);
+  border-color: var(--kc, var(--dev-filter));
+}
+
+.fattener-bypass:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fattener-macros {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fattener-macros .dctl {
+  padding: 4px;
+  background: var(--well);
+}
+
+.fattener-macros[aria-disabled="true"] .dctl {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fattener-tilt {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+}
+
+.fattener-plot {
+  height: 152px;
+  background: var(--well);
+  border-radius: var(--radius-m);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+.fattener-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.fattener-plot text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.fattener-grid {
+  stroke: var(--line-soft);
+}
+
+.fattener-reference,
+.fattener-pivot {
+  stroke: var(--muted);
+  stroke-dasharray: 3 4;
+}
+
+.fattener-pivot {
+  opacity: 0.6;
+}
+
+.fattener-fill {
+  fill: var(--kc);
+  fill-opacity: 0.17;
+}
+
+.fattener-response {
+  fill: none;
+  stroke: var(--kc);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fattener-response.is-neutral {
+  stroke-dasharray: 3 4;
+  stroke-dashoffset: 3;
+}
+
+.fattener-tilt figcaption,
+.fattener-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.fattener-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.fattener-key::before {
+  content: "";
+  width: 12px;
+  border-top: 2px dashed var(--muted);
+}
+
+.fattener-key.is-response::before {
+  border-top: 2px solid var(--kc);
+}

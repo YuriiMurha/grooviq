@@ -6,8 +6,7 @@ import type { GridRenderer, Palette } from "./palette";
 // (empty cells collapse to nothing); pass 2 draws every cell over it, with its velocity fill,
 // the playhead tint and the focus ring worked out in the fragment shader.
 
-/** Corner radius of a cell and the width and distance of the rings, in CSS pixels. */
-export const RADIUS = 4;
+/** The width and distance of the rings, in CSS pixels. */
 export const RING_GAP = 1;
 export const RING_WIDTH = 2;
 /** How much of the playhead colour an empty step in its column takes. */
@@ -52,10 +51,13 @@ uniform vec4 u_focus;
 uniform vec4 u_playhead;
 uniform float u_shadow;
 uniform float u_dpr;
+uniform float u_radius;
 out vec4 outColor;
 
 float roundedBox(vec2 p, vec2 halfSize, float r) {
   vec2 q = abs(p) - halfSize + r;
+  // Euclidean distance outside a square would still round the ring's corners.
+  if (r == 0.0) return max(q.x, q.y);
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
@@ -69,7 +71,7 @@ void main() {
   bool bar = (flags & 8) != 0;
 
   vec2 halfSize = v_cellSize * 0.5;
-  float d = roundedBox(v_local - halfSize, halfSize, min(${RADIUS.toFixed(1)}, min(halfSize.x, halfSize.y)));
+  float d = roundedBox(v_local - halfSize, halfSize, min(u_radius, min(halfSize.x, halfSize.y)));
   float cover = clamp(0.5 - d * u_dpr, 0.0, 1.0);
 
   vec4 c;
@@ -111,6 +113,7 @@ const UNIFORMS = [
   "u_focus",
   "u_playhead",
   "u_dpr",
+  "u_radius",
 ] as const;
 type Uniform = (typeof UNIFORMS)[number];
 
@@ -204,6 +207,7 @@ export function createGlRenderer(canvas: HTMLCanvasElement): GridRenderer | null
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.uniform2f(uniforms.u_size, canvas.width / layout.dpr, canvas.height / layout.dpr);
       gl.uniform1f(uniforms.u_dpr, layout.dpr);
+      gl.uniform1f(uniforms.u_radius, palette.radius);
       gl.uniform4fv(uniforms.u_inks, flatten(palette.inks));
       gl.uniform4fv(uniforms.u_stepA, palette.stepA);
       gl.uniform4fv(uniforms.u_stepB, palette.stepB);

@@ -23,6 +23,8 @@ const PIXEL_PATTERNS = new Map<string, RegExp>([
   ["--radius-s", RADIUS_PATTERN],
   ["--radius-m", RADIUS_PATTERN],
   ["--radius-l", RADIUS_PATTERN],
+  ["--radius-step", RADIUS_PATTERN],
+  ["--radius-roll-note", RADIUS_PATTERN],
 ]);
 export const REQUIRED_THEME_TOKENS = [...THEME_COLOR_TOKENS, ...PIXEL_PATTERNS.keys()] as const;
 

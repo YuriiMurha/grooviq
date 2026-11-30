@@ -118,6 +118,18 @@ class TransactionTests(unittest.TestCase):
     def old_preserved(self):
         self.assertEqual((self.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
 
+    def test_main_movement_does_not_reconcile_unsettled_transaction(self):
+        receipt = self.ops / 'installed.json'
+        prior = receipt.read_bytes()
+        intent = self.ops / 'install-intent.json'
+        intent.write_text('unsettled')
+        with self.assertRaises(m.SourceChanged):
+            self.refresh.refresh(_admitted_source='c' * 40)
+        self.old_preserved()
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual(intent.read_text(), 'unsettled')
+        self.assertFalse(any(call[0] in ('build', 'ditto') for call in self.calls))
+
     def test_build_failure_preserves_old(self):
         with patch.object(self.refresh, 'build', side_effect=RuntimeError('build failed')):
             with self.assertRaisesRegex(RuntimeError, 'build failed'):
@@ -451,26 +463,52 @@ class SourceTests(unittest.TestCase):
         import io
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp).resolve()
+            repo = root / 'repo'
+            repo.mkdir()
+
+            def git(*args):
+                return m.subprocess.check_output(
+                    ['git', '-C', str(repo), '-c', 'core.hooksPath=/dev/null',
+                     '-c', 'user.name=Refresh Fixture', '-c', 'user.email=fixture@example.invalid',
+                     '-c', 'commit.gpgsign=false', *args],
+                    env=m.git_environment(m.os.environ), text=True).strip()
+
+            git('init', '--quiet', '--template=')
+            ui = repo / 'app/ui'
+            ui.mkdir(parents=True)
+            package = b'{"name":"fixture"}'
+            for name in ('package.json', 'package-lock.json'):
+                (ui / name).write_bytes(package)
+            git('add', 'app/ui')
+            git('commit', '--quiet', '-m', 'Admitted tree')
+            revision, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
+            (ui / 'package.json').write_bytes(b'{"name":"unqualified"}')
+            git('commit', '--quiet', '-am', 'Replacement tree')
+            git('replace', revision, 'HEAD')
+            self.assertNotEqual(git('rev-parse', revision + '^{tree}'), tree)
+
             cache = root / 'cache'
             cache.mkdir()
             deps = cache / 'ui-dependencies'
             (deps / 'node_modules/.bin').mkdir(parents=True)
             (deps / 'node_modules/.bin/tauri').write_text('fake')
-            package = b'{"name":"fixture"}'
             (deps / 'lock.sha256').write_text(m.hashlib.sha256(package + package).hexdigest())
-            refresh = m.Refresh(root, cache, root / 'ops', root / 'app')
+            with patch.dict(m.os.environ, {'GIT_DIR': str(root / 'wrong.git'),
+                                           'GIT_OBJECT_DIRECTORY': str(root / 'wrong-objects')}):
+                refresh = m.Refresh(repo, cache, root / 'ops', root / 'app')
+            self.assertEqual(refresh.git('rev-parse', revision + '^{tree}'), tree)
             commands = []
+            run_real = refresh.run
+
             def run(args, **kwargs):
                 commands.append(args)
-                if 'archive' in args:
-                    with m.tarfile.open(cache / 'source.tar', 'w') as archive:
-                        for name in ('package.json', 'package-lock.json'):
-                            member = m.tarfile.TarInfo('app/ui/' + name)
-                            member.size = len(package)
-                            archive.addfile(member, io.BytesIO(package))
+                if args[0] == 'git':
+                    return run_real(args, **kwargs)
+
             with patch.object(refresh, 'run', side_effect=run):
-                refresh.build('b' * 40, io.StringIO())
-            self.assertEqual(commands[0][-1], 'b' * 40)
+                refresh.build(revision, io.StringIO())
+            self.assertEqual(commands[0][-1], revision)
+            self.assertEqual((cache / 'source/app/ui/package.json').read_bytes(), package)
             self.assertFalse(any(x[:2] == ['npm', 'ci'] for x in commands))
             self.assertEqual(commands[-1][-3:], ['--locked', '--jobs', '2'])
             self.assertEqual(refresh.env['CARGO_TARGET_DIR'], str(cache / 'target'))

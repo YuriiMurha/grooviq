@@ -1,8 +1,11 @@
 use crate::{Audio, lock};
-use grooviq_engine::{Controller, MIXER_METER_MAX_TRACKS, mixer::MixerTrackId};
+use grooviq_engine::{
+    Controller, InsertMeterTarget, MIXER_METER_MAX_TRACKS,
+    mixer::{InsertId, MixerTrackId},
+};
 use grooviq_project::session::Session;
 use serde::Serialize;
-use std::sync::Mutex;
+use std::{num::NonZeroU64, sync::Mutex};
 use tauri::State;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -89,6 +92,112 @@ fn poll(
             })
         })
         .transpose()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MixerInsertMeterReply {
+    generation: u64,
+    revision: u64,
+    track: u32,
+    insert: u32,
+    lease: String,
+    mix_revision: String,
+    frames: String,
+    before: [f32; 2],
+    after: [f32; 2],
+}
+
+#[derive(Clone, Copy)]
+struct InsertMeterRequest<'a> {
+    generation: u64,
+    revision: u64,
+    track: u32,
+    insert: u32,
+    lease: &'a str,
+    active: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn mixer_insert_meter(
+    audio: State<'_, Audio>,
+    generation: u64,
+    revision: u64,
+    track: u32,
+    insert: u32,
+    lease: String,
+    active: bool,
+) -> Result<Option<MixerInsertMeterReply>, String> {
+    poll_insert(
+        &audio.session,
+        &audio.controller,
+        InsertMeterRequest {
+            generation,
+            revision,
+            track,
+            insert,
+            lease: &lease,
+            active,
+        },
+    )
+}
+
+fn poll_insert(
+    session: &Mutex<Session>,
+    controller: &Mutex<Controller>,
+    request: InsertMeterRequest<'_>,
+) -> Result<Option<MixerInsertMeterReply>, String> {
+    let InsertMeterRequest {
+        generation,
+        revision,
+        track,
+        insert,
+        lease,
+        active,
+    } = request;
+    if generation > MAX_SAFE_INTEGER || revision > MAX_SAFE_INTEGER || insert == 0 {
+        return Err("Invalid mixer insert meter selection".into());
+    }
+    if lease.len() > 20 || lease.starts_with('0') || !lease.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid mixer insert meter lease".into());
+    }
+    let lease = lease
+        .parse::<NonZeroU64>()
+        .map_err(|_| "Invalid mixer insert meter lease")?;
+    let target = InsertMeterTarget {
+        track: MixerTrackId(u64::from(track)),
+        insert: InsertId(u64::from(insert)),
+    };
+    if !active {
+        // Closing an old revision may release its own lease after the Session has advanced.
+        lock(controller).cancel_insert_meter(target, lease);
+        return Ok(None);
+    }
+    let meter = {
+        let session = lock(session);
+        if session.mixer_stamp() != (generation, revision)
+            || !session.project().mixer.tracks.iter().any(|owner| {
+                owner.id == track && owner.inserts.iter().any(|slot| slot.id == insert)
+            })
+        {
+            return Ok(None);
+        }
+        // Keep the checked project and slot current through the controller lease update.
+        lock(controller).insert_meter(target, lease)
+    };
+    Ok(meter
+        .filter(|meter| meter.target == target)
+        .map(|meter| MixerInsertMeterReply {
+            generation,
+            revision,
+            track,
+            insert,
+            lease: lease.to_string(),
+            mix_revision: meter.mix_revision.to_string(),
+            frames: meter.frames.to_string(),
+            before: meter.before,
+            after: meter.after,
+        }))
 }
 
 #[cfg(test)]
@@ -242,6 +351,151 @@ mod tests {
             ),
         ] {
             assert!(poll(&session, &controller, generation, revision, &tracks).is_err());
+        }
+    }
+
+    #[test]
+    fn insert_meter_bridge_checks_owner_and_returns_the_effective_stereo_pair() {
+        let (session, controller, mut processor) = rig();
+        let other = track(&session);
+        let (generation, old_revision, revision, insert) = {
+            let mut session = lock(&session);
+            let (generation, old_revision) = session.mixer_stamp();
+            let params = grooviq_dsp::param_spec("drum_shaper")
+                .unwrap()
+                .iter()
+                .map(|&(_, _, default)| default)
+                .collect();
+            let ack = session
+                .edit_mixer(
+                    generation,
+                    old_revision,
+                    vec![MixerEdit::AddInsert {
+                        track: IdRef::Id(0),
+                        index: 0,
+                        device: "drum_shaper".into(),
+                        params,
+                        preset: None,
+                    }],
+                    Instant::now(),
+                )
+                .unwrap();
+            let [(0, CreatedId::Insert(insert))] = ack.created_ids.as_slice() else {
+                panic!("expected a Drum Shaper insert");
+            };
+            (generation, old_revision, ack.state.revision, *insert)
+        };
+        let selected = InsertMeterRequest {
+            generation,
+            revision,
+            track: 0,
+            insert,
+            lease: "9007199254740993",
+            active: true,
+        };
+        let read = |request| poll_insert(&session, &controller, request).unwrap();
+        let stale = InsertMeterRequest {
+            revision: old_revision,
+            ..selected
+        };
+        let wrong_owner = InsertMeterRequest {
+            track: other,
+            lease: "9007199254740994",
+            ..selected
+        };
+        assert!(read(stale).is_none());
+        assert!(read(wrong_owner).is_none());
+        lock(&controller)
+            .send(Command::TestTone {
+                on: true,
+                hz: 437.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let mut output = [0.0; BLOCK * 2];
+        processor.process(&mut output, 2);
+        assert!(read(selected).is_none(), "stale request opened a lease");
+        processor.process(&mut output, 2);
+        let reply = read(selected).expect("the checked owner should have a capture");
+        let peak = output
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold([0.0f32; 2], |peak, frame| {
+                [peak[0].max(frame[0].abs()), peak[1].max(frame[1].abs())]
+            });
+        assert!(reply.before.iter().all(|&sample| sample > 0.0));
+        assert!(peak.iter().all(|&sample| sample > 0.0));
+        assert_eq!(reply.after, peak);
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            serde_json::json!({
+                "generation": generation, "revision": revision, "track": 0, "insert": insert,
+                "lease": selected.lease, "mixRevision": lock(&controller).mix_revision().to_string(),
+                "frames": (BLOCK * 2).to_string(), "before": reply.before, "after": peak,
+            })
+        );
+
+        let reopened = InsertMeterRequest {
+            lease: "9007199254740994",
+            ..selected
+        };
+        assert!(
+            read(reopened).is_none(),
+            "opening inherited its old capture"
+        );
+        assert!(
+            read(InsertMeterRequest {
+                active: false,
+                ..stale
+            })
+            .is_none()
+        );
+        processor.process(&mut output, 2);
+        assert_eq!(
+            read(reopened).unwrap().frames,
+            (BLOCK * 3).to_string(),
+            "an old close canceled the new lease"
+        );
+    }
+
+    #[test]
+    fn insert_meter_bridge_rejects_noncanonical_leases_and_unsafe_ids() {
+        let (session, controller, _processor) = rig();
+        let (generation, revision) = lock(&session).mixer_stamp();
+        let request = InsertMeterRequest {
+            generation,
+            revision,
+            track: 0,
+            insert: 1,
+            lease: "1",
+            active: false,
+        };
+        for lease in ["", "0", "01", "+1", "1\n", "18446744073709551616"] {
+            assert!(
+                poll_insert(
+                    &session,
+                    &controller,
+                    InsertMeterRequest { lease, ..request }
+                )
+                .is_err()
+            );
+        }
+        for bad in [
+            InsertMeterRequest {
+                insert: 0,
+                ..request
+            },
+            InsertMeterRequest {
+                generation: MAX_SAFE_INTEGER + 1,
+                ..request
+            },
+            InsertMeterRequest {
+                revision: MAX_SAFE_INTEGER + 1,
+                ..request
+            },
+        ] {
+            assert!(poll_insert(&session, &controller, bad).is_err());
         }
     }
 }

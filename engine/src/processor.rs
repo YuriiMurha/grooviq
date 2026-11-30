@@ -9,6 +9,7 @@
 
 use crate::command::{Command, Msg, Trash};
 use crate::graph::Graph;
+use crate::insert_meter::InsertCapture;
 use crate::live::LiveShared;
 use crate::metronome::Metronome;
 use crate::mixer_meter::{MeterGraph, MixerMeterObserver};
@@ -118,6 +119,7 @@ pub struct AudioProcessor {
 impl Drop for AudioProcessor {
     fn drop(&mut self) {
         self.mixer_meter.clear(&self.live.mixer_meter);
+        self.live.insert_meter.clear();
     }
 }
 
@@ -233,6 +235,7 @@ impl AudioProcessor {
     /// old graph is freed on its thread. The transport keeps playing from the tick it reached.
     pub(crate) fn restart(&mut self, sample_rate: f32, graph: Box<Graph>) {
         self.mixer_meter.clear(&self.live.mixer_meter);
+        self.live.insert_meter.clear();
         self.stream_generation = self.stream_generation.wrapping_add(1);
         self.transport.set_sample_rate(self.clock, sample_rate);
         self.metronome.set_sample_rate(sample_rate);
@@ -321,6 +324,17 @@ impl AudioProcessor {
         ));
         let mut routed_block = false;
         if !self.faulted {
+            let selection = self.live.insert_meter.selected(
+                MeterGraph {
+                    revision: self.graph.mix_revision(),
+                    epoch: self.graph.epoch(),
+                },
+                start,
+            );
+            let mut insert = selection.map(|(_, target)| InsertCapture {
+                target,
+                peaks: None,
+            });
             let Self {
                 graph,
                 block_l,
@@ -332,10 +346,14 @@ impl AudioProcessor {
             match catch_unwind(AssertUnwindSafe(|| {
                 graph.automate(transport, start);
                 graph.sequence(transport, start);
-                graph.render(block_l, block_r, &events[..count])
+                graph.render(block_l, block_r, &events[..count], insert.as_mut())
             })) {
                 Ok((silenced, routed)) => {
                     routed_block = routed;
+                    if let Some((stamp, _)) = selection {
+                        let peaks = insert.filter(|_| routed).and_then(|capture| capture.peaks);
+                        self.live.insert_meter.publish(stamp, end, peaks);
+                    }
                     self.successful_blocks = self.successful_blocks.saturating_add(1);
                     self.guard_hits = self.guard_hits.wrapping_add(silenced);
                     self.metronome.render(
@@ -731,6 +749,7 @@ impl AudioProcessor {
                     Command::SetTempo { bpm } => self.transport.set_bpm(start, bpm),
                     Command::AllSoundOff => {
                         self.stop(start);
+                        self.live.insert_meter.clear();
                         self.with_graph(Graph::all_sound_off);
                     }
                     Command::SetRecording { on } => {
@@ -908,6 +927,7 @@ impl AudioProcessor {
 
     fn fault(&mut self) {
         self.mixer_meter.clear(&self.live.mixer_meter);
+        self.live.insert_meter.clear();
         self.successful_blocks = 0;
         self.faulted = true;
         self.faults = self.faults.wrapping_add(1);
@@ -920,6 +940,7 @@ impl AudioProcessor {
         self.host_last = None;
         let leaving = if graph.generation() == self.generation {
             self.mixer_meter.clear(&self.live.mixer_meter);
+            self.live.insert_meter.clear();
             self.successful_blocks = 0;
             let new_len = graph.pattern_length();
             if !self.faulted {
@@ -1382,6 +1403,58 @@ mod tests {
         p.process(&mut buf, 2);
         assert_eq!(p.graph.mix_revision(), 2);
         assert_eq!(retired(&mut trash), (true, true));
+    }
+
+    #[test]
+    fn insert_meter_does_no_sample_reads_for_pending_revisions_or_expired_selection() {
+        use crate::InsertMeterTarget;
+        use crate::insert_meter::SAMPLE_READS;
+        use crate::mixer::{InsertId, MASTER};
+        use std::num::NonZeroU64;
+
+        let (mut p, mut commands, mut trash) = processor();
+        let shared = Arc::clone(&p.live);
+        let target = InsertMeterTarget {
+            track: MASTER,
+            insert: InsertId(1),
+        };
+        let poll = |revision| {
+            shared.insert_meter.poll(
+                target,
+                NonZeroU64::MIN,
+                MeterGraph { revision, epoch: 0 },
+                shared.frame_clock(),
+                2 * BLOCK as u64,
+            )
+        };
+        let mut buf = [0.0; 2 * BLOCK];
+        let mut render = |p: &mut AudioProcessor, reads| {
+            SAMPLE_READS.set(0);
+            p.process(&mut buf, 2);
+            assert_eq!(SAMPLE_READS.get(), reads);
+        };
+
+        assert!(commands.push(install(0, 0, 1)).is_ok());
+        assert!(poll(1).is_none());
+        render(&mut p, 4 * BLOCK);
+        assert!(poll(1).is_some());
+        // The rejected install must retire, but the trash queue is full. The new selection
+        // expects revision 2 while revision 1 still contains the same target.
+        assert!(commands.push(install(0, 99, 100)).is_ok());
+        assert!(commands.push(install(0, 1, 2)).is_ok());
+        assert!(poll(2).is_none());
+        render(&mut p, 0);
+        assert!(p.unsent.is_some());
+        assert_eq!(p.graph.mix_revision(), 1);
+        assert_eq!(retired(&mut trash), (true, false));
+
+        render(&mut p, 4 * BLOCK);
+        assert_eq!(p.graph.mix_revision(), 2);
+        render(&mut p, 0); // Selection's deadline was the end of the previous block.
+        assert!(poll(2).is_none());
+        p.fault();
+        render(&mut p, 0); // A faulted mix can still be parked behind full trash.
+        assert!(poll(2).is_none());
     }
 
     fn synth_node(id: u32) -> Box<ChannelNode> {
