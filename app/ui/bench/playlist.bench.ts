@@ -401,7 +401,9 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   }));
   const report = { schemaVersion: 1, mode, gpuRequested: gpu, namedHardware, configuration: testInfo.config.metadata,
     browser: { version: browser.version(), ...identity },
-    phases, budgets, geometry: { regular, scrolled, zoomed, automation: automationPreview.result, tallViewport, tall, afterGroup, editGeometry,
+    phases, budgets,
+    layoutOverrides: { automationPreview: { minHeightPx: 0, flexBasisPx: 520 }, groupDrag: { viewportHeightPx: 1700, flexBasisPx: 1480 } },
+    geometry: { regular, scrolled, zoomed, automation: automationPreview.result, tallViewport, tall, afterGroup, editGeometry,
       final: await geometry(canvas, zoom, last.clips) },
     operations: { tracks: tracks.length, initialClips: before.clips.length, finalClips: last.clips.length,
       scrollWheelEvents: 4, zoomPixelsPerBar: zoomSteps.map(([, value]) => value), selected: expectedMoves.length,

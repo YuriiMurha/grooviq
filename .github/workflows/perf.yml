@@ -1,8 +1,8 @@
 name: perf
 
-# Render timing is informational. Roll timing retries a budget failure once. M3 export timing
-# checks a single batch. The instruction job fails when a count rises by more than 1 % from
-# the merge commit's first parent (the base tip GitHub merged onto). None is a required check.
+# Render and Playlist timing are informational. Roll timing retries a budget failure once.
+# M3 export timing checks a single batch. The instruction job compares its count to the
+# merge commit's first parent, with a 1 % limit. None is a required check.
 
 on:
   push:
@@ -96,6 +96,38 @@ jobs:
         with:
           name: roll-timing-ubuntu-latest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/roll-timing/
+          retention-days: 7
+
+  playlist-timing:
+    needs: optional-inputs
+    if: >-
+      ${{ always() && !cancelled() && needs.optional-inputs.outputs.roll != 'false' &&
+      (github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    name: playlist timing (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      # Keep this version equal to @playwright/test in app/ui/package-lock.json.
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --init --ipc=host
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+      - run: npm --prefix app/ui ci --no-audit --no-fund
+        timeout-minutes: 2
+      - name: Measure Playlist frames on hosted Chromium
+        run: npm --prefix app/ui run e2e -- --config=playwright.playlist-timing.config.ts
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: playlist-timing-ubuntu-latest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/ui/playlist-timing-results/
           retention-days: 7
 
   bench:

@@ -21,13 +21,13 @@ function densePage(): ArrangementPage {
     const content: ClipSummary["content"] = kind === "audio"
       ? { type: "audio", asset: 30_001, sourceStart: 0, sourceEnd: 12_000, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 }
       : kind === "automation"
-        ? { type: "automation", target: { type: "channelPan", channel: 1 }, priority: index + 1, pointCount: 2, offsetTick: 0, lengthTicks: 480 }
+        ? { type: "automation", target: { type: "channelPan", channel: 1 }, priority: 40_000 + index, pointCount: 2, offsetTick: 0, lengthTicks: 480 }
         : { type: "pattern", pattern: 30_002, offsetTick: 0, lengthTicks: 480 };
     return { id: index + 1, track: trackId(row), name: `Clip ${index + 1}`, startTick: 240 + column * COLUMN_TICKS, muted: false, content };
   });
   return {
     generation: 7, revision: 2, offset: 0, total: clips.length, clips,
-    tracks: Array.from({ length: TRACKS }, (_, row) => ({ id: trackId(row), name: `Track ${row + 1}`, color: row % 8, mute: false })),
+    tracks: Array.from({ length: TRACKS }, (_, row) => ({ id: trackId(row), name: `Track ${row + 1}`, color: row % 6, mute: false })),
     audioAssets: [{ id: 30_001, sourceRate: 48_000, sourceFrames: 48_000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null }],
     loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [],
   };
@@ -50,6 +50,19 @@ function entryWork() {
         get(target, key, receiver) {
           if (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key)) visits++;
           return Reflect.get(target, key, receiver);
+        },
+      });
+    },
+    observeMembership<T>(entries: ReadonlySet<T>): ReadonlySet<T> {
+      return new Proxy(entries, {
+        get(target, key) {
+          const member: unknown = Reflect.get(target, key, target);
+          if (typeof member !== "function") return member;
+          return (...args: unknown[]) => {
+            // A lookup is constant work; starting a traversal is charged by its input size.
+            visits += key === "has" ? 1 : target.size;
+            return Reflect.apply(member, target, args);
+          };
         },
       });
     },
@@ -157,9 +170,10 @@ describe("dense playlist work budgets", () => {
 
     work.check("group pointer update entries", pointerEntryBudget, () => gesture.update(originTick + COLUMN_TICKS, originTrack + 1));
     const dragView = viewport(768, 384, 12 * 48, 8 * 64, 192, BAR_TICKS);
-    const dragLabelBudget = clips.length;
-    const labels = work.check("drag label candidates", dragLabelBudget, () => visibleClipLabels({
-      ...noPreview, clips: work.observe(clips), view: dragView, groupPreview: gesture.preview, previewMembers: gesture.memberIds,
+    const dragLabelBudget = 2 * clips.length; // At most one visit and one membership lookup per clip.
+    const labels = work.check("drag label candidates and membership", dragLabelBudget, () => visibleClipLabels({
+      ...noPreview, clips: work.observe(clips), view: dragView, groupPreview: gesture.preview,
+      previewMembers: work.observeMembership(gesture.memberIds),
     }));
     expect(labels.map(({ id, startTick, trackIndex }) => ({ id, startTick, trackIndex }))).toEqual(
       grid(11, 8, 16, 5).map(({ id, column, row }) => ({ id, startTick: 240 + (column + 1) * COLUMN_TICKS, trackIndex: row + 1 })),
