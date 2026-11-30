@@ -1,0 +1,9 @@
+:root {
+  --radius-step: 4px;
+  --radius-roll-note: 2px;
+  --radius-pill: 999px;
+  --radius-wave-marker: 4px;
+  --radius-fader-cap: 3px;
+  --radius-swing: 3px;
+  --radius-progress: 2px;
+}
