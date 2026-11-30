@@ -1,5 +1,6 @@
 import { FALLBACK, type Rgba } from "../rack/palette";
 import { GHOST_ALPHA, type RollPalette, type RollRenderer, type RollScene } from "./glRoll";
+import { drawNoteFocus } from "./view";
 import { FLAG_GHOST, FLAG_SELECTED, FLAG_SLIDE, INK_SHIFT, INSTANCE_STRIDE } from "./noteStore";
 
 // The piano roll on a 2D canvas, for when WebGL2 is not there: the same picture, drawing only
@@ -122,6 +123,10 @@ export function createCanvasRoll(canvas: HTMLCanvasElement): RollRenderer | null
         ctx.strokeStyle = css(p.select);
         ctx.lineWidth = 1;
         ctx.strokeRect(x + 0.5, top + 0.5, w - 1, h - 1);
+      }
+      if (s.focusedNote) {
+        ctx.fillStyle = css(p.focus);
+        drawNoteFocus(v, s.focusedNote, (x, y, w, h) => ctx.fillRect(x, y, w, h));
       }
     },
     dispose() {},
