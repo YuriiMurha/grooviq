@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readRollPalette } from "../roll/glRoll";
 import { FALLBACK, PALETTE_TOKENS, parseColor, readPalette } from "./palette";
 
 /** An element whose computed style answers from this map. */
@@ -14,7 +15,7 @@ function rootWith(tokens: Record<string, string>): Element {
 
 /** Every token the palette reads, set to something valid. */
 function allTokens(): Record<string, string> {
-  return Object.fromEntries(PALETTE_TOKENS.map((t) => [t, t.startsWith("--reg") ? "1px" : "#000000"]));
+  return Object.fromEntries(PALETTE_TOKENS.map((t) => [t, /^--(?:reg|radius)-/.test(t) ? "1px" : "#000000"]));
 }
 
 describe("palette", () => {
@@ -64,5 +65,24 @@ describe("palette", () => {
     expect(palette.offset).toEqual([1, 2]);
     // What was there is still read.
     expect(palette.inks[1]).toEqual([0, 0, 0, 1]);
+  });
+});
+
+describe("renderer radii", () => {
+  it.each([
+    [" 0px ", 0, 0],
+    ["0", 0, 0],
+    ["3.5px", 3.5, 3.5],
+    [".5px", 0.5, 0.5],
+    ["", 4, 2],
+    ["3", 4, 2],
+    ["-1px", 4, 2],
+    ["3em", 4, 2],
+    ["3px extra", 4, 2],
+    ["1e400px", 4, 2],
+  ])("resolves %j to a finite nonnegative length, with the legacy fallbacks", (value, step, note) => {
+    const root = rootWith({ ...allTokens(), "--radius-step": value, "--radius-roll-note": value });
+    expect(readPalette(root)).toMatchObject({ radius: step });
+    expect(readRollPalette(root)).toMatchObject({ radius: note });
   });
 });

@@ -5,6 +5,7 @@
 use crate::channel::ChannelNode;
 use crate::command::{Command, Msg, Trash, rebuilt_queue};
 use crate::graph::{Graph, MAX_LEAVING, ramp_len};
+use crate::insert_meter::{InsertMeter, InsertMeterTarget};
 use crate::live::{LiveShared, LiveSnapshot};
 use crate::mixer::{MASTER, MixerTrackId, memory::MixerMemory};
 use crate::mixer_meter::{MIXER_METER_MAX_TRACKS, MeterGraph, MixerMeter};
@@ -17,6 +18,7 @@ use crate::{EngineConfig, QUEUE_CAPACITY};
 use grooviq_dsp::sampler::SampleBuf;
 use rtrb::{Consumer, Producer};
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1002,6 +1004,45 @@ impl Controller {
             (self.sample_rate * 0.5) as u64,
             selected,
         )
+    }
+
+    /// Renews one visible insert lease for half a second of rendered audio. Use increasing
+    /// tokens across editor lifetimes and keep the target fixed for each token. Canceled and
+    /// superseded tokens cannot renew. Call off the audio thread.
+    ///
+    /// Only zero-processing-latency slots can produce a pair. Pending, retired or faulted
+    /// renders can return `None`. Displays must also expire a frame stamp if callbacks stall.
+    pub fn insert_meter(
+        &mut self,
+        target: InsertMeterTarget,
+        lease: NonZeroU64,
+    ) -> Option<InsertMeter> {
+        let mix = self.state.mix.routed()?;
+        let owned = mix.mixer.tracks.iter().any(|track| {
+            track.id == target.track
+                && track
+                    .inserts
+                    .iter()
+                    .any(|insert| insert.id == target.insert)
+        });
+        if !owned {
+            return None;
+        }
+        self.live.insert_meter.poll(
+            target,
+            lease,
+            MeterGraph {
+                revision: self.mix_revision,
+                epoch: self.graph_epoch,
+            },
+            self.live.frame_clock(),
+            (self.sample_rate * 0.5) as u64,
+        )
+    }
+
+    /// Cancels only the matching active editor lease.
+    pub fn cancel_insert_meter(&mut self, target: InsertMeterTarget, lease: NonZeroU64) {
+        self.live.insert_meter.cancel(target, lease);
     }
 
     /// The latest live state.

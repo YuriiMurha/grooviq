@@ -22,6 +22,7 @@ use super::{
     MixerTrackId, PdcBudget, PdcDelay, PdcPoint, SourceId, Tap, TrackArrival, plan_latency,
 };
 use crate::graph::ramp_len;
+use crate::insert_meter::{InsertCapture, InsertMeterTarget, InsertPeaks, stereo_peaks};
 use grooviq_dsp::{HostTransport, MAX_BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
@@ -1026,7 +1027,7 @@ impl PreparedMixer {
         if n == 0 {
             return Ok(RenderReport::default());
         }
-        Ok(self.run(transport, &Blocks(sources), out_l, out_r))
+        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None))
     }
 
     /// Allocates source buffers matching [`Self::source_order`] for [`Self::render_pulled`].
@@ -1057,6 +1058,20 @@ impl PreparedMixer {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) -> Result<RenderReport, RenderError> {
+        self.render_pulled_with_insert(transport, sources, out_l, out_r, None)
+    }
+
+    pub(crate) fn render_pulled_with_insert(
+        &mut self,
+        transport: &HostTransport,
+        sources: &SourceBuffers,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        mut capture: Option<&mut InsertCapture>,
+    ) -> Result<RenderReport, RenderError> {
+        if let Some(capture) = &mut capture {
+            capture.peaks = None;
+        }
         let n = transport.frames as usize;
         if n > self.max_frames {
             return Err(RenderError::TooManyFrames {
@@ -1090,7 +1105,21 @@ impl PreparedMixer {
         if n == 0 {
             return Ok(RenderReport::default());
         }
-        Ok(self.run(transport, &Pulled(sources, n), out_l, out_r))
+        Ok(self.run(transport, &Pulled(sources, n), out_l, out_r, capture))
+    }
+
+    fn insert_meter_slot(&self, target: InsertMeterTarget) -> Option<(usize, usize)> {
+        // Only the compensated kernel measures insert processing latency.
+        self.master_latency?;
+        let index = self
+            .track_nodes
+            .binary_search_by_key(&target.track, |&(id, _)| id)
+            .ok()?;
+        let node = self.track_nodes[index].1 as usize;
+        let slot = find(&self.keys, target.insert).ok()?;
+        let (start, end) = self.nodes[node].inserts;
+        ((start as usize..end as usize).contains(&slot) && self.inserts[slot].latency == 0)
+            .then_some((node, slot))
     }
 
     /// The validated render core shared by both source forms.
@@ -1100,7 +1129,11 @@ impl PreparedMixer {
         sources: &dyn SourceView,
         out_l: &mut [f32],
         out_r: &mut [f32],
+        mut capture: Option<&mut InsertCapture>,
     ) -> RenderReport {
+        let selected = capture
+            .as_ref()
+            .and_then(|capture| self.insert_meter_slot(capture.target));
         let n = transport.frames as usize;
         let mf = self.max_frames;
         let stride = 4 * mf;
@@ -1146,10 +1179,18 @@ impl PreparedMixer {
                 );
             }
             let chain = node.inserts.0 as usize..node.inserts.1 as usize;
+            let selected_slot = selected
+                .filter(|&(node, _)| node == k)
+                .map_or(usize::MAX, |(_, slot)| slot);
             let first_bypass = bypass_at;
             let mut hidden_wet_fault = false;
             for (offset, slot) in self.inserts[chain.clone()].iter_mut().enumerate() {
                 self.delays.apply(slot.delay, wl, wr);
+                let before = if chain.start + offset == selected_slot {
+                    stereo_peaks(wl, wr)
+                } else {
+                    None
+                };
                 let (d0, d1) = (slot.detector.0 as usize, slot.detector.1 as usize);
                 let sidechain = if d0 == d1 {
                     None
@@ -1194,6 +1235,12 @@ impl PreparedMixer {
                 } else {
                     slot.device.process(wl, wr, sidechain, &[]);
                 }
+                if let Some(before) = before
+                    && let Some(capture) = &mut capture
+                    && let Some(after) = stereo_peaks(wl, wr)
+                {
+                    capture.peaks = Some(InsertPeaks { before, after });
+                }
             }
             let block = &mut taps[k * stride..(k + 1) * stride];
             let (pre, post) = block.split_at_mut(2 * mf);
@@ -1212,6 +1259,11 @@ impl PreparedMixer {
                 .chain(post_r.iter())
                 .all(|x| x.is_finite());
             if hidden_wet_fault || !finite {
+                if selected_slot != usize::MAX
+                    && let Some(capture) = &mut capture
+                {
+                    capture.peaks = None;
+                }
                 pre_l.fill(0.0);
                 pre_r.fill(0.0);
                 post_l.fill(0.0);
@@ -1711,3 +1763,6 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
             .eq(old.iter().map(|gate| gate.id))
     })
 }
+
+#[cfg(test)]
+mod insert_meter_tests;

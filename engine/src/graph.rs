@@ -12,6 +12,7 @@
 
 use crate::BLOCK;
 use crate::channel::ChannelNode;
+use crate::insert_meter::InsertCapture;
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
@@ -563,7 +564,7 @@ impl Graph {
     }
 
     /// Renders one block into the master bus `l`/`r` (overwritten); `events` are sorted by
-    /// offset. Returns how many nodes the NaN guard silenced.
+    /// offset.
     /// Returns the guard hit count and whether this render filled the routed taps.
     // Keep the block renderer separate so the compiler can vectorize its finite-sample guard.
     #[inline(never)]
@@ -572,9 +573,10 @@ impl Graph {
         l: &mut [f32; BLOCK],
         r: &mut [f32; BLOCK],
         events: &[NoteEvent],
+        insert: Option<&mut InsertCapture>,
     ) -> (u32, bool) {
         if self.mix.is_some() {
-            return self.render_routed(l, r, events);
+            return self.render_routed(l, r, events, insert);
         }
         let mut silenced = 0;
         let (node_l, node_r) = (&mut self.node_l, &mut self.node_r);
@@ -636,6 +638,7 @@ impl Graph {
         l: &mut [f32; BLOCK],
         r: &mut [f32; BLOCK],
         events: &[NoteEvent],
+        insert: Option<&mut InsertCapture>,
     ) -> (u32, bool) {
         use crate::mixer::{SourceId, SystemSource};
         let Self {
@@ -705,7 +708,10 @@ impl Graph {
             }
         }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
-        match mix.kernel.render_pulled(&transport, &mix.sources, l, r) {
+        match mix
+            .kernel
+            .render_pulled_with_insert(&transport, &mix.sources, l, r, insert)
+        {
             Ok(report) => (silenced + report.silenced, report.frames as usize == BLOCK),
             Err(_) => {
                 l.fill(0.0);

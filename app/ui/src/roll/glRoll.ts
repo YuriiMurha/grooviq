@@ -1,5 +1,5 @@
 import { INSTANCE_STRIDE } from "./noteStore";
-import { FALLBACK, parseColor, type Rgba } from "../rack/palette";
+import { FALLBACK, parseColor, parseRadius, type Rgba } from "../rack/palette";
 import type { WireNote } from "../api/notes";
 import { drawNoteFocus, type RollView } from "./view";
 
@@ -9,7 +9,7 @@ import { drawNoteFocus, type RollView } from "./view";
 // playhead, selection box and keyboard focus. A drag moves the selected notes in the vertex shader
 // (`uDragDelta`, `uResizeDelta`), so the instance buffer is rebuilt only when the notes change.
 
-/** The roll's colours, from the theme's custom properties. */
+/** The roll's paint values, from the theme's custom properties. */
 export interface RollPalette {
   inks: Rgba[];
   /** The second inks: slide notes. */
@@ -26,6 +26,8 @@ export interface RollPalette {
   focus: Rgba;
   playhead: Rgba;
   box: Rgba;
+  /** The WebGL note corner radius in CSS pixels. */
+  radius: number;
 }
 
 const TOKENS = {
@@ -47,7 +49,8 @@ export function readRollPalette(root: Element): RollPalette {
   const colour = (token: string): Rgba => parseColor(style.getPropertyValue(token)) ?? [...FALLBACK];
   const named = Object.fromEntries(Object.entries(TOKENS).map(([k, t]) => [k, colour(t)])) as Record<keyof typeof TOKENS, Rgba>;
   const inks = (suffix: string) => [1, 2, 3, 4, 5, 6].map((n) => colour(`--ink-${n}${suffix}`));
-  return { inks: inks(""), inksB: inks("b"), ...named };
+  const radius = parseRadius(style.getPropertyValue("--radius-roll-note")) ?? 2;
+  return { inks: inks(""), inksB: inks("b"), ...named, radius };
 }
 
 /** Everything a frame needs besides the notes. */
@@ -81,8 +84,7 @@ export interface RollRenderer {
   dispose(): void;
 }
 
-/** Note corner radius and the selection ring, in CSS pixels. */
-const RADIUS = 2;
+/** Note selection ring, in CSS pixels. */
 const RING = 1.5;
 /** The fill of a note at velocity 0, as a share of its ink. */
 const QUIET = 0.45;
@@ -187,6 +189,7 @@ flat in float vGhost;
 flat in vec3 vInk;
 uniform vec4 uSelect;
 uniform float uDpr;
+uniform float uRadius;
 out vec4 o;
 float roundedBox(vec2 p, vec2 halfSize, float r) {
   vec2 q = abs(p) - halfSize + r;
@@ -194,7 +197,7 @@ float roundedBox(vec2 p, vec2 halfSize, float r) {
 }
 void main() {
   vec2 h = vSize * 0.5;
-  float d = roundedBox(vLocal - h, h, min(${RADIUS.toFixed(1)}, min(h.x, h.y)));
+  float d = roundedBox(vLocal - h, h, min(uRadius, min(h.x, h.y)));
   if (vSlide > 0.5) {
     // A slide note's right edge leans: from the top right corner in towards the bottom.
     float lean = min(vSize.y, vSize.x * 0.5);
@@ -262,7 +265,7 @@ export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | nu
   const rect = program(gl, RECT_VS, RECT_FS);
   if (!grid || !notes || !rect) return null;
   const ug = locations(gl, grid, ["uView", "uCanvas", "uDpr", "uTime", "uScale", "uRow", "uRowBlack", "uOutside", "uDim", "uLine", "uBeat", "uBar"] as const);
-  const un = locations(gl, notes, ["uView", "uSize", "uDragDelta", "uResizeDelta", "uMinLength", "uInks", "uOwn", "uSelect", "uDpr"] as const);
+  const un = locations(gl, notes, ["uView", "uSize", "uDragDelta", "uResizeDelta", "uMinLength", "uInks", "uOwn", "uSelect", "uDpr", "uRadius"] as const);
   const ur = locations(gl, rect, ["uRect", "uSize", "uColor"] as const);
 
   const quad = gl.createBuffer();
@@ -346,6 +349,7 @@ export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | nu
         gl.uniform1i(un.uOwn, Math.min(5, Math.max(0, s.ink)));
         gl.uniform4fv(un.uSelect, p.select);
         gl.uniform1f(un.uDpr, s.dpr);
+        gl.uniform1f(un.uRadius, p.radius);
         gl.bindVertexArray(noteVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       }

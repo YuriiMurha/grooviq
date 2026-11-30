@@ -704,18 +704,18 @@ mod tests {
             graph.set_initial_mix(Some(master_fader(&memory, 1.0)), 0);
             graph.set_tone(true, 437.0, -12.0);
             for _ in 0..5 {
-                assert_eq!(graph.render(&mut left, &mut right, &[]), (0, true));
+                assert_eq!(graph.render(&mut left, &mut right, &[], None), (0, true));
             }
             assert!(install(graph, 0, 0, 1, 0.25));
-            assert_eq!(graph.render(&mut left, &mut right, &[]), (0, true));
+            assert_eq!(graph.render(&mut left, &mut right, &[], None), (0, true));
         }
         assert!(!install(&mut edited, 0, 0, 2, 3.0));
         assert!(!install(&mut edited, 1, 1, 2, 4.0));
         assert_eq!(edited.mix_revision(), 1);
         for _ in 0..4 {
-            assert_eq!(edited.render(&mut left, &mut right, &[]), (0, true));
+            assert_eq!(edited.render(&mut left, &mut right, &[], None), (0, true));
             assert_eq!(
-                reference.render(&mut dry_left, &mut dry_right, &[]),
+                reference.render(&mut dry_left, &mut dry_right, &[], None),
                 (0, true)
             );
             assert_eq!(left, dry_left);
@@ -766,15 +766,15 @@ mod tests {
         for graph in [&mut graph, &mut reference] {
             graph.set_initial_mix(Some(master_fader(&memory, 1.0)), 0);
             graph.set_tone(true, 437.0, -12.0);
-            graph.render(&mut left, &mut right, &[]);
+            graph.render(&mut left, &mut right, &[], None);
             assert!(install(graph, 0, 0, 1, true));
-            graph.render(&mut left, &mut right, &[]);
+            graph.render(&mut left, &mut right, &[], None);
         }
         assert!(!install(&mut graph, 0, 0, 2, false));
         assert!(!install(&mut graph, 1, 1, 2, false));
         for _ in 0..4 {
-            graph.render(&mut left, &mut right, &[]);
-            reference.render(&mut expected_l, &mut expected_r, &[]);
+            graph.render(&mut left, &mut right, &[], None);
+            reference.render(&mut expected_l, &mut expected_r, &[], None);
             assert_eq!(left, expected_l);
             assert_eq!(right, expected_r);
         }
@@ -910,7 +910,7 @@ mod tests {
         };
         graph.install_mix(&mut install, 0);
         assert_eq!(install.installed_at, Some(0));
-        assert_eq!(graph.render(&mut left, &mut right, &[]), (0, true));
+        assert_eq!(graph.render(&mut left, &mut right, &[], None), (0, true));
         assert_eq!(
             right, [0.0; BLOCK],
             "latency change starts with a fresh dry history"

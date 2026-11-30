@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { PALETTE_TOKENS } from "../rack/palette";
-import { THEME_COLOR_TOKENS, themeTokenProblems } from "./contract";
+import { REQUIRED_THEME_TOKENS, themeTokenProblems } from "./contract";
 
 const valid = (name: string) => name.startsWith("--reg-") || name.startsWith("--radius-") ? "2px" : "#123456";
 
@@ -24,11 +24,12 @@ test.each(["", "auto", "2em", "NaN", "Infinity", "3px trailing"])("invalid canva
 });
 
 test("grid renderer token consumers are covered by the contract", () => {
-  const covered: readonly string[] = [...THEME_COLOR_TOKENS, "--reg-x", "--reg-y"];
-  expect(PALETTE_TOKENS.filter((token) => !covered.includes(token))).toEqual([]);
+  expect(PALETTE_TOKENS.filter((token) => !REQUIRED_THEME_TOKENS.includes(token))).toEqual([]);
 });
 
-test.each(["", "-4px", "auto", "1em"])("invalid radius %s is rejected", (radius) => {
-  expect(themeTokenProblems((name) => name === "--radius-m" ? radius : valid(name)))
-    .toEqual([{ token: "--radius-m", reason: "pixels" }]);
+test.each(["--radius-m", "--radius-step", "--radius-roll-note"])("%s rejects invalid lengths", (token) => {
+  for (const radius of ["", "-4px", "auto", "1em"]) {
+    expect(themeTokenProblems((name) => name === token ? radius : valid(name)))
+      .toEqual([{ token, reason: "pixels" }]);
+  }
 });

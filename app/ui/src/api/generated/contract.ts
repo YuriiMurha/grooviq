@@ -187,6 +187,7 @@ export type DeferredCommands = {
   midi_set_enabled: "MIDI";
   mixer_edit: "mixer";
   mixer_insert_detail: "mixer";
+  mixer_insert_meter: "mixer";
   mixer_meter: "mixer";
   mixer_view: "mixer";
   notes_edit: "notes";
