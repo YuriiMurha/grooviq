@@ -436,6 +436,7 @@ fn reserve_preparation(
     let peak = sum([peak, bypass_bound(&mix.mixer, bypass)?])?;
     let charge = memory.reserve(peak).map_err(|error| match error {
         ControlError::Rejected => mixer_budget_error(rate, largest),
+        ControlError::Full => mixer_memory_busy(rate, largest),
         other => other,
     })?;
     Ok((charge, payload))
@@ -532,11 +533,7 @@ fn preparation_bound(
 }
 
 fn mixer_budget_error(rate: f32, largest: Option<&str>) -> ControlError {
-    if let Some(kind) = insert_kinds()
-        .iter()
-        .copied()
-        .find(|&kind| Some(kind) == largest)
-    {
+    if let Some(kind) = registered_kind(largest) {
         ControlError::MixerBudget {
             rate_bits: rate.to_bits(),
             largest_insert: kind,
@@ -544,6 +541,17 @@ fn mixer_budget_error(rate: f32, largest: Option<&str>) -> ControlError {
     } else {
         ControlError::Rejected
     }
+}
+
+fn mixer_memory_busy(rate: f32, largest: Option<&str>) -> ControlError {
+    ControlError::MixerMemoryBusy {
+        rate_bits: rate.to_bits(),
+        largest_insert: registered_kind(largest),
+    }
+}
+
+fn registered_kind(kind: Option<&str>) -> Option<&'static str> {
+    insert_kinds().iter().copied().find(|&id| Some(id) == kind)
 }
 
 fn sum(values: impl IntoIterator<Item = u64>) -> Result<u64, ControlError> {
@@ -573,6 +581,7 @@ pub(crate) struct MixChanges {
 pub(crate) fn plan(
     old: &MixSetup,
     new: &MixSetup,
+    rate: f32,
     memory: &MixerMemory,
 ) -> Result<MixChanges, ControlError> {
     let (Some(old), Some(new)) = (old.routed(), new.routed()) else {
@@ -583,12 +592,16 @@ pub(crate) fn plan(
         let spec = grooviq_dsp::param_spec(&d.kind).ok_or(ControlError::Rejected)?;
         total.checked_add(spec.len()).ok_or(ControlError::Rejected)
     })?;
-    let mut charge = memory.reserve(sum([
+    let bytes = sum([
         old.normalized_bytes()?,
         new.normalized_bytes()?,
         product(inserts as u64, size_of::<InsertId>() as u64)?,
         product(max_params as u64, size_of::<ParamDelta>() as u64)?,
-    ])?)?;
+    ])?;
+    let mut charge = memory.reserve(bytes).map_err(|error| match error {
+        ControlError::Full => mixer_memory_busy(rate, None),
+        other => other,
+    })?;
     let (old_devices, _) = old.checked()?;
     let (new_devices, _) = new.checked()?;
     let mut transfers = Vec::with_capacity(inserts);
@@ -1006,7 +1019,7 @@ mod tests {
             base: 0,
             revision: 1,
             live: Some(candidate),
-            changes: plan(&before, &after, &memory).unwrap(),
+            changes: plan(&before, &after, FADER_RATE, &memory).unwrap(),
             installed: false,
         };
         graph.install_mix(&mut install);

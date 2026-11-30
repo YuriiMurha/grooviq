@@ -52,6 +52,11 @@ pub enum ControlError {
         rate_bits: u32,
         largest_insert: &'static str,
     },
+    /// Preparation would exceed the shared allowance while other mixes still own memory.
+    MixerMemoryBusy {
+        rate_bits: u32,
+        largest_insert: Option<&'static str>,
+    },
     /// Fixed-second audio exceeds the admitted overlap budget.
     AudioVoiceLimit,
     /// The queue had no room.
@@ -76,6 +81,13 @@ impl std::fmt::Display for ControlError {
             Self::AudioVoiceLimit => "audio needs more than 256 simultaneous instances at 400 BPM; shorten trims, remove overlaps or lengthen the loop",
             Self::MixerBudget { rate_bits, largest_insert } => {
                 return write!(f, "mixer exceeds its memory limit at {} Hz (largest insert: {largest_insert})", f32::from_bits(*rate_bits));
+            }
+            Self::MixerMemoryBusy { rate_bits, largest_insert } => {
+                write!(f, "mixer memory is busy at {} Hz", f32::from_bits(*rate_bits))?;
+                if let Some(kind) = largest_insert {
+                    write!(f, " (largest insert: {kind})")?;
+                }
+                return Ok(());
             }
             Self::Rejected => "a value is out of range or not a number",
             Self::BuildFailed => "the sound engine could not build the project",
@@ -102,7 +114,6 @@ impl std::fmt::Display for ReconfigureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InsertRate(error) => error.fmt(f),
-            Self::MixRefused(ControlError::Full) => f.write_str("routed mixer memory is busy"),
             Self::MixRefused(error) => write!(
                 f,
                 "mixer preparation at the new output rate failed: {error}"
@@ -553,9 +564,8 @@ impl Controller {
     /// here (devices constructed and set, buffers reserved) and installed at the next block
     /// boundary as one queue message. An insert that keeps its ID, kind, seed and latency
     /// keeps its live device and only receives the parameters that changed.
-    /// Refused as a whole (`Rejected` for an invalid mix, `BuildFailed` if a device panics,
-    /// `Full` when the command queue or shared mixer allowance is occupied): then nothing
-    /// changes. Returns the new revision.
+    /// Invalid mixes, failed builds and exhausted queue or mixer budgets are refused as a
+    /// whole. Returns the new revision.
     pub fn set_mix(&mut self, mix: crate::mixer::MixSetup) -> Result<u64, ControlError> {
         use crate::mixer::live;
         mix.covers(&self.state.channels, &self.state.song)?;
@@ -565,7 +575,7 @@ impl Controller {
             live::prepare(&mix, rate, aliases, &self.mixer_memory)
         }))
         .map_err(|_| ControlError::BuildFailed)??;
-        let changes = live::plan(&self.state.mix, &mix, &self.mixer_memory)?;
+        let changes = live::plan(&self.state.mix, &mix, rate, &self.mixer_memory)?;
         let revision = self.mix_revision + 1;
         self.push(Msg::SetMix(Box::new(live::MixInstall {
             generation: self.generation,
@@ -690,7 +700,7 @@ impl Controller {
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let (adds, prepared) = built;
-        let changes = live::plan(&self.state.mix, &mix, &self.mixer_memory)?;
+        let changes = live::plan(&self.state.mix, &mix, rate, &self.mixer_memory)?;
         let revision = self.mix_revision + 1;
         let transaction = crate::command::SourceTransaction {
             removes: remove,
@@ -1109,7 +1119,7 @@ impl Controller {
                 // Queue and mixer memory backpressure can clear when the callback hands
                 // back its owned payloads. It does not spend the panic retry budget.
                 match self.try_build_graph() {
-                    Err(ControlError::Full) => {}
+                    Err(ControlError::Full | ControlError::MixerMemoryBusy { .. }) => {}
                     result => {
                         self.attempts += 1;
                         self.retry_at =

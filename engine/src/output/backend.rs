@@ -1043,7 +1043,7 @@ mod tests {
                 ..crate::EngineState::default()
             },
         );
-        c.set_mixer_memory_limit(4_800_000);
+        c.set_mixer_memory_limit(20_000_000);
         c.send(Command::TestTone {
             on: true,
             hz: 440.0,
@@ -1083,7 +1083,8 @@ mod tests {
         *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
         assert!(
             matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, error }]
-                if output == &new && error.contains("delay") && error.contains("384000"))
+                if output == &new && error.contains("memory is busy")
+                    && error.contains("delay") && error.contains("384000"))
         );
         assert_eq!(lock(&shared.seen).current.as_ref(), Some(&old));
         {
