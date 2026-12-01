@@ -82,6 +82,62 @@ fn stage_preserves_active_jobs_until_exact_acceptance() {
 }
 
 #[test]
+fn staged_jobs_receive_old_state_after_the_claim_ends_and_before_activation() {
+    let config = staged_config(1);
+    let schedule = |count| Schedule::build(count, &[], &config).unwrap();
+    let mut pool = WorkerPool::start(config.clone()).unwrap();
+    let mut runner = pool.take_staged_runner(slots(2)).unwrap();
+    let gate = Arc::new(Gate::traced(Instant::now()));
+    let mut old_jobs = jobs();
+    old_jobs.gate = Some(gate.clone());
+    let old_calls = old_jobs.calls.clone();
+    old_calls[0].store(7, Ordering::Relaxed);
+    let old_id = activate(&mut runner, pool.stage(schedule(2), old_jobs).unwrap());
+
+    let next_jobs = jobs();
+    let next_calls = next_jobs.calls.clone();
+    next_calls[0].store(19, Ordering::Relaxed);
+    let mut next = pool.stage(schedule(1), next_jobs).unwrap();
+    let next_id = next.id();
+    assert!(runner.admitted(next_id).is_none());
+
+    let mut pin = claim_late_job(&mut runner, old_id, &gate);
+    assert!(pin.jobs_mut().is_none());
+    assert!(Arc::ptr_eq(&next.jobs_mut().calls, &next_calls));
+    assert_eq!(next_calls[0].load(Ordering::Relaxed), 19);
+    assert!(pool.reclaim(next_id).is_none());
+    drop(pin);
+    assert!(runner.admitted(next_id).is_none());
+
+    let mut pin = runner.admitted(old_id).unwrap();
+    gate.release();
+    wait_for_with_trace(
+        || pin.pin.state().done[1].load(Ordering::Acquire),
+        gate.trace.as_ref(),
+    );
+    let old = pin.jobs_mut().expect("the worker has released its borrow");
+    std::mem::swap(&mut old.calls, &mut next.jobs_mut().calls);
+    drop(pin);
+
+    assert!(runner.admitted(next_id).is_none());
+    assert!(Arc::ptr_eq(
+        &runner.admitted(old_id).unwrap().jobs().calls,
+        &next_calls
+    ));
+    assert_eq!(activate(&mut runner, next), next_id);
+    assert!(runner.admitted(old_id).is_none());
+    let mut pin = runner.admitted(next_id).unwrap();
+    assert!(Arc::ptr_eq(&pin.jobs().calls, &old_calls));
+    assert!(matches!(
+        pin.run_block(Mode::Serial, Duration::ZERO),
+        BlockOutcome::Complete
+    ));
+    assert_eq!(old_calls[0].load(Ordering::Relaxed), 8);
+    assert_eq!(old_calls[1].load(Ordering::Relaxed), 1);
+    assert_eq!(next_calls[0].load(Ordering::Relaxed), 19);
+}
+
+#[test]
 fn foreign_and_old_tokens_return_to_control_without_regressing_publication() {
     let config = staged_config(0);
     let schedule = || Schedule::build(0, &[], &config).unwrap();
@@ -207,9 +263,12 @@ fn shutdown_waits_for_callback_pin_and_worker_then_rejects_publication() {
         .stage(Schedule::build(2, &[], &config).unwrap(), old_jobs)
         .unwrap();
     let old_id = activate(&mut runner, old);
-    let next = pool
-        .stage(Schedule::build(1, &[], &config).unwrap(), jobs())
+    let next_jobs = jobs();
+    let next_calls = next_jobs.calls.clone();
+    let mut next = pool
+        .stage(Schedule::build(1, &[], &config).unwrap(), next_jobs)
         .unwrap();
+    let unpublished_jobs = next.jobs_mut();
     let shared = pool.shared.clone();
     let pin = claim_late_job(&mut runner, old_id, &gate);
 
@@ -230,8 +289,12 @@ fn shutdown_waits_for_callback_pin_and_worker_then_rejects_publication() {
     });
     assert_eq!(Arc::strong_count(&calls), 1);
     assert_eq!(calls[1].load(Ordering::Relaxed), 1);
+    unpublished_jobs.calls[0].store(23, Ordering::Relaxed);
     let next_id = next.id();
-    assert_eq!(runner.activate(next).unwrap_err().id(), next_id);
+    let mut refused = runner.activate(next).unwrap_err();
+    assert_eq!(refused.id(), next_id);
+    assert!(Arc::ptr_eq(&refused.jobs_mut().calls, &next_calls));
+    assert_eq!(next_calls[0].load(Ordering::Relaxed), 23);
     assert!(runner.admitted(next_id).is_none());
     assert!(!runner.deactivate());
 }

@@ -31,18 +31,22 @@ fn staged_worker_publication_is_realtime() {
     }
 
     let older = pool.stage(schedule(), Payload(1)).unwrap();
-    let current = pool.stage(schedule(), Payload(2)).unwrap();
+    let mut current = pool.stage(schedule(), Payload(2)).unwrap();
     let foreign = foreign_pool.stage(schedule(), Payload(3)).unwrap();
     let closed = pool.stage(schedule(), Payload(4)).unwrap();
     let (older_id, current_id, foreign_id, closed_id) =
         (older.id(), current.id(), foreign.id(), closed.id());
 
-    assert_eq!(realtime(|| runner.activate(current)).unwrap(), current_id);
+    let activated = realtime(|| {
+        current.jobs_mut().0 = 5;
+        runner.activate(current)
+    });
+    assert_eq!(activated.unwrap(), current_id);
     let older = realtime(|| runner.activate(older)).unwrap_err();
     let foreign = realtime(|| runner.activate(foreign)).unwrap_err();
     assert_eq!(older.id(), older_id);
     assert_eq!(foreign.id(), foreign_id);
-    assert_eq!(runner.admitted(current_id).unwrap().jobs().0, 2);
+    assert_eq!(runner.admitted(current_id).unwrap().jobs().0, 5);
     let (_, older) = pool.discard_staged(older).unwrap();
     let (_, foreign) = foreign_pool.discard_staged(foreign).unwrap();
     assert_eq!((older.0, foreign.0), (1, 3));
@@ -51,7 +55,7 @@ fn staged_worker_publication_is_realtime() {
     assert!(realtime(|| runner.deactivate()));
     assert!(runner.admitted(current_id).is_none());
     let (_, retired) = pool.reclaim(current_id).unwrap();
-    assert_eq!(retired.0, 2);
+    assert_eq!(retired.0, 5);
     pool.shutdown();
     let closed = realtime(|| runner.activate(closed)).unwrap_err();
     assert_eq!(closed.id(), closed_id);

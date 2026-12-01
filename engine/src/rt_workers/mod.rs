@@ -139,6 +139,19 @@ impl<J: Jobs> StagedGeneration<J> {
     pub fn id(&self) -> Generation {
         self.state.id
     }
+
+    /// Edit the unpublished jobs. Activation eligibility is checked separately.
+    /// Before moving state out of the selected generation, validate the exact revision,
+    /// pool identity and token order. Keep the pool owner alive and serialize shutdown
+    /// with the transfer and activation. Hold the old `Admitted` pin and obtain its
+    /// `jobs_mut()` before transferring. Complete the transfer without unwinding,
+    /// then release the pin and activate before rendering another block.
+    pub fn jobs_mut(&mut self) -> &mut J {
+        // SAFETY: This unique token has never been published. The registry cannot
+        // reclaim while the token holds its Arc, and shutdown can only drop its own Arc.
+        // Activation and cancellation both consume the token, which this borrow prevents.
+        unsafe { &mut *self.state.jobs.get() }
+    }
 }
 
 impl<J: Jobs> fmt::Debug for StagedGeneration<J> {
@@ -227,8 +240,9 @@ struct GenerationState<J> {
     cancelled: AtomicBool,
 }
 
-// SAFETY: only the unique BlockRunner accesses block state. Workers access jobs through
-// the Jobs contract, and use only atomics for the completion and lifetime handoffs.
+// SAFETY: Only the unique BlockRunner accesses block state. The live staged token can
+// borrow unpublished jobs exclusively. After publication, access is through the runner's
+// pin and the Jobs contract, with atomic handoffs for completion and lifetime.
 unsafe impl<J: Jobs> Sync for GenerationState<J> {}
 
 struct Shared<J> {
