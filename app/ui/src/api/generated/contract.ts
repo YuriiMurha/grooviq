@@ -11,6 +11,90 @@ export const IPC_LIMITS = {
   exportTailSeconds: 10,
 } as const;
 
+export type ArrangementCurve = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number, clip: number, points: Array<AutomationPoint>, };
+
+export type ArrangementEdit = { "kind": "createTrack", name: string, color: number, } | { "kind": "setTrack", track: number, name: string, color: number, mute: boolean, } | { "kind": "deleteTrack", track: number, } | { "kind": "createClip", track: number, name: string,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+ */
+startTick: number, muted: boolean, content: ClipContent, } | { "kind": "createClipOnCreatedTrack",
+/**
+ * JSON range: 0 through 99,999; indexes an earlier operation in the bounded batch.
+ */
+trackOperation: number, name: string,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+ */
+startTick: number, muted: boolean, content: ClipContent, } | { "kind": "move", clip: number, track: number,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+ */
+startTick: number, } | { "kind": "copy", clip: number, track: number,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+ */
+startTick: number, } | { "kind": "slice", clip: number,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted cut.
+ */
+tick: number,
+/**
+ * JSON range: null for musical cuts, or below the trimmed frame count.
+ */
+audioFirstFrames: number | null, } | { "kind": "resize", clip: number,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+ */
+startTick: number, content: ClipContent, } | { "kind": "setClip", clip: number, name: string, muted: boolean, } | { "kind": "setAutomationPoints", clip: number, points: Array<AutomationPoint>, } | { "kind": "setAutomationClip", clip: number, target: AutomationTarget, priority: number, } | { "kind": "deleteClip", clip: number, } | { "kind": "makeUnique", clip: number, } | { "kind": "deleteAudioAsset", asset: number, } | { "kind": "createPattern", name: string, } | { "kind": "setLoop", region: LoopRegion | null, };
+
+export type ArrangementPage = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number,
+/**
+ * JSON range: 0 through 2^53 - 1 for a caller's page offset, echoed even past the end.
+ */
+offset: number,
+/**
+ * JSON range: 0 through MAX_CLIPS (100,000).
+ */
+total: number, clips: Array<ClipSummary>, tracks: Array<PlaylistTrack>, audioAssets: Array<AudioAsset>, loopRegion: LoopRegion | null, playMode: PlayMode, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
+
+export type ArrangementReply = { status: ArrangementStatus,
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number,
+/**
+ * JSON range: null or an issued request in 1 through 2^53 - 1.
+ */
+request: number | null, createdIds: Array<number>, changed: boolean, reload: boolean, message: string | null, warnings: Array<string>, };
+
+export type ArrangementStatus = "applied" | "refused";
+
+export type AudioAsset = { id: number, sample: SampleRef, sourceRate: number,
+/**
+ * JSON range: 1 through source_rate × MAX_SAMPLE_SECONDS (at most 230,400,000).
+ */
+sourceFrames: number, originalTempo: number | null, originalKey: ProjectKey | null, };
+
 export type AudioEvent = {
 /**
  * JSON range: 1 through 2^53 - 1 log entries in a single launch.
@@ -20,6 +104,14 @@ id: number, kind: AudioEventKind, output?: OutputDto, message: string, };
 export type AudioEventKind = "opened" | "switched" | "guard-stopped" | "lost" | "no-device" | "open-failed" | "restarted" | "recovery-stopped" | "recovery-failed" | "recovery-reset" | "silenced";
 
 export type AudioSettings = { output: string, guard: boolean, };
+
+export type AutomationPoint = {
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for admitted points.
+ */
+tick: number, value: number, mode: SegmentMode, };
+
+export type AutomationTarget = { "type": "channelVolume", channel: number, } | { "type": "channelPan", channel: number, } | { "type": "instrumentParam", channel: number, instrument: string, param: string, };
 
 export type AutosaveStatus = {
 /**
@@ -77,6 +169,68 @@ choke: number,
  */
 roll: boolean, };
 
+export type ClipContent = { "type": "pattern", pattern: number, offsetTick: number,
+/**
+ * JSON range: 1 through MAX_SONG_TICKS for admitted clips.
+ */
+lengthTicks: number, } | { "type": "audio", asset: number,
+/**
+ * JSON range: 0 through the asset frame count (at most 230,400,000).
+ */
+sourceStart: number,
+/**
+ * JSON range: 1 through the asset frame count (at most 230,400,000).
+ */
+sourceEnd: number, gain: number, reverse: boolean,
+/**
+ * JSON range: 0 through the trimmed frame count.
+ */
+fadeIn: number,
+/**
+ * JSON range: 0 through the trimmed frame count.
+ */
+fadeOut: number, } | { "type": "automation", target: AutomationTarget, priority: number, offsetTick: number,
+/**
+ * JSON range: 1 through MAX_SONG_TICKS for admitted clips.
+ */
+lengthTicks: number, points: Array<AutomationPoint>, sourceId?: never, };
+
+export type ClipSummary = { id: number, track: number, name: string,
+/**
+ * JSON range: 0 through MAX_SONG_TICKS - 1.
+ */
+startTick: number, muted: boolean, content: ClipSummaryContent, };
+
+export type ClipSummaryContent = { "type": "pattern", pattern: number, offsetTick: number,
+/**
+ * JSON range: 1 through MAX_SONG_TICKS.
+ */
+lengthTicks: number, } | { "type": "audio", asset: number,
+/**
+ * JSON range: 0 through the asset frame count (at most 230,400,000).
+ */
+sourceStart: number,
+/**
+ * JSON range: 1 through the asset frame count (at most 230,400,000).
+ */
+sourceEnd: number, gain: number, reverse: boolean,
+/**
+ * JSON range: 0 through the trimmed frame count.
+ */
+fadeIn: number,
+/**
+ * JSON range: 0 through the trimmed frame count.
+ */
+fadeOut: number, } | { "type": "automation", target: AutomationTarget, priority: number, offsetTick: number,
+/**
+ * JSON range: 1 through MAX_SONG_TICKS.
+ */
+lengthTicks: number,
+/**
+ * JSON range: 0 through MAX_AUTOMATION_POINTS (16,384).
+ */
+pointCount: number, sourceId?: number, };
+
 export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
 
 export type ExportFormat = "pcm24" | "float32";
@@ -104,6 +258,8 @@ peakDb: number,
  */
 clipped: number, };
 
+export type HistoryEffect = { "kind": "arrangement" } | { "kind": "samplerTrim", channel: number, } | { "kind": "notes", pattern: number, } | { "kind": "empty" };
+
 export type Level = "info" | "warn" | "error";
 
 export type LiveEndpoint = { port: number, token: string, };
@@ -119,6 +275,18 @@ id: number,
  * JSON range: 0 through 2^53 - 1 Unix milliseconds; current system clocks fit.
  */
 atMs: number, level: Level, message: string, };
+
+export type LoopRegion = {
+/**
+ * JSON range: 0 through MAX_SONG_TICKS for admitted loops.
+ */
+startTick: number,
+/**
+ * JSON range: 1 through MAX_SONG_TICKS for admitted loops.
+ */
+endTick: number, enabled: boolean, };
+
+export type MediaRequestId = number;
 
 export type MidiInputView = { id: string, name: string, enabled: boolean, };
 
@@ -238,6 +406,28 @@ revision: number,
  */
 arrangementRevision: number, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
 
+export type PlayMode = "pattern" | "song";
+
+export type PlaylistTrack = { id: number, name: string, color: number, mute: boolean, };
+
+export type ProjectHistoryReply = { "status": "applied",
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number, effect: HistoryEffect, } | { "status": "refused",
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number, message: string, reload: true, };
+
 export type ProjectKey = {
 /**
  * 0..=11, 0 = C.
@@ -321,6 +511,19 @@ export type RefusalReason = "projectReplaced" | "staleRevision" | "unknownPatter
 
 export type SampleNameBasis = "availableFile" | "storedReference";
 
+export type SampleRef = {
+/**
+ * The original file, for display and relinking.
+ */
+path: string,
+/**
+ * The sample's entry in the project file (`samples/<n>-<file name>`); `None` while the
+ * channel's sample is missing.
+ */
+file: string | null, };
+
+export type SegmentMode = "linear" | "hold";
+
 export type TimeSignature = {
 /**
  * 1..=16.
@@ -340,8 +543,19 @@ export type TrimView = { stamp: string, start: number, end: number,
 frames: number | null, undo: string | null, };
 
 export type CommandMap = {
+  arrangement_curve: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; clip: number }; reply: ArrangementCurve };
+  arrangement_edit: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; editsJson: string }; reply: ArrangementReply };
+  arrangement_history: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; undo: boolean }; reply: ProjectHistoryReply };
+  arrangement_loop: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; region?: LoopRegion | null }; reply: ArrangementReply };
+  arrangement_mode: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; mode: PlayMode }; reply: ArrangementReply };
+  arrangement_seek: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; /** JSON range: 0 through 2^53 - 1 for a JS seek; engine applies song bounds. */ tick: number }; reply: ArrangementReply };
+  arrangement_view: { args: { /** JSON range: 0 through 2^53 - 1 for a JS page offset. */ offset: number; /** JSON range: 1 through 1,024 clips per page. */ limit: number }; reply: ArrangementPage };
+  audio_cancel: { args: { /** JSON range: 1 through 2^53 - 1 for an issued request. */ request: number }; reply: boolean };
+  audio_cancel_ticket: { args: { /** JSON range: 1 through 2^53 - 1 for a valid media ticket. */ ticket: number }; reply: boolean };
+  audio_import: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; track: number; /** JSON range: 0 through MAX_SONG_TICKS - 1 for an admitted import. */ startTick: number; name: string; path: string; /** JSON range: 1 through 2^53 - 1 for a valid media ticket. */ ticket: number }; reply: ArrangementReply };
   audio_log: { args: undefined; reply: Array<LogEntry> };
   audio_outputs: { args: undefined; reply: Array<OutputDto> };
+  audio_relink: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; asset: number; path: string; /** JSON range: 1 through 2^53 - 1 for a valid media ticket. */ ticket: number }; reply: ArrangementReply };
   audio_select: { args: { id: string }; reply: null };
   audio_set_guard: { args: { on: boolean }; reply: null };
   audio_settings: { args: undefined; reply: AudioSettings };
@@ -386,18 +600,7 @@ export type CommandMap = {
 
 export type DeferredCommands = {
   app_exit: "shell";
-  arrangement_curve: "arrangement";
-  arrangement_edit: "arrangement";
-  arrangement_history: "arrangement";
-  arrangement_loop: "arrangement";
-  arrangement_mode: "arrangement";
-  arrangement_seek: "arrangement";
-  arrangement_view: "arrangement";
   arrangement_waveform: "binary";
-  audio_cancel: "arrangement";
-  audio_cancel_ticket: "arrangement";
-  audio_import: "arrangement";
-  audio_relink: "arrangement";
   channel_waveform: "binary";
   edit_history_enabled: "shell";
   mixer_edit: "mixer";

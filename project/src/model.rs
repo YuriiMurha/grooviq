@@ -211,6 +211,7 @@ mod instrument_kind {
 
 /// Where a channel's sample came from, and where the file keeps a copy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SampleRef {
     /// The original file, for display and relinking.

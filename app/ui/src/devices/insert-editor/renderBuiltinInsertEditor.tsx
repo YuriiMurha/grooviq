@@ -5,6 +5,7 @@ import { CHARACTER_DELAY_EFFECT_ID } from "../character-delay/characterDelayPara
 import { DrumShaperEditor } from "../drum-shaper/DrumShaperEditor";
 import { FattenerEditor } from "../fattener/FattenerEditor";
 import { LofiColourEditor } from "../lofi-colour/LofiColourEditor";
+import { MultibandInsertEditor } from "../multiband-compressor/MultibandInsertEditor";
 
 export function renderBuiltinInsertEditor(
   editor: MixerPanelInsertEditor,
@@ -21,6 +22,8 @@ export function renderBuiltinInsertEditor(
       return <LofiColourEditor key={key} editor={editor} trackName={context.trackName} />;
     case CHARACTER_DELAY_EFFECT_ID:
       return <MountedCharacterDelay key={key} editor={editor} {...context} />;
+    case "ott":
+      return <MultibandInsertEditor key={key} editor={editor} trackName={context.trackName} sampleRate={context.sampleRate} />;
     default:
       return null;
   }

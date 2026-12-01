@@ -13,7 +13,7 @@
 use crate::BLOCK;
 use crate::channel::ChannelNode;
 use crate::insert_meter::InsertCapture;
-use crate::mixer::live::{InsertRemoval, RemovalTicket};
+use crate::mixer::live::{MixTransition, TransitionTicket};
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
@@ -66,7 +66,7 @@ pub(crate) struct Graph {
     /// `None`: LegacyDirect. Otherwise every source is pulled once per block into its keyed
     /// buffer and the prepared mixer renders the master.
     mix: Option<Box<crate::mixer::live::LiveMix>>,
-    insert_removal: Option<Box<InsertRemoval>>,
+    mix_transition: Option<Box<MixTransition>>,
     /// The controller's revision of the mix this graph runs.
     mix_revision: u64,
     /// Which controller build made this graph; fade routes recorded before it retire with it.
@@ -105,7 +105,7 @@ impl Graph {
             node_l: [0.0; BLOCK],
             node_r: [0.0; BLOCK],
             mix: None,
-            insert_removal: None,
+            mix_transition: None,
             mix_revision: 0,
             epoch: 0,
         }
@@ -150,11 +150,11 @@ impl Graph {
 
     fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
-            new.adopt(old, &install.changes, install.removal.as_deref());
-            if let Some(owner) = &mut install.removal {
-                debug_assert!(self.insert_removal.is_none());
+            new.adopt(old, &install.changes, install.transition.as_deref_mut());
+            if let Some(owner) = &mut install.transition {
+                debug_assert!(self.mix_transition.is_none());
                 std::mem::swap(&mut owner.outgoing, &mut self.mix);
-                std::mem::swap(&mut self.insert_removal, &mut install.removal);
+                std::mem::swap(&mut self.mix_transition, &mut install.transition);
             }
         }
         std::mem::swap(&mut self.mix, &mut install.live);
@@ -162,23 +162,23 @@ impl Graph {
         install.installed_at = Some(at);
     }
 
-    pub(crate) fn removal_ticket(&self) -> Option<RemovalTicket> {
-        self.insert_removal.as_ref().map(|owner| owner.ticket)
+    pub(crate) fn transition_ticket(&self) -> Option<TransitionTicket> {
+        self.mix_transition.as_ref().map(|owner| owner.ticket)
     }
 
-    pub(crate) fn stop_insert_removal(&mut self) {
-        if let Some(owner) = &mut self.insert_removal {
+    pub(crate) fn stop_mix_transition(&mut self) {
+        if let Some(owner) = &mut self.mix_transition {
             owner.stop();
         }
     }
 
-    pub(crate) fn take_departed_insert(&mut self) -> Option<Box<InsertRemoval>> {
+    pub(crate) fn take_finished_transition(&mut self) -> Option<Box<MixTransition>> {
         if self
-            .insert_removal
+            .mix_transition
             .as_ref()
             .is_some_and(|owner| owner.done())
         {
-            self.insert_removal.take()
+            self.mix_transition.take()
         } else {
             None
         }
@@ -215,7 +215,7 @@ impl Graph {
     /// A routed mix also clears its insert tails (delay lines, reverbs) at once: all sound
     /// off includes what the mixer still rings with. Seek, stop and loops keep the tails.
     pub(crate) fn all_sound_off(&mut self) {
-        self.stop_insert_removal();
+        self.stop_mix_transition();
         self.tone.switch_off();
         self.synth.fade_out();
         for channel in &mut self.channels {
@@ -682,7 +682,7 @@ impl Graph {
             node_r,
             host,
             mix,
-            insert_removal,
+            mix_transition,
             ..
         } = self;
         let Some(mix) = mix.as_mut() else {
@@ -740,13 +740,13 @@ impl Graph {
             }
         }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
-        match mix.kernel.render_pulled_with_removal(
+        match mix.kernel.render_pulled_with_transition(
             &transport,
             &mix.sources,
             l,
             r,
             insert,
-            insert_removal.as_deref_mut(),
+            mix_transition.as_deref_mut(),
         ) {
             Ok(report) => (silenced + report.silenced, report.frames as usize == BLOCK),
             Err(_) => {

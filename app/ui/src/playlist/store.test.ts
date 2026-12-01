@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { IPC_LIMITS } from "../api/generated/contract";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementStamp } from "../api/arrangement";
 import type { ProjectView } from "../api/project";
 import type { PatternsView } from "../api/patterns";
@@ -125,11 +126,11 @@ describe("playlist intent and native publication in the existing Session lane", 
     expect(r.effects).not.toContain("native-edit");
   });
 
-  it.each(["generation", "arrangementRevision", "zeroSteps", "missingSource"] as const)("rejects %s source metadata before publishing editable clips", async kind => {
+  it.each(["generation", "arrangementRevision", "zeroSteps", "tooManySteps", "missingSource"] as const)("rejects %s source metadata before publishing editable clips", async kind => {
     const r = rig(); r.replaceSnapshot(page(0, 1, [12]));
     r.sources(async () => ({ generation: kind === "generation" ? 3 : 2,
       arrangementRevision: kind === "arrangementRevision" ? 10 : 9,
-      patterns: kind === "missingSource" ? [] : [{ id: 7, name: "Clip source", revision: 1, steps: kind === "zeroSteps" ? 0 : 16 }] }));
+      patterns: kind === "missingSource" ? [] : [{ id: 7, name: "Clip source", revision: 1, steps: kind === "zeroSteps" ? 0 : kind === "tooManySteps" ? IPC_LIMITS.maxSteps + 1 : 16 }] }));
     expect(await r.controller.reload()).toBe(false);
     expect(r.controller.state.snapshot).toBeNull();
     expect(r.controller.state.requiresRefresh).toBe(false);

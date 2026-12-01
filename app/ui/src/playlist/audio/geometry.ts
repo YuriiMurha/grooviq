@@ -1,3 +1,4 @@
+import { IPC_LIMITS } from "../../api/generated/contract";
 import type { AudioContent } from "../../api/arrangement";
 import { integer, MAX_SONG_TICKS } from "../geometry";
 
@@ -8,7 +9,7 @@ function tempoAndRate(sourceRate: number, bpm: number): number {
   integer(sourceRate, "source rate", 8000, 384000);
   // Project.bpm and the native tempo DTO are f32; do not round intermediate maths.
   const tempo = Math.fround(bpm);
-  if (!Number.isFinite(tempo) || tempo < 20 || tempo > 400) throw new RangeError("Invalid tempo");
+  if (!Number.isFinite(tempo) || tempo < IPC_LIMITS.bpmMin || tempo > IPC_LIMITS.bpmMax) throw new RangeError("Invalid tempo");
   return tempo;
 }
 function validate(content: Readonly<AudioContent>): number {

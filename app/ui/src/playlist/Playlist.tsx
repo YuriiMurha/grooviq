@@ -13,7 +13,7 @@ import { AudioClipInspector } from "./audio/AudioClipInspector";
 import { useAudioDrop } from "./audio/useAudioDrop";
 import { arrangementWaveform, type LoopRegion, type ArrangementStamp } from "../api/arrangement";
 import type { PatternsView } from "../api/patterns";
-import { PATTERN_DRAG_TYPE } from "../patterns/PickerRail";
+import { activePatternDrag, endPatternDrag, onPatternDragEnd, PATTERN_DRAG_TYPE } from "../patterns/patternDrag";
 import { ListPicker } from "../layout/ListPicker";
 import { isProjectReplacing, projectGeneration } from "../project/replacement";
 import { registerGestureCancellation } from "../project/pending";
@@ -27,6 +27,7 @@ import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, togg
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
 import { visibleClipLabels } from "./visibleClipLabels";
+import { patternDropPosition } from "./patternDrop";
 import "./playlist.css";
 
 type Props = Readonly<{ rulerPosition: { readonly current: number | null }; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
@@ -74,12 +75,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const loopActive = useRef<{ gesture: LoopGesture; pointerId: number; stamp: ArrangementStamp } | null>(null);
   const seekRuler = useRef<HTMLDivElement>(null);
   const seekActive = useRef<GestureGuard | null>(null);
-  const seekPreview = useRef<number | null>(null);
+  const seekPreview = useRef<{ tick: number } | null>(null);
   const seekPlayhead = useRef<HTMLDivElement>(null);
   const [previewIndex, setPreviewIndex] = useState(-1);
   const [sliceGuide, setSliceGuide] = useState<{ tick: number; trackIndex: number } | null>(null);
   const [rendererKind, setRendererKind] = useState<string>("Loading display");
   const dropPreview = useRef<RenderClip | null>(null);
+  const patternDropPreview = useRef<RenderClip | null>(null);
+  const [patternDropVisible, setPatternDropVisible] = useState(false);
   const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -150,7 +153,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     let frame: number;
     let previousX: number | undefined;
     const drawPlayhead = () => {
-      const tick = seekPreview.current ?? rulerPosition.current;
+      const tick = seekPreview.current?.tick ?? rulerPosition.current;
       const x = tick === null ? -4 : (tick - view.scrollTick) * view.tickWidth;
       if (x !== previousX) {
         element.style.transform = `translateX(${x}px)`;
@@ -187,7 +190,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       const width = Math.round(view.width * dpr), height = Math.round(view.height * dpr);
       if (element.width !== width) element.width = width; if (element.height !== height) element.height = height;
-      const scene: PlaylistScene = { view, dpr, barTicks, selected: selectedIndex, preview: preview ? { index: previewIndex, clip: preview } : null, group: groupPreview, drop: dropPreview.current };
+      const scene: PlaylistScene = { view, dpr, barTicks, selected: selectedIndex, preview: preview ? { index: previewIndex, clip: preview } : null, group: groupPreview, drop: patternDropPreview.current ?? dropPreview.current };
       display.draw(scene, readPlaylistPalette(element));
     };
     draw.current = render;
@@ -416,16 +419,72 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     // Slice keeps the original left fragment selected; copy/place select their new ID.
     if (batch?.length) void commit(stamp, batch, owned.kind !== "slice", owned.gesture instanceof ClipGroupGesture ? batch.length : 1);
   };
+  const clearPatternDrop = useCallback(() => {
+    if (!patternDropPreview.current) return;
+    patternDropPreview.current = null;
+    setPatternDropVisible(false);
+    draw.current();
+  }, []);
+  useLayoutEffect(() => {
+    const offEnd = onPatternDragEnd(clearPatternDrop);
+    const offTransition = registerGestureCancellation(endPatternDrag);
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") endPatternDrag(); };
+    const blur = () => endPatternDrag();
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", blur);
+    return () => {
+      offEnd();
+      endPatternDrag();
+      offTransition();
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", blur);
+    };
+  }, [clearPatternDrop]);
+  useLayoutEffect(() => {
+    const drag = activePatternDrag();
+    if (drag && (busy || drag.payload.generation !== snapshot?.generation ||
+        drag.payload.generation !== patterns?.generation || !drag.element.isConnected ||
+        !patterns.patterns.some(pattern => pattern.id === drag.payload.pattern))) endPatternDrag(drag);
+  }, [busy, patterns, snapshot?.generation]);
+  const patternSource = (generation: unknown, patternId: unknown) =>
+    generation === snapshot?.generation && generation === patterns?.generation
+      ? patterns?.patterns.find(pattern => pattern.id === patternId) : undefined;
+  const patternPosition = (event: DragEvent<HTMLCanvasElement>, trackCount: number) =>
+    patternDropPosition({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), view, trackCount, quantum, barTicks);
+  const dragOver = (event: DragEvent<HTMLCanvasElement>) => {
+    if (busy || !snapshot || isProjectReplacing() || modalIsOpen() || !event.dataTransfer.types.includes(PATTERN_DRAG_TYPE)) {
+      clearPatternDrop();
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    const drag = activePatternDrag();
+    const source = drag?.element.isConnected && drag.replacements === projectGeneration()
+      ? patternSource(drag.payload.generation, drag.payload.pattern) : undefined;
+    if (!source) { clearPatternDrop(); return; }
+    const { startTick, trackIndex } = patternPosition(event, snapshot.tracks.length);
+    const ink = snapshot.tracks[trackIndex]?.color ?? 0;
+    const previous = patternDropPreview.current;
+    if (previous?.startTick === startTick && previous.trackIndex === trackIndex &&
+        previous.lengthTicks === barTicks && previous.ink === ink) return;
+    patternDropPreview.current = { id: null, kind: "pattern", name: source.name, startTick, trackIndex, lengthTicks: barTicks, ink, muted: false };
+    if (!previous) setPatternDropVisible(true);
+    draw.current();
+  };
   const drop = (event: DragEvent<HTMLCanvasElement>) => {
+    const drag = activePatternDrag();
+    endPatternDrag(drag);
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
+    const replacements = projectGeneration();
+    if (drag && drag.replacements !== replacements) return;
     const raw = event.dataTransfer.getData(PATTERN_DRAG_TYPE); if (!raw || raw.length > 512) return;
     let payload: unknown; try { payload = JSON.parse(raw); } catch { return; }
-    if (!payload || typeof payload !== "object" || !("generation" in payload) || !("pattern" in payload) || payload.generation !== snapshot.generation) return;
-    const source = patterns?.patterns.find(pattern => pattern.id === payload.pattern); if (!source || patterns?.generation !== snapshot.generation) return;
+    if (!payload || typeof payload !== "object" || !("generation" in payload) || !("pattern" in payload)) return;
+    const source = patternSource(payload.generation, payload.pattern); if (!source) return;
     event.preventDefault();
-    const { tick, row } = coordinates(event); const start = snapTick(tick, quantum, 0, 38_400_000 - barTicks);
-    const gesture = new PatternGesture({ kind: "place", pointerId: 0, stamp: snapshot, replacements: projectGeneration(), originTick: start, originTrack: row, quantum, tracks: snapshot.tracks,
-      clip: { id: null, name: source.name, trackIndex: Math.min(row, Math.min(255, snapshot.tracks.length)), startTick: start, muted: false, content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks: barTicks } } });
+    const { startTick, trackIndex } = patternPosition(event, snapshot.tracks.length);
+    const gesture = new PatternGesture({ kind: "place", pointerId: 0, stamp: snapshot, replacements, originTick: startTick, originTrack: trackIndex, quantum, tracks: snapshot.tracks,
+      clip: { id: null, name: source.name, trackIndex, startTick, muted: false, content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks: barTicks } } });
     const batch = gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() }); if (batch) void commit(snapshot, batch);
   };
   const key = (event: KeyboardEvent<HTMLCanvasElement>) => {
@@ -476,7 +535,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       cancel();
       return;
     }
-    seekPreview.current = seekTarget(tickAtRuler(event), quantum);
+    seekPreview.current = { tick: seekTarget(tickAtRuler(event), quantum) };
   };
   const seekMove = (event: PointerEvent<HTMLDivElement>, release = false) => {
     const owned = seekActive.current;
@@ -488,12 +547,20 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       cancel();
       return;
     }
-    const tick = seekTarget(tickAtRuler(event), quantum);
-    seekPreview.current = tick;
-    if (release) {
-      cancel();
-      void seek(owned.stamp, tick);
+    const position = { tick: seekTarget(tickAtRuler(event), quantum) };
+    if (!release) {
+      seekPreview.current = position;
+      return;
     }
+    cancel();
+    seekPreview.current = position;
+    void seek(owned.stamp, position.tick).finally(() => {
+      if (seekPreview.current === position) seekPreview.current = null;
+    });
+  };
+  const seekCaptureLost = (event: PointerEvent<HTMLDivElement>) => {
+    // Pointerup ends capture before the native seek settles.
+    if (seekActive.current?.pointerId === event.pointerId) cancel();
   };
   const seekKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
@@ -556,7 +623,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       aria-description="Click or drag to seek. Home seeks to zero; arrow keys seek one snap from the live position."
       data-hint="Click or drag to set the playhead. Home seeks to zero; arrow keys move one snap."
       onPointerDown={seekDown} onPointerMove={event => seekMove(event)} onPointerUp={event => seekMove(event, true)}
-      onPointerCancel={cancel} onLostPointerCapture={cancel} onKeyDown={seekKey}>
+      onPointerCancel={cancel} onLostPointerCapture={seekCaptureLost} onKeyDown={seekKey}>
       <span className="playlist-seek-label" aria-hidden="true">Seek</span>
       <div ref={seekPlayhead} className="playlist-seek-playhead" aria-hidden="true" />
     </div>
@@ -572,7 +639,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       <div className="playlist-camera" style={{ left: view.scrollTick * view.tickWidth, top: view.scrollTrack * view.rowHeight, width: view.width, height: view.height }}>
         <canvas ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
-          onDragOver={event => { if (!busy && event.dataTransfer.types.includes(PATTERN_DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={drop} onKeyDown={key} />
+          onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} />
         <div className="playlist-labels" aria-hidden="true">{selectionRect && <span className="playlist-marquee" style={{ position: "absolute", left: selectionRect.x, top: selectionRect.y, width: selectionRect.width, height: selectionRect.height, border: "1px solid var(--select)", background: "color-mix(in srgb, var(--select) 15%, transparent)" }} />}{snapshot?.tracks.map((track, index) => <span className="playlist-track-name" key={track.id} style={{ left: 4, top: (index - view.scrollTrack) * view.rowHeight + 1 }}>{track.name}</span>)}{visibleLabels.map((clip, index) => <span key={clip.id ?? `preview-${index}`} style={{ left: Math.max(0, (clip.startTick - view.scrollTick) * view.tickWidth) + 6, top: (clip.trackIndex - view.scrollTrack) * view.rowHeight + 21,
           maxWidth: Math.max(0, Math.min(clip.lengthTicks * view.tickWidth - 12, view.width)) }}>{clip.name}{clip.kind !== "pattern" ? ` · ${clip.kind}` : ""}</span>)}{sliceGuide && <div className="playlist-slice-guide" style={{ left: (sliceGuide.tick - view.scrollTick) * view.tickWidth, top: (sliceGuide.trackIndex - view.scrollTrack) * view.rowHeight + 18, height: Math.min(42, Math.max(1, view.rowHeight - 22)) }} />}</div>
       </div>
@@ -613,6 +680,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
-    {!state.busy && state.media === null && snapshot?.total === 0 && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
+    {!state.busy && state.media === null && snapshot?.total === 0 && !patternDropVisible && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;
 }

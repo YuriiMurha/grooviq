@@ -94,6 +94,72 @@ async function centre(locator: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
 }
 
+test.describe("automation dock with 128 tracks", () => {
+  const tracks = Array.from({ length: 128 }, (_, row) => ({
+    id: row + 100, name: `Track ${row + 1}`, color: 1, mute: false,
+  }));
+  test.use({ seed: { project: project(["Kick"], {}, { nextId: 300, arrangement: {
+    ...arrangement, tracks, clips: [{ ...primary, track: tracks[0].id }],
+  } }) } });
+
+  test("keeps the timeline scrollable and the automation controls in view", async ({ app }, info) => {
+    const { playlist, canvas, dock, graph, select } = await openDock(app);
+    const scrollport = playlist.locator(".playlist-scroll");
+    const workspace = app.locator(".workspace-viewport");
+    const measure = () => canvas.evaluate(element => {
+      const scrollport = element.closest(".playlist-scroll");
+      const column = element.closest(".pattern-workspace-content");
+      if (!(element instanceof HTMLCanvasElement) || !scrollport || !column) {
+        throw new Error("Missing Playlist canvas or its layout containers");
+      }
+      return {
+        width: scrollport.clientWidth, height: scrollport.clientHeight, scrollHeight: scrollport.scrollHeight,
+        backingWidth: element.width, backingHeight: element.height,
+        canvasHeight: element.getBoundingClientRect().height,
+        workspaceHeight: column.clientHeight, dpr: Math.max(1, devicePixelRatio),
+      };
+    });
+    const checkCanvas = async (label: string, minimumHeight = 64) => {
+      await expect.poll(async () => {
+        const size = await measure();
+        return size.backingWidth === Math.round(size.width * size.dpr) &&
+          size.backingHeight === Math.round(size.height * size.dpr);
+      }, { message: "canvas backing follows the scrollport" }).toBe(true);
+      const size = await measure();
+      await info.attach(label, { body: JSON.stringify(size), contentType: "application/json" });
+      expect(size.width).toBeGreaterThan(0);
+      expect(size.height, "the visible timeline must retain space for tracks").toBeGreaterThanOrEqual(minimumHeight);
+      expect(size.canvasHeight).toBe(size.height);
+      expect(size.height, "track rows must not set the visible timeline height").toBeLessThan(size.workspaceHeight);
+      expect(size.scrollHeight - size.height).toBeGreaterThan(size.workspaceHeight);
+      return size;
+    };
+
+    const closed = await checkCanvas("dock closed");
+    const dockedMinimum = Math.min(closed.height, 128);
+    await select();
+    await expect(graph).toHaveAttribute("aria-disabled", "false");
+    await checkCanvas("dock open", dockedMinimum);
+    await expect(canvas).toBeInViewport({ ratio: 0.99 });
+    await expect(graph).toBeInViewport({ ratio: 0.99 });
+    await expect(workspace).toBeInViewport();
+
+    await scrollport.hover();
+    await app.mouse.wheel(0, 7680);
+    await expect.poll(() => scrollport.evaluate(element => element.scrollTop)).toBeGreaterThan(7000);
+    await expect(playlist.getByText("Track 121", { exact: true })).toBeInViewport();
+    await checkCanvas("timeline scrolled", dockedMinimum);
+
+    const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
+    await expect(interpolation).toBeInViewport({ ratio: 0.99 });
+    await interpolation.selectOption("hold");
+    await expect.poll(async () => (await readPoints(app))[1].mode).toBe("hold");
+    await expect(graph).toHaveAttribute("aria-disabled", "false");
+    await expect(playlist.getByRole("group", { name: "Playlist seek ruler" })).toBeInViewport({ ratio: 0.99 });
+    await expect(playlist.getByRole("group", { name: "Playlist loop ruler" })).toBeInViewport({ ratio: 0.99 });
+  });
+});
+
 test("edits a trimmed linked curve with one history entry per gesture and saves it", async ({ app, mock }) => {
   await app.setViewportSize({ width: 900, height: 560 });
   const { playlist, canvas, select, dock, graph } = await openDock(app);
@@ -107,6 +173,9 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   await expect(dock).toBeVisible();
   await expect(graph).toHaveAttribute("aria-disabled", "false");
   await expect(dock.getByText("100% right", { exact: true })).toBeVisible();
+  const workspace = app.locator(".workspace-viewport");
+  await expect(workspace).toBeInViewport();
+  expect(await workspace.evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(64);
 
   const edits = async () => (await mock.calls("arrangement_edit")).slice(1);
   const settle = async (points: readonly CurvePoint[], count: number) => {
@@ -119,6 +188,7 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
 
   const initialStamp = await readArrangement(app);
+  await expect(graph).toBeInViewport({ ratio: 0.99 });
   const middle = await centre(graph);
   await app.mouse.dblclick(middle.x, middle.y);
   // The midpoint lies in the linear segment, and the graph midpoint is centre pan.

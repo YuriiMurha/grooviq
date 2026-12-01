@@ -7,7 +7,7 @@
 .playlist button:hover:not(:disabled, .list-picker) { background: var(--line-soft); }
 .playlist button:active:not(:disabled, .list-picker) { background: var(--line); }
 .playlist button:disabled { color: var(--faint); cursor: default; }
-.playlist :focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
+.playlist :focus-visible:not(:where(.list-picker, .list-picker-popup)) { outline: 2px solid var(--select); outline-offset: -2px; }
 .playlist ::selection { background: var(--select); color: var(--bg); }
 .playlist-tools label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 .playlist input { accent-color: var(--accent); width: 90px; }
