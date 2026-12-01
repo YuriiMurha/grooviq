@@ -2106,7 +2106,9 @@ mod insert_removal {
 
         let mut out = Vec::with_capacity(FRAMES);
         let mut edits = edits.iter().copied().peekable();
+        let watched = [MixerTrackId(1)];
         for &span in spans.iter().cycle() {
+            let mut installed = None;
             if let Some((_, candidate)) = edits.next_if(|(at, _)| at * BLOCK == out.len()) {
                 let base = controller.mix_revision();
                 let revision = if sources {
@@ -2132,11 +2134,18 @@ mod insert_removal {
                 assert_eq!(revision, base + 1);
                 assert_eq!(controller.state().playback_mode, PlaybackMode::Song);
                 assert_eq!(&controller.state().mix, candidate);
+                assert!(controller.mixer_meter(&watched).is_none());
+                installed = Some(revision);
             }
             let until = edits.peek().map_or(FRAMES, |(at, _)| at * BLOCK);
             let frames = span.min(until - out.len());
             let mut output = vec![0.0; frames * 2];
             processor.process(&mut output, 2);
+            if let Some(revision) = installed {
+                let meter = controller.mixer_meter(&watched).expect("rendered edit");
+                assert_eq!(meter.mix_revision, revision);
+                assert_eq!(meter.frames, (out.len() + BLOCK) as u64);
+            }
             out.extend(output.as_chunks::<2>().0);
             if out.len() == FRAMES {
                 break;
@@ -2381,7 +2390,11 @@ mod insert_removal {
     }
 
     #[test]
-    fn removal_with_warmed_compensation_takes_the_ordinary_install_path() {
+    fn removal_with_warmed_compensation_keeps_queued_audio_and_delays_the_fade() {
+        const ALIGN: usize = 71;
+        const FADE_AT: usize = EDIT + ALIGN;
+        const ENDPOINT: usize = FADE_AT + RAMP_FRAMES - 1;
+
         fn compensated(delay: bool, unrelated_gain: bool) -> MixSetup {
             let MixSetup::Routed(mut mix) = mix(delay) else {
                 unreachable!()
@@ -2407,20 +2420,87 @@ mod insert_removal {
         let old = compensated(true, false);
         let new = compensated(false, false);
         let ordinary = compensated(false, true);
-        let kept = render(burst_with_dry_marker, &old, None);
-        let cold = render(burst_with_dry_marker, &new, None);
-        let abrupt = render(burst_with_dry_marker, &old, Some((DELAY_EDIT, &ordinary)));
-        let actual = render(burst_with_dry_marker, &old, Some((DELAY_EDIT, &new)));
-        same_bits(&actual, &abrupt);
-        same_bits(&actual[..EDIT], &kept[..EDIT]);
-        assert_ne!(&actual[EDIT..EDIT + BLOCK], &cold[EDIT..EDIT + BLOCK]);
-        assert!(
-            actual[EDIT..EDIT + BLOCK]
+        let align = grooviq_dsp::limiter::Limiter::new(RATE).latency_frames();
+        assert_eq!(align as usize, ALIGN);
+        for setup in [&old, &new] {
+            let MixSetup::Routed(mix) = setup else {
+                unreachable!();
+            };
+            let compiled = compile(&mix.mixer, Budget::default()).unwrap();
+            let snapshot: Vec<_> = mix
+                .devices
                 .iter()
-                .any(|frame| frame[0].abs() > 0.01)
+                .map(|d| ActualLatency {
+                    insert: d.insert,
+                    frames: if d.insert == INSERT { 0 } else { align },
+                })
+                .collect();
+            let plan = plan_latency(
+                &compiled,
+                &snapshot,
+                PdcBudget {
+                    descriptors: 32,
+                    ring_samples: 2 * ALIGN as u64,
+                    memory_bytes: 4096,
+                },
+            )
+            .unwrap();
+            assert_eq!(plan.master_frames, ALIGN as u64);
+            assert!(
+                plan.delays
+                    .iter()
+                    .filter(|d| d.frames != 0)
+                    .copied()
+                    .eq([PdcDelay {
+                        at: PdcPoint::Audible {
+                            track: MASTER,
+                            input: InputId::Main(MixerTrackId(2)),
+                        },
+                        frames: ALIGN as u64,
+                    },])
+            );
+        }
+
+        let input = burst_with_dry_marker;
+        let kept = render(input, &old, None);
+        let dry = render(input, &new, None);
+        let abrupt = render(input, &old, Some((DELAY_EDIT, &ordinary)));
+        let actual = render(input, &old, Some((DELAY_EDIT, &new)));
+        let irregular = render_partitioned(
+            input,
+            &old,
+            &[(DELAY_EDIT, &new)],
+            &[17, 127, 31, 96],
+            false,
         );
-        let delay = grooviq_dsp::limiter::Limiter::new(RATE).latency_frames() as usize;
-        assert!(delay > BLOCK);
-        same_bits(&actual[EDIT + delay..], &cold[EDIT + delay..]);
+        let zero = render(input, &mix(true), Some((DELAY_EDIT, &mix(false))));
+
+        same_bits(&actual, &irregular);
+        same_bits(&actual[..EDIT], &kept[..EDIT]);
+        assert!(
+            kept[EDIT..FADE_AT]
+                .iter()
+                .any(|frame| frame[0].abs() > 0.01),
+            "pre-edit samples must be queued across the install"
+        );
+        same_bits(&actual[EDIT..FADE_AT], &kept[EDIT..FADE_AT]);
+        same_bits(&abrupt[..FADE_AT], &kept[..FADE_AT]);
+        same_bits(&abrupt[FADE_AT..], &dry[FADE_AT..]);
+        same_bits(&kept[ALIGN..FADE_AT], &zero[..EDIT]);
+        same_bits(&dry[ENDPOINT..], &zero[END - 1..FRAMES - ALIGN]);
+        assert_ne!(bits(zero[EDIT]), bits(abrupt[FADE_AT]));
+        assert_ne!(bits(zero[END - 2]), bits(dry[ENDPOINT - 1]));
+
+        for frame in FADE_AT..ENDPOINT {
+            assert_eq!(
+                bits(actual[frame]),
+                bits(zero[frame - ALIGN]),
+                "delayed removal fade at frame {frame}: observed {:?}, expected {:?}, abrupt {:?}",
+                actual[frame],
+                zero[frame - ALIGN],
+                abrupt[frame],
+            );
+        }
+        same_bits(&actual[ENDPOINT..], &dry[ENDPOINT..]);
     }
 }
