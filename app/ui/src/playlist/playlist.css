@@ -47,6 +47,15 @@
 
 .playlist:has(.playlist-audio-inspector, .automation-dock) { min-height: min-content; }
 
+.playlist:has(.playlist-audio-inspector, .automation-dock) .playlist-scroll {
+  /* Keep the track spacer out of the Playlist's intrinsic height. */
+  contain: size;
+}
+
+@media not all and (max-height: 650px) {
+  .playlist:has(.playlist-audio-inspector, .automation-dock) .playlist-scroll { min-height: 128px; }
+}
+
 .playlist-audio-inspector { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0; padding: 6px 8px; border: 0; border-top: 1px solid var(--line); min-inline-size: 0; background: var(--panel); }
 .playlist-audio-controls, .playlist-audio-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .playlist-audio-controls label { display: grid; grid-template-columns: max-content 1fr; gap: 2px 4px; width: 112px; }
