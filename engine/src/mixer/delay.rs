@@ -132,38 +132,20 @@ impl DelayBank {
         Ok(total)
     }
 
-    pub(super) fn ring(&mut self, index: DelayIndex) -> Option<&mut Ring> {
-        index.map(|index| &mut self.rings[index.get() as usize - 1])
+    pub(super) fn len(&self) -> usize {
+        self.rings.len()
+    }
+
+    pub(super) fn render_span(&mut self, (start, end): (u32, u32)) -> DelaySpan<'_> {
+        let start = start as usize;
+        DelaySpan {
+            start,
+            rings: &mut self.rings[start..end as usize],
+        }
     }
 
     pub(super) fn frames(&self, index: DelayIndex) -> usize {
         index.map_or(0, |index| self.rings[index.get() as usize - 1].audio.len())
-    }
-
-    pub(super) fn apply(&mut self, index: DelayIndex, l: &mut [f32], r: &mut [f32]) {
-        if let Some(index) = index {
-            let ring = &mut self.rings[index.get() as usize - 1];
-            for (l, r) in l.iter_mut().zip(r) {
-                [*l, *r] = ring.exchange(*l, *r);
-            }
-        }
-    }
-
-    pub(super) fn accumulate(
-        &mut self,
-        index: NonZeroU32,
-        acc_l: &mut [f32],
-        acc_r: &mut [f32],
-        l: &[f32],
-        r: &[f32],
-        gain: f32,
-    ) {
-        let ring = &mut self.rings[index.get() as usize - 1];
-        for i in 0..l.len() {
-            let [l, r] = ring.exchange(l[i], r[i]);
-            acc_l[i] += l * gain;
-            acc_r[i] += r * gain;
-        }
     }
 
     pub(super) fn clear(&mut self, index: DelayIndex) {
@@ -188,5 +170,29 @@ impl DelayBank {
                 self.rings[index].swap_compatible(&mut old.rings[other]);
             }
         }
+    }
+}
+
+/// A destination's contiguous render rings, addressed by the original bank indices.
+pub(super) struct DelaySpan<'a> {
+    start: usize,
+    rings: &'a mut [Ring],
+}
+
+impl DelaySpan<'_> {
+    pub(super) fn ring(&mut self, index: DelayIndex) -> Option<&mut Ring> {
+        index.map(|index| &mut self.rings[index.get() as usize - 1 - self.start])
+    }
+
+    pub(super) fn apply(&mut self, index: DelayIndex, l: &mut [f32], r: &mut [f32]) {
+        if let Some(ring) = self.ring(index) {
+            for (l, r) in l.iter_mut().zip(r) {
+                [*l, *r] = ring.exchange(*l, *r);
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.rings.iter_mut().for_each(Ring::clear);
     }
 }
