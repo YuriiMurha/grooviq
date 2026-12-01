@@ -193,7 +193,7 @@ fadeOut: number, } | { "type": "automation", target: AutomationTarget, priority:
 /**
  * JSON range: 1 through MAX_SONG_TICKS for admitted clips.
  */
-lengthTicks: number, points: Array<AutomationPoint>, sourceId?: number, };
+lengthTicks: number, points: Array<AutomationPoint>, sourceId?: never, };
 
 export type ClipSummary = { id: number, track: number, name: string,
 /**

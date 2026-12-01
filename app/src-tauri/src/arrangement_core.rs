@@ -1,7 +1,5 @@
 //! Arrangement command behavior shared by Tauri and the offline media replay.
 use crate::lock;
-#[cfg(feature = "ipc-contract")]
-use grooviq_project::arrangement::AutomationPoint;
 use grooviq_project::{
     AudioAsset, AutomationTarget, Clip, ClipContent, LoopRegion, PlayMode, PlaylistTrack,
     arrangement::CurvePoints,
@@ -209,7 +207,6 @@ pub struct ArrangementCurve {
     revision: u64,
     clip: u32,
     #[serde(serialize_with = "serialize_json_numbers")]
-    #[cfg_attr(feature = "ipc-contract", ts(as = "Vec<AutomationPoint>"))]
     points: CurvePoints,
 }
 
@@ -512,6 +509,61 @@ pub async fn arrangement_waveform(
         return Err("Waveform source replaced; reload".into());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grooviq_project::SampleRef;
+
+    #[test]
+    fn arrangement_page_widens_audio_numbers_before_serializing() {
+        let clip = Clip {
+            id: 3,
+            track: 1,
+            name: "Audio".into(),
+            start_tick: 0,
+            muted: false,
+            content: ClipContent::Audio {
+                asset: 2,
+                source_start: 0,
+                source_end: 48_000,
+                gain: 0.1,
+                reverse: false,
+                fade_in: 0,
+                fade_out: 0,
+            },
+        };
+        let page = ArrangementPage {
+            generation: 1,
+            revision: 1,
+            offset: 0,
+            total: 1,
+            clips: vec![ClipSummary::from(&clip)],
+            tracks: vec![],
+            audio_assets: vec![AudioAsset {
+                id: 2,
+                sample: SampleRef {
+                    path: "audio.wav".into(),
+                    file: None,
+                },
+                source_rate: 48_000,
+                source_frames: 48_000,
+                original_tempo: Some(0.1),
+                original_key: None,
+            }],
+            loop_region: None,
+            play_mode: PlayMode::Song,
+            song_error: None,
+            pending_requests: vec![],
+            warnings: vec![],
+        };
+        let wire = serde_json::to_string(&page).unwrap();
+        let widened = serde_json::to_string(&f64::from(0.1_f32)).unwrap();
+        for field in ["gain", "originalTempo"] {
+            assert!(wire.contains(&format!("\"{field}\":{widened},")), "{wire}");
+        }
+    }
 }
 
 #[cfg(test)]

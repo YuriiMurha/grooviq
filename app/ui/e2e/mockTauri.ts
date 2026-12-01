@@ -6,13 +6,18 @@
 
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import type {
-  ArrangementEdit, ArrangementReply, AutomationTarget, ClipContent, CommandMap, DeferredCommands,
+  ArrangementEdit, ArrangementReply, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
   Edit, ExportFormat, ExportRequest, HistoryEffect, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
   PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
-import type { AudioContent, ClipContent as MockClipContent, CurvePoint, PatternContent } from "../src/api/arrangement";
+import type { AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
+
+type AutomationSummary = Extract<ClipSummary["content"], { type: "automation" }>;
+// Saved mock projects keep source identity; decoded edit content cannot supply it.
+export type MockClipContent = PatternContent | AudioContent |
+  (Omit<AutomationContent, "sourceId"> & Pick<AutomationSummary, "sourceId">);
 
 type CommandArgs<K extends keyof CommandMap> = CommandMap[K]["args"];
 type CommandReply<K extends keyof CommandMap> = CommandMap[K]["reply"];

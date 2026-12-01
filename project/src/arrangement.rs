@@ -258,22 +258,23 @@ impl Serialize for CurvePoints {
 struct CurveFields<'a> {
     points: &'a [AutomationPoint],
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    // The generated edit input cannot specify the saved file's source identity.
+    #[cfg_attr(feature = "ipc-contract", ts(optional, type = "never"))]
     source_id: Option<u32>,
 }
 
-// In ClipContent, Serde flattens the curve through CurveFields, not its array serializer.
+// Standalone curves are arrays. Clip content flattens the named edit fields.
 #[cfg(feature = "ipc-contract")]
 impl ts_rs::TS for CurvePoints {
     type WithoutGenerics = Self;
     type OptionInnerType = Self;
 
     fn name(config: &ts_rs::Config) -> String {
-        CurveFields::name(config)
+        Vec::<AutomationPoint>::name(config)
     }
 
     fn inline(config: &ts_rs::Config) -> String {
-        CurveFields::inline(config)
+        Vec::<AutomationPoint>::inline(config)
     }
 
     fn inline_flattened(config: &ts_rs::Config) -> String {

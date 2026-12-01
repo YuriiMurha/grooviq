@@ -540,7 +540,9 @@ mod tests {
     }
     #[test]
     fn native_canonical_operations_roundtrip_through_the_bounded_decoder() {
-        use grooviq_project::{AutomationPoint, AutomationTarget, ClipContent, SegmentMode};
+        use grooviq_project::{
+            AutomationPoint, AutomationTarget, ClipContent, LoopRegion, SegmentMode,
+        };
         use serde_json::json;
 
         let point = AutomationPoint {
@@ -549,6 +551,28 @@ mod tests {
             mode: SegmentMode::Hold,
         };
         let operations = [
+            ArrangementEdit::CreateTrack {
+                name: "Track".into(),
+                color: 3,
+            },
+            ArrangementEdit::SetTrack {
+                track: 2,
+                name: "Track 2".into(),
+                color: 4,
+                mute: true,
+            },
+            ArrangementEdit::DeleteTrack { track: 9 },
+            ArrangementEdit::CreateClip {
+                track: 2,
+                name: "Pattern".into(),
+                start_tick: 1920,
+                muted: true,
+                content: ClipContent::Pattern {
+                    pattern: 5,
+                    offset_tick: 240,
+                    length_ticks: 960,
+                },
+            },
             ArrangementEdit::CreateClipOnCreatedTrack {
                 track_operation: 0,
                 name: "Pan".into(),
@@ -575,21 +599,112 @@ mod tests {
                 tick: 1200,
                 audio_first_frames: None,
             },
+            ArrangementEdit::Move {
+                clip: 4,
+                track: 2,
+                start_tick: 1440,
+            },
+            ArrangementEdit::Copy {
+                clip: 4,
+                track: 2,
+                start_tick: 2400,
+            },
+            ArrangementEdit::Slice {
+                clip: 6,
+                tick: 2400,
+                audio_first_frames: Some(12_000),
+            },
+            ArrangementEdit::Resize {
+                clip: 6,
+                start_tick: 960,
+                content: ClipContent::Audio {
+                    asset: 7,
+                    source_start: 10,
+                    source_end: 48_000,
+                    gain: 0.75,
+                    reverse: true,
+                    fade_in: 20,
+                    fade_out: 30,
+                },
+            },
+            ArrangementEdit::SetClip {
+                clip: 4,
+                name: "Renamed".into(),
+                muted: true,
+            },
+            ArrangementEdit::SetAutomationClip {
+                clip: 4,
+                target: AutomationTarget::ChannelPan { channel: 2 },
+                priority: 8,
+            },
+            ArrangementEdit::DeleteClip { clip: 4 },
+            ArrangementEdit::MakeUnique { clip: 4 },
+            ArrangementEdit::DeleteAudioAsset { asset: 7 },
+            ArrangementEdit::CreatePattern {
+                name: "New pattern".into(),
+            },
             ArrangementEdit::SetLoop { region: None },
+            ArrangementEdit::SetLoop {
+                region: Some(LoopRegion {
+                    start_tick: 960,
+                    end_tick: 3840,
+                    enabled: true,
+                }),
+            },
         ];
         let encoded = serde_json::to_string(&operations).unwrap();
         let decoded = arrangement_edit::parse_batch(&encoded).unwrap();
         let expected = json!([
+            {"kind":"createTrack","name":"Track","color":3},
+            {"kind":"setTrack","track":2,"name":"Track 2","color":4,"mute":true},
+            {"kind":"deleteTrack","track":9},
+            {"kind":"createClip","track":2,"name":"Pattern","startTick":1920,"muted":true,
+                "content":{"type":"pattern","pattern":5,"offsetTick":240,"lengthTicks":960}},
             {"kind":"createClipOnCreatedTrack","trackOperation":0,"name":"Pan","startTick":960,"muted":false,"content":{
                 "type":"automation","target":{"type":"instrumentParam","channel":2,"instrument":"synth","param":"osc1_level"},
                 "priority":3,"offsetTick":0,"lengthTicks":960,"points":[{"tick":240,"value":0.5,"mode":"hold"}]
             }},
             {"kind":"setAutomationPoints","clip":4,"points":[{"tick":240,"value":0.5,"mode":"hold"}]},
             {"kind":"slice","clip":4,"tick":1200,"audioFirstFrames":null},
-            {"kind":"setLoop","region":null}
+            {"kind":"move","clip":4,"track":2,"startTick":1440},
+            {"kind":"copy","clip":4,"track":2,"startTick":2400},
+            {"kind":"slice","clip":6,"tick":2400,"audioFirstFrames":12000},
+            {"kind":"resize","clip":6,"startTick":960,"content":{"type":"audio","asset":7,
+                "sourceStart":10,"sourceEnd":48000,"gain":0.75,"reverse":true,"fadeIn":20,"fadeOut":30}},
+            {"kind":"setClip","clip":4,"name":"Renamed","muted":true},
+            {"kind":"setAutomationClip","clip":4,"target":{"type":"channelPan","channel":2},"priority":8},
+            {"kind":"deleteClip","clip":4},
+            {"kind":"makeUnique","clip":4},
+            {"kind":"deleteAudioAsset","asset":7},
+            {"kind":"createPattern","name":"New pattern"},
+            {"kind":"setLoop","region":null},
+            {"kind":"setLoop","region":{"startTick":960,"endTick":3840,"enabled":true}}
         ]);
         assert_eq!(json!(operations), expected);
         assert_eq!(json!(decoded), expected);
+        for (index, operation) in operations.iter().enumerate() {
+            // A new variant must add a specimen to this wire test.
+            let kind = match operation {
+                ArrangementEdit::CreateTrack { .. } => "createTrack",
+                ArrangementEdit::SetTrack { .. } => "setTrack",
+                ArrangementEdit::DeleteTrack { .. } => "deleteTrack",
+                ArrangementEdit::CreateClip { .. } => "createClip",
+                ArrangementEdit::CreateClipOnCreatedTrack { .. } => "createClipOnCreatedTrack",
+                ArrangementEdit::Move { .. } => "move",
+                ArrangementEdit::Copy { .. } => "copy",
+                ArrangementEdit::Slice { .. } => "slice",
+                ArrangementEdit::Resize { .. } => "resize",
+                ArrangementEdit::SetClip { .. } => "setClip",
+                ArrangementEdit::SetAutomationPoints { .. } => "setAutomationPoints",
+                ArrangementEdit::SetAutomationClip { .. } => "setAutomationClip",
+                ArrangementEdit::DeleteClip { .. } => "deleteClip",
+                ArrangementEdit::MakeUnique { .. } => "makeUnique",
+                ArrangementEdit::DeleteAudioAsset { .. } => "deleteAudioAsset",
+                ArrangementEdit::CreatePattern { .. } => "createPattern",
+                ArrangementEdit::SetLoop { .. } => "setLoop",
+            };
+            assert_eq!(expected[index]["kind"], kind);
+        }
     }
 
     #[test]
