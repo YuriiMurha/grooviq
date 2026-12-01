@@ -53,6 +53,7 @@ export function Fixture() {
           begin: () => gestures.begin(String(index)),
           set: value => gestures.set(String(index), value),
         })}
+        cancelGesture={() => gestures.cancelAll()}
         onApplyPreset={name => {
           const values = presets.get(name);
           if (!values || !checkedMultibandBank(values)) throw new Error("Invalid fixture preset");

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { onProjectReplaced } from "../project/replacement";
+import { clampPlacement, fitScale, openingPlacement, resizePlacements, type DeviceViewport, type Placement } from "./windowPlacement";
 
 // The open device windows, one per channel, in the order they opened. Anything can open one (the
 // rack's instrument button); `DeviceWindows` draws them. Raising a window changes only its
@@ -13,34 +14,89 @@ export interface OpenDevice {
   z: number;
 }
 
+interface DeviceLocation {
+  view: DeviceViewport;
+  place: Placement;
+}
+
 let open: readonly OpenDevice[] = [];
+const locations = new Map<number, DeviceLocation>();
 let top = 0;
 const listeners = new Set<() => void>();
 
-function set(next: readonly OpenDevice[]) {
-  open = next;
-  for (const l of listeners) l();
+function publish() {
+  for (const listener of listeners) listener();
+}
+
+function readViewport(): DeviceViewport {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const hintBarHeight = getComputedStyle(document.documentElement).getPropertyValue("--hintbar-h");
+  const reserveBottom = Number.parseFloat(hintBarHeight) || 0;
+  return { w, h, reserveBottom, scale: fitScale(w, h, reserveBottom) };
+}
+
+function stackedLocations() {
+  return [...open].sort((a, b) => a.z - b.z).flatMap(({ channel }) => {
+    const location = locations.get(channel);
+    return location ? [{ channel, ...location }] : [];
+  });
 }
 
 /** Opens the channel's editor, or brings its open one to the front. */
 export function openDevice(channel: number, opener: HTMLElement | null) {
-  if (open.some((w) => w.channel === channel)) raiseDevice(channel);
-  else set([...open, { channel, opener, z: ++top }]);
+  if (locations.has(channel)) {
+    raiseDevice(channel);
+    return;
+  }
+
+  const stack = stackedLocations();
+  const view = stack[0]?.view ?? readViewport();
+  locations.set(channel, { view, place: openingPlacement(stack.map(({ place }) => place), view) });
+  open = [...open, { channel, opener, z: ++top }];
+  publish();
 }
 
 export function closeDevice(channel: number) {
-  if (open.some((w) => w.channel === channel)) set(open.filter((w) => w.channel !== channel));
+  if (!locations.delete(channel)) return;
+  open = open.filter((w) => w.channel !== channel);
+  publish();
 }
 
 /** Brings an open window to the front. */
 export function raiseDevice(channel: number) {
   const w = open.find((x) => x.channel === channel);
-  if (w && w.z !== top) set(open.map((x) => (x === w ? { ...x, z: ++top } : x)));
+  if (!w || w.z === top) return;
+  open = open.map((x) => (x === w ? { ...x, z: ++top } : x));
+  publish();
+}
+
+export function resizeDeviceWindows() {
+  if (!open.length) return;
+  const view = readViewport();
+  const stack = stackedLocations();
+  const placements = resizePlacements(stack.map(({ place }) => place), view);
+  stack.forEach(({ channel }, i) => locations.set(channel, { view, place: placements[i] }));
+  publish();
+}
+
+export function moveDevice(channel: number, place: Placement, dragView: DeviceViewport) {
+  const location = locations.get(channel);
+  // A captured pointer can still emit moves after a resize invalidates its origin.
+  if (!location || location.view !== dragView) return;
+  const { w, h, scale } = dragView;
+  const clamped = clampPlacement(place, w, h, scale);
+  if (clamped.x === location.place.x && clamped.y === location.place.y) return;
+  locations.set(channel, { view: dragView, place: clamped });
+  publish();
 }
 
 // Channel ids start again in a new project: no window carries over.
 onProjectReplaced(() => {
-  if (open.length) set([]);
+  if (!open.length) return;
+  open = [];
+  locations.clear();
+  publish();
 });
 
 function subscribe(listener: () => void) {
@@ -50,4 +106,8 @@ function subscribe(listener: () => void) {
 
 export function useOpenDevices(): readonly OpenDevice[] {
   return useSyncExternalStore(subscribe, () => open);
+}
+
+export function useDeviceLocation(channel: number): DeviceLocation | undefined {
+  return useSyncExternalStore(subscribe, () => locations.get(channel));
 }

@@ -748,7 +748,7 @@ mod tests {
             .unwrap();
     }
 
-    fn assert_refused(session: &mut Session, request: &str) {
+    fn assert_refused(session: &mut Session, request: &str) -> MixerEditReply {
         let before = snapshot(session);
         let history = session.history_usage();
         let dirty = session.view().dirty;
@@ -760,6 +760,7 @@ mod tests {
         assert_eq!(snapshot(session), before);
         assert_eq!(session.history_usage(), history);
         assert_eq!(session.view().dirty, dirty);
+        reply
     }
 
     #[test]
@@ -1036,15 +1037,26 @@ mod tests {
 
     #[test]
     fn zero_gain_send_closes_a_cycle_and_preserves_history_on_refusal() {
-        let (mut session, _processor) = setup();
+        let (mut session, mut processor) = setup();
         let a = track(&mut session, "A");
         let b = track(&mut session, "B");
         apply(
             &mut session,
             json!({"kind":"setOutput","track":b,"output":a}),
         );
+        // Four blocks cover the 240-frame reroute at this fixture's 48 kHz.
+        processor.process(&mut [0.0; 4 * BLOCK * 2], 2);
         let cyclic = request(&session, json!({"kind":"addSend","from":a,"to":b,"gain":0}));
-        assert_refused(&mut session, &cyclic);
+        let refused = assert_refused(&mut session, &cyclic);
+        let cycle = format!("{:?}", engine_mixer::CompileError::Cycle);
+        assert!(
+            refused
+                .message
+                .as_ref()
+                .is_some_and(|reason| reason.contains(&cycle)),
+            "expected the compiler's cycle reason, got {:?}",
+            refused.message,
+        );
         undo(&mut session);
         assert_eq!(
             find_track(&session.project().mixer, b).unwrap().output,

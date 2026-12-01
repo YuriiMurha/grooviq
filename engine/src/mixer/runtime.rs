@@ -17,9 +17,9 @@
 use super::controls::{FeedGate, GATE_TABLE_BYTES, GatePlan, ROLE_BYTES};
 use super::delay::{DelayBank, DelayIndex, Ring};
 use super::insert::{BypassState, InsertSlot, ParamError, PreparedInsert, find};
-use super::live::{InsertRemoval, RemovalSite};
+use super::live::{MixTransition, RemovalSite, TransitionKind};
 use super::{
-    ActualLatency, CompiledMixer, InputId, InsertId, LatencyError, MASTER, MixerControls,
+    ActualLatency, CompiledMixer, Input, InputId, InsertId, LatencyError, MASTER, MixerControls,
     MixerTrackId, PdcBudget, PdcDelay, PdcPoint, SourceId, Tap, TrackArrival, plan_latency,
 };
 use crate::graph::ramp_len;
@@ -191,7 +191,84 @@ impl RouteSpan<'_> {
 struct Node {
     audible: (u32, u32),
     inserts: (u32, u32),
+    bypass: (u32, u32),
     fader: [FaderGain; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RouteMove {
+    pub(super) source: MixerTrackId,
+    pub(super) from: MixerTrackId,
+    pub(super) to: MixerTrackId,
+}
+
+pub(super) struct RouteFade {
+    order: Vec<u32>,
+    source_tap: usize,
+    departing_node: u32,
+    previous_node: usize,
+    departing_offset: usize,
+    arriving_feed: usize,
+    departing_gain: FaderGain,
+    remaining: u32,
+}
+
+impl RouteFade {
+    pub(super) fn stop(&mut self) {
+        self.remaining = 0;
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.remaining == 0
+    }
+
+    pub(super) fn order_bytes(&self) -> u64 {
+        (self.order.capacity() * size_of::<u32>()) as u64
+    }
+}
+
+struct RouteGather<'a> {
+    source_tap: usize,
+    departing_node: u32,
+    departing_offset: usize,
+    arriving_feed: usize,
+    departing_gain: &'a mut FaderGain,
+    // The exact endpoint and tail use the normal gathers.
+    arriving_weights: &'a [f32],
+}
+
+impl RouteGather<'_> {
+    fn depart(&mut self, taps: &[f32], mf: usize, target: &mut StereoSum<'_>, duration: u32) {
+        let n = self.arriving_weights.len();
+        if n == 0 {
+            return;
+        }
+        let at = self.source_tap;
+        target.weighted(
+            self.arriving_weights,
+            true,
+            Some(self.departing_gain),
+            (&taps[at..at + n], &taps[at + mf..at + mf + n]),
+            1.0,
+            duration,
+        );
+    }
+}
+
+type RemovedSlot<'a> = (
+    u32,
+    RemovalSite,
+    &'a mut PreparedMixer,
+    &'a mut crate::graph::Ramp,
+);
+
+struct DestinationRender<'a> {
+    transport: &'a HostTransport,
+    sources: &'a dyn SourceView,
+    selected: Option<(usize, usize)>,
+    capture: Option<&'a mut InsertCapture>,
+    removal: Option<RemovedSlot<'a>>,
+    route: Option<RouteGather<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -766,6 +843,7 @@ impl PreparedMixer {
             }
             let audible_range = (start, to_u32(audible.len())?);
             let first_insert = to_u32(inserts.len())?;
+            let first_bypass = to_u32(bypass_states.len())?;
             let mut arrival = gather;
             let mut predecessor = None;
             for insert in &t.track.inserts {
@@ -838,6 +916,7 @@ impl PreparedMixer {
             nodes.push(Node {
                 audible: audible_range,
                 inserts: (first_insert, to_u32(inserts.len())?),
+                bypass: (first_bypass, to_u32(bypass_states.len())?),
                 fader: [FaderGain::at(left), FaderGain::at(right)],
             });
             if track_paths {
@@ -976,6 +1055,203 @@ impl PreparedMixer {
         &self.sources
     }
 
+    pub(super) fn track_index(&self, id: MixerTrackId) -> Option<u32> {
+        let at = self
+            .track_nodes
+            .binary_search_by_key(&id, |&(id, _)| id)
+            .ok()?;
+        Some(self.track_nodes[at].1)
+    }
+
+    /// With no detector feeds, each stage starts at the gather plus the preceding
+    /// inserts' actual latency. Test the old equations against the candidate arrivals
+    /// by track ID. The old graph is acyclic, so a match proves the old timing too.
+    /// Instance sources arrive at zero and cannot change either gather maximum.
+    fn equal_reroute_timing(&self, old: &CompiledMixer, site: RouteMove) -> Option<bool> {
+        if self.master_latency == Some(0) {
+            // Every track reaches Master, so all gathers, stage intervals and taps are zero.
+            return Some(true);
+        }
+        let mut arrivals: Vec<(u64, u64)> = reserved(self.nodes.len()).ok()?;
+        let stride = 4 * self.max_frames;
+        for node in &self.nodes {
+            let gather = span(&self.audible, node.audible)
+                .iter()
+                .filter_map(|feed| match feed.input {
+                    FeedInput::Tap { at, .. } => Some(arrivals[at as usize / stride].1),
+                    FeedInput::Source { .. } => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let tap = self.inserts[node.inserts.0 as usize..node.inserts.1 as usize]
+                .iter()
+                .fold(gather, |at, slot| at + u64::from(slot.latency));
+            arrivals.push((gather, tap));
+        }
+        let arrival = |track| arrivals[self.track_index(track).expect("unchanged track") as usize];
+        let source_tap = arrival(site.source).1;
+        Some(
+            source_tap == arrival(site.from).0
+                && source_tap == arrival(site.to).0
+                && old.tracks.iter().all(|track| {
+                    let old_gather = track
+                        .inputs
+                        .iter()
+                        .filter_map(|input| input.from.map(|from| arrival(from).1))
+                        .max()
+                        .unwrap_or(0);
+                    old_gather == arrival(track.track.id).0
+                }),
+        )
+    }
+
+    /// Check the exact revision's kernels before transition-specific adoption. A
+    /// retired Instance can still own queued audio despite disappearing from the mirror.
+    pub(super) fn can_carry_transition(
+        &self,
+        old: &Self,
+        survivors: &[InsertId],
+        kind: &TransitionKind,
+    ) -> bool {
+        if !self.delays.same_histories(&old.delays)
+            || self.validate_transfer(old, survivors, true).is_err()
+            || !self.detector.is_empty()
+            || !old.detector.is_empty()
+            || self
+                .inserts
+                .iter()
+                .chain(&old.inserts)
+                .any(|slot| slot.delay.is_some())
+        {
+            return false;
+        }
+        let edit_matches = match kind {
+            TransitionKind::RemoveInsert { site, .. } => {
+                old.track_index(site.track).is_some_and(|node| {
+                    let (start, end) = old.nodes[node as usize].inserts;
+                    old.inserts[start as usize..end as usize]
+                        .get(site.offset)
+                        .is_some_and(|slot| slot.id == site.insert && slot.latency == 0)
+                })
+            }
+            TransitionKind::Reroute(route) => {
+                let old_feeds = span(&old.audible, old.nodes[route.previous_node].audible);
+                old_feeds[route.departing_offset].delay.is_none()
+                    && self.audible[route.arriving_feed].delay.is_none()
+            }
+        };
+        // The admitted edit preserves the signal history up to the ramp boundary.
+        // For a latent dry FIFO, also require the same actual source set and storage
+        // capacity so the existing carry can preserve both history and the bypass ramp.
+        let same_sources = self.sources == old.sources;
+        edit_matches
+            && self.bypass.iter().all(|bypass| {
+                let insert = self.inserts[bypass.slot].id;
+                let Ok(slot) = find(&old.keys, insert) else {
+                    return false;
+                };
+                let Ok(index) = old.bypass.binary_search_by_key(&slot, |bypass| bypass.slot) else {
+                    return false;
+                };
+                match (&bypass.history, &old.bypass[index].history) {
+                    (None, None) => true,
+                    (Some(new), Some(prior)) => {
+                        same_sources
+                            && matches!((new.bytes(), prior.bytes()), (Ok(a), Ok(b)) if a == b)
+                    }
+                    _ => false,
+                }
+            })
+    }
+
+    pub(super) fn prepare_reroute(
+        &self,
+        site: RouteMove,
+        old: &CompiledMixer,
+        controls: Option<&MixerControls>,
+        order: Vec<u32>,
+    ) -> Result<Option<RouteFade>, crate::ControlError> {
+        use crate::ControlError::{BuildFailed, Rejected};
+        let old_track = |id| {
+            old.tracks
+                .binary_search_by_key(&id, |track| track.track.id)
+                .map_err(|_| Rejected)
+        };
+        let departing = &old.tracks[old_track(site.from)?].inputs;
+        let arriving = &old.tracks[old_track(site.to)?].inputs;
+        let edge = InputId::Main(site.source);
+        let departing_offset = departing
+            .binary_search_by_key(&edge, |input| input.id)
+            .map_err(|_| Rejected)?;
+        let arriving_offset = arriving.partition_point(|input| input.id < edge);
+        let departing_node = self.track_index(site.from).ok_or(Rejected)?;
+        let arriving_node = self.track_index(site.to).ok_or(Rejected)?;
+        let source_node = self.track_index(site.source).ok_or(Rejected)?;
+        let arriving_feed = self.nodes[arriving_node as usize].audible.0 as usize + arriving_offset;
+        if self.audible[arriving_feed].delay.is_some()
+            || !self.equal_reroute_timing(old, site).ok_or(BuildFailed)?
+        {
+            return Ok(None);
+        }
+
+        let previous_node = old
+            .levels
+            .iter()
+            .flatten()
+            .position(|&id| id == site.from)
+            .ok_or(Rejected)?;
+        if let (Some(controls), Some(gates)) = (controls, &self.gates)
+            && !controls.soloed_tracks.is_empty()
+        {
+            let mut old_order = reserved(old.tracks.len()).map_err(|_| BuildFailed)?;
+            let mut old_nodes = BTreeMap::new();
+            for &id in old.levels.iter().flatten() {
+                old_nodes.insert(id, old_order.len());
+                old_order.push(old_track(id)?);
+            }
+            let plan =
+                GatePlan::new(controls, old, &old_order, &old_nodes).map_err(|_| BuildFailed)?;
+            for &(track, node) in &self.track_nodes {
+                let previous = old_nodes[&track];
+                let old_inputs = &old.tracks[old_order[previous]].inputs;
+                let new_gates = span(&gates.audible, self.nodes[node as usize].audible);
+                for gate in new_gates {
+                    if track == site.to && gate.id == edge {
+                        continue;
+                    }
+                    let old_open =
+                        if let Ok(index) = old_inputs.binary_search_by_key(&gate.id, |i| i.id) {
+                            plan.audible_open(&old_inputs[index], previous, &old_nodes)
+                        } else if matches!(gate.id, InputId::Source(SourceId::Instance(_))) {
+                            // Engine-owned channel aliases are source feeds at this destination.
+                            let input = Input {
+                                id: gate.id,
+                                from: None,
+                                tap: Tap::PostFader,
+                                gain: 1.0,
+                            };
+                            plan.audible_open(&input, previous, &old_nodes)
+                        } else {
+                            return Err(Rejected);
+                        };
+                    if gate.gain.target != f32::from(old_open) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(RouteFade {
+            order,
+            source_tap: (4 * source_node as usize + 2) * self.max_frames,
+            departing_node,
+            previous_node,
+            departing_offset,
+            arriving_feed,
+            departing_gain: FaderGain::at(1.0),
+            remaining: self.fader_samples,
+        }))
+    }
+
     pub fn resources(&self) -> KernelResources {
         self.resources
     }
@@ -1070,17 +1346,17 @@ impl PreparedMixer {
         out_r: &mut [f32],
         capture: Option<&mut InsertCapture>,
     ) -> Result<RenderReport, RenderError> {
-        self.render_pulled_with_removal(transport, sources, out_l, out_r, capture, None)
+        self.render_pulled_with_transition(transport, sources, out_l, out_r, capture, None)
     }
 
-    pub(crate) fn render_pulled_with_removal(
+    pub(crate) fn render_pulled_with_transition(
         &mut self,
         transport: &HostTransport,
         sources: &SourceBuffers,
         out_l: &mut [f32],
         out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
-        removal: Option<&mut InsertRemoval>,
+        transition: Option<&mut MixTransition>,
     ) -> Result<RenderReport, RenderError> {
         if let Some(capture) = &mut capture {
             capture.peaks = None;
@@ -1124,7 +1400,7 @@ impl PreparedMixer {
             out_l,
             out_r,
             capture,
-            removal,
+            transition,
         ))
     }
 
@@ -1149,190 +1425,68 @@ impl PreparedMixer {
         sources: &dyn SourceView,
         out_l: &mut [f32],
         out_r: &mut [f32],
-        mut capture: Option<&mut InsertCapture>,
-        removal: Option<&mut InsertRemoval>,
+        capture: Option<&mut InsertCapture>,
+        transition: Option<&mut MixTransition>,
     ) -> RenderReport {
         let selected = capture
             .as_ref()
             .and_then(|capture| self.insert_meter_slot(capture.target));
-        let mut removal = removal
-            .and_then(InsertRemoval::stage)
-            .and_then(|(site, old, dry)| {
-                let at = self
-                    .track_nodes
-                    .binary_search_by_key(&site.track, |&(id, _)| id)
-                    .ok()?;
-                Some((self.track_nodes[at].1 as usize, site, old, dry))
-            });
         let n = transport.frames as usize;
-        let mf = self.max_frames;
-        let stride = 4 * mf;
-        let (taps, scratch) = self.buffers.split_at_mut(self.nodes.len() * stride);
-        let (wl, scratch) = scratch.split_at_mut(mf);
-        let (wr, scratch) = scratch.split_at_mut(mf);
-        let (dl, scratch) = scratch.split_at_mut(mf);
-        let (dr, dry) = scratch.split_at_mut(mf);
-        let (wl, wr, dl, dr) = (&mut wl[..n], &mut wr[..n], &mut dl[..n], &mut dr[..n]);
-        let mut silenced = 0;
-        let mut bypass_at = 0;
-
-        for (k, node) in self.nodes.iter_mut().enumerate() {
-            wl.fill(0.0);
-            wr.fill(0.0);
-            let feeds = &self.audible[node.audible.0 as usize..node.audible.1 as usize];
-            for (offset, feed) in feeds.iter().enumerate() {
-                let gate = self
-                    .gates
-                    .as_mut()
-                    .map(|gates| &mut gates.audible[node.audible.0 as usize + offset].gain);
-                let (l, r, gain) = match feed.input {
-                    FeedInput::Tap { at, gain } => {
-                        let at = at as usize;
-                        (&taps[at..at + n], &taps[at + mf..at + mf + n], gain)
-                    }
-                    FeedInput::Source { index, gain } => {
-                        let (l, r) = sources.block(index as usize);
-                        (l, r, gain)
-                    }
-                };
-                let mut target = StereoSum {
-                    left: wl,
-                    right: wr,
-                };
-                target.feed(
-                    &mut self.delays,
-                    feed.delay,
-                    gate,
-                    (l, r),
-                    gain,
-                    self.fader_samples,
-                );
-            }
-            let chain = node.inserts.0 as usize..node.inserts.1 as usize;
-            let selected_slot = selected
-                .filter(|&(node, _)| node == k)
-                .map_or(usize::MAX, |(_, slot)| slot);
-            let first_bypass = bypass_at;
-            let mut hidden_wet_fault = false;
-            for (offset, slot) in self.inserts[chain.clone()].iter_mut().enumerate() {
-                if let Some((track, site, old, dry)) = &mut removal
-                    && *track == k
-                    && site.offset == offset
-                {
-                    hidden_wet_fault |=
-                        old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
-                }
-                self.delays.apply(slot.delay, wl, wr);
-                let before = if chain.start + offset == selected_slot {
-                    stereo_peaks(wl, wr)
-                } else {
-                    None
-                };
-                let (d0, d1) = (slot.detector.0 as usize, slot.detector.1 as usize);
-                let sidechain = if d0 == d1 {
-                    None
-                } else {
-                    dl.fill(0.0);
-                    dr.fill(0.0);
-                    for (offset, feed) in self.detector[d0..d1].iter().enumerate() {
-                        if let FeedInput::Tap { at, gain } = feed.input {
-                            let at = at as usize;
-                            let (l, r) = (&taps[at..at + n], &taps[at + mf..at + mf + n]);
-                            let gate = self
-                                .gates
-                                .as_mut()
-                                .map(|gates| &mut gates.detector[d0 + offset].gain);
-                            let mut target = StereoSum {
-                                left: dl,
-                                right: dr,
-                            };
-                            target.feed(
-                                &mut self.delays,
-                                feed.delay,
-                                gate,
-                                (l, r),
-                                gain,
-                                self.fader_samples,
-                            );
-                        }
-                    }
-                    Some((&dl[..], &dr[..]))
-                };
-                slot.device.set_transport(transport);
-                slot.device.set_tempo(transport.bpm);
-                if let Some(bypass) = self.bypass.get_mut(bypass_at)
-                    && bypass.slot == chain.start + offset
-                {
-                    bypass_at += 1;
-                    let (dry_l, dry_r) = dry.split_at_mut(mf);
-                    let (dry_l, dry_r) = (&mut dry_l[..n], &mut dry_r[..n]);
-                    bypass.capture(wl, wr, dry_l, dry_r);
-                    slot.device.process(wl, wr, sidechain, &[]);
-                    hidden_wet_fault |= bypass.mix(self.fader_samples, wl, wr, dry_l, dry_r);
-                } else {
-                    slot.device.process(wl, wr, sidechain, &[]);
-                }
-                if let Some(before) = before
-                    && let Some(capture) = &mut capture
-                    && let Some(after) = stereo_peaks(wl, wr)
-                {
-                    capture.peaks = Some(InsertPeaks { before, after });
-                }
-            }
-            if let Some((track, site, old, dry)) = &mut removal
-                && *track == k
-                && site.offset == chain.len()
-            {
-                hidden_wet_fault |=
-                    old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
-            }
-            let block = &mut taps[k * stride..(k + 1) * stride];
-            let (pre, post) = block.split_at_mut(2 * mf);
-            let (pre_l, pre_r) = pre.split_at_mut(mf);
-            let (post_l, post_r) = post.split_at_mut(mf);
-            let (pre_l, pre_r) = (&mut pre_l[..n], &mut pre_r[..n]);
-            let (post_l, post_r) = (&mut post_l[..n], &mut post_r[..n]);
-            pre_l.copy_from_slice(wl);
-            pre_r.copy_from_slice(wr);
-            node.fader[0].apply(self.fader_samples, wl, post_l);
-            node.fader[1].apply(self.fader_samples, wr, post_r);
-            let finite = pre_l
-                .iter()
-                .chain(pre_r.iter())
-                .chain(post_l.iter())
-                .chain(post_r.iter())
-                .all(|x| x.is_finite());
-            if hidden_wet_fault || !finite {
-                if selected_slot != usize::MAX
-                    && let Some(capture) = &mut capture
-                {
-                    capture.peaks = None;
-                }
-                pre_l.fill(0.0);
-                pre_r.fill(0.0);
-                post_l.fill(0.0);
-                post_r.fill(0.0);
-                for feed in feeds {
-                    self.delays.clear(feed.delay);
-                }
-                for slot in &mut self.inserts[chain] {
-                    slot.device.reset();
-                    self.delays.clear(slot.delay);
-                    let (d0, d1) = (slot.detector.0 as usize, slot.detector.1 as usize);
-                    for feed in &self.detector[d0..d1] {
-                        self.delays.clear(feed.delay);
+        let mut weights = [0.0; MAX_BLOCK];
+        let mut order = None;
+        let mut render = DestinationRender {
+            transport,
+            sources,
+            selected,
+            capture,
+            removal: None,
+            route: None,
+        };
+        if let Some(owner) = transition.filter(|owner| !owner.done()) {
+            match &mut owner.kind {
+                TransitionKind::RemoveInsert { site, dry } => {
+                    if let (Some(track), Some(old)) =
+                        (self.track_index(site.track), &mut owner.outgoing)
+                    {
+                        render.removal = Some((track, *site, &mut old.kernel, dry));
                     }
                 }
-                self.bypass[first_bypass..bypass_at]
-                    .iter_mut()
-                    .for_each(BypassState::reset);
-                silenced += 1;
+                TransitionKind::Reroute(route) => {
+                    let prefix = n.min(route.remaining.saturating_sub(1) as usize);
+                    let duration = self.fader_samples;
+                    let elapsed = duration - route.remaining;
+                    for (i, weight) in weights[..prefix].iter_mut().enumerate() {
+                        *weight = (elapsed + i as u32 + 1) as f32 / duration as f32;
+                    }
+                    route.remaining = route.remaining.saturating_sub(n as u32);
+                    order = Some(route.order.as_slice());
+                    render.route = Some(RouteGather {
+                        source_tap: route.source_tap,
+                        departing_node: route.departing_node,
+                        departing_offset: route.departing_offset,
+                        arriving_feed: route.arriving_feed,
+                        departing_gain: &mut route.departing_gain,
+                        arriving_weights: &weights[..prefix],
+                    });
+                }
             }
         }
+        let mut silenced = 0;
+        if let Some(order) = order {
+            for &node in order {
+                silenced += self.render_destination(node as usize, &mut render);
+            }
+        } else {
+            for node in 0..self.nodes.len() {
+                silenced += self.render_destination(node, &mut render);
+            }
+        }
+        let mf = self.max_frames;
+        let stride = 4 * mf;
         // Master is the final node (checked in prepare).
         let master = (self.nodes.len() - 1) * stride + 2 * mf;
-        let l = &taps[master..master + n];
-        let r = &taps[master + mf..master + mf + n];
+        let l = &self.buffers[master..master + n];
+        let r = &self.buffers[master + mf..master + mf + n];
         if let Some(gates) = &mut self.gates
             && !gates.master.is_unity()
         {
@@ -1349,6 +1503,219 @@ impl PreparedMixer {
             frames: n as u32,
             silenced,
         }
+    }
+
+    /// Renders one canonical destination into its own tap and bypass spans. Either
+    /// schedule must have produced the destination's upstream taps before this call.
+    fn render_destination(&mut self, k: usize, render: &mut DestinationRender<'_>) -> u32 {
+        let transport = render.transport;
+        let n = transport.frames as usize;
+        let mf = self.max_frames;
+        let stride = 4 * mf;
+        let (taps, scratch) = self.buffers.split_at_mut(self.nodes.len() * stride);
+        let (wl, scratch) = scratch.split_at_mut(mf);
+        let (wr, scratch) = scratch.split_at_mut(mf);
+        let (dl, scratch) = scratch.split_at_mut(mf);
+        let (dr, dry) = scratch.split_at_mut(mf);
+        let (wl, wr, dl, dr) = (&mut wl[..n], &mut wr[..n], &mut dl[..n], &mut dr[..n]);
+        let node = &mut self.nodes[k];
+        wl.fill(0.0);
+        wr.fill(0.0);
+        let feeds = span(&self.audible, node.audible);
+        let arriving = render
+            .route
+            .as_ref()
+            .map(|r| (r.arriving_feed, r.arriving_weights));
+        let mut departure = render
+            .route
+            .as_mut()
+            .filter(|r| r.departing_node as usize == k);
+        let mut target = StereoSum {
+            left: wl,
+            right: wr,
+        };
+        for (offset, feed) in feeds.iter().enumerate() {
+            if let Some(route) = &mut departure
+                && route.departing_offset == offset
+            {
+                route.depart(taps, mf, &mut target, self.fader_samples);
+            }
+            let index = node.audible.0 as usize + offset;
+            let mut gate = self
+                .gates
+                .as_mut()
+                .map(|gates| &mut gates.audible[index].gain);
+            let (l, r, gain) = match feed.input {
+                FeedInput::Tap { at, gain } => {
+                    let at = at as usize;
+                    (&taps[at..at + n], &taps[at + mf..at + mf + n], gain)
+                }
+                FeedInput::Source { index, gain } => {
+                    let (l, r) = render.sources.block(index as usize);
+                    (l, r, gain)
+                }
+            };
+            if let Some((_, weights)) = arriving.filter(|(arriving, _)| *arriving == index)
+                && !weights.is_empty()
+            {
+                target.weighted(
+                    weights,
+                    false,
+                    gate.as_deref_mut(),
+                    (l, r),
+                    gain,
+                    self.fader_samples,
+                );
+                let end = weights.len();
+                StereoSum {
+                    left: &mut target.left[end..],
+                    right: &mut target.right[end..],
+                }
+                .feed(
+                    &mut self.delays,
+                    feed.delay,
+                    gate,
+                    (&l[end..], &r[end..]),
+                    gain,
+                    self.fader_samples,
+                );
+                continue;
+            }
+            target.feed(
+                &mut self.delays,
+                feed.delay,
+                gate,
+                (l, r),
+                gain,
+                self.fader_samples,
+            );
+        }
+        if let Some(route) = departure
+            && route.departing_offset == feeds.len()
+        {
+            route.depart(taps, mf, &mut target, self.fader_samples);
+        }
+        let chain = node.inserts.0 as usize..node.inserts.1 as usize;
+        let selected_slot = render
+            .selected
+            .filter(|&(node, _)| node == k)
+            .map_or(usize::MAX, |(_, slot)| slot);
+        let mut bypass = span_mut(&mut self.bypass, node.bypass)
+            .iter_mut()
+            .peekable();
+        let mut hidden_wet_fault = false;
+        for (offset, slot) in self.inserts[chain.clone()].iter_mut().enumerate() {
+            if let Some((track, site, old, dry)) = &mut render.removal
+                && *track as usize == k
+                && site.offset == offset
+            {
+                hidden_wet_fault |=
+                    old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
+            }
+            self.delays.apply(slot.delay, wl, wr);
+            let before = if chain.start + offset == selected_slot {
+                stereo_peaks(wl, wr)
+            } else {
+                None
+            };
+            let (d0, d1) = (slot.detector.0 as usize, slot.detector.1 as usize);
+            let sidechain = if d0 == d1 {
+                None
+            } else {
+                dl.fill(0.0);
+                dr.fill(0.0);
+                for (offset, feed) in self.detector[d0..d1].iter().enumerate() {
+                    if let FeedInput::Tap { at, gain } = feed.input {
+                        let at = at as usize;
+                        let (l, r) = (&taps[at..at + n], &taps[at + mf..at + mf + n]);
+                        let gate = self
+                            .gates
+                            .as_mut()
+                            .map(|gates| &mut gates.detector[d0 + offset].gain);
+                        let mut target = StereoSum {
+                            left: dl,
+                            right: dr,
+                        };
+                        target.feed(
+                            &mut self.delays,
+                            feed.delay,
+                            gate,
+                            (l, r),
+                            gain,
+                            self.fader_samples,
+                        );
+                    }
+                }
+                Some((&dl[..], &dr[..]))
+            };
+            slot.device.set_transport(transport);
+            slot.device.set_tempo(transport.bpm);
+            if let Some(bypass) = bypass.next_if(|state| state.slot == chain.start + offset) {
+                let (dry_l, dry_r) = dry.split_at_mut(mf);
+                let (dry_l, dry_r) = (&mut dry_l[..n], &mut dry_r[..n]);
+                bypass.capture(wl, wr, dry_l, dry_r);
+                slot.device.process(wl, wr, sidechain, &[]);
+                hidden_wet_fault |= bypass.mix(self.fader_samples, wl, wr, dry_l, dry_r);
+            } else {
+                slot.device.process(wl, wr, sidechain, &[]);
+            }
+            if let Some(before) = before
+                && let Some(capture) = &mut render.capture
+                && let Some(after) = stereo_peaks(wl, wr)
+            {
+                capture.peaks = Some(InsertPeaks { before, after });
+            }
+        }
+        if let Some((track, site, old, dry)) = &mut render.removal
+            && *track as usize == k
+            && site.offset == chain.len()
+        {
+            hidden_wet_fault |=
+                old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
+        }
+        let block = &mut taps[k * stride..(k + 1) * stride];
+        let (pre, post) = block.split_at_mut(2 * mf);
+        let (pre_l, pre_r) = pre.split_at_mut(mf);
+        let (post_l, post_r) = post.split_at_mut(mf);
+        let (pre_l, pre_r) = (&mut pre_l[..n], &mut pre_r[..n]);
+        let (post_l, post_r) = (&mut post_l[..n], &mut post_r[..n]);
+        pre_l.copy_from_slice(wl);
+        pre_r.copy_from_slice(wr);
+        node.fader[0].apply(self.fader_samples, wl, post_l);
+        node.fader[1].apply(self.fader_samples, wr, post_r);
+        let finite = pre_l
+            .iter()
+            .chain(pre_r.iter())
+            .chain(post_l.iter())
+            .chain(post_r.iter())
+            .all(|x| x.is_finite());
+        if hidden_wet_fault || !finite {
+            if selected_slot != usize::MAX
+                && let Some(capture) = &mut render.capture
+            {
+                capture.peaks = None;
+            }
+            pre_l.fill(0.0);
+            pre_r.fill(0.0);
+            post_l.fill(0.0);
+            post_r.fill(0.0);
+            for feed in feeds {
+                self.delays.clear(feed.delay);
+            }
+            for slot in &mut self.inserts[chain] {
+                slot.device.reset();
+                self.delays.clear(slot.delay);
+                let (d0, d1) = (slot.detector.0 as usize, slot.detector.1 as usize);
+                for feed in &self.detector[d0..d1] {
+                    self.delays.clear(feed.delay);
+                }
+            }
+            span_mut(&mut self.bypass, node.bypass)
+                .iter_mut()
+                .for_each(BypassState::reset);
+            return 1;
+        }
+        0
     }
 
     /// Runs only the active prefix, borrowing the new kernel's idle detector scratch.
@@ -1418,10 +1785,10 @@ impl PreparedMixer {
         old: &mut PreparedMixer,
         inserts: &[InsertId],
         params: &[(InsertId, u32, f32)],
-        removal: Option<RemovalSite>,
+        transition: Option<&mut TransitionKind>,
     ) {
         if self.validate_transfer(old, inserts, false).is_ok() {
-            self.swap_survivors(old, inserts, params, removal);
+            self.swap_survivors(old, inserts, params, transition);
             self.carry_faders(old);
         }
     }
@@ -1481,7 +1848,7 @@ impl PreparedMixer {
         old: &mut PreparedMixer,
         inserts: &[InsertId],
         params: &[(InsertId, u32, f32)],
-        removal: Option<RemovalSite>,
+        transition: Option<&mut TransitionKind>,
     ) {
         let mut params = params.iter().copied().peekable();
         for &id in inserts {
@@ -1499,8 +1866,47 @@ impl PreparedMixer {
             }
         }
         self.delays.transfer_from(&mut old.delays);
-        if !self.paths.is_empty() {
-            self.carry_controls(old, inserts, removal);
+        match transition {
+            Some(TransitionKind::Reroute(route)) => self.carry_reroute_controls(old, route),
+            Some(TransitionKind::RemoveInsert { site, .. }) if !self.paths.is_empty() => {
+                self.carry_controls(old, inserts, Some(*site));
+            }
+            _ if !self.paths.is_empty() => self.carry_controls(old, inserts, None),
+            _ => {}
+        }
+    }
+
+    fn carry_reroute_controls(&mut self, old: &mut Self, route: &mut RouteFade) {
+        if let (Some(new), Some(prior)) = (&mut self.gates, &old.gates) {
+            let departed =
+                old.nodes[route.previous_node].audible.0 as usize + route.departing_offset;
+            route.departing_gain = prior.audible[departed].gain;
+            new.master = prior.master;
+            for (&(_, node), &(_, previous)) in self.track_nodes.iter().zip(&old.track_nodes) {
+                let begin = self.nodes[node as usize].audible.0 as usize;
+                let next = span_mut(&mut new.audible, self.nodes[node as usize].audible);
+                let mut old_gates = span(&prior.audible, old.nodes[previous as usize].audible)
+                    .iter()
+                    .peekable();
+                for (offset, gate) in next.iter_mut().enumerate() {
+                    if begin + offset == route.arriving_feed {
+                        continue;
+                    }
+                    while old_gates.next_if(|prior| prior.id < gate.id).is_some() {}
+                    if let Some(prior) = old_gates.next_if(|prior| prior.id == gate.id) {
+                        gate.gain = prior.gain;
+                    }
+                }
+            }
+        }
+        for bypass in &mut self.bypass {
+            let insert = self.inserts[bypass.slot].id;
+            let Ok(slot) = find(&old.keys, insert) else {
+                continue;
+            };
+            if let Ok(index) = old.bypass.binary_search_by_key(&slot, |bypass| bypass.slot) {
+                bypass.transfer_from(&mut old.bypass[index], self.fader_samples);
+            }
         }
     }
 
@@ -1816,6 +2222,26 @@ struct StereoSum<'a> {
 }
 
 impl StereoSum<'_> {
+    fn weighted(
+        &mut self,
+        weights: &[f32],
+        departing: bool,
+        mut gate: Option<&mut FaderGain>,
+        (left, right): (&[f32], &[f32]),
+        gain: f32,
+        duration: u32,
+    ) {
+        for (i, &weight) in weights.iter().enumerate() {
+            let audible = gate.as_deref_mut().map_or(1.0, |gate| gate.next(duration));
+            if audible != 0.0 {
+                let weight = if departing { 1.0 - weight } else { weight };
+                let gain = (gain * audible) * weight;
+                self.left[i] += left[i] * gain;
+                self.right[i] += right[i] * gain;
+            }
+        }
+    }
+
     fn feed(
         &mut self,
         delays: &mut DelayBank,
@@ -1878,7 +2304,7 @@ mod removal_tests {
     use crate::BLOCK;
     use crate::graph::Graph;
     use crate::mixer::MixSetup;
-    use crate::mixer::live::{self, MixInstall, RemovalTicket};
+    use crate::mixer::live::{self, MixInstall};
     use grooviq_dsp::{Device, NoteEvent};
 
     #[derive(Default)]
@@ -1942,22 +2368,13 @@ mod removal_tests {
             generation: 0,
             revision: 1,
             live: live::prepare(&dry, rate, std::iter::empty(), &memory).unwrap(),
-            removal: live::prepare_removal(
-                &old,
-                &dry,
-                &changes,
-                RemovalTicket {
-                    generation: 0,
-                    revision: 1,
-                },
-                rate,
-                &memory,
-                || true,
-            )
-            .unwrap(),
+            transition: None,
             changes,
             installed_at: None,
         };
+        install
+            .prepare_transition(&old, &dry, rate, &memory, || true)
+            .unwrap();
         let mut graph = Graph::new(rate, 0);
         graph.set_initial_mix(Some(previous), 0);
         graph.install_mix(&mut install, 0);
@@ -1966,6 +2383,6 @@ mod removal_tests {
             assert_eq!(graph.render(&mut l, &mut r, &[], None), (guard_hits, true));
             assert_eq!((l, r), ([0.0; BLOCK], [0.0; BLOCK]));
         }
-        assert!(graph.take_departed_insert().is_some());
+        assert!(graph.take_finished_transition().is_some());
     }
 }

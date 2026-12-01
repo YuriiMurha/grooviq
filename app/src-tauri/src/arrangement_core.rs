@@ -1,20 +1,40 @@
 //! Arrangement command behavior shared by Tauri and the offline media replay.
 use crate::lock;
 use grooviq_project::{
-    ClipContent,
-    arrangement_edit::{self, ArrangementAck},
+    AudioAsset, AutomationTarget, Clip, ClipContent, LoopRegion, PlayMode, PlaylistTrack,
+    arrangement::CurvePoints,
+    arrangement_edit::{self, ArrangementAck, HistoryEffect},
     audio_assets::AudioAssets,
     session::{MediaTarget, Session},
 };
 use serde::Serialize;
 use std::{path::PathBuf, sync::Mutex, time::Instant};
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ArrangementStatus {
+    Applied,
+    Refused,
+}
+
 #[derive(Serialize)]
+#[cfg_attr(
+    feature = "ipc-contract",
+    derive(ts_rs::TS),
+    ts(rename = "ArrangementReply")
+)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
-    pub(crate) status: &'static str,
+    pub(crate) status: ArrangementStatus,
+    /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub(crate) generation: u64,
+    /// JSON range: 0 through 2^53 - 1 arrangement changes.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub(crate) revision: u64,
+    /// JSON range: null or an issued request in 1 through 2^53 - 1.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number | null"))]
     pub(crate) request: Option<u64>,
     pub(crate) created_ids: Vec<u32>,
     pub(crate) changed: bool,
@@ -22,6 +42,223 @@ pub struct Reply {
     pub(crate) message: Option<String>,
     warnings: Vec<String>,
 }
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+struct MediaRequestId(
+    /// JSON range: 1 through 2^53 - 1 for an issued request.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    u64,
+);
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangementPage {
+    /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    generation: u64,
+    /// JSON range: 0 through 2^53 - 1 arrangement changes.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    revision: u64,
+    /// JSON range: 0 through 2^53 - 1 for a caller's page offset, echoed even past the end.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    offset: usize,
+    /// JSON range: 0 through MAX_CLIPS (100,000).
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    total: usize,
+    clips: Vec<ClipSummary>,
+    tracks: Vec<PlaylistTrack>,
+    #[serde(serialize_with = "serialize_json_numbers")]
+    audio_assets: Vec<AudioAssetView>,
+    loop_region: Option<LoopRegion>,
+    play_mode: PlayMode,
+    song_error: Option<String>,
+    pending_requests: Vec<MediaRequestId>,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+struct AudioAssetView {
+    #[serde(flatten)]
+    asset: AudioAsset,
+    /// True when this session has no decoded buffer for the asset.
+    missing: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ClipSummary {
+    id: u32,
+    track: u32,
+    name: String,
+    /// JSON range: 0 through MAX_SONG_TICKS - 1.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    start_tick: u64,
+    muted: bool,
+    content: ClipSummaryContent,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ClipSummaryContent {
+    Pattern {
+        pattern: u32,
+        offset_tick: u32,
+        /// JSON range: 1 through MAX_SONG_TICKS.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        length_ticks: u64,
+    },
+    Audio {
+        asset: u32,
+        /// JSON range: 0 through the asset frame count (at most 230,400,000).
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        source_start: u64,
+        /// JSON range: 1 through the asset frame count (at most 230,400,000).
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        source_end: u64,
+        gain: f64,
+        reverse: bool,
+        /// JSON range: 0 through the trimmed frame count.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        fade_in: u64,
+        /// JSON range: 0 through the trimmed frame count.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        fade_out: u64,
+    },
+    Automation {
+        target: AutomationTarget,
+        priority: u32,
+        offset_tick: u32,
+        /// JSON range: 1 through MAX_SONG_TICKS.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        length_ticks: u64,
+        /// JSON range: 0 through MAX_AUTOMATION_POINTS (16,384).
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        point_count: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        source_id: Option<u32>,
+    },
+}
+
+impl From<&Clip> for ClipSummary {
+    fn from(clip: &Clip) -> Self {
+        let content = match &clip.content {
+            ClipContent::Pattern {
+                pattern,
+                offset_tick,
+                length_ticks,
+            } => ClipSummaryContent::Pattern {
+                pattern: *pattern,
+                offset_tick: *offset_tick,
+                length_ticks: *length_ticks,
+            },
+            ClipContent::Audio {
+                asset,
+                source_start,
+                source_end,
+                gain,
+                reverse,
+                fade_in,
+                fade_out,
+            } => ClipSummaryContent::Audio {
+                asset: *asset,
+                source_start: *source_start,
+                source_end: *source_end,
+                gain: f64::from(*gain),
+                reverse: *reverse,
+                fade_in: *fade_in,
+                fade_out: *fade_out,
+            },
+            ClipContent::Automation {
+                target,
+                priority,
+                offset_tick,
+                length_ticks,
+                points,
+            } => ClipSummaryContent::Automation {
+                target: target.clone(),
+                priority: *priority,
+                offset_tick: *offset_tick,
+                length_ticks: *length_ticks,
+                point_count: points.len(),
+                source_id: points.source_id(),
+            },
+        };
+        Self {
+            id: clip.id,
+            track: clip.track,
+            name: clip.name.clone(),
+            start_tick: clip.start_tick,
+            muted: clip.muted,
+            content,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangementCurve {
+    /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    generation: u64,
+    /// JSON range: 0 through 2^53 - 1 arrangement changes.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    revision: u64,
+    clip: u32,
+    #[serde(serialize_with = "serialize_json_numbers")]
+    points: CurvePoints,
+}
+
+// The former Value replies widened f32 data to f64 before writing JSON.
+fn serialize_json_numbers<S: serde::Serializer>(
+    value: &impl Serialize,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde_json::to_value(value)
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProjectHistoryReply {
+    Applied {
+        /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        generation: u64,
+        /// JSON range: 0 through 2^53 - 1 arrangement changes.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        revision: u64,
+        effect: HistoryEffect,
+    },
+    Refused {
+        /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        generation: u64,
+        /// JSON range: 0 through 2^53 - 1 arrangement changes.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        revision: u64,
+        message: String,
+        #[cfg_attr(feature = "ipc-contract", ts(type = "true"))]
+        reload: bool,
+    },
+}
+
 pub(crate) fn reply(
     s: &Session,
     result: Result<ArrangementAck, String>,
@@ -30,7 +267,7 @@ pub(crate) fn reply(
     let v = s.arrangement_view();
     match result {
         Ok(ack) => Reply {
-            status: "applied",
+            status: ArrangementStatus::Applied,
             generation: v.generation,
             revision: v.revision,
             request,
@@ -41,7 +278,7 @@ pub(crate) fn reply(
             warnings: s.media_warnings(),
         },
         Err(message) => Reply {
-            status: "refused",
+            status: ArrangementStatus::Refused,
             generation: v.generation,
             revision: v.revision,
             request,
@@ -58,36 +295,53 @@ pub fn arrangement_view(
     session: &Mutex<Session>,
     offset: usize,
     limit: usize,
-) -> Result<serde_json::Value, String> {
+) -> Result<ArrangementPage, String> {
     if limit == 0 || limit > 1024 {
         return Err("Read 1..1024 clips per page".into());
     }
     let s = lock(session);
     let p = s.project();
-    let clips:Vec<_>=p.arrangement.clips.iter().skip(offset).take(limit).map(|c|{
-  let content=match &c.content{
-   ClipContent::Pattern{pattern,offset_tick,length_ticks}=>serde_json::json!({"type":"pattern","pattern":pattern,"offsetTick":offset_tick,"lengthTicks":length_ticks}),
-   ClipContent::Audio{asset,source_start,source_end,gain,reverse,fade_in,fade_out}=>serde_json::json!({"type":"audio","asset":asset,"sourceStart":source_start,"sourceEnd":source_end,"gain":gain,"reverse":reverse,"fadeIn":fade_in,"fadeOut":fade_out}),
-   ClipContent::Automation{target,priority,offset_tick,length_ticks,points}=>{
-     let mut summary = serde_json::json!({"type":"automation","target":target,"priority":priority,"offsetTick":offset_tick,"lengthTicks":length_ticks,"pointCount":points.len()});
-     if let Some(source_id) = points.source_id() {
-       summary["sourceId"] = serde_json::json!(source_id);
-     }
-     summary
-   },
-  };serde_json::json!({"id":c.id,"track":c.track,"name":c.name,"startTick":c.start_tick,"muted":c.muted,"content":content})
- }).collect();
+    let arrangement = &p.arrangement;
     let stamp = s.arrangement_view();
-    Ok(
-        serde_json::json!({"generation":stamp.generation,"revision":stamp.revision,"offset":offset,"total":p.arrangement.clips.len(),"clips":clips,"tracks":p.arrangement.tracks,"audioAssets":p.arrangement.audio_assets,"loopRegion":p.arrangement.loop_region,"playMode":p.play_mode,"songError":s.song_error(),"pendingRequests":s.pending_media_requests(),"warnings":s.media_warnings()}),
-    )
+    Ok(ArrangementPage {
+        generation: stamp.generation,
+        revision: stamp.revision,
+        offset,
+        total: arrangement.clips.len(),
+        clips: arrangement
+            .clips
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(ClipSummary::from)
+            .collect(),
+        tracks: arrangement.tracks.clone(),
+        audio_assets: arrangement
+            .audio_assets
+            .iter()
+            .map(|asset| AudioAssetView {
+                asset: asset.clone(),
+                missing: !s.has_decoded_audio_asset(asset.id),
+            })
+            .collect(),
+        loop_region: arrangement.loop_region.clone(),
+        play_mode: p.play_mode,
+        song_error: s.song_error().map(str::to_owned),
+        pending_requests: s
+            .pending_media_requests()
+            .into_iter()
+            .map(MediaRequestId)
+            .collect(),
+        warnings: s.media_warnings(),
+    })
 }
+
 pub fn arrangement_curve(
     session: &Mutex<Session>,
     generation: u64,
     revision: u64,
     clip: u32,
-) -> Result<serde_json::Value, String> {
+) -> Result<ArrangementCurve, String> {
     let s = lock(session);
     let stamp = s.arrangement_view();
     if (generation, revision) != (stamp.generation, stamp.revision) {
@@ -101,9 +355,12 @@ pub fn arrangement_curve(
         .find(|c| c.id == clip)
         .ok_or("Unknown clip")?;
     if let ClipContent::Automation { points, .. } = &c.content {
-        Ok(
-            serde_json::json!({"generation":generation,"revision":revision,"clip":clip,"points":points}),
-        )
+        Ok(ArrangementCurve {
+            generation,
+            revision,
+            clip,
+            points: points.clone(),
+        })
     } else {
         Err("Not an automation clip".into())
     }
@@ -127,15 +384,20 @@ pub fn arrangement_history(
     generation: u64,
     revision: u64,
     undo: bool,
-) -> serde_json::Value {
+) -> ProjectHistoryReply {
     let mut s = lock(session);
     match s.step_project_history(generation, revision, undo, Instant::now()) {
-        Ok(ack) => {
-            serde_json::json!({"status":"applied","generation":ack.state.generation,"revision":ack.state.revision,"effect":ack.effect})
-        }
-        Err(e) => {
-            serde_json::json!({"status":"refused","generation":e.state.generation,"revision":e.state.revision,"message":e.message,"reload":true})
-        }
+        Ok(ack) => ProjectHistoryReply::Applied {
+            generation: ack.state.generation,
+            revision: ack.state.revision,
+            effect: ack.effect,
+        },
+        Err(e) => ProjectHistoryReply::Refused {
+            generation: e.state.generation,
+            revision: e.state.revision,
+            message: e.message,
+            reload: true,
+        },
     }
 }
 pub(crate) fn submit_media(
@@ -263,6 +525,64 @@ pub async fn arrangement_waveform(
         return Err("Waveform source replaced; reload".into());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grooviq_project::SampleRef;
+
+    #[test]
+    fn arrangement_page_widens_audio_numbers_before_serializing() {
+        let clip = Clip {
+            id: 3,
+            track: 1,
+            name: "Audio".into(),
+            start_tick: 0,
+            muted: false,
+            content: ClipContent::Audio {
+                asset: 2,
+                source_start: 0,
+                source_end: 48_000,
+                gain: 0.1,
+                reverse: false,
+                fade_in: 0,
+                fade_out: 0,
+            },
+        };
+        let page = ArrangementPage {
+            generation: 1,
+            revision: 1,
+            offset: 0,
+            total: 1,
+            clips: vec![ClipSummary::from(&clip)],
+            tracks: vec![],
+            audio_assets: vec![AudioAssetView {
+                asset: AudioAsset {
+                    id: 2,
+                    sample: SampleRef {
+                        path: "audio.wav".into(),
+                        file: None,
+                    },
+                    source_rate: 48_000,
+                    source_frames: 48_000,
+                    original_tempo: Some(0.1),
+                    original_key: None,
+                },
+                missing: false,
+            }],
+            loop_region: None,
+            play_mode: PlayMode::Song,
+            song_error: None,
+            pending_requests: vec![],
+            warnings: vec![],
+        };
+        let wire = serde_json::to_string(&page).unwrap();
+        let widened = serde_json::to_string(&f64::from(0.1_f32)).unwrap();
+        for field in ["gain", "originalTempo"] {
+            assert!(wire.contains(&format!("\"{field}\":{widened},")), "{wire}");
+        }
+    }
 }
 
 #[cfg(test)]

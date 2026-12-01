@@ -15,6 +15,7 @@ const init = [0.5, 0.5, 1, 1, 0, 0, 0, 120, 2500, 0, 0, 1, 1, 1, 1, 1, 1] as con
 
 describe("Multiband Compressor parameter bank", () => {
   it("preserves the factory bank and the DSP index order", () => {
+    expect(init).toEqual(effectParams.ott.map(param => param.default));
     expect(checkedMultibandBank(init)).toBe(init);
     expect(MULTIBAND_PARAMS.map(({ id, range: { min, max, default: initial, stepped } }) => ({
       id, min, max, default: initial, stepped,

@@ -1877,81 +1877,97 @@ fn refused_mixer_edits_preserve_undo_and_redo() {
 }
 
 #[test]
-fn insert_removal_busy_keeps_the_saved_session_and_history() {
-    let (c, mut processor) = engine::engine(engine::EngineConfig {
-        sample_rate: 48_000.0,
-    });
-    let c = Arc::new(Mutex::new(c));
-    let mut session = Session::new(c.clone());
-    // Keep an explicit bus so deleting the last insert does not leave Routed mode.
-    mixer(
-        &mut session,
-        vec![Op::CreateTrack {
-            name: "Bus".into(),
-            output: IdRef::Id(0),
-        }],
-    );
-    mixer(
-        &mut session,
-        vec![Op::AddInsert {
-            track: IdRef::Id(0),
-            index: 0,
-            device: "utility".into(),
-            params: grooviq_dsp::utility::SPEC
-                .iter()
-                .map(|&(_, _, default)| default)
-                .collect(),
-            preset: None,
-        }],
-    );
-    let insert = session.project().mixer.tracks[0].inserts[0].id;
-    let mut block = [0.0; engine::BLOCK * 2];
-    processor.process(&mut block, 2);
-
-    let stamp = mixer(
-        &mut session,
-        vec![Op::RemoveInsert {
-            insert: IdRef::Id(insert),
-        }],
-    )
-    .state;
-    let dir = tempfile::tempdir().unwrap();
-    session
-        .save(
-            Some(&dir.path().join("busy.grooviq")),
-            &dir.path().join("backups"),
-        )
-        .unwrap();
-    let before = session.view();
-    let histories = session.history_usage();
-    assert!(!before.dirty);
-    let mirrored = {
-        let c = c.lock().unwrap();
-        (c.mix_revision(), c.state().clone())
-    };
-    for _ in 0..2 {
-        let refusal = session
-            .step_project_history(stamp.generation, stamp.revision, true, Instant::now())
-            .unwrap_err();
-        assert_eq!(
-            refusal.message,
-            grooviq_project::session::SessionError::Engine(engine::ControlError::Busy).to_string()
+fn mix_transition_busy_keeps_the_saved_session_and_history() {
+    for reroute in [false, true] {
+        let (c, mut processor) = engine::engine(engine::EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let c = Arc::new(Mutex::new(c));
+        let mut session = Session::new(c.clone());
+        // Keep an explicit bus so deleting the last insert does not leave Routed mode.
+        mixer(
+            &mut session,
+            vec![Op::CreateTrack {
+                name: "Bus".into(),
+                output: IdRef::Id(0),
+            }],
         );
-        assert_eq!(session.view(), before);
-        assert_eq!(session.mixer_view(), stamp);
-        assert_eq!(session.history_usage(), histories);
-        let c = c.lock().unwrap();
-        assert_eq!((c.mix_revision(), c.state()), (mirrored.0, &mirrored.1));
-        drop(c);
-        // The second attempt follows the install receipt, while audio still owns the tail.
+        let op = if reroute {
+            let bus = session.project().mixer.tracks[1].id;
+            mixer(
+                &mut session,
+                vec![Op::CreateTrack {
+                    name: "Program".into(),
+                    output: IdRef::Id(0),
+                }],
+            );
+            Op::SetOutput {
+                track: IdRef::Id(session.project().mixer.tracks[2].id),
+                output: IdRef::Id(bus),
+            }
+        } else {
+            mixer(
+                &mut session,
+                vec![Op::AddInsert {
+                    track: IdRef::Id(0),
+                    index: 0,
+                    device: "utility".into(),
+                    params: grooviq_dsp::utility::SPEC
+                        .iter()
+                        .map(|&(_, _, default)| default)
+                        .collect(),
+                    preset: None,
+                }],
+            );
+            let insert = session.project().mixer.tracks[0].inserts[0].id;
+            Op::RemoveInsert {
+                insert: IdRef::Id(insert),
+            }
+        };
+        let previous = session.project().mixer.clone();
+        let mut block = [0.0; engine::BLOCK * 2];
         processor.process(&mut block, 2);
+
+        let stamp = mixer(&mut session, vec![op]).state;
+        let dir = tempfile::tempdir().unwrap();
+        session
+            .save(
+                Some(&dir.path().join("busy.grooviq")),
+                &dir.path().join("backups"),
+            )
+            .unwrap();
+        let before = session.view();
+        let histories = session.history_usage();
+        assert!(!before.dirty);
+        let mirrored = {
+            let c = c.lock().unwrap();
+            (c.mix_revision(), c.state().clone())
+        };
+        for _ in 0..2 {
+            let refusal = session
+                .step_project_history(stamp.generation, stamp.revision, true, Instant::now())
+                .unwrap_err();
+            assert_eq!(
+                refusal.message,
+                grooviq_project::session::SessionError::Engine(engine::ControlError::Busy)
+                    .to_string()
+            );
+            assert_eq!(session.view(), before);
+            assert_eq!(session.mixer_view(), stamp);
+            assert_eq!(session.history_usage(), histories);
+            let c = c.lock().unwrap();
+            assert_eq!((c.mix_revision(), c.state()), (mirrored.0, &mirrored.1));
+            drop(c);
+            // The second attempt follows the install receipt, while audio still owns the tail.
+            processor.process(&mut block, 2);
+        }
+        for _ in 0..2 {
+            processor.process(&mut block, 2);
+        }
+        history(&mut session, true);
+        assert_eq!(session.project().mixer, previous);
+        assert!(session.view().dirty);
     }
-    for _ in 0..2 {
-        processor.process(&mut block, 2);
-    }
-    history(&mut session, true);
-    assert_eq!(session.project().mixer.tracks[0].inserts[0].id, insert);
-    assert!(session.view().dirty);
 }
 
 #[test]

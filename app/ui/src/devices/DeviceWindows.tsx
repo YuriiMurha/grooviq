@@ -4,7 +4,7 @@ import { useSelection } from "../layout/selection";
 import "./devices.css";
 import { SamplerEditor } from "./sampler/SamplerEditor";
 import { SynthEditor } from "./synth/SynthEditor";
-import { closeDevice, raiseDevice, useOpenDevices } from "./windows";
+import { closeDevice, raiseDevice, resizeDeviceWindows, useOpenDevices } from "./windows";
 
 interface Props {
   channels: ChannelView[];
@@ -25,14 +25,18 @@ export function DeviceWindows({ generation, channels, onError, onRelink }: Props
     for (const w of open) if (!channels.some((c) => c.id === w.channel)) closeDevice(w.channel);
   }, [open, channels]);
 
+  useEffect(() => {
+    window.addEventListener("resize", resizeDeviceWindows);
+    return () => window.removeEventListener("resize", resizeDeviceWindows);
+  }, []);
+
   return (
     <div className="device-layer">
-      {open.map((w, i) => {
+      {open.map((w) => {
         const channel = channels.find((c) => c.id === w.channel);
         if (!channel) return null;
         const common = {
           channel,
-          index: i,
           z: w.z,
           opener: w.opener,
           onClose: () => closeDevice(w.channel),

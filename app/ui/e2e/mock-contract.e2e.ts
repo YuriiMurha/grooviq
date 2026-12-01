@@ -595,7 +595,7 @@ test.describe("arrangement media contract", () => {
       createdIds: [2, 3], changed: true, reload: false, message: null, warnings: [] });
     const applied = await view(app);
     expect(applied.audioAssets).toEqual([{ id: 2, sample: { path: "generated.wav", file: null },
-      sourceRate: 32000, sourceFrames: 8, originalTempo: null, originalKey: null }]);
+      sourceRate: 32000, sourceFrames: 8, originalTempo: null, originalKey: null, missing: false }]);
     expect(applied.clips).toEqual([{ id: 3, track: 1, name: clipName, startTick: 240, muted: false,
       content: { type: "audio", asset: 2, sourceStart: 0, sourceEnd: 8, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } }]);
     expect(await call(app, "arrangement_history", { ...stamp(applied), undo: true }))
@@ -846,6 +846,7 @@ test.describe("arrangement media contract", () => {
     })} })`);
     await call(app, "project_open", { path: "/qa/missing.grooviq" });
     const missing = await view(app);
+    expect(missing.audioAssets).toEqual([{ ...provenance, missing: true }]);
     const request = { generation: missing.generation, asset: 2, request: 777, start: 1, end: 7, bins: 2 };
     expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing; relink it");
 
@@ -854,10 +855,13 @@ test.describe("arrangement media contract", () => {
     await mock.eval(`() => { window.__audioReply = window.__TAURI_INTERNALS__.invoke("audio_relink", ${JSON.stringify({
       ...stamp(missing), asset: 2, path, ticket: 26,
     })}); }`);
-    expect((await view(app)).pendingRequests).toEqual([1]);
+    const pending = await view(app);
+    expect(pending.pendingRequests).toEqual([1]);
+    expect(pending.audioAssets).toEqual(missing.audioAssets);
     await mock.releaseAudio(path);
     expect(await mock.eval("() => window.__audioReply")).toMatchObject({ status: "applied", request: 1, revision: 1, createdIds: [], warnings: [] });
-    expect((await view(app)).audioAssets).toEqual([{ ...provenance, sample: { path: "generated.wav", file: null } }]);
+    const restored = [{ ...provenance, sample: { path: "generated.wav", file: null }, missing: false }];
+    expect((await view(app)).audioAssets).toEqual(restored);
 
     // engine/src/waveform.rs::encode echoes the identity and partitions [start, end) by integer division.
     const bytes = (args: typeof request) => mock.eval<number[]>(`async () => Array.from(new Uint8Array(await window.__TAURI_INTERNALS__.invoke(
@@ -876,17 +880,17 @@ test.describe("arrangement media contract", () => {
       .toMatchObject({ status: "applied", request: 2, revision: 2, createdIds: [], warnings: [
         "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent.",
       ] });
-    expect((await view(app)).audioAssets).toEqual([{ ...provenance, sample: { path: "replacement.wav", file: null } }]);
+    expect((await view(app)).audioAssets).toEqual([{ ...provenance, sample: { path: "replacement.wav", file: null }, missing: false }]);
     await mock.releaseWaveform(request.request);
     expect(await mock.eval("() => window.__waveformReply")).toBe("Waveform source replaced; reload");
     expect(await refusal(app, "arrangement_waveform", request)).toBe("Invalid waveform range or bin count");
 
     await call(app, "arrangement_history", { ...stamp(await view(app)), undo: true });
     expect(await bytes(request)).toEqual(originalPacket);
-    expect((await view(app)).audioAssets[0].sample.path).toBe("generated.wav");
+    expect((await view(app)).audioAssets).toEqual(restored);
     await call(app, "arrangement_history", { ...stamp(await view(app)), undo: true });
     const undone = await view(app);
-    expect(undone.audioAssets).toEqual([provenance]);
+    expect(undone.audioAssets).toEqual(missing.audioAssets);
     expect(undone.warnings).toEqual(missing.warnings);
     expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing; relink it");
   });
