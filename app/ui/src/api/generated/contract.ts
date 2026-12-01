@@ -11,6 +11,28 @@ export const IPC_LIMITS = {
   exportTailSeconds: 10,
 } as const;
 
+export type AudioEvent = {
+/**
+ * JSON range: 1 through 2^53 - 1 log entries in a single launch.
+ */
+id: number, kind: AudioEventKind, output?: OutputDto, message: string, };
+
+export type AudioEventKind = "opened" | "switched" | "guard-stopped" | "lost" | "no-device" | "open-failed" | "restarted" | "recovery-stopped" | "recovery-failed" | "recovery-reset" | "silenced";
+
+export type AudioSettings = { output: string, guard: boolean, };
+
+export type AutosaveStatus = {
+/**
+ * Why autosave could not start in this window.
+ */
+disabled: string | null,
+/**
+ * The latest failing autosave's sentence, until an autosave succeeds.
+ */
+failure: string | null, };
+
+export type AutosaveTime = number;
+
 export type ChannelKind = "sampler" | "synth";
 
 export type ChannelView = { id: number, name: string,
@@ -82,11 +104,109 @@ peakDb: number,
  */
 clipped: number, };
 
+export type Level = "info" | "warn" | "error";
+
+export type LiveEndpoint = { port: number, token: string, };
+
+export type LogEntry = {
+/**
+ * Monotonic identity within this launch, shared with the emitted audio event.
+ * JSON range: 1 through 2^53 - 1 log entries in a single launch.
+ */
+id: number,
+/**
+ * Milliseconds since the Unix epoch.
+ * JSON range: 0 through 2^53 - 1 Unix milliseconds; current system clocks fit.
+ */
+atMs: number, level: Level, message: string, };
+
+export type MidiInputView = { id: string, name: string, enabled: boolean, };
+
+export type NewNote = { channel: number, tick: number, length: number, key: number, velocity: number, slide: boolean, };
+
+export type Note = {
+/**
+ * Unique within its pattern, never 0.
+ */
+id?: number,
+/**
+ * The channel's `id`.
+ */
+channel: number,
+/**
+ * Start, in ticks (960 per quarter note, 240 per step).
+ */
+tick: number,
+/**
+ * Ticks the note is held, at least 1.
+ */
+length?: number,
+/**
+ * 0..=127.
+ */
+key?: number,
+/**
+ * 0..=1.
+ */
+velocity?: number,
+/**
+ * An 808-style slide: the channel's held note glides to this key instead of a new note
+ * starting.
+ */
+slide?: boolean, };
+
+export type NotesAck = {
+/**
+ * The pattern's revision after the edit.
+ */
+revision: number,
+/**
+ * The ids of `add`, in order.
+ */
+addedIds: Array<number>,
+/**
+ * Ids of `delete` and `update` the pattern did not have (in that order).
+ */
+ignoredIds: Array<number>,
+/**
+ * The edit was made against an older revision, made for a project that was replaced
+ * since (and refused), or had values clamped: the UI's copy of the notes differs from the
+ * pattern, so it fetches them again.
+ */
+reload: boolean, view: ProjectView, };
+
+export type NotesEdit = {
+/**
+ * The project the edit was made in ([`ProjectView::generation`]): an edit for a project
+ * that was replaced since is refused whole, however its ids and revision look.
+ * JSON range: 0 through 2^53 - 1 project replacements in one session.
+ */
+generation: number, patternId: number, baseRevision: number, add?: Array<NewNote>, update?: Array<Note>, delete?: Array<number>, };
+
 export type OpenReport = { view: ProjectView,
 /**
  * Things the person should know: fixes, missing samples, samples that did not decode.
  */
 warnings: Array<string>, };
+
+export type OutputDto = { id: string, name: string, kind: OutputKindDto, isDefault: boolean,
+/**
+ * The output plays now.
+ */
+current: boolean,
+/**
+ * The rate it runs at (for the output that plays) or will be asked for, in Hz: the UI
+ * turns the live latency in frames into milliseconds with it.
+ */
+sampleRate: number, };
+
+export type OutputKindDto = "headphones" | "speakers" | "unknown";
+
+export type PatternEdit = { "kind": "settle" } | { "kind": "create", name: string, } | { "kind": "duplicate", pattern: number, } | { "kind": "rename", pattern: number, name: string, } | { "kind": "select", pattern: number, } | { "kind": "delete", pattern: number, } | { "kind": "makeUnique", clip: number, };
+
+export type PatternReply = { "status": "applied", state: PatternsView, settlement: PatternSettlement, } | { "status": "refused", reason: RefusalReason, message: string, state: PatternsView, settlement: PatternSettlement, };
+
+export type PatternSettlement = { recordingDisarmed: boolean, waiting: boolean, };
 
 export type PatternStamp = {
 /**
@@ -94,12 +214,29 @@ export type PatternStamp = {
  */
 generation: number, patternId: number, revision: number, };
 
+export type PatternSummary = { id: number, name: string, revision: number, steps: number, };
+
 export type PatternView = { id: number, name: string, steps: number, swing: number,
 /**
  * Per channel id: one entry per step, the velocity of the plain step hit there (see
  * [`is_plain_step`]) or `null`.
  */
 cells: { [key in number]: Array<number | null> }, };
+
+export type PatternsView = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in one session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 pattern list changes in the current project.
+ */
+revision: number,
+/**
+ * Binds source lengths to the same observation as arrangement_view.
+ * JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
+ */
+arrangementRevision: number, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
 
 export type ProjectKey = {
 /**
@@ -157,6 +294,36 @@ generation: number,
  */
 patternRevision: number, };
 
+export type RecordingStopped = {
+/**
+ * `"noteCap"` (the pattern holds [`MAX_NOTES_PER_PATTERN`]), `"noteIds"` (its note ids
+ * are used up), `"engineBusy"` (notes played after recording switched itself off, before
+ * the engine took the switch), `"engineRecovery"` (the engine stopped recording),
+ * or `"error"` (the pattern refused the notes).
+ */
+reason: "noteCap" | "noteIds" | "engineBusy" | "engineRecovery" | "error",
+/**
+ * Recorded notes that were not added.
+ */
+dropped: number,
+/**
+ * A sentence for the person.
+ */
+message: string, };
+
+export type RecoveryView = {
+/**
+ * When it was autosaved, in unix seconds.
+ * JSON range: 0 through 2^53 - 1 Unix seconds; current system clocks fit.
+ */
+savedAt: number,
+/**
+ * The file it was, or `null` if it was untitled.
+ */
+original: string | null, };
+
+export type RefusalReason = "projectReplaced" | "staleRevision" | "unknownPattern" | "unknownClip" | "notPatternClip" | "lastPattern" | "referencedPattern" | "idExhausted" | "engineBusy" | "fileBudget" | "validation" | "recordingSettling" | "pendingRecording";
+
 export type SampleNameBasis = "availableFile" | "storedReference";
 
 export type TimeSignature = {
@@ -178,10 +345,29 @@ export type TrimView = { stamp: string, start: number, end: number,
 frames: number | null, undo: string | null, };
 
 export type CommandMap = {
-  channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1. */ generation: number }; reply: ProjectView };
-  channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1. */ generation: number }; reply: ProjectView };
-  channel_set_sample: { args: { channel: number; path: string; /** JSON range: 0 through 2^53 - 1. */ generation: number }; reply: ProjectView };
-  project_edit: { args: { edit: Edit; /** JSON range: 0 through 2^53 - 1. */ generation: number; stamp?: PatternStamp | null }; reply: ProjectView };
+  audio_log: { args: undefined; reply: Array<LogEntry> };
+  audio_outputs: { args: undefined; reply: Array<OutputDto> };
+  audio_select: { args: { id: string }; reply: null };
+  audio_set_guard: { args: { on: boolean }; reply: null };
+  audio_settings: { args: undefined; reply: AudioSettings };
+  autosave_status: { args: undefined; reply: AutosaveStatus };
+  channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
+  channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
+  channel_note: { args: { channel: number; key: number; velocity: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
+  channel_param_live: { args: { channel: number; param: string; value: number }; reply: null };
+  channel_preview: { args: { channel: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
+  channel_select: { args: { channel?: number | null }; reply: null };
+  channel_set_sample: { args: { channel: number; path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
+  live_endpoint: { args: undefined; reply: LiveEndpoint };
+  metronome_set: { args: { on: boolean }; reply: null };
+  midi_inputs: { args: undefined; reply: Array<MidiInputView> };
+  midi_set_enabled: { args: { id: string; enabled: boolean }; reply: null };
+  notes_edit: { args: { edit: NotesEdit }; reply: NotesAck };
+  notes_redo: { args: { stamp: PatternStamp }; reply: NotesAck | null };
+  notes_undo: { args: { stamp: PatternStamp }; reply: NotesAck | null };
+  pattern_edit: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1 pattern list changes. */ revision: number; edit: PatternEdit }; reply: PatternReply };
+  pattern_list: { args: undefined; reply: PatternsView };
+  project_edit: { args: { edit: Edit; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; stamp?: PatternStamp | null }; reply: ProjectView };
   project_export: { args: { path: string; options: ExportRequest }; reply: ExportResult };
   project_export_cancel: { args: undefined; reply: null };
   project_new: { args: undefined; reply: ProjectView };
@@ -189,10 +375,16 @@ export type CommandMap = {
   project_save: { args: undefined; reply: ProjectView };
   project_save_as: { args: { path: string }; reply: ProjectView };
   project_view: { args: undefined; reply: ProjectView };
+  record_set: { args: { on: boolean }; reply: ProjectView };
+  recovery_discard: { args: undefined; reply: null };
   recovery_restore: { args: undefined; reply: OpenReport };
+  recovery_status: { args: undefined; reply: RecoveryView | null };
   sampler_trim_reset: { args: { channel: number; stamp: string }; reply: TrimReply };
   sampler_trim_undo: { args: { channel: number; stamp: string; token: string }; reply: TrimReply };
   sampler_trim_view: { args: { channel: number }; reply: TrimView };
+  synth_meter: { args: { channel: number; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1; issued channel instances start at 1. */ instance?: number | null }; reply: Array<number> | null };
+  synth_note: { args: { key: number; on: boolean }; reply: null };
+  test_tone: { args: { on: boolean }; reply: null };
   transport_play: { args: undefined; reply: null };
   transport_stop: { args: undefined; reply: null };
 };
@@ -210,38 +402,25 @@ export type DeferredCommands = {
   audio_cancel: "arrangement";
   audio_cancel_ticket: "arrangement";
   audio_import: "arrangement";
-  audio_log: "audio";
-  audio_outputs: "audio";
   audio_relink: "arrangement";
-  audio_select: "audio";
-  audio_set_guard: "audio";
-  audio_settings: "audio";
-  autosave_status: "recovery";
-  channel_note: "notes";
-  channel_param_live: "notes";
-  channel_preview: "notes";
-  channel_select: "notes";
   channel_waveform: "binary";
   edit_history_enabled: "shell";
-  live_endpoint: "audio";
-  metronome_set: "notes";
-  midi_inputs: "MIDI";
-  midi_set_enabled: "MIDI";
   mixer_edit: "mixer";
   mixer_insert_detail: "mixer";
   mixer_insert_meter: "mixer";
   mixer_meter: "mixer";
   mixer_view: "mixer";
-  notes_edit: "notes";
-  notes_redo: "notes";
-  notes_undo: "notes";
-  pattern_edit: "patterns";
-  pattern_list: "patterns";
   pattern_notes: "binary";
-  record_set: "notes";
-  recovery_discard: "recovery";
-  recovery_status: "recovery";
-  synth_meter: "notes";
-  synth_note: "audio";
-  test_tone: "audio";
+};
+
+export type EventMap = {
+  "audio-event": AudioEvent;
+  "autosave-failed": string;
+  "close-requested": null;
+  "edit-history": boolean;
+  "export-progress": number;
+  "midi-inputs-changed": null;
+  "notes-changed": number;
+  "project-autosaved": AutosaveTime;
+  "recording-stopped": RecordingStopped;
 };

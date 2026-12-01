@@ -5,7 +5,12 @@
 // reference anything outside its own body.
 
 import type deviceParams from "../../../tests/fixtures/device-params.json";
-import type { CommandMap, DeferredCommands, Edit, ExportFormat, ExportRequest, IPC_LIMITS, OpenReport, ProjectView, TrimReply, TrimView } from "../src/api/generated/contract";
+import type {
+  CommandMap, DeferredCommands, Edit, ExportFormat, ExportRequest, IPC_LIMITS, LogEntry, NewNote,
+  Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
+  PatternStamp, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
+} from "../src/api/generated/contract";
+import type { EventArgs } from "../src/api/ipc";
 import type { ArrangementPage, ArrangementReply, AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
 
 // The native operation decoder accepts arbitrary instrument names before validating the candidate.
@@ -106,7 +111,7 @@ type LengthEntry = { owner: number | null; growth: Growth } | { set: number };
 export interface MockSeed {
   /** Native platform whose file-drop coordinates the fixture emits. */
   platform?: "macos" | "windows" | "linux";
-  audioLog?: { id: number; atMs: number; level: "info" | "warn" | "error"; message: string }[];
+  audioLog?: LogEntry[];
   outputName?: string;
   holdAudioLog?: boolean;
   holdProjectView?: boolean;
@@ -115,7 +120,7 @@ export interface MockSeed {
   /** The project the engine holds at start; untitled and empty if absent. */
   project?: MockProject;
   /** An autosave an earlier session left behind. */
-  recovery?: { savedAt: number; original: string | null; project: MockProject } | null;
+  recovery?: (RecoveryView & { project: MockProject }) | null;
   /** How long an export takes, in ms. */
   exportMs?: number;
   /** Pause after the first progress event until releaseExport is called. */
@@ -173,7 +178,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     isDefault: true,
     current: true,
     sampleRate: 48000,
-  };
+  } satisfies OutputDto;
 
   type Project = MockProject;
   const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
@@ -400,11 +405,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   // Like the shell: `id` is the listener's id (what `listen` returned), which `once` uses to
   // unlisten.
-  const emit = (event: string, payload: unknown) => {
+  const emitRaw = (event: string, payload: unknown) => {
     for (const handler of [...(listeners.get(event) ?? [])]) {
       callbacks.get(handler)?.({ event, id: handler, payload });
     }
   };
+
+  const emitEvent = (...[event, payload]: EventArgs) => emitRaw(event, payload);
 
   // --- The session: the same rules as project/src/session.rs. ---
   const dirty = () => s.revision !== s.savedRevision;
@@ -502,7 +509,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   /** Every note change, from any path, bumps the revision and tells the UI (Task 7). */
   const notesChanged = () => {
     s.notesRevision += 1;
-    emit("notes-changed", s.notesRevision);
+    emitEvent("notes-changed", s.notesRevision);
   };
   /** Changes the pattern; `true` if anything changed. A note change bumps the notes revision
    * and is one step of the undo history (undo.rs). With `take`, it is a note recorded in that
@@ -1242,7 +1249,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     });
     return buf;
   };
-  type WireNote = Required<MockNote>;
   /** The ack of a note request made for a project that was replaced since (session.rs
    * `refused_ack`): nothing changes, nothing is announced, the UI fetches the notes. */
   /** session.rs `SessionError::ProjectReplaced`: a channel request made in a replaced project. */
@@ -1250,14 +1256,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (generation !== s.generation) throw "The project changed before this finished, so it was not applied.";
   };
   const refusedAck = () => ({ revision: s.notesRevision, addedIds: [], ignoredIds: [], reload: true, view: view() });
-  const editNotes = (e: {
-    generation: number;
-    patternId: number;
-    baseRevision: number;
-    add: Omit<WireNote, "id">[];
-    update: WireNote[];
-    delete: number[];
-  }) => {
+  const editNotes = (e: NotesEdit): NotesAck => {
     if (e.generation !== s.generation || e.patternId !== s.project.pattern.id) return refusedAck();
     const stale = e.baseRevision !== s.notesRevision;
     if (stale) throw "The pattern changed before this note edit arrived. Reload its notes.";
@@ -1267,25 +1266,29 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const touched: MockNote[] = [];
     const done = editPattern((pat) => {
       const has = (id: number) => pat.notes.some((n) => n.id === id);
-      for (const id of e.delete) {
+      for (const id of e.delete ?? []) {
         if (has(id)) pat.notes = pat.notes.filter((n) => n.id !== id);
         else ignored.push(id);
       }
       // By id, so a 10,000-note move is not 10,000 scans.
       const slots = new Map(pat.notes.map((n, i) => [n.id, i]));
-      for (const u of e.update) {
-        const i = slots.get(u.id) ?? -1;
+      for (const u of e.update ?? []) {
+        const id = u.id ?? 0;
+        const i = slots.get(id) ?? -1;
         if (i < 0) {
-          ignored.push(u.id);
+          ignored.push(id);
           continue;
         }
-        const n = { ...u };
+        const n = {
+          ...u, id, length: u.length ?? STEP_TICKS, key: u.key ?? DEFAULT_KEY,
+          velocity: u.velocity ?? DEFAULT_VELOCITY, slide: u.slide ?? false,
+        };
         clamped = clampNote(n) || clamped;
         channelIndex(n.channel);
         pat.notes[i] = n;
         touched.push(n);
       }
-      for (const a of e.add) {
+      for (const a of e.add ?? []) {
         if (pat.notes.length >= MAX_NOTES) throw `A pattern holds at most ${MAX_NOTES} notes.`;
         channelIndex(a.channel);
         const n: MockNote = { ...a, id: takeNoteId(pat) };
@@ -1308,7 +1311,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (s.recording && s.transport.playing) s.take += 1;
     s.recording = false;
     const notes = lost === 1 ? "1 recorded note was" : `${lost} recorded notes were`;
-    emit("recording-stopped", {
+    emitEvent("recording-stopped", {
       reason,
       dropped: lost,
       message:
@@ -1353,22 +1356,19 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
 
   // --- Commands. ---
-  const checkStamp = (origin: unknown) => {
-    const stamp = origin as { generation?: number; patternId?: number; revision?: number } | undefined;
+  const checkStamp = (stamp: PatternStamp | null | undefined) => {
     if (stamp && stamp.generation !== s.generation) throw "The project changed before this finished, so it was not applied.";
     if (!stamp || stamp.patternId !== s.project.pattern.id || stamp.revision !== s.notesRevision) {
       throw "The pattern changed before this gesture finished. Reload its notes.";
     }
   };
-  const patternsView = () => { saveActivePattern(); return { generation: s.generation, revision: patternsRevision, arrangementRevision,
+  const patternsView = (): PatternsView => { saveActivePattern(); return { generation: s.generation, revision: patternsRevision, arrangementRevision,
     selected: s.project.pattern.id, patterns: [...patternBank.entries()].map(([id, entry]) => ({ id, name: entry.pattern.name, revision: entry.revision, steps: entry.pattern.steps })), view: view() }; };
-  const managePattern = (a: Record<string, unknown>) => {
-    type Request = { kind: string; pattern?: number; name?: string; clip?: number };
-    const edit = a.edit as Request;
+  const managePattern = ({ edit, generation, revision }: CommandMap["pattern_edit"]["args"]): PatternReply => {
     const settlement = { recordingDisarmed: false, waiting: false };
-    const refuse = (reason: string, message: string) => ({ status: "refused", reason, message, state: patternsView(), settlement });
-    if (a.generation !== s.generation) return refuse("projectReplaced", "The project changed before this finished, so it was not applied.");
-    if (a.revision !== patternsRevision) return refuse("staleRevision", "Patterns changed. Reload the pattern list.");
+    const refuse = (reason: RefusalReason, message: string): PatternReply => ({ status: "refused", reason, message, state: patternsView(), settlement });
+    if (generation !== s.generation) return refuse("projectReplaced", "The project changed before this finished, so it was not applied.");
+    if (revision !== patternsRevision) return refuse("staleRevision", "Patterns changed. Reload the pattern list.");
     saveActivePattern();
     const disarmForSettlement = () => {
       for (const press of [...s.recordOpen.keys()]) closeRecorded(press, ticksNow());
@@ -1390,25 +1390,28 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     let selected = s.project.pattern.id;
     const clips = clone(s.project.patternClips ?? []);
     if (edit.kind === "delete" && s.project.arrangement?.clips.some(c => c.content.type === "pattern" && c.content.pattern === edit.pattern)) return refuse("referencedPattern", "This pattern is still used by a clip.");
-    if (["select", "delete", "rename", "duplicate"].includes(edit.kind) && !candidate.has(edit.pattern!)) return refuse("unknownPattern", `Pattern ${edit.pattern} no longer exists. Reload the pattern list.`);
-    if ((edit.kind === "select" && edit.pattern === selected) || (edit.kind === "rename" && candidate.get(edit.pattern!)!.pattern.name === edit.name)) return { status:"applied", state:patternsView(), settlement };
+    if ((edit.kind === "select" || edit.kind === "delete" || edit.kind === "rename" || edit.kind === "duplicate")
+      && !candidate.has(edit.pattern)) {
+      return refuse("unknownPattern", `Pattern ${edit.pattern} no longer exists. Reload the pattern list.`);
+    }
+    if ((edit.kind === "select" && edit.pattern === selected) || (edit.kind === "rename" && candidate.get(edit.pattern)!.pattern.name === edit.name)) return { status:"applied", state:patternsView(), settlement };
     if (edit.kind === "create" || edit.kind === "duplicate" || edit.kind === "makeUnique") {
-      let source = edit.pattern;
+      let source = edit.kind === "duplicate" ? edit.pattern : undefined;
       let clip: { id: number; pattern: number } | undefined;
       if (edit.kind === "makeUnique") { clip = clips.find((c) => c.id === edit.clip); if (!clip) return refuse("unknownClip", "Clip no longer exists."); source = clip.pattern; }
       if (edit.kind !== "create" && !candidate.has(source!)) return refuse("unknownPattern", `Pattern ${source} no longer exists. Reload the pattern list.`);
       const id = allocate(); if (id === null) return refuse("idExhausted", "Project ids are exhausted.");
-      const pattern = edit.kind === "create" ? { id, name: edit.name!, steps: 16, swing: 0, notes: [], nextNoteId: 1 } : { ...clone(candidate.get(source!)!.pattern), id };
+      const pattern = edit.kind === "create" ? { id, name: edit.name, steps: 16, swing: 0, notes: [], nextNoteId: 1 } : { ...clone(candidate.get(source!)!.pattern), id };
       candidate.set(id, { pattern, revision: 1, history: emptyHistory() });
       if (clip) clip.pattern = id;
-    } else if (edit.kind === "rename") candidate.get(edit.pattern!)!.pattern.name = edit.name!;
-    else if (edit.kind === "select") selected = edit.pattern!;
+    } else if (edit.kind === "rename") candidate.get(edit.pattern)!.pattern.name = edit.name;
+    else if (edit.kind === "select") selected = edit.pattern;
     else if (edit.kind === "delete") {
       if (candidate.size === 1) return refuse("lastPattern", "Keep at least one pattern.");
       if (clips.some((c) => c.pattern === edit.pattern)) return refuse("referencedPattern", "Remove this pattern's playlist clips before deleting it.");
-      candidate.delete(edit.pattern!);
+      candidate.delete(edit.pattern);
       if (selected === edit.pattern) selected = candidate.keys().next().value!;
-    } else return refuse("validation", "Unknown pattern operation.");
+    }
     // Match writer admission before committing any candidate, including the allocator.
     if (new TextEncoder().encode(JSON.stringify({ ...s.project, patterns: [...candidate.values()].map((e) => e.pattern) })).byteLength > 64 * 1024 * 1024) return refuse("fileBudget", "The project is too big to save.");
     if (selected !== s.project.pattern.id && s.recording) return disarmForSettlement();
@@ -2331,7 +2334,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return view();
     },
     pattern_notes: () => encodeNotes(),
-    notes_edit: (a) => editNotes(a.edit as Parameters<typeof editNotes>[0]),
+    notes_edit: (a) => editNotes(a.edit),
     notes_undo: (a) => { checkStamp(a.stamp); return stepHistory(true); },
     notes_redo: (a) => { checkStamp(a.stamp); return stepHistory(false); },
     channel_add_synth: (a) => {
@@ -2392,11 +2395,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return null;
     },
     channel_select: (a) => {
-      if (a.channel !== null) channelIndex(a.channel);
-      if (s.selected !== a.channel) {
+      const channel = a.channel ?? null;
+      if (channel !== null) channelIndex(channel);
+      if (s.selected !== channel) {
         for (const port of [...s.midi.players.keys()].sort()) midiReleasePlayer(port, true);
       }
-      s.selected = a.channel as number | null;
+      s.selected = channel;
       return null;
     },
     channel_waveform: (a) => {
@@ -2430,7 +2434,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     // Unique fixture port strings serve as both opaque IDs and display names.
     midi_inputs: () => s.midi.present.map((id) => ({ id, name: id, enabled: !s.midi.disabled.includes(id) })),
     midi_set_enabled: (a) => {
-      const id = a.id as string;
+      const id = a.id;
       const was = !s.midi.disabled.includes(id);
       s.midi.disabled = s.midi.disabled.filter((n) => n !== id);
       if (!a.enabled) {
@@ -2440,7 +2444,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         midiAttach(id);
       }
       midiRetry();
-      if (was !== Boolean(a.enabled)) emit("midi-inputs-changed", null);
+      if (was !== Boolean(a.enabled)) emitEvent("midi-inputs-changed", null);
       return null;
     },
     // session.rs `preview_on`: the channel's live note on its preview key, recorded like any.
@@ -2448,13 +2452,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (a.on) {
         const id = liveOn(a.channel, DEFAULT_KEY, DEFAULT_VELOCITY);
         s.previewPresses.add(id);
-        s.previews.set(a.channel as number, true);
+        s.previews.set(a.channel, true);
         return id;
       }
       liveOff(a.channel, DEFAULT_KEY, a.press);
-      s.previewPresses.delete(a.press as number);
+      if (a.press != null) s.previewPresses.delete(a.press);
       const where = `${String(a.channel)}:${DEFAULT_KEY}`;
-      if (![...s.previewPresses].some((p) => s.presses.get(p) === where)) s.previews.set(a.channel as number, false);
+      if (![...s.previewPresses].some((p) => s.presses.get(p) === where)) s.previews.set(a.channel, false);
       return null;
     },
     transport_play: () => {
@@ -2495,7 +2499,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         for (let i = 1; i <= steps; i++) {
           await new Promise((r) => setTimeout(r, total / steps));
           if (job.cancel) throw "The export was cancelled.";
-          emit("export-progress", i / steps);
+          emitEvent("export-progress", i / steps);
           if (i === 1 && seed.holdExport) {
             await new Promise<void>((resolve) => { releaseExport = resolve; });
             releaseExport = null;
@@ -2754,14 +2758,39 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     }
     return null;
   });
-  const newNote = fields({ channel: u32, tick: u32, length: u32, key: u8, velocity: f32, slide: bool });
-  const notesEditArg = fields({
+  // Serde defaults missing keys on note edits but still rejects explicit nulls.
+  const defaulted = <T>(check: Check<T>) =>
+    validator<T | undefined>((v) => v === undefined ? null : check(v));
+  const newNote = fields({ channel: u32, tick: u32, length: u32, key: u8, velocity: f32, slide: bool } satisfies Checks<NewNote>);
+  const updateNoteChecks = {
+    id: defaulted(u32), channel: u32, tick: u32, length: defaulted(u32), key: defaulted(u8),
+    velocity: defaulted(f32), slide: defaulted(bool),
+  } satisfies Checks<Note>;
+  const updateNote = validator<Note>((v) => checkFields(updateNoteChecks, v));
+  const notesEditFields = {
     generation: u64,
     patternId: u32,
     baseRevision: u32,
-    add: list(newNote),
-    update: list(fields({ id: u32, channel: u32, tick: u32, length: u32, key: u8, velocity: f32, slide: bool })),
-    delete: list(u32),
+    add: defaulted(list(newNote)),
+    update: defaulted(list(updateNote)),
+    delete: defaulted(list(u32)),
+  } satisfies Checks<NotesEdit>;
+  const notesEditArg = validator<NotesEdit>((v) => checkFields(notesEditFields, v));
+  const PATTERN_EDITS = {
+    settle: {},
+    create: { name: str },
+    duplicate: { pattern: u32 },
+    rename: { pattern: u32, name: str },
+    select: { pattern: u32 },
+    delete: { pattern: u32 },
+    makeUnique: { clip: u32 },
+  } satisfies { [K in PatternEdit["kind"]]: Checks<Omit<Extract<PatternEdit, { kind: K }>, "kind">> };
+  const patternEditArg = validator<PatternEdit>((v) => {
+    const kind = (v as { kind?: unknown } | null)?.kind;
+    const check = typeof kind === "string" && Object.hasOwn(PATTERN_EDITS, kind)
+      ? PATTERN_EDITS[kind as PatternEdit["kind"]]
+      : undefined;
+    return check ? checkFields(check, v) : `unknown variant ${JSON.stringify(kind ?? null)}`;
   });
   const edit = validator<Edit>((v) => {
     const kind = (v as { kind?: unknown } | null)?.kind;
@@ -2811,7 +2840,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     audio_set_guard: { on: bool },
     test_tone: { on: bool },
     synth_note: { key: u8, on: bool },
-    pattern_edit: { generation: u64, revision: u64, edit: (v) => typeof (v as {kind?:unknown})?.kind === "string" ? null : "expected tagged pattern operation" },
+    pattern_edit: { generation: u64, revision: u64, edit: patternEditArg },
     project_edit: { edit, generation: u64, stamp: optional(fields({ generation: u64, patternId: u32, revision: u32 })) },
     channel_add: { path: str, generation: u64 },
     channel_set_sample: { channel: u32, path: str, generation: u64 },
@@ -2854,7 +2883,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (refused !== undefined) {
       refusals.delete(cmd);
       if (cmd === "pattern_edit") return clone({ status: "refused", reason: "engineBusy", message: refused,
-        state: patternsView(), settlement: { recordingDisarmed: false, waiting: false } });
+        state: patternsView(), settlement: { recordingDisarmed: false, waiting: false } } satisfies PatternReply);
       throw refused;
     }
     if (!Object.hasOwn(commands, cmd)) throw `The mock engine has no command ${cmd}`;
@@ -2914,7 +2943,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     files,
     state: s,
     view,
-    emit,
+    emit: emitRaw,
+    emitEvent,
     ticks: ticksNow,
     /** Pins the playing transport at `ticks` (the live frames report it), or lets it run on. */
     hold: (ticks: number | null) => {
@@ -2930,7 +2960,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
      * changes, else end. Returns whether it asked. */
     requestClose: () => {
       if (dirty()) {
-        emit("close-requested", null);
+        emitEvent("close-requested", null);
         return true;
       }
       s.exitCount += 1;
@@ -2953,10 +2983,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       // WebView2 225–309 sends physical pixels. Tauri wraps them unscaled. Retina hand-check: #636.
       const scale = seed.platform === "windows" ? window.devicePixelRatio : 1;
       const position = { x: client.x * scale, y: client.y * scale };
-      emit("tauri://drag-enter", { paths, position });
-      emit("tauri://drag-over", { position });
-      if (drop) emit("tauri://drag-drop", { paths, position });
-      else emit("tauri://drag-leave", null);
+      emitRaw("tauri://drag-enter", { paths, position });
+      emitRaw("tauri://drag-over", { position });
+      if (drop) emitRaw("tauri://drag-drop", { paths, position });
+      else emitRaw("tauri://drag-leave", null);
     },
     /** Delivers one frame now that says `playing` whatever the transport does: a frame the
      * engine rendered earlier and the stream delivers late. */
@@ -3023,14 +3053,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (changed) s.midi.present = [...s.midi.present, port].sort();
       midiAttach(port);
       midiRetry();
-      if (changed) emit("midi-inputs-changed", null);
+      if (changed) emitEvent("midi-inputs-changed", null);
     },
     midiUnplug: (port: string) => {
       const changed = s.midi.present.includes(port);
       s.midi.present = s.midi.present.filter((id) => id !== port);
       midiRetire(port);
       midiRetry();
-      if (changed) emit("midi-inputs-changed", null);
+      if (changed) emitEvent("midi-inputs-changed", null);
     },
     midiMessage,
     midiNote: (port: string, key: number, velocity: number, on: boolean) =>
@@ -3053,7 +3083,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       // autosave_notice.rs `succeeded`: the trouble is over.
       s.autosave.failure = null;
       s.autosavedAt = Math.floor(Date.now() / 1000);
-      emit("project-autosaved", s.autosavedAt);
+      emitEvent("project-autosaved", s.autosavedAt);
     },
   };
 }

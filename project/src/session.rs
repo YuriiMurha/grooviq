@@ -282,11 +282,17 @@ pub struct Recorded {
 
 /// Why recording stopped by itself, and what it could not keep. The `recording-stopped` event.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStopped {
     /// `"noteCap"` (the pattern holds [`MAX_NOTES_PER_PATTERN`]), `"noteIds"` (its note ids
     /// are used up), `"engineBusy"` (notes played after recording switched itself off, before
-    /// the engine took the switch) or `"error"` (the pattern refused the notes).
+    /// the engine took the switch), `"engineRecovery"` (the engine stopped recording),
+    /// or `"error"` (the pattern refused the notes).
+    #[cfg_attr(
+        feature = "ipc-contract",
+        ts(type = "\"noteCap\" | \"noteIds\" | \"engineBusy\" | \"engineRecovery\" | \"error\"")
+    )]
     pub reason: &'static str,
     /// Recorded notes that were not added.
     pub dropped: u32,
@@ -744,16 +750,25 @@ fn finite(value: f32, what: &str) -> Result<f32, SessionError> {
 pub type PrecommitValidator = Arc<dyn Fn(&Project) -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternsView {
+    /// JSON range: 0 through 2^53 - 1 project replacements in one session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub generation: u64,
+    /// JSON range: 0 through 2^53 - 1 pattern list changes in the current project.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub revision: u64,
+    /// Binds source lengths to the same observation as arrangement_view.
+    /// JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub arrangement_revision: u64,
     pub selected: u32,
     pub patterns: Vec<PatternSummary>,
     pub view: ProjectView,
 }
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternSummary {
     pub id: u32,
@@ -763,6 +778,7 @@ pub struct PatternSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum PatternReply {
     Applied {
@@ -777,6 +793,7 @@ pub enum PatternReply {
     },
 }
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternSettlement {
     pub recording_disarmed: bool,

@@ -3,6 +3,7 @@ use crate::{ClipContent, Pattern, Project};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PatternEdit {
     Settle,
@@ -87,6 +88,7 @@ pub fn apply(project: &mut Project, edit: PatternEdit) -> Result<u32, PatternErr
 
 /// Stable wire refusal codes; messages may change without changing the protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RefusalReason {
     ProjectReplaced,

@@ -47,6 +47,7 @@ pub fn encode_notes(pattern: &Pattern) -> Vec<u8> {
 
 /// A note to add: the session gives it an id.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NewNote {
     pub channel: u32,
@@ -60,23 +61,30 @@ pub struct NewNote {
 /// One edit to the current pattern's notes, made against `base_revision`: deletes, then
 /// updates (whole notes, by id), then adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotesEdit {
     /// The project the edit was made in ([`ProjectView::generation`]): an edit for a project
     /// that was replaced since is refused whole, however its ids and revision look.
+    /// JSON range: 0 through 2^53 - 1 project replacements in one session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub generation: u64,
     pub pattern_id: u32,
     pub base_revision: u32,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub add: Vec<NewNote>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub update: Vec<Note>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub delete: Vec<u32>,
 }
 
 /// What [`crate::session::Session::edit_notes`] gives back.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotesAck {
     /// The pattern's revision after the edit.

@@ -1,3 +1,4 @@
+import type { EventArgs } from "../src/api/ipc";
 import { test, expect } from "./fixture";
 
 test.use({ seed: { holdAudioLog: true, audioLog: [
@@ -9,16 +10,16 @@ test.use({ seed: { holdAudioLog: true, audioLog: [
 test("startup snapshot and concurrent live events each toast once", async ({ app, mock }) => {
   const messages = app.getByRole("status", { name: "Messages" });
   await expect.poll(async () => (await mock.calls("audio_log")).length).toBeGreaterThan(0);
-  await mock.eval(`m => m.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" })`);
+  await mock.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" });
   await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(1);
   await mock.eval(`m => m.releaseCommand("audio_log")`);
   await expect(messages.getByText("qa-startup-a", { exact: true })).toHaveCount(1);
   await expect(messages.getByText("qa-startup-info", { exact: true })).toHaveCount(0);
   await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(1);
-  await mock.eval(`m => { for (const id of [4, 5]) m.emit("audio-event", { id, kind: "no-device", message: "qa-repeat" }); }`);
+  await mock.emitBatch(...[4, 5].map<EventArgs>((id) => ["audio-event", { id, kind: "no-device", message: "qa-repeat" }]));
   await expect(messages.getByText("qa-repeat", { exact: true })).toHaveCount(2);
   await messages.getByRole("button", { name: "Dismiss" }).first().click();
-  await mock.eval(`m => m.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" })`);
+  await mock.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" });
   await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(0);
   await app.locator("button.project-name").click();
   await app.getByRole("menuitem", { name: /^New/ }).click();
@@ -30,7 +31,7 @@ test("startup snapshot and concurrent live events each toast once", async ({ app
 test("failed startup history leaves live warnings connected", async ({ app, mock }) => {
   await expect.poll(async () => (await mock.calls("audio_log")).length).toBeGreaterThan(0);
   await mock.eval(`m => { m.refuseNext("audio_log", "qa-query-failure"); m.releaseCommand("audio_log"); }`);
-  await mock.eval(`m => m.emit("audio-event", { id: 9, kind: "no-device", message: "qa-after-failure" })`);
+  await mock.emit("audio-event", { id: 9, kind: "no-device", message: "qa-after-failure" });
   await expect(app.getByRole("status", { name: "Messages" }).getByText("qa-after-failure", { exact: true })).toHaveCount(1);
 });
 
@@ -97,7 +98,7 @@ test.describe("startup replay with delayed master observations", () => {
     const messages = app.getByRole("status", { name: "Messages" });
     const bars = app.getByRole("img", { name: "Master level meter" }).locator(".meter-bar");
     const widths = () => bars.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width));
-    await mock.eval(`m => m.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" })`);
+    await mock.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" });
     await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(1);
     await app.evaluate("startupMeterSend(1, 1.2, 0.01, 9600); startupMeterStep(0)");
     expect(await widths()).toEqual([0, 0]);
@@ -114,7 +115,7 @@ test.describe("startup replay with delayed master observations", () => {
     expect(shown[1]).toBeGreaterThan(0);
     expect(await bars.first().evaluate(element => getComputedStyle(element).backgroundColor))
       .not.toEqual(await bars.last().evaluate(element => getComputedStyle(element).backgroundColor));
-    await mock.eval(`m => { for (const id of [4, 5]) m.emit("audio-event", { id, kind: "no-device", message: "qa-distinct" }); }`);
+    await mock.emitBatch(...[4, 5].map<EventArgs>((id) => ["audio-event", { id, kind: "no-device", message: "qa-distinct" }]));
     await expect(messages.getByText("qa-distinct", { exact: true })).toHaveCount(2);
   });
 
@@ -127,7 +128,7 @@ test.describe("startup replay with delayed master observations", () => {
     await app.evaluate("startupMeterSend(10, 1.2, 0.01, 9600); startupMeterStep(100)");
     expect((await widths())[0]).toBeGreaterThan(0);
     const beforeFirst = (await mock.calls("audio_outputs")).length;
-    await mock.eval(`m => m.emit("audio-event", { id: 70, kind: "no-device", message: "qa-meter-epoch" })`);
+    await mock.emit("audio-event", { id: 70, kind: "no-device", message: "qa-meter-epoch" });
     await expect.poll(async () => (await mock.calls("audio_outputs")).length).toBeGreaterThan(beforeFirst);
     await expect(messages.getByText("qa-meter-epoch", { exact: true })).toHaveCount(1);
     await app.evaluate("startupMeterStep(0)");
@@ -136,7 +137,7 @@ test.describe("startup replay with delayed master observations", () => {
     expect((await widths())[0]).toBeGreaterThan(0);
     await app.evaluate("startupMeterSend(12, 0.4, 0.1, 11520); startupMeterStep(50)");
     const beforeDuplicate = (await mock.calls("audio_outputs")).length;
-    await mock.eval(`m => m.emit("audio-event", { id: 70, kind: "no-device", message: "qa-meter-epoch" })`);
+    await mock.emit("audio-event", { id: 70, kind: "no-device", message: "qa-meter-epoch" });
     await expect.poll(async () => (await mock.calls("audio_outputs")).length).toBeGreaterThan(beforeDuplicate);
     await expect(messages.getByText("qa-meter-epoch", { exact: true })).toHaveCount(1);
     await app.evaluate("startupMeterStep(0)");

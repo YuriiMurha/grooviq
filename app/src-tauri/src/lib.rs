@@ -39,8 +39,8 @@ mod sampler_trim_cmds;
 mod settings;
 
 use audio_log::{AudioLog, Level};
-use autosave_notice::{AutosaveStatus, FAILED_EVENT, disabled_notice};
-use events::AudioEvent;
+use autosave_notice::{AutosaveStatus, disabled_notice};
+use events::{AudioEvent, AudioNotice, AutosaveTime};
 use grooviq_engine::{
     AudioOutput, Controller, EngineConfig, OutputChoice, OutputEvent, StreamServer, engine,
     start_stream,
@@ -56,7 +56,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 /// The rate the engine starts at; the output layer moves it to the device's own.
 const START_RATE: f32 = 48_000.0;
@@ -64,14 +64,8 @@ const START_RATE: f32 = 48_000.0;
 const LIVE_HZ: u32 = 60;
 /// How often the health thread asks the controller.
 const HEALTH_PERIOD: Duration = Duration::from_millis(250);
-/// The event the UI listens to.
-const AUDIO_EVENT: &str = "audio-event";
 /// How often the autosave thread asks the session whether an autosave is due.
 const AUTOSAVE_CHECK: Duration = Duration::from_secs(1);
-/// Sent with the unix seconds of each autosave written.
-const AUTOSAVED_EVENT: &str = "project-autosaved";
-/// Sent when closing or quitting waits for the person to save or discard.
-const CLOSE_REQUESTED_EVENT: &str = "close-requested";
 
 /// Everything the commands reach, kept in Tauri's managed state.
 pub(crate) struct Audio {
@@ -139,12 +133,17 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Logs `event` and sends it to the UI.
-fn report(log: &Mutex<AudioLog>, app: &AppHandle, level: Level, mut event: AudioEvent) {
+/// Logs the notice and sends the resulting event to the UI.
+fn report(log: &Mutex<AudioLog>, app: &AppHandle, level: Level, notice: AudioNotice) {
     let mut log = lock(log);
-    event.id = Some(log.push(level, event.message.clone()));
+    let event = AudioEvent {
+        id: log.push(level, notice.message.clone()),
+        kind: notice.kind,
+        output: notice.output,
+        message: notice.message,
+    };
     // Fails only while the app shuts down.
-    let _ = app.emit(AUDIO_EVENT, event);
+    let _ = events::AUDIO_EVENT.emit(app, event);
 }
 
 /// Starts the engine, the output, the stream and the two reporting threads.
@@ -358,13 +357,13 @@ fn autosave_loop(
             AutosaveTick::Stopped => return,
             AutosaveTick::Written(at) => {
                 lock(status).succeeded();
-                let _ = app.emit(AUTOSAVED_EVENT, at);
+                let _ = events::AUTOSAVED.emit(app, AutosaveTime(at));
             }
             AutosaveTick::Failed(e) => {
                 // The log has every failure; the person is told once per distinct error.
                 lock(log).push(Level::Warn, format!("Autosave needs attention: {e}"));
                 if let Some(message) = lock(status).failed(&e) {
-                    let _ = app.emit(FAILED_EVENT, message);
+                    let _ = events::AUTOSAVE_FAILED.emit(app, message);
                 }
             }
         }
@@ -389,7 +388,7 @@ fn hold_close(app: &AppHandle) -> tauri::Result<bool> {
     };
     let hold = audio.exit.hold(&audio.session, forced);
     if hold {
-        app.emit(CLOSE_REQUESTED_EVENT, ())?;
+        events::CLOSE_REQUESTED.emit(app, ())?;
     }
     Ok(hold)
 }
@@ -488,7 +487,7 @@ pub fn run() {
             // Raises a preventable `ExitRequested`, held below like a window close.
             app.exit(0);
         } else if let Some(redo) = menu::history_action(id) {
-            let _ = app.emit("edit-history", redo);
+            let _ = events::EDIT_HISTORY.emit(app, redo);
         } else if menu::is_high_refresh(id) {
             toggle_high_refresh(app);
         }

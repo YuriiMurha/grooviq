@@ -248,10 +248,12 @@ pub struct Pattern {
 
 /// A note.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
     /// Unique within its pattern, never 0.
     #[serde(default, deserialize_with = "crate::reading::id")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub id: u32,
     /// The channel's `id`.
     pub channel: u32,
@@ -259,16 +261,20 @@ pub struct Note {
     pub tick: u32,
     /// Ticks the note is held, at least 1.
     #[serde(default = "default_length")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub length: u32,
     /// 0..=127.
     #[serde(default = "default_key")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub key: u8,
     /// 0..=1.
     #[serde(default = "default_velocity")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub velocity: f32,
     /// An 808-style slide: the channel's held note glides to this key instead of a new note
     /// starting.
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub slide: bool,
 }
 

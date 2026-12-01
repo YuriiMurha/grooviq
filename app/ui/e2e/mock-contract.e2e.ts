@@ -81,6 +81,38 @@ test("export IPC accepts omitted songRegion and refuses malformed options", asyn
     .toEqual(whole);
 });
 
+test("migrated pattern and note requests use Serde defaults and reject malformed fields", async ({ mockPage }) => {
+  const view = await call<ProjectView>(mockPage, "project_view");
+  const stamp = { generation: view.generation, revision: view.patternRevision };
+  expect(await refusal(mockPage, "pattern_edit", { ...stamp, edit: { kind: "rename", pattern: view.pattern.id } }))
+    .toContain("edit` for command `pattern_edit`: name:");
+  expect(await refusal(mockPage, "pattern_edit", { ...stamp, edit: { kind: "delete", pattern: 2 ** 32 } }))
+    .toContain("expected u32");
+  expect(await refusal(mockPage, "pattern_edit", { ...stamp, edit: { kind: "invented" } }))
+    .toContain("unknown variant");
+  expect(await call(mockPage, "pattern_edit", { ...stamp, edit: { kind: "settle" } }))
+    .toMatchObject({ status: "applied", settlement: { waiting: false, recordingDisarmed: false } });
+
+  const edit = { generation: view.generation, patternId: view.pattern.id, baseRevision: view.notesRevision };
+  expect(await call(mockPage, "notes_edit", { edit }))
+    .toMatchObject({ revision: view.notesRevision, addedIds: [], ignoredIds: [], reload: false });
+  expect(await call(mockPage, "notes_edit", { edit: { ...edit, update: [{ channel: 1, tick: 0 }] } }))
+    .toMatchObject({ revision: view.notesRevision, ignoredIds: [0] });
+  expect(await refusal(mockPage, "notes_edit", { edit: { ...edit, add: null } })).toContain("add:");
+  expect(await refusal(mockPage, "notes_edit", { edit: { ...edit, update: [{ channel: 1, tick: 0, id: null }] } }))
+    .toContain("update: id:");
+});
+
+test("nullable channel controls keep omission and the safe integer range", async ({ mockPage }) => {
+  expect(await call(mockPage, "channel_select")).toBeNull();
+  expect(await call(mockPage, "channel_select", { channel: null })).toBeNull();
+  expect(await refusal(mockPage, "channel_select", { channel: "1" })).toContain("expected u32");
+  expect(await refusal(mockPage, "synth_meter", { channel: 1, generation: 2 ** 53 })).toContain("expected u64");
+  expect(await call(mockPage, "synth_meter", { channel: 1, generation: 2 ** 53 - 1 })).toBeNull();
+  expect(await refusal(mockPage, "channel_preview", { channel: 1, on: false, press: 2 ** 53 }))
+    .toContain("expected u64");
+});
+
 test.describe("recording pairs each release with its own press", () => {
   test.use({ seed: { project: twoChannels([]) } });
 

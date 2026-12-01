@@ -1,12 +1,9 @@
+import type { LiveEndpoint } from "../api/generated/contract";
 import { decodeLive, type LiveFrame } from "./decode";
 
 export type { LiveFrame };
 
-/** Where the live stream listens, as the `live_endpoint` command returns it. */
-export interface LiveEndpoint {
-  port: number;
-  token: string;
-}
+export type { LiveEndpoint } from "../api/generated/contract";
 
 export interface ConnectOptions {
   onConnectionChange?: () => void;

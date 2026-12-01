@@ -1,32 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
-import type { ProjectView } from "./project";
 import { beginProjectTransition, settleProjectEdits } from "../project/pending";
+import type { PatternEdit, PatternReply, PatternsView } from "./generated/contract";
+import { invokeCommand } from "./ipc";
 
-export type { PatternStamp } from "./generated/contract";
+export type { PatternEdit, PatternReply, PatternStamp, PatternsView, RefusalReason as PatternRefusal } from "./generated/contract";
 
-export interface PatternsView {
-  generation: number;
-  revision: number;
-  /** Binds source lengths to the same observation as arrangement_view. */
-  arrangementRevision: number;
-  selected: number;
-  patterns: { id: number; name: string; revision: number; steps: number }[];
-  view: ProjectView;
-}
-export type PatternEdit =
-  | { kind: "settle" }
-  | { kind: "create"; name: string }
-  | { kind: "duplicate" | "select" | "delete"; pattern: number }
-  | { kind: "rename"; pattern: number; name: string }
-  | { kind: "makeUnique"; clip: number };
-export type PatternRefusal = "projectReplaced" | "staleRevision" | "unknownPattern" | "unknownClip" | "notPatternClip" |
-  "lastPattern" | "referencedPattern" | "idExhausted" | "engineBusy" | "fileBudget" | "validation" | "recordingSettling" | "pendingRecording";
-export type PatternReply = { status: "applied"; state: PatternsView; settlement: Settlement } |
-  { status: "refused"; reason: PatternRefusal; message: string; state: PatternsView; settlement: Settlement };
-type Settlement = { recordingDisarmed: boolean; waiting: boolean };
-export const patternList = () => invoke<PatternsView>("pattern_list");
+export const patternList = () => invokeCommand("pattern_list");
 export const patternEdit = (base: PatternsView, edit: PatternEdit) =>
-  invoke<PatternReply>("pattern_edit", { generation: base.generation, revision: base.revision, edit });
+  invokeCommand("pattern_edit", { generation: base.generation, revision: base.revision, edit });
 
 /** Ends recording and waits for its End/barrier. Admission/queue refusals stop the transition;
  * only the explicit recordingSettling acknowledgement is retried. */

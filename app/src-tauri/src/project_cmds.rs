@@ -20,10 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
-/// The event an export's progress goes out on: a number 0..1.
-pub(crate) const EXPORT_PROGRESS: &str = "export-progress";
 /// The quietest peak an export reports, in dB (a silent file).
 const PEAK_FLOOR_DB: f32 = -120.0;
 /// The longest tail after the last loop of an export, in seconds.
@@ -38,9 +36,12 @@ pub type OpenResult = OpenReport;
 
 /// A recovered project waiting for the person's choice.
 #[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryView {
     /// When it was autosaved, in unix seconds.
+    /// JSON range: 0 through 2^53 - 1 Unix seconds; current system clocks fit.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     saved_at: u64,
     /// The file it was, or `null` if it was untitled.
     original: Option<String>,
@@ -426,7 +427,7 @@ pub async fn project_export(
         let mut progress = |p: f32| {
             if throttle.pass(p) {
                 // Fails only while the app shuts down.
-                let _ = app.emit(EXPORT_PROGRESS, p);
+                let _ = crate::events::EXPORT_PROGRESS.emit(&app, p);
             }
         };
         export_wav(state, &options, &path, &mut progress, &cancel).map_err(|e| e.to_string())
@@ -558,6 +559,25 @@ pub async fn app_exit(app: AppHandle, audio: State<'_, Audio>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_wire_preserves_a_missing_original_path_as_null() {
+        let saved_at = 1_800_000_000;
+        for original in [None, Some("/projects/Beat.grooviq".to_owned())] {
+            let view = RecoveryView {
+                saved_at,
+                original: original.clone(),
+            };
+            assert_eq!(
+                serde_json::to_value(Some(view)).unwrap(),
+                serde_json::json!({ "savedAt": saved_at, "original": original })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(Option::<RecoveryView>::None).unwrap(),
+            serde_json::Value::Null
+        );
+    }
 
     #[test]
     fn export_requests_have_the_json_shape_the_ui_sends() {

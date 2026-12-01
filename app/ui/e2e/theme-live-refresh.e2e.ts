@@ -162,7 +162,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
         await expect.poll(async () => maxDistance(await rollPixels(), beforeRoll)).toBeLessThan(8);
         await expect.poll(async () => maxDistance(await lanePixels(), beforeLane)).toBeLessThan(8);
         await expectPreserved();
-        await mock.eval("(m) => m.emit('edit-history', false)");
+        await mock.emit("edit-history", false);
         await expect.poll(() => sessionNotes(mock)).toEqual(seedNotes);
       });
     });

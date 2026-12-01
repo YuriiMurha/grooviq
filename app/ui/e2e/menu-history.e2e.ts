@@ -6,7 +6,7 @@ test.use({ seed: { project: twoChannels([]) } });
 // AppKit menu selection and native first responder still need an owner hand check.
 // Seed one native edit: character-by-character typing has browser-dependent undo grouping.
 test("menu history changes grid and roll notes once, preserving browser text history", async ({ app, mock }) => {
-  const menu = (redo = false) => mock.eval(`m => m.emit("edit-history", ${redo})`);
+  const menu = (redo = false) => mock.emit("edit-history", redo);
   await clickCell(app, 0, 0);
   await clickCell(app, 0, 4);
   await menu();
@@ -35,6 +35,9 @@ test("menu history changes grid and roll notes once, preserving browser text his
     await app.keyboard.insertText("hello");
     const value = () => field.evaluate((el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : el.textContent);
     await expect.poll(value).toBe("hello");
+    // A malformed native payload stays on the raw bridge and cannot undo text.
+    await mock.eval('m => m.emit("edit-history", 0)');
+    expect(await value()).toBe("hello");
     // Model temporary DOM blur only; this does not synthesize AppKit first responder.
     await field.evaluate((el) => (el as HTMLElement).blur());
     await menu();
@@ -66,7 +69,7 @@ for (const tag of ["input", "textarea", "div"]) {
       await mock.eval(`m => m.injectLive(${!redo})`);
       await expect(app.getByRole("button",{name:"Play",exact:true})).toHaveAttribute("aria-pressed",String(!redo));
       await app.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
-      await mock.eval(`m => m.emit("edit-history",${redo})`);
+      await mock.emit("edit-history", redo);
       await expect.poll(value).toBe(redo?"hello":"");
       await expect.poll(()=>sessionNotes(mock)).toHaveLength(2);
     }

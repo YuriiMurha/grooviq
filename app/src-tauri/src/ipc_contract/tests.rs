@@ -196,3 +196,72 @@ fn update_replaces_stale_contents_and_removes_obsolete_files() {
         );
     }
 }
+
+#[test]
+fn event_contract_covers_native_unit_scalar_and_struct_payloads() {
+    let (source, _) = paths();
+    let output = render(&source).unwrap();
+    for entry in [
+        "\"audio-event\": AudioEvent;",
+        "\"autosave-failed\": string;",
+        "\"close-requested\": null;",
+        "\"edit-history\": boolean;",
+        "\"export-progress\": number;",
+        "\"midi-inputs-changed\": null;",
+        "\"notes-changed\": number;",
+        "\"project-autosaved\": AutosaveTime;",
+        "\"recording-stopped\": RecordingStopped;",
+    ] {
+        assert!(
+            output.contains(entry),
+            "missing event contract entry {entry}"
+        );
+    }
+}
+
+#[test]
+fn serde_keeps_pattern_tags_and_u32_arguments() {
+    use grooviq_project::pattern_edit::PatternEdit;
+    use serde_json::json;
+
+    let wire = json!({ "kind": "makeUnique", "clip": u32::MAX });
+    let parsed = serde_json::from_value::<PatternEdit>(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+    for invalid in [
+        json!({ "kind": "makeUnique" }),
+        json!({ "kind": "makeUnique", "clip": u64::from(u32::MAX) + 1 }),
+        json!({ "kind": "notAnOperation" }),
+    ] {
+        assert!(serde_json::from_value::<PatternEdit>(invalid).is_err());
+    }
+}
+
+#[test]
+fn serde_defaults_omitted_note_fields_and_rejects_null_inputs() {
+    use grooviq_project::notes::NotesEdit;
+    use serde_json::json;
+
+    let empty = json!({ "generation": 7, "patternId": 2, "baseRevision": 3 });
+    let parsed = serde_json::from_value::<NotesEdit>(empty.clone()).unwrap();
+    assert!(parsed.add.is_empty() && parsed.update.is_empty() && parsed.delete.is_empty());
+
+    let mut update = empty.clone();
+    update["update"] = json!([{ "channel": 1, "tick": 120 }]);
+    let parsed = serde_json::from_value::<NotesEdit>(update.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        json!({
+            "generation": 7, "patternId": 2, "baseRevision": 3, "add": [], "delete": [],
+            "update": [{
+                "id": 0, "channel": 1, "tick": 120, "length": 240, "key": 60,
+                "velocity": f64::from(0.8_f32), "slide": false
+            }]
+        })
+    );
+
+    update["update"][0]["id"] = json!(null);
+    assert!(serde_json::from_value::<NotesEdit>(update).is_err());
+    let mut explicit_null = empty;
+    explicit_null["add"] = json!(null);
+    assert!(serde_json::from_value::<NotesEdit>(explicit_null).is_err());
+}

@@ -95,9 +95,9 @@ test("selecting each theme repaints both mounted editors and survives a reload",
   expect(await app.evaluate((key) => localStorage.getItem(key), THEME_PREFERENCE_KEY)).toBe(last.id);
 
   await app.keyboard.press("Escape");
-  await mock.eval("(m) => m.emit('edit-history', false)");
+  await mock.emit("edit-history", false);
   await expect.poll(notes).toEqual(beforeEdit);
-  await mock.eval("(m) => m.emit('edit-history', true)");
+  await mock.emit("edit-history", true);
   await expect.poll(notes).toEqual(storedNotes);
 
   await app.reload();

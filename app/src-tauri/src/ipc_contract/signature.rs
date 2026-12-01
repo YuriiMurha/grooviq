@@ -282,7 +282,6 @@ fn signature(
         }
         let optional = if name == "Option" { "?" } else { "" };
         let (typescript, range) = match (name.as_str(), params.as_slice(), key.as_str(), path) {
-            // JSON range: 0 through 2^53 - 1 replacements in one session, as in PatternStamp.
             (
                 "u64",
                 [],
@@ -290,8 +289,34 @@ fn signature(
                 "project_cmds::project_edit"
                 | "project_cmds::channel_add"
                 | "project_cmds::channel_set_sample"
-                | "notes_cmds::channel_add_synth",
-            ) => ("number".into(), "/** JSON range: 0 through 2^53 - 1. */ "),
+                | "notes_cmds::channel_add_synth"
+                | "notes_cmds::synth_meter"
+                | "patterns_cmds::pattern_edit",
+            ) => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 project replacements. */ ",
+            ),
+            ("u64", [], "revision", "patterns_cmds::pattern_edit") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 pattern list changes. */ ",
+            ),
+            (
+                "Option",
+                [inner],
+                "press",
+                "notes_cmds::channel_note" | "project_cmds::channel_preview",
+            ) if plain_u64(inner, &imports)? => (
+                "number | null".into(),
+                "/** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ ",
+            ),
+            ("Option", [inner], "instance", "notes_cmds::synth_meter")
+                if plain_u64(inner, &imports)? =>
+            {
+                (
+                    "number | null".into(),
+                    "/** JSON range: 0 through 2^53 - 1; issued channel instances start at 1. */ ",
+                )
+            }
             _ => (ts_type(&name, &params, &imports, declarations)?, ""),
         };
         args.push(format!("{range}{key}{optional}: {typescript}"));
@@ -306,7 +331,17 @@ fn signature(
                     if error.name != "String" || !error.params.is_empty() {
                         return Err("expected Result<T, String> for an IPC reply".into());
                     }
-                    render_type(ok, &imports, declarations)?
+                    match (path, ty(ok, &imports)?) {
+                        (
+                            "notes_cmds::channel_note" | "project_cmds::channel_preview",
+                            Ty { name, params },
+                        ) if name == "Option"
+                            && matches!(params.as_slice(), [inner] if plain_u64(inner, &imports)?) =>
+                        {
+                            "/** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null".into()
+                        }
+                        _ => render_type(ok, &imports, declarations)?,
+                    }
                 }
                 _ => ts_type(&name, &params, &imports, declarations)?,
             }
@@ -372,6 +407,11 @@ fn ty<'a>(value: &'a Type, imports: &BTreeMap<String, String>) -> Result<Ty<'a>,
     Ok(Ty { name, params })
 }
 
+fn plain_u64(value: &Type, imports: &BTreeMap<String, String>) -> Result<bool, String> {
+    let Ty { name, params } = ty(value, imports)?;
+    Ok(name == "u64" && params.is_empty())
+}
+
 fn render_type(
     value: &Type,
     imports: &BTreeMap<String, String>,
@@ -423,6 +463,42 @@ fn ts_type(
         }
         ("crate::sampler_trim_cmds::Reply", []) => {
             Ok(declarations.reference::<crate::sampler_trim_cmds::Reply>())
+        }
+        ("crate::audio_log::LogEntry", []) => {
+            Ok(declarations.reference::<crate::audio_log::LogEntry>())
+        }
+        ("crate::autosave_notice::AutosaveStatus", []) => {
+            Ok(declarations.reference::<crate::autosave_notice::AutosaveStatus>())
+        }
+        ("crate::commands::AudioSettings", []) => {
+            Ok(declarations.reference::<crate::commands::AudioSettings>())
+        }
+        ("crate::commands::LiveEndpoint", []) => {
+            Ok(declarations.reference::<crate::commands::LiveEndpoint>())
+        }
+        ("crate::events::OutputDto", []) => {
+            Ok(declarations.reference::<crate::events::OutputDto>())
+        }
+        ("crate::midi_cmds::MidiInputView", []) => {
+            Ok(declarations.reference::<crate::midi_cmds::MidiInputView>())
+        }
+        ("crate::project_cmds::RecoveryView", []) => {
+            Ok(declarations.reference::<crate::project_cmds::RecoveryView>())
+        }
+        ("grooviq_project::notes::NotesAck", []) => {
+            Ok(declarations.reference::<grooviq_project::notes::NotesAck>())
+        }
+        ("grooviq_project::notes::NotesEdit", []) => {
+            Ok(declarations.reference::<grooviq_project::notes::NotesEdit>())
+        }
+        ("grooviq_project::pattern_edit::PatternEdit", []) => {
+            Ok(declarations.reference::<grooviq_project::pattern_edit::PatternEdit>())
+        }
+        ("grooviq_project::session::PatternReply", []) => {
+            Ok(declarations.reference::<grooviq_project::session::PatternReply>())
+        }
+        ("grooviq_project::session::PatternsView", []) => {
+            Ok(declarations.reference::<grooviq_project::session::PatternsView>())
         }
         _ => Err(format!("unknown IPC type {name}")),
     }
