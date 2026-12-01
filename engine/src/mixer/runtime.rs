@@ -27,6 +27,7 @@ use crate::insert_meter::{InsertCapture, InsertMeterTarget, InsertPeaks, stereo_
 use grooviq_dsp::{HostTransport, MAX_BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
+use terminal_latency::{TerminalNode, TerminalRender};
 
 /// Target linear coefficients from the pre-fader to the post-fader tap. A track without an
 /// entry has unity targets. No pan law, mute or solo is implied.
@@ -1213,8 +1214,11 @@ impl PreparedMixer {
         &self,
         old: &Self,
         survivors: &[InsertId],
-        kind: &TransitionKind,
+        kind: &mut TransitionKind,
     ) -> bool {
+        if let TransitionKind::TerminalLatency(fade) = kind {
+            return fade.bind(self, old, survivors);
+        }
         if !self.delays.same_histories(&old.delays)
             || self.validate_transfer(old, survivors, true).is_err()
             || !self.detector.is_empty()
@@ -1241,6 +1245,7 @@ impl PreparedMixer {
                 old_feeds[route.departing_offset].delay.is_none()
                     && self.audible[route.arriving_feed].delay.is_none()
             }
+            TransitionKind::TerminalLatency(_) => false,
         };
         // The admitted edit preserves the signal history up to the ramp boundary.
         // For a latent dry FIFO, also require the same actual source set and storage
@@ -1539,7 +1544,7 @@ impl PreparedMixer {
         out_l: &mut [f32],
         out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
-        transition: Option<&mut MixTransition>,
+        mut transition: Option<&mut MixTransition>,
     ) -> RenderReport {
         let selected = capture
             .as_ref()
@@ -1549,7 +1554,8 @@ impl PreparedMixer {
         let mut order = None;
         let mut removal = None;
         let mut route_gather = None;
-        if let Some(owner) = transition.filter(|owner| !owner.done()) {
+        let mut terminal = None;
+        if let Some(owner) = transition.as_deref_mut().filter(|owner| !owner.done()) {
             match &mut owner.kind {
                 TransitionKind::RemoveInsert { site, dry } => {
                     if let (Some(track), Some(old)) =
@@ -1576,12 +1582,18 @@ impl PreparedMixer {
                         arriving_weights: &weights[..prefix],
                     });
                 }
+                TransitionKind::TerminalLatency(fade) => {
+                    if let Some(old) = &mut owner.outgoing {
+                        terminal = fade.render(&mut old.kernel, n);
+                    }
+                }
             }
         }
         let mf = self.max_frames;
         let stride = 4 * mf;
         let node_count = self.nodes.len();
         let (taps, scratch) = self.buffers.split_at_mut(node_count * stride);
+        let mut terminal_fault = false;
         let mut render_node = |k: usize| {
             let at = k * stride;
             let (before, rest) = taps.split_at_mut(at);
@@ -1637,7 +1649,28 @@ impl PreparedMixer {
                     .filter(|route| route.departing_node as usize == k),
                 arrival,
             };
-            Self::render_destination(destination, &upstream, mf, scratch, render)
+            let latency_node = terminal
+                .as_mut()
+                .filter(|_| !terminal_fault)
+                .and_then(|fade| {
+                    if fade.edited == k {
+                        Some((TerminalNode::Edited, fade))
+                    } else if k == node_count - 1 {
+                        Some((TerminalNode::Master, fade))
+                    } else {
+                        None
+                    }
+                });
+            let faults = Self::render_destination_with_latency(
+                destination,
+                &upstream,
+                mf,
+                scratch,
+                render,
+                latency_node,
+            );
+            terminal_fault |= terminal.is_some() && faults != 0;
+            faults
         };
         let mut silenced = 0;
         if let Some(order) = order {
@@ -1648,6 +1681,9 @@ impl PreparedMixer {
             for node in 0..node_count {
                 silenced += render_node(node);
             }
+        }
+        if terminal_fault && let Some(owner) = transition {
+            owner.stop();
         }
         self.write_master(n, out_l, out_r);
         RenderReport {
@@ -1679,11 +1715,22 @@ impl PreparedMixer {
     /// Renders one canonical destination into its own tap and bypass spans. Either
     /// schedule must have produced the destination's upstream taps before this call.
     fn render_destination(
+        destination: Destination<'_>,
+        taps: &impl TapView,
+        mf: usize,
+        scratch: &mut [f32],
+        render: DestinationRender<'_, '_>,
+    ) -> u32 {
+        Self::render_destination_with_latency(destination, taps, mf, scratch, render, None)
+    }
+
+    fn render_destination_with_latency(
         mut destination: Destination<'_>,
         taps: &impl TapView,
         mf: usize,
         scratch: &mut [f32],
         mut render: DestinationRender<'_, '_>,
+        mut terminal: Option<(TerminalNode, &mut TerminalRender<'_>)>,
     ) -> u32 {
         let transport = render.transport;
         let n = transport.frames as usize;
@@ -1695,68 +1742,84 @@ impl PreparedMixer {
         let (wl, wr, dl, dr) = (&mut wl[..n], &mut wr[..n], &mut dl[..n], &mut dr[..n]);
         wl.fill(0.0);
         wr.fill(0.0);
-        let feeds = destination.audible;
-        let mut target = StereoSum {
-            left: wl,
-            right: wr,
-        };
-        for (offset, feed) in feeds.iter().enumerate() {
-            if let Some(route) = &mut render.departure
-                && route.departing_offset == offset
-            {
-                route.depart(taps, &mut target, duration);
-            }
-            let mut gate = destination
-                .audible_gates
-                .as_deref_mut()
-                .map(|gates| &mut gates[offset].gain);
-            let (l, r, gain) = match feed.input {
-                FeedInput::Tap { at, gain } => {
-                    let (l, r) = taps.block(at as usize, n);
-                    (l, r, gain)
-                }
-                FeedInput::Source { index, gain } => {
-                    let (l, r) = render.sources.block(index as usize);
-                    (l, r, gain)
-                }
+        if let Some((TerminalNode::Master, terminal)) = &mut terminal {
+            terminal.gather(&mut destination, taps, render.sources, (wl, wr), duration);
+        } else {
+            let feeds = destination.audible;
+            let mut target = StereoSum {
+                left: wl,
+                right: wr,
             };
-            if let Some((_, weights)) = render.arrival.filter(|(arriving, _)| *arriving == offset)
-                && !weights.is_empty()
-            {
-                target.weighted(weights, false, gate.as_deref_mut(), (l, r), gain, duration);
-                let end = weights.len();
-                StereoSum {
-                    left: &mut target.left[end..],
-                    right: &mut target.right[end..],
+            for (offset, feed) in feeds.iter().enumerate() {
+                if let Some(route) = &mut render.departure
+                    && route.departing_offset == offset
+                {
+                    route.depart(taps, &mut target, duration);
                 }
-                .feed(
+                let mut gate = destination
+                    .audible_gates
+                    .as_deref_mut()
+                    .map(|gates| &mut gates[offset].gain);
+                let (l, r, gain) = match feed.input {
+                    FeedInput::Tap { at, gain } => {
+                        let (l, r) = taps.block(at as usize, n);
+                        (l, r, gain)
+                    }
+                    FeedInput::Source { index, gain } => {
+                        let (l, r) = render.sources.block(index as usize);
+                        (l, r, gain)
+                    }
+                };
+                if let Some((_, weights)) =
+                    render.arrival.filter(|(arriving, _)| *arriving == offset)
+                    && !weights.is_empty()
+                {
+                    target.weighted(weights, false, gate.as_deref_mut(), (l, r), gain, duration);
+                    let end = weights.len();
+                    StereoSum {
+                        left: &mut target.left[end..],
+                        right: &mut target.right[end..],
+                    }
+                    .feed(
+                        &mut destination.delays,
+                        feed.delay,
+                        gate,
+                        (&l[end..], &r[end..]),
+                        gain,
+                        duration,
+                    );
+                    continue;
+                }
+                target.feed(
                     &mut destination.delays,
                     feed.delay,
                     gate,
-                    (&l[end..], &r[end..]),
+                    (l, r),
                     gain,
                     duration,
                 );
-                continue;
             }
-            target.feed(
-                &mut destination.delays,
-                feed.delay,
-                gate,
-                (l, r),
-                gain,
-                duration,
-            );
+            if let Some(route) = render.departure
+                && route.departing_offset == feeds.len()
+            {
+                route.depart(taps, &mut target, duration);
+            }
         }
-        if let Some(route) = render.departure
-            && route.departing_offset == feeds.len()
-        {
-            route.depart(taps, &mut target, duration);
-        }
+        let mut edited = match &mut terminal {
+            Some((TerminalNode::Edited, terminal)) => Some(terminal),
+            _ => None,
+        };
+        let last = destination.inserts.len().saturating_sub(1);
         let mut bypass = destination.bypass.iter_mut().peekable();
         let mut hidden_wet_fault = false;
         for (offset, slot) in destination.inserts.iter_mut().enumerate() {
             let index = destination.insert_start + offset;
+            if offset == last
+                && let Some(terminal) = &mut edited
+                && terminal.adding
+            {
+                terminal.save_prefix(wl, wr);
+            }
             if let Some(removed) = &mut render.removal
                 && removed.offset == offset
             {
@@ -1825,6 +1888,11 @@ impl PreparedMixer {
         {
             hidden_wet_fault |= removed.render(transport, wl, wr, (dl, dr));
         }
+        if let Some(terminal) = &mut edited
+            && !terminal.adding
+        {
+            hidden_wet_fault |= terminal.render_removed(transport, wl, wr);
+        }
         let (pre, post) = destination.tap.split_at_mut(2 * mf);
         let (pre_l, pre_r) = pre.split_at_mut(mf);
         let (post_l, post_r) = post.split_at_mut(mf);
@@ -1832,15 +1900,20 @@ impl PreparedMixer {
         let (post_l, post_r) = (&mut post_l[..n], &mut post_r[..n]);
         pre_l.copy_from_slice(wl);
         pre_r.copy_from_slice(wr);
-        destination.fader[0].apply(duration, wl, post_l);
-        destination.fader[1].apply(duration, wr, post_r);
+        let old_finite = if let Some(terminal) = edited {
+            terminal.apply_fader(duration, destination.fader, [wl, wr], [post_l, post_r])
+        } else {
+            destination.fader[0].apply(duration, wl, post_l);
+            destination.fader[1].apply(duration, wr, post_r);
+            true
+        };
         let finite = pre_l
             .iter()
             .chain(pre_r.iter())
             .chain(post_l.iter())
             .chain(post_r.iter())
             .all(|x| x.is_finite());
-        if hidden_wet_fault || !finite {
+        if hidden_wet_fault || !finite || !old_finite {
             if let Some((_, capture)) = &mut render.capture {
                 capture.peaks = None;
             }
@@ -1979,6 +2052,7 @@ impl PreparedMixer {
         }
         self.delays.transfer_from(&mut old.delays);
         match transition {
+            Some(TransitionKind::TerminalLatency(_)) => self.carry_terminal_controls(old),
             Some(TransitionKind::Reroute(route)) => self.carry_reroute_controls(old, route),
             Some(TransitionKind::RemoveInsert { site, .. }) if !self.paths.is_empty() => {
                 self.carry_controls(old, inserts, Some(*site));
@@ -2413,6 +2487,7 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
 
 #[cfg(test)]
 mod insert_meter_tests;
+pub(super) mod terminal_latency;
 pub(super) mod worker_jobs;
 
 #[cfg(test)]

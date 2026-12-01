@@ -10,6 +10,7 @@
 use super::compile::{ROUTING_BYTES_PER_ITEM, admit};
 use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
+use super::runtime::terminal_latency::TerminalFade;
 use super::runtime::worker_jobs::{KernelSlot, LiveStaged};
 pub(crate) use super::runtime::worker_jobs::{LiveWorkerPool, LiveWorkerRunner, WorkerRender};
 use super::runtime::{
@@ -387,6 +388,7 @@ pub(super) enum TransitionKind {
         dry: crate::graph::Ramp,
     },
     Reroute(RouteFade),
+    TerminalLatency(Box<TerminalFade>),
 }
 
 impl MixTransition {
@@ -394,6 +396,7 @@ impl MixTransition {
         match &mut self.kind {
             TransitionKind::RemoveInsert { dry, .. } => *dry = crate::graph::Ramp::at(1.0),
             TransitionKind::Reroute(route) => route.stop(),
+            TransitionKind::TerminalLatency(fade) => fade.stop(),
         }
     }
 
@@ -401,6 +404,7 @@ impl MixTransition {
         match &self.kind {
             TransitionKind::RemoveInsert { dry, .. } => dry.done(),
             TransitionKind::Reroute(route) => route.done(),
+            TransitionKind::TerminalLatency(fade) => fade.done(),
         }
     }
 }
@@ -437,7 +441,10 @@ impl MixInstall {
             .is_none()
             .then(|| reroute_site(old, new, &self.changes))
             .flatten();
-        if (removal.is_none() && route.is_none()) || !scope_unchanged() {
+        let terminal = (removal.is_none() && route.is_none())
+            .then(|| terminal_latency_site(old, new, &self.changes))
+            .flatten();
+        if (removal.is_none() && route.is_none() && terminal.is_none()) || !scope_unchanged() {
             return Ok(());
         }
         let (kind, charge) = if let Some(site) = removal {
@@ -466,6 +473,16 @@ impl MixInstall {
                 return Ok(());
             };
             (TransitionKind::Reroute(route), charge)
+        } else if let Some((site, adding)) = terminal {
+            let charge = reserve_transition(
+                memory,
+                rate,
+                (size_of::<MixTransition>() + size_of::<TerminalFade>()) as u64,
+            )?;
+            (
+                TransitionKind::TerminalLatency(Box::new(TerminalFade::new(site, adding, rate))),
+                charge,
+            )
         } else {
             return Ok(());
         };
@@ -491,6 +508,88 @@ fn reserve_transition(
         ControlError::Full => mixer_memory_busy(rate, None),
         other => other,
     })
+}
+
+fn terminal_latency_site(
+    old: &MixSetup,
+    new: &MixSetup,
+    changes: &MixChanges,
+) -> Option<(RemovalSite, bool)> {
+    let adding = new.routed()?.devices.len() > old.routed()?.devices.len();
+    let (wet, dry) = if adding { (new, old) } else { (old, new) };
+    let (a, b, controls) = match (wet, dry) {
+        (MixSetup::Routed(a), MixSetup::Routed(b)) => (a, b, None),
+        (
+            MixSetup::Controlled {
+                mix: a,
+                controls: x,
+            },
+            MixSetup::Controlled {
+                mix: b,
+                controls: y,
+            },
+        ) if x.muted_tracks == y.muted_tracks
+            && x.soloed_tracks == y.soloed_tracks
+            && x.muted_detectors == y.muted_detectors =>
+        {
+            (a, b, Some((x, y)))
+        }
+        _ => return None,
+    };
+    if a.devices.len() != b.devices.len() + 1
+        || changes.transfers.len() != b.devices.len()
+        || !changes.params.is_empty()
+        || a.gains != b.gains
+        || a.gains.iter().zip(&b.gains).any(|(a, b)| {
+            a.left.to_bits() != b.left.to_bits() || a.right.to_bits() != b.right.to_bits()
+        })
+        || a.mixer.sources != b.mixer.sources
+        || a.mixer.sends != b.mixer.sends
+        || a.mixer
+            .sends
+            .iter()
+            .zip(&b.mixer.sends)
+            .any(|(a, b)| a.gain.to_bits() != b.gain.to_bits())
+        || !a.mixer.sidechains.is_empty()
+        || !b.mixer.sidechains.is_empty()
+        || a.mixer.tracks.len() != b.mixer.tracks.len()
+    {
+        return None;
+    }
+    let mut site = None;
+    for (a, b) in a.mixer.tracks.iter().zip(&b.mixer.tracks) {
+        if a.id != b.id || a.output != b.output {
+            return None;
+        }
+        if a.inserts == b.inserts {
+            continue;
+        }
+        let (terminal, prefix) = a.inserts.split_last()?;
+        if site.is_some()
+            || a.output != Some(MASTER)
+            || prefix != b.inserts
+            || terminal.latency_frames == 0
+        {
+            return None;
+        }
+        site = Some(RemovalSite {
+            track: a.id,
+            insert: terminal.id,
+            offset: prefix.len(),
+        });
+    }
+    let site = site?;
+    if a.mixer.sends.iter().any(|send| send.from == site.track)
+        || controls.is_some_and(|(a, b)| {
+            !a.bypass
+                .iter()
+                .filter(|target| target.insert != site.insert)
+                .eq(&b.bypass)
+        })
+    {
+        return None;
+    }
+    Some((site, adding))
 }
 
 fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RemovalSite> {
@@ -1038,7 +1137,7 @@ impl LiveMix {
         let transition = transition.and_then(|owner| {
             if self
                 .kernel
-                .can_carry_transition(&old.kernel, &changes.transfers, &owner.kind)
+                .can_carry_transition(&old.kernel, &changes.transfers, &mut owner.kind)
             {
                 Some(&mut owner.kind)
             } else {
