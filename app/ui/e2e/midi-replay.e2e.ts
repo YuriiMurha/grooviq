@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { installMockTauri, type MockSeed } from "./mockTauri";
-import { SYNTH_PARAMS, SYNTH_PRESETS } from "./fixture";
+import { installMockTauri } from "./mockTauri";
+import { mockSeed } from "./fixture";
 import { twoChannels } from "./rollHelpers";
 
 type Step =
@@ -14,10 +14,6 @@ type Step =
 
 type Press = [id: number, channel: number, key: number];
 
-const params = JSON.parse(readFileSync(new URL("../../../tests/fixtures/device-params.json", import.meta.url), "utf8")) as {
-  sampler: MockSeed["samplerParams"];
-};
-
 const replay = JSON.parse(readFileSync(new URL("../../../tests/fixtures/midi-replay.json", import.meta.url), "utf8")) as {
   steps: Step[];
   expected: { presses: Press[]; delivered: [...Press, boolean][]; owed: number; inputs: [string, boolean][] }[];
@@ -25,13 +21,10 @@ const replay = JSON.parse(readFileSync(new URL("../../../tests/fixtures/midi-rep
 
 test("mock replays the real offline MIDI hub transcript", async ({ page }) => {
   const replacement = twoChannels([]);
-  await page.evaluate(installMockTauri, {
+  await page.evaluate(installMockTauri, mockSeed({
     project: replacement,
-    samplerParams: params.sampler,
-    synthParams: SYNTH_PARAMS,
-    synthPresets: SYNTH_PRESETS,
     files: { "replacement.grooviq": { kind: "project", project: replacement } },
-  } satisfies MockSeed);
+  }));
   const actual = await page.evaluate(async (steps) => {
     const { __TAURI_INTERNALS__: { invoke }, __grooviqMock: mock } = window as unknown as {
       __TAURI_INTERNALS__: { invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T> };

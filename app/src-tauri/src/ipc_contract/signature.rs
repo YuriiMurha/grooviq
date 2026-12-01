@@ -91,7 +91,7 @@ pub(super) fn commands<'a>(
         }
         let signature = if reason.is_none() {
             Some(
-                signature(&path, item, items, snake_case, declarations)
+                signature(&path, &module, item, items, snake_case, declarations)
                     .map_err(|error| format!("{path}: {error}"))?,
             )
         } else {
@@ -197,7 +197,7 @@ fn command_options(item: &ItemFn) -> Result<(String, bool), String> {
     Ok((name, snake_case))
 }
 
-fn imports(items: &[Item]) -> BTreeMap<String, String> {
+fn imports(module: &str, items: &[Item]) -> BTreeMap<String, String> {
     fn walk(tree: &UseTree, prefix: &str, found: &mut BTreeMap<String, String>) {
         match tree {
             UseTree::Path(path) => walk(&path.tree, &format!("{prefix}{}::", path.ident), found),
@@ -214,7 +214,7 @@ fn imports(items: &[Item]) -> BTreeMap<String, String> {
             UseTree::Glob(_) => {}
         }
     }
-    let mut found = BTreeMap::new();
+    let mut found = BTreeMap::from([("self".into(), format!("crate::{module}"))]);
     for item in items {
         let local = match item {
             Item::Use(item) => {
@@ -229,7 +229,7 @@ fn imports(items: &[Item]) -> BTreeMap<String, String> {
             Item::Union(item) => &item.ident,
             _ => continue,
         };
-        found.insert(local.to_string(), format!("self::{local}"));
+        found.insert(local.to_string(), format!("crate::{module}::{local}"));
     }
     for item in items {
         if let Item::Type(alias) = item
@@ -245,12 +245,13 @@ fn imports(items: &[Item]) -> BTreeMap<String, String> {
 
 fn signature(
     path: &str,
+    module: &str,
     item: &ItemFn,
     items: &[Item],
     snake_case: bool,
     declarations: &mut Declarations,
 ) -> Result<Signature, String> {
-    let imports = imports(items);
+    let imports = imports(module, items);
     let mut args = Vec::new();
     let mut names = BTreeSet::new();
     if !item.sig.generics.params.is_empty() || item.sig.variadic.is_some() {
@@ -413,6 +414,15 @@ fn ts_type(
         }
         ("grooviq_project::session::sampler_trim::TrimView", []) => {
             Ok(declarations.reference::<grooviq_project::session::sampler_trim::TrimView>())
+        }
+        ("crate::project_cmds::ExportRequest", []) => {
+            Ok(declarations.reference::<crate::project_cmds::ExportRequest>())
+        }
+        ("crate::project_cmds::ExportResult", []) => {
+            Ok(declarations.reference::<crate::project_cmds::ExportResult>())
+        }
+        ("crate::sampler_trim_cmds::Reply", []) => {
+            Ok(declarations.reference::<crate::sampler_trim_cmds::Reply>())
         }
         _ => Err(format!("unknown IPC type {name}")),
     }

@@ -1,5 +1,6 @@
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { IPC_LIMITS } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
@@ -14,9 +15,8 @@ import { CELL, EDGE, GAP } from "./gridModel";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
 
-/** Pattern length range: one place in the engine, project and here. */
-export const STEPS_MIN = 1;
-export const STEPS_MAX = 256;
+const STEPS_MIN = 1;
+const STEPS_MAX = IPC_LIMITS.maxSteps;
 
 export const EMPTY_RACK = "Drop a sound here to make a channel";
 
@@ -226,7 +226,7 @@ function PatternLength({ steps, onCommit }: { steps: number; onCommit: (steps: n
     } else if (e.key === "Escape") setDraft(null);
   };
   return (
-    <label className="meta-chip pattern-length" data-hint="How many steps the pattern has, 1 to 256. A step is a sixteenth.">
+    <label className="meta-chip pattern-length" data-hint={`How many steps the pattern has, ${STEPS_MIN} to ${STEPS_MAX}. A step is a sixteenth.`}>
       <input
         type="number"
         min={STEPS_MIN}

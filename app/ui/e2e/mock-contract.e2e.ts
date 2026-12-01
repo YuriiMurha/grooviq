@@ -58,6 +58,29 @@ const patternStamp = async (page: Page) => {
 /** Undo in the project the mock holds now. */
 const undo = async (page: Page) => call(page, "notes_undo", { stamp: await patternStamp(page) });
 
+test("export IPC accepts omitted songRegion and refuses malformed options", async ({ mockPage }) => {
+  const options = { sampleRate: 48_000, format: "pcm24", loops: 1 };
+  const path = "/qa/out/contract.WAV";
+  for (const [invalid, detail] of [
+    [{ ...options, songRegion: null }, "songRegion: invalid type: null, expected a boolean"],
+    [{ ...options, songRegion: "true" }, 'songRegion: invalid type: "true", expected a boolean'],
+    [{ ...options, loops: -1 }, "loops: invalid value: -1, expected u32"],
+    [{ ...options, format: "mp3" }, 'format: unknown variant "mp3", expected `pcm24` or `float32`'],
+  ] as const) {
+    expect(await refusal(mockPage, "project_export", { path, options: invalid }))
+      .toBe(`invalid args \`options\` for command \`project_export\`: ${detail}`);
+  }
+  expect(await refusal(mockPage, "project_export", { path, options: { ...options, sampleRate: 7_999 } }))
+    .toBe("The sample rate must be 8000 Hz to 384000 Hz.");
+  expect(await refusal(mockPage, "project_export", { path, options: { ...options, loops: 0 } }))
+    .toBe("The pattern can play 1 to 999 times.");
+  expect(await call(mockPage, "project_export_cancel")).toBeNull();
+  const whole = await call(mockPage, "project_export", { path, options });
+  expect(whole).toEqual({ frames: 82_286, seconds: 4 * (60 / 140), peakDb: -120, clipped: 0 });
+  expect(await call(mockPage, "project_export", { path, options: { ...options, songRegion: false } }))
+    .toEqual(whole);
+});
+
 test.describe("recording pairs each release with its own press", () => {
   test.use({ seed: { project: twoChannels([]) } });
 

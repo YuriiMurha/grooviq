@@ -1,6 +1,7 @@
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type deviceParams from "../../../tests/fixtures/device-params.json";
+import { IPC_LIMITS } from "../src/api/generated/contract";
 import { keepWebglFrames } from "./webglProbe";
 import { installMockTauri, type MockChannel, type MockProject, type MockSeed } from "./mockTauri";
 
@@ -16,7 +17,13 @@ export const SYNTH_PARAMS = DEVICE_PARAMS.synth;
 export const SYNTH_PRESETS = JSON.parse(
   readFileSync(new URL("../../../tests/fixtures/synth-presets.json", import.meta.url), "utf8"),
 ) as Record<string, number[]>;
-const DEVICE_SEED = { samplerParams: SAMPLER_PARAMS, synthParams: SYNTH_PARAMS, synthPresets: SYNTH_PRESETS };
+export const mockSeed = (seed: MockSeed = {}) => ({
+  samplerParams: SAMPLER_PARAMS,
+  synthParams: SYNTH_PARAMS,
+  synthPresets: SYNTH_PRESETS,
+  ...seed,
+  ipcLimits: IPC_LIMITS,
+});
 /** A preset's values by parameter id. */
 export const presetValues = (name: string): Record<string, number> =>
   Object.fromEntries(SYNTH_PARAMS.map((p, i) => [p.id, SYNTH_PRESETS[name][i]]));
@@ -145,7 +152,7 @@ export const test = base.extend<{ seed: MockSeed; keepFrames: boolean; startupPa
   seed: [{}, { option: true }],
   // Direct IPC checks can use the same seed without mounting the UI.
   mockPage: async ({ page, seed, browserName }, use) => {
-    await page.evaluate(installMockTauri, { ...DEVICE_SEED, platform: browserPlatform(browserName), ...seed });
+    await page.evaluate(installMockTauri, mockSeed({ platform: browserPlatform(browserName), ...seed }));
     await use(page);
   },
   // Retain WebGL frames (see webglProbe.ts). Off only where the shipping buffer lifetime is the subject.
@@ -161,7 +168,7 @@ export const test = base.extend<{ seed: MockSeed; keepFrames: boolean; startupPa
     });
     page.on("pageerror", (e) => consoleErrors.push(`pageerror: ${e.message}`));
     if (keepFrames) await page.addInitScript(keepWebglFrames);
-    await page.addInitScript(installMockTauri, { ...DEVICE_SEED, platform: browserPlatform(browserName), ...seed });
+    await page.addInitScript(installMockTauri, mockSeed({ platform: browserPlatform(browserName), ...seed }));
     await use(page);
     expect(consoleErrors, "console errors and warnings").toEqual([]);
   },

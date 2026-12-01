@@ -1,4 +1,5 @@
-import type { Edit, OpenReport, PatternStamp } from "./generated/contract";
+import { IPC_LIMITS } from "./generated/contract";
+import type { Edit, ExportRequest, OpenReport, PatternStamp } from "./generated/contract";
 import { invokeCommand } from "./ipc";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -9,26 +10,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export type { ChannelView, Edit, PatternView, ProjectKey, ProjectView, TimeSignature } from "./generated/contract";
 export type OpenResult = OpenReport;
 
-export type ExportFormat = "pcm24" | "float32";
-
-export interface ExportOptions {
-  /** 8000..=384000. */
-  sampleRate: number;
-  format: ExportFormat;
-  /** 1..=999. */
-  loops: number;
-  /** Song only: export the enabled loop region; false/default exports the whole song. */
-  songRegion?: boolean;
-}
-
-export interface ExportResult {
-  frames: number;
-  seconds: number;
-  /** Floored at -120 for silence. */
-  peakDb: number;
-  /** Samples that went past full scale. */
-  clipped: number;
-}
+export type { ExportFormat, ExportRequest as ExportOptions, ExportResult } from "./generated/contract";
 
 export interface RecoveryStatus {
   /** Unix seconds of the autosave. */
@@ -42,9 +24,8 @@ export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** BPM range: one place in the engine, project and here. */
-export const BPM_MIN = 20;
-export const BPM_MAX = 400;
+export const BPM_MIN = IPC_LIMITS.bpmMin;
+export const BPM_MAX = IPC_LIMITS.bpmMax;
 
 export const projectView = () => invokeCommand("project_view");
 /** Applies `edit`, made in the project of `generation`. */
@@ -68,9 +49,9 @@ export const projectNew = () => invokeCommand("project_new");
 export const projectOpen = (path: string) => invokeCommand("project_open", { path });
 export const projectSave = () => invokeCommand("project_save");
 export const projectSaveAs = (path: string) => invokeCommand("project_save_as", { path });
-export const projectExport = (path: string, options: ExportOptions) =>
-  invoke<ExportResult>("project_export", { path, options });
-export const projectExportCancel = () => invoke<null>("project_export_cancel");
+export const projectExport = (path: string, options: ExportRequest) =>
+  invokeCommand("project_export", { path, options });
+export const projectExportCancel = () => invokeCommand("project_export_cancel");
 export const recoveryStatus = () => invoke<RecoveryStatus | null>("recovery_status");
 export const recoveryRestore = () => invokeCommand("recovery_restore");
 export const recoveryDiscard = () => invoke<null>("recovery_discard");

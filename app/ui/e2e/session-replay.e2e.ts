@@ -1,13 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { ArrangementReply, AutomationContent } from "../src/api/arrangement";
+import { mockSeed } from "./fixture";
 import { installMockTauri, type MockSeed } from "./mockTauri";
-
-const params = JSON.parse(readFileSync(new URL("../../../tests/fixtures/device-params.json", import.meta.url), "utf8")) as {
-  sampler: MockSeed["samplerParams"];
-  synth: MockSeed["synthParams"];
-};
-const presets = JSON.parse(readFileSync(new URL("../../../tests/fixtures/synth-presets.json", import.meta.url), "utf8")) as MockSeed["synthPresets"];
 
 const replay = JSON.parse(readFileSync(new URL("../../../tests/fixtures/session-replay.json", import.meta.url), "utf8")) as {
   steps: { command: string; args: Record<string, unknown> }[];
@@ -16,7 +11,7 @@ const replay = JSON.parse(readFileSync(new URL("../../../tests/fixtures/session-
 
 test("mock replays the real offline Session transcript", async ({ page }) => {
   // The command engine needs a browser, but no React tree, canvas, build or HTTP server.
-  await page.evaluate(installMockTauri, { samplerParams: params.sampler, synthParams: params.synth, synthPresets: presets });
+  await page.evaluate(installMockTauri, mockSeed());
   const actual = await page.evaluate(async (steps) => {
     const invoke = (window as unknown as {
       __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -54,7 +49,7 @@ test("mock replays offline arrangement media, WFP1 and automation replies", asyn
   const files: MockSeed["files"] = Object.fromEntries(
     Object.entries(mediaReplay.files).map(([path, wav]) => [path, { kind: "sample", wav }]),
   );
-  await page.evaluate(installMockTauri, { samplerParams: params.sampler, synthParams: params.synth, synthPresets: presets, files });
+  await page.evaluate(installMockTauri, mockSeed({ files }));
   const actual = await page.evaluate(async (steps) => {
     const { invoke } = (window as unknown as {
       __TAURI_INTERNALS__: { invoke: (command: string, args: Record<string, unknown>) => Promise<unknown> };
@@ -99,8 +94,7 @@ test("a seeded automation clip can resize with its decoded curve", async ({ page
     priority: 4, offsetTick: 0, lengthTicks: 960,
     points: [{ tick: 0, value: 0.1, mode: "hold" }],
   };
-  await page.evaluate(installMockTauri, {
-    samplerParams: params.sampler, synthParams: params.synth, synthPresets: presets,
+  await page.evaluate(installMockTauri, mockSeed({
     project: {
       name: "Automation", bpm: 140, timeSignature: { beats: 4, unit: 4 }, nextId: 5,
       pattern: { id: 0, name: "Pattern 1", steps: 16, swing: 0, notes: [] },
@@ -111,7 +105,7 @@ test("a seeded automation clip can resize with its decoded curve", async ({ page
         audioAssets: [], loopRegion: null,
       },
     },
-  });
+  }));
   const { curve, edit, oversized } = await page.evaluate(async (content) => {
     const { invoke } = (window as unknown as {
       __TAURI_INTERNALS__: { invoke: (command: string, args: Record<string, unknown>) => Promise<unknown> };

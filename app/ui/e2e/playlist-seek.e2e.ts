@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import type { ArrangementStamp } from "../src/api/arrangement";
-import { test, expect, project, workspaceReady, SYNTH_PARAMS, SYNTH_PRESETS } from "./fixture";
-import { installMockTauri, type MockSeed } from "./mockTauri";
+import { test, expect, project, workspaceReady, mockSeed } from "./fixture";
+import { installMockTauri } from "./mockTauri";
 
 const song = project([], {}, { playMode: "song", arrangement: {
   tracks: [{ id: 1, name: "Track", color: 0, mute: false }], audioAssets: [], loopRegion: null,
@@ -10,11 +9,9 @@ const song = project([], {}, { playMode: "song", arrangement: {
 test.use({ seed: { project: song, files: { "/qa/projects/Replacement.grooviq": { kind: "project", project: song } } } });
 
 test("playlist loads after discarding recovery shown before the initial project view", async ({ page }) => {
-  const { sampler } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/device-params.json", import.meta.url), "utf8")) as { sampler: MockSeed["samplerParams"] };
-  await page.addInitScript(installMockTauri, {
-    samplerParams: sampler, synthParams: SYNTH_PARAMS, synthPresets: SYNTH_PRESETS,
+  await page.addInitScript(installMockTauri, mockSeed({
     project: song, holdProjectView: true, recovery: { savedAt: 1_794_860_000, original: null, project: song },
-  });
+  }));
   await page.goto("/");
   const recovery = page.getByRole("dialog", { name: "Restore your project?" });
   await expect(recovery).toBeVisible();
