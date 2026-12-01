@@ -21,7 +21,6 @@ import { WAVEFORM_POINTS, decodePeaks, type Marker } from "./waveform";
 
 interface Props {
   channel: ChannelView;
-  index: number;
   z: number;
   opener: HTMLElement | null;
   onClose: () => void;
@@ -63,7 +62,7 @@ function usePeaks(channel: number, sample: string | null, missing: boolean): Flo
 /** The sampler's editor: the sample's waveform with its region and loop markers, pitch, the two
  * envelopes either side of the filter, the voice mode with glide and the choke group, and
  * velocity; gain and pan in the title bar. Every one of the 29 parameters has a control. */
-export function SamplerEditor({ channel, index, z, opener, onClose, onRaise, onError, onRelink }: Props) {
+export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, onRelink }: Props) {
   const fileDetails = useRef<HTMLElement>(null);
   const recoveryFocus = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
@@ -219,7 +218,7 @@ export function SamplerEditor({ channel, index, z, opener, onClose, onRaise, onE
       title={channel.name}
       device="Sampler"
       color={channel.color}
-      index={index}
+      channelId={channel.id}
       z={z}
       opener={opener}
       onClose={onClose}
