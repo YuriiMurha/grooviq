@@ -397,6 +397,99 @@ fn keyed_oracle(partitions: &[usize]) -> Vec<f32> {
 }
 
 #[test]
+fn keyed_destinations_use_their_own_detector_taps_and_gates() {
+    let detectors = [
+        DetectorFeed {
+            from: A,
+            insert: KEYED,
+            tap: Tap::PostFader,
+        },
+        DetectorFeed {
+            from: B,
+            insert: InsertId(12),
+            tap: Tap::PostFader,
+        },
+    ];
+    let keyed_track = |id, insert| Track {
+        inserts: vec![Insert {
+            id: insert,
+            latency_frames: 0,
+            memory_bytes: 0,
+        }],
+        ..track(id, Some(MASTER))
+    };
+    let mixer = Mixer {
+        tracks: vec![
+            track(MASTER, None),
+            track(A, Some(MASTER)),
+            track(B, Some(MASTER)),
+            keyed_track(VOICE, detectors[0].insert),
+            keyed_track(C, detectors[1].insert),
+        ],
+        sources: vec![source(1, A), source(2, B), source(3, VOICE), source(4, C)],
+        sidechains: detectors
+            .map(|feed| Sidechain {
+                from: feed.from,
+                to: feed.insert,
+                tap: feed.tap,
+            })
+            .into(),
+        ..Mixer::default()
+    };
+    let compiled = compile(&mixer, Budget::default()).unwrap();
+    // Different destinations in one level give the second detector a nonzero offset.
+    assert_eq!(compiled.levels, [vec![A, B], vec![VOICE, C], vec![MASTER]]);
+    let inputs = [[0.875; BLOCK], [0.25; BLOCK], [0.25; BLOCK], [0.125; BLOCK]];
+    let zero = [0.0; BLOCK];
+    let mut last = [[0; BLOCK]; 2];
+    for (muted, last) in last.iter_mut().enumerate() {
+        let controls = MixerControls {
+            muted_tracks: vec![A, B],
+            muted_detectors: vec![detectors[muted]],
+            ..MixerControls::default()
+        };
+        let mut kernel = PreparedMixer::prepare_compensated_with_controls(
+            compiled.clone(),
+            detectors
+                .iter()
+                .map(|feed| PreparedInsert::new(feed.insert, comp(RATE)))
+                .collect(),
+            &[],
+            &controls,
+            config(RATE),
+        )
+        .unwrap();
+        let mut reference = [comp(RATE), comp(RATE)];
+        for frame in (0..4 * BLOCK).step_by(BLOCK) {
+            let mut reference_right = [inputs[2], inputs[3]];
+            for (index, device) in reference.iter_mut().enumerate() {
+                let key = if index == muted {
+                    &zero
+                } else {
+                    &inputs[index]
+                };
+                let mut reference_left = zero;
+                let host = host(frame, BLOCK, RATE);
+                device.set_transport(&host);
+                device.set_tempo(host.bpm);
+                device.process(
+                    &mut reference_left,
+                    &mut reference_right[index],
+                    Some((&zero, key)),
+                    &[],
+                );
+            }
+            let expected =
+                std::array::from_fn(|i| (reference_right[0][i] + reference_right[1][i]).to_bits());
+            let actual = render(&mut kernel, frame, BLOCK, &inputs).map(f32::to_bits);
+            assert_eq!(actual, expected, "muted detector {muted}, block at {frame}");
+            *last = actual;
+        }
+    }
+    assert_ne!(last[0], last[1], "the detector mute must change the PCM");
+}
+
+#[test]
 fn inaudible_detector_bus_and_muted_source_keep_ducking_until_each_feed_is_muted() {
     let a = keyed_oracle(&[64]);
     assert_eq!(a, keyed_oracle(&[1, 13, 51, 5]));

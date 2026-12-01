@@ -192,6 +192,7 @@ struct Node {
     audible: (u32, u32),
     inserts: (u32, u32),
     bypass: (u32, u32),
+    detector: (u32, u32),
     delays: (u32, u32),
     fader: [FaderGain; 2],
 }
@@ -928,6 +929,7 @@ impl PreparedMixer {
             let audible_range = (start, to_u32(audible.len())?);
             let first_insert = to_u32(inserts.len())?;
             let first_bypass = to_u32(bypass_states.len())?;
+            let first_detector = to_u32(detector.len())?;
             let mut arrival = gather;
             let mut predecessor = None;
             for insert in &t.track.inserts {
@@ -1001,6 +1003,7 @@ impl PreparedMixer {
                 audible: audible_range,
                 inserts: (first_insert, to_u32(inserts.len())?),
                 bypass: (first_bypass, to_u32(bypass_states.len())?),
+                detector: (first_detector, to_u32(detector.len())?),
                 delays: (first_delay, to_u32(timing.bank.len())?),
                 fader: [FaderGain::at(left), FaderGain::at(right)],
             });
@@ -1461,11 +1464,7 @@ impl PreparedMixer {
             let node = &mut self.nodes[k];
             let audible = span(&self.audible, node.audible);
             let inserts = span_mut(&mut self.inserts, node.inserts);
-            // Detector spans are appended in insert order during preparation.
-            let detector = inserts
-                .first()
-                .zip(inserts.last())
-                .map_or((0, 0), |(first, last)| (first.detector.0, last.detector.1));
+            let detector = node.detector;
             let (audible_gates, detector_gates) =
                 self.gates.as_mut().map_or((None, None), |gates| {
                     (
