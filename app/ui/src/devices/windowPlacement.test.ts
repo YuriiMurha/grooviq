@@ -141,6 +141,12 @@ describe("placement with an existing stack", () => {
     },
   );
 
+  it("uses a free opening slot when no candidate can preserve all grab strips", () => {
+    const stack = [{ x: 10, y: 8 }, { x: 20, y: 8 }];
+
+    expect(stack).not.toContainEqual(openingPlacement(stack, view(900, 560)));
+  });
+
   it("preserves a reachable origin while reflowing windows that clamp to the same corner", () => {
     const compact = view(900, 560);
     const survivor = { x: 2, y: 0 };
@@ -150,6 +156,20 @@ describe("placement with an existing stack", () => {
     expect(placed[2]).not.toEqual(placed[1]);
     expect(resizePlacements(placed, view(1280, 800))).toEqual(placed);
     expect(resizePlacements(placed, compact)).toEqual(placed);
+  });
+
+  it("reserves the fitting topmost position before moving a clamped editor", () => {
+    const stack = [{ x: 200, y: 124 }, { x: 384, y: 96 }, { x: 33, y: 12 }];
+    const placed = resizePlacements(stack, view(1180, 720));
+
+    expect([placed[0], placed[2]]).toEqual([stack[0], stack[2]]);
+  });
+
+  it("restores a fitting position after falling back to the cascade", () => {
+    const stack = [{ x: 47, y: 40 }, { x: 134, y: 98 }, { x: 72, y: 94 }, { x: 182, y: 146 }];
+    const placed = resizePlacements(stack, view(960, 600));
+
+    expect(placed[0]).toEqual(stack[0]);
   });
 
   it("keeps all still-reachable positions when there is no resize collision", () => {
