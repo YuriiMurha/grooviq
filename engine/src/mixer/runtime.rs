@@ -240,7 +240,7 @@ struct RouteGather<'a> {
 }
 
 impl RouteGather<'_> {
-    fn depart(&mut self, taps: &UpstreamTaps<'_>, target: &mut StereoSum<'_>, duration: u32) {
+    fn depart(&mut self, taps: &impl TapView, target: &mut StereoSum<'_>, duration: u32) {
         let n = self.arriving_weights.len();
         if n == 0 {
             return;
@@ -340,7 +340,11 @@ struct UpstreamTaps<'a> {
     max_frames: usize,
 }
 
-impl UpstreamTaps<'_> {
+trait TapView {
+    fn block(&self, at: usize, frames: usize) -> (&[f32], &[f32]);
+}
+
+impl TapView for UpstreamTaps<'_> {
     fn block(&self, at: usize, frames: usize) -> (&[f32], &[f32]) {
         // The temporary reroute schedule can render a producer after this node in
         // storage order first. Both windows use the original packed tap offsets.
@@ -1256,6 +1260,20 @@ impl PreparedMixer {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) -> Result<RenderReport, RenderError> {
+        let n = self.validate_blocks(transport, sources, out_l, out_r)?;
+        if n == 0 {
+            return Ok(RenderReport::default());
+        }
+        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None, None))
+    }
+
+    fn validate_blocks(
+        &self,
+        transport: &HostTransport,
+        sources: &[SourceBlock<'_>],
+        out_l: &[f32],
+        out_r: &[f32],
+    ) -> Result<usize, RenderError> {
         let n = transport.frames as usize;
         if n > self.max_frames {
             return Err(RenderError::TooManyFrames {
@@ -1283,10 +1301,7 @@ impl PreparedMixer {
                 return Err(RenderError::SourceLength { index: i as u32 });
             }
         }
-        if n == 0 {
-            return Ok(RenderReport::default());
-        }
-        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None, None))
+        Ok(n)
     }
 
     /// Allocates source buffers matching [`Self::source_order`] for [`Self::render_pulled`].
@@ -1506,7 +1521,7 @@ impl PreparedMixer {
                     .filter(|route| route.departing_node as usize == k),
                 arrival,
             };
-            Self::render_destination(destination, &upstream, scratch, render)
+            Self::render_destination(destination, &upstream, mf, scratch, render)
         };
         let mut silenced = 0;
         if let Some(order) = order {
@@ -1518,8 +1533,17 @@ impl PreparedMixer {
                 silenced += render_node(node);
             }
         }
+        self.write_master(n, out_l, out_r);
+        RenderReport {
+            frames: n as u32,
+            silenced,
+        }
+    }
+
+    fn write_master(&mut self, n: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+        let mf = self.max_frames;
         // Master is the final node (checked in prepare).
-        let master = (self.nodes.len() - 1) * stride + 2 * mf;
+        let master = (4 * (self.nodes.len() - 1) + 2) * mf;
         let l = &self.buffers[master..master + n];
         let r = &self.buffers[master + mf..master + mf + n];
         if let Some(gates) = &mut self.gates
@@ -1534,23 +1558,19 @@ impl PreparedMixer {
             out_l[..n].copy_from_slice(l);
             out_r[..n].copy_from_slice(r);
         }
-        RenderReport {
-            frames: n as u32,
-            silenced,
-        }
     }
 
     /// Renders one canonical destination into its own tap and bypass spans. Either
     /// schedule must have produced the destination's upstream taps before this call.
     fn render_destination(
         mut destination: Destination<'_>,
-        taps: &UpstreamTaps<'_>,
+        taps: &impl TapView,
+        mf: usize,
         scratch: &mut [f32],
         mut render: DestinationRender<'_, '_>,
     ) -> u32 {
         let transport = render.transport;
         let n = transport.frames as usize;
-        let mf = taps.max_frames;
         let duration = render.fader_samples;
         let (wl, scratch) = scratch.split_at_mut(mf);
         let (wr, scratch) = scratch.split_at_mut(mf);
@@ -2277,6 +2297,8 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
 
 #[cfg(test)]
 mod insert_meter_tests;
+#[cfg(all(test, not(loom)))]
+mod worker_jobs;
 
 #[cfg(test)]
 mod removal_tests {

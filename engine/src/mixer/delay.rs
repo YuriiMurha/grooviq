@@ -138,10 +138,12 @@ impl DelayBank {
 
     pub(super) fn render_span(&mut self, (start, end): (u32, u32)) -> DelaySpan<'_> {
         let start = start as usize;
-        DelaySpan {
-            start,
-            rings: &mut self.rings[start..end as usize],
-        }
+        DelaySpan::new(start, &mut self.rings[start..end as usize])
+    }
+
+    #[cfg(all(test, not(loom)))]
+    pub(super) fn render_rings_ptr(&mut self) -> *mut Ring {
+        self.rings.as_mut_ptr()
     }
 
     pub(super) fn frames(&self, index: DelayIndex) -> usize {
@@ -179,7 +181,11 @@ pub(super) struct DelaySpan<'a> {
     rings: &'a mut [Ring],
 }
 
-impl DelaySpan<'_> {
+impl<'a> DelaySpan<'a> {
+    pub(super) fn new(start: usize, rings: &'a mut [Ring]) -> Self {
+        Self { start, rings }
+    }
+
     pub(super) fn ring(&mut self, index: DelayIndex) -> Option<&mut Ring> {
         index.map(|index| &mut self.rings[index.get() as usize - 1 - self.start])
     }
