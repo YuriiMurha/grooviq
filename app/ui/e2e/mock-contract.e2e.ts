@@ -5,6 +5,8 @@
 import type { Page } from "@playwright/test";
 import { expect, generatedWav, project, test, type Mock } from "./fixture";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, AudioContent } from "../src/api/arrangement";
+import type { CommandMap } from "../src/api/generated/contract";
+import { decodeNotes } from "../src/api/notes";
 import { decodeWaveform } from "../src/api/waveform";
 import type { MockNote } from "./mockTauri";
 import type { ProjectView } from "../src/api/project";
@@ -57,6 +59,95 @@ const patternStamp = async (page: Page) => {
 };
 /** Undo in the project the mock holds now. */
 const undo = async (page: Page) => call(page, "notes_undo", { stamp: await patternStamp(page) });
+
+test.describe("workspace signature history", () => {
+  test.use({ seed: { project: project(["Silent"]) } });
+
+  const signature = { beats: 7, unit: 8 };
+  const newNote = { ...note(0, 120), velocity: 0.75 };
+  type ShellWindow = {
+    __TAURI_INTERNALS__: {
+      invoke<K extends keyof CommandMap>(command: K, ...args: CommandMap[K]["args"] extends undefined ? [] : [CommandMap[K]["args"]]): Promise<CommandMap[K]["reply"]>;
+      invoke(command: "pattern_notes"): Promise<ArrayBuffer>;
+    };
+  };
+
+  const view = (page: Page) => call<ProjectView>(page, "project_view");
+  const notes = async (page: Page) => {
+    const bytes = await page.evaluate(async () => {
+      const { __TAURI_INTERNALS__: ipc } = window as unknown as ShellWindow;
+      return [...new Uint8Array(await ipc.invoke("pattern_notes"))];
+    });
+    return decodeNotes(Uint8Array.from(bytes).buffer).notes;
+  };
+  const commitSignature = async (page: Page, generation: number) => {
+    const args = { generation, edit: { kind: "setTimeSignature", ...signature } } satisfies CommandMap["project_edit"]["args"];
+    expect(await call<ProjectView>(page, "project_edit", args)).toMatchObject({ timeSignature: signature, projectCanUndo: true });
+  };
+  const history = (page: Page, undo: boolean) => page.evaluate(async (undo) => {
+    const { __TAURI_INTERNALS__: ipc } = window as unknown as ShellWindow;
+    const { generation, revision } = await ipc.invoke("arrangement_view", { offset: 0, limit: 1 });
+    return ipc.invoke("arrangement_history", { generation, revision, undo });
+  }, undo);
+
+  test("a note edit clears project signature redo", async ({ mockPage }) => {
+    const before = await view(mockPage);
+    await commitSignature(mockPage, before.generation);
+    expect(await history(mockPage, true)).toMatchObject({ status: "applied", effect: { kind: "arrangement" } });
+    expect(await view(mockPage)).toMatchObject({ timeSignature: before.timeSignature, projectCanRedo: true });
+
+    const ack = await edit(mockPage, [newNote]);
+    expect(ack).toMatchObject({ revision: before.notesRevision + 1, reload: false });
+    expect(ack.addedIds).toHaveLength(1);
+    const expectedNotes = [{ ...newNote, id: ack.addedIds[0] }];
+    expect(await notes(mockPage)).toEqual(expectedNotes);
+    expect((await view(mockPage)).projectCanRedo, "project Redo after the note edit").toBe(false);
+    expect(await history(mockPage, false)).toMatchObject({ status: "applied", effect: { kind: "empty" } });
+    expect((await view(mockPage)).timeSignature).toEqual(before.timeSignature);
+    expect(await notes(mockPage)).toEqual(expectedNotes);
+  });
+
+  test("workspace history evicts the oldest signature at the step limit", async ({ mockPage }) => {
+    // MAX_UNDO in project/src/undo.rs and mockTauri.ts. One signature plus this many note edits overflows it by one.
+    const maxUndo = 200;
+    await commitSignature(mockPage, (await view(mockPage)).generation);
+
+    // Batch the sequential IPC calls in the page, taking each stamp from a canonical readback.
+    const { patternId, addedIds, replies } = await mockPage.evaluate(async ({ maxUndo, newNote }) => {
+      const { __TAURI_INTERNALS__: ipc } = window as unknown as ShellWindow;
+      const patternId = (await ipc.invoke("project_view")).pattern.id;
+      const addedIds: number[] = [];
+      for (let index = 0; index < maxUndo; index++) {
+        const { generation, notesRevision: baseRevision } = await ipc.invoke("project_view");
+        const ack = await ipc.invoke("notes_edit", { edit: {
+          generation, patternId, baseRevision, add: [{ ...newNote, tick: index * 12 }],
+        } });
+        if (ack.reload || ack.revision !== baseRevision + 1 || ack.addedIds.length !== 1) {
+          throw new Error(`Note edit ${index + 1} was not accepted: ${JSON.stringify(ack)}`);
+        }
+        addedIds.push(ack.addedIds[0]);
+      }
+
+      const replies = [];
+      for (let index = 1; index < maxUndo; index++) {
+        const { generation, revision } = await ipc.invoke("arrangement_view", { offset: 0, limit: 1 });
+        replies.push(await ipc.invoke("arrangement_history", { generation, revision, undo: true }));
+      }
+      return { patternId, addedIds, replies };
+    }, { maxUndo, newNote });
+
+    const noteUndo = { status: "applied", effect: { kind: "notes", pattern: patternId } };
+    expect(replies).toMatchObject(Array.from({ length: maxUndo - 1 }, () => noteUndo));
+    expect(await notes(mockPage)).toEqual([{ ...newNote, id: addedIds[0] }]);
+
+    const oldest = await history(mockPage, true);
+    expect((await view(mockPage)).timeSignature, "Undo at the retained boundary must leave the evicted signature in place").toEqual(signature);
+    expect(oldest).toMatchObject(noteUndo);
+    expect(await notes(mockPage)).toEqual([]);
+    expect((await view(mockPage)).projectCanUndo).toBe(false);
+    expect(await history(mockPage, true)).toMatchObject({ status: "applied", effect: { kind: "empty" } });
+  });
+});
 
 test("export IPC accepts omitted songRegion and refuses malformed options", async ({ mockPage }) => {
   const options = { sampleRate: 48_000, format: "pcm24", loops: 1 };
