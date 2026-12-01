@@ -4,7 +4,7 @@
 
 use grooviq_engine::{AudioProcessor, Command, Controller, EngineConfig, RecordEvent, engine};
 use grooviq_project::notes::{NewNote, NotesAck, NotesEdit};
-use grooviq_project::session::{Edit, Recorded, Session, SessionError};
+use grooviq_project::session::{Edit, Recorded, RecordingStopReason, Session, SessionError};
 use grooviq_project::{
     Loaded, MAX_NOTES_PER_PATTERN, Note, Project, compile_pattern, decode_samples,
 };
@@ -760,7 +760,10 @@ fn recording_switching_itself_off_ends_the_take() {
     let mut events = Vec::new();
     controller.lock().unwrap().take_recorded(&mut events);
     let got = session.collect_recorded(&events, Instant::now());
-    assert_eq!(got.stopped.map(|s| s.reason), Some("noteCap"));
+    assert_eq!(
+        got.stopped.map(|s| s.reason),
+        Some(RecordingStopReason::NoteCap)
+    );
     assert!(!session.view().recording);
     // The take, with the note that fit, is one step; the fill another.
     undo(&mut session);
@@ -920,7 +923,10 @@ fn a_take_cut_by_the_note_cap_under_a_busy_queue_is_one_step() {
     render(&mut processor, 4);
     let admitted = collect(&mut session, &controller);
     admitted.revision.unwrap();
-    assert_eq!(admitted.stopped.map(|s| s.reason), Some("noteCap"));
+    assert_eq!(
+        admitted.stopped.map(|s| s.reason),
+        Some(RecordingStopReason::NoteCap)
+    );
     assert_eq!(notes(&session).len(), MAX_NOTES_PER_PATTERN);
     undo(&mut session);
     assert_eq!(notes(&session).len(), before, "A and B are one take");
@@ -1130,7 +1136,10 @@ fn a_rearm_right_after_the_self_switch_off_starts_a_new_take() {
     render(&mut processor, 4);
     let admitted = collect(&mut session, &controller);
     assert!(admitted.revision.is_some());
-    assert_eq!(admitted.stopped.map(|s| s.reason), Some("noteCap"));
+    assert_eq!(
+        admitted.stopped.map(|s| s.reason),
+        Some(RecordingStopReason::NoteCap)
+    );
     let filler = notes(&session).iter().find(|n| n.key == 20).unwrap().id;
     edit_notes(&mut session, vec![], vec![], vec![filler]);
     session.set_recording(true).unwrap();
@@ -1803,7 +1812,7 @@ fn recovery_exhaustion_finishes_the_actual_take_and_preserves_undo() {
         render(&mut processor, 1);
     }
     let stopped = collect(&mut session, &controller).stopped.unwrap();
-    assert_eq!(stopped.reason, "engineRecovery");
+    assert_eq!(stopped.reason, RecordingStopReason::EngineRecovery);
     assert_eq!(stopped.dropped, 0);
     render(&mut processor, 2);
     assert!(collect(&mut session, &controller).stopped.is_none());
@@ -1859,7 +1868,7 @@ fn recovery_exhaustion_preserves_accepted_notes_with_a_full_recording_fifo() {
         render(&mut processor, 1);
     }
     let stopped = collect(&mut session, &controller).stopped.unwrap();
-    assert_eq!(stopped.reason, "engineRecovery");
+    assert_eq!(stopped.reason, RecordingStopReason::EngineRecovery);
     render(&mut processor, 2);
     collect(&mut session, &controller);
     assert!(!controller.lock().unwrap().live().playing);

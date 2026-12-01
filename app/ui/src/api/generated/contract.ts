@@ -294,14 +294,9 @@ generation: number,
  */
 patternRevision: number, };
 
-export type RecordingStopped = {
-/**
- * `"noteCap"` (the pattern holds [`MAX_NOTES_PER_PATTERN`]), `"noteIds"` (its note ids
- * are used up), `"engineBusy"` (notes played after recording switched itself off, before
- * the engine took the switch), `"engineRecovery"` (the engine stopped recording),
- * or `"error"` (the pattern refused the notes).
- */
-reason: "noteCap" | "noteIds" | "engineBusy" | "engineRecovery" | "error",
+export type RecordingStopReason = "noteCap" | "noteIds" | "engineBusy" | "engineRecovery" | "admission" | "error";
+
+export type RecordingStopped = { reason: RecordingStopReason,
 /**
  * Recorded notes that were not added.
  */

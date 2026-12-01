@@ -248,6 +248,7 @@ pub fn from_health(event: HealthEvent) -> (Level, AudioNotice) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grooviq_project::session::RecordingStopReason;
     use serde_json::json;
 
     #[test]
@@ -267,7 +268,7 @@ mod tests {
             serialized(
                 RECORDING_STOPPED,
                 RecordingStopped {
-                    reason: "engineRecovery",
+                    reason: RecordingStopReason::EngineRecovery,
                     dropped: 2,
                     message: "Recording stopped".into(),
                 },

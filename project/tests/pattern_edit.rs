@@ -1004,7 +1004,9 @@ fn compile_refusal_retains_the_whole_poll_even_when_only_part_fits_the_note_cap(
         }
     }
     let recorded = s.collect_recorded(&events, now);
-    assert_eq!(recorded.stopped.unwrap().dropped, 0);
+    let stopped = serde_json::to_value(recorded.stopped.unwrap()).unwrap();
+    assert_eq!(stopped["reason"], "admission");
+    assert_eq!(stopped["dropped"], 0);
     assert_eq!(s.project(), &before);
     s.set_precommit_validator(None);
     s.edit_notes(
