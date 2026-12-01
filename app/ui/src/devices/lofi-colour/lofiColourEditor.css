@@ -54,12 +54,6 @@
   stroke-dasharray: 2 3;
 }
 
-.lofi-cursor {
-  stroke: var(--muted);
-  stroke-dasharray: 2 2;
-  vector-effect: non-scaling-stroke;
-}
-
 .lofi-plot figcaption,
 .lofi-selector,
 .lofi-unavailable {
@@ -81,6 +75,28 @@
 
 .lofi-plot-summary {
   justify-content: space-between;
+}
+
+.lofi-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lofi-activity-level {
+  display: block;
+  width: 24px;
+  height: 4px;
+  background: var(--line-soft);
+}
+
+.lofi-activity-level::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--lofi-wow);
+  transform: scaleX(var(--lofi-peak));
+  transform-origin: left;
 }
 
 .lofi-plot-legend > span {

@@ -18,7 +18,7 @@ export function renderBuiltinInsertEditor(
     case "fattener":
       return <FattenerEditor key={key} editor={editor} trackName={context.trackName} sampleRate={context.sampleRate} />;
     case "lofi_colour":
-      return <LofiColourEditor key={key} editor={editor} trackName={context.trackName} sampleRate={context.sampleRate} />;
+      return <LofiColourEditor key={key} editor={editor} trackName={context.trackName} />;
     case CHARACTER_DELAY_EFFECT_ID:
       return <MountedCharacterDelay key={key} editor={editor} {...context} />;
     default:

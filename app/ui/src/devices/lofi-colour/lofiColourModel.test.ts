@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import params from "../../../../../tests/fixtures/effect-params.json";
 import presets from "../../../../../tests/fixtures/effect-presets.json";
 import {
-  LOFI_INIT, LOFI_PARAMS, checkedLofiBank, describeNoiseBed, modelMotion, noiseBedBlend, plotPosition, previewLofiBank,
+  LOFI_INIT, LOFI_PARAMS, checkedLofiBank, describeNoiseBed, modelMotion, noiseBedBlend, previewLofiBank,
 } from "./lofiColourModel";
 
 describe("Lo-fi Colour bank", () => {
@@ -37,7 +37,7 @@ describe("Lo-fi Colour bank", () => {
   });
 });
 
-describe("Modeled motion and render-clock cursor", () => {
+describe("Modeled motion and noise bed", () => {
   it("scales all three lanes by Magnitude and shows dips near wow crests", () => {
     const crest = 0.25 / 0.7;
     const bank = [1, 1, 1, 0, 0, 0, 1, 2] as const;
@@ -61,10 +61,10 @@ describe("Modeled motion and render-clock cursor", () => {
     expect(modelMotion(point, previewLofiBank(bank, { index: 7, value: 1.25 })).bed).toBeCloseTo(tape * 0.75 + hum * 0.25);
   });
 
-  it("maps rendered frame deltas at the actual sample rate and wraps at two seconds", () => {
-    const first = 2n ** 60n;
-    expect(plotPosition(first + 12000n, first, 48000)).toBeCloseTo(0.125);
-    expect(plotPosition(first + 12000n, first, 24000)).toBeCloseTo(0.25);
-    expect(plotPosition(first + 108000n, first, 48000)).toBeCloseTo(0.125);
+  it("shows a dry response on bypass even with the colour modules turned up", () => {
+    const bank = [0.9, 0.5, 0.75, 0.5, 0.25, 0.125, 0.7, 1.3125] as const;
+    const crest = 0.25 / 0.7;
+    expect(modelMotion(crest, bank).dip).toBeGreaterThan(0.5);
+    expect(modelMotion(crest, bank, false)).toEqual({ wow: 0, dip: 0, bed: 0 });
   });
 });

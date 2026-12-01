@@ -11,14 +11,13 @@ import "./lofiColourEditor.css";
 type Props = {
   editor: MixerPanelInsertEditor;
   trackName: string;
-  sampleRate: number;
 };
 
 const INIT = "Init";
 const COLOUR_INDICES = [0, 2, 3, 4, 5, 6] as const;
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 
-export function LofiColourEditor({ editor, trackName, sampleRate }: Props) {
+export function LofiColourEditor({ editor, trackName }: Props) {
   const { detail, close } = editor;
   const checked = checkedLofiBank(detail.params);
   const { shown, begin, set, submit, cancel, locked } = useInsertBank(editor, checked !== null);
@@ -54,8 +53,7 @@ export function LofiColourEditor({ editor, trackName, sampleRate }: Props) {
         )}
         display={bank && (
           <InsertEditorSection title="Motion and bed" className="lofi-motion">
-            <LofiMotionPlot bank={bank} target={locked || !detail.active ? null : detail}
-              sampleRate={sampleRate} active={detail.active} />
+            <LofiMotionPlot bank={bank} target={locked || !detail.active ? null : detail} active={detail.active} />
           </InsertEditorSection>
         )}
       >

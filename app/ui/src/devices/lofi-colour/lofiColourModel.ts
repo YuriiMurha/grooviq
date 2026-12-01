@@ -56,8 +56,8 @@ export function describeNoiseBed(selection: number) {
 
 const wave = (seconds: number, hz: number) => Math.sin(2 * Math.PI * hz * seconds);
 
-export function modelMotion(seconds: number, [magnitude, noise, wobble, , , , dropouts, selection]: LofiBank) {
-  if (magnitude === 0) return { wow: 0, dip: 0, bed: 0 };
+export function modelMotion(seconds: number, [magnitude, noise, wobble, , , , dropouts, selection]: LofiBank, active = true) {
+  if (!active || magnitude === 0) return { wow: 0, dip: 0, bed: 0 };
   const slow = wave(seconds, 0.7);
   const wow = (slow + 0.15 * wave(seconds, 6.3)) * wobble * magnitude;
   const dip = Math.max(0, slow - 0.8) * 5 * dropouts * magnitude;
@@ -70,10 +70,4 @@ export function modelMotion(seconds: number, [magnitude, noise, wobble, , , , dr
   const { lower, upper, mix } = noiseBedBlend(selection);
   const bed = (beds[lower] + (beds[upper] - beds[lower]) * mix) * noise * magnitude;
   return { wow, dip, bed };
-}
-
-export function plotPosition(frames: bigint, origin: bigint, sampleRate: number): number {
-  const rate = Number.isSafeInteger(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
-  const span = BigInt(rate) * BigInt(PLOT_SECONDS);
-  return Number((frames - origin) % span) / Number(span);
 }

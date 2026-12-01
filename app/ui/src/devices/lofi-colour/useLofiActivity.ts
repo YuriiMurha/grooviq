@@ -3,18 +3,17 @@ import type { MixerInsertTarget } from "../../api/mixer";
 import type { MixerInsertMeterCapture } from "../../api/mixerMeter";
 import { openMixerInsertMeter } from "../../mixer/mixerInsertMeter";
 import { isProjectReplacementPending, onProjectReplaceFailed, onProjectReplacing } from "../../project/replacement";
-import { plotPosition } from "./lofiColourModel";
 
 export type LofiActivity =
   | { status: "unavailable" | "idle" }
-  | { status: "active"; cursor: number | null };
+  | { status: "active"; peak: number | null };
 
 const UNAVAILABLE: LofiActivity = { status: "unavailable" };
 const IDLE: LofiActivity = { status: "idle" };
-const STILL_ACTIVE: LofiActivity = { status: "active", cursor: null };
+const STILL_ACTIVE: LofiActivity = { status: "active", peak: null };
 const POLL_MS = 50;
 
-export function useLofiActivity({ generation, revision, track, insert }: MixerInsertTarget, sampleRate: number) {
+export function useLofiActivity({ generation, revision, track, insert }: MixerInsertTarget) {
   const [activity, setActivity] = useState<LofiActivity>(UNAVAILABLE);
 
   useLayoutEffect(() => {
@@ -22,7 +21,6 @@ export function useLofiActivity({ generation, revision, track, insert }: MixerIn
     let meter: ReturnType<typeof openMixerInsertMeter> | null = null;
     let timer: number | undefined;
     let previous: MixerInsertMeterCapture | null = null;
-    let origin: bigint | null = null;
     let redraw = () => {};
 
     const start = () => {
@@ -36,20 +34,16 @@ export function useLofiActivity({ generation, revision, track, insert }: MixerIn
         if (!capture) {
           if (previous) setActivity(UNAVAILABLE);
           previous = null;
-          origin = null;
           return;
         }
         if (!force && capture === previous) return;
-        if (capture.mixRevision !== previous?.mixRevision) origin = null;
         previous = capture;
-        if (Math.max(...capture.before, ...capture.after) === 0) {
-          origin = null;
+        const peak = Math.min(1, Math.max(...capture.before, ...capture.after));
+        if (peak === 0) {
           setActivity(IDLE);
           return;
         }
-        origin ??= capture.frames;
-        setActivity(motion.matches ? STILL_ACTIVE
-          : { status: "active", cursor: plotPosition(capture.frames, origin, sampleRate) });
+        setActivity(motion.matches ? STILL_ACTIVE : { status: "active", peak });
       }
 
       redraw = () => draw(true);
@@ -66,7 +60,6 @@ export function useLofiActivity({ generation, revision, track, insert }: MixerIn
       const retired = meter;
       meter = null;
       previous = null;
-      origin = null;
       redraw = () => {};
       void retired?.close();
     };
@@ -91,7 +84,7 @@ export function useLofiActivity({ generation, revision, track, insert }: MixerIn
       document.removeEventListener("visibilitychange", visibility);
       motion.removeEventListener("change", onMotionChange);
     };
-  }, [generation, revision, track, insert, sampleRate]);
+  }, [generation, revision, track, insert]);
 
   return activity;
 }

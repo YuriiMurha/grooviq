@@ -8,7 +8,7 @@ import { PROD_URL } from "./ports";
 const factory = JSON.parse(readFileSync(new URL("../../../tests/fixtures/effect-presets.json", import.meta.url), "utf8")) as typeof effectPresets;
 const INIT = [0, 0, 0, 0, 0, 0, 0, 1];
 const BLEND = [0.625, 0.25, 0.75, 0.5, 0.25, 0.125, 0.5, 1.3125];
-type Signal = "live" | "idle" | "frozen" | "foreign";
+type Signal = "live" | "quiet" | "idle" | "frozen" | "foreign";
 type FixtureWindow = Window & {
   __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
   __grooviqMock: { view: () => { generation: number }; calls: { cmd: string; args: Record<string, unknown>; at: number }[] };
@@ -80,7 +80,7 @@ async function installMixer(page: Page) {
           return { status: "applied", detail };
         }
         if (mode !== "frozen") frame += 2400;
-        const peak = mode === "idle" ? 0 : 0.5;
+        const peak = mode === "idle" ? 0 : mode === "quiet" ? 0.25 : 0.5;
         const capture = {
           generation, revision, track, insert: mode === "foreign" ? 8 : insert, lease,
           frames: String(frame), mixRevision: String(revision), before: [peak, peak / 2], after: [peak / 2, peak / 2],
@@ -140,35 +140,38 @@ test("Lo-fi Colour preserves a stored bed blend through checked edits and retire
   const noise = editor.getByRole("radiogroup", { name: "Noise type" });
   const picker = editor.getByRole("button", { name: /^Factory preset:/ });
   const plot = editor.getByRole("img", { name: /^Modeled wow/ });
-  const cursor = plot.locator(".lofi-cursor");
+  const wowTrace = plot.locator("polyline.lofi-wow");
+  const peakMeter = editor.getByRole("meter", { name: "Insert peak activity" });
   const status = editor.getByRole("status");
   await expect(noise).toHaveAccessibleDescription("Blend · Tape 69%, Hum 31%");
   await expect(noise.getByRole("radio", { checked: true })).toHaveCount(0);
   await expect(status).toHaveText("Live signal idle");
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   const firstLease = await lease();
+  const initialWow = await wowTrace.getAttribute("points");
 
   await signal("live");
-  await expect(cursor).toHaveCount(1);
-  const position = await cursor.getAttribute("x1");
-  await expect.poll(() => cursor.getAttribute("x1")).not.toBe(position);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
+  await signal("quiet");
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.25");
+  await expect(wowTrace).toHaveAttribute("points", initialWow ?? "");
   await app.emulateMedia({ reducedMotion: "reduce" });
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   await expect(plot).toBeVisible();
   await expect(status).toHaveText("Live signal");
   await plot.screenshot({ path: info.outputPath("lofi-colour-motion.png"), scale: "css" });
   await app.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.25");
 
   await signal("frozen");
   await expect(status).toHaveText("Live activity unavailable");
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   await signal("live");
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
   await signal("foreign");
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   await signal("live");
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
 
   await control("holdDetail");
   await magnitude.press("End");
@@ -176,13 +179,13 @@ test("Lo-fi Colour preserves a stored bed blend through checked edits and retire
   await expect(magnitude).toBeDisabled();
   await expect(magnitude).toBeFocused();
   await closed(firstLease);
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   await magnitude.press("Home");
   expect(await writes()).toEqual([{ kind: "setInsert", track: 0, insert: 7, params: [1, ...BLEND.slice(1)] }]);
   await control("releaseDetail");
   await expect(magnitude).toBeEnabled();
   await expect(magnitude).toBeFocused();
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
 
   await control("refuseNext");
   await magnitude.press("Home");
@@ -202,16 +205,22 @@ test("Lo-fi Colour preserves a stored bed blend through checked edits and retire
   await expect(magnitude).toBeEnabled();
   expect((await writes())[3]).toEqual({ kind: "applyPreset", track: 0, insert: 7, preset: "Small Hours" });
 
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
+  const presetWow = await wowTrace.getAttribute("points");
   const presetLease = await lease();
   const bypass = inspector.getByRole("switch", { name: "On", exact: true });
   await bypass.click();
   await expect(status).toHaveText("Insert bypassed");
-  await expect(cursor).toHaveCount(0);
+  await expect(peakMeter).toHaveCount(0);
   await closed(presetLease);
   await expect(bypass).toBeEnabled();
+  await expect(magnitude).toHaveAttribute("aria-valuenow", "0.6");
+  await expect(noise.getByRole("radio", { name: "Hum" })).toBeChecked();
+  await expect(wowTrace).not.toHaveAttribute("points", presetWow ?? "");
+  const bypassedWow = await wowTrace.getAttribute("points");
   await bypass.click();
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
+  await expect(wowTrace).toHaveAttribute("points", presetWow ?? "");
   expect((await writes()).slice(4)).toEqual([
     { kind: "setInsertBypass", track: 0, insert: 7, bypass: true },
     { kind: "setInsertBypass", track: 0, insert: 7, bypass: false },
@@ -221,10 +230,11 @@ test("Lo-fi Colour preserves a stored bed blend through checked edits and retire
   await expect(magnitude).toHaveAttribute("aria-valuenow", "0");
   await expect(noise.getByRole("radio", { name: "Tape" })).toBeChecked();
   await expect(magnitude).toBeEnabled();
+  await expect(wowTrace).toHaveAttribute("points", bypassedWow ?? "");
   await magnitude.press("Home");
   expect((await writes()).slice(6)).toEqual([{ kind: "applyPreset", track: 0, insert: 7, preset: "Init" }]);
 
-  await expect(cursor).toHaveCount(1);
+  await expect(peakMeter).toHaveAttribute("aria-valuenow", "0.5");
   const lastLease = await lease();
   await control("holdMeter");
   await expect(status).toHaveText("Live activity unavailable");
