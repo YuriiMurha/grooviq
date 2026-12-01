@@ -72,14 +72,51 @@ describe("Bitcrusher schematic", () => {
     expect(first.output).toBeCloseTo(gain ** 2 * first.held, 6);
   });
 
-  it("keeps jitter repeatable and triangular dither off on exact silence", () => {
-    const source = demoInput(48000, 12);
-    const plain = modelCrusher(source, [4, 12, 0, 0, 0, 1], true);
-    const jitter = modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true);
-    expect(jitter).not.toEqual(plain);
-    expect(modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true)).toEqual(jitter);
-    const dithered = modelCrusher(Array(4).fill(0.125), [3, 1, 0, 0, 1, 1], true);
-    expect(dithered.map(({ held }) => held)).toEqual([0.25, 0, 0, 0.25]);
+  it("lowers the linked filter cutoff when the hold period increases", () => {
+    const tangent = Math.tan(0.1 * Math.PI);
+    const gain = tangent / (1 + tangent);
+    const tail = 2 * gain * (1 - gain);
+    const decay = 1 - 2 * gain;
+    const modeled = modelCrusher([1, 0, 0, 0, 0], [24, 4, 1, 0, 0, 1], true);
+    expect(modeled[0].held).toBeCloseTo(gain ** 2, 6);
+    expect(modeled[0].output).toBeCloseTo(gain ** 4, 6);
+    expect(modeled[3].held).toBe(modeled[0].held);
+    // At sample four the hold reads the fourth lag of the two-pole impulse.
+    expect(modeled[4].held).toBeCloseTo(2 * gain * tail * decay ** 3 + 3 * tail ** 2 * decay ** 2, 6);
+  });
+
+  it("jitters holds deterministically within both sides of the nominal period", () => {
+    const ramp = Array.from({ length: 256 }, (_, index) => (index + 1) / 512);
+    const bank = [24, 12, 0, 0.4, 0, 1] as const;
+    const jittered = modelCrusher(ramp, bank, true);
+    let start = 0;
+    const lengths: number[] = [];
+    for (let index = 1; index < jittered.length; index++) {
+      if (jittered[index].held !== jittered[start].held) {
+        lengths.push(index - start);
+        start = index;
+      }
+    }
+    // The fractional 7.2–16.8-sample bounds straddle integer read positions.
+    expect(Math.min(...lengths)).toBeGreaterThanOrEqual(7);
+    expect(Math.min(...lengths)).toBeLessThan(12);
+    expect(Math.max(...lengths)).toBeGreaterThan(12);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(17);
+    expect(modelCrusher(ramp, bank, true)).toEqual(jittered);
+  });
+
+  it("clamps jittered periods to at least one sample before carrying the remainder", () => {
+    const ramp = [0.125, 0.25, 0.375, 0.5, 0.625];
+    expect(modelCrusher(ramp, [24, 1, 0, 0.45, 0, 1], true).map(({ held }) => held))
+      .toEqual([0.125, 0.25, 0.375, 0.375, 0.625]);
+  });
+
+  it("scales the triangular dither and gates it on exact silence", () => {
+    const source = Array(4).fill(0.075);
+    const full = modelCrusher(source, [3, 1, 0, 0, 1, 1], true);
+    const half = modelCrusher(source, [3, 1, 0, 0, 0.5, 1], true);
+    expect(full.map(({ held }) => held)).toEqual([0.25, 0, 0, 0.25]);
+    expect(half.map(({ held }) => held)).toEqual([0, 0, 0, 0.25]);
     const silence = modelCrusher(Array(64).fill(0), [2, 1, 0, 0, 1, 1], true);
     expect(silence.every(({ held }) => held === 0)).toBe(true);
   });
