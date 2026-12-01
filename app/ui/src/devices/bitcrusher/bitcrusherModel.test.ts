@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import params from "../../../../../tests/fixtures/effect-params.json";
+import presets from "../../../../../tests/fixtures/effect-presets.json";
+import {
+  BITCRUSHER_INIT, BITCRUSHER_PARAMS, checkedBitcrusherBank, demoInput, effectiveHoldRate, modelCrusher, previewBitcrusherBank,
+} from "./bitcrusherModel";
+
+describe("Bitcrusher bank", () => {
+  it("uses the ordered native continuous values and shipped factory settings", () => {
+    expect(BITCRUSHER_PARAMS.map(({ id, range: { min, max, default: initial, stepped } }) =>
+      ({ id, min, max, default: initial, stepped }))).toEqual(params.bitcrusher);
+    expect(BITCRUSHER_INIT).toEqual([12, 4, 1, 0, 0, 1]);
+    expect(BITCRUSHER_INIT).toEqual(params.bitcrusher.map(param => param.default));
+    expect(presets.bitcrusher).toEqual({
+      "Clean Steps": [6, 4, 0, 0, 0, 1],
+      "Filtered Dust": [8, 8, 1, 0, 0.5, 1],
+      "Loose Grain": [4, 12, 0.5, 0.4, 1, 0.8],
+    });
+    for (const bank of Object.values(presets.bitcrusher)) expect(checkedBitcrusherBank(bank)).toBe(bank);
+  });
+
+  it("validates the whole bank and keeps fractional bits and period on unrelated edits", () => {
+    const stored = [9.375, 4.625, 0.5, 0.125, 0.25, 0.625];
+    const valid = checkedBitcrusherBank(stored);
+    expect(valid).toBe(stored);
+    if (!valid) throw new Error("Expected a complete bank");
+    expect(previewBitcrusherBank(valid, { index: 5, value: 1 })).toEqual([9.375, 4.625, 0.5, 0.125, 0.25, 1]);
+    for (const bank of [stored.slice(1), [...stored, 0], [Infinity, ...stored.slice(1)], [12, 0, 1, 0, 0, 1]]) {
+      expect(checkedBitcrusherBank(bank)).toBeNull();
+    }
+  });
+});
+
+describe("Bitcrusher schematic", () => {
+  it("uses the actual sample rate for nominal hold Hz and the generated source time", () => {
+    expect(effectiveHoldRate(44100, 4)).toBe(11025);
+    expect(effectiveHoldRate(96000, 4.5)).toBeCloseTo(21333.3333);
+    const lowRate = demoInput(24000, 4);
+    const highRate = demoInput(48000, 4);
+    expect(lowRate).toHaveLength(97);
+    expect(lowRate).toEqual(highRate.filter((_, index) => index % 2 === 0));
+    expect(demoInput(24000, 128).slice(0, lowRate.length)).toEqual(lowRate);
+  });
+
+  it("shows fractional bit spacing and carries fractional hold overshoot", () => {
+    const source = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    const modeled = modelCrusher(source, [4.5, 2.5, 0, 0, 0, 1], true);
+    expect(modeled.map(({ held }, index) => index === 0 || held !== modeled[index - 1].held ? index : -1)
+      .filter(index => index >= 0)).toEqual([0, 3, 5, 8]);
+    expect(modeled[3].held).toBeCloseTo(5 / 2 ** 3.5);
+    expect(modeled[3].held).not.toBe(modelCrusher(source, [4, 2.5, 0, 0, 0, 1], true)[3].held);
+  });
+
+  it("keeps all traces on the same samples and blends or bypasses without altering the input", () => {
+    const source = [-0.75, -0.5, 0.25, 0.8];
+    const bank = [2, 2, 0, 0, 0, 0.25] as const;
+    const modeled = modelCrusher(source, bank, true);
+    expect(modeled.map(sample => sample.dry)).toEqual(source);
+    expect(modeled.map(sample => sample.held)).toEqual([-1, -1, 0.5, 0.5]);
+    expect(modeled.map(sample => sample.output)).toEqual([-0.8125, -0.625, 0.3125, expect.closeTo(0.725, 9)]);
+    expect(modelCrusher(source, bank, false).map(sample => sample.output)).toEqual(source);
+    expect(modelCrusher(source, [2, 2, 0, 0, 0, 0], true).map(sample => sample.output)).toEqual(source);
+  });
+
+  it("models linked filters and repeatable independent jitter and dither", () => {
+    const source = demoInput(48000, 12);
+    const plain = modelCrusher(source, [4, 12, 0, 0, 0, 1], true);
+    const filtered = modelCrusher(source, [4, 12, 1, 0, 0, 1], true);
+    const jitter = modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true);
+    const dither = modelCrusher(source, [4, 12, 0, 0, 1, 1], true);
+    expect(filtered.some(sample => sample.held !== sample.output)).toBe(true);
+    expect(filtered.map(sample => sample.held)).not.toEqual(plain.map(sample => sample.held));
+    expect(jitter).not.toEqual(plain);
+    expect(dither).not.toEqual(plain);
+    expect(modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true)).toEqual(jitter);
+    expect(modelCrusher([0, 0, 0, 0], [4, 2, 0, 0.4, 1, 1], true).every(sample => sample.output === 0)).toBe(true);
+  });
+});
