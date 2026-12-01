@@ -1,0 +1,194 @@
+.character-delay {
+  --delay-left: var(--ink-4);
+  --delay-right: var(--ink-2);
+  --delay-tone: var(--ink-3);
+  container-type: inline-size;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.character-delay__header,
+.character-delay__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.character-delay__header {
+  justify-content: space-between;
+}
+
+.character-delay__title {
+  color: var(--delay-left);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.character-delay__plot {
+  min-width: 0;
+  padding: 11px 14px 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-m);
+  background: var(--well);
+}
+
+.character-delay__plot--empty {
+  display: grid;
+  min-height: 173px;
+  place-items: center;
+  padding: 8px;
+  text-align: center;
+}
+
+.character-delay__timeline {
+  position: relative;
+}
+
+.character-delay__timeline svg,
+.character-delay__tone {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.character-delay__timeline svg {
+  height: 80px;
+}
+
+.character-delay__tone {
+  height: 60px;
+  margin-top: 4px;
+}
+
+.character-delay__state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-inline: 4px;
+  color: var(--text);
+  text-align: center;
+}
+
+.character-delay__plot line,
+.character-delay__plot path {
+  vector-effect: non-scaling-stroke;
+}
+
+.character-delay__grid {
+  stroke: var(--hair);
+}
+
+.character-delay__axis {
+  position: relative;
+  height: 1.4em;
+  font-weight: 600;
+}
+
+.character-delay__axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.character-delay__axis [data-align="start"] {
+  transform: none;
+}
+
+.character-delay__axis [data-align="end"] {
+  transform: translateX(-100%);
+}
+
+.character-delay__echo,
+.character-delay__legend {
+  --delay-mark: var(--delay-left);
+}
+
+.character-delay [data-channel="right"] {
+  --delay-mark: var(--delay-right);
+}
+
+.character-delay [data-channel="tone"] {
+  --delay-mark: var(--delay-tone);
+}
+
+.character-delay__echo {
+  stroke: var(--delay-mark);
+  stroke-width: 2;
+}
+
+.character-delay__echo[data-channel="right"] {
+  stroke-dasharray: 3 2;
+}
+
+.character-delay__tone-fill {
+  fill: color-mix(in srgb, var(--delay-tone) 15%, transparent);
+}
+
+.character-delay__tone-line {
+  fill: none;
+  stroke: var(--delay-tone);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.character-delay__cut {
+  stroke: var(--muted);
+  stroke-dasharray: 2 4;
+}
+
+.character-delay__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.character-delay__legend::before {
+  width: 12px;
+  border-top: 2px solid var(--delay-mark);
+  content: "";
+}
+
+.character-delay__legend[data-channel="right"]::before {
+  border-top-style: dashed;
+}
+
+.character-delay__interval {
+  margin-inline-start: auto;
+}
+
+.character-delay [data-density="compact"] {
+  display: none;
+}
+
+@container (max-width: 339px) {
+  .character-delay [data-density="wide"] {
+    display: none;
+  }
+
+  .character-delay [data-density="compact"] {
+    display: revert;
+  }
+}
+
+/* The final octave occupies just a tenth of the log axis. */
+@container (max-width: 600px) {
+  .character-delay [data-density="high-end"] {
+    display: none;
+  }
+}
+
+@container (max-width: 300px) {
+  .character-delay [data-density="interior"] {
+    display: none;
+  }
+}

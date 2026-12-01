@@ -1,0 +1,134 @@
+.character-delay-mounted {
+  container: character-delay-insert / inline-size;
+}
+
+.character-delay-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.character-delay-section {
+  --kc: var(--ink-4);
+}
+
+.character-delay-timing {
+  grid-column: 1 / -1;
+}
+
+.character-delay-filters {
+  --kc: var(--ink-2);
+}
+
+.character-delay-section h3 {
+  white-space: normal;
+}
+
+.character-delay-modes,
+.character-delay-knobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+  gap: 4px 8px;
+}
+
+.character-delay-knobs .dctl {
+  min-width: 0;
+  padding: 3px 4px;
+}
+
+.character-delay-choice {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.character-delay-choice .dseg {
+  flex-wrap: wrap;
+}
+
+.character-delay-choice .dseg button {
+  flex: 1 0 auto;
+  min-height: 24px;
+}
+
+.character-delay-peaks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(23px, auto));
+  align-content: center;
+  gap: 2px 3px;
+  align-self: stretch;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.character-delay-peak {
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+}
+
+.character-delay-peak-well {
+  display: grid;
+  align-items: end;
+  width: 12px;
+  height: 118px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-meter-well);
+  background: var(--well);
+}
+
+.character-delay-peak-well > span {
+  height: 100%;
+  background: var(--ok);
+  transform: scaleY(var(--peak-level));
+  transform-origin: bottom;
+}
+
+.character-delay-peak-unit {
+  grid-column: 1 / -1;
+}
+
+.character-delay-write-state {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@container character-delay-insert (max-width: 280px) {
+  .character-delay-mounted .insert-editor-display.has-meters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .character-delay-knobs {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 76px), 1fr));
+  }
+
+  .character-delay-peaks {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .character-delay-peak {
+    grid-template-columns: auto minmax(0, 1fr) 3ch;
+    align-items: center;
+    justify-items: stretch;
+  }
+
+  .character-delay-peak-well {
+    width: auto;
+    height: 6px;
+  }
+
+  .character-delay-peak-well > span {
+    transform: scaleX(var(--peak-level));
+    transform-origin: left;
+  }
+
+  .character-delay-peak-unit {
+    grid-column: auto;
+  }
+}
