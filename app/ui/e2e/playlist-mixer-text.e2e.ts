@@ -227,12 +227,15 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
             const footer = await playlist.evaluate(dock => {
               const boundary = dock.getBoundingClientRect();
               const status = dock.querySelector(".playlist-status");
+              const selection = dock.querySelector(".playlist-selection");
+              if (!selection) throw new Error("Missing Playlist selection row");
               const controls = [...dock.querySelectorAll(".playlist-status > *, .playlist-selection > :not([hidden])")];
               return {
                 theme: document.documentElement.dataset.theme,
                 dock: boundary.toJSON(),
                 lane: dock.querySelector("canvas")?.getBoundingClientRect().toJSON(),
                 status: status?.getBoundingClientRect().toJSON(),
+                selection: selection.getBoundingClientRect().toJSON(),
                 controls: controls.map(element => {
                   const box = element.getBoundingClientRect();
                   return {
@@ -246,6 +249,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
             });
             await app.screenshot({ path: info.outputPath("playlist-import.png") });
             await info.attach("playlist-import-geometry", { body: JSON.stringify(footer), contentType: "application/json" });
+            expect.soft(footer.selection.bottom, "selection row extends past the Playlist dock").toBeLessThanOrEqual(footer.dock.bottom);
             expect(footer.controls).toHaveLength(9);
             for (const { text, box, overflow } of footer.controls) {
               expect(box.width, text).toBeGreaterThan(0);
@@ -256,7 +260,13 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
             expect(imports).toHaveLength(1);
             const { ticket } = imports[0].args;
             expect(typeof ticket === "number" && Number.isSafeInteger(ticket) && ticket > 0).toBe(true);
-            await cancel.press("Enter");
+            if (count === 1) {
+              // WebKit can leave the previous control focused after a button click.
+              await playlist.getByRole("button", { name: "Select", exact: true }).focus();
+              await cancel.click();
+            } else {
+              await cancel.press("Enter");
+            }
             await expect(cancel).toBeDisabled();
             await expect.poll(async () => (await mock.calls("audio_cancel_ticket")).map(({ cmd, args }) => ({ cmd, args })))
               .toEqual([{ cmd: "audio_cancel_ticket", args: { ticket } }]);
@@ -268,7 +278,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
           await expect(playlist).toHaveAttribute("aria-busy", "false");
           await expect(selected).toHaveText(`${count} selected`);
           await expect(canvas).toBeEnabled();
-          await expect(canvas).toBeFocused();
+          if (count === 1) await expect(canvas).not.toBeFocused();
+          else await expect(canvas).toBeFocused();
           await expect(picker).toBeEnabled();
           await expectFit(statusLabels, ".playlist-status");
           await checkDockBounds(playlist);
