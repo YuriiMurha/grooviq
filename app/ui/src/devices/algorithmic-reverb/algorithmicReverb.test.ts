@@ -53,30 +53,42 @@ describe("Algorithmic Reverb timing estimate", () => {
     expect(reverbAlgorithm(0.0001).description).toBe("Room >99% · Hall <1%");
   });
 
-  it("uses predelay and nominal RT60 for a feedback algorithm", () => {
-    const tail = reverbTail(bankWith({ 2: 125, 3: 4, 12: 1 }));
-    expect(tail).toMatchObject({ predelay: 0.125, end: 4.125, feedback: { seconds: 4, weight: 1 }, cloud: null });
-    expect(tail.feedback?.points[0]).toEqual({ time: 0.125, level: 1 });
-    expect(tail.feedback?.points.at(-1)).toEqual({ time: 4.125, level: 0.001 });
+  it("shifts the feedback curve by predelay, Size and mid-cycle modulation while preserving RT60", () => {
+    const tail = reverbTail(bankWith({ 2: 125, 3: 4, 4: 1, 6: 0.5, 12: 1 }));
+    expect(tail).toMatchObject({ predelay: 0.125, feedback: { seconds: 4, weight: 1 }, cloud: null });
+    expect(tail.wetOffset).toBeCloseTo(0.206, 6);
+    expect(tail.end).toBeCloseTo(4.206, 6);
+    expect(tail.feedback?.points[0]).toEqual({ time: tail.wetOffset, level: 1 });
+    expect(tail.feedback?.points.at(-1)).toEqual({ time: tail.end, level: 0.001 });
+    expect(reverbTail(bankWith({ 2: 125, 3: 4, 4: 0, 6: 0 })).wetOffset).toBe(0.125);
   });
 
   it("uses the finite rising reflections independently of feedback decay", () => {
-    const tail = reverbTail(bankWith({ 0: 4, 2: 25, 3: 20, 12: 0.5 }));
-    expect(tail).toMatchObject({ predelay: 0.025, end: 0.525, feedback: null, cloud: { seconds: 0.5, weight: 1 } });
+    const tail = reverbTail(bankWith({ 0: 4, 2: 25, 3: 20, 4: 1, 6: 0, 12: 0.5 }));
+    expect(tail).toMatchObject({ predelay: 0.025, feedback: null, cloud: { seconds: 0.5, weight: 1 } });
+    expect(tail.end).toBeCloseTo(0.605, 6);
     const taps = tail.cloud?.points ?? [];
     expect(taps).toHaveLength(24);
-    expect(taps[0].time).toBeCloseTo(0.045);
-    expect(taps.at(-1)?.time).toBeCloseTo(0.505);
+    expect(taps[0].time).toBeCloseTo(0.125, 6);
+    expect(taps.at(-1)?.time).toBeCloseTo(0.585, 6);
     expect(taps[15].level).toBeGreaterThan(taps[1].level);
     expect(taps[15].level).toBeGreaterThan(taps[23].level);
+    const peak = Math.max(...taps.map(tap => tap.level));
+    expect(peak).toBeGreaterThanOrEqual(0.99);
+    expect(peak).toBeLessThanOrEqual(1);
   });
 
   it("represents both components of a Chamber/Nonlinear blend on the same timeline", () => {
-    expect(reverbTail(bankWith({ 0: 3.25, 2: 50, 3: 0.5, 12: 0.8 }))).toMatchObject({
-      predelay: 0.05, end: 0.8500000000000001,
+    const tail = reverbTail(bankWith({ 0: 3.25, 2: 50, 3: 0.5, 12: 0.8 }));
+    expect(tail).toMatchObject({
+      predelay: 0.05,
       feedback: { seconds: 0.5, weight: 0.75 },
       cloud: { seconds: 0.8, weight: 0.25 },
     });
+    expect(tail.wetOffset).toBeCloseTo(0.0905, 6);
+    expect(tail.end).toBeCloseTo(0.8905, 6);
+    expect(tail.feedback?.points[0].time).toBe(tail.wetOffset);
+    expect(tail.cloud?.points[0].time).toBeCloseTo(0.1225, 6);
     expect(reverbTail(bankWith({ 0: 1.25 })).feedback?.weight).toBe(1);
   });
 });

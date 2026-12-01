@@ -43,8 +43,9 @@
   padding-block: 2px;
 }
 
-.algorithmic-reverb-knobs .dk-label {
-  font-size: 10px;
+.algorithmic-reverb-knobs .dk-label,
+.algorithmic-reverb-knobs [data-param="colour"] .dk-value {
+  font-size: 11px;
   overflow-wrap: anywhere;
   text-align: center;
   white-space: normal;

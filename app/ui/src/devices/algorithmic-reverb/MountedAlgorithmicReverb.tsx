@@ -12,16 +12,16 @@ import { reverbAlgorithm } from "./algorithmicReverbTail";
 import "./algorithmicReverb.css";
 
 const INIT_OPTION = "Init";
+const COLOUR_NAMES = ["Bright", "Warm", "Dark"];
 
 type KnobParam = Extract<(typeof ALGORITHMIC_REVERB_PARAMS)[number], { kind: "knob" }>;
 
 function formatValue(value: number, unit: KnobParam["unit"]) {
   if (unit === "colour") {
     const native = Math.fround(value);
-    if (native === 0) return "Bright";
-    if (native === 1) return "Warm";
-    if (native === 2) return "Dark";
-    return `${Number(value.toFixed(3))} / 2`;
+    const lower = Math.floor(native);
+    if (native === lower) return COLOUR_NAMES[lower];
+    return `${COLOUR_NAMES[lower]}–${COLOUR_NAMES[lower + 1]} ${Math.round((native - lower) * 100)}%`;
   }
   if (unit === "%") return `${Math.round(value * 100)}%`;
   if (unit === "dB") return `${value.toFixed(1)} dB`;

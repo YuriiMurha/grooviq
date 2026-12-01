@@ -139,6 +139,7 @@ test("Algorithmic Reverb edits checked banks, changes timing model and restores 
   await open.first().press("Enter");
   const mix = editor.getByRole("slider", { name: "Mix", exact: true });
   const predelay = editor.getByRole("slider", { name: "Predelay", exact: true });
+  const size = editor.getByRole("slider", { name: "Size", exact: true });
   const decay = editor.getByRole("slider", { name: "Decay", exact: true });
   const duration = editor.getByRole("slider", { name: "Nonlinear time", exact: true });
   const preset = editor.getByRole("button", { name: /^Preset:/ });
@@ -149,6 +150,7 @@ test("Algorithmic Reverb edits checked banks, changes timing model and restores 
   await expect(mix).toHaveAttribute("aria-valuetext", "25%");
   await expect(room).toBeChecked();
   await expect(tail).toContainText("15 ms predelay");
+  await expect(tail).toContainText("55.5 ms wet offset");
   await expect(tail).toContainText("2 s RT60");
   await expect(editor.getByRole("meter", { name: "Input peak" })).toHaveAttribute("aria-valuetext", "-6 dB");
   await captureMixer(app, editor, info.outputPath("desktop-room"));
@@ -211,6 +213,17 @@ test("Algorithmic Reverb edits checked banks, changes timing model and restores 
   await expect(mix).toHaveAttribute("aria-valuetext", "25%");
   await expect(room).toBeChecked();
   expect((await writes()).at(-1)).toEqual({ kind: "setInsert", track: 0, insert: 1, params: init });
+  const curve = tail.locator(".algorithmic-reverb-decay");
+  const beforeSize = await curve.getAttribute("points") ?? "";
+  expect(beforeSize.length).toBeGreaterThan(0);
+  await size.press("End");
+  await expect(tail).toContainText("95.5 ms wet offset");
+  await expect(tail).toContainText("2 s RT60");
+  await expect(curve).not.toHaveAttribute("points", beforeSize);
+  await expect(size).not.toHaveAttribute("aria-disabled", "true");
+  expect((await writes()).at(-1)).toEqual({
+    kind: "setInsert", track: 0, insert: 1, params: bankWith({ 4: 1 }),
+  });
   await mix.press("Escape");
   await expect(editor).toHaveCount(0);
   await expect(open.first()).toBeFocused();
@@ -247,8 +260,11 @@ test("Algorithmic Reverb fits the compact inspector and retires stale meter data
   await expect(blend).toBeChecked();
   await expect(editor.getByRole("radiogroup", { name: "Algorithm", exact: true }))
     .toHaveAccessibleDescription("Chamber 75% · Nonlinear 25%");
-  await expect(editor.getByRole("slider", { name: "Colour", exact: true })).toHaveAttribute("aria-valuenow", "1.5");
+  const colour = editor.getByRole("slider", { name: "Colour", exact: true });
+  await expect(colour).toHaveAttribute("aria-valuenow", "1.5");
+  await expect(colour).toHaveAttribute("aria-valuetext", "Warm–Dark 50%");
   await expect(editor.getByRole("figure", { name: "Estimated tail" })).toContainText("50 ms cloud");
+  await app.evaluate(async () => { await document.fonts.ready; });
   const overflow = await editor.evaluate(root =>
     [root, ...root.querySelectorAll(".insert-editor-display, .insert-editor-section, [role='radiogroup'], [role='slider']")]
       .some(element => element.scrollWidth > element.clientWidth + 1),

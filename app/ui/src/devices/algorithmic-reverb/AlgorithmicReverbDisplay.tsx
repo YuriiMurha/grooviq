@@ -27,6 +27,7 @@ export function AlgorithmicReverbDisplay({ bank, active }: { bank: readonly numb
           {tail && active ? (
             <>
               <span>{formatTime(tail.predelay)} predelay</span>
+              <span title="Predelay plus Size and the mid-cycle modulation delay">{formatTime(tail.wetOffset)} wet offset</span>
               {tail.feedback && <span title="Nominal time for feedback to drop by 60 dB">{formatTime(tail.feedback.seconds)} RT60</span>}
               {tail.cloud && <span>{formatTime(tail.cloud.seconds)} cloud</span>}
             </>

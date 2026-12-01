@@ -29,19 +29,20 @@ type TailPoint = Readonly<{ time: number; level: number }>;
 export function reverbTail(bank: readonly number[]) {
   const algorithm = Math.fround(bank[0]);
   const predelay = bank[2] / 1000;
+  const wetOffset = predelay + bank[4] * 0.08 + bank[6] * 0.002;
   const decay = bank[3];
   const duration = bank[12];
   const cloudWeight = Math.max(0, algorithm - (LAST_ALGORITHM - 1));
   const feedbackWeight = 1 - cloudWeight;
 
-  // Timing-only estimate. The nominal feedback RT60 and tap envelope omit diffusion, wet
-  // delay, damping, mix and gain. Both components share one time axis in a saved blend.
+  // Use the wet read head's midpoint. The network and diffusion timings are omitted.
+  // Both components share one time axis in a saved blend.
   const feedback = feedbackWeight > 0 ? {
     seconds: decay,
     weight: feedbackWeight,
     points: Array.from({ length: 41 }, (_, index): TailPoint => {
       const fraction = index / 40;
-      return { time: predelay + fraction * decay, level: feedbackWeight * 10 ** (-3 * fraction) };
+      return { time: wetOffset + fraction * decay, level: feedbackWeight * 10 ** (-3 * fraction) };
     }),
   } : null;
   const cloud = cloudWeight > 0 ? {
@@ -50,9 +51,9 @@ export function reverbTail(bank: readonly number[]) {
     points: Array.from({ length: 24 }, (_, index): TailPoint => {
       const fraction = (index + 1) / 25;
       // Normalise the schematic envelope to its peak at 2/3 of the duration.
-      return { time: predelay + fraction * duration, level: cloudWeight * 6.75 * fraction ** 2 * (1 - fraction) };
+      return { time: wetOffset + fraction * duration, level: cloudWeight * 6.75 * fraction ** 2 * (1 - fraction) };
     }),
   } : null;
-  const end = predelay + Math.max(feedback?.seconds ?? 0, cloud?.seconds ?? 0);
-  return { predelay, end, feedback, cloud };
+  const end = wetOffset + Math.max(feedback?.seconds ?? 0, cloud?.seconds ?? 0);
+  return { predelay, wetOffset, end, feedback, cloud };
 }
