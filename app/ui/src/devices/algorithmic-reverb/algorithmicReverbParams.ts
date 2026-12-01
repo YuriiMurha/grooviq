@@ -15,10 +15,10 @@ type ReverbParam = Readonly<ParamRange & {
 export const ALGORITHMIC_REVERB_PARAMS = [
   { id: "algorithm", label: "Algorithm", kind: "algorithm", min: 0, max: 4, default: 0, curve: "lin", stepped: false, does: "Selects the character of the reflections." },
   { id: "colour", label: "Colour", kind: "knob", unit: "colour", min: 0, max: 2, default: 0, curve: "lin", stepped: false, does: "Blends from bright to dark by damping high frequencies in the feedback." },
-  { id: "predelay", label: "Predelay", kind: "knob", unit: "ms", min: 0, max: 250, default: 15, curve: "lin", stepped: false, does: "Delays the reverb after the dry signal." },
+  { id: "predelay", label: "Predelay", shortLabel: "Pre-dly", kind: "knob", unit: "ms", min: 0, max: 250, default: 15, curve: "lin", stepped: false, does: "Delays the reverb after the dry signal." },
   { id: "decay", label: "Decay", kind: "knob", unit: "s", min: 0.1, max: 20, default: 2, curve: "log", stepped: false, does: "Sets the nominal decay time for the feedback algorithms." },
   { id: "size", label: "Size", kind: "knob", unit: "%", min: 0, max: 1, default: 0.5, curve: "lin", stepped: false, does: "Spaces the early reflections and delays the wet signal." },
-  { id: "diffusion", label: "Diffusion", kind: "knob", unit: "%", min: 0, max: 1, default: 0.7, curve: "lin", stepped: false, does: "Blends in two early reflections to spread the onset." },
+  { id: "diffusion", label: "Diffusion", shortLabel: "Diffuse", kind: "knob", unit: "%", min: 0, max: 1, default: 0.7, curve: "lin", stepped: false, does: "Blends in two early reflections to spread the onset." },
   { id: "modulation", label: "Modulation", shortLabel: "Mod", kind: "knob", unit: "%", min: 0, max: 1, default: 0.25, curve: "lin", stepped: false, does: "Sets how far the wet delay moves." },
   { id: "low_cut", label: "Low cut", kind: "knob", unit: "Hz", min: 20, max: 1000, default: 80, curve: "log", stepped: false, does: "Removes low frequencies from the reverb." },
   { id: "high_cut", label: "High cut", kind: "knob", unit: "Hz", min: 1000, max: 20000, default: 16000, curve: "log", stepped: false, does: "Removes high frequencies from the reverb." },

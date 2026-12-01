@@ -153,6 +153,7 @@ test("Algorithmic Reverb edits checked banks, changes timing model and restores 
   await expect(tail).toContainText("55.5 ms wet offset");
   await expect(tail).toContainText("2 s RT60");
   await expect(editor.getByRole("meter", { name: "Input peak" })).toHaveAttribute("aria-valuetext", "-6 dB");
+  await expectTimingLabelsToFit(app, editor);
   await captureMixer(app, editor, info.outputPath("desktop-room"));
 
   await startDrag(app, mix);
@@ -264,7 +265,7 @@ test("Algorithmic Reverb fits the compact inspector and retires stale meter data
   await expect(colour).toHaveAttribute("aria-valuenow", "1.996");
   await expect(colour).toHaveAttribute("aria-valuetext", "Warm–Dark >99%");
   await expect(editor.getByRole("figure", { name: "Estimated tail" })).toContainText("50 ms cloud");
-  await app.evaluate(async () => { await document.fonts.ready; });
+  await expectTimingLabelsToFit(app, editor);
   const overflow = await editor.evaluate(root =>
     [root, ...root.querySelectorAll(".insert-editor-display, .insert-editor-section, [role='radiogroup'], [role='slider']")]
       .some(element => element.scrollWidth > element.clientWidth + 1),
@@ -284,6 +285,19 @@ test("Algorithmic Reverb fits the compact inspector and retires stale meter data
   await expect(editor.getByRole("img", { name: "Input peak unavailable" })).toBeVisible();
   await expect(editor.getByRole("img", { name: "Output peak unavailable" })).toBeVisible();
 });
+
+async function expectTimingLabelsToFit(page: Page, editor: Locator) {
+  await page.evaluate(async () => { await document.fonts.ready; });
+  for (const name of ["Predelay", "Diffusion"]) {
+    const caption = editor.getByRole("slider", { name, exact: true }).locator(".dk-label");
+    const lines = await caption.evaluate(element => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return text.getClientRects().length;
+    });
+    expect(lines, `${name} caption fits on one line`).toBe(1);
+  }
+}
 
 async function captureMixer(page: Page, editor: Locator, path: string) {
   await page.evaluate(async () => { await document.fonts.ready; });
