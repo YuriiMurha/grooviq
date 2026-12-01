@@ -1,7 +1,9 @@
 //! Thin native adapters. No UI workflow or gesture policy; blocking work owns no Session lock.
 use crate::{
     Audio,
-    arrangement_core::{self, Reply, prepare_media, reply},
+    arrangement_core::{
+        self, ArrangementCurve, ArrangementPage, ProjectHistoryReply, Reply, prepare_media, reply,
+    },
     lock,
 };
 use grooviq_project::{
@@ -16,7 +18,7 @@ pub fn arrangement_view(
     audio: State<'_, Audio>,
     offset: usize,
     limit: usize,
-) -> Result<serde_json::Value, String> {
+) -> Result<ArrangementPage, String> {
     arrangement_core::arrangement_view(&audio.session, offset, limit)
 }
 #[tauri::command]
@@ -34,7 +36,7 @@ pub async fn arrangement_history(
     generation: u64,
     revision: u64,
     undo: bool,
-) -> Result<serde_json::Value, String> {
+) -> Result<ProjectHistoryReply, String> {
     let reply = arrangement_core::arrangement_history(&audio.session, generation, revision, undo);
     audio.clear_retired_autosaves().await;
     Ok(reply)
@@ -45,7 +47,7 @@ pub fn arrangement_curve(
     generation: u64,
     revision: u64,
     clip: u32,
-) -> Result<serde_json::Value, String> {
+) -> Result<ArrangementCurve, String> {
     arrangement_core::arrangement_curve(&audio.session, generation, revision, clip)
 }
 #[tauri::command]
@@ -185,7 +187,7 @@ pub fn arrangement_seek(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrangement_core::{publish_received, submit_media};
+    use crate::arrangement_core::{ArrangementStatus, publish_received, submit_media};
     use grooviq_project::session::Session;
     use grooviq_project::{
         SampleFile, arrangement_edit::ArrangementEdit, audio_assets::AudioAssets,
@@ -323,7 +325,8 @@ mod tests {
             assert_eq!(response.request, Some(pending[0]));
         }
         assert_eq!(
-            response.status, "refused",
+            response.status,
+            ArrangementStatus::Refused,
             "cancel by ticket returned {cancelled}"
         );
         assert!(
@@ -358,7 +361,7 @@ mod tests {
         assert_ticket_released(&session, track, TICKET);
 
         let fresh = prepare_import(&session, &assets, track, &path, TICKET + 1);
-        assert_eq!(fresh.status, "applied");
+        assert_eq!(fresh.status, ArrangementStatus::Applied);
         assert_eq!(fresh.created_ids, [before.next_id, before.next_id + 1]);
     }
     #[test]
@@ -407,7 +410,7 @@ mod tests {
         let missing = dir.path().join("missing.wav");
         assert!(!lock(&session).cancel_media_ticket(1));
         let response = prepare_import(&session, &assets, track, &missing, 1);
-        assert_eq!(response.status, "refused");
+        assert_eq!(response.status, ArrangementStatus::Refused);
         assert_eq!(response.message.as_deref(), Some("Media ticket cancelled"));
         assert!(response.request.is_none());
     }
@@ -419,7 +422,7 @@ mod tests {
         let before = lock(&session).project().clone();
         let history = lock(&session).history_usage();
         let response = prepare_import(&session, &assets, track, &path, 1);
-        assert_eq!(response.status, "refused");
+        assert_eq!(response.status, ArrangementStatus::Refused);
         assert!(response.request.is_some());
         assert_ticket_released(&session, track, 1);
 
@@ -457,7 +460,7 @@ mod tests {
         let path = dir.path().join("generated.wav");
         std::fs::write(&path, wav()).unwrap();
         let response = prepare_import(&session, &assets, track, &path, 1);
-        assert_eq!(response.status, "applied");
+        assert_eq!(response.status, ArrangementStatus::Applied);
         let mut s = lock(&session);
         let published = s.project().clone();
         let history = s.history_usage();
@@ -499,7 +502,7 @@ mod tests {
         let mut s = lock(&session);
         let result = publish_received(&mut s, &intent, prepared);
         let response = reply(&s, result, Some(intent.request()));
-        assert_eq!(response.status, "applied");
+        assert_eq!(response.status, ArrangementStatus::Applied);
         assert_eq!(response.request, Some(intent.request()));
         assert_eq!(response.created_ids.len(), 2);
         assert_eq!(response.revision, s.arrangement_view().revision);
@@ -531,10 +534,151 @@ mod tests {
         let before = s.project().clone();
         let failed = publish_received(&mut s, &late, prepared);
         let response = reply(&s, failed, Some(late.request()));
-        assert_eq!(response.status, "refused");
+        assert_eq!(response.status, ArrangementStatus::Refused);
         assert!(response.reload);
         assert_eq!(s.project(), &before);
     }
+    #[test]
+    fn native_canonical_operations_roundtrip_through_the_bounded_decoder() {
+        use grooviq_project::{AutomationPoint, AutomationTarget, ClipContent, SegmentMode};
+        use serde_json::json;
+
+        let point = AutomationPoint {
+            tick: 240,
+            value: 0.5,
+            mode: SegmentMode::Hold,
+        };
+        let operations = [
+            ArrangementEdit::CreateClipOnCreatedTrack {
+                track_operation: 0,
+                name: "Pan".into(),
+                start_tick: 960,
+                muted: false,
+                content: ClipContent::Automation {
+                    target: AutomationTarget::InstrumentParam {
+                        channel: 2,
+                        instrument: "synth".into(),
+                        param: "osc1_level".into(),
+                    },
+                    priority: 3,
+                    offset_tick: 0,
+                    length_ticks: 960,
+                    points: vec![point.clone()].into(),
+                },
+            },
+            ArrangementEdit::SetAutomationPoints {
+                clip: 4,
+                points: vec![point],
+            },
+            ArrangementEdit::Slice {
+                clip: 4,
+                tick: 1200,
+                audio_first_frames: None,
+            },
+            ArrangementEdit::SetLoop { region: None },
+        ];
+        let encoded = serde_json::to_string(&operations).unwrap();
+        let decoded = arrangement_edit::parse_batch(&encoded).unwrap();
+        let expected = json!([
+            {"kind":"createClipOnCreatedTrack","trackOperation":0,"name":"Pan","startTick":960,"muted":false,"content":{
+                "type":"automation","target":{"type":"instrumentParam","channel":2,"instrument":"synth","param":"osc1_level"},
+                "priority":3,"offsetTick":0,"lengthTicks":960,"points":[{"tick":240,"value":0.5,"mode":"hold"}]
+            }},
+            {"kind":"setAutomationPoints","clip":4,"points":[{"tick":240,"value":0.5,"mode":"hold"}]},
+            {"kind":"slice","clip":4,"tick":1200,"audioFirstFrames":null},
+            {"kind":"setLoop","region":null}
+        ]);
+        assert_eq!(json!(operations), expected);
+        assert_eq!(json!(decoded), expected);
+    }
+
+    #[test]
+    fn native_page_and_curve_keep_shared_source_ownership_and_number_precision() {
+        use grooviq_project::{AutomationPoint, AutomationTarget, ClipContent, SegmentMode};
+        use serde_json::json;
+
+        let (session, _, track) = media_rig();
+        let (stamp, channel) = {
+            let mut s = lock(&session);
+            let generation = s.arrangement_view().generation;
+            s.add_synth_channel_in(generation, "Init", Instant::now())
+                .unwrap();
+            (s.arrangement_view(), s.project().channels[0].id)
+        };
+        let clip = lock(&session)
+            .edit_arrangement(
+                stamp.generation,
+                stamp.revision,
+                vec![ArrangementEdit::CreateClip {
+                    track,
+                    name: "Curve".into(),
+                    start_tick: 0,
+                    muted: false,
+                    content: ClipContent::Automation {
+                        target: AutomationTarget::ChannelVolume { channel },
+                        priority: 0,
+                        offset_tick: 0,
+                        length_ticks: 960,
+                        points: vec![AutomationPoint {
+                            tick: 0,
+                            value: 0.1,
+                            mode: SegmentMode::Linear,
+                        }]
+                        .into(),
+                    },
+                }],
+                Instant::now(),
+            )
+            .unwrap();
+        let id = clip.created_ids[0];
+        let page = json!(arrangement_core::arrangement_view(&session, 0, 1).unwrap());
+        assert_eq!(page.get("loopRegion"), Some(&serde_json::Value::Null));
+        assert_eq!(page.get("songError"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            page["clips"][0]["content"],
+            json!({
+                "type":"automation","target":{"type":"channelVolume","channel":channel},
+                "priority":id + 1,"offsetTick":0,"lengthTicks":960,"pointCount":1
+            })
+        );
+
+        let copy = lock(&session)
+            .edit_arrangement(
+                clip.state.generation,
+                clip.state.revision,
+                vec![ArrangementEdit::Copy {
+                    clip: id,
+                    track,
+                    start_tick: 960,
+                }],
+                Instant::now(),
+            )
+            .unwrap();
+        let source = copy.created_ids[0];
+        let page = json!(arrangement_core::arrangement_view(&session, 0, 2).unwrap());
+        for clip in page["clips"].as_array().unwrap() {
+            assert_eq!(clip["content"]["sourceId"], source);
+            assert!(clip["content"].get("points").is_none());
+        }
+        let curve = arrangement_core::arrangement_curve(
+            &session,
+            copy.state.generation,
+            copy.state.revision,
+            source,
+        )
+        .unwrap();
+        let old_json = json!({
+            "generation": copy.state.generation, "revision": copy.state.revision, "clip": source,
+            "points": [{"tick":0,"value":f64::from(0.1_f32),"mode":"linear"}]
+        });
+        assert_eq!(json!(curve), old_json);
+        assert!(
+            serde_json::to_string(&curve)
+                .unwrap()
+                .contains(&f64::from(0.1_f32).to_string())
+        );
+    }
+
     #[test]
     fn native_batch_parser_enforces_whole_request_point_and_operation_bounds() {
         let ops=arrangement_edit::parse_batch(r#"[{"kind":"createTrack","name":"T","color":0},{"kind":"createClipOnCreatedTrack","trackOperation":0,"name":"P","startTick":0,"muted":false,"content":{"type":"pattern","pattern":0,"offsetTick":0,"lengthTicks":960}}]"#).unwrap();

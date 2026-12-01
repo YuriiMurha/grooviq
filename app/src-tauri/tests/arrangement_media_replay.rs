@@ -39,7 +39,12 @@ fn native_arrangement_undo_and_redo_retire_the_autosave_at_the_saved_state() {
         };
         let step = |undo| {
             let stamp = session.lock().unwrap().arrangement_view();
-            let reply = arrangement_history(&session, stamp.generation, stamp.revision, undo);
+            let reply = json!(arrangement_history(
+                &session,
+                stamp.generation,
+                stamp.revision,
+                undo
+            ));
             assert_eq!(reply["status"], "applied", "{reply}");
             clear_retired_autosaves(&session, &recovery).unwrap();
         };
@@ -934,9 +939,11 @@ fn arrangement_media_matches_shared_replay() {
             ))),
             "arrangement_view" => {
                 arrangement_view(&session, n("offset") as usize, n("limit") as usize)
+                    .map(|page| json!(page))
             }
             "arrangement_curve" => {
                 arrangement_curve(&session, n("generation"), n("revision"), n("clip") as u32)
+                    .map(|curve| json!(curve))
             }
             "audio_import" | "audio_relink" => {
                 let target = if step["command"] == "audio_import" {
@@ -962,12 +969,12 @@ fn arrangement_media_matches_shared_replay() {
             }
             "audio_cancel" => Ok(json!(audio_cancel(&session, n("request")))),
             "audio_cancel_ticket" => Ok(json!(audio_cancel_ticket(&session, n("ticket")))),
-            "arrangement_history" => Ok(arrangement_history(
+            "arrangement_history" => Ok(json!(arrangement_history(
                 &session,
                 n("generation"),
                 n("revision"),
                 args["undo"].as_bool().unwrap(),
-            )),
+            ))),
             "arrangement_waveform" => tauri::async_runtime::block_on(arrangement_waveform(
                 &session,
                 n("generation"),

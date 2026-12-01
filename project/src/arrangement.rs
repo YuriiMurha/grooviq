@@ -45,6 +45,7 @@ fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum PlayMode {
     #[default]
     Pattern,
@@ -64,6 +65,7 @@ pub struct Arrangement {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PlaylistTrack {
     pub id: u32,
     pub name: String,
@@ -72,18 +74,26 @@ pub struct PlaylistTrack {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct LoopRegion {
+    /// JSON range: 0 through MAX_SONG_TICKS for admitted loops.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub start_tick: u64,
+    /// JSON range: 1 through MAX_SONG_TICKS for admitted loops.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub end_tick: u64,
     pub enabled: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AudioAsset {
     pub id: u32,
     #[serde(deserialize_with = "crate::reading::named")]
     pub sample: SampleRef,
     pub source_rate: u32,
+    /// JSON range: 1 through source_rate × MAX_SAMPLE_SECONDS (at most 230,400,000).
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub source_frames: u64,
     pub original_tempo: Option<f32>,
     pub original_key: Option<ProjectKey>,
@@ -104,25 +114,38 @@ pub struct Clip {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum ClipContent {
     Pattern {
         pattern: u32,
         offset_tick: u32,
+        /// JSON range: 1 through MAX_SONG_TICKS for admitted clips.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         length_ticks: u64,
     },
     Audio {
         asset: u32,
+        /// JSON range: 0 through the asset frame count (at most 230,400,000).
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         source_start: u64,
+        /// JSON range: 1 through the asset frame count (at most 230,400,000).
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         source_end: u64,
         gain: f32,
         reverse: bool,
+        /// JSON range: 0 through the trimmed frame count.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         fade_in: u64,
+        /// JSON range: 0 through the trimmed frame count.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         fade_out: u64,
     },
     Automation {
         target: AutomationTarget,
         priority: u32,
         offset_tick: u32,
+        /// JSON range: 1 through MAX_SONG_TICKS for admitted clips.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         length_ticks: u64,
         #[serde(flatten, serialize_with = "serialize_curve")]
         points: CurvePoints,
@@ -135,6 +158,7 @@ pub enum ClipContent {
     rename_all_fields = "camelCase"
 )]
 #[derive(Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum AutomationTarget {
     ChannelVolume {
         channel: u32,
@@ -150,13 +174,17 @@ pub enum AutomationTarget {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum SegmentMode {
     Linear,
     Hold,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AutomationPoint {
+    /// JSON range: 0 through MAX_SONG_TICKS for admitted points.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub tick: u64,
     pub value: f32,
     pub mode: SegmentMode,
@@ -224,18 +252,44 @@ impl Serialize for CurvePoints {
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+struct CurveFields<'a> {
+    points: &'a [AutomationPoint],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    source_id: Option<u32>,
+}
+
+// In ClipContent, Serde flattens the curve through CurveFields, not its array serializer.
+#[cfg(feature = "ipc-contract")]
+impl ts_rs::TS for CurvePoints {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+
+    fn name(config: &ts_rs::Config) -> String {
+        CurveFields::name(config)
+    }
+
+    fn inline(config: &ts_rs::Config) -> String {
+        CurveFields::inline(config)
+    }
+
+    fn inline_flattened(config: &ts_rs::Config) -> String {
+        CurveFields::inline_flattened(config)
+    }
+
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        CurveFields::visit_dependencies(visitor);
+    }
+}
+
 fn serialize_curve<S: serde::Serializer>(
     curve: &CurvePoints,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Fields<'a> {
-        points: &'a [AutomationPoint],
-        #[serde(skip_serializing_if = "Option::is_none")]
-        source_id: Option<u32>,
-    }
-    Fields {
+    CurveFields {
         points: curve,
         source_id: curve.source_id,
     }

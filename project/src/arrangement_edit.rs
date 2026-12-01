@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum ArrangementEdit {
     CreateTrack {
         name: String,
@@ -25,13 +26,19 @@ pub enum ArrangementEdit {
     CreateClip {
         track: u32,
         name: String,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         start_tick: u64,
         muted: bool,
         content: ClipContent,
     },
     CreateClipOnCreatedTrack {
+        /// JSON range: 0 through 99,999; indexes an earlier operation in the bounded batch.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         track_operation: usize,
         name: String,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         start_tick: u64,
         muted: bool,
         content: ClipContent,
@@ -39,22 +46,32 @@ pub enum ArrangementEdit {
     Move {
         clip: u32,
         track: u32,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         start_tick: u64,
     },
     Copy {
         clip: u32,
         track: u32,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         start_tick: u64,
     },
     /// Musical cut is an absolute tick. Audio also requires an explicit count of source
     /// frames in the first chronological fragment and an explicit second onset tick.
     Slice {
         clip: u32,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted cut.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         tick: u64,
+        /// JSON range: null for musical cuts, or below the trimmed frame count.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number | null"))]
         audio_first_frames: Option<u64>,
     },
     Resize {
         clip: u32,
+        /// JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         start_tick: u64,
         content: ClipContent,
     },
@@ -784,6 +801,7 @@ pub struct ArrangementAck {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum HistoryEffect {
     Arrangement,
     SamplerTrim { channel: u32 },
