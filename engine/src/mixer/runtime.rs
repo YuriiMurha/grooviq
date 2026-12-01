@@ -1155,6 +1155,107 @@ impl PreparedMixer {
         Some(self.track_nodes[at].1)
     }
 
+    /// With no detector feeds, each stage starts at the gather plus the preceding
+    /// inserts' actual latency. Test the old equations against the candidate arrivals
+    /// by track ID. The old graph is acyclic, so a match proves the old timing too.
+    /// Instance sources arrive at zero and cannot change either gather maximum.
+    fn equal_reroute_timing(&self, old: &CompiledMixer, site: RouteMove) -> Option<bool> {
+        if self.master_latency == Some(0) {
+            // Every track reaches Master, so all gathers, stage intervals and taps are zero.
+            return Some(true);
+        }
+        let mut arrivals: Vec<(u64, u64)> = reserved(self.nodes.len()).ok()?;
+        let stride = 4 * self.max_frames;
+        for node in &self.nodes {
+            let gather = span(&self.audible, node.audible)
+                .iter()
+                .filter_map(|feed| match feed.input {
+                    FeedInput::Tap { at, .. } => Some(arrivals[at as usize / stride].1),
+                    FeedInput::Source { .. } => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let tap = self.inserts[node.inserts.0 as usize..node.inserts.1 as usize]
+                .iter()
+                .fold(gather, |at, slot| at + u64::from(slot.latency));
+            arrivals.push((gather, tap));
+        }
+        let arrival = |track| arrivals[self.track_index(track).expect("unchanged track") as usize];
+        let source_tap = arrival(site.source).1;
+        Some(
+            source_tap == arrival(site.from).0
+                && source_tap == arrival(site.to).0
+                && old.tracks.iter().all(|track| {
+                    let old_gather = track
+                        .inputs
+                        .iter()
+                        .filter_map(|input| input.from.map(|from| arrival(from).1))
+                        .max()
+                        .unwrap_or(0);
+                    old_gather == arrival(track.track.id).0
+                }),
+        )
+    }
+
+    /// Check the exact revision's kernels before transition-specific adoption. A
+    /// retired Instance can still own queued audio despite disappearing from the mirror.
+    pub(super) fn can_carry_transition(
+        &self,
+        old: &Self,
+        survivors: &[InsertId],
+        kind: &TransitionKind,
+    ) -> bool {
+        if !self.delays.same_histories(&old.delays)
+            || self.validate_transfer(old, survivors, true).is_err()
+            || !self.detector.is_empty()
+            || !old.detector.is_empty()
+            || self
+                .inserts
+                .iter()
+                .chain(&old.inserts)
+                .any(|slot| slot.delay.is_some())
+        {
+            return false;
+        }
+        let edit_matches = match kind {
+            TransitionKind::RemoveInsert { site, .. } => {
+                old.track_index(site.track).is_some_and(|node| {
+                    let (start, end) = old.nodes[node as usize].inserts;
+                    old.inserts[start as usize..end as usize]
+                        .get(site.offset)
+                        .is_some_and(|slot| slot.id == site.insert && slot.latency == 0)
+                })
+            }
+            TransitionKind::Reroute(route) => {
+                let old_feeds = span(&old.audible, old.nodes[route.previous_node].audible);
+                old_feeds[route.departing_offset].delay.is_none()
+                    && self.audible[route.arriving_feed].delay.is_none()
+            }
+        };
+        // The admitted edit preserves the signal history up to the ramp boundary.
+        // For a latent dry FIFO, also require the same actual source set and storage
+        // capacity so the existing carry can preserve both history and the bypass ramp.
+        let same_sources = self.sources == old.sources;
+        edit_matches
+            && self.bypass.iter().all(|bypass| {
+                let insert = self.inserts[bypass.slot].id;
+                let Ok(slot) = find(&old.keys, insert) else {
+                    return false;
+                };
+                let Ok(index) = old.bypass.binary_search_by_key(&slot, |bypass| bypass.slot) else {
+                    return false;
+                };
+                match (&bypass.history, &old.bypass[index].history) {
+                    (None, None) => true,
+                    (Some(new), Some(prior)) => {
+                        same_sources
+                            && matches!((new.bytes(), prior.bytes()), (Ok(a), Ok(b)) if a == b)
+                    }
+                    _ => false,
+                }
+            })
+    }
+
     pub(super) fn prepare_reroute(
         &self,
         site: RouteMove,
@@ -1179,6 +1280,11 @@ impl PreparedMixer {
         let arriving_node = self.track_index(site.to).ok_or(Rejected)?;
         let source_node = self.track_index(site.source).ok_or(Rejected)?;
         let arriving_feed = self.nodes[arriving_node as usize].audible.0 as usize + arriving_offset;
+        if self.audible[arriving_feed].delay.is_some()
+            || !self.equal_reroute_timing(old, site).ok_or(BuildFailed)?
+        {
+            return Ok(None);
+        }
 
         let previous_node = old
             .levels

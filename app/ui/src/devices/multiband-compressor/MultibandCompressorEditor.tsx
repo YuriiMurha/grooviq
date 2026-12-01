@@ -21,6 +21,7 @@ type Props = {
   meters?: ReactNode;
   actions?: ReactNode;
   control: (index: MultibandIndex) => ParamControl;
+  cancelGesture: () => void;
   onApplyPreset: (name: string) => void;
 };
 
@@ -30,7 +31,7 @@ const hz = (value: number) => `${Math.round(value).toLocaleString("en-US")} Hz`;
 /** The caller supplies the displayed bank and owns stale-target and pending gesture cancellation. */
 export function MultibandCompressorEditor({
   trackName, params, preset, factoryPresets, pending = false, sampleRate, meters,
-  actions, control, onApplyPreset,
+  actions, control, cancelGesture, onApplyPreset,
 }: Props) {
   const [band, setBand] = useState<MultibandBand>(1);
   const options = useMemo(() => factoryPresets.map(name => ({ id: name, name })), [factoryPresets]);
@@ -53,12 +54,12 @@ export function MultibandCompressorEditor({
   ][band];
   const knobs = (indices: readonly MultibandIndex[], columnsClass: string, namePrefix = "") => {
     return (
-      <div className={`multiband-knobs ${columnsClass}`} inert={pending}>
+      <div className={`multiband-knobs ${columnsClass}`}>
         {indices.map(index => {
           const { id, label, range, unit, hint } = MULTIBAND_PARAMS[index];
           return (
             <Knob key={id} id={id} param={range} value={bank[index]} label={label} name={namePrefix + label}
-              size={40} control={control(index)} does={hint}
+              size={40} control={control(index)} disabled={pending} does={hint}
               format={value => unit === "%" ? `${Math.round(value * 100)}%`
                 : unit === "Hz" ? hz(value) : `${value.toFixed(1)} dB`} />
           );
@@ -97,7 +98,10 @@ export function MultibandCompressorEditor({
               does="Selects the band to edit. All three bands process."
               className="multiband-focus"
               onChange={index => {
-                if (index === 0 || index === 1 || index === 2) setBand(index);
+                if (index === 0 || index === 1 || index === 2) {
+                  cancelGesture();
+                  setBand(index);
+                }
               }} />
             <p className="multiband-caption">{nominalRange} nominal · All three bands process</p>
             {knobs(BAND_PARAMETERS[band], "multiband-band-knobs", `${bandName} `)}

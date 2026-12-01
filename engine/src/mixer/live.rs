@@ -519,12 +519,14 @@ fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
         || !a.mixer.sidechains.is_empty()
         || !b.mixer.sidechains.is_empty()
         || a.mixer.tracks.len() != b.mixer.tracks.len()
+        || a.gains.iter().zip(&b.gains).any(|(a, b)| {
+            a.left.to_bits() != b.left.to_bits() || a.right.to_bits() != b.right.to_bits()
+        })
         || a.mixer
-            .tracks
+            .sends
             .iter()
-            .flat_map(|t| &t.inserts)
-            .chain(b.mixer.tracks.iter().flat_map(|t| &t.inserts))
-            .any(|slot| slot.latency_frames != 0)
+            .zip(&b.mixer.sends)
+            .any(|(a, b)| a.gain.to_bits() != b.gain.to_bits())
     {
         return None;
     }
@@ -545,7 +547,9 @@ fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
             .zip(&b.inserts)
             .take_while(|(a, b)| a == b)
             .count();
-        if a.inserts[offset + 1..] != b.inserts[offset..] {
+        // With identical routes, zero stage delays and equal survivor latencies,
+        // deleting this zero-bound slot cannot retime any track or surviving stage.
+        if a.inserts[offset].latency_frames != 0 || a.inserts[offset + 1..] != b.inserts[offset..] {
             return None;
         }
         removed = Some(RemovalSite {
@@ -604,8 +608,7 @@ fn reroute_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
     }
     let mut route = None;
     for (a, b) in a.mixer.tracks.iter().zip(&b.mixer.tracks) {
-        if a.id != b.id || a.inserts != b.inserts || a.inserts.iter().any(|i| i.latency_frames != 0)
-        {
+        if a.id != b.id || a.inserts != b.inserts {
             return None;
         }
         if a.output != b.output {
@@ -653,7 +656,12 @@ fn prepare_reroute(
     let envelope = product(new.tracks.len() as u64, size_of::<u32>() as u64)?
         + size_of::<MixTransition>() as u64;
     let scratch = product(bound.nodes + bound.edges + 1, ROUTING_BYTES_PER_ITEM)?;
-    let mut charge = reserve_transition(memory, rate, sum([envelope, scratch])?)?;
+    let timing = if live.kernel.master_latency_frames() == Some(0) {
+        0
+    } else {
+        product(new.tracks.len() as u64, size_of::<(u64, u64)>() as u64)?
+    };
+    let mut charge = reserve_transition(memory, rate, sum([envelope, scratch, timing])?)?;
     let Some(order) = union_order(new, site, budget, &live.kernel)? else {
         return Ok(None);
     };
@@ -1007,13 +1015,24 @@ impl LiveMix {
         changes: &MixChanges,
         transition: Option<&mut MixTransition>,
     ) {
-        // Same kind and sample rate imply the same registry payload bound. Only those
-        // devices, and histories of equal capacity, can trade places with the old mix.
+        let transition = transition.and_then(|owner| {
+            if self
+                .kernel
+                .can_carry_transition(&old.kernel, &changes.transfers, &owner.kind)
+            {
+                Some(&mut owner.kind)
+            } else {
+                // The edit is already accepted. Retire the now-silent owner through
+                // the same ticket path and use ordinary provenance for the install.
+                owner.stop();
+                None
+            }
+        });
         self.kernel.adopt_prepared(
             &mut old.kernel,
             &changes.transfers,
             &changes.params,
-            transition.map(|owner| &mut owner.kind),
+            transition,
         );
     }
 }

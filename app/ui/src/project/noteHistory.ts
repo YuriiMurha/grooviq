@@ -14,8 +14,9 @@ export interface RollHistory {
 }
 
 let roll: RollHistory | null = null;
+type PointerPress = { dragTarget: EventTarget | null };
 /** Pointers held down anywhere in the window: a drag is under way. */
-const pressed = new Set<number>();
+const pressed = new Map<number, PointerPress>();
 
 /** The piano roll registers itself while it is mounted; returns the unregister. */
 export function setRollHistory(r: RollHistory): () => void {
@@ -30,17 +31,51 @@ export function setRollHistory(r: RollHistory): () => void {
 /** Follows the pointers held down in `win` (a drag on the roll, the velocity lane, a knob, the
  * step grid); returns the stop. Losing the window lets go of them all. */
 export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventListener">): () => void {
-  const down = (e: PointerEvent) => pressed.add(e.pointerId);
-  const up = (e: PointerEvent) => pressed.delete(e.pointerId);
-  const clear = () => pressed.clear();
+  let nativeDrag: { source: EventTarget; pointerId: number; press: PointerPress } | null = null;
+  const down = (e: PointerEvent) => {
+    pressed.set(e.pointerId, { dragTarget: e.isPrimary && e.pointerType === "mouse" && e.button === 0 ? e.target : null });
+  };
+  const up = (e: PointerEvent) => {
+    // A native drag may cancel its pointer stream at dragstart. It still owns the press until dragend.
+    if (e.type === "pointercancel" && nativeDrag?.pointerId === e.pointerId &&
+        pressed.get(e.pointerId) === nativeDrag.press) return;
+    pressed.delete(e.pointerId);
+  };
+  const retireNativeDrag = () => {
+    if (!nativeDrag) return;
+    const { source, pointerId, press } = nativeDrag;
+    nativeDrag = null;
+    source.removeEventListener("dragend", dragEnd);
+    if (pressed.get(pointerId) === press) pressed.delete(pointerId);
+  };
+  const dragEnd = (e: Event) => {
+    if (e.isTrusted && nativeDrag?.source === e.target) retireNativeDrag();
+  };
+  const dragStart = (e: DragEvent) => {
+    const source = e.target;
+    if (!e.isTrusted || e.defaultPrevented || !source) return;
+    for (const [pointerId, press] of pressed) {
+      const target = press.dragTarget;
+      if (target !== source && !(target && source instanceof Node && target instanceof Node && source.contains(target))) continue;
+      retireNativeDrag();
+      nativeDrag = { source, pointerId, press };
+      // WebKit can deliver dragend without a pointer terminal event. Listen on the
+      // source itself so retiring its editor does not rely on bubbling to window.
+      source.addEventListener("dragend", dragEnd);
+      break;
+    }
+  };
+  const clear = () => { retireNativeDrag(); pressed.clear(); };
   win.addEventListener("pointerdown", down, true);
   win.addEventListener("pointerup", up, true);
   win.addEventListener("pointercancel", up, true);
+  win.addEventListener("dragstart", dragStart);
   win.addEventListener("blur", clear);
   return () => {
     win.removeEventListener("pointerdown", down, true);
     win.removeEventListener("pointerup", up, true);
     win.removeEventListener("pointercancel", up, true);
+    win.removeEventListener("dragstart", dragStart);
     win.removeEventListener("blur", clear);
     clear();
   };

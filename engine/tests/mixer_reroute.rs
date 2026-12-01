@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use grooviq_dsp::{Device, delay::Delay};
+use grooviq_dsp::{Device, delay::Delay, limiter::Limiter};
 use grooviq_engine::mixer::*;
 use grooviq_engine::{
     AudioAsset, AudioClip, AudioSchedule, BLOCK, ChannelId, ChannelMix, ChannelSetup, Command,
@@ -565,6 +565,367 @@ fn destination_delays_receive_weighted_inputs_and_advance_once() {
         EDIT,
         &actual[EDIT..],
         &expected[EDIT..],
+    );
+}
+
+const ALIGN: usize = 71;
+const LIMITER_BUS: MixerTrackId = MixerTrackId(4);
+const LIMITER: InsertId = InsertId(20);
+const LIMITER_PARAMS: [f32; 3] = [6.0, -0.3, 60.0];
+
+fn compensated_scene(sounding_limiter: bool) -> RoutedMix {
+    let mut scene = scene(false, true);
+    let mut bus = track(LIMITER_BUS.0, Some(MASTER));
+    bus.inserts
+        .push(describe_builtin_insert(LIMITER, "limiter").unwrap());
+    scene.mixer.tracks.push(bus);
+    if sounding_limiter {
+        scene.mixer.sources.push(source(4, LIMITER_BUS));
+    }
+    scene.devices.push(InsertDevice {
+        insert: LIMITER,
+        kind: "limiter".into(),
+        seed: 0,
+        params: LIMITER_PARAMS.to_vec(),
+    });
+    scene
+}
+
+fn assert_equal_arrival_reroute(old: &RoutedMix, new: &RoutedMix) {
+    let align = Limiter::new(RATE).latency_frames();
+    assert_eq!(align as usize, ALIGN);
+    let snapshot: Vec<_> = old
+        .devices
+        .iter()
+        .map(|device| ActualLatency {
+            insert: device.insert,
+            frames: if device.insert == LIMITER { align } else { 0 },
+        })
+        .collect();
+    for (mix, destination) in [(old, OLD), (new, NEW)] {
+        let compiled = compile(&mix.mixer, Budget::default()).unwrap();
+        let mut plan = plan_latency(
+            &compiled,
+            &snapshot,
+            PdcBudget {
+                descriptors: 32,
+                ring_samples: 4 * ALIGN as u64,
+                memory_bytes: 4096,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.master_frames, ALIGN as u64);
+        plan.tracks.sort_unstable_by_key(|arrival| arrival.track);
+        assert_eq!(
+            plan.tracks,
+            [
+                (MASTER, align, align),
+                (PROGRAM, 0, 0),
+                (OLD, 0, 0),
+                (NEW, 0, 0),
+                (LIMITER_BUS, 0, align),
+            ]
+            .map(|(track, gather, tap)| TrackArrival {
+                track,
+                gather: u64::from(gather),
+                tap: u64::from(tap),
+            })
+        );
+        assert!(plan.delays.contains(&PdcDelay {
+            at: PdcPoint::Audible {
+                track: destination,
+                input: InputId::Main(PROGRAM),
+            },
+            frames: 0,
+        }));
+
+        // The only rings span [0, ALIGN] from the same post-fader taps into Master.
+        let master = compiled
+            .tracks
+            .iter()
+            .find(|t| t.track.id == MASTER)
+            .unwrap();
+        let mut rings: Vec<_> = plan
+            .delays
+            .iter()
+            .filter(|d| d.frames != 0)
+            .copied()
+            .collect();
+        rings.sort_unstable_by_key(|d| d.at);
+        assert_eq!(
+            rings,
+            [OLD, NEW].map(|bus| PdcDelay {
+                at: PdcPoint::Audible {
+                    track: MASTER,
+                    input: InputId::Main(bus),
+                },
+                frames: ALIGN as u64,
+            })
+        );
+        for bus in [OLD, NEW] {
+            let feed = master
+                .inputs
+                .iter()
+                .find(|input| input.id == InputId::Main(bus))
+                .unwrap();
+            assert_eq!(feed.from, Some(bus));
+            assert_eq!(feed.tap, Tap::PostFader);
+        }
+    }
+}
+
+fn aligned(pcm: &[Stereo]) -> Vec<Stereo> {
+    std::iter::repeat_n([0.0; 2], ALIGN)
+        .chain(pcm.iter().copied())
+        .take(FRAMES)
+        .collect()
+}
+
+#[test]
+fn moved_main_feed_with_delay_uses_ordinary_provenance() {
+    let mut old = compensated_scene(false);
+    for track in &mut old.mixer.tracks[..4] {
+        track.inserts.clear();
+    }
+    old.devices.retain(|device| device.insert == LIMITER);
+    // Both destinations already gather at ALIGN from the silent limiter. PROGRAM
+    // itself arrives at zero, so either moved Main edge needs its own history.
+    old.mixer.sends = [OLD, NEW]
+        .into_iter()
+        .enumerate()
+        .map(|(i, to)| Send {
+            id: SendId(i as u64),
+            from: LIMITER_BUS,
+            to,
+            tap: Tap::PostFader,
+            gain: 1.0,
+        })
+        .collect();
+    let new = rerouted(&old);
+    let mut ordinary = new.clone();
+    ordinary.gains.push(gain(LIMITER_BUS, [0.5; 2]));
+    let audio = audio_schedule(&[(1, program())]);
+    let old = MixSetup::Routed(old);
+    let new = MixSetup::Routed(new);
+    let kept = render(&audio, old.clone(), &[], UNIFORM);
+    let abrupt = render(
+        &audio,
+        old.clone(),
+        &[(EDIT, MixSetup::Routed(ordinary))],
+        UNIFORM,
+    );
+    let actual = render(&audio, old.clone(), &[(EDIT, new.clone())], IRREGULAR);
+    assert!(
+        kept[EDIT..EDIT + ALIGN]
+            .iter()
+            .any(|frame| *frame != [0.0; 2])
+    );
+    assert!(
+        abrupt[EDIT..EDIT + ALIGN]
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+    assert_pcm(
+        "moved feed loses its old queue",
+        EDIT,
+        &actual[EDIT..],
+        &abrupt[EDIT..],
+    );
+
+    let (mut controller, _processor) = engine_with(
+        EngineConfig { sample_rate: RATE },
+        EngineState {
+            mix: old.clone(),
+            ..EngineState::default()
+        },
+    );
+    controller.set_mix(new).unwrap();
+    controller
+        .set_mix(old)
+        .expect("a delayed move never reserves a fade ticket");
+}
+
+#[test]
+fn compensated_reroute_delays_the_once_run_destination_histories() {
+    let audio = audio_schedule(&[(1, program())]);
+    let old = compensated_scene(false);
+    let new = rerouted(&old);
+    assert_equal_arrival_reroute(&old, &new);
+
+    // Disqualify the fade with a gain change on the silent limiter bus.
+    let mut ordinary = new.clone();
+    ordinary.gains.push(gain(LIMITER_BUS, [0.5; 2]));
+    let old = MixSetup::Routed(old);
+    let edits = [(EDIT, MixSetup::Routed(new))];
+    let kept = render(&audio, old.clone(), &[], UNIFORM);
+    let abrupt = render(
+        &audio,
+        old.clone(),
+        &[(EDIT, MixSetup::Routed(ordinary))],
+        UNIFORM,
+    );
+    let actual = render(&audio, old.clone(), &edits, UNIFORM);
+    let irregular = render(&audio, old, &edits, IRREGULAR);
+    let expected = aligned(&delay_oracle(arriving, false));
+    let fade_at = EDIT + ALIGN;
+    let endpoint = ENDPOINT + ALIGN;
+
+    assert_pcm("compensated callback partitions", 0, &actual, &irregular);
+    assert_pcm(
+        "aligned old control",
+        0,
+        &kept,
+        &aligned(&delay_oracle(|_| 0.0, false)),
+    );
+    assert_pcm(
+        "ordinary install",
+        0,
+        &abrupt,
+        &aligned(&delay_oracle(|f| f32::from(f >= EDIT), false)),
+    );
+    assert!(
+        kept[EDIT..fade_at]
+            .iter()
+            .all(|sample| sample[0].abs() > 0.01)
+    );
+    assert_pcm(
+        "compensated pre-edit PCM",
+        0,
+        &actual[..EDIT],
+        &kept[..EDIT],
+    );
+    assert_pcm(
+        "queued destination PCM",
+        EDIT,
+        &actual[EDIT..fade_at],
+        &expected[EDIT..fade_at],
+    );
+    for frame in [fade_at, endpoint - 1, TAIL_PROBE + ALIGN] {
+        assert_ne!(
+            expected[frame], abrupt[frame],
+            "route history witness at {frame}"
+        );
+    }
+    let late_endpoint = delay_oracle(
+        |frame| {
+            if frame == ENDPOINT {
+                arriving(frame - 1)
+            } else {
+                arriving(frame)
+            }
+        },
+        false,
+    );
+    assert_ne!(expected[endpoint], late_endpoint[ENDPOINT]);
+
+    assert_pcm(
+        "delayed weighted destination histories",
+        fade_at,
+        &actual[fade_at..endpoint],
+        &expected[fade_at..endpoint],
+    );
+    assert_pcm(
+        "delayed destination endpoint and tail",
+        endpoint,
+        &actual[endpoint..],
+        &expected[endpoint..],
+    );
+}
+
+fn limiter_pcm(input: &[Stereo]) -> Vec<Stereo> {
+    let mut limiter = Limiter::new(RATE);
+    for (i, value) in LIMITER_PARAMS.into_iter().enumerate() {
+        limiter.set_param(i as u32, value);
+    }
+    let (mut l, mut r): (Vec<_>, Vec<_>) = input.iter().map(|&[l, r]| (l, r)).unzip();
+    limiter.process(&mut l, &mut r, None, &[]);
+    l.into_iter().zip(r).map(|(l, r)| [l, r]).collect()
+}
+
+#[test]
+fn compensated_controlled_reroute_keeps_the_bystander_limiter_dry_ring_and_ramp() {
+    let bystander: Vec<_> = (0..FRAMES)
+        .map(|f| [0.0625 + f as f32 / 32_768.0, -0.03125 - f as f32 / 65_536.0])
+        .collect();
+    let audio = audio_schedule(&[(1, program()), (4, bystander.clone())]);
+    let setup = |mix: RoutedMix, bypassed| {
+        let bypass = mix
+            .devices
+            .iter()
+            .map(|device| InsertBypass {
+                insert: device.insert,
+                bypassed: device.insert == LIMITER && bypassed,
+            })
+            .collect();
+        MixSetup::Controlled {
+            mix,
+            controls: MixerControls {
+                bypass,
+                ..MixerControls::default()
+            },
+        }
+    };
+    let old = compensated_scene(true);
+    let new = rerouted(&old);
+    assert_equal_arrival_reroute(&old, &new);
+    let initial = setup(old.clone(), false);
+    let toggle = (BYPASS_EDIT, setup(old, true));
+    let kept = render(
+        &audio,
+        initial.clone(),
+        std::slice::from_ref(&toggle),
+        UNIFORM,
+    );
+    let edits = [toggle, (EDIT, setup(new, true))];
+    let actual = render(&audio, initial.clone(), &edits, UNIFORM);
+    let irregular = render(&audio, initial, &edits, IRREGULAR);
+
+    // Run the limiter once, then mix its wet history with independently delayed
+    // dry PCM. The edit is partway through the bystander's bypass ramp.
+    let dry = aligned(&bystander);
+    let wet = limiter_pcm(&bystander);
+    let mut parallel = wet.clone();
+    bypass_history(&dry, &mut parallel, false);
+    let mut empty_dry_ring = dry.clone();
+    empty_dry_ring[EDIT..EDIT + ALIGN].fill([0.0; 2]);
+    let mut cleared = wet;
+    bypass_history(&empty_dry_ring, &mut cleared, false);
+    assert_ne!(parallel[EDIT], cleared[EDIT]);
+    assert_ne!(parallel[EDIT], dry[EDIT]);
+    let mix_with_bystander = |program: Vec<Stereo>| -> Vec<_> {
+        aligned(&program)
+            .into_iter()
+            .zip(&parallel)
+            .map(|(a, &b)| sum(a, b))
+            .collect()
+    };
+    let expected = mix_with_bystander(delay_oracle(arriving, false));
+    assert_pcm(
+        "all-slots-opted-in bypass control",
+        0,
+        &kept,
+        &mix_with_bystander(delay_oracle(|_| 0.0, false)),
+    );
+    assert_pcm("controlled callback partitions", 0, &actual, &irregular);
+    assert_pcm("controlled pre-edit PCM", 0, &actual[..EDIT], &kept[..EDIT]);
+    let bystander_only = (EDIT..EDIT + ALIGN)
+        .filter(|&f| actual[f].map(f32::to_bits) == parallel[f].map(f32::to_bits))
+        .count();
+    println!(
+        "controlled edit at {EDIT}: observed {:?}, queued and bystander {:?}, bystander alone {:?} ({bystander_only}/{ALIGN} queued frames)",
+        actual[EDIT], expected[EDIT], parallel[EDIT]
+    );
+    assert_pcm(
+        "controlled queued destination PCM and bystander dry ring",
+        EDIT,
+        &actual[EDIT..EDIT + ALIGN],
+        &expected[EDIT..EDIT + ALIGN],
+    );
+    assert_pcm(
+        "controlled delayed fade and tail",
+        EDIT + ALIGN,
+        &actual[EDIT + ALIGN..],
+        &expected[EDIT + ALIGN..],
     );
 }
 

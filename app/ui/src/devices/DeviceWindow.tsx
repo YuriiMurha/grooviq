@@ -1,17 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { DeviceScale } from "./deviceScale";
-import { DESIGN_H, DESIGN_W, clampPlacement, containPlacement, fitScale, initialPlacement, type Placement } from "./windowPlacement";
+import { DESIGN_H, DESIGN_W, type DeviceViewport, type Placement } from "./windowPlacement";
+import { moveDevice, useDeviceLocation } from "./windows";
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
-
-function readViewport() {
-  const hintBarHeight = getComputedStyle(document.documentElement).getPropertyValue("--hintbar-h");
-  return {
-    w: window.innerWidth,
-    h: window.innerHeight,
-    reserveBottom: Number.parseFloat(hintBarHeight) || 0,
-  };
-}
 
 interface Props {
   /** The channel's name. */
@@ -20,8 +12,7 @@ interface Props {
   device: string;
   /** The channel's colour, 0..5. */
   color: number;
-  /** The order it was opened in among the open windows (where it first appears). */
-  index: number;
+  channelId: number;
   /** Stacking order: higher is in front. */
   z: number;
   /** Controls in the title bar, after the title. */
@@ -36,27 +27,10 @@ interface Props {
 /** An in-app floating window for a device: laid out at the design size and scaled down to fit,
  * dragged by its title bar, closed with × or Escape. Focus moves in when it opens, Tab stays
  * inside it, and focus goes back to the opener when it closes. */
-export function DeviceWindow({ title, device, color, index, z, toolbar, opener, onClose, onRaise, children }: Props) {
+export function DeviceWindow({ title, device, color, channelId, z, toolbar, opener, onClose, onRaise, children }: Props) {
   const box = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState(readViewport);
-  const scale = fitScale(view.w, view.h, view.reserveBottom);
-  const [place, setPlace] = useState<Placement>(() => initialPlacement(view.w, view.h, scale, index, view.reserveBottom));
-  const drag = useRef<{ x: number; y: number; start: Placement } | null>(null);
-  const shown = clampPlacement(place, view.w, view.h, scale);
-
-  useEffect(() => {
-    const onResize = () => {
-      const nextView = readViewport();
-      const { w, h, reserveBottom } = nextView;
-      // A captured drag's origin belongs to the old viewport. Cancel before moving the
-      // window so subsequent pointer moves cannot restore that stale placement.
-      drag.current = null;
-      setPlace((previous) => containPlacement(previous, w, h, fitScale(w, h, reserveBottom), reserveBottom));
-      setView(nextView);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+  const location = useDeviceLocation(channelId);
+  const drag = useRef<{ x: number; y: number; start: Placement; view: DeviceViewport } | null>(null);
 
   // Focus in on open, back to the opener on close.
   const back = useRef(opener);
@@ -69,6 +43,10 @@ export function DeviceWindow({ title, device, color, index, z, toolbar, opener, 
       if (before?.isConnected) before.focus({ preventScroll: true });
     };
   }, []);
+
+  if (!location) return null;
+  const { view, place } = location;
+  const { scale } = view;
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -96,12 +74,12 @@ export function DeviceWindow({ title, device, color, index, z, toolbar, opener, 
     } catch {
       /* no pointer capture here */
     }
-    drag.current = { x: e.clientX, y: e.clientY, start: shown };
+    drag.current = { x: e.clientX, y: e.clientY, start: place, view };
   };
   const onBarMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    setPlace(clampPlacement({ x: d.start.x + e.clientX - d.x, y: d.start.y + e.clientY - d.y }, view.w, view.h, scale));
+    moveDevice(channelId, { x: d.start.x + e.clientX - d.x, y: d.start.y + e.clientY - d.y }, d.view);
   };
   const endDrag = () => {
     drag.current = null;
@@ -113,8 +91,8 @@ export function DeviceWindow({ title, device, color, index, z, toolbar, opener, 
       className="device-window"
       style={
         {
-          left: shown.x,
-          top: shown.y,
+          left: place.x,
+          top: place.y,
           width: DESIGN_W * scale,
           height: DESIGN_H * scale,
           zIndex: 30 + z,
