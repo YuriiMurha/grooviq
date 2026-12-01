@@ -233,7 +233,11 @@ impl AudioProcessor {
     /// Restarts with `graph`, built for `sample_rate` in a new generation. Only
     /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped, so the
     /// old graph is freed on its thread. The transport keeps playing from the tick it reached.
-    pub(crate) fn restart(&mut self, sample_rate: f32, graph: Box<Graph>) {
+    pub(crate) fn restart(
+        &mut self,
+        sample_rate: f32,
+        graph: Box<Graph>,
+    ) -> Option<crate::mixer::live::RemovalTicket> {
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
         self.stream_generation = self.stream_generation.wrapping_add(1);
@@ -257,6 +261,10 @@ impl AudioProcessor {
         if !self.faulted {
             graph.keep_audio(&self.graph);
         }
+        let removal = self
+            .graph
+            .removal_ticket()
+            .or_else(|| self.unsent.as_ref().and_then(Trash::removal_ticket));
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
@@ -264,11 +272,11 @@ impl AudioProcessor {
         // Leftover frames were rendered at the old rate.
         self.served = BLOCK;
         self.meter_release = meter_release(sample_rate);
+        removal
     }
 
-    /// Takes every queued message out of the queue, in order. Only
-    /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped
-    /// (allocates, and what it returns is freed on the caller's thread).
+    /// Takes every queued message out in order while the caller owns the detached processor.
+    /// Allocates, and the caller requeues or frees the messages on its thread.
     pub(crate) fn take_queued(&mut self) -> Vec<Msg> {
         let mut queued = Vec::with_capacity(self.commands.slots());
         while let Ok(msg) = self.commands.pop() {
@@ -369,6 +377,7 @@ impl AudioProcessor {
                 Err(_payload) => self.fault(),
             }
         }
+        self.retire_insert_removal();
         if self.faulted {
             self.block_l = [0.0; BLOCK];
             self.block_r = [0.0; BLOCK];
@@ -926,6 +935,7 @@ impl AudioProcessor {
     }
 
     fn fault(&mut self) {
+        self.graph.stop_insert_removal();
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
         self.successful_blocks = 0;
@@ -978,6 +988,28 @@ impl AudioProcessor {
         self.retry_trash();
         if self.faulted {
             drop(self.graph.take_faulted_mix());
+        }
+        self.retire_insert_removal();
+    }
+
+    /// Stop and free an exact active owner when the processor stays parked.
+    pub(crate) fn reclaim_parked_insert_removal(
+        &mut self,
+        ticket: crate::mixer::live::RemovalTicket,
+    ) -> bool {
+        if self.graph.removal_ticket() != Some(ticket) {
+            return false;
+        }
+        self.graph.stop_insert_removal();
+        drop(self.graph.take_departed_insert());
+        true
+    }
+
+    fn retire_insert_removal(&mut self) {
+        if self.unsent.is_none()
+            && let Some(owner) = self.graph.take_departed_insert()
+        {
+            self.discard(Trash::InsertRemoval(owner));
         }
     }
 
@@ -1360,8 +1392,65 @@ mod tests {
             )
             .unwrap(),
             changes: Default::default(),
+            removal: None,
             installed_at: None,
         }))
+    }
+
+    #[test]
+    fn insert_removal_parks_in_graph_behind_full_trash_and_unsent() {
+        use crate::mixer::{MixSetup, live};
+        let (mut p, mut commands, mut trash) = processor();
+        let old = tone_mix();
+        let MixSetup::Routed(mut dry) = old.clone() else {
+            unreachable!()
+        };
+        dry.mixer.tracks[0].inserts.clear();
+        dry.devices.clear();
+        let dry = MixSetup::Routed(dry);
+        let memory = Default::default();
+        p.graph.set_initial_mix(
+            live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
+            1,
+        );
+        let changes = live::plan(&old, &dry, SR, &memory).unwrap();
+        let ticket = live::RemovalTicket {
+            generation: 0,
+            revision: 2,
+        };
+        let removal =
+            live::prepare_removal(&old, &dry, &changes, ticket, SR, &memory, || true).unwrap();
+        let msg = Msg::SetMix(Box::new(live::MixInstall {
+            base: 1,
+            generation: 0,
+            revision: 2,
+            live: live::prepare(&dry, SR, std::iter::empty(), &memory).unwrap(),
+            changes,
+            removal,
+            installed_at: None,
+        }));
+        p.discard(Trash::Pattern(Box::default()));
+        assert!(commands.push(msg).is_ok());
+        let mut audio = [0.0; BLOCK * 2];
+        for _ in 0..6 {
+            p.process(&mut audio, 2);
+        }
+        assert!(p.graph.removal_ticket() == Some(ticket));
+        assert!(
+            matches!(p.unsent, Some(Trash::Mix(ref install)) if install.removal_ticket().is_none())
+        );
+        assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
+        p.process(&mut audio, 2);
+        assert!(p.graph.removal_ticket().is_none());
+        assert!(matches!(p.unsent, Some(Trash::InsertRemoval(_))));
+        let receipt = trash.pop().unwrap();
+        assert!(matches!(&receipt, Trash::Mix(m) if m.installed_at.is_some()));
+        assert!(receipt.removal_ticket().is_none());
+        p.process(&mut audio, 2);
+        assert!(p.unsent.is_none());
+        let returned = trash.pop().unwrap();
+        assert!(matches!(returned, Trash::InsertRemoval(_)));
+        assert!(returned.removal_ticket() == Some(ticket));
     }
 
     /// The retired envelope: whether it installed, and whether it carries a mix.

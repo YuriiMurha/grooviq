@@ -13,6 +13,7 @@
 use crate::BLOCK;
 use crate::channel::ChannelNode;
 use crate::insert_meter::InsertCapture;
+use crate::mixer::live::{InsertRemoval, RemovalTicket};
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
@@ -65,6 +66,7 @@ pub(crate) struct Graph {
     /// `None`: LegacyDirect. Otherwise every source is pulled once per block into its keyed
     /// buffer and the prepared mixer renders the master.
     mix: Option<Box<crate::mixer::live::LiveMix>>,
+    insert_removal: Option<Box<InsertRemoval>>,
     /// The controller's revision of the mix this graph runs.
     mix_revision: u64,
     /// Which controller build made this graph; fade routes recorded before it retire with it.
@@ -103,6 +105,7 @@ impl Graph {
             node_l: [0.0; BLOCK],
             node_r: [0.0; BLOCK],
             mix: None,
+            insert_removal: None,
             mix_revision: 0,
             epoch: 0,
         }
@@ -147,11 +150,38 @@ impl Graph {
 
     fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
-            new.adopt(old, &install.changes);
+            new.adopt(old, &install.changes, install.removal.as_deref());
+            if let Some(owner) = &mut install.removal {
+                debug_assert!(self.insert_removal.is_none());
+                std::mem::swap(&mut owner.outgoing, &mut self.mix);
+                std::mem::swap(&mut self.insert_removal, &mut install.removal);
+            }
         }
         std::mem::swap(&mut self.mix, &mut install.live);
         self.mix_revision = install.revision;
         install.installed_at = Some(at);
+    }
+
+    pub(crate) fn removal_ticket(&self) -> Option<RemovalTicket> {
+        self.insert_removal.as_ref().map(|owner| owner.ticket)
+    }
+
+    pub(crate) fn stop_insert_removal(&mut self) {
+        if let Some(owner) = &mut self.insert_removal {
+            owner.stop();
+        }
+    }
+
+    pub(crate) fn take_departed_insert(&mut self) -> Option<Box<InsertRemoval>> {
+        if self
+            .insert_removal
+            .as_ref()
+            .is_some_and(|owner| owner.done())
+        {
+            self.insert_removal.take()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn mixer_kernel(&self) -> Option<&crate::mixer::PreparedMixer> {
@@ -185,6 +215,7 @@ impl Graph {
     /// A routed mix also clears its insert tails (delay lines, reverbs) at once: all sound
     /// off includes what the mixer still rings with. Seek, stop and loops keep the tails.
     pub(crate) fn all_sound_off(&mut self) {
+        self.stop_insert_removal();
         self.tone.switch_off();
         self.synth.fade_out();
         for channel in &mut self.channels {
@@ -651,6 +682,7 @@ impl Graph {
             node_r,
             host,
             mix,
+            insert_removal,
             ..
         } = self;
         let Some(mix) = mix.as_mut() else {
@@ -708,10 +740,14 @@ impl Graph {
             }
         }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
-        match mix
-            .kernel
-            .render_pulled_with_insert(&transport, &mix.sources, l, r, insert)
-        {
+        match mix.kernel.render_pulled_with_removal(
+            &transport,
+            &mix.sources,
+            l,
+            r,
+            insert,
+            insert_removal.as_deref_mut(),
+        ) {
             Ok(report) => (silenced + report.silenced, report.frames as usize == BLOCK),
             Err(_) => {
                 l.fill(0.0);
@@ -875,6 +911,10 @@ impl Ramp {
             };
         }
         self.value
+    }
+
+    pub(crate) fn remaining(&self) -> u32 {
+        self.left
     }
 
     pub(crate) fn done(&self) -> bool {

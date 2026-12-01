@@ -315,6 +315,33 @@ pub(crate) enum Msg {
 }
 
 impl Msg {
+    pub(crate) fn removal_ticket(&self) -> Option<crate::mixer::live::RemovalTicket> {
+        match self {
+            Self::SetMix(install) => install.removal_ticket(),
+            Self::Sources(t) => t.mix.removal_ticket(),
+            Self::ReplaceGraph(graph) => graph.removal_ticket(),
+            _ => None,
+        }
+    }
+
+    /// Strips the fade from an accepted edit that is still queued while no output
+    /// owns the processor. The mix install itself must still run in order.
+    pub(crate) fn cancel_queued_insert_removal(
+        &mut self,
+        ticket: crate::mixer::live::RemovalTicket,
+    ) -> bool {
+        let install = match self {
+            Self::SetMix(install) => install.as_mut(),
+            Self::Sources(transaction) => &mut transaction.mix,
+            _ => return false,
+        };
+        if install.removal_ticket() != Some(ticket) {
+            return false;
+        }
+        drop(install.removal.take());
+        true
+    }
+
     /// Whether applying the message may hand something back through the trash queue: such a
     /// message waits while the processor holds a parked item (it has room for only one).
     /// A plain removal keeps that same ordering fence as a timeline or source removal.
@@ -473,7 +500,20 @@ pub(crate) enum Trash {
     Timeline(Box<TimelineUpdate>),
     Mix(Box<crate::mixer::live::MixInstall>),
     FaultedMix(Box<crate::mixer::live::LiveMix>),
+    InsertRemoval(Box<crate::mixer::live::InsertRemoval>),
     Sources(Box<SourceTransaction>),
+}
+
+impl Trash {
+    pub(crate) fn removal_ticket(&self) -> Option<crate::mixer::live::RemovalTicket> {
+        match self {
+            Self::Graph(graph) => graph.removal_ticket(),
+            Self::Mix(install) => install.removal_ticket(),
+            Self::Sources(t) => t.mix.removal_ticket(),
+            Self::InsertRemoval(owner) => Some(owner.ticket),
+            _ => None,
+        }
+    }
 }
 
 /// One owning source-set transaction (see [`Msg::Sources`]). Built and fully validated on

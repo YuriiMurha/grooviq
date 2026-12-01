@@ -1000,6 +1000,113 @@ mod tests {
     }
 
     #[test]
+    fn refused_output_switch_reclaims_insert_removal_without_callback() {
+        use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert};
+        use crate::{ControlError, EngineState, engine_with};
+
+        struct Endpoints([OutputInfo; 2]);
+        impl OutputBackend for Endpoints {
+            fn outputs(&self) -> Vec<OutputInfo> {
+                self.0.to_vec()
+            }
+
+            fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
+                Ok(info.sample_rate)
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let endpoint = |id: &str, sample_rate| OutputInfo {
+            id: id.into(),
+            name: id.into(),
+            kind: super::super::OutputKind::Headphones,
+            is_default: id == "old",
+            sample_rate,
+        };
+        let old = endpoint("old", 48_000);
+        let new = endpoint("new", 16_000);
+        let kept = crate::controller::restricted_rate_test_mix();
+        let MixSetup::Routed(mut original) = kept.clone() else {
+            unreachable!()
+        };
+        let delay = InsertId(2);
+        original.mixer.tracks[0]
+            .inserts
+            .push(describe_builtin_insert(delay, "delay").unwrap());
+        original.devices.push(InsertDevice {
+            insert: delay,
+            kind: "delay".into(),
+            seed: 0,
+            params: vec![],
+        });
+
+        for active in [false, true] {
+            let (c, p) = engine_with(
+                EngineConfig {
+                    sample_rate: 48_000.0,
+                },
+                EngineState {
+                    mix: MixSetup::Routed(original.clone()),
+                    ..EngineState::default()
+                },
+            );
+            let slot = Arc::new(AudioSlot::new(c.live_shared()));
+            let controller = Arc::new(Mutex::new(c));
+            let shared = Shared {
+                state: Mutex::new(State {
+                    backend: Box::new(Endpoints([old.clone(), new.clone()])),
+                    controller: Arc::clone(&controller),
+                    monitor: OutputMonitor::new(OutputChoice::SystemDefault, true),
+                    processor: Some(p),
+                    open: None,
+                    target: None,
+                    retry: Retry::default(),
+                    owed: false,
+                    reported: HashSet::new(),
+                }),
+                seen: Mutex::default(),
+                requested: Mutex::new(None),
+                guard: AtomicBool::new(true),
+                pending: Mutex::default(),
+                on_event: Mutex::new(Box::new(|_| {})),
+                delivering: Mutex::new(None),
+                slot,
+                quit: AtomicBool::new(false),
+            };
+            let mut state = lock(&shared.state);
+            assert_eq!(state.look(&shared), [OutputEvent::Opened(old.clone())]);
+            assert_eq!(lock(&controller).set_mix(kept.clone()), Ok(1));
+            if active {
+                shared.slot.process(&mut [0.0; BLOCK * 2], 2);
+            }
+            assert_eq!(
+                lock(&controller).set_mix(MixSetup::LegacyDirect),
+                Err(ControlError::Busy)
+            );
+            let frames = lock(&controller).live().frames;
+
+            *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
+            assert!(
+                matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, error }]
+                    if output == &new && error.contains("bitcrusher") && error.contains("16000"))
+            );
+            assert!(state.open.is_none());
+            assert!(shared.slot.claim_control().processor().is_none());
+            {
+                let mut c = lock(&controller);
+                assert_eq!(c.live().frames, frames);
+                assert_eq!((c.mix_revision(), &c.state().mix), (1, &kept));
+                assert_eq!(c.set_mix(MixSetup::LegacyDirect), Ok(2), "active={active}");
+            }
+
+            state.retry.not_before = None;
+            assert_eq!(state.look(&shared), [OutputEvent::Opened(new.clone())]);
+            assert_eq!(lock(&controller).sample_rate(), 16_000.0);
+        }
+    }
+
+    #[test]
     fn mixer_memory_refusal_keeps_the_previous_output_until_retry() {
         struct FakeOutputs(Vec<OutputInfo>);
         impl OutputBackend for FakeOutputs {

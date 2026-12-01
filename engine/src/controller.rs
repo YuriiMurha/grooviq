@@ -7,7 +7,7 @@ use crate::command::{Command, Msg, Trash, rebuilt_queue};
 use crate::graph::{Graph, MAX_LEAVING, ramp_len};
 use crate::insert_meter::{InsertMeter, InsertMeterTarget};
 use crate::live::{LiveShared, LiveSnapshot};
-use crate::mixer::{MASTER, MixerTrackId, memory::MixerMemory};
+use crate::mixer::{MASTER, MixerTrackId, live::RemovalTicket, memory::MixerMemory};
 use crate::mixer_meter::{MIXER_METER_MAX_TRACKS, MeterGraph, MixerMeter};
 use crate::processor::AudioProcessor;
 use crate::record::RecordEvent;
@@ -70,8 +70,8 @@ pub enum ControlError {
     /// The channel's instrument has no such thing (a sample or a sampler parameter for a synth
     /// channel).
     WrongInstrument,
-    /// A removal needs more fade room, or a mix change would displace a fading route.
-    /// Retry once the fades are collected.
+    /// A fade still owns routing state or the last available retirement slot.
+    /// Retry once the fade is reclaimed.
     Busy,
 }
 
@@ -96,7 +96,7 @@ impl std::fmt::Display for ControlError {
             Self::ChannelExists => "a channel with that id exists already",
             Self::TooManyChannels => "the engine holds as many channels as it can",
             Self::WrongInstrument => "the channel's instrument has no such setting",
-            Self::Busy => "a removed channel is still fading out through the mix; try again",
+            Self::Busy => "a removed channel or insert is still fading out through the mix; try again",
         })
     }
 }
@@ -210,6 +210,7 @@ pub struct Controller {
     /// takes a new one), so an install prepared against any other revision is stale.
     mix_revision: u64,
     master_ramp: Option<MasterRamp>,
+    insert_removal: Option<RemovalTicket>,
     /// Counts `reconfigure` calls. Every graph carries the generation it was built in, and the
     /// processor drops a replacement from an earlier one.
     generation: u64,
@@ -266,6 +267,7 @@ impl Controller {
             generation: 0,
             mix_revision: 0,
             master_ramp: None,
+            insert_removal: None,
             fades: Vec::new(),
             graph_epoch: 0,
             record_mark: 0,
@@ -578,6 +580,7 @@ impl Controller {
     /// whole. Returns the new revision.
     pub fn set_mix(&mut self, mix: crate::mixer::MixSetup) -> Result<u64, ControlError> {
         use crate::mixer::live;
+        self.check_insert_removal()?;
         mix.covers(&self.state.channels, &self.state.song)?;
         let aliases = aliases(&mix, &self.instances, &self.fades)?;
         let rate = self.sample_rate;
@@ -585,16 +588,11 @@ impl Controller {
             live::prepare(&mix, rate, aliases, &self.mixer_memory)
         }))
         .map_err(|_| ControlError::BuildFailed)??;
-        let changes = live::plan(&self.state.mix, &mix, rate, &self.mixer_memory)?;
-        let revision = self.mix_revision + 1;
-        self.push(Msg::SetMix(Box::new(live::MixInstall {
-            generation: self.generation,
-            base: self.mix_revision,
-            revision,
-            live: prepared,
-            changes,
-            installed_at: None,
-        })))?;
+        let install = self.prepare_mix_install(&mix, prepared, || true)?;
+        let revision = install.revision;
+        let ticket = install.removal_ticket();
+        self.push(Msg::SetMix(Box::new(install)))?;
+        self.insert_removal = ticket;
         self.mirror_mix(mix, revision);
         Ok(revision)
     }
@@ -611,6 +609,7 @@ impl Controller {
     /// track the song's audio clips use. Returns the new mix revision.
     pub fn set_sources_and_mix(&mut self, edit: SourceEdit) -> Result<u64, ControlError> {
         use crate::mixer::{MASTER, MixSetup, SourceId, live};
+        self.check_insert_removal()?;
         let SourceEdit {
             remove,
             add,
@@ -725,12 +724,28 @@ impl Controller {
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let (adds, prepared) = built;
-        let changes = live::plan(&self.state.mix, &mix, rate, &self.mixer_memory)?;
-        let revision = self.mix_revision + 1;
+        let install = self.prepare_mix_install(&mix, prepared, || {
+            remove.is_empty()
+                && adds.is_empty()
+                && (timeline.is_none()
+                    || (pattern == self.state.pattern
+                        && song == self.state.song
+                        && (bpm, mode, region)
+                            == (
+                                self.state.bpm,
+                                self.state.playback_mode,
+                                self.state.song_loop,
+                            )))
+        })?;
+        let revision = install.revision;
+        let ticket = install.removal_ticket();
+        // Reinstalling an identical timeline would still restart its sequencers
+        // and flag a host discontinuity. Keep it intact during the removal.
+        let replace_timeline = timeline.is_some() && ticket.is_none();
         let transaction = crate::command::SourceTransaction {
             removes: remove,
             adds,
-            timeline: timeline.as_ref().map(|_| {
+            timeline: replace_timeline.then(|| {
                 (
                     Box::new(crate::TimelineUpdate {
                         pattern: Box::new(pattern.clone()),
@@ -744,23 +759,17 @@ impl Controller {
                     self.state.song_loop != region,
                 )
             }),
-            mix: live::MixInstall {
-                generation: self.generation,
-                base: self.mix_revision,
-                revision,
-                live: prepared,
-                changes,
-                installed_at: None,
-            },
+            mix: install,
             applied: false,
         };
         self.push(Msg::Sources(Box::new(transaction)))?;
+        self.insert_removal = ticket;
         // Admitted: only now does the mirror change, all of it.
         self.state.channels = channels;
         self.instances = instances;
         self.next_instance = next;
         self.fades = fades;
-        if timeline.is_some() {
+        if replace_timeline {
             self.state.pattern = pattern;
             self.state.song = song;
             self.state.bpm = bpm;
@@ -772,6 +781,55 @@ impl Controller {
         }
         self.mirror_mix(mix, revision);
         Ok(revision)
+    }
+
+    fn prepare_mix_install(
+        &self,
+        mix: &crate::mixer::MixSetup,
+        live: Option<Box<crate::mixer::live::LiveMix>>,
+        scope_unchanged: impl FnOnce() -> bool,
+    ) -> Result<crate::mixer::live::MixInstall, ControlError> {
+        use crate::mixer::live;
+        let revision = self.mix_revision + 1;
+        let generation = self.generation;
+        let changes = live::plan(&self.state.mix, mix, self.sample_rate, &self.mixer_memory)?;
+        let removal = live::prepare_removal(
+            &self.state.mix,
+            mix,
+            &changes,
+            RemovalTicket {
+                generation,
+                revision,
+            },
+            self.sample_rate,
+            &self.mixer_memory,
+            scope_unchanged,
+        )?;
+        Ok(live::MixInstall {
+            base: self.mix_revision,
+            generation,
+            revision,
+            live,
+            changes,
+            removal,
+            installed_at: None,
+        })
+    }
+
+    fn check_insert_removal(&mut self) -> Result<(), ControlError> {
+        if self.insert_removal.is_some() {
+            self.free_trash();
+        }
+        if self.insert_removal.is_some() {
+            return Err(ControlError::Busy);
+        }
+        Ok(())
+    }
+
+    fn finish_insert_removal(&mut self, ticket: Option<RemovalTicket>) {
+        if self.insert_removal == ticket {
+            self.insert_removal = None;
+        }
     }
 
     fn mirror_mix(&mut self, mix: crate::mixer::MixSetup, revision: u64) {
@@ -1189,8 +1247,31 @@ impl Controller {
         events
     }
 
-    /// Called only while the output coordinator exclusively owns the detached processor.
+    /// Called when the output coordinator is leaving the processor parked.
     pub(crate) fn settle_recovery_stop(&mut self, processor: &mut AudioProcessor) {
+        self.settle_detached_recording_stop(processor);
+        let Some(ticket) = self.insert_removal else {
+            return;
+        };
+        if processor.reclaim_parked_insert_removal(ticket) {
+            self.finish_insert_removal(Some(ticket));
+            return;
+        }
+        // A queued mix still needs to install, but there is no callback to play
+        // its fade. Keep all the admitted commands in their original order.
+        let mut reclaimed = false;
+        for mut msg in processor.take_queued() {
+            reclaimed |= msg.cancel_queued_insert_removal(ticket);
+            let queued = self.commands.push(msg).is_ok();
+            debug_assert!(queued, "the queue was just emptied");
+        }
+        if reclaimed {
+            self.finish_insert_removal(Some(ticket));
+        }
+    }
+
+    /// The caller exclusively owns the processor, including during rate preparation.
+    fn settle_detached_recording_stop(&mut self, processor: &mut AudioProcessor) {
         self.reclaim_detached_trash(processor);
         processor.flush_recording_boundaries();
         if self.stop_owed {
@@ -1244,7 +1325,7 @@ impl Controller {
         let mix = catch_unwind(AssertUnwindSafe(|| self.prepare_replay_mix(rate)))
             .map_err(|_| ReconfigureError::BuildFailed)?
             .map_err(ReconfigureError::MixRefused)?;
-        self.settle_recovery_stop(processor);
+        self.settle_detached_recording_stop(processor);
         // The fresh graph is built from the state every queued message already updated, so a
         // message that only changes the graph would land in it a second time: a channel built
         // for the old rate, a removal of the rebuilt channel, a parameter for a project that
@@ -1263,7 +1344,11 @@ impl Controller {
             return Err(ReconfigureError::BuildFailed);
         };
         self.reset_recovery();
-        for msg in rebuilt_queue(processor.take_queued()) {
+        let queued = processor.take_queued();
+        let queued_removal = queued.iter().find_map(Msg::removal_ticket);
+        let rebuilt = rebuilt_queue(queued);
+        self.finish_insert_removal(queued_removal);
+        for msg in rebuilt {
             let queued = self.commands.push(msg).is_ok();
             debug_assert!(queued, "the queue was just emptied");
         }
@@ -1276,7 +1361,8 @@ impl Controller {
             self.seen_faults = faults;
             self.restart_owed = true;
         }
-        processor.restart(self.sample_rate, graph);
+        let retired_removal = processor.restart(self.sample_rate, graph);
+        self.finish_insert_removal(retired_removal);
         self.master_ramp = None;
         // The old graph, and every channel fading in it, is gone; the queue no longer
         // holds a removal (see `rebuilt_queue`).
@@ -1434,6 +1520,9 @@ impl Controller {
                 Trash::Sources(transaction) => self.observe_mix_install(&transaction.mix),
                 _ => {}
             }
+            let ticket = item.removal_ticket();
+            drop(item);
+            self.finish_insert_removal(ticket);
         }
     }
 
@@ -1532,6 +1621,325 @@ mod tests {
         engine(EngineConfig {
             sample_rate: 48_000.0,
         })
+    }
+
+    fn removal_pair() -> (crate::mixer::MixSetup, crate::mixer::MixSetup) {
+        use crate::mixer::*;
+        let with = restricted_rate_test_mix();
+        let MixSetup::Routed(mut dry) = with.clone() else {
+            unreachable!()
+        };
+        dry.mixer.tracks[0].inserts.clear();
+        dry.devices.clear();
+        (with, MixSetup::Routed(dry))
+    }
+
+    fn set_test_mix(
+        c: &mut Controller,
+        mix: crate::mixer::MixSetup,
+        sources: bool,
+    ) -> Result<u64, ControlError> {
+        if sources {
+            c.set_sources_and_mix(SourceEdit {
+                remove: vec![],
+                add: vec![],
+                timeline: None,
+                mix,
+            })
+        } else {
+            c.set_mix(mix)
+        }
+    }
+
+    #[test]
+    fn insert_removal_gates_both_mix_setters_until_the_exact_owner_returns() {
+        for sources in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            // The old setup and the removal are both due in the same callback.
+            assert_eq!(set_test_mix(&mut c, old.clone(), !sources), Ok(1));
+            assert_eq!(set_test_mix(&mut c, dry, sources), Ok(2));
+            let ticket = c.insert_removal.unwrap();
+            let slots = c.commands.slots();
+            let previous = c.state().clone();
+            for second in [false, true] {
+                assert_eq!(
+                    set_test_mix(&mut c, old.clone(), second),
+                    Err(ControlError::Busy)
+                );
+                assert_eq!(c.commands.slots(), slots);
+                assert_eq!((c.mix_revision(), c.state()), (2, &previous));
+            }
+
+            let mut out = [0.0; crate::BLOCK * 2];
+            p.process(&mut out, 2);
+            c.free_trash(); // Includes the matching install receipt.
+            for foreign in [
+                RemovalTicket {
+                    generation: ticket.generation + 1,
+                    ..ticket
+                },
+                RemovalTicket {
+                    revision: ticket.revision - 1,
+                    ..ticket
+                },
+            ] {
+                c.finish_insert_removal(Some(foreign));
+                assert_eq!(
+                    set_test_mix(&mut c, old.clone(), !sources),
+                    Err(ControlError::Busy)
+                );
+            }
+            for _ in 0..3 {
+                p.process(&mut out, 2);
+            }
+            assert_eq!(set_test_mix(&mut c, old, !sources), Ok(3));
+        }
+    }
+
+    #[test]
+    fn detached_insert_removal_keeps_queued_mix_edits_in_order() {
+        for sources in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            assert_eq!(c.set_mix(old.clone()), Ok(1));
+            assert_eq!(set_test_mix(&mut c, dry.clone(), sources), Ok(2));
+            assert!(c.insert_removal.is_some());
+            c.send(Command::SetTempo { bpm: 137.0 }).unwrap();
+            let frames = c.live().frames;
+
+            c.settle_recovery_stop(&mut p);
+
+            assert_eq!(c.live().frames, frames);
+            assert_eq!(c.mix_revision(), 2);
+            assert_eq!(&c.state().mix, &dry);
+            assert!(c.insert_removal.is_none());
+            assert_eq!(set_test_mix(&mut c, old, !sources), Ok(3));
+            let queued = p.take_queued();
+            assert_eq!(queued.len(), 4);
+            assert!(matches!(&queued[0], Msg::SetMix(install) if install.revision == 1));
+            let install = match &queued[1] {
+                Msg::SetMix(install) if !sources => install,
+                Msg::Sources(transaction) if sources => &transaction.mix,
+                _ => panic!("missing admitted removal mix"),
+            };
+            assert_eq!((install.base, install.revision), (1, 2));
+            assert!(install.removal.is_none());
+            assert!(
+                matches!(&queued[2], Msg::Command { cmd: Command::SetTempo { bpm }, .. } if *bpm == 137.0)
+            );
+            assert!(queued[3].removal_ticket().is_none());
+        }
+    }
+
+    #[test]
+    fn insert_removal_combined_with_timeline_or_source_changes_stays_an_ordinary_install() {
+        for timeline in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, mut dry) = removal_pair();
+            c.set_mix(old.clone()).unwrap();
+            let mut add = vec![];
+            if !timeline {
+                use crate::mixer::*;
+                let MixSetup::Routed(mix) = &mut dry else {
+                    unreachable!()
+                };
+                mix.mixer.sources.push(Source {
+                    id: SourceId::Channel(2),
+                    destination: MASTER,
+                });
+                add.push(ChannelSetup::synth(
+                    ChannelId(2),
+                    vec![],
+                    Default::default(),
+                ));
+            }
+            assert_eq!(
+                c.set_sources_and_mix(SourceEdit {
+                    remove: vec![],
+                    add,
+                    timeline: timeline.then(|| crate::TimelineUpdate {
+                        pattern: Box::default(),
+                        song: Box::default(),
+                        bpm: c.state().bpm + 1.0,
+                        mode: crate::PlaybackMode::Pattern,
+                        region: None,
+                        remove_channel: None,
+                    }),
+                    mix: dry.clone(),
+                }),
+                Ok(2)
+            );
+            assert!(c.insert_removal.is_none());
+            assert_eq!(c.set_mix(dry), Ok(3));
+            p.process(&mut [0.0; crate::BLOCK * 2], 2);
+            assert!(c.commands_drained());
+        }
+    }
+
+    #[test]
+    fn insert_removal_preparation_and_queue_refusal_leave_no_ticket() {
+        for sources in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            assert_eq!(c.set_mix(old.clone()), Ok(1));
+            p.process(&mut [0.0; crate::BLOCK * 2], 2);
+            c.set_mixer_memory_limit(1);
+            assert!(set_test_mix(&mut c, dry.clone(), sources).is_err());
+            assert!(c.insert_removal.is_none());
+            assert_eq!((c.mix_revision(), &c.state().mix), (1, &old));
+
+            c.set_mixer_memory_limit(crate::mixer::Budget::default().memory_bytes);
+            while c.send(Command::Stop).is_ok() {}
+            assert_eq!(
+                set_test_mix(&mut c, dry.clone(), sources),
+                Err(ControlError::Full)
+            );
+            assert!(c.insert_removal.is_none());
+            assert_eq!((c.mix_revision(), &c.state().mix), (1, &old));
+            p.process(&mut [0.0; crate::BLOCK * 2], 2);
+            assert_eq!(set_test_mix(&mut c, dry, sources), Ok(2));
+        }
+    }
+
+    #[test]
+    fn insert_removal_rebuild_reclaims_active_and_queued_owners_only_after_accepting() {
+        for active in [false, true] {
+            let (mut c, mut p) = controller();
+            let (mut old, mut dry) = removal_pair();
+            // Keep a rate-restricted device in both profiles.
+            for setup in [&mut old, &mut dry] {
+                use crate::mixer::*;
+                let MixSetup::Routed(mix) = setup else {
+                    unreachable!()
+                };
+                let insert = InsertId(2);
+                mix.mixer.tracks[0]
+                    .inserts
+                    .push(describe_builtin_insert(insert, "bitcrusher").unwrap());
+                mix.devices.push(InsertDevice {
+                    insert,
+                    kind: "bitcrusher".into(),
+                    seed: 1,
+                    params: vec![],
+                });
+            }
+            assert_eq!(c.set_mix(old.clone()), Ok(1));
+            let mut out = [0.0; crate::BLOCK * 2];
+            p.process(&mut out, 2);
+            assert_eq!(set_test_mix(&mut c, dry.clone(), active), Ok(2));
+            if active {
+                p.process(&mut out, 2);
+            }
+            let slots = c.commands.slots();
+            assert!(matches!(
+                c.try_reconfigure(
+                    &mut p,
+                    EngineConfig {
+                        sample_rate: 16_000.0
+                    }
+                ),
+                Err(ReconfigureError::InsertRate(_))
+            ));
+            assert_eq!(
+                set_test_mix(&mut c, old.clone(), !active),
+                Err(ControlError::Busy)
+            );
+            assert_eq!(c.commands.slots(), slots);
+            c.set_mixer_memory_limit(1);
+            assert!(matches!(
+                c.try_reconfigure(
+                    &mut p,
+                    EngineConfig {
+                        sample_rate: 44_100.0
+                    }
+                ),
+                Err(ReconfigureError::MixRefused(_))
+            ));
+            assert_eq!(
+                set_test_mix(&mut c, old.clone(), !active),
+                Err(ControlError::Busy)
+            );
+            assert_eq!(c.commands.slots(), slots);
+            c.set_mixer_memory_limit(crate::mixer::Budget::default().memory_bytes);
+            c.replay_panics.set(1);
+            assert!(matches!(
+                c.try_reconfigure(
+                    &mut p,
+                    EngineConfig {
+                        sample_rate: 44_100.0
+                    }
+                ),
+                Err(ReconfigureError::BuildFailed)
+            ));
+            assert_eq!(
+                c.live().faults,
+                1,
+                "failed graph construction still faults with a removal outstanding"
+            );
+            assert_eq!(
+                set_test_mix(&mut c, old.clone(), !active),
+                Err(ControlError::Busy)
+            );
+            assert_eq!(c.commands.slots(), slots);
+            assert!(c.reconfigure(
+                &mut p,
+                EngineConfig {
+                    sample_rate: 44_100.0
+                }
+            ));
+            assert_eq!(&c.state().mix, &dry);
+            assert_eq!(set_test_mix(&mut c, old, !active), Ok(3));
+        }
+    }
+
+    #[test]
+    fn insert_removal_replacement_and_all_sound_off_release_the_ticket() {
+        for replace in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            c.set_mix(old.clone()).unwrap();
+            let mut out = [0.0; crate::BLOCK * 2];
+            p.process(&mut out, 2);
+            c.set_mix(dry).unwrap();
+            p.process(&mut out, 2);
+            assert_eq!(c.set_mix(old.clone()), Err(ControlError::Busy));
+            if replace {
+                // Both graphs carry the same mix revision; only the displaced
+                // graph owns the tail.
+                c.queue_restarts(1);
+            } else {
+                c.send(Command::AllSoundOff).unwrap();
+            }
+            p.process(&mut out, 2);
+            assert_eq!(c.set_mix(old), Ok(3));
+            assert_eq!(out, [0.0; crate::BLOCK * 2]);
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn insert_removal_fault_discards_an_active_or_refused_owner() {
+        for active in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            c.set_mix(old.clone()).unwrap();
+            let mut block = [0.0; crate::BLOCK * 2];
+            p.process(&mut block, 2);
+            if active {
+                c.set_mix(dry.clone()).unwrap();
+                p.process(&mut block, 2);
+            }
+            c.send(Command::InjectPanic).unwrap();
+            p.process(&mut block, 2);
+            if !active {
+                c.set_mix(dry).unwrap();
+                p.process(&mut block, 2);
+            }
+            c.free_trash();
+            assert!(c.insert_removal.is_none());
+            assert_eq!(block, [0.0; crate::BLOCK * 2]);
+        }
     }
 
     #[test]
