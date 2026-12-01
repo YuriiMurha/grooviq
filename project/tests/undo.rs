@@ -3,6 +3,7 @@
 //! Nothing is played.
 
 use grooviq_engine::{AudioProcessor, Command, Controller, EngineConfig, RecordEvent, engine};
+use grooviq_project::arrangement_edit::ArrangementEdit;
 use grooviq_project::notes::{NewNote, NotesAck, NotesEdit};
 use grooviq_project::session::{Edit, Recorded, RecordingStopReason, Session, SessionError};
 use grooviq_project::{
@@ -1690,6 +1691,48 @@ fn a_takes_growths_with_different_bars_stay_apart() {
     lengths.push(undo(&mut s).view.pattern.steps);
     lengths.push(redo(&mut s).view.pattern.steps);
     assert_eq!(lengths, vec![32, 16, 32]);
+}
+
+#[test]
+fn an_arrangement_edit_closes_an_open_recording_take() {
+    let (mut session, controller, mut processor, ch, _) = three_notes();
+    session.set_recording(true).unwrap();
+    start_take(&mut session, &controller, &mut processor);
+    let take = 301;
+    inject(&mut session, ch, take, 70, 1);
+    assert_eq!(keys(&session), [60, 62, 64, 70]);
+    let before_edit = notes(&session);
+
+    let stamp = session.arrangement_view();
+    let edit = session
+        .edit_arrangement(
+            stamp.generation,
+            stamp.revision,
+            vec![ArrangementEdit::CreateTrack {
+                name: "New track".into(),
+                color: 0,
+            }],
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(edit.changed);
+    let [track_id] = edit.created_ids.as_slice() else {
+        panic!("expected one new track, got {:?}", edit.created_ids);
+    };
+    assert!(
+        session
+            .project()
+            .arrangement
+            .tracks
+            .iter()
+            .any(|track| { track.id == *track_id && track.name == "New track" })
+    );
+
+    inject(&mut session, ch, take, 71, 2);
+    assert_eq!(keys(&session), [60, 62, 64, 70, 71]);
+
+    undo(&mut session);
+    assert_eq!(notes(&session), before_edit, "undo only the late note");
 }
 
 #[test]
