@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DESIGN_H, DESIGN_W, clampPlacement, containPlacement, fitScale, initialPlacement } from "./windowPlacement";
+import { DESIGN_H, DESIGN_W, clampPlacement, containPlacement, fitScale, initialPlacement, openingPlacement, resizePlacements, type Placement } from "./windowPlacement";
 
 const HINT_BAR_HEIGHT = 32;
 
@@ -47,6 +47,12 @@ describe("device window placement", () => {
     for (const [width, height] of sizes) {
       const scale = fitScale(width, height, HINT_BAR_HEIGHT);
       const placements = [0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT));
+      const stack: Placement[] = [];
+      for (const placement of placements) {
+        const next = openingPlacement(stack, { w: width, h: height, scale, reserveBottom: HINT_BAR_HEIGHT });
+        expect(next, `${width}×${height}`).toEqual(placement);
+        stack.push(next);
+      }
       for (const [i, { x, y }] of placements.entries()) {
         const above = placements.slice(i + 1);
         const hasStrip = above.every((p) => p.y >= y + 4) ||
@@ -120,5 +126,78 @@ describe("resize containment", () => {
   });
   it("anchors impossible fits at the reachable top left", () => {
     expect(containPlacement({ x: 200, y: 200 }, 100, 80, fitScale(100, 80, HINT_BAR_HEIGHT), HINT_BAR_HEIGHT)).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("placement with an existing stack", () => {
+  const view = (w: number, h: number) => ({
+    w, h, reserveBottom: HINT_BAR_HEIGHT, scale: fitScale(w, h, HINT_BAR_HEIGHT),
+  });
+
+  it.each([{ x: 224, y: 148 }, { x: 223, y: 147 }])(
+    "skips a new position that would hide the survivor at ($x, $y)",
+    (survivor) => {
+      expect(openingPlacement([survivor], view(1280, 800))).toEqual({ x: 248, y: 172 });
+    },
+  );
+
+  it("prefers an earlier opening that keeps the existing grab strips reachable", () => {
+    const stack = [{ x: 0, y: 0 }, { x: 5, y: 6 }];
+
+    expect(openingPlacement(stack, view(900, 560))).toEqual({ x: 20, y: 8 });
+  });
+
+  it("uses a free opening slot when no candidate can preserve all grab strips", () => {
+    const stack = [{ x: 10, y: 8 }, { x: 20, y: 8 }];
+
+    expect(stack).not.toContainEqual(openingPlacement(stack, view(900, 560)));
+  });
+
+  it("preserves a reachable origin while reflowing windows that clamp to the same corner", () => {
+    const compact = view(900, 560);
+    const survivor = { x: 2, y: 0 };
+    const placed = resizePlacements([survivor, { x: 224, y: 148 }, { x: 248, y: 172 }], compact);
+    expect(placed[0]).toEqual(survivor);
+    expect(placed[1]).toEqual({ x: 20, y: 8 });
+    expect(placed[2]).not.toEqual(placed[1]);
+    expect(resizePlacements(placed, view(1280, 800))).toEqual(placed);
+    expect(resizePlacements(placed, compact)).toEqual(placed);
+  });
+
+  it("reserves the fitting topmost position before moving a clamped editor", () => {
+    const stack = [{ x: 200, y: 124 }, { x: 384, y: 96 }, { x: 33, y: 12 }];
+    const placed = resizePlacements(stack, view(1180, 720));
+
+    expect([placed[0], placed[2]]).toEqual([stack[0], stack[2]]);
+  });
+
+  it("restores a fitting position after falling back without covering the other grab strips", () => {
+    const stack = [{ x: 47, y: 40 }, { x: 134, y: 98 }, { x: 72, y: 94 }, { x: 182, y: 146 }];
+    const placed = resizePlacements(stack, view(960, 600));
+
+    expect(placed).toEqual([{ x: 47, y: 40 }, { x: 64, y: 40 }, { x: 80, y: 44 }, { x: 80, y: 48 }]);
+  });
+
+  it("keeps all still-reachable positions when there is no resize collision", () => {
+    const stack = [{ x: 10, y: 4 }, { x: 20, y: 8 }, { x: 0, y: 8 }, { x: 10, y: 8 }];
+    expect(resizePlacements(stack, view(900, 560))).toEqual(stack);
+  });
+
+  it("keeps contained fallback positions when the available slots are exhausted", () => {
+    const compact = view(900, 560);
+    const stack = Array.from({ length: 10 }, () => ({ x: 224, y: 148 }));
+    const arranged = resizePlacements(stack, compact);
+    expect(arranged).toHaveLength(stack.length);
+    expect(new Set(arranged.map(({ x, y }) => `${x},${y}`)).size).toBeGreaterThan(1);
+    for (const place of [...arranged, openingPlacement(arranged, compact)]) {
+      expect(place).toEqual(containPlacement(place, compact.w, compact.h, compact.scale, compact.reserveBottom));
+    }
+  });
+
+  it("anchors the stack when the minimum physical size cannot fit", () => {
+    const tiny = view(100, 80);
+    expect(openingPlacement([{ x: 0, y: 0 }], tiny)).toEqual({ x: 0, y: 0 });
+    expect(resizePlacements([{ x: 10, y: 4 }, { x: 20, y: 8 }], tiny))
+      .toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
   });
 });

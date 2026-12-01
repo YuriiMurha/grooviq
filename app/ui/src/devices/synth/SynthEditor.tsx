@@ -18,7 +18,6 @@ interface Props {
   channel: ChannelView;
   active: boolean;
   generation: number;
-  index: number;
   z: number;
   opener: HTMLElement | null;
   onClose: () => void;
@@ -47,7 +46,7 @@ const SUB_GLYPHS = [glyph(0), glyph(3)];
 /** The basic synth's editor, "Wave lab": two oscillators drawn large that morph with their
  * shape, the filter curve, two envelopes with points to drag, the LFO and the voice section;
  * the presets and the volume in the title bar. Every one of the 40 parameters has a control. */
-export function SynthEditor({ generation, active, channel, index, z, opener, onClose, onRaise, onError }: Props) {
+export function SynthEditor({ generation, active, channel, z, opener, onClose, onRaise, onError }: Props) {
   const params = useDeviceParams(channel.id, channel.synth, (id) => synthParam(id).default, onError);
   const v = params.value;
   const automation = useAutomationCreation();
@@ -173,7 +172,7 @@ export function SynthEditor({ generation, active, channel, index, z, opener, onC
       title={channel.name}
       device="Synth"
       color={channel.color}
-      index={index}
+      channelId={channel.id}
       z={z}
       opener={opener}
       onClose={onClose}
