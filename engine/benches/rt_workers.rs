@@ -10,8 +10,16 @@ const JOBS: u32 = 24;
 const WAIT: Duration = Duration::from_millis(100);
 const WAKE_WAIT: Duration = Duration::from_millis(4);
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "support/windows_cold_workers.rs"]
+mod windows_cold_workers;
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        Some("--windows-cold-workers") => {
+            windows_cold_workers::run().expect("Windows cold worker measurements");
+        }
         Some("--wake-latency") => {
             wake_latency("paced", Duration::from_micros(1_333));
             wake_latency("cold", Duration::from_millis(10));
