@@ -53,6 +53,9 @@ async function protectedHover(page: Page, canvas: Locator, point: { x: number; y
 
 test("paints a snapped pattern ghost before one atomic placement and Undo", async ({ app, mock }) => {
   const { canvas, point } = await openPlaylist(app);
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const emptyHint = playlist.locator(".playlist-empty");
+  await expect(emptyHint).toBeVisible();
   const background = await paint(canvas);
   const before = (await mock.calls()).filter(({ cmd }) => arrangementCommands(cmd));
   const source = await sourceFor(app).boundingBox();
@@ -63,10 +66,11 @@ test("paints a snapped pattern ghost before one atomic placement and Undo", asyn
   // WebKit and Chromium can dispatch dragover on the next move after dragenter.
   await app.mouse.move(point.x + 1, point.y);
   await expectGhost(canvas, background);
+  await expect(emptyHint).toBeHidden();
   expect((await mock.calls()).filter(({ cmd }) => arrangementCommands(cmd))).toEqual(before);
 
   await app.mouse.up();
-  const status = app.getByRole("region", { name: "Playlist", exact: true }).getByRole("status");
+  const status = playlist.getByRole("status");
   await expect(status).toHaveText("1 clips");
   const edits = await mock.calls("arrangement_edit");
   expect(edits).toHaveLength(1);
@@ -78,6 +82,7 @@ test("paints a snapped pattern ghost before one atomic placement and Undo", asyn
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await app.keyboard.press("ControlOrMeta+z");
   await expect(status).toHaveText("0 clips");
+  await expect(emptyHint).toBeVisible();
   expect(await mock.eval("m => m.state.project.arrangement.tracks")).toEqual([]);
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
@@ -95,6 +100,7 @@ test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) 
   await expectGhost(canvas, background);
   await canvas.dispatchEvent("dragleave");
   await expectClear();
+  await expect(app.getByRole("region", { name: "Playlist", exact: true }).locator(".playlist-empty")).toBeVisible();
   await hover();
   await expectGhost(canvas, background);
   await app.keyboard.press("Escape");

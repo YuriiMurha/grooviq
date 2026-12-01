@@ -75,6 +75,21 @@ describe("note history", () => {
     expect(historyDragActive()).toBe(false);
   });
 
+  it.each([
+    { source: "touch", pointerType: "touch", isPrimary: true, button: 0, trusted: true },
+    { source: "non-primary mouse", pointerType: "mouse", isPrimary: false, button: 0, trusted: true },
+    { source: "secondary mouse button", pointerType: "mouse", isPrimary: true, button: 2, trusted: true },
+    { source: "scripted drag", pointerType: "mouse", isPrimary: true, button: 0, trusted: false },
+  ])("retires an ordinary pointer cancellation for $source", ({ pointerType, isPrimary, button, trusted }) => {
+    const target = new EventTarget();
+    cleanups.push(trackDrags(target as unknown as Window));
+    target.dispatchEvent(Object.assign(pointer("pointerdown", 1), { pointerType, isPrimary, button }));
+    expect(historyDragActive()).toBe(true);
+    target.dispatchEvent(trusted ? nativeDrag("dragstart") : new Event("dragstart"));
+    target.dispatchEvent(pointer("pointercancel", 1));
+    expect(historyDragActive()).toBe(false);
+  });
+
   it("with_the_roll_closed_the_view_is_adopted_and_a_refusal_shown", async () => {
     const adopted: NotesAck[] = [];
     const failed: unknown[] = [];

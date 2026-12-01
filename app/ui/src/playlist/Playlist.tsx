@@ -82,6 +82,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const [rendererKind, setRendererKind] = useState<string>("Loading display");
   const dropPreview = useRef<RenderClip | null>(null);
   const patternDropPreview = useRef<RenderClip | null>(null);
+  const [patternDropVisible, setPatternDropVisible] = useState(false);
   const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -421,6 +422,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const clearPatternDrop = useCallback(() => {
     if (!patternDropPreview.current) return;
     patternDropPreview.current = null;
+    setPatternDropVisible(false);
     draw.current();
   }, []);
   useLayoutEffect(() => {
@@ -431,8 +433,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", blur);
     return () => {
-      endPatternDrag();
       offEnd();
+      endPatternDrag();
       offTransition();
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", blur);
@@ -466,6 +468,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     if (previous?.startTick === startTick && previous.trackIndex === trackIndex &&
         previous.lengthTicks === barTicks && previous.ink === ink) return;
     patternDropPreview.current = { id: null, kind: "pattern", name: source.name, startTick, trackIndex, lengthTicks: barTicks, ink, muted: false };
+    if (!previous) setPatternDropVisible(true);
     draw.current();
   };
   const drop = (event: DragEvent<HTMLCanvasElement>) => {
@@ -669,6 +672,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
-    {!state.busy && state.media === null && snapshot?.total === 0 && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
+    {!state.busy && state.media === null && snapshot?.total === 0 && !patternDropVisible && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;
 }
