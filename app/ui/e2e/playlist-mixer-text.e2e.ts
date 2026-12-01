@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import type { MixerSnapshot } from "../src/api/mixer";
-import { expect, project, soundsFor, test } from "./fixture";
+import { expect, generatedWav, project, soundsFor, test } from "./fixture";
 
 test.use({ seed: { project: project(["Kick"], { 1: [0, 4, 8, 12] }), files: soundsFor(["Kick"]) } });
 
@@ -37,25 +37,23 @@ async function expectFit(labels: Locator, containerSelector: string) {
   }
 }
 
-async function checkDockBounds(playlist: Locator, maxSelectionOverflow = 0) {
+async function checkDockBounds(playlist: Locator) {
   await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ })).toBeVisible();
   const geometry = await playlist.evaluate((dock) => {
     const dockBox = dock.getBoundingClientRect();
     const bottomOverflow = (box: DOMRect) => Math.max(0, box.bottom - dockBox.bottom);
-    const selection = [...dock.querySelectorAll(".playlist-selection > *")]
+    const selection = [...dock.querySelectorAll(".playlist-selection > :not([hidden])")]
       .map((control) => control.getBoundingClientRect())
       .filter((box) => box.height > 0);
     const status = dock.querySelector(".playlist-status")?.getBoundingClientRect();
-    const cancel = dock.querySelector(".playlist-status > button")?.getBoundingClientRect();
     return {
       dock: dockBox.height,
       lane: dock.querySelector("canvas")?.getBoundingClientRect().height,
       status: status?.height,
       selectionOverflow: Math.max(0, ...selection.map(bottomOverflow)),
-      cancel: cancel && { width: cancel.width, height: cancel.height, overflow: bottomOverflow(cancel) },
     };
   });
-  expect(geometry.selectionOverflow, "selection controls past the dock edge").toBeLessThanOrEqual(maxSelectionOverflow);
+  expect(geometry.selectionOverflow, "selection controls past the dock edge").toBe(0);
   return geometry;
 }
 
@@ -158,48 +156,136 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
       await expect(playlist).toHaveAttribute("aria-busy", "false");
       for (const surface of [loop, seek, canvas]) await expect(surface).toBeEnabled();
 
-      if (viewport.width === 900) {
-        const audio = "/qa/audio/Break.wav";
-        const box = await canvas.boundingBox();
-        if (!box) throw new Error("Playlist canvas unavailable for the generated audio drop");
-        const cancel = status.getByRole("button", { name: "Cancel audio import" });
-        await mock.holdAudioRead(audio);
-        try {
-          await mock.dropAudio(audio, { x: box.x + 60, y: box.y + 32 });
-          await expect(status.getByRole("status")).toHaveText("Importing audio…");
-          await expect(cancel).toBeEnabled();
-          await expect(canvas).toBeDisabled();
-          await expectFit(statusLabels.or(cancel), ".playlist-status");
-          measurements["import status"] = await textSamples(statusLabels.or(cancel));
-          expect(measurements["import status"]).toHaveLength(4);
-          expect((await playlist.boundingBox())?.height).toBe(height);
-          expect((await canvas.boundingBox())?.height).toBeGreaterThanOrEqual(64);
-          // At 900×560 the 10px baseline put the lowest selection control 22.61px
-          // below the dock during import. Preserve the 28px Cancel target and guard
-          // against worsening that existing overlap.
-          bounds.importing = await checkDockBounds(playlist, 22.61);
-          expect(bounds.importing.cancel).toMatchObject({ height: 28, overflow: 0 });
-          await expect(cancel).toBeInViewport({ ratio: 1 });
-          await playlist.screenshot({ path: info.outputPath("playlist-import.png") });
-          await cancel.click();
-          await expect(cancel).toBeDisabled();
-          await expect.poll(async () => (await mock.calls("audio_cancel_ticket")).length).toBe(1);
-        } finally {
-          await mock.releaseAudioRead(audio);
-        }
-        await expect(status.getByRole("status")).toHaveText("Audio import cancelled");
-        await expect(cancel).toHaveCount(0);
-        await expect(canvas).toBeEnabled();
-        await expectFit(statusLabels, ".playlist-status");
-        measurements["cancelled status"] = await textSamples(statusLabels);
-        expect(measurements["cancelled status"]).toHaveLength(3);
-        bounds.cancelled = await checkDockBounds(playlist);
-      }
       expect(await mock.calls("transport_play")).toHaveLength(0);
 
       await info.attach("playlist-text", { body: JSON.stringify({ bounds, measurements }), contentType: "application/json" });
       for (const [name, samples] of Object.entries(measurements)) {
         expect.soft(samples.filter(({ size }) => size < 11), `${name} below 11 CSS px`).toEqual([]);
+      }
+    });
+
+    test.describe("held audio import", () => {
+      const clips = Array.from({ length: 12 }, (_, index) => ({
+        id: index + 3, track: 2, name: "Pattern 1", startTick: index * 960, muted: false,
+        content: { type: "pattern" as const, pattern: 0, offsetTick: 0, lengthTicks: 960 },
+      }));
+      test.use({ seed: { project: project(["Kick"], { 1: [0, 4, 8, 12] }, {
+        nextId: 3 + clips.length,
+        arrangement: { tracks: [{ id: 2, name: "Track 1", color: 0, mute: false }], clips, audioAssets: [], loopRegion: null },
+      }), files: soundsFor(["Kick"]) } });
+
+      for (const count of [1, clips.length]) {
+        test(`contains the status and controls with ${count} selected`, async ({ app, mock }, info) => {
+          await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+          await app.keyboard.press("F5");
+          const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+          const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+          const loop = playlist.getByRole("group", { name: "Playlist loop ruler" });
+          const seek = playlist.getByRole("group", { name: "Playlist seek ruler" });
+          const status = playlist.getByRole("status");
+          const selected = playlist.locator(".playlist-status [aria-live]");
+          const cancel = playlist.getByRole("button", { name: "Cancel audio import", exact: true });
+          const picker = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+          const help = playlist.locator("#playlist-help");
+          const statusLabels = playlist.locator(".playlist-status > span");
+          await expect(playlist).toHaveAttribute("aria-busy", "false");
+          await expect(status).toHaveText("12 clips");
+          await expect(canvas).toBeEnabled();
+          await playlist.getByRole("button", { name: "Select", exact: true }).click();
+          // At the default 192 px per bar, 960 ticks places each clip 48 px apart.
+          await canvas.click({ position: { x: 24, y: 32 } });
+          for (let index = 1; index < count; index++) {
+            await canvas.click({ position: { x: 24 + index * 48, y: 32 }, modifiers: ["Shift"] });
+          }
+          await expect(selected).toHaveText(`${count} selected`);
+          await app.evaluate(() => document.fonts.ready.then(() => true));
+          const height = (await playlist.boundingBox())?.height ?? 0;
+          if (viewport.width === 900) expect(height).toBeCloseTo(208.39, 1);
+          const box = await canvas.boundingBox();
+          if (!box) throw new Error("Playlist canvas unavailable for the generated audio drop");
+
+          const audio = "/qa/audio/Break.wav";
+          await mock.holdAudioRead(audio);
+          try {
+            await mock.dropAudio(audio, { x: box.x + 60, y: box.y + 32 }, generatedWav({ samples: [0, 0, 0, 0] }));
+            await expect(playlist).toHaveAttribute("aria-busy", "true");
+            await expect(status).toHaveText("Importing audio…");
+            await expect(selected).toHaveText(`${count} selected`);
+            for (const surface of [loop, seek, canvas, picker]) await expect(surface).toBeDisabled();
+            await expect(cancel).toBeEnabled();
+            await expect(canvas).toHaveAccessibleDescription((await help.textContent())?.trim() ?? "");
+            await expectFit(statusLabels.or(cancel), ".playlist-status");
+            const samples = await textSamples(statusLabels.or(cancel));
+            expect(samples).toHaveLength(4);
+            for (const { text, size } of samples) expect(size, text).toBeGreaterThanOrEqual(11);
+            expect((await cancel.boundingBox())?.height).toBeGreaterThanOrEqual(28);
+            expect((await playlist.boundingBox())?.height).toBe(height);
+            expect((await canvas.boundingBox())?.height).toBeGreaterThanOrEqual(64);
+            expect((await loop.boundingBox())?.height).toBe(20);
+            expect((await seek.boundingBox())?.height).toBe(18);
+
+            const footer = await playlist.evaluate(dock => {
+              const boundary = dock.getBoundingClientRect();
+              const status = dock.querySelector(".playlist-status");
+              const selection = dock.querySelector(".playlist-selection");
+              if (!selection) throw new Error("Missing Playlist selection row");
+              const controls = [...dock.querySelectorAll(".playlist-status > *, .playlist-selection > :not([hidden])")];
+              return {
+                theme: document.documentElement.dataset.theme,
+                dock: boundary.toJSON(),
+                lane: dock.querySelector("canvas")?.getBoundingClientRect().toJSON(),
+                status: status?.getBoundingClientRect().toJSON(),
+                selection: selection.getBoundingClientRect().toJSON(),
+                controls: controls.map(element => {
+                  const box = element.getBoundingClientRect();
+                  return {
+                    text: element.textContent?.trim(),
+                    box: box.toJSON(),
+                    overflow: Math.max(0, boundary.left - box.left, box.right - boundary.right,
+                      boundary.top - box.top, box.bottom - boundary.bottom),
+                  };
+                }),
+              };
+            });
+            await app.screenshot({ path: info.outputPath("playlist-import.png") });
+            await info.attach("playlist-import-geometry", { body: JSON.stringify(footer), contentType: "application/json" });
+            expect.soft(footer.selection.bottom, "selection row extends past the Playlist dock").toBeLessThanOrEqual(footer.dock.bottom);
+            expect(footer.controls).toHaveLength(9);
+            for (const { text, box, overflow } of footer.controls) {
+              expect(box.width, text).toBeGreaterThan(0);
+              expect(box.height, text).toBeGreaterThan(0);
+              expect.soft(overflow, `"${text}" extends past the Playlist dock`).toBe(0);
+            }
+            const imports = await mock.calls("audio_import");
+            expect(imports).toHaveLength(1);
+            const { ticket } = imports[0].args;
+            expect(typeof ticket === "number" && Number.isSafeInteger(ticket) && ticket > 0).toBe(true);
+            if (count === 1) {
+              // WebKit can leave the previous control focused after a button click.
+              await playlist.getByRole("button", { name: "Select", exact: true }).focus();
+              await cancel.click();
+            } else {
+              await cancel.press("Enter");
+            }
+            await expect(cancel).toBeDisabled();
+            await expect.poll(async () => (await mock.calls("audio_cancel_ticket")).map(({ cmd, args }) => ({ cmd, args })))
+              .toEqual([{ cmd: "audio_cancel_ticket", args: { ticket } }]);
+          } finally {
+            await mock.releaseAudioRead(audio);
+          }
+          await expect(status).toHaveText("Audio import cancelled");
+          await expect(cancel).toHaveCount(0);
+          await expect(playlist).toHaveAttribute("aria-busy", "false");
+          await expect(selected).toHaveText(`${count} selected`);
+          await expect(canvas).toBeEnabled();
+          if (count === 1) await expect(canvas).not.toBeFocused();
+          else await expect(canvas).toBeFocused();
+          await expect(picker).toBeEnabled();
+          await expectFit(statusLabels, ".playlist-status");
+          await checkDockBounds(playlist);
+          expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+          expect(await mock.calls("transport_play")).toHaveLength(0);
+        });
       }
     });
 
