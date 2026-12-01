@@ -38,7 +38,7 @@ export function useLofiActivity({ generation, revision, track, insert }: MixerIn
         }
         if (!force && capture === previous) return;
         previous = capture;
-        const peak = Math.min(1, Math.max(...capture.before, ...capture.after));
+        const peak = Math.max(...capture.before, ...capture.after);
         if (peak === 0) {
           setActivity(IDLE);
           return;

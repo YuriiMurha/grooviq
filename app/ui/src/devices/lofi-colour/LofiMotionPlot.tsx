@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, type CSSProperties } from "react";
 import type { MixerInsertTarget } from "../../api/mixer";
 import { useBoxSize } from "../controls/gesture";
-import { describeNoiseBed, modelMotion, NOISE_INDEX, PLOT_SECONDS, type LofiBank } from "./lofiColourModel";
+import { describeNoiseBed, LOFI_METER_FLOOR_DB, lofiPeakDb, modelMotion, NOISE_INDEX, PLOT_SECONDS, type LofiBank } from "./lofiColourModel";
 import { useLofiActivity, type LofiActivity } from "./useLofiActivity";
 
 const LEFT = 33;
@@ -34,7 +34,7 @@ function MotionPlot({ bank, activity, active = true }: {
   const right = width - 9;
   const ticks = width < 210 ? [0, 1, 2] : [0, 0.5, 1, 1.5, 2];
   const traces = useMemo(() => motionTraces(bank, right, active), [bank, right, active]);
-  const peak = activity?.status === "active" ? activity.peak : null;
+  const peakDb = activity?.status === "active" && activity.peak !== null ? lofiPeakDb(activity.peak) : null;
   const status = !active ? "Insert bypassed" : activity?.status === "active" ? "Live signal"
     : activity?.status === "idle" ? "Live signal idle" : "Live activity unavailable";
   return (
@@ -64,10 +64,11 @@ function MotionPlot({ bank, activity, active = true }: {
           <span>{describeNoiseBed(bank[NOISE_INDEX])} · {Math.round(bank[0] * 100)}% Magnitude</span>
           <div className="lofi-activity">
             <span role="status">{status}</span>
-            {peak !== null && (
+            {peakDb !== null && (
               <span className="lofi-activity-level" role="meter" aria-label="Insert peak activity"
-                aria-valuemin={0} aria-valuemax={1} aria-valuenow={peak}
-                style={{ "--lofi-peak": peak } as CSSProperties} />
+                aria-valuemin={LOFI_METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(peakDb)}
+                aria-valuetext={peakDb === LOFI_METER_FLOOR_DB ? "−60 dBFS or less" : `${Math.round(peakDb)} dBFS`}
+                style={{ "--lofi-peak": (peakDb - LOFI_METER_FLOOR_DB) / -LOFI_METER_FLOOR_DB } as CSSProperties} />
             )}
           </div>
         </div>

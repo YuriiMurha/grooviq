@@ -17,6 +17,11 @@ export const LOFI_PARAMS = [
 export const NOISE_BEDS = ["Vinyl", "Tape", "Hum"] as const;
 export const NOISE_INDEX = 7;
 export const PLOT_SECONDS = 2;
+export const LOFI_METER_FLOOR_DB = -60;
+
+export function lofiPeakDb(peak: number): number {
+  return Math.min(0, Math.max(LOFI_METER_FLOOR_DB, 20 * Math.log10(peak)));
+}
 
 type BankValues<Table> = { readonly [Index in keyof Table]: number };
 export type LofiBank = BankValues<typeof LOFI_PARAMS>;

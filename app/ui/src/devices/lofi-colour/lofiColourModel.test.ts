@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import params from "../../../../../tests/fixtures/effect-params.json";
 import presets from "../../../../../tests/fixtures/effect-presets.json";
 import {
-  LOFI_INIT, LOFI_PARAMS, checkedLofiBank, describeNoiseBed, modelMotion, noiseBedBlend, previewLofiBank,
+  LOFI_INIT, LOFI_PARAMS, checkedLofiBank, describeNoiseBed, lofiPeakDb, modelMotion, noiseBedBlend, previewLofiBank,
 } from "./lofiColourModel";
 
 describe("Lo-fi Colour bank", () => {
@@ -66,5 +66,13 @@ describe("Modeled motion and noise bed", () => {
     const crest = 0.25 / 0.7;
     expect(modelMotion(crest, bank).dip).toBeGreaterThan(0.5);
     expect(modelMotion(crest, bank, false)).toEqual({ wow: 0, dip: 0, bed: 0 });
+  });
+
+  it("uses the mixer's −60 to 0 dBFS peak range", () => {
+    expect(lofiPeakDb(10 ** (-30 / 20))).toBeCloseTo(-30);
+    expect(lofiPeakDb(0.5)).toBeCloseTo(-6.02, 2);
+    expect(lofiPeakDb(0)).toBe(-60);
+    expect(lofiPeakDb(0.0001)).toBe(-60);
+    expect(lofiPeakDb(1.25)).toBe(0);
   });
 });
