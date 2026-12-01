@@ -15,15 +15,6 @@ export function audioClipName(path: string): string {
   return extension > 0 ? basename.slice(0, extension) : basename || "Audio";
 }
 
-export function missingAudioAssets(warnings: readonly string[]): ReadonlySet<number> {
-  const missing = new Set<number>();
-  for (const warning of warnings) {
-    const match = /^Audio asset (\d+) is missing;/.exec(warning);
-    if (match) missing.add(Number(match[1]));
-  }
-  return missing;
-}
-
 /** What to tell the user after a playlist drop settles. A refusal or an unconfirmed readback is
  * reported by the playlist alert, and native may still have applied the first file, so then the
  * notice only covers the files that were never tried. */

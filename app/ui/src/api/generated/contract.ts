@@ -71,7 +71,7 @@ offset: number,
 /**
  * JSON range: 0 through MAX_CLIPS (100,000).
  */
-total: number, clips: Array<ClipSummary>, tracks: Array<PlaylistTrack>, audioAssets: Array<AudioAsset>, loopRegion: LoopRegion | null, playMode: PlayMode, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
+total: number, clips: Array<ClipSummary>, tracks: Array<PlaylistTrack>, audioAssets: Array<AudioAssetView>, loopRegion: LoopRegion | null, playMode: PlayMode, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
 
 export type ArrangementReply = { status: ArrangementStatus,
 /**
@@ -90,6 +90,16 @@ request: number | null, createdIds: Array<number>, changed: boolean, reload: boo
 export type ArrangementStatus = "applied" | "refused";
 
 export type AudioAsset = { id: number, sample: SampleRef, sourceRate: number,
+/**
+ * JSON range: 1 through source_rate × MAX_SAMPLE_SECONDS (at most 230,400,000).
+ */
+sourceFrames: number, originalTempo: number | null, originalKey: ProjectKey | null, };
+
+export type AudioAssetView = {
+/**
+ * True when this session has no decoded buffer for the asset.
+ */
+missing: boolean, id: number, sample: SampleRef, sourceRate: number,
 /**
  * JSON range: 1 through source_rate × MAX_SAMPLE_SECONDS (at most 230,400,000).
  */

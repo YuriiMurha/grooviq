@@ -70,12 +70,21 @@ pub struct ArrangementPage {
     clips: Vec<ClipSummary>,
     tracks: Vec<PlaylistTrack>,
     #[serde(serialize_with = "serialize_json_numbers")]
-    audio_assets: Vec<AudioAsset>,
+    audio_assets: Vec<AudioAssetView>,
     loop_region: Option<LoopRegion>,
     play_mode: PlayMode,
     song_error: Option<String>,
     pending_requests: Vec<MediaRequestId>,
     warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+struct AudioAssetView {
+    #[serde(flatten)]
+    asset: AudioAsset,
+    /// True when this session has no decoded buffer for the asset.
+    missing: bool,
 }
 
 #[derive(Serialize)]
@@ -307,7 +316,14 @@ pub fn arrangement_view(
             .map(ClipSummary::from)
             .collect(),
         tracks: arrangement.tracks.clone(),
-        audio_assets: arrangement.audio_assets.clone(),
+        audio_assets: arrangement
+            .audio_assets
+            .iter()
+            .map(|asset| AudioAssetView {
+                asset: asset.clone(),
+                missing: !s.has_decoded_audio_asset(asset.id),
+            })
+            .collect(),
         loop_region: arrangement.loop_region.clone(),
         play_mode: p.play_mode,
         song_error: s.song_error().map(str::to_owned),
@@ -541,16 +557,19 @@ mod tests {
             total: 1,
             clips: vec![ClipSummary::from(&clip)],
             tracks: vec![],
-            audio_assets: vec![AudioAsset {
-                id: 2,
-                sample: SampleRef {
-                    path: "audio.wav".into(),
-                    file: None,
+            audio_assets: vec![AudioAssetView {
+                asset: AudioAsset {
+                    id: 2,
+                    sample: SampleRef {
+                        path: "audio.wav".into(),
+                        file: None,
+                    },
+                    source_rate: 48_000,
+                    source_frames: 48_000,
+                    original_tempo: Some(0.1),
+                    original_key: None,
                 },
-                source_rate: 48_000,
-                source_frames: 48_000,
-                original_tempo: Some(0.1),
-                original_key: None,
+                missing: false,
             }],
             loop_region: None,
             play_mode: PlayMode::Song,

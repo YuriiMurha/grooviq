@@ -3,7 +3,7 @@ import type { ArrangementPage, AudioContent } from "../../api/arrangement";
 import { projectClips, viewport } from "../viewport";
 import { createWaveformLoader, packWaveforms, visibleWaveforms } from "./waveforms";
 
-const asset = { id: 4, sample: { path: "loop.wav", file: null }, sourceRate: 8000, sourceFrames: 1600, originalTempo: null, originalKey: null };
+const asset = { id: 4, sample: { path: "loop.wav", file: null }, sourceRate: 8000, sourceFrames: 1600, originalTempo: null, originalKey: null, missing: false };
 const content: AudioContent = { type: "audio", asset: 4, sourceStart: 0, sourceEnd: 1600, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 };
 const arrangement: ArrangementPage = { generation: 3, revision: 9, offset: 0, total: 2, audioAssets: [asset],
   tracks: [{ id: 2, name: "Track 1", color: 0, mute: false }, { id: 5, name: "Track 2", color: 1, mute: false }],

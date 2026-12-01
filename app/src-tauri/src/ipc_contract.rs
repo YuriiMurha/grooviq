@@ -148,6 +148,8 @@ fn render(source: &Path) -> Result<String, String> {
     })?;
     // The command carries a bounded JSON string. Export the Rust operations callers encode.
     declarations.reference::<grooviq_project::arrangement_edit::ArrangementEdit>();
+    // AudioAssetView inlines this type. Mock project fixtures still need the saved shape.
+    declarations.reference::<grooviq_project::AudioAsset>();
     let mut events = BTreeMap::new();
     for (name, payload) in crate::events::contract(&mut declarations) {
         if events.insert(name, payload).is_some() {

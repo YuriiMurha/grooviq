@@ -6,7 +6,7 @@
 
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import type {
-  ArrangementEdit, ArrangementReply, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
+  ArrangementEdit, ArrangementReply, AudioAsset, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
   Edit, ExportFormat, ExportRequest, HistoryEffect, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
   PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
@@ -44,7 +44,7 @@ export interface MockProject {
   arrangement?: { tracks: { id: number; name: string; color: number; mute: boolean }[];
     clips: { id: number; track: number; name: string; startTick: number; muted: boolean;
       content: MockClipContent }[];
-    audioAssets: CommandReply<"arrangement_view">["audioAssets"]; loopRegion: LoopRegion | null };
+    audioAssets: AudioAsset[]; loopRegion: LoopRegion | null };
   /** Embedded fixture WAV bytes keyed by asset ID, independent of the original paths. */
   arrangementMedia?: Record<number, number[]>;
   nextId: number;
@@ -1480,8 +1480,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const { points, ...summary } = content;
       return { ...clip, content: { ...clone(summary), pointCount: points.length } };
     });
+    const audioAssets = arrangement.audioAssets.map(asset => ({ ...clone(asset), missing: !audioSources.has(asset.id) }));
     return { generation: s.generation, revision: arrangementRevision, offset, total: arrangement.clips.length,
-      clips, tracks: clone(arrangement.tracks), audioAssets: clone(arrangement.audioAssets), loopRegion: arrangement.loopRegion, playMode: s.project.playMode ?? "pattern",
+      clips, tracks: clone(arrangement.tracks), audioAssets, loopRegion: arrangement.loopRegion, playMode: s.project.playMode ?? "pattern",
       songError: null, pendingRequests: Array.from(pendingMedia.values(), intent => intent.request), warnings: mediaWarnings() };
   };
   const arrangementCurve = ({ generation, revision, clip }: CommandArgs<"arrangement_curve">): CommandReply<"arrangement_curve"> => {
