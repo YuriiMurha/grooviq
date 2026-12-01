@@ -1043,30 +1043,49 @@ class CliTests(unittest.TestCase):
     def test_unattended_merge_does_not_wait_for_a_later_aggregate_result(self):
         self.exercise_aggregate_failure(unattended=True, reported_late=True)
 
-    def test_unavailable_initial_advisory_read_does_not_latch_the_train(self):
+    def test_initial_advisory_get_timeout_stops_before_squash_for_retry(self):
         self.exercise_aggregate_failure(unattended=True, unavailable=E2E_CHECKS_PATH,
-                                        read_error=subprocess.TimeoutExpired("gh", 45))
+                                        read_error=subprocess.TimeoutExpired("gh", 45), retry=True)
+
+    def test_other_initial_advisory_read_failure_still_allows_squash(self):
+        self.exercise_aggregate_failure(unattended=True, unavailable=E2E_CHECKS_PATH,
+                                        read_error=subprocess.CalledProcessError(1, "gh", stderr="HTTP 503"))
 
     def test_unavailable_confirmation_preserves_failure_evidence_without_squash(self):
         for path in (E2E_WORKFLOW_PATH, E2E_JOBS_PATH):
             for error in (subprocess.CalledProcessError(1, "gh", stderr="HTTP 503"),
-                          subprocess.TimeoutExpired("gh", 45)):
+                          subprocess.TimeoutExpired("gh", 45), None):
                 with self.subTest(path=path, error=type(error).__name__):
                     self.exercise_aggregate_failure(unattended=True, holds=True,
                                                     unavailable=path, read_error=error)
 
+    def test_malformed_confirmation_preserves_failure_evidence_without_squash(self):
+        for path, key, record in ((E2E_WORKFLOW_PATH, "workflow_runs", E2E_WORKFLOW),
+                                  (E2E_JOBS_PATH, "jobs", E2E_JOB)):
+            for response in ({"total_count": "1", key: [record]},
+                             {"total_count": 1, key: {}}):
+                with self.subTest(path=path, response=response):
+                    self.exercise_aggregate_failure(unattended=True, holds=True,
+                                                    unavailable=path, read_response=response)
+
+    def test_get_timeout_after_uncertain_squash_reports_unconfirmed_landing(self):
+        self.exercise_aggregate_failure(unattended=True, reported_late=True, squash_timeout=True)
+
     def exercise_aggregate_failure(self, *, unattended, holds=False, reported_late=False,
-                                   unavailable=None, read_error=None):
+                                   unavailable=None, read_error=None, read_response=None,
+                                   retry=False, squash_timeout=False):
         fixture = Repo()
         git = FakeGit(fixture)
         git.batch([10])
         git.active = E2E_BATCH
         writes, batch_reads, aggregate_reads = [], [], []
 
-        def api(_self, path, *, method="GET", body=None, paginate=False):
+        def api(path, method, body):
             if method != "GET":
                 writes.append((method, path))
                 if (method, path) == ("PUT", "pulls/10/merge"):
+                    if squash_timeout:
+                        raise subprocess.TimeoutExpired("gh", 45)
                     return {"merged": True, "sha": fixture.merge(10, body["sha"])}
                 raise AssertionError((method, path))
             if path == "branches/main/protection/required_status_checks":
@@ -1076,6 +1095,8 @@ class CliTests(unittest.TestCase):
             if path.startswith("issues?"):
                 return [[{"number": 10, "pull_request": {}}]]
             if path == "pulls/10":
+                if squash_timeout and writes:
+                    raise subprocess.TimeoutExpired("gh", 45)
                 return fixture.pull(10)
             if path.startswith("commits/"):
                 head = path.split("/")[1]
@@ -1090,32 +1111,38 @@ class CliTests(unittest.TestCase):
                 return [{"check_runs": checks}]
             aggregate_reads.append(path)
             if unavailable == path:
-                raise read_error
+                if read_error is not None:
+                    raise read_error
+                return read_response
             if path == E2E_WORKFLOW_PATH:
                 return {"total_count": 1, "workflow_runs": [E2E_WORKFLOW]}
             if path == E2E_JOBS_PATH:
                 return {"total_count": 1, "jobs": [E2E_JOB]}
             raise AssertionError(path)
 
-        argv = ["merge_train.py", "--order", f"10={sha(10)}"]
-        if unattended:
-            argv.extend(["--agent-deadline", str(time.monotonic() + 60)])
-        with (TemporaryDirectory() as tmp,
-              patch.object(sys, "argv", argv),
-              patch.object(train.Path, "home", return_value=Path(tmp)),
-              patch.object(train.subprocess, "check_output", return_value=tmp),
-              patch.object(train, "Git", return_value=git),
-              patch.object(train.GitHub, "api", api),
-              redirect_stdout(io.StringIO()) as stdout,
-              redirect_stderr(io.StringIO()) as stderr):
-            code = train.main()
+        def run(command, *, input, timeout, **kwargs):
+            self.assertEqual(command[:3], ["gh", "api", "--method"])
+            self.assertEqual(timeout, 45)
+            path = command[4].removeprefix(f"repos/{train.REPO}/")
+            response = api(path, command[3], json.loads(input) if input else None)
+            return subprocess.CompletedProcess(command, 0, "" if response is None else json.dumps(response))
 
-        if holds:
+        with (patch.object(train, "Git", return_value=git),
+              patch.object(train.subprocess, "run", side_effect=run)):
+            code, stdout, stderr = self.run_cli(unattended=unattended)
+
+        if retry:
+            self.assertEqual(code, 81, stderr)
+            self.assertIn("timed out after 45 seconds", stderr)
+            self.assertEqual(writes, [])
+            self.assertEqual(git.writes, [])
+            self.assertEqual(aggregate_reads, [])
+        elif holds:
             self.assertEqual(writes, [])
             self.assertEqual(git.writes, [])
             self.assertEqual(code, 1)
-            self.assertNotIn("Squash attempt", stdout.getvalue())
-            message = stderr.getvalue()
+            self.assertNotIn("Squash attempt", stdout)
+            message = stderr
             for evidence in (E2E_BATCH, E2E_RUN, "aggregate e2e", "archived evidence",
                              "requalify", "infrastructure false alarm", "make merge-train-agent-disable"):
                 self.assertIn(evidence, message)
@@ -1124,13 +1151,93 @@ class CliTests(unittest.TestCase):
                 self.assertNotIn("HTTP 503", message)
                 expected_reads = [E2E_WORKFLOW_PATH, E2E_JOBS_PATH]
                 self.assertEqual(aggregate_reads, expected_reads[:expected_reads.index(unavailable) + 1])
+        elif squash_timeout:
+            self.assertEqual(code, 1, stderr)
+            self.assertEqual(writes, [("PUT", "pulls/10/merge")])
+            self.assertFalse(git.writes)
+            self.assertIn("Attempting GitHub PUT pulls/10/merge", stderr)
+            self.assertIn("Stopped at #10", stderr)
+            self.assertIn("Merged so far: none confirmed. Unconfirmed: #10.", stderr)
+            self.assertIn("Could not verify #10", stdout)
         else:
-            self.assertEqual(code, 0, stderr.getvalue())
+            self.assertEqual(code, 0, stderr)
             self.assertEqual(writes, [("PUT", "pulls/10/merge")])
             self.assertEqual(aggregate_reads, [])
             self.assertEqual(batch_reads, [E2E_CHECKS_PATH] * (2 if unattended else 1))
             if unavailable:
-                self.assertIn(E2E_BATCH, stderr.getvalue())
+                self.assertIn(E2E_BATCH, stderr)
+
+    def test_pull_get_timeout_uses_typed_exit_only_unattended(self):
+        for unattended in (True, False):
+            fixture = Repo()
+            git = FakeGit(fixture)
+            git.batch([10])
+            seen = []
+
+            def run(command, *, timeout, **kwargs):
+                self.assertEqual(command[:4], ["gh", "api", "--method", "GET"])
+                path = command[4].removeprefix(f"repos/{train.REPO}/")
+                seen.append(path)
+                if path == "branches/main/protection/required_status_checks":
+                    response = {"strict": False, "checks": [
+                        {"context": name, "app_id": ACTIONS_APP} for name in REQUIRED
+                    ]}
+                elif path.startswith("issues?"):
+                    response = [[{"number": 10, "pull_request": {}}]]
+                else:
+                    self.assertEqual(path, "pulls/10")
+                    raise subprocess.TimeoutExpired(command, timeout)
+                return subprocess.CompletedProcess(command, 0, json.dumps(response))
+
+            with (self.subTest(unattended=unattended), patch.object(train, "Git", return_value=git),
+                  patch.object(train.subprocess, "run", side_effect=run)):
+                code, stdout, stderr = self.run_cli(unattended=unattended)
+                self.assertEqual(code, 81 if unattended else 1, stderr)
+                self.assertEqual(seen[-1], "pulls/10")
+                self.assertIn("pulls/10", stderr)
+                self.assertIn("timed out after 45 seconds", stderr)
+                self.assertEqual(stdout, "")
+                self.assertEqual(git.writes, [])
+
+    def test_write_transport_timeout_is_generic_but_later_get_keeps_write_evidence(self):
+        repo, git = GitHub(), train.Git(hooks=False)
+        gh = ["gh", "api", "--method"]
+        endpoint = f"repos/{train.REPO}"
+        scenarios = (
+            ("GitHub PUT", lambda: repo.merge(10, sha(10)),
+             [*gh, "PUT", f"{endpoint}/pulls/10/merge", "--input", "-"]),
+            ("GitHub POST", lambda: repo.api("issues/10/comments", method="POST", body={"body": "fixture"}),
+             [*gh, "POST", f"{endpoint}/issues/10/comments", "--input", "-"]),
+            ("GitHub DELETE", lambda: repo.api("issues/10/labels/merge-train", method="DELETE"),
+             [*gh, "DELETE", f"{endpoint}/issues/10/labels/merge-train"]),
+            ("Git push", lambda: git.publish(ACTIVE, BASE),
+             [*git.command, "push", "origin", f"{ACTIVE}:{train.BATCH_REF}",
+              f"--force-with-lease={train.BATCH_REF}:{BASE}"]),
+        )
+        for marker, write, write_command in scenarios:
+            for timeout_after_write in (False, True):
+                with self.subTest(operation=marker, timeout_after_write=timeout_after_write):
+                    commands = [write_command]
+                    if timeout_after_write:
+                        commands.append([*gh, "GET", f"{endpoint}/pulls/10"])
+
+                    def run(command, *, timeout, **kwargs):
+                        self.assertEqual(command, commands.pop(0))
+                        self.assertIn(f"Attempting {marker}", sys.stderr.getvalue())
+                        if not commands:
+                            raise subprocess.TimeoutExpired(command, timeout)
+                        return subprocess.CompletedProcess(command, 0, json.dumps({"merged": True, "sha": ACTIVE}))
+
+                    def perform_tick(*args, **kwargs):
+                        write()
+                        repo.pull(10)
+
+                    with (patch.object(train, "tick", side_effect=perform_tick),
+                          patch.object(train.subprocess, "run", side_effect=run)):
+                        code, _, stderr = self.run_cli()
+                    self.assertEqual(code, 81 if timeout_after_write else 1, stderr)
+                    self.assertFalse(commands)
+                    self.assertIn("timed out", stderr)
 
     def test_make_treats_a_busy_lock_as_success_and_keeps_real_stops_fatal(self):
         with TemporaryDirectory() as tmp:
