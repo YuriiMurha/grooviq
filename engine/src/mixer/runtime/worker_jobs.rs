@@ -281,22 +281,31 @@ pub(crate) enum WorkerRender {
 }
 
 impl LiveWorkerPool {
-    fn config(rate: f32) -> PoolConfig {
+    fn config() -> PoolConfig {
         let config = PoolConfig::default();
         let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         PoolConfig {
             workers: default_worker_count(config.workers, cpus),
-            sample_rate: rate.round() as u32,
             max_frames: BLOCK as u32,
             ..config
         }
     }
 
     pub(crate) fn start(rate: f32) -> Result<(Self, LiveWorkerRunner), ControlError> {
-        // A quarter block is available for worker scheduling and waiting. Callback jobs
-        // and the canonical cancellation fallback still run to completion.
-        let wait = Duration::from_secs_f64(BLOCK as f64 / f64::from(rate) / 4.0);
-        Self::start_inner(Self::config(rate), wait)
+        Self::start_inner(Self::config(), rate)
+    }
+
+    pub(crate) fn start_at_rate(
+        &self,
+        rate: f32,
+    ) -> Result<(Self, LiveWorkerRunner), ControlError> {
+        let (pool, runner) = Self::start_inner(self.config.clone(), rate)?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        let pool = Self {
+            job_hook: self.job_hook,
+            ..pool
+        };
+        Ok((pool, runner))
     }
 
     #[cfg(any(all(test, not(loom)), feature = "test-hooks"))]
@@ -310,18 +319,28 @@ impl LiveWorkerPool {
                 workers: 1,
                 test_normal_priority: true,
                 test_worker_context: worker_context,
-                ..Self::config(rate)
+                ..Self::config()
             },
-            Duration::from_millis(100),
+            rate,
         )?;
         owner.job_hook = Some(job_hook);
         Ok((owner, runner))
     }
 
     fn start_inner(
-        config: PoolConfig,
-        wait: Duration,
+        mut config: PoolConfig,
+        rate: f32,
     ) -> Result<(Self, LiveWorkerRunner), ControlError> {
+        config.sample_rate = rate.round() as u32;
+        // A quarter block is available for worker scheduling and waiting. Callback jobs
+        // and the canonical cancellation fallback still run to completion.
+        let wait = Duration::from_secs_f64(f64::from(config.max_frames) / f64::from(rate) / 4.0);
+        #[cfg(any(test, feature = "test-hooks"))]
+        let wait = if config.test_normal_priority {
+            Duration::from_millis(100)
+        } else {
+            wait
+        };
         let mut pool = WorkerPool::start(config.clone()).map_err(|_| ControlError::BuildFailed)?;
         let runner = pool.take_staged_runner(LIVE_GENERATIONS).unwrap();
         let owner = Arc::new(Mutex::new(pool));

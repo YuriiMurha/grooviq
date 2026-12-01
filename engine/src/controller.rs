@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 /// What [`Controller::check_health`] found since its previous call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthEvent {
-    /// The graph panicked and was rebuilt (by `check_health`, or by `reconfigure` if it came
-    /// first) from the exact controller state; `faults` counts every panic so far.
+    /// The graph faulted and was rebuilt (by `check_health`, or by `reconfigure` if it came
+    /// first) from the exact controller state; `faults` counts graph faults so far.
     Restarted { faults: u32 },
     /// Automatic recovery exhausted its budget; explicit load or reconfigure can retry.
     Stopped { faults: u32 },
@@ -1171,7 +1171,7 @@ impl Controller {
         self.sample_rate
     }
 
-    /// Frees graphs the processor replaced, restarts the graph after a panic and reports what
+    /// Frees graphs the processor replaced, restarts a faulted graph and reports what
     /// happened since the previous call. Call it every 250 ms from a control thread.
     pub fn check_health(&mut self) -> Vec<HealthEvent> {
         self.check_health_at(Instant::now())
@@ -1338,8 +1338,9 @@ impl Controller {
         self.reclaim_detached_trash(processor);
         // A refusal to prepare the mixer at the new rate leaves the running graph and its
         // histories alone, including queued updates. Build the rest only after admission.
-        let (mut workers, runner) = if self.workers.is_some() {
-            let (workers, runner) = crate::mixer::live::LiveWorkerPool::start(rate)
+        let (mut workers, runner) = if let Some(current) = &self.workers {
+            let (workers, runner) = current
+                .start_at_rate(rate)
                 .map_err(ReconfigureError::MixRefused)?;
             (Some(workers), Some(runner))
         } else {
