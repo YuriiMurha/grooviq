@@ -32,6 +32,10 @@
   .playlist-tools { gap: 4px; }
   .playlist-snap { display: none; }
   .playlist-status { flex-wrap: wrap; gap: 4px; line-height: 14px; }
+  /* Let the help wrap before Cancel takes a row from the selection controls. */
+  .playlist-status:has(> button) { flex-wrap: nowrap; align-items: center; padding-block: 0; }
+  .playlist-status:has(> button) > :not(#playlist-help) { flex: none; }
+  .playlist-status:has(> button) + .playlist-selection { padding-bottom: 4px; }
 }
 
 .playlist-ruler { touch-action: none; cursor: ew-resize; user-select: none; }
