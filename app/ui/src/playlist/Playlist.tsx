@@ -659,7 +659,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
         label="Selected playlist clip"
         options={clipOptions}
         value={pickerValue}
-        placeholder="None"
+        placeholder={selectedIds.length > 1 ? "Multiple clips" : "None"}
         disabled={state.busy || state.media !== null}
         onCommit={id => {
           cancel();
