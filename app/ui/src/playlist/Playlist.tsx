@@ -74,7 +74,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const loopActive = useRef<{ gesture: LoopGesture; pointerId: number; stamp: ArrangementStamp } | null>(null);
   const seekRuler = useRef<HTMLDivElement>(null);
   const seekActive = useRef<GestureGuard | null>(null);
-  const seekPreview = useRef<number | null>(null);
+  const seekPreview = useRef<{ tick: number } | null>(null);
   const seekPlayhead = useRef<HTMLDivElement>(null);
   const [previewIndex, setPreviewIndex] = useState(-1);
   const [sliceGuide, setSliceGuide] = useState<{ tick: number; trackIndex: number } | null>(null);
@@ -150,7 +150,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     let frame: number;
     let previousX: number | undefined;
     const drawPlayhead = () => {
-      const tick = seekPreview.current ?? rulerPosition.current;
+      const tick = seekPreview.current?.tick ?? rulerPosition.current;
       const x = tick === null ? -4 : (tick - view.scrollTick) * view.tickWidth;
       if (x !== previousX) {
         element.style.transform = `translateX(${x}px)`;
@@ -476,7 +476,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       cancel();
       return;
     }
-    seekPreview.current = seekTarget(tickAtRuler(event), quantum);
+    seekPreview.current = { tick: seekTarget(tickAtRuler(event), quantum) };
   };
   const seekMove = (event: PointerEvent<HTMLDivElement>, release = false) => {
     const owned = seekActive.current;
@@ -488,12 +488,20 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       cancel();
       return;
     }
-    const tick = seekTarget(tickAtRuler(event), quantum);
-    seekPreview.current = tick;
-    if (release) {
-      cancel();
-      void seek(owned.stamp, tick);
+    const position = { tick: seekTarget(tickAtRuler(event), quantum) };
+    if (!release) {
+      seekPreview.current = position;
+      return;
     }
+    cancel();
+    seekPreview.current = position;
+    void seek(owned.stamp, position.tick).finally(() => {
+      if (seekPreview.current === position) seekPreview.current = null;
+    });
+  };
+  const seekCaptureLost = (event: PointerEvent<HTMLDivElement>) => {
+    // Pointerup ends capture before the native seek settles.
+    if (seekActive.current?.pointerId === event.pointerId) cancel();
   };
   const seekKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
@@ -556,7 +564,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       aria-description="Click or drag to seek. Home seeks to zero; arrow keys seek one snap from the live position."
       data-hint="Click or drag to set the playhead. Home seeks to zero; arrow keys move one snap."
       onPointerDown={seekDown} onPointerMove={event => seekMove(event)} onPointerUp={event => seekMove(event, true)}
-      onPointerCancel={cancel} onLostPointerCapture={cancel} onKeyDown={seekKey}>
+      onPointerCancel={cancel} onLostPointerCapture={seekCaptureLost} onKeyDown={seekKey}>
       <span className="playlist-seek-label" aria-hidden="true">Seek</span>
       <div ref={seekPlayhead} className="playlist-seek-playhead" aria-hidden="true" />
     </div>
