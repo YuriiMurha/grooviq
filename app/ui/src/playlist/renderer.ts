@@ -218,12 +218,13 @@ function gpu(canvas: HTMLCanvasElement): PlaylistRenderer | null {
       if (scene.drop) drawPreview(scene.drop);
     },
     dispose() {
-      // React can replay the renderer effect on the same canvas in development.
       gl.useProgram(null);
       gl.deleteVertexArray(vao);
       for (const buffer of [vertices, instances, previewBuffer, membership, waveforms]) gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
       gl.deleteProgram(grid);
+      // StrictMode can replay this effect on the same connected canvas.
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }
