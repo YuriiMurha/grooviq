@@ -1,3 +1,8 @@
+.playlist:has(.automation-dock) .playlist-scroll {
+  /* Keep the track spacer out of the Playlist's intrinsic height. */
+  contain: size;
+}
+
 .automation-dock {
   display: grid;
   gap: 6px;
