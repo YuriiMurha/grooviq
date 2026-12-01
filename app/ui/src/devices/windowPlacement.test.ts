@@ -141,6 +141,12 @@ describe("placement with an existing stack", () => {
     },
   );
 
+  it("prefers an earlier opening that keeps the existing grab strips reachable", () => {
+    const stack = [{ x: 0, y: 0 }, { x: 5, y: 6 }];
+
+    expect(openingPlacement(stack, view(900, 560))).toEqual({ x: 20, y: 8 });
+  });
+
   it("uses a free opening slot when no candidate can preserve all grab strips", () => {
     const stack = [{ x: 10, y: 8 }, { x: 20, y: 8 }];
 
@@ -165,11 +171,11 @@ describe("placement with an existing stack", () => {
     expect([placed[0], placed[2]]).toEqual([stack[0], stack[2]]);
   });
 
-  it("restores a fitting position after falling back to the cascade", () => {
+  it("restores a fitting position after falling back without covering the other grab strips", () => {
     const stack = [{ x: 47, y: 40 }, { x: 134, y: 98 }, { x: 72, y: 94 }, { x: 182, y: 146 }];
     const placed = resizePlacements(stack, view(960, 600));
 
-    expect(placed[0]).toEqual(stack[0]);
+    expect(placed).toEqual([{ x: 47, y: 40 }, { x: 64, y: 40 }, { x: 80, y: 44 }, { x: 80, y: 48 }]);
   });
 
   it("keeps all still-reachable positions when there is no resize collision", () => {
