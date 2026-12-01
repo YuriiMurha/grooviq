@@ -31,17 +31,20 @@ jobs:
           [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ &&
              "$REVIEWED_SHA" == "$GITHUB_SHA" && "$REVIEWED_SHA" == "$GITHUB_WORKFLOW_SHA" &&
              "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 ]]
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - name: Give the unchanged dependency graph a new cache key
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test -z "$(git status --porcelain)"
+          # Checkout's temporary Git configuration does not carry into this container step.
+          source_sha=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
+          status=$(git -c safe.directory="$GITHUB_WORKSPACE" status --porcelain)
+          test "$source_sha" = "$SOURCE_SHA"
+          test -z "$status"
           printf '\n' >> app/ui/package-lock.json
-          echo 'e6a2298064c5a6037dab93e0253f42137009b3d6882c735381f1b6b9a166f1c0  app/ui/package-lock.json' | sha256sum --check
+          echo 'e6a2298064c5a6037dab93e0253f42137009b3d6882c735381f1b6b9a166f1c0  app/ui/package-lock.json' | sha256sum -c -
       - uses: ./.github/actions/setup-ui-node
         timeout-minutes: 1
       - run: npm ci
