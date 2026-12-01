@@ -244,6 +244,56 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
     expect(await mock.calls("project_save_as")).toEqual([]);
   });
 
+  test("Space immediately after the close prompt opens goes to Save, not Mute", async ({ app, mock }) => {
+    await mock.eval("(m) => m.queueDialog(null)");
+    await makeDirty(mock, app);
+    await mock.eval("(m) => m.requestClose()");
+    const dialog = app.getByRole("dialog", { name: "Save changes?" });
+    await expect(dialog).toBeVisible();
+    await app.keyboard.down("Space");
+    try {
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeFocused();
+    } finally {
+      await app.keyboard.up("Space");
+    }
+    await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
+    expect((await mock.view()).channels[0].mute).toBe(true);
+    expect(await mock.calls("transport_play")).toHaveLength(0);
+    expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
+  });
+
+  test("closing the top prompt leaves the project inert until the last modal closes", async ({ app, mock }) => {
+    await makeDirty(mock, app);
+    const mute = app.locator('button[aria-label="Mute Kick"]');
+    await mute.focus();
+    const bounds = await mute.boundingBox();
+    if (!bounds) throw new Error("Mute Kick is outside the viewport");
+    await app.keyboard.press("ControlOrMeta+r");
+    const exportDialog = app.getByRole("dialog", { name: "Export WAV" });
+    const exportButton = exportDialog.getByRole("button", { name: "Export…", exact: true });
+    await expect(exportButton).toBeFocused();
+
+    await mock.eval("(m) => m.requestClose()");
+    const confirm = app.getByRole("dialog", { name: "Save changes?" });
+    await expect(confirm.getByRole("button", { name: "Save", exact: true })).toBeFocused();
+    await app.keyboard.press("Shift+Tab");
+    await expect(confirm.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+    await app.keyboard.press("Tab");
+    await expect(confirm.getByRole("button", { name: "Save", exact: true })).toBeFocused();
+    await app.keyboard.press("Escape");
+    await expect(confirm).toBeHidden();
+    await expect(exportButton).toBeFocused();
+
+    await app.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    expect((await mock.view()).channels[0].mute).toBe(true);
+    await mute.evaluate((button: HTMLButtonElement) => button.focus());
+    await expect(mute).not.toBeFocused();
+    await expect(exportDialog).toBeVisible();
+    await app.keyboard.press("Escape");
+    await expect(exportDialog).toBeHidden();
+    await expect(mute).toBeFocused();
+  });
+
   test("Save asks where for an untitled project, saves, then quits", async ({ app, mock }) => {
     await makeDirty(mock, app);
     await mock.eval("(m) => m.queueDialog('/qa/projects/Closing')");
@@ -276,6 +326,8 @@ test.describe("recovery (check 8, the UI's part)", () => {
     const dialog = app.getByRole("dialog", { name: "Restore your project?" });
     await expect(dialog).toBeVisible();
     await app.screenshot({ path: info.outputPath("restore.png") });
+    await app.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
     // Keyboard path: Restore has focus, and Space presses it rather than starting playback.
     await expect(dialog.getByRole("button", { name: "Restore" })).toBeFocused();
     await app.keyboard.press("Space");
@@ -333,6 +385,8 @@ test.describe("export (check 13)", () => {
       await mock.eval("(m) => m.queueDialog('/qa/out/beat.wav')");
       await dialog.getByRole("button", { name: "Export…" }).click();
       await expect.poll(async () => Number(await dialog.getByRole("progressbar").getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+      await app.keyboard.press("Escape");
+      await expect(dialog.getByRole("progressbar")).toBeVisible();
       await dialog.getByRole("button", { name: "Cancel export" }).click();
       await expect.poll(() => mock.calls("project_export_cancel")).toHaveLength(1);
       await mock.eval("(m) => m.releaseExport()");

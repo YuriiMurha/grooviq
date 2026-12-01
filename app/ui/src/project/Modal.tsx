@@ -1,7 +1,15 @@
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 const FOCUSABLE =
   "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+type OpenModal = { dialog: HTMLDialogElement; restoreFocus: HTMLElement | null };
+const openModals: OpenModal[] = [];
+
+function focusFirst(dialog: HTMLDialogElement) {
+  const first = dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog.querySelector<HTMLElement>(FOCUSABLE);
+  first?.focus();
+}
 
 interface Props {
   title: string;
@@ -13,22 +21,43 @@ interface Props {
 /** A modal dialog: it takes focus (the element marked `data-autofocus`, else the first control),
  * keeps Tab inside, gives focus back when it closes, and Escape dismisses it if it can be. */
 export function Modal({ title, onDismiss, children }: Props) {
-  const box = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    const root = box.current;
-    const first =
-      root?.querySelector<HTMLElement>("[data-autofocus]") ?? root?.querySelector<HTMLElement>(FOCUSABLE);
-    first?.focus();
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    if (!dialog) return;
+    const entry = {
+      dialog,
+      restoreFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    };
+    dialog.showModal();
+    openModals.push(entry);
+    focusFirst(dialog);
     return () => {
-      if (before?.isConnected) before.focus();
+      const index = openModals.indexOf(entry);
+      const above = openModals[index + 1];
+      // An overlapping dialog may outlive the one containing its original focus target.
+      if (above && dialog.contains(above.restoreFocus)) above.restoreFocus = entry.restoreFocus;
+      openModals.splice(index, 1);
+      dialog.close();
+      if (!above && entry.restoreFocus?.isConnected && document.activeElement !== entry.restoreFocus) {
+        entry.restoreFocus.focus();
+      }
     };
   }, []);
 
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    // Export can replace the focused button when its options, progress or result changes.
+    if (dialog && openModals.at(-1)?.dialog === dialog && !dialog.contains(document.activeElement)) {
+      focusFirst(dialog);
+    }
+  });
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key === "Escape" && onDismiss) {
+      e.preventDefault();
       e.stopPropagation();
       onDismiss();
     } else if (e.key === "Tab" && box.current) {
@@ -47,18 +76,19 @@ export function Modal({ title, onDismiss, children }: Props) {
   };
 
   return (
-    <div className="modal-backdrop">
-      <div
-        ref={box}
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
-      >
+    <dialog
+      ref={box}
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      onKeyDown={onKeyDown}
+      onCancel={(event) => event.preventDefault()}
+    >
+      <div className="modal">
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>
-    </div>
+    </dialog>
   );
 }

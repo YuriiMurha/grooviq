@@ -1205,10 +1205,25 @@ input[type="checkbox"] {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-overlay);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  color: inherit;
+  background: var(--overlay-scrim);
+}
+
+.modal-backdrop[open] {
   display: grid;
   place-items: center;
-  background: var(--overlay-scrim);
+}
+
+.modal-backdrop::backdrop {
+  background: transparent;
 }
 
 .modal {
