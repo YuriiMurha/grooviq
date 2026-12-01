@@ -53,13 +53,16 @@ export function Fixture() {
     <main className="fixture">
       <FattenerEditor
         trackName="Bass"
-        detail={detail}
-        pending={held || reading}
         sampleRate={48000}
-        onCommitBank={(params) => write({ params, preset: null })}
-        onApplyPreset={(preset) => {
-          const params = presets.get(preset);
-          if (params) write({ params, preset });
+        editor={{
+          detail,
+          pending: held || reading,
+          setParams: (params) => write({ params, preset: null }),
+          applyPreset: (preset) => {
+            const params = presets.get(preset);
+            return params ? write({ params, preset }) : Promise.resolve(false);
+          },
+          close: () => {},
         }}
         onActiveChange={(active) => write({ active })}
       />

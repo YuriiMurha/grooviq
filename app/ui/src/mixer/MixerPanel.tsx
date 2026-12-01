@@ -21,7 +21,7 @@ export type MixerPanelProps = Readonly<{
   latestLive?: RefObject<LiveFrame | null>;
   meters?: MeterSource;
   clearClip?: (nodeId: string) => void;
-  renderInsertEditor?: (editor: MixerPanelInsertEditor) => ReactNode;
+  renderInsertEditor?: (editor: MixerPanelInsertEditor, trackName: string) => ReactNode;
 }>;
 
 type SourceRouting = NonNullable<ReturnType<typeof useMixerHost>["routing"]>;
@@ -78,13 +78,15 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 /** Production mixer surface. Mount under ProjectContext. */
 export function MixerPanel({ focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
   const { props, routing, error, pending, insert, refresh } = useMixerHost({ latestLive, meters, clearClip });
-  const editor = insert?.detail && renderInsertEditor?.({
+  const ownerTrack = props && insert && (props.master.id === insert.nodeId
+    ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
+  const editor = ownerTrack && insert?.detail && renderInsertEditor?.({
     detail: insert.detail,
     pending: insert.pending,
     setParams: insert.setParams,
     applyPreset: insert.applyPreset,
     close: insert.close,
-  });
+  }, ownerTrack.name);
   const insertEditor = insert && (
     <section key={insert.slotId} className="mx-panel-insert" aria-label="Insert editor">
       <div className="mx-panel-actions">
