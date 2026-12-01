@@ -1,0 +1,136 @@
+.bitcrusher-editor {
+  --crusher-output: var(--play);
+  --crusher-hold: var(--warn);
+  --kc: var(--crusher-output);
+}
+
+.bitcrusher-shaping {
+  --kc: var(--dev-osc1);
+}
+
+.bitcrusher-plot {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.bitcrusher-plot svg {
+  display: block;
+  width: 100%;
+  height: 132px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.bitcrusher-grid line {
+  stroke: var(--line-soft);
+}
+
+.bitcrusher-grid text {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bitcrusher-input { color: var(--muted); }
+.bitcrusher-held { color: var(--crusher-hold); }
+.bitcrusher-output { color: var(--crusher-output); }
+
+.bitcrusher-plot path {
+  fill: none;
+  stroke: currentColor;
+  vector-effect: non-scaling-stroke;
+}
+
+.bitcrusher-plot path.bitcrusher-input {
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.bitcrusher-plot path.bitcrusher-held {
+  stroke-width: 1.3;
+  stroke-dasharray: 1 2;
+}
+
+.bitcrusher-plot path.bitcrusher-output {
+  stroke-width: 1.5;
+}
+
+.bitcrusher-plot figcaption,
+.bitcrusher-activity,
+.bitcrusher-unavailable {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bitcrusher-plot figcaption {
+  display: grid;
+  gap: 4px;
+}
+
+.bitcrusher-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.bitcrusher-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bitcrusher-legend > span::before {
+  content: "";
+  width: 10px;
+  border-top: 2px solid currentColor;
+}
+
+.bitcrusher-legend > .bitcrusher-input::before { border-top-style: dashed; }
+.bitcrusher-legend > .bitcrusher-held::before { border-top-style: dotted; }
+
+.bitcrusher-activity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.bitcrusher-activity::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.bitcrusher-activity[data-active="true"]::before {
+  background: var(--ok);
+}
+
+.bitcrusher-knobs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.bitcrusher-knobs .dctl {
+  grid-template-rows: auto minmax(2.4em, auto) auto;
+  align-items: center;
+}
+
+.bitcrusher-knobs .dk-label {
+  white-space: normal;
+  text-align: center;
+}
+
+.bitcrusher-editor :is(.dctl, .bitcrusher-reset)[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.bitcrusher-unavailable {
+  margin: 0;
+}
