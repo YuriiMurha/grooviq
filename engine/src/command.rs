@@ -324,6 +324,24 @@ impl Msg {
         }
     }
 
+    /// Strips the fade from an accepted edit that is still queued while no output
+    /// owns the processor. The mix install itself must still run in order.
+    pub(crate) fn cancel_queued_insert_removal(
+        &mut self,
+        ticket: crate::mixer::live::RemovalTicket,
+    ) -> bool {
+        let install = match self {
+            Self::SetMix(install) => install.as_mut(),
+            Self::Sources(transaction) => &mut transaction.mix,
+            _ => return false,
+        };
+        if install.removal_ticket() != Some(ticket) {
+            return false;
+        }
+        drop(install.removal.take());
+        true
+    }
+
     /// Whether applying the message may hand something back through the trash queue: such a
     /// message waits while the processor holds a parked item (it has room for only one).
     /// A plain removal keeps that same ordering fence as a timeline or source removal.

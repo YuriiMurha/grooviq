@@ -1247,8 +1247,31 @@ impl Controller {
         events
     }
 
-    /// Called only while the output coordinator exclusively owns the detached processor.
+    /// Called when the output coordinator is leaving the processor parked.
     pub(crate) fn settle_recovery_stop(&mut self, processor: &mut AudioProcessor) {
+        self.settle_detached_recording_stop(processor);
+        let Some(ticket) = self.insert_removal else {
+            return;
+        };
+        if processor.reclaim_parked_insert_removal(ticket) {
+            self.finish_insert_removal(Some(ticket));
+            return;
+        }
+        // A queued mix still needs to install, but there is no callback to play
+        // its fade. Keep all the admitted commands in their original order.
+        let mut reclaimed = false;
+        for mut msg in processor.take_queued() {
+            reclaimed |= msg.cancel_queued_insert_removal(ticket);
+            let queued = self.commands.push(msg).is_ok();
+            debug_assert!(queued, "the queue was just emptied");
+        }
+        if reclaimed {
+            self.finish_insert_removal(Some(ticket));
+        }
+    }
+
+    /// The caller exclusively owns the processor, including during rate preparation.
+    fn settle_detached_recording_stop(&mut self, processor: &mut AudioProcessor) {
         self.reclaim_detached_trash(processor);
         processor.flush_recording_boundaries();
         if self.stop_owed {
@@ -1302,7 +1325,7 @@ impl Controller {
         let mix = catch_unwind(AssertUnwindSafe(|| self.prepare_replay_mix(rate)))
             .map_err(|_| ReconfigureError::BuildFailed)?
             .map_err(ReconfigureError::MixRefused)?;
-        self.settle_recovery_stop(processor);
+        self.settle_detached_recording_stop(processor);
         // The fresh graph is built from the state every queued message already updated, so a
         // message that only changes the graph would land in it a second time: a channel built
         // for the old rate, a removal of the rebuilt channel, a parameter for a project that
@@ -1317,7 +1340,7 @@ impl Controller {
         let Ok(graph) = self.try_replay_with_mix(mix) else {
             self.sample_rate = old_rate;
             self.generation -= 1;
-            processor.stop_after_failed_rebuild(self.insert_removal.is_some());
+            processor.stop_after_failed_rebuild();
             return Err(ReconfigureError::BuildFailed);
         };
         self.reset_recovery();
@@ -1675,6 +1698,41 @@ mod tests {
     }
 
     #[test]
+    fn detached_insert_removal_keeps_queued_mix_edits_in_order() {
+        for sources in [false, true] {
+            let (mut c, mut p) = controller();
+            let (old, dry) = removal_pair();
+            assert_eq!(c.set_mix(old.clone()), Ok(1));
+            assert_eq!(set_test_mix(&mut c, dry.clone(), sources), Ok(2));
+            assert!(c.insert_removal.is_some());
+            c.send(Command::SetTempo { bpm: 137.0 }).unwrap();
+            let frames = c.live().frames;
+
+            c.settle_recovery_stop(&mut p);
+
+            assert_eq!(c.live().frames, frames);
+            assert_eq!(c.mix_revision(), 2);
+            assert_eq!(&c.state().mix, &dry);
+            assert!(c.insert_removal.is_none());
+            assert_eq!(set_test_mix(&mut c, old, !sources), Ok(3));
+            let queued = p.take_queued();
+            assert_eq!(queued.len(), 4);
+            assert!(matches!(&queued[0], Msg::SetMix(install) if install.revision == 1));
+            let install = match &queued[1] {
+                Msg::SetMix(install) if !sources => install,
+                Msg::Sources(transaction) if sources => &transaction.mix,
+                _ => panic!("missing admitted removal mix"),
+            };
+            assert_eq!((install.base, install.revision), (1, 2));
+            assert!(install.removal.is_none());
+            assert!(
+                matches!(&queued[2], Msg::Command { cmd: Command::SetTempo { bpm }, .. } if *bpm == 137.0)
+            );
+            assert!(queued[3].removal_ticket().is_none());
+        }
+    }
+
+    #[test]
     fn insert_removal_combined_with_timeline_or_source_changes_stays_an_ordinary_install() {
         for timeline in [false, true] {
             let (mut c, mut p) = controller();
@@ -1816,8 +1874,8 @@ mod tests {
             ));
             assert_eq!(
                 c.live().faults,
-                0,
-                "building a new rate did not fault the running graph"
+                1,
+                "failed graph construction still faults with a removal outstanding"
             );
             assert_eq!(
                 set_test_mix(&mut c, old.clone(), !active),

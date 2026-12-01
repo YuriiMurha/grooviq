@@ -275,9 +275,8 @@ impl AudioProcessor {
         removal
     }
 
-    /// Takes every queued message out of the queue, in order. Only
-    /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped
-    /// (allocates, and what it returns is freed on the caller's thread).
+    /// Takes every queued message out in order while the caller owns the detached processor.
+    /// Allocates, and the caller requeues or frees the messages on its thread.
     pub(crate) fn take_queued(&mut self) -> Vec<Msg> {
         let mut queued = Vec::with_capacity(self.commands.slots());
         while let Ok(msg) = self.commands.pop() {
@@ -927,12 +926,7 @@ impl AudioProcessor {
         );
     }
 
-    pub(crate) fn stop_after_failed_rebuild(&mut self, removal_pending: bool) {
-        // A failed candidate never took ownership of the transition. A healthy
-        // graph can still finish it at its original rate.
-        if removal_pending && !self.faulted {
-            return;
-        }
+    pub(crate) fn stop_after_failed_rebuild(&mut self) {
         self.fault();
         self.live.publish_recovery(self.faults, 0);
         self.live
@@ -996,6 +990,19 @@ impl AudioProcessor {
             drop(self.graph.take_faulted_mix());
         }
         self.retire_insert_removal();
+    }
+
+    /// Stop and free an exact active owner when the processor stays parked.
+    pub(crate) fn reclaim_parked_insert_removal(
+        &mut self,
+        ticket: crate::mixer::live::RemovalTicket,
+    ) -> bool {
+        if self.graph.removal_ticket() != Some(ticket) {
+            return false;
+        }
+        self.graph.stop_insert_removal();
+        drop(self.graph.take_departed_insert());
+        true
     }
 
     fn retire_insert_removal(&mut self) {
