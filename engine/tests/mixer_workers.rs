@@ -229,7 +229,7 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
                 gain_db: -12.0,
             })
             .unwrap();
-        for block in expected.chunks_exact_mut(BLOCK * 2) {
+        for block in expected.as_chunks_mut::<{ BLOCK * 2 }>().0 {
             WITNESS.before_chunk();
             processor.process(block, 2);
         }
@@ -245,7 +245,7 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
         "the initial pool ran jobs inside the worker context"
     );
     a.process(&mut expected, 2);
-    for block in actual.chunks_exact_mut(BLOCK * 2) {
+    for block in actual.as_chunks_mut::<{ BLOCK * 2 }>().0 {
         WITNESS.before_chunk();
         b.process(block, 2);
     }
