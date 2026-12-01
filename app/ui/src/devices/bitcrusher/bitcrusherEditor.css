@@ -117,11 +117,12 @@
 }
 
 .bitcrusher-knobs .dctl {
-  grid-template-rows: auto minmax(2.4em, auto) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(2.4em, auto) minmax(2.4em, auto);
   align-items: center;
 }
 
-.bitcrusher-knobs .dk-label {
+.bitcrusher-knobs :is(.dk-label, .dk-value) {
   white-space: normal;
   text-align: center;
 }
