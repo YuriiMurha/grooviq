@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
-import { dropNotice, missingAudioAssets } from "./audio/media";
+import { dropNotice } from "./audio/media";
 import { createWaveformLoader, packWaveforms, visibleWaveforms } from "./audio/waveforms";
 import { AudioEditGesture, type AudioEditInput } from "./audio/editGesture";
 import { AutomationPointEditor } from "./automation/AutomationPointEditor";
@@ -107,10 +107,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
     clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [snapshot, selected, sourceId]);
   const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedAutomation : null);
-  const missingAssets = useMemo(() => missingAudioAssets(snapshot?.warnings ?? []), [snapshot]);
+  const missingAssets = useMemo(() => new Set(snapshot?.audioAssets.filter(asset => asset.missing).map(asset => asset.id)), [snapshot]);
   const selectedAudio = selectedClip?.content.type === "audio" ? { ...selectedClip, content: selectedClip.content } : null;
   const selectedAsset = selectedAudio ? audioAssets.get(selectedAudio.content.asset) : null;
-  const missingAsset = selectedAsset && missingAssets.has(selectedAsset.id) ? selectedAsset.id : null;
+  const missingAsset = selectedAsset?.missing ? selectedAsset.id : null;
   const selectedIndex = useMemo(() => selected === null ? -1 : clips.findIndex(clip => clip.id === selected), [clips, selected]);
   const cancel = useCallback(() => {
     if (dropPreview.current) { dropPreview.current = null; draw.current(); }

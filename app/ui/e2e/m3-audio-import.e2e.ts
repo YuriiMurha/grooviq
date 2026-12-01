@@ -278,15 +278,8 @@ const clip = { id: 5, track: 2, name: "Stored audio", startTick: 960, muted: fal
   content: { type: "audio" as const, asset: 4, sourceStart: 0, sourceEnd: sourceFrames, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } };
 const storedArrangement = { tracks, clips: [clip], audioAssets: [asset], loopRegion: null };
 
-test("relinking to the same path refetches the cached waveform", async ({ app, mock }) => {
-  const { playlist, point } = await openPlaylist(app, mock);
-  const { generation, revision } = await arrangement(app);
-  await mock.dropAudio(audio, point, bytes);
-  await expect.poll(() => edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
-  const before = await arrangement(app);
-  // Report the existing source as missing for one refresh, keeping its sample reference
-  // and the previously loaded waveform bucket so that relink must invalidate the cache.
-  await app.evaluate(() => {
+async function overrideNextAudioView(app: Page, warnings: string[], missing?: boolean) {
+  await app.evaluate(({ warnings, missing }) => {
     const shell = (window as unknown as { __TAURI_INTERNALS__: {
       invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
     } }).__TAURI_INTERNALS__;
@@ -295,12 +288,31 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
       if (command !== "arrangement_view") return invoke(command, args);
       shell.invoke = invoke;
       const page = await invoke(command, args) as ArrangementPage;
-      return { ...page, warnings: ["Audio asset 4 is missing; relink it to hear its clips."] };
+      const audioAssets = missing === undefined ? page.audioAssets : page.audioAssets.map(asset => ({ ...asset, missing }));
+      return { ...page, audioAssets, warnings };
     };
-  });
+  }, { warnings, missing });
+}
+
+test("relinking to the same path refetches the cached waveform", async ({ app, mock }) => {
+  const { playlist, canvas, point } = await openPlaylist(app, mock);
+  const { generation, revision } = await arrangement(app);
+  const peaks = [{ x: 56, y: 39 }, { x: 56, y: 43 }];
+  await mock.dropAudio(audio, point, bytes);
+  await expect.poll(() => edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
+  await expect.poll(async () => {
+    const [above, inside] = await pixelsAt(app, canvas, peaks);
+    return above?.join(",") === inside?.join(",");
+  }).toBe(false);
+  const rendered = await pixelsAt(app, canvas, peaks);
+  const before = await arrangement(app);
+  // Keep the sample reference and cached waveform bucket while the view reports the source missing.
+  await overrideNextAudioView(app, [], true);
   await playlist.getByRole("button", { name: "Refresh playlist" }).click();
   const relink = playlist.getByRole("button", { name: "Relink missing audio" });
   await expect(relink).toBeEnabled();
+  await expect.poll(() => pixelsAt(app, canvas, peaks)).not.toEqual(rendered);
+  expect(await edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
   await mock.registerAudio(audio, generatedWav({ rate: sourceRate, samples: Array.from({ length: sourceFrames }, () => [0, 0] as const) }));
   await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
   await relink.click();
@@ -318,9 +330,12 @@ test.describe("a missing audio asset", () => {
   test("relinks the selected asset and fetches its waveform", async ({ app, mock }) => {
     const { playlist } = await openPlaylist(app, mock);
     const before = await arrangement(app);
-    expect(before.warnings).toEqual(["Audio asset 4 is missing; relink it to hear its clips."]);
+    expect(before.audioAssets).toMatchObject([{ id: asset.id, sample: { path: asset.sample.path }, missing: true }]);
     await clipPicker(playlist).click();
     await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    await expect(playlist.getByRole("button", { name: "Relink missing audio" })).toBeEnabled();
+    await displayedFrames(app);
+    expect(await edits(mock)).toEqual([]);
     await mock.registerAudio(audio, bytes);
     await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
     const relink = playlist.getByRole("button", { name: "Relink missing audio" });
@@ -330,12 +345,33 @@ test.describe("a missing audio asset", () => {
       call("audio_relink", { generation: before.generation, revision: before.revision, asset: 4, path: audio }),
       waveform(before.generation, 4, 1),
     ]);
-    expect(await arrangement(app)).toMatchObject({ warnings: [], audioAssets: [{ ...asset, sample: { path: "Break.Take.2.wav", file: null } }] });
+    expect(await arrangement(app)).toMatchObject({ warnings: [], audioAssets: [{ ...asset, missing: false, sample: { path: "Break.Take.2.wav", file: null } }] });
     await displayedFrames(app);
     expect(await edits(mock)).toEqual([
       call("audio_relink", { generation: before.generation, revision: before.revision, asset: 4, path: audio }),
       waveform(before.generation, 4, 1),
     ]);
+  });
+});
+
+test.describe("a decoded asset with different source geometry", () => {
+  const mismatchedBytes = generatedWav({ rate: sourceRate * 2, samples: Array.from({ length: sourceFrames }, () => [-8192, 8192] as const) });
+  test.use({ seed: { project: { ...scene, nextId: 6, arrangement: storedArrangement, arrangementMedia: { 4: mismatchedBytes } }, files: soundsFor(["Kick"]) } });
+
+  test("renders its waveform even when a warning says the asset is missing", async ({ app, mock }) => {
+    const before = await arrangement(app);
+    expect(before.audioAssets).toEqual([{ ...asset, missing: false }]);
+    expect(before.warnings).toEqual([expect.stringContaining("decoded geometry differs")]);
+    await overrideNextAudioView(app, ["Audio asset 4 is missing; relink it to hear its clips."]);
+    const { playlist, canvas } = await openPlaylist(app, mock);
+    await clipPicker(playlist).click();
+    await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    await expect(playlist.getByRole("button", { name: "Relink missing audio" })).toHaveCount(0);
+    await expect.poll(() => edits(mock)).toEqual([waveform(before.generation, 4, 1)]);
+    await expect.poll(async () => {
+      const [above, inside] = await pixelsAt(app, canvas, [{ x: 56, y: 39 }, { x: 56, y: 43 }]);
+      return above?.join(",") === inside?.join(",");
+    }).toBe(false);
   });
 });
 

@@ -28,7 +28,7 @@ function densePage(): ArrangementPage {
   return {
     generation: 7, revision: 2, offset: 0, total: clips.length, clips,
     tracks: Array.from({ length: TRACKS }, (_, row) => ({ id: trackId(row), name: `Track ${row + 1}`, color: row % 6, mute: false })),
-    audioAssets: [{ id: 30_001, sourceRate: 48_000, sourceFrames: 48_000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null }],
+    audioAssets: [{ id: 30_001, sourceRate: 48_000, sourceFrames: 48_000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null, missing: false }],
     loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [],
   };
 }
