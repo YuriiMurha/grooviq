@@ -75,11 +75,7 @@ jobs:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `tauri-build` needs the built UI (`frontendDist`) to compile the app crate.
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/ui/package-lock.json
+      - uses: ./.github/actions/setup-ui-node
       - run: npm ci
         working-directory: app/ui
       - run: npm run build
@@ -173,11 +169,7 @@ jobs:
         working-directory: app/ui
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/ui/package-lock.json
+      - uses: ./.github/actions/setup-ui-node
       - name: Verify runner Make for safety tests
         timeout-minutes: 1
         run: |
@@ -248,12 +240,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         timeout-minutes: 1
-      - uses: actions/setup-node@v5
+      - uses: ./.github/actions/setup-ui-node
         timeout-minutes: 1
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/ui/package-lock.json
       - run: npm ci
         timeout-minutes: 2
       # Leave room for diagnostics; container initialization also uses the job budget.
