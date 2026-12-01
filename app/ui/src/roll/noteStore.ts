@@ -22,6 +22,8 @@ export class NoteStore {
   revision = 0;
   /** Bumped by every change to the notes or the selection: what the renderer rebuilds on. */
   version = 0;
+  /** Note data and identities, independent of selection. */
+  notesVersion = 0;
   count = 0;
 
   ids = new Float64Array(0);
@@ -32,6 +34,17 @@ export class NoteStore {
   keys = new Uint8Array(0);
   slides = new Uint8Array(0);
   selected = new Uint8Array(0);
+
+  private listeners = new Set<() => void>();
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
 
   private slotOf = new Map<number, number>();
   /** Slots, grouped by key and sorted by tick inside each key: key k is order[start[k]..start[k + 1]). */
@@ -75,6 +88,8 @@ export class NoteStore {
     this.slotOf.delete(from);
     this.slotOf.set(to, slot);
     this.ids[slot] = to;
+    this.notesVersion++;
+    this.notify();
   }
 
   get(id: number): WireNote | undefined {
@@ -156,6 +171,7 @@ export class NoteStore {
       if (slot !== undefined) this.selected[slot] = 1;
     }
     this.version++;
+    this.notify();
   }
 
   isSelected(id: number) {
@@ -258,6 +274,8 @@ export class NoteStore {
     }
     for (let p = 0; p < n; p++) this.order[p] = this.sortKeys[p] % INDEX_SPAN;
     this.version++;
+    this.notesVersion++;
+    this.notify();
   }
 }
 

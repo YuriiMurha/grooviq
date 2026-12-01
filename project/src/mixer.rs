@@ -195,6 +195,27 @@ pub struct Sidechain {
     pub to: u32,
     #[serde(default)]
     pub tap: Tap,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+
+/// The identity of one detector feed, independent of its mute state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidechainKey {
+    pub from: u32,
+    /// The insert's id.
+    pub to: u32,
+    pub tap: Tap,
+}
+
+impl Sidechain {
+    pub fn key(&self) -> SidechainKey {
+        SidechainKey {
+            from: self.from,
+            to: self.to,
+            tap: self.tap,
+        }
+    }
 }
 
 /// An explicit destination for one source.
@@ -270,10 +291,6 @@ pub enum MixerError {
     IdentityRouted,
     /// An id counter is used up.
     IdsUsedUp(&'static str),
-    /// The runtime cannot apply this track's mute or solo state.
-    UnsupportedTrackControls(u32),
-    /// The runtime cannot bypass this insert.
-    UnsupportedBypass(u32),
     /// The runtime cannot prepare this insert with a supported declaration.
     UnsupportedInsert(u32),
 }
@@ -305,14 +322,6 @@ impl fmt::Display for MixerError {
             ),
             Self::IdentityRouted => write!(f, "Mixer: routed mode without any routing."),
             Self::IdsUsedUp(what) => write!(f, "Mixer: no {what} ids are left."),
-            Self::UnsupportedTrackControls(id) => write!(
-                f,
-                "Mixer: track {id} uses mute or solo, which the runtime does not support yet."
-            ),
-            Self::UnsupportedBypass(id) => write!(
-                f,
-                "Mixer: insert {id} uses bypass, which the runtime does not support yet."
-            ),
             Self::UnsupportedInsert(id) => write!(f, "Mixer: insert {id} cannot be prepared."),
         }
     }

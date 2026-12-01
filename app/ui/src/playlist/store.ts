@@ -349,6 +349,8 @@ export class PlaylistController {
     if (captured.generation !== origin.generation || !this.current(origin, epoch)) return Promise.resolve({ status: "stale" });
     const batch = structuredClone(operations);
     const unique = batch.length === 1 && batch[0].kind === "makeUnique" ? batch[0] : null;
+    const patternUnique = unique !== null &&
+      this.value.snapshot.clips.some(clip => clip.id === unique.clip && clip.content.type === "pattern") ? unique : null;
     // run() registers this unsaved intent synchronously before the first await or native I/O.
     return this.work.run(async (): Promise<PlaylistResult> => {
       this.set({ ...this.value, busy: true, message: null, cancelledMedia: null });
@@ -387,7 +389,7 @@ export class PlaylistController {
           applied = true;
           try {
             // Save waits for this ticket, including the source switch after an accepted clone.
-            const selection = unique ? await this.selectUniqueSource(unique.clip, reply, current) : null;
+            const selection = patternUnique ? await this.selectUniqueSource(patternUnique.clip, reply, current) : null;
             const { snapshot } = await this.observe(current);
             if (snapshot.generation !== captured.generation || snapshot.revision < reply.revision) throw new Error("Playlist acknowledgement is not yet observable");
             const view = await this.adapter.readProject();
@@ -399,7 +401,7 @@ export class PlaylistController {
             this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
             return { status: "applied", reply };
           } catch (error) {
-            if (!unique || !current()) throw error;
+            if (!patternUnique || !current()) throw error;
             // The clone already committed. Let its explicit readback resolve the obligation
             // instead of recording a second, unrelated refusal in the shared command queue.
             const message = messageOf(error);
@@ -418,6 +420,6 @@ export class PlaylistController {
         if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
       }
     }, result => result.status === "applied" || result.status === "cancelled" ||
-      (unique !== null && result.status === "unpublished" && result.native === "applied"));
+      (patternUnique !== null && result.status === "unpublished" && result.native === "applied"));
   };
 }

@@ -26,6 +26,7 @@ import { extent, hitClip, projectClips, viewport, type RenderClip } from "./view
 import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, toggleSelection, togglesSelection, type ClipGroupInput, type GroupPreview } from "./groupGesture";
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
+import { visibleClipLabels } from "./visibleClipLabels";
 import "./playlist.css";
 
 type Props = Readonly<{ rulerPosition: { readonly current: number | null }; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
@@ -48,7 +49,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     ? selectedState.ids.filter(id => liveIds.has(id)) : [], [selectedState, snapshot, liveIds]);
   const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
   const actionClips = useMemo(() => selectedClips(snapshot?.clips ?? [], selection), [snapshot, selection]);
-  const setAutomationSelection = useAutomationCreation()?.setSelection;
+  const automation = useAutomationCreation();
+  const setAutomationSelection = automation?.setSelection;
   useLayoutEffect(() => {
     if (!setAutomationSelection || !snapshot) return;
     setAutomationSelection({
@@ -101,6 +103,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const selectedAutomation = selectedClip?.content.type === "automation" ? { ...selectedClip, content: selectedClip.content } : null;
   const automationCurve = useAutomationCurve(snapshot, selectedAutomation?.id ?? null, selectedAutomation?.content.pointCount ?? null);
   const selectedPattern = selectedClip?.content.type === "pattern" ? selectedClip : null;
+  const sourceId = selectedAutomation?.content.sourceId;
+  const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
+    clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [snapshot, selected, sourceId]);
+  const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedAutomation : null);
   const missingAssets = useMemo(() => missingAudioAssets(snapshot?.warnings ?? []), [snapshot]);
   const selectedAudio = selectedClip?.content.type === "audio" ? { ...selectedClip, content: selectedClip.content } : null;
   const selectedAsset = selectedAudio ? audioAssets.get(selectedAudio.content.asset) : null;
@@ -287,12 +293,18 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
   const selectedAction = async (action: ClipAction | "makeUnique") => {
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
     const operations: Parameters<typeof mutate>[1] = action === "makeUnique"
-      ? selectedPattern ? [{ kind: "makeUnique", clip: selectedPattern.id }] : []
+      ? makeUniqueClip ? [{ kind: "makeUnique", clip: makeUniqueClip.id }] : []
       : buildClipAction(action, actionClips, audioAssets, bpm);
     if (!operations.length) return;
+    let still;
+    if (action === "makeUnique" && makeUniqueClip?.content.type === "automation") {
+      const guard = automation?.captureEditGuard(snapshot);
+      if (!guard || guard === "devicePending") return;
+      still = guard;
+    }
     // A key action during a held preview owns that input: its later release sends nothing.
     cancel();
-    const result = await mutate({ generation: snapshot.generation, revision: snapshot.revision }, operations);
+    const result = await mutate(snapshot, operations, still);
     if (result.status !== "applied") return;
     if (action === "duplicate" && result.reply.createdIds.length) {
       setSelected(current => current === selectedState ? {
@@ -509,33 +521,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
     void commit(snapshot, [{ kind: "setLoop", region }], false);
   };
   const shownLoop = loopPreview ?? snapshot?.loopRegion;
-  const visibleLabels = useMemo(() => {
-    const labels: RenderClip[] = [];
-    const single = preview;
-    const include = (clip: RenderClip, offset?: GroupPreview) => {
-      if (labels.length >= 1024) return;
-      const startTick = clip.startTick + (offset?.deltaTicks ?? 0);
-      const trackIndex = clip.trackIndex + (offset?.deltaTracks ?? 0);
-      const x = (startTick - view.scrollTick) * view.tickWidth;
-      const y = (trackIndex - view.scrollTrack) * view.rowHeight + 18;
-      if (x < view.width && x + Math.max(1, clip.lengthTicks * view.tickWidth) > 0 && y < view.height && y + 42 > 0) {
-        labels.push(offset ? { ...clip, id: offset.kind === "copy" ? null : clip.id, startTick, trackIndex } : clip);
-      }
-    };
-    for (let index = 0; index < clips.length && labels.length < 1024; index++) {
-      const clip = clips[index];
-      const offset = groupPreview?.kind === "move" && clip.id !== null && previewMembers.has(clip.id) ? groupPreview : undefined;
-      include(index === previewIndex && single ? single : clip, offset);
-    }
-    if (single && previewIndex === -1) include(single);
-    if (groupPreview?.kind === "copy" && labels.length < 1024) {
-      for (const clip of clips) {
-        if (clip.id !== null && previewMembers.has(clip.id)) include(clip, groupPreview);
-        if (labels.length >= 1024) break;
-      }
-    }
-    return labels;
-  }, [clips, preview, previewIndex, view, groupPreview, previewMembers]);
+  const visibleLabels = useMemo(() => visibleClipLabels({ clips, preview, previewIndex, view, groupPreview, previewMembers }),
+    [clips, preview, previewIndex, view, groupPreview, previewMembers]);
   const visibleIds = useMemo(() => new Set(visibleLabels.map(clip => clip.id)), [visibleLabels]);
   const clipOptions = useMemo(() => [
     { id: "", name: "None" },
@@ -591,7 +578,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
       </div>
     </div></div>
     <div className="playlist-status">
-      <span id="playlist-help">In Select, modifier-click toggles clips and a drag from empty space selects a box. Drag a group to move it or Alt-drag to copy it. Escape cancels.</span>
+      <span id="playlist-help">Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels.</span>
       <span aria-live="polite">{selectedIds.length} selected</span>
       <span role="status">{status}</span>
       {state.media && <button type="button" disabled={state.cancelRequested} aria-label={state.media === "import" ? "Cancel audio import" : "Cancel audio relink"} onClick={event => {
@@ -613,7 +600,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, not
         }}
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
-      <button type="button" aria-label="Make selected clip unique" disabled={busy || !selectedPattern} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
+      <button type="button" aria-label="Make selected clip unique" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
       {missingAsset !== null && <button type="button" disabled={busy} onClick={() => { void relink(); }}>Relink missing audio</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>

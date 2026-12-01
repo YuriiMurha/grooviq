@@ -251,20 +251,89 @@ else: print('annotation / symbols')
         self.assertNotIn('never-copy-this', manifest)
 
     def test_restore_lock_reports_failed_settlement(self):
+        report = self.capture_with_restore_lock()
+        self.assertEqual(report['settled_ref'], {'branch': 'HEAD', 'commit': self.head})
+        self.assertNotIn('readback_error', report['restoration'])
+
+    def test_restore_lock_with_failed_branch_readback(self):
+        self.assert_failed_restore_readback('--abbrev-ref', 'HEAD')
+
+    def test_restore_lock_with_failed_commit_readback(self):
+        self.assert_failed_restore_readback('HEAD')
+
+    def assert_failed_restore_readback(self, *rev_parse):
+        readback_error = c.CaptureError(f'fixture readback failure: git rev-parse {" ".join(rev_parse)}')
+        report = self.capture_with_restore_lock(['git', 'rev-parse', *rev_parse], readback_error)
+        self.assertNotIn('settled_ref', report)
+        self.assertEqual(report['restoration']['readback_error'], str(readback_error))
+
+    def capture_with_restore_lock(self, fail_readback=None, readback_error=None):
         original_run = c.run
+        checkout_error = None
+        index_lock = self.repo / '.git/index.lock'
+        evidence = {}
+
         def locked(args, *a, **kw):
+            nonlocal checkout_error
             if args == ['git', 'checkout', '--quiet', self.branch]:
-                (self.repo / '.git/index.lock').write_text('owned test lock')
+                index_lock.write_bytes(b'owned test lock')
+                evidence.update({str(path.relative_to(self.out)): path.read_bytes()
+                                 for path in self.out.rglob('*') if path.is_file()})
+                try:
+                    return original_run(args, *a, **kw)
+                except c.CaptureError as error:
+                    checkout_error = error
+                    raise
+            if checkout_error is not None and args == fail_readback:
+                raise readback_error
             return original_run(args, *a, **kw)
+
         with patch.object(c, 'run', side_effect=locked):
-            with self.assertRaises(c.CaptureError): self.capture()
+            with self.assertRaises(c.CaptureError) as raised:
+                self.capture()
         report = json.loads((self.out / 'manifest.json').read_text())
+        self.assertIsNotNone(checkout_error)
+        self.assertIn('index.lock', str(checkout_error))
         self.assertEqual(report['status'], 'failed_restore')
         self.assertEqual(report['capture_result'], 'completed_with_regression_unmatched_kit')
-        self.assertEqual(report['original_ref']['commit'], self.head)
-        self.assertEqual(report['settled_ref']['branch'], 'HEAD')
-        self.assertFalse(report['restoration']['succeeded'])
-        self.assertTrue((self.repo / '.git/index.lock').exists())
+        self.assertEqual(report['original_ref'], {'branch': self.branch, 'commit': self.head})
+        self.assertIs(report['restoration']['succeeded'], False)
+        self.assertEqual(report['restoration']['error'], str(checkout_error))
+        self.assertEqual(index_lock.read_bytes(), b'owned test lock')
+        self.assertEqual(self.git('rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assertEqual(evidence['base/binary-0'], b'\x7fELFBASE')
+        self.assertEqual(evidence['head/binary-0'], b'\x7fELFHEAD')
+        self.assertEqual(set(report['files']), set(evidence))
+        for path, data in evidence.items():
+            self.assertEqual((self.out / path).read_bytes(), data, path)
+            self.assertEqual(report['files'][path], {'sha256': c.sha(self.out / path), 'bytes': len(data)}, path)
+        self.assertIs(raised.exception, checkout_error)
+        return report
+
+    def test_restore_validation_failure_keeps_observed_ref(self):
+        original_run = c.run
+        validation_error = c.CaptureError('fixture restore status failure')
+        restore_commands = []
+
+        def fail_status(args, *a, **kw):
+            if restore_commands or args == ['git', 'checkout', '--quiet', self.branch]:
+                restore_commands.append(args[1:])
+                if args[1] == 'status':
+                    raise validation_error
+            return original_run(args, *a, **kw)
+
+        with patch.object(c, 'run', side_effect=fail_status):
+            with self.assertRaises(c.CaptureError) as raised:
+                self.capture()
+        report = json.loads((self.out / 'manifest.json').read_text())
+        self.assertIs(raised.exception, validation_error)
+        self.assertEqual(report['status'], 'failed_restore')
+        self.assertEqual(report['restoration'], {'succeeded': False, 'error': str(validation_error)})
+        self.assertEqual(report['settled_ref'], report['original_ref'])
+        self.assertEqual(restore_commands, [['checkout', '--quiet', self.branch], ['rev-parse', '--abbrev-ref', 'HEAD'],
+                                           ['rev-parse', 'HEAD'], ['status', '--porcelain', '--untracked-files=all']])
 
     def native_descendant_probe(self, mode):
         pidfile = self.root / 'descendant.pid'

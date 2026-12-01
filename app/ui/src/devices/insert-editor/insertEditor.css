@@ -1,0 +1,70 @@
+.insert-editor {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  min-width: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  font: 500 12px/1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.insert-editor-header,
+.insert-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.insert-editor-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 2px 2px 4px;
+}
+
+.insert-editor-heading {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.insert-editor-heading h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.insert-editor-heading span {
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.insert-editor-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.insert-editor-display,
+.insert-editor-sections {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.insert-editor-display.has-meters {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.insert-editor-section {
+  gap: 8px;
+  padding: 8px;
+}
+
+.insert-editor-section h3 {
+  margin: 0;
+  padding: 0 2px;
+}

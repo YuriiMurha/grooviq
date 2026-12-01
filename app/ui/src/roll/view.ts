@@ -1,3 +1,5 @@
+import type { WireNote } from "../api/notes";
+
 /** What the piano roll shows: zoom (pixels a tick, pixels a key row), the tick at the left edge
  * and the key at the top edge (fractional: key `k` is the row from `k + 1` down to `k`), and the
  * size in CSS pixels. */
@@ -50,6 +52,43 @@ export function zoomAt(v: RollView, factor: number, x: number): RollView {
 /** Scrolls by CSS pixels. */
 export const scrollBy = (v: RollView, dx: number, dy: number): RollView =>
   clampView({ ...v, scrollTick: v.scrollTick + dx / v.tickPx, topKey: v.topKey - dy / v.keyPx });
+
+type NoteBounds = Pick<WireNote, "tick" | "key" | "length">;
+const FOCUS_GAP = 3;
+
+/** Scroll just enough to show the note. A note wider than the view shows from its start. */
+export function revealNote(v: RollView, note: NoteBounds): RollView {
+  if (v.width <= 0 || v.height <= 0) return v;
+  const { x, y } = toScreen(v, note.tick, note.key + 1);
+  const right = x + Math.min(Math.max(note.length * v.tickPx, 2), v.width - 2 * FOCUS_GAP);
+  const bottom = y + v.keyPx - 1;
+  const dx = x < FOCUS_GAP ? x - FOCUS_GAP : Math.max(0, right + FOCUS_GAP - v.width);
+  const dy = y < FOCUS_GAP ? y - FOCUS_GAP : Math.max(0, bottom + FOCUS_GAP - v.height);
+  return dx || dy ? scrollBy(v, dx, dy) : v;
+}
+
+/** Draw offset, square corner brackets so keyboard focus reads separately from the note's selection edge. */
+export function drawNoteFocus(v: RollView, note: NoteBounds, fill: (x: number, y: number, w: number, h: number) => void) {
+  const { x, y } = toScreen(v, note.tick, note.key + 1);
+  const right = x + Math.max(note.length * v.tickPx, 2);
+  const bottom = y + v.keyPx - 1;
+  if (right <= 0 || x >= v.width || bottom <= 0 || y >= v.height) return;
+  const left = Math.max(0, x - FOCUS_GAP);
+  const top = Math.max(0, y - FOCUS_GAP);
+  const width = Math.min(v.width, right + FOCUS_GAP) - left;
+  const height = Math.min(v.height, bottom + FOCUS_GAP) - top;
+  const stroke = 2;
+  const arm = Math.min(6, width / 2, height / 2);
+  if (arm < stroke) return;
+  for (let edge = 0; edge < 2; edge++) {
+    const row = edge ? top + height - stroke : top;
+    const column = edge ? left + width - stroke : left;
+    fill(left, row, arm, stroke);
+    fill(left + width - arm, row, arm, stroke);
+    fill(column, top, stroke, arm);
+    fill(column, top + height - arm, stroke, arm);
+  }
+}
 
 /** How long the playhead runs on from the last live frame before it waits for the next. */
 const MAX_EXTRAPOLATE_MS = 250;

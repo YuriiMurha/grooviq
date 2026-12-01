@@ -1272,6 +1272,19 @@ impl Session {
                 }
                 .ok_or("History empty")?;
                 let mut candidate = self.project.clone();
+                if change.time_signature.is_some() {
+                    change.apply(&mut candidate, undo);
+                    histories.protected.insert(change.order);
+                    if undo {
+                        histories.arrangement.redo.push(change);
+                    } else {
+                        histories.arrangement.undo.push(change);
+                    }
+                    self.publish_time_signature(candidate, histories)
+                        .map_err(|e| e.to_string())?;
+                    self.changed(false, now);
+                    return Ok(HistoryEffect::Arrangement);
+                }
                 let mut floors = self.pattern_note_floors.clone();
                 for p in &self.project.patterns {
                     floors
@@ -1507,6 +1520,21 @@ impl Session {
             .map_err(SessionError::InvalidValue)?;
         let song = self.admit(project)?;
         self.publish_prepared_candidate(project, song, None)
+    }
+
+    fn publish_time_signature(
+        &mut self,
+        candidate: Project,
+        mut histories: crate::arrangement_history::Histories,
+    ) -> Result<(), SessionError> {
+        self.admit_histories(&mut histories)?;
+        self.admit(&candidate)?;
+        // Timeline updates omit the metronome signature. Use its existing command for both directions.
+        let TimeSignature { beats, unit } = candidate.time_signature;
+        self.send(Command::SetTimeSignature { beats, unit })?;
+        self.project.time_signature = candidate.time_signature;
+        self.install_histories(histories);
+        Ok(())
     }
 
     pub fn set_play_mode(
@@ -1944,7 +1972,10 @@ impl Session {
         let structural = edit.structural();
         let undoable = matches!(
             edit,
-            Edit::ToggleStep { .. } | Edit::SetStepVelocity { .. } | Edit::ClearStep { .. }
+            Edit::ToggleStep { .. }
+                | Edit::SetStepVelocity { .. }
+                | Edit::ClearStep { .. }
+                | Edit::SetTimeSignature { .. }
         );
         if self.apply_inner(edit)? {
             if let Some(channel) = invalidates {
@@ -2119,10 +2150,16 @@ impl Session {
                 }
                 let mut candidate = self.project.clone();
                 candidate.time_signature = signature;
-                self.admit(&candidate)?;
-                // The metronome counts the beats; the bars are drawn by the UI.
-                self.send(Command::SetTimeSignature { beats, unit })?;
-                self.project.time_signature = signature;
+                let change = crate::arrangement_history::Change::time_signature(
+                    self.project.time_signature,
+                    signature,
+                );
+                let mut histories = self.staged_histories();
+                // A metronome change can occur in the middle of a recorded take.
+                histories.clear_redo_preserving_takes();
+                histories.protected.insert(change.order);
+                histories.arrangement.undo.push(change);
+                self.publish_time_signature(candidate, histories)?;
                 Ok(true)
             }
             Edit::SetInstrumentParam {
@@ -3857,7 +3894,7 @@ mod dirty_tests {
     }
 
     #[test]
-    fn clean_v4_open_saves_identical_bytes() {
+    fn clean_current_format_open_saves_identical_bytes() {
         let (mut s, dir, now) = rig();
         // Four frames of mono 48 kHz, 16-bit PCM.
         let file = crate::SampleFile {
@@ -3888,7 +3925,7 @@ mod dirty_tests {
     }
 
     #[test]
-    fn mixer_undo_returns_to_a_clean_v4_open() {
+    fn mixer_undo_returns_to_a_clean_current_format_open() {
         let (mut s, dir, now) = rig();
         let path = save(&mut s, &dir);
         assert!(!open_file(&mut s, &path).view.dirty);
@@ -3901,21 +3938,23 @@ mod dirty_tests {
 
     #[test]
     fn a_migrated_open_stays_dirty_after_undo() {
-        use std::io::Write;
-
         let (mut s, dir, now) = rig();
         for version in 1..crate::model::VERSION {
             let path = dir.path().join("legacy.grooviq");
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
             zip.start_file("project.json", zip::write::SimpleFileOptions::default())
                 .unwrap();
-            zip.write_all(
-                format!(
-                    r#"{{"format":"grooviq-project","version":{version},"name":"legacy","nextId":1,"patterns":[{{"id":0,"nextNoteId":1}}]}}"#
-                )
-                .as_bytes(),
-            )
-            .unwrap();
+            let mut manifest = serde_json::json!({
+                "format": crate::model::FORMAT,
+                "version": version,
+                "name": "legacy",
+                "nextId": 1,
+                "patterns": [{"id": 0, "nextNoteId": 1}],
+            });
+            if version >= 4 {
+                manifest["mixer"] = serde_json::to_value(crate::mixer::Mixer::default()).unwrap();
+            }
+            serde_json::to_writer(&mut zip, &manifest).unwrap();
             zip.finish().unwrap();
             let report = open_file(&mut s, &path);
             assert!(report.warnings.is_empty(), "{:?}", report.warnings);

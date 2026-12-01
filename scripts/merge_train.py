@@ -30,6 +30,7 @@ MEMBER = re.compile(r"Train-(PR|Suspect): ([1-9][0-9]*) ([a-f0-9]{40})")
 MAIN_REF = "refs/heads/main"
 BATCH_BRANCH = "merge-train/batch"
 BATCH_REF = f"refs/heads/{BATCH_BRANCH}"
+INITIAL_REF_TIMEOUT_EXIT = 80
 AGENT_LABEL = "io.github.yuriimurha.grooviq.merge-train"
 ATTENDED_TRAIN = ("Run make merge-train-agent-disable, then make merge-train ORDER=… with approved heads, "
                   "then make merge-train-order ORDER=… with the heads still approved, "
@@ -44,6 +45,10 @@ E2E_HOLD_GUIDANCE = ("Review the archived evidence. Repair and requalify the aff
 
 class TickDeadline(RuntimeError):
     """The unattended tick reached a safe stopping point after its deadline."""
+
+
+class InitialRefTimeout(RuntimeError):
+    """The initial read of main and batch refs expired before any train writes."""
 
 
 def check_deadline(deadline, operation):
@@ -405,7 +410,10 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
     if limit < 1:
         raise RuntimeError("Batch size must be positive.")
     repo.verify_policy()
-    base, active = git.refs()
+    try:
+        base, active = git.refs()
+    except subprocess.TimeoutExpired as error:
+        raise InitialRefTimeout(error_detail(error)) from error
     blocked = mismatch_file.read_text().strip() if mismatch_file is not None and mismatch_file.exists() else ""
     if blocked and ack_mismatch != blocked:
         raise RuntimeError(f"Tree mismatch is blocked; investigate before passing --ack-mismatch {blocked}.")
@@ -762,6 +770,9 @@ def main():
     except TickDeadline as error:
         print(f"Merge train stopped: {error}", file=sys.stderr)
         return 124
+    except InitialRefTimeout as error:
+        print(f"Merge train stopped: {error}", file=sys.stderr)
+        return INITIAL_REF_TIMEOUT_EXIT if unattended else 1
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as error:
         print(f"Merge train stopped: {error_detail(error)}", file=sys.stderr)
         return 1

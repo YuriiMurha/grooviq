@@ -396,7 +396,11 @@ def capture(repo, base, head, output):
                     except BaseException as error:
                         report['status'] = 'failed_restore'
                         report['restoration']['error'] = str(error)
-                        report['settled_ref'] = {'branch': git('rev-parse', '--abbrev-ref', 'HEAD'), 'commit': git('rev-parse', 'HEAD')}
+                        if 'settled_ref' not in report:
+                            try:
+                                report['settled_ref'] = {'branch': git('rev-parse', '--abbrev-ref', 'HEAD'), 'commit': git('rev-parse', 'HEAD')}
+                            except BaseException as readback_error:
+                                report['restoration']['readback_error'] = str(readback_error)
                         raise
             finally:
                 report['files'] = {str(p.relative_to(output)): {'sha256': sha(p), 'bytes': p.stat().st_size}

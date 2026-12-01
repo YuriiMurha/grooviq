@@ -48,6 +48,58 @@ test("playback mode changes once on confirmation", async ({ app, mock }) => {
   expect(await appliedMode()).toBe("pattern");
 });
 
+for (const generationChanges of [false, true]) {
+  test(`playback mode ${generationChanges ? "rejects a different generation" : "adopts the same generation"} on final readback`, async ({ app, mock }) => {
+    const mode = pickerButton(app, "Playback mode");
+    const bpm = app.getByRole("textbox", { name: "BPM" });
+    await expect(mode).toHaveAccessibleName("Playback mode: Pattern");
+    await expect(mode).toBeEnabled();
+    const { generation, bpm: originalBpm } = await mock.view();
+    const readbackBpm = 137;
+    const before = await mock.eval<number>(`(m) => {
+      m.holdCommand('project_view');
+      return m.calls.length;
+    }`);
+    try {
+      await choosePickerOption(app, "Playback mode", "Song");
+      await expect.poll(async () => (await mock.calls()).slice(before)
+        .filter(({ cmd }) => ["arrangement_view", "arrangement_mode", "project_view"].includes(cmd)))
+        .toMatchObject([
+          { cmd: "arrangement_view" },
+          { cmd: "arrangement_mode", args: { generation, mode: "song" } },
+          { cmd: "arrangement_view" },
+          { cmd: "project_view" },
+        ]);
+      expect(await mock.eval("(m) => m.workspaceSnapshot()")).toMatchObject({ generation, playMode: "song" });
+      await expect(mode).toBeDisabled();
+      await expect(mode).toHaveAccessibleName("Playback mode: Pattern");
+      await expect(bpm).toHaveValue(originalBpm.toFixed(2));
+
+      // Only the held read's backend state changes here. The renderer receives no replacement event.
+      await mock.eval(`(m) => {
+        m.state.project.bpm = ${readbackBpm};
+        m.state.generation += ${generationChanges ? 1 : 0};
+      }`);
+    } finally {
+      await mock.eval("(m) => m.releaseCommand('project_view')");
+    }
+
+    await expect(mode).toBeEnabled();
+    if (generationChanges) {
+      await expect(app.getByText("The project changed during the mode change.", { exact: true })).toBeVisible();
+      await expect(mode).toHaveAccessibleName("Playback mode: Pattern");
+      await expect(bpm).toHaveValue(originalBpm.toFixed(2));
+
+      // A retry can reach settlement and consume the refusal once the transition guard clears.
+      await choosePickerOption(app, "Playback mode", "Song");
+      await expect(app.getByRole("alert").filter({ hasText: "Pending edits were refused." })).toBeVisible();
+    } else {
+      await expect(mode).toHaveAccessibleName("Playback mode: Song");
+      await expect(bpm).toHaveValue(readbackBpm.toFixed(2));
+    }
+  });
+}
+
 test("playback mode stays disabled while a pattern edit is pending", async ({ app, mock }) => {
   const mode = pickerButton(app, "Playback mode");
   await expect(mode).toBeEnabled();

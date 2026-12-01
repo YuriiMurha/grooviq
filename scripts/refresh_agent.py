@@ -10,15 +10,20 @@ import plistlib
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
 
-from refresh_install import AppRunning, LockBusy, Refresh, atomic_json, atomic_text, locked, safe_path
+from refresh_install import (AppRunning, LockBusy, Refresh, SourceChanged, atomic_json, atomic_text,
+                             fetch_main, full_sha, git_environment, locked, safe_path)
 
 LABEL = 'io.github.yuriimurha.grooviq.refresh'
 SNAPSHOT_FILES = ('refresh_agent.py', 'refresh_install.py')
 TERMINAL = ('closed', 'withdrawn', 'expired_notrun', 'completed')
+RECOVERY_RECEIPT = 'exact-main-qualification.json'
+RUN_URL = 'https://github.com/YuriiMurha/grooviq/actions/runs/'
+EVIDENCE_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
 def stamp():
@@ -44,6 +49,48 @@ def product_path(name):
             or (name.startswith('app/ui/tsconfig') and name.endswith('.json')))
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('Duplicate qualification field')
+    return fields
+
+
+def invalid_constant(value):
+    raise ValueError(f'Invalid qualification constant: {value}')
+
+
+def read_evidence(path, *, jsonl=False):
+    path = safe_path(path)
+
+    def open_regular(name, flags):
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return os.open(Path(name).name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+
+    parse = dict(object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+    with open(path, encoding='utf-8', opener=open_regular) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Qualification evidence must be a regular file')
+        if not jsonl:
+            return json.load(stream, **parse)
+        rows = []
+        for line in stream:
+            if not line.endswith('\n'):
+                raise ValueError('Incomplete train ledger row')
+            row = json.loads(line, **parse)
+            if not isinstance(row, dict):
+                raise ValueError('Invalid train ledger row')
+            rows.append(row)
+        return rows
+
+
+def positive_int(value):
+    return type(value) is int and value > 0
+
+
 class Agent:
     def __init__(self, repo, home=None, refresh_type=Refresh):
         self.repo = safe_path(repo)
@@ -54,12 +101,12 @@ class Agent:
         self.app = Path('/Applications/Grooviq.app')
         self.queue = self.state / 'pending.json'
         self.refresh_type = refresh_type
-        self.env = dict(os.environ)
+        self.env = git_environment(os.environ)
         self.env.update(DEVELOPER_DIR='/Library/Developer/CommandLineTools',
                         PATH=str(self.home / '.cargo/bin') + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin')
 
     def git(self, *args):
-        result = subprocess.run(['git', '-C', str(self.repo), *args], env=self.env,
+        result = subprocess.run(['git', '--no-replace-objects', '-C', str(self.repo), *args], env=self.env,
                                 check=True, capture_output=True, timeout=30)
         return result.stdout if args[0] == 'show' else result.stdout.decode().strip()
 
@@ -87,6 +134,82 @@ class Agent:
     def read(self, path, default=None):
         safe_path(path)
         return json.loads(path.read_text()) if path.exists() else default
+
+    def commit_tree(self, sha):
+        if self.git('rev-parse', '--verify', sha + '^{commit}') != sha:
+            raise ValueError('Qualification must name a commit object')
+        tree = self.git('rev-parse', '--verify', sha + '^{tree}')
+        if not full_sha(tree):
+            raise ValueError('Could not resolve qualification tree')
+        return tree
+
+    def train_qualifies(self, row, latest, tree):
+        tested = row.get('tested_batch')
+        prefix = row.get('landed_prefix')
+        if (row.get('status') != 'complete' or row.get('match') is not True
+                or row.get('landed_tip') != latest or not full_sha(tested) or tested == latest
+                or row.get('landed_tree') != tree or row.get('tested_tree') != tree
+                or not positive_int(row.get('ci_run_id'))
+                or not isinstance(prefix, list) or not prefix):
+            return False
+        if any(not isinstance(member, list) or len(member) != 2
+               or not positive_int(member[0]) or not full_sha(member[1]) for member in prefix):
+            return False
+        numbers = [number for number, _ in prefix]
+        if prefix[-1][1] != latest or len(set(numbers)) != len(numbers):
+            return False
+        if self.commit_tree(tested) != tree:
+            return False
+        # Complete is the supervisor's attestation of the tested members. Check
+        # their order and the actual first-parent landings against that batch.
+        message = self.git('show', '--no-patch', '--format=%B', tested, '--').decode('utf-8')
+        first, *trailers = message.strip().split('\n\n')[-1].split('\n')
+        base = re.fullmatch(r'Train-Base: ([0-9a-f]{40})', first)
+        if base is None:
+            return False
+        members = []
+        for line in trailers:
+            if match := re.fullmatch(r'Train-PR: ([1-9][0-9]*) [0-9a-f]{40}', line):
+                members.append(match[1])
+            elif not re.fullmatch(r'Train-Suspect: [1-9][0-9]* [0-9a-f]{40}', line):
+                return False
+        if members != [str(number) for number in numbers]:
+            return False
+        ancestry = self.git('rev-list', '--first-parent', f'--max-count={len(prefix) + 1}', latest)
+        return ancestry.splitlines() == [sha for _, sha in reversed(prefix)] + [base[1]]
+
+    def recovery_qualifies(self, latest, tree):
+        # After independently reviewing the exact main composition and required
+        # CI evidence, Quality atomically publishes automation/exact-main-qualification.json.
+        # Use the qualified EXACT_MAIN_RECOVERY record's source_sha, tree and
+        # main_ci run identity below. Archived review evidence may accompany it.
+        row = read_evidence(self.state / RECOVERY_RECEIPT)
+        if (not isinstance(row, dict) or row.get('status') != 'qualified'
+                or row.get('kind') != 'EXACT_MAIN_RECOVERY'
+                or row.get('source_sha') != latest or row.get('tree') != tree):
+            return False
+        ci = row.get('main_ci')
+        return (isinstance(ci, dict) and ci.get('status') == 'completed'
+                and ci.get('conclusion') == 'success' and ci.get('event') == 'push'
+                and ci.get('head_branch') == 'main' and ci.get('head_sha') == latest
+                and positive_int(ci.get('id')) and positive_int(ci.get('run_attempt'))
+                and ci.get('html_url') == RUN_URL + str(ci['id']))
+
+    def qualified(self, latest):
+        try:
+            tree = self.commit_tree(latest)
+        except EVIDENCE_ERRORS:
+            return False
+        try:
+            rows = read_evidence(self.ops / 'merge-train/ledger.jsonl', jsonl=True)
+            if any(self.train_qualifies(row, latest, tree) for row in rows):
+                return True
+        except EVIDENCE_ERRORS:
+            pass
+        try:
+            return self.recovery_qualifies(latest, tree)
+        except EVIDENCE_ERRORS:
+            return False
 
     def leases(self):
         # A physical exclusive operation file is an owner obligation, even after
@@ -120,8 +243,8 @@ class Agent:
         atomic_json(self.state / 'last-tick.json', value)
         return value
 
-    def perform_refresh(self):
-        return self.refresher().refresh()
+    def perform_refresh(self, source):
+        return self.refresher().refresh(_admitted_source=source)
 
     def tick(self):
         require_runtime()
@@ -141,12 +264,9 @@ class Agent:
         nonce, owned = uuid.uuid4().hex, None
         try:
             self.verify_origin()
-            self.git('fetch', 'origin', '--prune')
-            latest = self.git('rev-parse', 'origin/main')
-            if not re.fullmatch('[0-9a-f]{40}', latest):
-                raise RuntimeError('invalid origin/main SHA')
+            latest = fetch_main(self.git)
             installed = self.read(self.ops / 'installed.json', {}).get('source_sha')
-            if not installed or not re.fullmatch('[0-9a-f]{40}', installed):
+            if not full_sha(installed):
                 raise RuntimeError('verified initial installation required')
             if installed == latest:
                 if self.queue.exists():
@@ -160,6 +280,9 @@ class Agent:
             reason = self.leases()
             if reason:
                 return self.record({'status': 'deferred', 'reason': 'active or unresolved lease: ' + reason})
+            if not self.qualified(latest):
+                return self.record({'status': 'deferred', 'reason': 'no valid qualification for exact origin/main',
+                                    'observed_main': latest})
             self.refresher().idle()
             self.toolchain()
             self.cache.mkdir(parents=True, exist_ok=True)
@@ -175,7 +298,7 @@ class Agent:
                            'pid': os.getpid(), 'source_sha': latest, 'started_utc': stamp()}, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            result = self.perform_refresh()  # Existing owner, cache, jobs2, transaction and app checks.
+            result = self.perform_refresh(latest)
             current = lease_path.lstat()
             if ((current.st_dev, current.st_ino) != (owned.st_dev, owned.st_ino)
                     or self.read(lease_path).get('nonce') != nonce):
@@ -196,10 +319,10 @@ class Agent:
                             # no installer body/transaction has been entered.
                             lease_path.unlink()
                             return self.record({'status': 'deferred', 'reason': str(error)})
-                        if (isinstance(error, AppRunning)
+                        if (isinstance(error, (AppRunning, SourceChanged))
                                 and not os.path.lexists(self.ops / 'install-intent.json')):
-                            # Idle checks precede placement. A staging cleanup failure supersedes
-                            # the refusal, and any remaining journal still requires reconciliation.
+                            # Source movement is detected before reconciliation. An idle refusal
+                            # can follow staging, so preserve any unresolved journal or cleanup failure.
                             lease_path.unlink()
                             return self.record({'status': 'deferred', 'reason': str(error)})
                         value = self.read(lease_path)
@@ -225,10 +348,7 @@ class Agent:
         control = self.state / 'control.json'
         previous_request = self.read(control, None)
         self.verify_origin()
-        self.git('fetch', 'origin', '--prune')
-        revision = self.git('rev-parse', 'origin/main')
-        if not re.fullmatch('[0-9a-f]{40}', revision):
-            raise RuntimeError('invalid merged revision')
+        revision = fetch_main(self.git)
         payloads = {}
         for name in SNAPSHOT_FILES:
             path = Path(__file__).with_name(name)

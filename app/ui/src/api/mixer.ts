@@ -38,9 +38,11 @@ export type MixerSend = Readonly<{
   /** Linear gain, 0 through 4. */
   gain: number;
 }>;
-type MixerSidechain = Readonly<{ from: number; to: number; tap: MixerTap }>;
+type MixerSidechainSource = Readonly<{ from: number; tap: MixerTap }>;
+type MixerSidechain = MixerSidechainSource & Readonly<{ to: number; muted?: boolean }>;
 type MixerAssignment = Readonly<{ source: MixerSourceKey; destination: number }>;
-type MixerUnsupported = Readonly<Record<"mute" | "solo" | "bypass" | "detector", string>>;
+const unsupportedControls = ["mute", "solo", "bypass", "detector"] as const;
+type MixerUnsupported = Readonly<Partial<Record<(typeof unsupportedControls)[number], string>>>;
 type MixerState = Readonly<{
   mode: "legacyDirect" | "routed";
   tracks: readonly MixerTrack[];
@@ -59,6 +61,7 @@ export type MixerSnapshot = ArrangementStamp & Readonly<{
   routeInputs: readonly MixerRouteInput[] | null;
   sources: readonly MixerSource[];
   effects: readonly string[];
+  detectorEffects?: readonly string[];
   unsupported: MixerUnsupported;
 }>;
 
@@ -67,14 +70,19 @@ export type MixerEdit =
   | { kind: "setOutput"; track: number; output: number }
   | { kind: "assignSource"; source: MixerSourceKey; destination: number }
   | { kind: "setFader"; track: number; level?: MixerLevel | null; pan?: number | null }
+  | { kind: "setTrackMute"; track: number; mute: boolean }
+  | { kind: "setTrackSolo"; track: number; solo: boolean }
   | { kind: "addInsert"; track: number; index: number; effectId: string }
   | { kind: "removeInsert"; track: number; insert: number }
   | { kind: "moveInsert"; track: number; insert: number; index: number; destinationTrack?: number | null }
   | { kind: "setInsert"; track: number; insert: number; params: readonly number[] }
+  | { kind: "setInsertBypass"; track: number; insert: number; bypass: boolean }
   | { kind: "applyPreset"; track: number; insert: number; preset: string }
   | { kind: "addSend"; from: number; to: number; gain: number; tap?: MixerTap }
   | { kind: "setSend"; from: number; send: number; gain?: number | null; tap?: MixerTap | null; to?: number | null }
-  | { kind: "removeSend"; from: number; send: number };
+  | { kind: "removeSend"; from: number; send: number }
+  | { kind: "setSidechain"; track: number; insert: number; previous: MixerSidechainSource | null; from: number | null }
+  | ({ kind: "setSidechainMute"; track: number; insert: number; muted: boolean } & MixerSidechainSource);
 
 type MixerCreation = Readonly<{ kind: "track" | "insert" | "send"; id: number }>;
 export type MixerEditReply = Readonly<{ state: MixerSnapshot } & (
@@ -156,7 +164,12 @@ function isSend(raw: unknown): raw is MixerSend {
 }
 
 function isSidechain(raw: unknown): raw is MixerSidechain {
-  return isRecord(raw) && isId(raw.from) && isPositiveId(raw.to) && isTap(raw.tap);
+  return isRecord(raw) && isPositiveId(raw.to)
+    && (raw.muted === undefined || typeof raw.muted === "boolean") && isSidechainSource(raw);
+}
+
+function isSidechainSource(raw: unknown): raw is MixerSidechainSource {
+  return isRecord(raw) && isPositiveId(raw.from) && isTap(raw.tap);
 }
 
 function isAssignment(raw: unknown): raw is MixerAssignment {
@@ -171,7 +184,13 @@ function isState(raw: unknown): raw is MixerState {
 }
 
 function isUnsupported(raw: unknown): raw is MixerUnsupported {
-  return isRecord(raw) && isString(raw.mute) && isString(raw.solo) && isString(raw.bypass) && isString(raw.detector);
+  return isRecord(raw) && unsupportedControls.every((key) => raw[key] === undefined || isString(raw[key]));
+}
+
+function isDetectorEffects(raw: unknown, effects: readonly string[]): raw is readonly string[] | undefined {
+  if (raw === undefined) return true;
+  if (!isArrayOf(raw, isString) || new Set(raw).size !== raw.length) return false;
+  return raw.every((effect) => effects.includes(effect));
 }
 
 function isRouteInput(raw: unknown): raw is MixerRouteInput {
@@ -191,6 +210,7 @@ function isRouteInputs(raw: unknown, tracks: readonly MixerTrack[]): raw is read
 function isSnapshot(raw: unknown): raw is MixerSnapshot {
   return isRecord(raw) && isNatural(raw.generation) && isNatural(raw.revision) && isState(raw.mixer)
     && isArrayOf(raw.sources, isSource) && isArrayOf(raw.effects, isString) && isUnsupported(raw.unsupported)
+    && isDetectorEffects(raw.detectorEffects, raw.effects)
     && isRouteInputs(raw.routeInputs, raw.mixer.tracks);
 }
 
@@ -253,6 +273,10 @@ function hasWireEditValues(edit: MixerEdit): boolean {
       return isSourceKey(edit.source) && isId(edit.destination);
     case "setFader":
       return isId(edit.track) && isOptional(edit.level, isLevel) && isOptional(edit.pan, isFiniteNumber);
+    case "setTrackMute":
+      return isId(edit.track) && typeof edit.mute === "boolean";
+    case "setTrackSolo":
+      return isId(edit.track) && typeof edit.solo === "boolean";
     case "addInsert":
       return isId(edit.track) && isNatural(edit.index) && isString(edit.effectId);
     case "removeInsert":
@@ -262,6 +286,8 @@ function hasWireEditValues(edit: MixerEdit): boolean {
         && isOptional(edit.destinationTrack, isId);
     case "setInsert":
       return isId(edit.track) && isPositiveId(edit.insert) && isArrayOf(edit.params, isFiniteNumber);
+    case "setInsertBypass":
+      return isId(edit.track) && isPositiveId(edit.insert) && typeof edit.bypass === "boolean";
     case "applyPreset":
       return isId(edit.track) && isPositiveId(edit.insert) && isString(edit.preset);
     case "addSend":
@@ -271,6 +297,14 @@ function hasWireEditValues(edit: MixerEdit): boolean {
         && isOptional(edit.gain, isFiniteNumber) && isOptional(edit.tap, isTap);
     case "removeSend":
       return isId(edit.from) && isPositiveId(edit.send);
+    case "setSidechain":
+      return isId(edit.track) && isPositiveId(edit.insert)
+        && (edit.previous === null || isSidechainSource(edit.previous))
+        && (edit.from === null || isPositiveId(edit.from))
+        && (edit.previous !== null || edit.from !== null);
+    case "setSidechainMute":
+      return isId(edit.track) && isPositiveId(edit.insert) && isSidechainSource(edit)
+        && typeof edit.muted === "boolean";
   }
 }
 

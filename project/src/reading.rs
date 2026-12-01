@@ -81,7 +81,7 @@ pub(crate) struct NoteDrops {
 }
 
 struct Context {
-    version: u32,
+    file_version: Option<u32>,
     channels: HashSet<u32>,
     drops: Vec<NoteDrops>,
     automation_points: usize,
@@ -93,20 +93,23 @@ thread_local! {
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
 }
 
-/// Runs `read` with `version` and the file's `channels` (the ids validation keeps) in reach of
-/// the deserializers. Returns its result and what each `notes` list dropped, in reading order.
-pub(crate) fn with_context<T>(
+/// Counts points across a command batch without enabling file-only metadata.
+pub(crate) fn with_arrangement_batch<T>(read: impl FnOnce() -> T) -> T {
+    with_context(None, HashSet::new(), read).0
+}
+
+/// Makes a file's version and channel IDs available to its readers. Returns note drops
+/// in reading order and whether the document contained a recognized mixer.
+pub(crate) fn with_context_mixer<T>(
     version: u32,
     channels: HashSet<u32>,
     read: impl FnOnce() -> T,
-) -> (T, Vec<NoteDrops>) {
-    let (out, drops, _) = with_context_mixer(version, channels, read);
-    (out, drops)
+) -> (T, Vec<NoteDrops>, bool) {
+    with_context(Some(version), channels, read)
 }
 
-/// [`with_context`], also telling whether the document had a `mixer` the read took.
-pub(crate) fn with_context_mixer<T>(
-    version: u32,
+fn with_context<T>(
+    file_version: Option<u32>,
     channels: HashSet<u32>,
     read: impl FnOnce() -> T,
 ) -> (T, Vec<NoteDrops>, bool) {
@@ -119,7 +122,7 @@ pub(crate) fn with_context_mixer<T>(
     }
     CONTEXT.with(|c| {
         *c.borrow_mut() = Some(Context {
-            version,
+            file_version,
             channels,
             drops: Vec::new(),
             automation_points: 0,
@@ -139,15 +142,30 @@ pub(crate) fn with_context_mixer<T>(
 
 /// Whether the file being read is version 1, whose migration supplies the field.
 pub(crate) fn supplied_by_migration() -> bool {
-    CONTEXT.with(|c| c.borrow().as_ref().is_some_and(|c| c.version == 1))
+    file_version() == Some(1)
+}
+
+fn file_version() -> Option<u32> {
+    CONTEXT.with(|c| c.borrow().as_ref().and_then(|c| c.file_version))
+}
+
+/// A source identity is meaningful only when reading a linked-curve project file.
+pub(crate) fn automation_source_id<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    if file_version().is_some_and(|version| version >= 5) {
+        Option::deserialize(d)
+    } else {
+        IgnoredAny::deserialize(d)?;
+        Ok(None)
+    }
 }
 
 /// The project's `mixer`. Before version 4 it was an unknown field, so whatever it holds is
 /// skipped unread (as an unknown field always was) and the legacy identity stands. Kept apart
 /// from [`supplied_by_migration`], which is version 1 only.
 pub(crate) fn mixer<'de, D: Deserializer<'de>>(d: D) -> Result<crate::mixer::Mixer, D::Error> {
-    let version = CONTEXT.with(|c| c.borrow().as_ref().map(|c| c.version));
-    if version.is_some_and(|v| v < 4) {
+    if file_version().is_some_and(|v| v < 4) {
         return crate::mixer::skip(d);
     }
     let mixer = crate::mixer::Mixer::deserialize(d)?;

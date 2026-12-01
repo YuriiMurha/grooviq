@@ -3,7 +3,7 @@ import type { GridLayout } from "./gridModel";
 /** Red, green, blue and alpha, each 0..1. */
 export type Rgba = [number, number, number, number];
 
-/** The step grid's colours, read from the theme's CSS custom properties (one token source). */
+/** The step grid's paint values, read from the theme's CSS custom properties. */
 export interface Palette {
   /** The six riso inks (`--ink-1` .. `--ink-6`): a lit step's fill. */
   inks: Rgba[];
@@ -20,6 +20,8 @@ export interface Palette {
   playhead: Rgba;
   /** The misregistration of the second ink, in CSS pixels (`--reg-x`, `--reg-y`). */
   offset: [number, number];
+  /** The corner radius in CSS pixels. */
+  radius: number;
   /** Tokens that were missing or unreadable (a fallback stands in for each). */
   missing: string[];
 }
@@ -34,9 +36,10 @@ const INKS = [1, 2, 3, 4, 5, 6].map((n) => `--ink-${n}`);
 const INKS_B = INKS.map((t) => `${t}b`);
 const COLOURS = ["--step-a", "--step-b", "--step-lit", "--grid-focus", "--grid-playhead"] as const;
 const OFFSETS = ["--reg-x", "--reg-y"] as const;
+const RADIUS_TOKEN = "--radius-step";
 
 /** Every custom property the palette reads, in the order a missing one is reported. */
-export const PALETTE_TOKENS: readonly string[] = [...INKS, ...INKS_B, ...COLOURS, ...OFFSETS];
+export const PALETTE_TOKENS: readonly string[] = [...INKS, ...INKS_B, ...COLOURS, ...OFFSETS, RADIUS_TOKEN];
 
 /** What stands in for a colour token that is missing: a plain mid grey, visibly not a theme ink. */
 export const FALLBACK: Rgba = [0.5, 0.5, 0.5, 1];
@@ -99,7 +102,16 @@ function parsePx(text: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Reads the grid's colours from the custom properties in effect on `root` (the same tokens the
+/** A nonnegative radius in CSS pixels, including unitless CSS zero. */
+export function parseRadius(text: string): number | null {
+  const length = /^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(px)?$/i.exec(text.trim());
+  if (!length) return null;
+  const value = Number(length[1]);
+  if (value === 0) return 0;
+  return length[2] && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** Reads the grid's paint values from the custom properties in effect on `root` (the same tokens the
  * CSS uses), falling back for any that is missing and naming it in `missing`. */
 export function readPalette(root: Element): Palette {
   const style = getComputedStyle(root);
@@ -119,5 +131,7 @@ export function readPalette(root: Element): Palette {
     missing.push(token);
     return FALLBACK_OFFSET;
   });
-  return { inks, inksB, stepA, stepB, stepLit, focus, playhead, offset: [regX, regY], missing };
+  const radius = parseRadius(style.getPropertyValue(RADIUS_TOKEN));
+  if (radius === null) missing.push(RADIUS_TOKEN);
+  return { inks, inksB, stepA, stepB, stepLit, focus, playhead, offset: [regX, regY], radius: radius ?? 4, missing };
 }

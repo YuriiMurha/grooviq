@@ -42,7 +42,7 @@ function nearestVelocityShadeDistance(primary: number[], slide: number[]) {
 }
 
 for (const { id } of themes) {
-  test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }) => {
+  test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }, info) => {
     await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
     await app.reload();
     await workspaceReady(app);
@@ -69,17 +69,67 @@ for (const { id } of themes) {
     const mixerSolo = app.getByRole("button", { name: "Solo Kick", exact: true });
     await mixerSolo.click();
     await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+    await expect(mixerSolo).toBeEnabled();
     await expect(mixerSolo).toHaveCSS("border-top-color", soloColor);
-    // Let each browser serialize the sRGB mix used for the mixer button's tinted fill.
-    const tintedFill = await app.evaluate((solo) => {
+    // Resolve the theme colors in the button's scope using each browser's CSS serialization.
+    const { tintedFill, textColor, faintColor } = await mixerSolo.evaluate((button, solo) => {
       const probe = document.createElement("span");
       probe.style.backgroundColor = `color-mix(in srgb, ${solo} 17%, var(--raised))`;
-      document.body.append(probe);
-      const fill = getComputedStyle(probe).backgroundColor;
+      probe.style.color = "var(--text)";
+      button.append(probe);
+      const style = getComputedStyle(probe);
+      const tintedFill = style.backgroundColor;
+      const textColor = style.color;
+      probe.style.color = "var(--faint)";
+      const faintColor = style.color;
       probe.remove();
-      return fill;
+      return { tintedFill, textColor, faintColor };
     }, soloColor);
     await expect(mixerSolo).toHaveCSS("background-color", tintedFill);
+    await expect(mixerSolo).toHaveCSS("color", textColor);
+    expect(textColor, "enabled and disabled Mixer Solo foreground tokens").not.toBe(faintColor);
+
+    const { foreground, background } = await mixerSolo.evaluate((button) => {
+      const style = getComputedStyle(button);
+      // Normalize both rgb() and color(srgb …) to the same sRGB channels.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) throw new Error("Mixer Solo contrast needs a 2D canvas");
+      context.globalCompositeOperation = "copy";
+      const opaqueRgb = (value: string) => {
+        context.fillStyle = "transparent";
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+        const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+        if (alpha !== 255) throw new Error(`Expected an opaque Mixer Solo color: ${value}`);
+        return [red / 255, green / 255, blue / 255] as const;
+      };
+      return { foreground: opaqueRgb(style.color), background: opaqueRgb(style.backgroundColor) };
+    });
+    const soloContrast = contrastRatio(foreground, background);
+    await info.attach("pressed Mixer Solo contrast", { body: soloContrast.toFixed(3), contentType: "text/plain" });
+    expect(soloContrast, `${id} pressed Mixer Solo text over its tinted fill`).toBeGreaterThanOrEqual(4.5);
+
+    await test.step("native-disabled pending pressed Mixer Solo uses --faint", async () => {
+      await app.evaluate(() => window.mixerFixture.setPending("n-kick", true));
+      await expect(mixerSolo).toHaveJSProperty("disabled", true);
+      await expect(mixerSolo).not.toHaveAttribute("aria-disabled", "true");
+      await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(mixerSolo, "native-disabled pending foreground").toHaveCSS("color", faintColor);
+      await app.evaluate(() => window.mixerFixture.setPending("n-kick", false));
+    });
+
+    await test.step("ARIA-disabled pressed Mixer Solo uses --faint", async () => {
+      await expect(mixerSolo).toBeEnabled();
+      // The unsupported fixture starts unpressed. Set only the ARIA state on the pressed button.
+      await mixerSolo.evaluate((button) => button.setAttribute("aria-disabled", "true"));
+      await expect(mixerSolo).toHaveAttribute("aria-disabled", "true");
+      await expect(mixerSolo).toHaveJSProperty("disabled", false);
+      await expect(mixerSolo).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(mixerSolo, "ARIA-disabled foreground").toHaveCSS("color", faintColor);
+      await mixerSolo.evaluate((button) => button.removeAttribute("aria-disabled"));
+    });
 
     const mixerMute = app.getByRole("button", { name: "Mute Kick", exact: true });
     const muteColor = `rgb(${bytes("--mute").map(Math.round).join(", ")})`;
@@ -137,13 +187,8 @@ for (const { id } of themes) {
           expect(contrastRatio(rgb(ink), rgb(row)), `${ink} over ${row}`).toBeGreaterThanOrEqual(3);
         }
         const primary = ink.slice(0, -1);
-        if (id === "taste") {
-          // Taste's shade-only slide inks still collide with normal velocities. See #642.
-          expect(colourDistance(bytes(ink), bytes(primary)), `${ink} versus ${primary}`).toBeGreaterThanOrEqual(48);
-        } else {
-          expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
-            `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
-        }
+        expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
+          `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
       }
       expect(contrastRatio(rgb("--on-accent"), rgb("--accent")), "accent foreground").toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(rgb("--on-play"), rgb("--play")), "Play foreground").toBeGreaterThanOrEqual(4.5);
@@ -301,10 +346,7 @@ for (const { id } of themes) {
       expect(colourDistance(slideFill, bytes("--ink-4b")), "full-velocity Bass slide note").toBeLessThan(8);
       const halfVelocityInk = bytes("--ink-4").map((channel) => channel * (1 + quietNoteStrength) / 2);
       expect(colourDistance(halfVelocityFill, halfVelocityInk), "half-velocity Bass note").toBeLessThan(8);
-      // Taste's shade-only slide ink can read as a quieter normal note. See #642.
-      if (id !== "taste") {
-        expect(colourDistance(slideFill, halfVelocityFill), "slide versus half-velocity Bass note").toBeGreaterThanOrEqual(48);
-      }
+      expect(colourDistance(slideFill, halfVelocityFill), "slide versus half-velocity Bass note").toBeGreaterThanOrEqual(48);
       expect(colourDistance(bar, bytes("--ink-4")), "velocity bar").toBeLessThan(8);
 
       const [ghost, row] = await pixelsAt(app, canvas(app), [await local(app, 800, 64), await local(app, 3200, 64)]);

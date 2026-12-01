@@ -12,6 +12,7 @@
 
 use crate::BLOCK;
 use crate::channel::ChannelNode;
+use crate::insert_meter::InsertCapture;
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
@@ -134,9 +135,9 @@ impl Graph {
     /// refused and stays in `install`. Surviving devices move into the new mix first. The
     /// leaving mix ends up in `install` either way, to retire off-thread. Real-time safe:
     /// boxes and devices are swapped, nothing is allocated or freed.
-    pub(crate) fn install_mix(&mut self, install: &mut crate::mixer::live::MixInstall) {
+    pub(crate) fn install_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if self.mix_installable(install) {
-            self.apply_mix(install);
+            self.apply_mix(install, at);
         }
     }
 
@@ -144,13 +145,13 @@ impl Graph {
         install.generation == self.generation && install.base == self.mix_revision
     }
 
-    fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall) {
+    fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
             new.adopt(old, &install.changes);
         }
         std::mem::swap(&mut self.mix, &mut install.live);
         self.mix_revision = install.revision;
-        install.installed = true;
+        install.installed_at = Some(at);
     }
 
     pub(crate) fn mixer_kernel(&self) -> Option<&crate::mixer::PreparedMixer> {
@@ -232,8 +233,12 @@ impl Graph {
         }
     }
 
-    pub(crate) fn apply_transaction_mix(&mut self, t: &mut crate::command::SourceTransaction) {
-        self.apply_mix(&mut t.mix);
+    pub(crate) fn apply_transaction_mix(
+        &mut self,
+        t: &mut crate::command::SourceTransaction,
+        at: u64,
+    ) {
+        self.apply_mix(&mut t.mix, at);
     }
 
     /// The channels that are not leaving.
@@ -559,7 +564,7 @@ impl Graph {
     }
 
     /// Renders one block into the master bus `l`/`r` (overwritten); `events` are sorted by
-    /// offset. Returns how many nodes the NaN guard silenced.
+    /// offset.
     /// Returns the guard hit count and whether this render filled the routed taps.
     // Keep the block renderer separate so the compiler can vectorize its finite-sample guard.
     #[inline(never)]
@@ -568,9 +573,10 @@ impl Graph {
         l: &mut [f32; BLOCK],
         r: &mut [f32; BLOCK],
         events: &[NoteEvent],
+        insert: Option<&mut InsertCapture>,
     ) -> (u32, bool) {
         if self.mix.is_some() {
-            return self.render_routed(l, r, events);
+            return self.render_routed(l, r, events, insert);
         }
         let mut silenced = 0;
         let (node_l, node_r) = (&mut self.node_l, &mut self.node_r);
@@ -632,6 +638,7 @@ impl Graph {
         l: &mut [f32; BLOCK],
         r: &mut [f32; BLOCK],
         events: &[NoteEvent],
+        insert: Option<&mut InsertCapture>,
     ) -> (u32, bool) {
         use crate::mixer::{SourceId, SystemSource};
         let Self {
@@ -701,7 +708,10 @@ impl Graph {
             }
         }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
-        match mix.kernel.render_pulled(&transport, &mix.sources, l, r) {
+        match mix
+            .kernel
+            .render_pulled_with_insert(&transport, &mix.sources, l, r, insert)
+        {
             Ok(report) => (silenced + report.silenced, report.frames as usize == BLOCK),
             Err(_) => {
                 l.fill(0.0);

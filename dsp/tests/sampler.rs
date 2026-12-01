@@ -1269,6 +1269,75 @@ fn velocity_maps_to_level_and_filter() {
 }
 
 #[test]
+fn velocity_modulated_filter_preserves_output_bits() {
+    const FRAMES: usize = 128;
+    let source = Arc::new(SampleBuf {
+        rate: SR,
+        l: white(2 * FRAMES, 0x9E37_79B9),
+        r: white(2 * FRAMES, 0x6C07_8965),
+    });
+    let mut s = sampler(SR, source);
+    for (name, value) in [
+        ("filter_type", 1.0),
+        ("cutoff", 3_200.0),
+        ("filter_env", 0.8),
+        ("flt_attack", 3.0),
+        ("vel_filter", 0.6),
+    ] {
+        s.set_param(p(name), value);
+    }
+    let (l, r) = render(&mut s, FRAMES, &[on(0, 60, 0.5)]);
+
+    // Pin the stereo output at coefficient updates during the attack. Regrouping the
+    // envelope and velocity terms in the cutoff sum changes these bits.
+    for (frame, left, right) in [
+        (64, 0x3d16_5f83, 0x3d81_2d0c),
+        (96, 0xbebd_4c56, 0xbd3b_132a),
+        (112, 0xbe60_8865, 0x3ee5_ee99),
+    ] {
+        for (channel, sample, expected) in [("left", l[frame], left), ("right", r[frame], right)] {
+            let actual = sample.to_bits();
+            assert_eq!(
+                actual, expected,
+                "frame {frame}, {channel}: got {actual:#010x}, expected {expected:#010x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn filter_envelope_product_preserves_output_bits() {
+    const FRAMES: usize = 128;
+    const FRAME: usize = 64;
+    let mut s = sampler(
+        SR,
+        Arc::new(SampleBuf {
+            rate: SR,
+            l: white(2 * FRAMES, 0x9E37_79B9),
+            r: white(2 * FRAMES, 0x6C07_8965),
+        }),
+    );
+    for (name, value) in [
+        ("filter_type", 1.0),
+        ("cutoff", 2048.0),
+        ("filter_env", 0.8),
+        ("flt_attack", 7.0),
+        ("vel_filter", 0.625),
+    ] {
+        s.set_param(p(name), value);
+    }
+    let (l, r) = render(&mut s, FRAMES, &[on(0, 60, 0.5)]);
+
+    // The moving envelope makes the two multiplication orders round differently here.
+    let actual = [l[FRAME].to_bits(), r[FRAME].to_bits()];
+    let expected = [0x3c8a_8f03, 0xbd40_b1fc];
+    assert_eq!(
+        actual, expected,
+        "frame {FRAME} stereo bits: {actual:08x?} vs {expected:08x?}"
+    );
+}
+
+#[test]
 fn cutoff_changes_are_smooth() {
     let x: Vec<f32> = sine(SR, 3_000.0, SR as usize)
         .iter()

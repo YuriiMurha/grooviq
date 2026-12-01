@@ -101,6 +101,53 @@ describe("mixer binding", () => {
     expect(binding.props.unsupported).toEqual(unsupported);
   });
 
+  it("binds mute, solo and bypass to their stamped owners", () => {
+    const binding = bindMixerSnapshot({ ...fixture(), unsupported: {} });
+    const owner = node(binding, 1);
+    const slotId = owner.inserts[1].id;
+    expect(binding.translate({ type: "mute", nodeId: owner.id, on: true })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setTrackMute", track: 1, mute: true },
+    });
+    expect(binding.translate({ type: "solo", nodeId: binding.props.master.id, on: true })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setTrackSolo", track: 0, solo: true },
+    });
+    expect(binding.translate({ type: "setInsertActive", nodeId: owner.id, slotId, active: false })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setInsertBypass", track: 1, insert: 2, bypass: true },
+    });
+    expect(binding.translate({ type: "setInsertActive", nodeId: node(binding, 4).id, slotId, active: false }).kind).toBe("refused");
+  });
+
+  it("offers only cycle-safe detector sources and addresses each assigned tap independently", () => {
+    const snapshot = fixture();
+    const binding = bindMixerSnapshot({
+      ...snapshot, detectorEffects: ["comp"], unsupported: {},
+      mixer: { ...snapshot.mixer, sidechains: [...snapshot.mixer.sidechains, { from: 3, to: 4, tap: "post", muted: true }] },
+    });
+    const destination = node(binding, 4);
+    const slot = destination.inserts[0];
+    const sourceId = node(binding, 3).id;
+    const route = { nodeId: destination.id, slotId: slot.id };
+    expect(slot.detector?.options.map((option) => binding.resolveTrack(option.id))).toEqual([1, 2, 3]);
+    expect(slot.detector?.feeds).toEqual([
+      { sourceId, sourceName: "Track 3", pre: true, muted: false },
+      { sourceId, sourceName: "Track 3", pre: false, muted: true },
+    ]);
+    expect(node(binding, 1).inserts[0].detector).toBeUndefined();
+    expect(binding.translate({ type: "setDetectorMuted", ...route, sourceId, pre: false, muted: false })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setSidechainMute", track: 4, insert: 4, from: 3, tap: "post", muted: false },
+    });
+    expect(binding.translate({ type: "setDetector", ...route, sourceId: node(binding, 1).id, previous: { sourceId, pre: true } })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setSidechain", track: 4, insert: 4, previous: { from: 3, tap: "pre" }, from: 1 },
+    });
+    expect(binding.translate({ type: "setDetector", ...route, sourceId: null, previous: { sourceId, pre: false } })).toEqual({
+      kind: "edit", stamp, edit: { kind: "setSidechain", track: 4, insert: 4, previous: { from: 3, tap: "post" }, from: null },
+    });
+    for (const illegal of [0, 3, 4, 5, 9]) {
+      expect(binding.translate({ type: "setDetector", ...route, sourceId: node(binding, illegal).id, previous: null }).kind).toBe("refused");
+    }
+    expect(binding.translate({ type: "setDetectorMuted", ...route, sourceId: node(binding, 1).id, pre: true, muted: true }).kind).toBe("refused");
+  });
+
   it("previews and cancels without edits and emits one stamped edit for each committed control", () => {
     const binding = bindMixerSnapshot(fixture());
     const source = node(binding, 6);
@@ -162,7 +209,7 @@ describe("mixer binding", () => {
     expect(binding.translate({ type: "select", nodeId: rack.id })).toEqual({ kind: "select", nodeId: rack.id });
     expect(binding.translate({ type: "clearClip", nodeId: rack.id })).toEqual({ kind: "clearClip", nodeId: rack.id });
     expect(binding.translate({ type: "mute", nodeId: rack.id, on: true })).toEqual({ kind: "unsupported", nodeId: rack.id, message: unsupported.mute });
-    expect(binding.translate({ type: "setDetector", nodeId: rack.id, slotId, sourceId: null })).toEqual({
+    expect(binding.translate({ type: "setDetector", nodeId: rack.id, slotId, sourceId: null, previous: null })).toEqual({
       kind: "unsupported", nodeId: rack.id, message: unsupported.detector,
     });
     expect(binding.translate({ type: "openInsert", nodeId: rack.id, slotId })).toEqual({ kind: "openInsert", target: { ...stamp, track: 1, insert: 1 } });

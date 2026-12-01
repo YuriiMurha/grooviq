@@ -169,6 +169,10 @@ bench-roll-operations: ## The six piano-roll timing budgets, without work counte
 	fi; \
 	GROOVIQ_ROLL_PERF=1 npm --prefix $(UI) test -- --run src/roll/budgets.test.ts --maxWorkers=1 --disableConsoleIntercept "$$@"
 
+.PHONY: bench-playlist
+bench-playlist: ## Measure dense Playlist browser frames (advisory; GROOVIQ_PLAYLIST_GPU=1 for owner GPU)
+	npm --prefix $(UI) run e2e -- --config=playwright.playlist-timing.config.ts $(ARGS)
+
 roll-timing-test: ## Test evidence validation and the bounded piano-roll timing rerun
 	node --test scripts/roll-timing.test.cjs
 

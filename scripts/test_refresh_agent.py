@@ -3,9 +3,11 @@ import importlib.util
 import contextlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from refresh_install import place
 
 MODULE = Path(__file__).with_name('refresh_agent.py')
 spec = importlib.util.spec_from_file_location('refresh_agent', MODULE) if MODULE.exists() else None
@@ -26,6 +28,11 @@ class AgentTests(unittest.TestCase):
         self.common_repo = self.repo
         owner = self
         self.latest, self.installed = 'b' * 40, 'a' * 40
+        self.tested, self.tree = 'd' * 40, 'e' * 40
+        self.trees = {self.latest: self.tree, self.tested: self.tree}
+        self.known_commits = {self.latest, self.tested}
+        self.train_base = self.installed
+        self.first_parents = {self.latest: self.installed}
         self.paths = ['app/src-tauri/src/lib.rs']
         self.calls, self.fail_build, self.running = [], False, False
         self.start_app_during_build = False
@@ -47,12 +54,12 @@ class AgentTests(unittest.TestCase):
                 owner.running = owner.start_app_during_build
                 return owner.candidate
 
-            def refresh(self):
-                owner.calls.append(('refresh', owner.latest))
+            def refresh(self, *, _admitted_source):
+                owner.calls.append(('refresh', _admitted_source))
                 if owner.fail_build:
                     raise RuntimeError('build failed')
-                m.atomic_json(self.ops / 'installed.json', {'source_sha': owner.latest})
-                return {'status': 'installed', 'source_sha': owner.latest, 'launched': False}
+                m.atomic_json(self.ops / 'installed.json', {'source_sha': _admitted_source})
+                return {'status': 'installed', 'source_sha': _admitted_source, 'launched': False}
 
         class Fake(m.Agent):
             def toolchain(self):
@@ -63,8 +70,27 @@ class AgentTests(unittest.TestCase):
                 if args[:2] == ('remote', 'get-url'):
                     return 'https://github.com/YuriiMurha/grooviq.git'
                 if args[0] == 'rev-parse':
+                    if len(args) == 3 and args[2][:40] in owner.known_commits:
+                        sha, suffix = args[2][:40], args[2][40:]
+                        return owner.trees[sha] if suffix == '^{tree}' else sha
+                    if len(args) == 3 and not args[2].startswith('refs/'):
+                        raise subprocess.CalledProcessError(128, args)
                     return str(owner.common_repo / '.git') if args[1] == '--git-common-dir' else owner.latest
                 if args[0] == 'diff': return '\n'.join(owner.paths)
+                if args[:2] == ('show', '--no-patch'):
+                    return (f'Merge train batch\n\nTrain-Base: {owner.train_base}\n'
+                            f'Train-PR: 12 {"f" * 40}\n').encode()
+                if args[0] == 'rev-list':
+                    _, traversal, limit, commit = args
+                    owner.assertEqual(traversal, '--first-parent')
+                    owner.assertTrue(limit.startswith('--max-count='))
+                    history = []
+                    for _ in range(int(limit.removeprefix('--max-count='))):
+                        if commit is None:
+                            break
+                        history.append(commit)
+                        commit = owner.first_parents.get(commit)
+                    return '\n'.join(history)
                 if args[0] == 'show': return b'merged source\n'
                 return ''
 
@@ -73,12 +99,207 @@ class AgentTests(unittest.TestCase):
         self.agent.app = self.home / 'Applications/Grooviq.app'
         self.agent.app.parent.mkdir()
         m.atomic_json(self.agent.ops / 'installed.json', {'source_sha': self.installed})
+        self.ledger = self.agent.ops / 'merge-train/ledger.jsonl'
+        self.ledger.parent.mkdir()
+        self.recovery = self.agent.state / 'exact-main-qualification.json'
+        self.write_train()
+
+    def train_row(self):
+        return dict(recorded_utc='2026-11-30T08:00:00+00:00', tested_batch=self.tested,
+                    landed_tip=self.latest, landed_prefix=[[12, self.latest]],
+                    landed_tree=self.tree, tested_tree=self.tree, match=True,
+                    ci_run_id=123, status='complete')
+
+    def write_train(self):
+        self.known_commits.add(self.latest)
+        self.trees[self.latest] = self.tree
+        self.ledger.write_text(json.dumps(self.train_row()) + '\n')
+
+    def recovery_row(self):
+        return dict(status='qualified', kind='EXACT_MAIN_RECOVERY', source_sha=self.latest,
+                    tree=self.tree, main_ci=dict(status='completed', conclusion='success',
+                    event='push', head_branch='main', head_sha=self.latest, id=456,
+                    run_attempt=1, html_url='https://github.com/YuriiMurha/grooviq/actions/runs/456'))
 
     def test_latest_main_installs_once_and_next_tick_skips(self):
-        self.assertEqual(self.agent.tick()['status'], 'installed')
+        receipt = self.prepared_bundles()
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+        self.assertEqual(json.loads(receipt.read_text())['source_sha'], self.latest)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'new')
         self.assertEqual(self.agent.tick()['status'], 'unchanged')
-        self.assertEqual([c for c in self.calls if c[0] == 'refresh'], [('refresh', self.latest)])
+        self.assertEqual([c for c in self.calls if c[0] == 'build'], [('build', self.latest)])
         self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+
+    def test_unqualified_product_main_preserves_app_and_receipt(self):
+        self.ledger.unlink()
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def assert_evidence_denied(self, receipt):
+        prior = receipt.read_bytes()
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            result = self.agent.tick()
+        self.assertEqual(result['status'], 'deferred', (self.calls, receipt.read_text()))
+        self.assertFalse(any(call[0] in ('build', 'ditto') for call in self.calls))
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+        self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
+        self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+
+    def test_invalid_train_evidence_preserves_app_and_receipt(self):
+        receipt = self.prepared_bundles()
+        row = self.train_row()
+        for label, text in {
+            'partial': json.dumps(dict(row, status='partial')),
+            'failed': json.dumps(dict(row, status='failed')),
+            'mismatch': json.dumps(dict(row, match=False)),
+            'wrong recorded trees': json.dumps(dict(row, landed_tree='1' * 40, tested_tree='1' * 40)),
+            'wrong member': json.dumps(dict(row, landed_prefix=[[99, self.latest]])),
+            'wrong landing': json.dumps(dict(row, landed_prefix=[[12, self.installed]])),
+            'unavailable tested object': json.dumps(dict(row, tested_batch='1' * 40)),
+            'missing run': json.dumps(dict(row, ci_run_id=None)),
+            'malformed prefix': json.dumps(dict(row, landed_prefix=[None])),
+            'stale tip': json.dumps(dict(row, landed_tip=self.installed)),
+            'abbreviated batch': json.dumps(dict(row, tested_batch=self.tested[:8])),
+            'invalid JSON': '{',
+            'duplicate key': json.dumps(row)[:-1] + ', "status": "complete"}',
+        }.items():
+            with self.subTest(label=label):
+                self.ledger.write_text(text + '\n')
+                self.assert_evidence_denied(receipt)
+
+    def test_train_checks_the_tested_objects_tree_independently(self):
+        self.trees[self.tested] = '1' * 40
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def test_train_checks_the_landed_objects_tree_independently(self):
+        self.trees[self.latest] = '1' * 40
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def test_train_rejects_a_base_outside_the_recorded_first_parent_history(self):
+        self.train_base = '1' * 40
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def test_train_rejects_an_extra_commit_between_the_base_and_landing(self):
+        extra = '1' * 40
+        self.first_parents[self.latest] = extra
+        self.first_parents[extra] = self.train_base
+        self.assert_evidence_denied(self.prepared_bundles())
+
+    def test_train_evidence_symlinks_are_refused(self):
+        receipt = self.prepared_bundles()
+        external = self.home / 'external'
+        external.mkdir()
+        self.ledger.rename(external / 'ledger.jsonl')
+        self.ledger.symlink_to(external / 'ledger.jsonl')
+        self.assert_evidence_denied(receipt)
+        self.ledger.unlink()
+        self.ledger.parent.rmdir()
+        self.ledger.parent.symlink_to(external)
+        self.assert_evidence_denied(receipt)
+
+    def test_exact_main_recovery_installs_with_its_own_evidence(self):
+        self.ledger.write_text('{')
+        self.recovery.parent.mkdir()
+        m.atomic_json(self.recovery, self.recovery_row())
+        receipt = self.prepared_bundles()
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+        self.assertEqual(json.loads(receipt.read_text())['source_sha'], self.latest)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'new')
+        self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', self.latest)])
+
+    def test_invalid_exact_main_recovery_is_denied(self):
+        self.ledger.unlink()
+        self.recovery.parent.mkdir()
+        receipt = self.prepared_bundles()
+        row = self.recovery_row()
+        main_ci = row['main_ci']
+        for changes in (
+            dict(status='pending'), dict(kind='TRAIN'), dict(tree='1' * 40),
+            dict(source_sha=self.installed), dict(main_ci=[]),
+            dict(main_ci=dict(main_ci, conclusion='failure')),
+            dict(main_ci=dict(main_ci, status='in_progress')),
+            dict(main_ci=dict(main_ci, event='pull_request')),
+            dict(main_ci=dict(main_ci, head_branch='merge-train/batch')),
+            dict(main_ci=dict(main_ci, head_sha=self.installed)),
+            dict(main_ci=dict(main_ci, run_attempt=True)),
+            dict(main_ci=dict(main_ci, html_url='https://github.com/other/repo/actions/runs/456')),
+        ):
+            with self.subTest(changes=changes):
+                m.atomic_json(self.recovery, dict(row, **changes))
+                self.assert_evidence_denied(receipt)
+        self.recovery.write_bytes(b'\xff')
+        self.assert_evidence_denied(receipt)
+        self.recovery.unlink()
+        elsewhere = self.home / 'elsewhere.json'
+        m.atomic_json(elsewhere, row)
+        self.recovery.symlink_to(elsewhere)
+        self.assert_evidence_denied(receipt)
+
+    def test_main_advance_during_second_fetch_defers_and_preserves_queue(self):
+        receipt = self.prepared_bundles()
+        admitted = self.latest
+        git = self.agent.git
+        fetches = 0
+
+        def advance(*args):
+            nonlocal fetches
+            if args[0] == 'fetch':
+                fetches += 1
+                if fetches == 2:
+                    self.latest = 'c' * 40
+            return git(*args)
+
+        with patch.object(self.agent, 'git', side_effect=advance):
+            prior = receipt.read_bytes()
+            with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+                result = self.agent.tick()
+            self.assertEqual(fetches, 2)
+            self.assertEqual(result['status'], 'deferred')
+            self.assertIn('main changed', result['reason'])
+            self.assertFalse(any(call[0] in ('build', 'ditto') for call in self.calls))
+            self.assertEqual(receipt.read_bytes(), prior)
+            self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+            self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], admitted)
+            self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+        self.assert_evidence_denied(receipt)
+
+    def test_main_advance_after_second_check_keeps_admitted_build_and_receipt(self):
+        receipt = self.prepared_bundles()
+        admitted = self.latest
+        newer = 'c' * 40
+        intent = self.agent.ops / 'install-intent.json'
+        build = self.agent.refresh_type.build
+        staged_sources = []
+
+        def advance(refresh):
+            m.Refresh.reconcile(refresh)
+            self.assertEqual(sum(call[0] == 'git' and call[1][0] == 'fetch' for call in self.calls), 2)
+            self.latest = newer
+
+        def build_with_revision(refresh, revision, log):
+            bundle = build(refresh, revision, log)
+            (bundle / 'Contents/MacOS/grooviq').write_text(revision)
+            return bundle
+
+        def observe_placement(stage, app, previous, verify):
+            staged_sources.append((json.loads(intent.read_text())['record']['source_sha'],
+                                   (stage / 'Contents/MacOS/grooviq').read_text()))
+            place(stage, app, previous, verify)
+
+        with patch.object(self.agent.refresh_type, 'reconcile', advance), \
+                patch.object(self.agent.refresh_type, 'build', build_with_revision), \
+                patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch('refresh_install.place', side_effect=observe_placement):
+            result = self.agent.tick()
+        self.assertEqual(result['status'], 'installed')
+        self.assertEqual(result['main_after_install'], newer)
+        self.assertEqual(result['source_sha'], admitted)
+        self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', admitted)])
+        self.assertEqual(json.loads(receipt.read_text())['source_sha'], admitted)
+        self.assertEqual(staged_sources, [(admitted, admitted)])
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_text(), admitted)
 
     def test_foreign_origin_refuses_before_fetch_or_build(self):
         original = self.agent.git
@@ -88,7 +309,8 @@ class AgentTests(unittest.TestCase):
             return original(*args)
         with patch.object(self.agent, 'git', side_effect=foreign):
             self.assertEqual(self.agent.tick()['status'], 'failed')
-        self.assertFalse(any(c[0] == 'refresh' or c == ('git', ('fetch', 'origin', '--prune')) for c in self.calls))
+        self.assertFalse(any(c[0] == 'refresh' or c[:1] == ('git',) and c[1][0] == 'fetch'
+                             for c in self.calls))
 
     def test_foreign_origin_cannot_register_a_scheduler(self):
         original = self.merged_sources()
@@ -104,7 +326,9 @@ class AgentTests(unittest.TestCase):
         self.assertFalse((self.home / 'bin/grooviq-refresh').exists())
 
     def test_docs_and_test_only_do_not_build_or_change_installed_source(self):
-        self.paths = ['README.md', 'app/ui/e2e/bpm-save.e2e.ts', 'engine/tests/safety.rs']
+        self.ledger.unlink()
+        self.paths = ['README.md', 'app/ui/e2e/bpm-save.e2e.ts', 'engine/tests/safety.rs',
+                      '.github/workflows/ci.yml']
         self.assertEqual(self.agent.tick()['status'], 'no product changes')
         self.assertFalse(any(c[0] == 'refresh' for c in self.calls))
         self.assertEqual(json.loads((self.agent.ops / 'installed.json').read_text())['source_sha'], self.installed)
@@ -244,13 +468,21 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(any(c[0] == 'refresh' for c in self.calls))
 
     def test_pending_queue_coalesces_to_newest_main(self):
-        self.running = True
-        self.agent.tick()
+        receipt = self.prepared_bundles()
+        self.ledger.unlink()
+        self.assert_evidence_denied(receipt)
+        older = self.latest
+        stale = self.train_row()
         self.latest = 'c' * 40
-        self.agent.tick()
-        self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
-        self.running = False
-        self.assertEqual(self.agent.tick()['source_sha'], self.latest)
+        self.train_base = older
+        self.first_parents[self.latest] = older
+        self.write_train()
+        self.ledger.write_text(json.dumps(stale) + '\n' + self.ledger.read_text())
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            self.assertEqual(self.agent.tick()['source_sha'], self.latest)
+        self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', self.latest)])
+        self.assertEqual(json.loads(receipt.read_text())['source_sha'], self.latest)
+        self.assertFalse(self.agent.queue.exists())
 
     def test_build_failure_retains_queue_and_protected_lease(self):
         self.fail_build = True
@@ -328,12 +560,11 @@ class AgentTests(unittest.TestCase):
 
     def test_install_lock_race_before_refresh_entry_is_retryable_busy(self):
         original = self.agent.perform_refresh
-        def contender():
+        def contender(source):
             with m.locked(self.agent.cache / 'install.lock'):
-                refresh = self.agent.refresher()
-                refresh.app = self.home / 'fake-app'
-                return m.Refresh.refresh(refresh)
-        with patch.object(self.agent, 'perform_refresh', side_effect=contender):
+                return original(source)
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(self.agent, 'perform_refresh', side_effect=contender):
             self.assertEqual(self.agent.tick()['status'], 'deferred')
         self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
         self.assertTrue(self.agent.queue.exists())
@@ -472,7 +703,7 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(any(c[0] == 'refresh' for c in self.calls))
 
     def test_foreign_operation_replacement_is_not_unlinked(self):
-        def changed():
+        def changed(_source):
             (self.agent.ops / 'validation-lease.json').write_text('{"nonce":"foreign"}')
             return {'status': 'installed'}
         with patch.object(self.agent, 'perform_refresh', side_effect=changed):

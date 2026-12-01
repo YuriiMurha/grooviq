@@ -24,6 +24,52 @@ describe("device window placement", () => {
     expect(initialPlacement(900, 560, 1, 0, HINT_BAR_HEIGHT)).toEqual({ x: 10, y: 4 });
   });
 
+  it("opens four editors at distinct contained positions at the supported minimum", () => {
+    const width = 900;
+    const height = 560;
+    const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+    const placements = [0, 1, 2, 3].map((index) => initialPlacement(width, height, scale, index, HINT_BAR_HEIGHT));
+    expect(placements).toEqual([{ x: 10, y: 4 }, { x: 20, y: 8 }, { x: 0, y: 8 }, { x: 10, y: 8 }]);
+    for (const placement of placements) {
+      expect(placement.x).toBeGreaterThanOrEqual(0);
+      expect(placement.y).toBeGreaterThanOrEqual(0);
+      expect(placement.x + DESIGN_W * scale).toBeLessThanOrEqual(width);
+      expect(placement.y + DESIGN_H * scale).toBeLessThanOrEqual(height - HINT_BAR_HEIGHT);
+    }
+    expect(new Set(placements.map(({ x, y }) => `${x},${y}`)).size).toBe(placements.length);
+  });
+
+  it("keeps a title-bar strip for the first four openings across compact sizes", () => {
+    const sizes = [
+      ...Array.from({ length: 501 }, (_, i) => [900 + i, 560]),
+      ...Array.from({ length: 341 }, (_, i) => [900, 560 + i]),
+    ];
+    for (const [width, height] of sizes) {
+      const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+      const placements = [0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT));
+      for (const [i, { x, y }] of placements.entries()) {
+        const above = placements.slice(i + 1);
+        const hasStrip = above.every((p) => p.y >= y + 4) ||
+          above.every((p) => p.x >= x + 10) || above.every((p) => p.x <= x - 10);
+        expect(hasStrip, `${width}×${height}, editor ${i + 1}`).toBe(true);
+      }
+    }
+  });
+
+  it.each([
+    { width: 1280, height: 570, positions: [{ x: 200, y: 9 }, { x: 224, y: 18 }, { x: 248, y: 18 }, { x: 272, y: 18 }] },
+    { width: 1920, height: 560, positions: [{ x: 520, y: 4 }, { x: 544, y: 8 }, { x: 568, y: 8 }, { x: 592, y: 8 }] },
+  ])("keeps the diagonal when the viewport is wide but shallow at $width × $height", ({ width, height, positions }) => {
+    const scale = fitScale(width, height, HINT_BAR_HEIGHT);
+    expect([0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT))).toEqual(positions);
+  });
+
+  it("wraps when the supplied scale leaves room on only one axis, then falls back", () => {
+    const place = (index: number) => initialPlacement(DESIGN_W, DESIGN_H + HINT_BAR_HEIGHT + 2, 1, index, HINT_BAR_HEIGHT);
+    expect([place(0), place(1), place(2)]).toEqual([{ x: 0, y: 1 }, { x: 0, y: 2 }, { x: 0, y: 0 }]);
+    expect(place(3)).toEqual(place(1));
+  });
+
   it("a_dragged_window_stays_reachable", () => {
     const p = clampPlacement({ x: -5000, y: -40 }, 1280, 800, 1);
     expect(p.x + DESIGN_W).toBeGreaterThanOrEqual(80);
@@ -50,14 +96,14 @@ describe("device window placement", () => {
 
   it("anchors new windows when the minimum physical size cannot fit", () => {
     expect(initialPlacement(100, 80, fitScale(100, 80, HINT_BAR_HEIGHT), 3, HINT_BAR_HEIGHT)).toEqual({ x: 0, y: 0 });
+    expect(initialPlacement(1000, 80, fitScale(1000, 80, HINT_BAR_HEIGHT), 3, HINT_BAR_HEIGHT)).toEqual({ x: 462, y: 0 });
   });
 
   it("windows_open_centred_then_cascade", () => {
     const first = initialPlacement(1280, 800, 1, 0, HINT_BAR_HEIGHT);
     expect(first).toEqual({ x: (1280 - DESIGN_W) / 2, y: (800 - HINT_BAR_HEIGHT - DESIGN_H) / 2 });
-    const second = initialPlacement(1280, 800, 1, 1, HINT_BAR_HEIGHT);
-    expect(second.x).toBeGreaterThan(first.x);
-    expect(second.y).toBeGreaterThan(first.y);
+    expect(initialPlacement(1280, 800, 1, 1, HINT_BAR_HEIGHT)).toEqual({ x: first.x + 24, y: first.y + 24 });
+    expect(initialPlacement(1280, 800, 1, 7, HINT_BAR_HEIGHT)).toEqual({ x: first.x + 168, y: 248 });
   });
 });
 

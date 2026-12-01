@@ -2,7 +2,8 @@
 
 use crate::Project;
 use crate::mixer::{
-    Assignment, Insert, Level, Limits, MASTER, Mixer, Send, Sidechain, SourceKey, Tap, Track,
+    Assignment, Insert, Level, Limits, MASTER, Mixer, Send, Sidechain, SidechainKey, SourceKey,
+    Tap, Track,
 };
 use std::collections::HashSet;
 
@@ -44,6 +45,14 @@ pub enum MixerEdit {
         level: Level,
         pan: f32,
     },
+    SetTrackMute {
+        track: IdRef,
+        mute: bool,
+    },
+    SetTrackSolo {
+        track: IdRef,
+        solo: bool,
+    },
     AddInsert {
         track: IdRef,
         index: usize,
@@ -64,6 +73,10 @@ pub enum MixerEdit {
         params: Vec<f32>,
         preset: Option<String>,
     },
+    SetInsertBypass {
+        insert: IdRef,
+        bypass: bool,
+    },
     CreateSend {
         from: IdRef,
         to: IdRef,
@@ -81,13 +94,17 @@ pub enum MixerEdit {
         send: IdRef,
     },
     SetSidechain {
-        previous: Option<Sidechain>,
+        previous: Option<SidechainKey>,
         from: IdRef,
         to: IdRef,
         tap: Tap,
     },
     DeleteSidechain {
-        sidechain: Sidechain,
+        sidechain: SidechainKey,
+    },
+    SetSidechainMute {
+        sidechain: SidechainKey,
+        muted: bool,
     },
 }
 
@@ -133,10 +150,10 @@ fn send(m: &Mixer, id: u32) -> Result<usize, String> {
         .ok_or_else(|| format!("Unknown mixer send {id}"))
 }
 
-fn sidechain(m: &Mixer, value: &Sidechain) -> Result<usize, String> {
+fn sidechain(m: &Mixer, key: SidechainKey) -> Result<usize, String> {
     m.sidechains
         .iter()
-        .position(|s| s == value)
+        .position(|s| s.key() == key)
         .ok_or_else(|| "Unknown mixer sidechain".into())
 }
 
@@ -318,6 +335,22 @@ pub fn apply(
                 m.tracks[at].pan = pan;
                 None
             }
+            MixerEdit::SetTrackMute {
+                track: reference,
+                mute,
+            } => {
+                let at = track(m, track_id(reference)?)?;
+                m.tracks[at].mute = mute;
+                None
+            }
+            MixerEdit::SetTrackSolo {
+                track: reference,
+                solo,
+            } => {
+                let at = track(m, track_id(reference)?)?;
+                m.tracks[at].solo = solo;
+                None
+            }
             MixerEdit::AddInsert {
                 track: reference,
                 index,
@@ -377,6 +410,14 @@ pub fn apply(
                 i.preset = preset;
                 None
             }
+            MixerEdit::SetInsertBypass {
+                insert: reference,
+                bypass,
+            } => {
+                let (t, i) = insert(m, insert_id(reference)?)?;
+                m.tracks[t].inserts[i].bypass = bypass;
+                None
+            }
             MixerEdit::CreateSend {
                 from,
                 to,
@@ -428,18 +469,36 @@ pub fn apply(
             } => {
                 let (from, to) = (track_id(from)?, insert_id(to)?);
                 insert(m, to)?;
-                let updated = Sidechain { from, to, tap };
                 if let Some(previous) = previous {
-                    let at = sidechain(m, &previous)?;
-                    m.sidechains[at] = updated;
+                    let at = sidechain(m, previous)?;
+                    let muted = m.sidechains[at].muted;
+                    m.sidechains[at] = Sidechain {
+                        from,
+                        to,
+                        tap,
+                        muted,
+                    };
                 } else {
-                    m.sidechains.push(updated);
+                    m.sidechains.push(Sidechain {
+                        from,
+                        to,
+                        tap,
+                        muted: false,
+                    });
                 }
                 None
             }
             MixerEdit::DeleteSidechain { sidechain: value } => {
-                let at = sidechain(m, &value)?;
+                let at = sidechain(m, value)?;
                 m.sidechains.remove(at);
+                None
+            }
+            MixerEdit::SetSidechainMute {
+                sidechain: key,
+                muted,
+            } => {
+                let at = sidechain(m, key)?;
+                m.sidechains[at].muted = muted;
                 None
             }
         };

@@ -909,6 +909,49 @@ test.describe("edits while a replacement is on its way", () => {
     await expect.poll(async () => (await mock.calls(cmd)).length).toBe(1);
   }
 
+  test("a_wheel_gesture_is_cancelled_before_a_held_open_finishes", async ({ app, mock }) => {
+    const cutoff = "filter_cutoff";
+    const originalCutoff = presetValues("808 Glide")[cutoff];
+    const nextPath = "/qa/projects/Other.grooviq";
+    await app.getByRole("dialog", { name: "Restore your project?" }).getByRole("button", { name: "Discard" }).click();
+    await open(app);
+    const { generation, path } = await mock.view();
+    const knob = control(app, cutoff);
+    await expect(knob).toHaveAttribute("aria-valuenow", String(originalCutoff));
+
+    await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    await knob.hover();
+    await app.mouse.wheel(0, -100);
+    await app.clock.runFor(32);
+    await expect.poll(async () => Number(await knob.getAttribute("aria-valuenow"))).toBeGreaterThan(originalCutoff);
+    await expect.poll(() => liveValue(mock, cutoff)).toBeGreaterThan(originalCutoff);
+    expect(await paramEdits(mock)).toEqual([]);
+
+    await mock.eval('(m) => m.holdCommand("project_open")');
+    await mock.eval(`(m) => m.queueDialog(${JSON.stringify(nextPath)})`);
+    await app.keyboard.press("ControlOrMeta+o");
+    await expect.poll(async () => (await mock.calls("project_open")).map((call) => call.args.path)).toEqual([nextPath]);
+    expect(await mock.view()).toMatchObject({ generation, path });
+    await expect(editor(app)).toBeVisible();
+    // Cancellation restores the preview before the wheel's 300 ms timer can settle.
+    await expect.poll(() => liveValue(mock, cutoff)).toBe(originalCutoff);
+    await expect(knob).toHaveAttribute("aria-valuenow", String(originalCutoff));
+
+    await app.clock.runFor(600);
+    expect(await mock.view()).toMatchObject({ generation, path });
+    expect(await stored(mock)).toMatchObject({ preset: "808 Glide", synth: presetValues("808 Glide") });
+    expect(await paramEdits(mock)).toEqual([]);
+
+    await mock.eval('(m) => m.releaseCommand("project_open")');
+    await expect.poll(() => mock.view()).toMatchObject({ generation: generation + 1, path: nextPath });
+    await expect(editor(app)).toHaveCount(0);
+    await app.clock.runFor(600);
+    expect(await paramEdits(mock)).toEqual([]);
+    expect(await sentAfter(mock, "project_open")).toEqual([]);
+    expect(await stored(mock)).toMatchObject({ preset: "Reese", synth: presetValues("Reese") });
+  });
+
   for (const [name, cmd, start] of [
     ["open", "project_open", "ControlOrMeta+o"],
     ["new", "project_new", "ControlOrMeta+n"],

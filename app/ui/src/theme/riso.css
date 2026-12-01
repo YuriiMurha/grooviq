@@ -34,8 +34,12 @@
   /* ---- theme-private tokens ---- */
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --display: var(--font);
-  --paper: #f3eee4;
+  --paper-rgb: 243, 238, 228;
+  --paper: rgb(var(--paper-rgb));
   --well: #0a0d20;          /* recessed slots, meters, fields */
+  --overlay-shadow: rgba(4, 4, 22, 0.9);
+  --overlay-scrim: rgba(4, 4, 22, 0.66);
+  --control-shadow: rgba(3, 4, 16, 0.5);
   --step-a: #1a1e40;        /* beats 1 and 3 of the bar */
   --step-b: #14183a;        /* beats 2 and 4 */
   --step-lit: #2a3566;      /* a lit step above its velocity fill */

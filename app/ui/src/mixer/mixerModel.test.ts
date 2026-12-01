@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availableSends, MixerGestures, unsupportedReason, moveTarget, navTarget, outputChoices, unusedOptionId, renderIndices, revealScroll, visibleWindow, type ParamCommand, type ParamTarget } from "./mixerModel";
+import { availableDetectorSources, availableSends, MixerGestures, unsupportedReason, moveTarget, navTarget, outputChoices, renderIndices, revealScroll, visibleWindow, type ParamCommand, type ParamTarget } from "./mixerModel";
 
 const level = (nodeId: string): ParamTarget => ({ kind: "level", nodeId });
 const send = (nodeId: string, sendId: string): ParamTarget => ({ kind: "send", nodeId, sendId });
@@ -381,9 +381,20 @@ describe("strip controls", () => {
     });
   });
 
-  it("reserves a detector None id even if the host uses empty or whitespace ids", () => {
-    const choices = [{ id: "", name: "Empty" }, { id: " ", name: "Space" }];
-    expect(choices.some((choice) => choice.id === unusedOptionId(choices))).toBe(false);
+  it("excludes only detector sources already assigned at the requested tap", () => {
+    const kick = { id: "kick", name: "Kick" };
+    const snare = { id: "snare", name: "Snare" };
+    const keys = { id: "keys", name: "Keys" };
+    const detector = {
+      options: [kick, snare, keys],
+      feeds: [
+        { sourceId: "kick", sourceName: "Kick", pre: true, muted: false },
+        { sourceId: "snare", sourceName: "Snare", pre: false, muted: true },
+        { sourceId: "hidden", sourceName: "Hidden", pre: false, muted: false },
+      ],
+    };
+    expect(availableDetectorSources(detector, false)).toEqual([kick, keys]);
+    expect(availableDetectorSources(detector, true)).toEqual([snare, keys]);
   });
 
   it("looks up the unsupported reason for each command that controls those features", () => {
@@ -392,6 +403,7 @@ describe("strip controls", () => {
     expect(unsupportedReason(reasons, "solo")).toBe("Solo");
     expect(unsupportedReason(reasons, "setInsertActive")).toBe("Bypass");
     expect(unsupportedReason(reasons, "setDetector")).toBe("Detector");
+    expect(unsupportedReason(reasons, "setDetectorMuted")).toBe("Detector");
     expect(unsupportedReason(reasons, "setOutput")).toBeUndefined();
     expect(unsupportedReason(undefined, "setDetector")).toBeUndefined();
   });

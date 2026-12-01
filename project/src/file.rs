@@ -475,7 +475,7 @@ fn stage_save_with_limits(
     limits: Limits,
     disk: &mut impl Disk,
 ) -> io::Result<Staged> {
-    // Unsupported routing refuses before even the legacy stale-save cleanup runs.
+    // Invalid or unrenderable routing refuses before the legacy stale-save cleanup runs.
     crate::mixer::require_runtime_support(project).map_err(|e| too_big(e.to_string()))?;
     // Temp files of saves that died (and only those: see `leftover`); best effort.
     let _ = grooviq_engine::remove_stale_owned(path, ".tmp");
@@ -867,6 +867,7 @@ fn load_inner(
         .ok_or_else(|| LoadError::Corrupt(format!("{PROJECT_JSON} reads differently twice")))?;
     let mut warnings = project.validate_read(&read);
     project.validate_arrangement().map_err(LoadError::Corrupt)?;
+    project.arrangement.restore_curve_links();
     // Strict, and after the legacy channel repairs: sources name the channels that are kept.
     project
         .validate_mixer()
@@ -1108,6 +1109,7 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 ///   order, with `next_note_id` n + 1.
 /// * 2 → 3: Pattern play mode and an empty arrangement.
 /// * 3 → 4: the legacy direct mixer, which plays exactly as before.
+/// * 4 → 5: optional explicit automation links; old point arrays remain independent.
 ///
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {
@@ -1373,11 +1375,11 @@ mod tests {
     #[test]
     fn file_mixer_keys_refuse_future_header_before_typed_fields() {
         assert!(matches!(
-            load_mixer_fixture(5, r#", "mixer":false, "mixer":{}, "channels":[[]]"#),
+            load_mixer_fixture(VERSION + 1, r#", "mixer":false, "mixer":{}, "channels":[[]]"#),
             Err(LoadError::NewerVersion {
-                found: 5,
-                supported: 4
-            })
+                found,
+                supported: VERSION
+            }) if found == VERSION + 1
         ));
     }
 
@@ -1995,13 +1997,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_mixer_refusal_does_not_clean_a_dead_save_temp() {
+    fn an_invalid_mixer_refusal_does_not_clean_a_dead_save_temp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.grooviq");
         let (mut project, samples) = with_sizes(&[6]);
         project.mixer.mode = crate::mixer::Mode::Routed;
-        project.mixer.tracks[0].mute = true;
-        project.validate_mixer().unwrap();
+        project.mixer.tracks[0].pan = 2.0;
 
         let dead = grooviq_engine::create_owned_temp(&path, ".tmp").unwrap();
         age(&dead.path, 11 * 60);
@@ -2009,15 +2010,15 @@ mod tests {
         drop(dead.file);
 
         let error = save(&project, &samples, &path).unwrap_err();
-        let unsupported = crate::mixer::MixerError::UnsupportedTrackControls(0);
-        assert_eq!(error.to_string(), unsupported.to_string());
+        let invalid = crate::mixer::MixerError::InvalidPan(0);
+        assert_eq!(error.to_string(), invalid.to_string());
         assert!(
             dead_path.exists(),
-            "unsupported routing must refuse before cleanup"
+            "invalid routing must refuse before cleanup"
         );
         assert!(
             !path.exists(),
-            "unsupported routing must not create a project file"
+            "invalid routing must not create a project file"
         );
 
         // Supported legacy saves still perform their existing stale-temp cleanup.

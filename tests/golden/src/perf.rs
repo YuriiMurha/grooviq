@@ -11,10 +11,13 @@ use grooviq_engine::{
 };
 use grooviq_project::{SampleFiles, engine_state, session::Session};
 
-use crate::{SAMPLE_RATE, decode_samples, drums_4ch_project, kit_dir};
+use crate::{SAMPLE_RATE, compare_exact, decode_samples, drums_4ch_project, kit_dir};
 
+pub mod compensated;
 pub mod export_budget;
 pub mod report;
+
+pub const RENDER_BLOCKS: [usize; 3] = [64, 128, 256];
 
 /// A scene to time: an engine state, and the commands sent before the first block.
 pub struct PerfScene {
@@ -133,14 +136,15 @@ pub fn measure(
     frames: usize,
     reps: usize,
 ) -> Result<Measurement, String> {
-    measure_with_timed_loop(scene, block, frames, reps, |render| render())
+    measure_with_timed_loop(scene, block, frames, reps, None, |render| render())
 }
 
 /// Like [`measure`], with a caller-supplied runner for each timed repetition's block loop.
-/// The runner calls the loop once and returns after it finishes.
+/// The runner calls the loop once and returns after it finishes. If supplied, the PCM oracle
+/// is checked against each complete render outside the timed loop, before hashing that PCM.
 ///
 /// # Errors
-/// If two repetitions rendered different bits.
+/// If two repetitions rendered different bits or a repetition differs from the PCM oracle.
 /// # Panics
 /// If `frames` is not a whole number of blocks, or the start commands do not fit the queue.
 pub fn measure_with_timed_loop(
@@ -148,6 +152,7 @@ pub fn measure_with_timed_loop(
     block: usize,
     frames: usize,
     reps: usize,
+    expected_pcm: Option<&[f32]>,
     mut run_timed: impl FnMut(&mut (dyn FnMut() + Send)),
 ) -> Result<Measurement, String> {
     assert!(
@@ -161,6 +166,7 @@ pub fn measure_with_timed_loop(
     let mut buf = vec![0.0f32; block * 2];
     let mut block_ns = Vec::with_capacity(blocks * reps);
     let mut speed = Vec::with_capacity(reps);
+    let mut pcm = expected_pcm.map(|_| Vec::with_capacity(frames * 2));
     let mut first_hash = None;
     for rep in 0..=reps {
         let (mut controller, mut processor) = engine_with(config, scene.state.clone());
@@ -170,8 +176,11 @@ pub fn measure_with_timed_loop(
                 .expect("the start commands fit the queue");
         }
         let timed = rep > 0;
-        let mut hash = Fnv::new();
+        let mut digest = Fnv::new();
         let mut total = 0u64;
+        if let Some(pcm) = &mut pcm {
+            pcm.clear();
+        }
         let mut render = || {
             for _ in 0..blocks {
                 let t = Instant::now();
@@ -181,7 +190,11 @@ pub fn measure_with_timed_loop(
                 if timed {
                     block_ns.push(ns);
                 }
-                hash.write(&buf);
+                if let Some(pcm) = &mut pcm {
+                    pcm.extend_from_slice(&buf);
+                } else {
+                    digest.write(&buf);
+                }
             }
         };
         if timed {
@@ -191,7 +204,17 @@ pub fn measure_with_timed_loop(
         }
         // Frees whatever the processor handed back; nothing is expected while it plays.
         controller.check_health();
-        let hash = hash.finish();
+        let hash = if let Some((actual, expected)) = pcm.as_deref().zip(expected_pcm) {
+            compare_exact(actual, expected).map_err(|e| {
+                format!(
+                    "{} at {block} frames: repetition {rep} failed the PCM oracle: {e}",
+                    scene.name
+                )
+            })?;
+            hash(actual)
+        } else {
+            digest.finish()
+        };
         match first_hash {
             None => first_hash = Some(hash),
             Some(first) if first != hash => {

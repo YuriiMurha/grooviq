@@ -363,14 +363,15 @@ fn future_version_wins_before_any_musical_schema_is_inspected() {
     let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     z.start_file("project.json", zip::write::SimpleFileOptions::default())
         .unwrap();
-    z.write_all(br#"{"channels":[[true]],"patterns":[[false]],"arrangement":false,"mixer":[1],"format":"grooviq-project","version":5}"#).unwrap();
+    let found = VERSION + 1;
+    write!(z, r#"{{"channels":[[true]],"patterns":[[false]],"arrangement":false,"mixer":[1],"format":"grooviq-project","version":{found}}}"#).unwrap();
     z.finish().unwrap();
     assert!(matches!(
         load(&path),
         Err(LoadError::NewerVersion {
-            found: 5,
-            supported: 4
-        })
+            found: actual,
+            supported: VERSION
+        }) if actual == found
     ));
 }
 fn zip_json(path: &std::path::Path, json: &str, entries: &[(&str, &[u8])]) {

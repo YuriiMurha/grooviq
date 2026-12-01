@@ -184,11 +184,12 @@
 }
 
 .dw-grid.minor {
-  stroke: rgba(243, 238, 228, 0.03);
+  /* Keep the legacy rgba compositing of the plot strokes in WebKit. */
+  stroke: rgba(var(--paper-rgb), 0.03);
 }
 
 .dw-grid.dash {
-  stroke: rgba(243, 238, 228, 0.1);
+  stroke: rgba(var(--paper-rgb), 0.1);
   stroke-dasharray: 2 3;
 }
 
@@ -453,7 +454,7 @@
   padding: 0 8px;
   background: none;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   box-shadow: inset 0 0 0 1px var(--line-soft);
   color: var(--muted);
   font-size: 11px;
@@ -622,7 +623,7 @@
   padding: 0 8px 0 7px;
   background: var(--well);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   box-shadow: inset 0 0 0 1px var(--line-soft);
   color: var(--faint);
   font-size: 11px;
@@ -660,7 +661,7 @@
   padding: 0 12px;
   background: var(--raised);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--text);
   font-size: 11px;
@@ -820,7 +821,7 @@
   width: 14px;
   height: 15px;
   background: var(--text);
-  border-radius: 0 0 4px 0;
+  border-radius: 0 0 var(--radius-wave-marker) 0;
   color: var(--well);
   font-size: 11px;
   font-weight: 800;
@@ -829,7 +830,7 @@
 .wmark[data-param="end"] .wmark-tab {
   left: auto;
   right: 4px;
-  border-radius: 0 0 0 4px;
+  border-radius: 0 0 0 var(--radius-wave-marker);
 }
 
 .wmark.loop .wmark-tab {
@@ -837,7 +838,7 @@
   bottom: 0;
   left: 1px;
   background: var(--kc);
-  border-radius: 4px 4px 0 0;
+  border-radius: var(--radius-wave-marker) var(--radius-wave-marker) 0 0;
 }
 
 .wmark.off .wmark-tab {

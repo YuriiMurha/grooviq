@@ -1496,3 +1496,77 @@ fn exhaustion_completion_tag_is_allocation_free() {
         ]
     );
 }
+
+#[test]
+fn active_insert_meter_capture_is_realtime_safe() {
+    use grooviq_engine::InsertMeterTarget;
+    use grooviq_engine::mixer::*;
+    use std::num::NonZeroU64;
+
+    let target = InsertMeterTarget {
+        track: MASTER,
+        insert: InsertId(1),
+    };
+    let state = EngineState {
+        mix: MixSetup::Controlled {
+            mix: RoutedMix {
+                mixer: Mixer {
+                    tracks: vec![Track {
+                        id: target.track,
+                        output: None,
+                        inserts: vec![Insert {
+                            id: target.insert,
+                            latency_frames: 0,
+                            memory_bytes: 0,
+                        }],
+                    }],
+                    sources: vec![Source {
+                        id: SourceId::System(SystemSource::Tone),
+                        destination: target.track,
+                    }],
+                    ..Mixer::default()
+                },
+                gains: vec![],
+                devices: vec![InsertDevice {
+                    insert: target.insert,
+                    kind: "drum_shaper".into(),
+                    seed: 0,
+                    params: vec![8.0],
+                }],
+            },
+            controls: MixerControls {
+                bypass: vec![InsertBypass {
+                    insert: target.insert,
+                    bypassed: false,
+                }],
+                ..MixerControls::default()
+            },
+        },
+        ..EngineState::default()
+    };
+    let (mut controller, mut processor) = engine_with(EngineConfig { sample_rate: SR }, state);
+    controller
+        .send(Command::TestTone {
+            on: true,
+            hz: 90.0,
+            gain_db: -12.0,
+        })
+        .unwrap();
+    let lease = NonZeroU64::MIN;
+    assert!(controller.insert_meter(target, lease).is_none());
+    let mut output = [0.0; 2 * grooviq_engine::BLOCK];
+    for _ in 0..8 {
+        realtime(|| processor.process(&mut output, 2));
+        let capture = controller.insert_meter(target, lease).unwrap();
+        assert!(
+            capture
+                .before
+                .iter()
+                .chain(&capture.after)
+                .all(|&x| x > 0.0)
+        );
+    }
+    controller.cancel_insert_meter(target, lease);
+    realtime(|| processor.process(&mut output, 2));
+    assert!(controller.insert_meter(target, lease).is_none());
+}
