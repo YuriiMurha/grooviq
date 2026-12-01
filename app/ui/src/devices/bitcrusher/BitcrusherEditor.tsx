@@ -32,27 +32,28 @@ export function BitcrusherEditor({ editor, trackName, sampleRate }: Props) {
     if (name !== INIT || !isInit) void submit(({ applyPreset }) => applyPreset(name));
   };
   const knob = (index: number) => {
-    if (!bank) return null;
+    if (!checked || !bank) return null;
     const { id, label, range, hint, unit } = BITCRUSHER_PARAMS[index];
+    // Native readback can use the shortest decimal for the same f32.
+    const stored = Math.fround(checked[index]);
     return <Knob key={id} id={id} label={label} name={label} param={range} value={bank[index]}
       size={40} disabled={locked} does={hint}
       format={value => unit === "%" ? `${Math.round(value * 100)}%` : `${number.format(value)} ${unit}`}
       control={{
         begin: () => {
           const gesture = begin(index);
-          // Compare in native f32 precision, including a no-op at the 0.45 jitter limit.
           return {
             ...gesture,
             commit: value => {
               const next = Math.fround(value);
-              if (next === checked?.[index]) gesture.cancel();
+              if (next === stored) gesture.cancel();
               else gesture.commit(next);
             },
           };
         },
         set: value => {
           const next = Math.fround(value);
-          if (next === checked?.[index]) cancel();
+          if (next === stored) cancel();
           else set(index, next);
         },
       }} />;

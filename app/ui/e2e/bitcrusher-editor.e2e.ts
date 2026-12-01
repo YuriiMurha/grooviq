@@ -9,7 +9,7 @@ const presets = JSON.parse(readFileSync(
   new URL("../../../tests/fixtures/effect-presets.json", import.meta.url), "utf8",
 )) as typeof effectPresets;
 
-const STORED = [9.375, 4.625, 0.5, Math.fround(0.45), 0.25, 0.625];
+const STORED = [9.375, 4.625, 0.5, 0.45, 0.25, 0.625];
 const INIT = [12, 4, 1, 0, 0, 1];
 type Signal = "live" | "idle" | "frozen" | "foreign";
 type FixtureWindow = Window & {
@@ -103,8 +103,13 @@ async function installMixer(page: Page) {
         const params = edit.kind === "setInsert" ? edit.params
           : edit.preset === "Init" ? init : presets[edit.preset as keyof typeof presets];
         if (params?.length !== 6) throw new Error("Bitcrusher requires a complete bank");
+        const current = inserts.find(({ id }) => id === edit.insert)!;
+        if (edit.kind === "setInsert" && params.every((value, index) =>
+          Math.fround(value) === Math.fround(current.params[index]))) {
+          return { status: "applied", state: state(), changed: false, createdIds: [], message: null };
+        }
         inserts = inserts.map((entry) => entry.id === edit.insert
-          ? { ...entry, params: params.map(Math.fround), preset: edit.kind === "applyPreset" ? edit.preset : null }
+          ? { ...entry, params, preset: edit.kind === "applyPreset" ? edit.preset : null }
           : entry);
       } else {
         throw new Error(`Unexpected mixer edit: ${edit.kind}`);
@@ -125,6 +130,7 @@ async function startDrag(page: Page, knob: Locator, distance: number) {
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x, y - distance, { steps: 3 });
+  return { x, y };
 }
 
 test.use({ baseURL: PROD_URL, seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) },
@@ -186,7 +192,14 @@ test("Bitcrusher edits the checked bank while measured activity leaves the schem
   await expect(status).toHaveText("Live insert signal");
   await expect(output).toHaveAttribute("d", schematic);
 
-  await editor.getByRole("slider", { name: "Jitter" }).press("End");
+  const jitter = editor.getByRole("slider", { name: "Jitter" });
+  await jitter.press("End");
+  const grip = await startDrag(app, jitter, -36);
+  await expect(jitter).not.toHaveAttribute("aria-valuenow", "0.45");
+  await app.mouse.move(grip.x, grip.y - 8);
+  await expect(jitter).toHaveAttribute("aria-valuenow", "0.45");
+  await app.mouse.up();
+  await expect(jitter).toBeEnabled();
   expect(await writes()).toEqual([]);
   expect(await lease()).toBe(firstLease);
   await startDrag(app, mix, 36);

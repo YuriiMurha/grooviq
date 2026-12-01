@@ -25,7 +25,8 @@ describe("Bitcrusher bank", () => {
     expect(valid).toBe(stored);
     if (!valid) throw new Error("Expected a complete bank");
     expect(previewBitcrusherBank(valid, { index: 5, value: 1 })).toEqual([9.375, 4.625, 0.5, 0.125, 0.25, 1]);
-    for (const bank of [stored.slice(1), [...stored, 0], [Infinity, ...stored.slice(1)], [12, 0, 1, 0, 0, 1]]) {
+    for (const bank of [stored.slice(1), [...stored, 0], [Infinity, ...stored.slice(1)],
+      [12, 0, 1, 0, 0, 1], [12, 4, 1, 0.46, 0, 1]]) {
       expect(checkedBitcrusherBank(bank)).toBeNull();
     }
   });
@@ -62,17 +63,28 @@ describe("Bitcrusher schematic", () => {
     expect(modelCrusher(source, [2, 2, 0, 0, 0, 0], true).map(sample => sample.output)).toEqual(source);
   });
 
-  it("models linked filters and repeatable independent jitter and dither", () => {
+  it("matches the linked pre- and post-filter impulse response", () => {
+    const tangent = Math.tan(0.4 * Math.PI);
+    const gain = tangent / (1 + tangent);
+    const [first, second] = modelCrusher([1, 0, 0, 0], [24, 1, 1, 0, 0, 1], true);
+    expect(first.held).toBeCloseTo(gain ** 2, 6);
+    expect(second.held).toBeCloseTo(4 * gain ** 2 * (1 - gain), 6);
+    expect(first.output).toBeCloseTo(gain ** 2 * first.held, 6);
+  });
+
+  it("keeps jitter repeatable and triangular dither off on exact silence", () => {
     const source = demoInput(48000, 12);
     const plain = modelCrusher(source, [4, 12, 0, 0, 0, 1], true);
-    const filtered = modelCrusher(source, [4, 12, 1, 0, 0, 1], true);
     const jitter = modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true);
-    const dither = modelCrusher(source, [4, 12, 0, 0, 1, 1], true);
-    expect(filtered.some(sample => sample.held !== sample.output)).toBe(true);
-    expect(filtered.map(sample => sample.held)).not.toEqual(plain.map(sample => sample.held));
     expect(jitter).not.toEqual(plain);
-    expect(dither).not.toEqual(plain);
     expect(modelCrusher(source, [4, 12, 0, 0.4, 0, 1], true)).toEqual(jitter);
-    expect(modelCrusher([0, 0, 0, 0], [4, 2, 0, 0.4, 1, 1], true).every(sample => sample.output === 0)).toBe(true);
+    const dithered = modelCrusher(Array(4).fill(0.125), [3, 1, 0, 0, 1, 1], true);
+    expect(dithered.map(({ held }) => held)).toEqual([0.25, 0, 0, 0.25]);
+    const silence = modelCrusher(Array(64).fill(0), [2, 1, 0, 0, 1, 1], true);
+    expect(silence.every(({ held }) => held === 0)).toBe(true);
+  });
+
+  it("limits the positive endpoint to the highest available code", () => {
+    expect(modelCrusher([1, -1], [2, 1, 0, 0, 0, 1], true).map(({ held }) => held)).toEqual([0.5, -1]);
   });
 });
