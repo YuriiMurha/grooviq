@@ -344,8 +344,15 @@ impl LiveWorkerPool {
     }
 
     pub(crate) fn reclaim(&mut self) {
-        let mut pool = self.owner.lock().unwrap();
-        self.registered.retain(|&id| pool.reclaim(id).is_none());
+        for index in (0..self.registered.len()).rev() {
+            let id = self.registered[index];
+            let retired = self.owner.lock().unwrap().reclaim(id);
+            if let Some(retired) = retired {
+                self.registered.swap_remove(index);
+                // Device and panic-payload destructors run outside the registry lock.
+                drop(retired);
+            }
+        }
     }
 
     #[cfg(all(test, not(loom)))]

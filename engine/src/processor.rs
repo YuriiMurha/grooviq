@@ -1623,10 +1623,11 @@ mod tests {
         use std::time::{Duration, Instant};
 
         static WORKER_ENTERED: AtomicBool = AtomicBool::new(false);
+        static WORKER_MARKED: AtomicBool = AtomicBool::new(false);
         fn panic_on_worker(job: usize, slot: usize) {
             if slot != 0 {
+                WORKER_MARKED.store(in_audio_callback(), Ordering::Relaxed);
                 WORKER_ENTERED.store(true, Ordering::Release);
-                assert!(in_audio_callback());
                 panic!("worker device fault");
             } else if job == 0 {
                 let start = Instant::now();
@@ -1664,6 +1665,7 @@ mod tests {
             assert!(audio.iter().all(|&sample| sample == 0.0));
         }
         assert!(WORKER_ENTERED.load(Ordering::Acquire));
+        assert!(WORKER_MARKED.load(Ordering::Relaxed));
         assert_eq!(p.faults, 1);
         assert_eq!(p.successful_blocks, 0);
 
