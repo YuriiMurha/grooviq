@@ -34,8 +34,9 @@ REPORT = """<?xml version="1.0" encoding="UTF-8"?>
 
 class VerifyNextestReplaysTests(unittest.TestCase):
     def setUp(self):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.report = Path(directory) / "workspace report.xml"
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.report = Path(directory.name) / "workspace report.xml"
 
     def run_verifier(self, xml):
         if xml is not None:
@@ -98,6 +99,13 @@ class VerifyNextestReplaysTests(unittest.TestCase):
         ET.SubElement(suite, "wrapper").append(case)
         self.assert_rejected(ET.tostring(root, encoding="unicode"), MIDI)
 
+    def test_rejects_suite_nested_under_an_unrelated_element(self):
+        root = ET.fromstring(REPORT)
+        suite = root.find("testsuite")
+        root.remove(suite)
+        ET.SubElement(root, "wrapper").append(suite)
+        self.assert_rejected(ET.tostring(root, encoding="unicode"), MIDI)
+
     def test_rejects_duplicate_rows_and_duplicate_suites(self):
         for duplicate_suite in (False, True):
             with self.subTest(duplicate_suite=duplicate_suite):
@@ -128,6 +136,13 @@ class VerifyNextestReplaysTests(unittest.TestCase):
             with self.subTest(field=field):
                 root = ET.fromstring(REPORT)
                 del root.find("testsuite/testcase").attrib[field]
+                self.assert_rejected(ET.tostring(root, encoding="unicode"), MIDI)
+
+    def test_rejects_empty_nextest_execution_fields(self):
+        for field in ("timestamp", "time"):
+            with self.subTest(field=field):
+                root = ET.fromstring(REPORT)
+                root.find("testsuite/testcase").set(field, "")
                 self.assert_rejected(ET.tostring(root, encoding="unicode"), MIDI)
 
     def test_rejects_non_nextest_status_attributes(self):
