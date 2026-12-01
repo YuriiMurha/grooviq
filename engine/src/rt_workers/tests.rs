@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 
+mod generation;
+
 #[test]
 fn schedule_rejects_forward_edges_and_overflow() {
     let config = PoolConfig::default();
