@@ -1,0 +1,156 @@
+.lofi-editor {
+  --lofi-wow: var(--dev-osc2);
+  --lofi-dip: var(--warn);
+  --lofi-bed: var(--dev-osc1);
+  --kc: var(--lofi-wow);
+}
+
+.lofi-noise {
+  --kc: var(--lofi-bed);
+}
+
+.lofi-plot {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.lofi-plot svg {
+  display: block;
+  width: 100%;
+  height: 145px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.lofi-plot svg text {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lofi-plot-grid {
+  stroke: var(--line-soft);
+}
+
+.lofi-wow { color: var(--lofi-wow); }
+.lofi-dip { color: var(--lofi-dip); }
+.lofi-bed { color: var(--lofi-bed); }
+
+.lofi-plot polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+
+.lofi-dip-fill {
+  fill: var(--lofi-dip);
+  opacity: 0.2;
+}
+
+.lofi-plot .lofi-dip {
+  stroke-dasharray: 2 3;
+}
+
+.lofi-plot figcaption,
+.lofi-selector,
+.lofi-unavailable {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lofi-plot figcaption {
+  display: grid;
+  gap: 4px;
+}
+
+.lofi-plot-legend,
+.lofi-plot-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.lofi-plot-summary {
+  justify-content: space-between;
+}
+
+.lofi-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lofi-activity-level {
+  display: block;
+  width: 24px;
+  height: 4px;
+  background: var(--line-soft);
+}
+
+.lofi-activity-level::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--lofi-wow);
+  transform: scaleX(var(--lofi-peak));
+  transform-origin: left;
+}
+
+.lofi-plot-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lofi-plot-legend > span::before {
+  content: "";
+  width: 10px;
+  border-top: 2px solid currentColor;
+}
+
+.lofi-plot-legend > .lofi-dip::before {
+  border-top-style: dashed;
+}
+
+.lofi-amounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.lofi-amounts .dctl {
+  min-width: 0;
+  grid-template-rows: auto minmax(2.4em, auto) auto;
+  align-items: center;
+}
+
+.lofi-amounts .dk-label {
+  white-space: normal;
+  text-align: center;
+}
+
+.lofi-noise-amount {
+  display: grid;
+  justify-items: center;
+}
+
+.lofi-selector {
+  display: grid;
+  gap: 4px;
+}
+
+.lofi-selector button {
+  min-height: 26px;
+}
+
+.lofi-editor :is(.dctl, .lofi-selector button, .lofi-reset)[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lofi-unavailable {
+  margin: 0;
+}
