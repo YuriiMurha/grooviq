@@ -11,6 +11,17 @@ use std::{
 use ts_rs::{Config, TS, TypeVisitor};
 
 const MIGRATED: &[&str] = &[
+    "arrangement_cmds::arrangement_curve",
+    "arrangement_cmds::arrangement_edit",
+    "arrangement_cmds::arrangement_history",
+    "arrangement_cmds::arrangement_loop",
+    "arrangement_cmds::arrangement_mode",
+    "arrangement_cmds::arrangement_seek",
+    "arrangement_cmds::arrangement_view",
+    "arrangement_cmds::audio_cancel",
+    "arrangement_cmds::audio_cancel_ticket",
+    "arrangement_cmds::audio_import",
+    "arrangement_cmds::audio_relink",
     "commands::audio_log",
     "commands::audio_outputs",
     "commands::audio_select",
@@ -58,18 +69,7 @@ const MIGRATED: &[&str] = &[
 // Each entry is an intentional migration exception. Keep the registered Rust path,
 // so a move, removal or new command requires a decision here.
 const DEFERRED: &[(&str, &str)] = &[
-    ("arrangement_cmds::arrangement_view", "arrangement"),
-    ("arrangement_cmds::arrangement_edit", "arrangement"),
-    ("arrangement_cmds::arrangement_history", "arrangement"),
-    ("arrangement_cmds::arrangement_curve", "arrangement"),
-    ("arrangement_cmds::audio_import", "arrangement"),
-    ("arrangement_cmds::audio_relink", "arrangement"),
-    ("arrangement_cmds::audio_cancel", "arrangement"),
-    ("arrangement_cmds::audio_cancel_ticket", "arrangement"),
     ("arrangement_cmds::arrangement_waveform", "binary"),
-    ("arrangement_cmds::arrangement_mode", "arrangement"),
-    ("arrangement_cmds::arrangement_loop", "arrangement"),
-    ("arrangement_cmds::arrangement_seek", "arrangement"),
     ("mixer_cmds::mixer_view", "mixer"),
     ("mixer_cmds::mixer_edit", "mixer"),
     ("mixer_cmds::mixer_insert_detail", "mixer"),
@@ -146,6 +146,8 @@ fn render(source: &Path) -> Result<String, String> {
     let commands = commands(&registry, MIGRATED, DEFERRED, &mut declarations, |module| {
         read(&source.join(format!("{module}.rs")))
     })?;
+    // The command carries a bounded JSON string. Export the Rust operations callers encode.
+    declarations.reference::<grooviq_project::arrangement_edit::ArrangementEdit>();
     let mut events = BTreeMap::new();
     for (name, payload) in crate::events::contract(&mut declarations) {
         if events.insert(name, payload).is_some() {

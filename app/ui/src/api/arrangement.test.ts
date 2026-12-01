@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
-import { arrangementCurve, arrangementLoop, audioImport, audioRelink, encodeArrangementBatch, validateAudioTicket, validateStamp } from "./arrangement";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { arrangementCurve, arrangementLoop, audioImport, audioRelink, encodeArrangementBatch, validateAudioTicket, validateStamp, type ArrangementOperation, type AutomationContent } from "./arrangement";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 describe("arrangement input bounds", () => {
+  it("keeps saved automation source identity out of clip edit inputs", () => {
+    type ClipEdit = Extract<ArrangementOperation, { kind: "createClip" | "createClipOnCreatedTrack" | "resize" }>;
+    type LinkedContent = Omit<AutomationContent, "sourceId"> & { sourceId: number };
+    expectTypeOf<LinkedContent>().not.toExtend<ClipEdit["content"]>();
+  });
+
   it("rejects unsafe and negative generation/revision values before IPC", () => {
     for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => validateStamp({ generation: value, revision: 0 })).toThrow();

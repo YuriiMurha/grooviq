@@ -1,3 +1,4 @@
+import { IPC_LIMITS } from "../api/generated/contract";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementStamp } from "../api/arrangement";
 import type { ProjectView } from "../api/project";
 import type { PatternReply, PatternsView } from "../api/patterns";
@@ -254,7 +255,7 @@ export class PlaylistController {
     if (sources.generation !== snapshot.generation || sources.arrangementRevision !== snapshot.revision || !Array.isArray(sources.patterns)) throw new Error("Pattern sources changed while reading the playlist; refresh it");
     const sourcePeriods: Record<number, number> = {};
     for (const source of sources.patterns) {
-      if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, 256) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
+      if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, IPC_LIMITS.maxSteps) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
       sourcePeriods[source.id] = source.steps * 240;
     }
     if (snapshot.clips.some(clip => clip.content.type === "pattern" && !Object.hasOwn(sourcePeriods, clip.content.pattern))) throw new Error("A playlist pattern source is unavailable; refresh it");

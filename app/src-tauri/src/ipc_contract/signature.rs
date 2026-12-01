@@ -317,6 +317,45 @@ fn signature(
                     "/** JSON range: 0 through 2^53 - 1; issued channel instances start at 1. */ ",
                 )
             }
+            ("u64", [], "generation", path) if path.starts_with("arrangement_cmds::") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ ",
+            ),
+            ("u64", [], "revision", path) if path.starts_with("arrangement_cmds::") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 arrangement changes. */ ",
+            ),
+            ("usize", [], "offset", "arrangement_cmds::arrangement_view") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 for a JS page offset. */ ",
+            ),
+            ("usize", [], "limit", "arrangement_cmds::arrangement_view") => (
+                "number".into(),
+                "/** JSON range: 1 through 1,024 clips per page. */ ",
+            ),
+            ("u64", [], "startTick", "arrangement_cmds::audio_import") => (
+                "number".into(),
+                "/** JSON range: 0 through MAX_SONG_TICKS - 1 for an admitted import. */ ",
+            ),
+            (
+                "u64",
+                [],
+                "ticket",
+                "arrangement_cmds::audio_import"
+                | "arrangement_cmds::audio_relink"
+                | "arrangement_cmds::audio_cancel_ticket",
+            ) => (
+                "number".into(),
+                "/** JSON range: 1 through 2^53 - 1 for a valid media ticket. */ ",
+            ),
+            ("u64", [], "request", "arrangement_cmds::audio_cancel") => (
+                "number".into(),
+                "/** JSON range: 1 through 2^53 - 1 for an issued request. */ ",
+            ),
+            ("u64", [], "tick", "arrangement_cmds::arrangement_seek") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 for a JS seek; engine applies song bounds. */ ",
+            ),
             _ => (ts_type(&name, &params, &imports, declarations)?, ""),
         };
         args.push(format!("{range}{key}{optional}: {typescript}"));
@@ -454,6 +493,24 @@ fn ts_type(
         }
         ("grooviq_project::session::sampler_trim::TrimView", []) => {
             Ok(declarations.reference::<grooviq_project::session::sampler_trim::TrimView>())
+        }
+        ("crate::arrangement_core::Reply", []) => {
+            Ok(declarations.reference::<crate::arrangement_core::Reply>())
+        }
+        ("crate::arrangement_core::ArrangementPage", []) => {
+            Ok(declarations.reference::<crate::arrangement_core::ArrangementPage>())
+        }
+        ("crate::arrangement_core::ArrangementCurve", []) => {
+            Ok(declarations.reference::<crate::arrangement_core::ArrangementCurve>())
+        }
+        ("crate::arrangement_core::ProjectHistoryReply", []) => {
+            Ok(declarations.reference::<crate::arrangement_core::ProjectHistoryReply>())
+        }
+        ("grooviq_project::PlayMode", []) => {
+            Ok(declarations.reference::<grooviq_project::PlayMode>())
+        }
+        ("grooviq_project::LoopRegion", []) => {
+            Ok(declarations.reference::<grooviq_project::LoopRegion>())
         }
         ("crate::project_cmds::ExportRequest", []) => {
             Ok(declarations.reference::<crate::project_cmds::ExportRequest>())

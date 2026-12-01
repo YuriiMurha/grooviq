@@ -6,19 +6,21 @@
 
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import type {
-  CommandMap, DeferredCommands, Edit, ExportFormat, ExportRequest, IPC_LIMITS, LogEntry, NewNote,
+  ArrangementEdit, ArrangementReply, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
+  Edit, ExportFormat, ExportRequest, HistoryEffect, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
-  PatternStamp, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
+  PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
-import type { ArrangementPage, ArrangementReply, AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
+import type { AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
 
-// The native operation decoder accepts arbitrary instrument names before validating the candidate.
-type MockAutomationTarget =
-  | { type: "channelVolume" | "channelPan"; channel: number }
-  | { type: "instrumentParam"; channel: number; instrument: string; param: string };
-type MockAutomationContent = Omit<AutomationContent, "target"> & { target: MockAutomationTarget; sourceId?: number };
-type MockClipContent = PatternContent | AudioContent | MockAutomationContent;
+type AutomationSummary = Extract<ClipSummary["content"], { type: "automation" }>;
+// Saved mock projects keep source identity; decoded edit content cannot supply it.
+export type MockClipContent = PatternContent | AudioContent |
+  (Omit<AutomationContent, "sourceId"> & Pick<AutomationSummary, "sourceId">);
+
+type CommandArgs<K extends keyof CommandMap> = CommandMap[K]["args"];
+type CommandReply<K extends keyof CommandMap> = CommandMap[K]["reply"];
 
 /** A file in the mock's file system. */
 export type MockFile =
@@ -38,11 +40,11 @@ export interface MockProject {
   pattern: { id: number; name: string; steps: number; swing: number; notes: MockNote[]; nextNoteId?: number };
   patterns?: MockProject["pattern"][];
   patternClips?: { id: number; pattern: number }[];
-  playMode?: "pattern" | "song";
+  playMode?: PlayMode;
   arrangement?: { tracks: { id: number; name: string; color: number; mute: boolean }[];
     clips: { id: number; track: number; name: string; startTick: number; muted: boolean;
       content: MockClipContent }[];
-    audioAssets: ArrangementPage["audioAssets"][number][]; loopRegion: { startTick: number; endTick: number; enabled: boolean } | null };
+    audioAssets: CommandReply<"arrangement_view">["audioAssets"]; loopRegion: LoopRegion | null };
   /** Embedded fixture WAV bytes keyed by asset ID, independent of the original paths. */
   arrangementMedia?: Record<number, number[]>;
   nextId: number;
@@ -1469,11 +1471,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     status: message === null ? "applied" : "refused", generation: s.generation, revision: arrangementRevision,
     request, createdIds, changed, reload: message !== null, message, warnings: mediaWarnings(),
   });
-  const workspaceView = (args: Record<string, unknown>) => {
-    const limit = Number(args.limit); if (limit < 1 || limit > 1024) throw "Read 1..1024 clips per page";
+  const workspaceView = ({ offset, limit }: CommandArgs<"arrangement_view">): CommandReply<"arrangement_view"> => {
+    if (limit < 1 || limit > 1024) throw "Read 1..1024 clips per page";
     if (s.project.patternClips?.length) requireEmptyArrangement();
     const arrangement = s.project.arrangement ?? emptyArrangement();
-    const offset = Number(args.offset);
     const clips = arrangement.clips.slice(offset, offset + limit).map(({ content, ...clip }) => {
       if (content.type !== "automation") return { ...clip, content: clone(content) };
       const { points, ...summary } = content;
@@ -1483,22 +1484,22 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       clips, tracks: clone(arrangement.tracks), audioAssets: clone(arrangement.audioAssets), loopRegion: arrangement.loopRegion, playMode: s.project.playMode ?? "pattern",
       songError: null, pendingRequests: Array.from(pendingMedia.values(), intent => intent.request), warnings: mediaWarnings() };
   };
-  const arrangementCurve = ({ generation, revision, clip }: Record<string, unknown>) => {
+  const arrangementCurve = ({ generation, revision, clip }: CommandArgs<"arrangement_curve">): CommandReply<"arrangement_curve"> => {
     if (generation !== s.generation || revision !== arrangementRevision) throw "Stale curve request; reload";
     const source = s.project.arrangement?.clips.find(candidate => candidate.id === clip);
     if (!source) throw "Unknown clip";
     if (source.content.type !== "automation") throw "Not an automation clip";
-    return { generation, revision, clip, points: clone(source.content.points) };
+    return { generation, revision, clip, points: clone([...source.content.points]) };
   };
-  const workspaceMode = (args: Record<string, unknown>) => {
+  const workspaceMode = (args: CommandArgs<"arrangement_mode">) => {
     try {
       workspaceStamp(args);
-      const mode = args.mode as "pattern" | "song"; const changedMode = (s.project.playMode ?? "pattern") !== mode;
+      const mode = args.mode; const changedMode = (s.project.playMode ?? "pattern") !== mode;
       if (changedMode) { workspaceAdmit({ ...s.project, playMode: mode }); s.project.playMode = mode; changed(); }
       return arrangementReply(null, changedMode, []);
     } catch (error) { return arrangementReply(null, false, [], String(error)); }
   };
-  const stepProjectHistory = (args: Record<string, unknown>) => {
+  const stepProjectHistory = (args: CommandArgs<"arrangement_history">): CommandReply<"arrangement_history"> => {
     try {
       if (s.project.patternClips?.length) requireEmptyArrangement();
       workspaceStamp(args); saveActivePattern();
@@ -1513,7 +1514,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const [signatureSource, signatureDestination] = undo ? [signatureUndo, signatureRedo] : [signatureRedo, signatureUndo];
       const signature = signatureSource.at(-1);
       const earlier = (a: number, b: number) => undo ? a > b : a < b;
-      let effect: { kind: "empty" } | { kind: "arrangement" } | { kind: "notes"; pattern: number } | { kind: "samplerTrim"; channel: number } = { kind: "empty" };
+      let effect: HistoryEffect = { kind: "empty" };
       if (signature && (!note || earlier(signature.order, note.change.order ?? 0))
         && (!trim || earlier(signature.order, trim.order)) && (!clip || earlier(signature.order, clip.order))) {
         const timeSignature = undo ? signature.before : signature.after;
@@ -1580,7 +1581,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return { status: "applied", generation: s.generation, revision: arrangementRevision, effect };
     } catch (error) { return { status: "refused", generation: s.generation, revision: arrangementRevision, message: String(error), reload: true }; }
   };
-  const sameAutomationTarget = (left: MockAutomationTarget, right: MockAutomationTarget) =>
+  const sameAutomationTarget = (left: AutomationTarget, right: AutomationTarget) =>
     left.type === right.type && left.channel === right.channel &&
     (left.type !== "instrumentParam" || (right.type === "instrumentParam" &&
       left.instrument === right.instrument && left.param === right.param));
@@ -1588,13 +1589,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     left.length === right.length && left.every((point, index) =>
       point.tick === right[index].tick && point.value === right[index].value && point.mode === right[index].mode);
   /** Finite clip-edit counterpart to Session::edit_arrangement. */
-  const editArrangement = (args: Record<string, unknown>) => {
+  const editArrangement = (args: CommandArgs<"arrangement_edit">) => {
     try {
       const maxSongTicks = 38_400_000;
       const maxCurvePoints = 16_384, maxTotalPoints = 1_000_000;
       const int = (value: unknown, max = maxSongTicks): number => { if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) throw "Invalid arrangement integer"; return value; };
       const safeUint = (value: unknown) => int(value, Number.MAX_SAFE_INTEGER);
-      const raw = String(args.editsJson);
+      const raw = args.editsJson;
       if (new TextEncoder().encode(raw).length > 64 * 1024 * 1024) throw "Arrangement request exceeds 64 MiB";
       const operations: unknown = JSON.parse(raw);
       if (!Array.isArray(operations)) throw "Invalid arrangement batch";
@@ -1649,7 +1650,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         }
         return decoded as { [Key in keyof Decoders]?: ReturnType<Decoders[Key]> };
       };
-      const automationTarget = (value: unknown): MockAutomationTarget => {
+      const automationTarget = (value: unknown): AutomationTarget => {
         const fields = namedFields(record(value), {
           type: stringField, channel: u32, instrument: stringField, param: stringField,
         }, ["type", "channel"]);
@@ -1688,20 +1689,22 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         asset: u32, sourceStart: u64, sourceEnd: u64, gain: floatField, reverse: booleanField, fadeIn: u64, fadeOut: u64,
         target: automationTarget, priority: u32, points: automationPoints,
       };
-      const decodeContent = (value: unknown): MockAutomationContent | undefined => {
+      const decodeContent = (value: unknown): ClipContent => {
         const fields = namedFields(record(value), contentFields, ["type"]);
         const type = required(fields.type, "type");
         if (type === "pattern") {
-          required(fields.pattern, "pattern");
-          required(fields.offsetTick, "offsetTick");
-          required(fields.lengthTicks, "lengthTicks");
-          return undefined;
+          return {
+            type, pattern: required(fields.pattern, "pattern"),
+            offsetTick: required(fields.offsetTick, "offsetTick"), lengthTicks: required(fields.lengthTicks, "lengthTicks"),
+          };
         }
         if (type === "audio") {
-          for (const key of ["asset", "sourceStart", "sourceEnd", "gain", "reverse", "fadeIn", "fadeOut"] as const) {
-            required(fields[key], key);
-          }
-          return undefined;
+          return {
+            type, asset: required(fields.asset, "asset"), sourceStart: required(fields.sourceStart, "sourceStart"),
+            sourceEnd: required(fields.sourceEnd, "sourceEnd"), gain: required(fields.gain, "gain"),
+            reverse: required(fields.reverse, "reverse"), fadeIn: required(fields.fadeIn, "fadeIn"),
+            fadeOut: required(fields.fadeOut, "fadeOut"),
+          };
         }
         if (type !== "automation") throw `unknown variant \`${type}\`, expected one of \`pattern\`, \`audio\`, \`automation\``;
         return {
@@ -1711,7 +1714,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         };
       };
       const regionFields = { startTick: u64, endTick: u64, enabled: booleanField };
-      const decodeRegion = (value: unknown) => {
+      const decodeRegion = (value: unknown): LoopRegion => {
         // Native deserializes LoopRegion directly, so it also accepts the struct's tuple form.
         if (Array.isArray(value)) {
           if (value.length !== 3) throw `invalid length ${value.length}, expected struct LoopRegion with 3 elements`;
@@ -1731,21 +1734,56 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         priority: u32, region: decodeRegion,
       };
       // Native streams all supplied EditFields before selecting an operation or checking its stamp.
-      const decoded = operations.map((rawOperation: unknown, index) => {
+      const decoded = operations.map((rawOperation: unknown, index): ArrangementEdit => {
         if (index === 100_000) throw "Arrangement operation limit";
         const op = record(rawOperation);
         const fields = namedFields(op, editFields, ["kind"]);
         const kind = required(fields.kind, "kind");
-        if (kind === "setAutomationPoints") {
-          required(fields.clip, "clip");
-          required(fields.points, "points");
-        } else if (kind === "setAutomationClip") {
-          required(fields.clip, "clip");
-          required(fields.target, "target");
-          required(fields.priority, "priority");
+        switch (kind) {
+          case "createTrack":
+            return { kind, name: required(fields.name, "name"), color: required(fields.color, "color") };
+          case "setTrack":
+            return { kind, track: required(fields.track, "track"), name: required(fields.name, "name"),
+              color: required(fields.color, "color"), mute: required(fields.mute, "mute") };
+          case "deleteTrack":
+            return { kind, track: required(fields.track, "track") };
+          case "createClip":
+            return { kind, track: required(fields.track, "track"), name: required(fields.name, "name"),
+              startTick: required(fields.startTick, "startTick"), muted: required(fields.muted, "muted"),
+              content: required(fields.content, "content") };
+          case "createClipOnCreatedTrack":
+            return { kind, trackOperation: required(fields.trackOperation, "trackOperation"), name: required(fields.name, "name"),
+              startTick: required(fields.startTick, "startTick"), muted: required(fields.muted, "muted"),
+              content: required(fields.content, "content") };
+          case "move":
+          case "copy":
+            return { kind, clip: required(fields.clip, "clip"), track: required(fields.track, "track"),
+              startTick: required(fields.startTick, "startTick") };
+          case "slice":
+            return { kind, clip: required(fields.clip, "clip"), tick: required(fields.tick, "tick"),
+              audioFirstFrames: fields.audioFirstFrames ?? null };
+          case "resize":
+            return { kind, clip: required(fields.clip, "clip"), startTick: required(fields.startTick, "startTick"),
+              content: required(fields.content, "content") };
+          case "setClip":
+            return { kind, clip: required(fields.clip, "clip"), name: required(fields.name, "name"), muted: required(fields.muted, "muted") };
+          case "setAutomationPoints":
+            return { kind, clip: required(fields.clip, "clip"), points: required(fields.points, "points") };
+          case "setAutomationClip":
+            return { kind, clip: required(fields.clip, "clip"), target: required(fields.target, "target"),
+              priority: required(fields.priority, "priority") };
+          case "deleteClip":
+          case "makeUnique":
+            return { kind, clip: required(fields.clip, "clip") };
+          case "deleteAudioAsset":
+            return { kind, asset: required(fields.asset, "asset") };
+          case "createPattern":
+            return { kind, name: required(fields.name, "name") };
+          case "setLoop":
+            return { kind, region: op.region === null ? null : required(fields.region, "region") };
+          default:
+            throw "Unknown arrangement operation";
         }
-        const { content, points, target, priority, region } = fields;
-        return { op, content, points, target, priority, region };
       });
       workspaceStamp(args); saveActivePattern();
       if (s.project.patternClips?.length) throw "Legacy clip records are outside the finite playlist fixture";
@@ -1758,20 +1796,17 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const issued = new Set([...candidate.channels.map(c => c.id), ...patternBank.keys(), ...arrangementIds(arrangement)]);
       const ids: number[] = [], tracksByOperation = new Map<number, number>();
       const allocate = () => { while (next < 0xffffffff && issued.has(next)) next++; if (next >= 0xffffffff) throw "Project ids exhausted"; const id = next++; issued.add(id); return id; };
-      const name = (value: unknown): string => { if (typeof value !== "string") throw "Invalid clip name"; return value; };
-      const patternContent = (value: unknown): PatternContent => {
-        if (!value || typeof value !== "object" || !("type" in value) || value.type !== "pattern" || !("pattern" in value) || !("offsetTick" in value) || !("lengthTicks" in value)) throw "Only pattern content is supported by this finite fixture";
+      const patternContent = (value: ClipContent): PatternContent => {
+        if (value.type !== "pattern") throw "Only pattern content is supported by this finite fixture";
         const pattern = int(value.pattern, 0xffffffff), offsetTick = int(value.offsetTick), lengthTicks = int(value.lengthTicks);
         if (!sourcePattern(pattern) || lengthTicks < 1) throw "Invalid pattern source or length";
         return { type: "pattern", pattern, offsetTick, lengthTicks };
       };
-      const audioContent = (value: unknown): AudioContent => {
-        if (!value || typeof value !== "object" || !("type" in value) || value.type !== "audio") throw "Resize must preserve source, target and priority";
-        const fields = value as Record<string, unknown>;
-        if (typeof fields.gain !== "number" || typeof fields.reverse !== "boolean") throw "Invalid audio content";
-        return { type: "audio", asset: int(fields.asset, 0xffffffff), sourceStart: safeUint(fields.sourceStart),
-          sourceEnd: safeUint(fields.sourceEnd), gain: Math.fround(fields.gain), reverse: fields.reverse,
-          fadeIn: safeUint(fields.fadeIn), fadeOut: safeUint(fields.fadeOut) };
+      const audioContent = (value: ClipContent): AudioContent => {
+        if (value.type !== "audio") throw "Resize must preserve source, target and priority";
+        return { type: "audio", asset: int(value.asset, 0xffffffff), sourceStart: safeUint(value.sourceStart),
+          sourceEnd: safeUint(value.sourceEnd), gain: value.gain, reverse: value.reverse,
+          fadeIn: safeUint(value.fadeIn), fadeOut: safeUint(value.fadeOut) };
       };
       const assignAutomationPriority = (content: MockClipContent) => {
         if (content.type === "automation") content.priority = allocate();
@@ -1789,26 +1824,25 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (!result) throw `Unknown clip ${id}`;
         return result;
       };
-      decoded.forEach(({ op, content: decodedContent, points, target: decodedTarget, priority: decodedPriority, region }, index) => {
+      decoded.forEach((op, index) => {
         if (op.kind === "setLoop") {
           if (op.region === null) arrangement.loopRegion = null;
           else {
-            const bounds = required(region, "region");
+            const bounds = op.region;
             const startTick = int(bounds.startTick), endTick = int(bounds.endTick);
             if (startTick >= endTick) throw "Invalid loop region";
             arrangement.loopRegion = { startTick, endTick, enabled: bounds.enabled };
           }
         } else if (op.kind === "createTrack") {
-          const id = allocate(); arrangement.tracks.push({ id, name: name(op.name), color: int(op.color, 5), mute: false }); ids.push(id); tracksByOperation.set(index, id);
+          const id = allocate(); arrangement.tracks.push({ id, name: op.name, color: int(op.color, 5), mute: false }); ids.push(id); tracksByOperation.set(index, id);
         } else if (op.kind === "createClip" || op.kind === "createClipOnCreatedTrack") {
           const target = op.kind === "createClip" ? track(op.track) : tracksByOperation.get(int(op.trackOperation, 100_000));
           if (target === undefined) throw "Track must refer to an earlier CreateTrack";
-          if (typeof op.muted !== "boolean") throw "Invalid muted flag";
-          const content = decodedContent ?? patternContent(op.content);
+          const content = op.content.type === "automation" ? op.content : patternContent(op.content);
           const id = allocate();
           assignAutomationPriority(content);
           const startTick = content.type === "automation" ? safeUint(op.startTick) : int(op.startTick);
-          arrangement.clips.push({ id, track: target, name: name(op.name), startTick, muted: op.muted, content }); ids.push(id);
+          arrangement.clips.push({ id, track: target, name: op.name, startTick, muted: op.muted, content }); ids.push(id);
         } else if (op.kind === "move" || op.kind === "copy") {
           const destination = track(op.track);
           const source = clip(op.clip);
@@ -1875,8 +1909,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
             source.content = { ...source.content, ...resized }; source.startTick = safeUint(op.startTick);
           } else if (source.content.type === "automation") {
             const original = source.content;
-            if (!decodedContent) throw "Resize must preserve source, target and priority";
-            const resized = decodedContent;
+            const resized = op.content;
+            if (resized.type !== "automation") throw "Resize must preserve source, target and priority";
             if (!sameAutomationTarget(original.target, resized.target) || original.priority !== resized.priority ||
               !sameCurve(original.points, resized.points)) throw "Resize must preserve source, target and priority";
             const startTick = safeUint(op.startTick);
@@ -1887,7 +1921,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
             source.content = { ...original, offsetTick: resized.offsetTick, lengthTicks: resized.lengthTicks };
           } else {
             const content = op.content;
-            if (!content || typeof content !== "object" || !("type" in content) || content.type !== "pattern") {
+            if (content.type !== "pattern") {
               throw "Resize must preserve source, target and priority";
             }
             const resized = patternContent(content);
@@ -1899,14 +1933,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           }
         } else if (op.kind === "setClip") {
           const source = clip(op.clip);
-          if (typeof op.muted !== "boolean") throw "Invalid muted flag";
-          source.name = name(op.name); source.muted = op.muted;
+          source.name = op.name; source.muted = op.muted;
         } else if (op.kind === "setAutomationPoints" || op.kind === "setAutomationClip") {
           const source = clip(op.clip);
           const content = source.content;
           if (content.type !== "automation") throw `Clip ${source.id} is not an automation clip`;
           if (op.kind === "setAutomationPoints") {
-            const replacement = required(points, "points");
+            const replacement = op.points;
             const start = content.offsetTick, end = start + content.lengthTicks;
             if (end >= 2 ** 64) throw "Automation source range overflow";
             if (replacement.some(point => point.tick < start || point.tick >= end)) {
@@ -1927,7 +1960,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
                 (id === source.id || (content.sourceId !== undefined && sibling.sourceId === content.sourceId))) sibling.points = merged;
             }
           } else {
-            const target = required(decodedTarget, "target"), priority = required(decodedPriority, "priority");
+            const { target, priority } = op;
             if (!sameAutomationTarget(content.target, target)) {
               const sibling = arrangement.clips.find(clip => clip !== source &&
                 clip.content.type === "automation" && content.sourceId !== undefined && clip.content.sourceId === content.sourceId &&
@@ -1959,14 +1992,26 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           addedPatterns.set(id, { pattern: { ...clone(source.pattern), id }, revision: 1, history: emptyHistory() });
           target.content.pattern = id;
           ids.push(id);
-        } else throw "This arrangement operation is outside the finite fixture";
+        } else {
+          switch (op.kind) {
+            case "setTrack":
+            case "deleteTrack":
+            case "deleteAudioAsset":
+            case "createPattern":
+              throw "This arrangement operation is outside the finite fixture";
+            default: {
+              const unhandled: never = op;
+              throw `Unknown arrangement operation: ${JSON.stringify(unhandled)}`;
+            }
+          }
+        }
       });
       if (arrangement.tracks.length > 256 || arrangement.clips.length > 100_000) throw "Arrangement bounds exceeded";
       const entityIds = new Set([
         ...candidate.channels.map(channel => channel.id), ...patternBank.keys(), ...addedPatterns.keys(),
         ...arrangement.tracks.map(track => track.id), ...arrangement.clips.map(clip => clip.id), ...audioAssets.keys(),
       ]);
-      const layers = new Map<number, { target: MockAutomationTarget; start: number; end: number }[]>();
+      const layers = new Map<number, { target: AutomationTarget; start: number; end: number }[]>();
       for (const { content, startTick } of arrangement.clips) {
         if (content.type !== "automation") continue;
         if (content.priority === 0xffffffff) {
@@ -2072,12 +2117,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   openArrangementMedia();
 
   const prepareAudio = async (
-    args: Record<string, unknown>,
+    args: CommandArgs<"audio_import"> | CommandArgs<"audio_relink">,
     target: { kind: "import"; track: number; startTick: number; name: string } | { kind: "relink"; asset: number },
   ) => {
-    const path = String(args.path);
+    const { path, ticket } = args;
     const key = target.kind === "import" ? 0xffffffff : target.asset;
-    const ticket = Number(args.ticket);
     let intent: MediaIntent | undefined;
     try {
       workspaceStamp(args);
@@ -2213,12 +2257,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     return packet.buffer;
   };
 
-  const seekArrangementTransport = (args: Record<string, unknown>) => {
+  const seekArrangementTransport = (args: CommandArgs<"arrangement_seek">): CommandReply<"arrangement_seek"> => {
     try {
       workspaceStamp(args);
       if (workspaceRefusal !== null) { const error = workspaceRefusal; workspaceRefusal = null; throw error; }
       if (s.project.playMode !== "song") throw "Seek requires Song mode";
-      let tick = Number(args.tick);
+      let tick = args.tick;
       if (!Number.isSafeInteger(tick) || tick < 0) throw "Invalid seek tick";
       const arrangement = s.project.arrangement;
       const loop = arrangement?.loopRegion;
@@ -2244,10 +2288,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_edit: editArrangement,
     arrangement_history: stepProjectHistory,
     arrangement_curve: arrangementCurve,
-    audio_import: (a) => prepareAudio(a, { kind: "import", track: Number(a.track), startTick: Number(a.startTick), name: String(a.name) }),
-    audio_relink: (a) => prepareAudio(a, { kind: "relink", asset: Number(a.asset) }),
-    audio_cancel: (a) => cancelMediaRequest(Number(a.request)),
-    audio_cancel_ticket: (a) => cancelMediaTicket(Number(a.ticket)),
+    audio_import: (a) => prepareAudio(a, { kind: "import", track: a.track, startTick: a.startTick, name: a.name }),
+    audio_relink: (a) => prepareAudio(a, { kind: "relink", asset: a.asset }),
+    audio_cancel: (a) => cancelMediaRequest(a.request),
+    audio_cancel_ticket: (a) => cancelMediaTicket(a.ticket),
     arrangement_waveform: arrangementWaveform,
     arrangement_mode: workspaceMode,
     arrangement_loop: nativeArrangementOnly,
@@ -2811,12 +2855,18 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     [K in keyof CommandMap as CommandMap[K]["args"] extends undefined ? never : K]:
       Checks<CommandMap[K]["args"]>;
   } & Partial<Record<keyof DeferredCommands, Record<string, RawCheck>>>;
+  const playModes = { pattern: true, song: true } satisfies Record<PlayMode, true>;
+  const playMode = validator<PlayMode>((v) =>
+    typeof v === "string" && Object.hasOwn(playModes, v) ? null : "expected pattern or song");
+  const loopRegion = fields({ startTick: wireU64, endTick: wireU64, enabled: bool } satisfies Checks<LoopRegion>);
   const ARGS = {
     arrangement_view: { offset: u64, limit: u64 },
-    arrangement_mode: { generation: u64, revision: u64, mode: (value) => value === "pattern" || value === "song" ? null : "expected pattern or song" },
+    arrangement_mode: { generation: u64, revision: u64, mode: playMode },
     arrangement_history: { generation: u64, revision: u64, undo: bool },
     arrangement_edit: { generation: u64, revision: u64, editsJson: str },
     arrangement_curve: { generation: u64, revision: u64, clip: u32 },
+    arrangement_loop: { generation: u64, revision: u64, region: optional(loopRegion) },
+    arrangement_seek: { generation: u64, revision: u64, tick: wireU64 },
     mixer_edit: { requestJson: str },
     mixer_insert_detail: { generation: u64, revision: u64, track: u32, insert: u32 },
     mixer_insert_meter: {

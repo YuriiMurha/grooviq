@@ -5,7 +5,7 @@ import { SYNTH_SECTIONS } from "../../devices/synth/synthLayout";
 import { MAX_SONG_TICKS } from "../geometry";
 import { pointTarget } from "./target";
 
-export type ControlTarget = Extract<AutomationTarget, { type: "instrumentParam" }>;
+export type ControlTarget = Extract<AutomationTarget, { type: "instrumentParam" }> & { instrument: ControlChannel["kind"] };
 type ControlChannel = Pick<ChannelView, "id" | "kind" | "sampler" | "synth">;
 export type StartChoice = "playhead" | "loop" | "song";
 export type TrackChoice = number | "new";
