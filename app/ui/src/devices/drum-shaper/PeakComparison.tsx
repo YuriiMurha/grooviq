@@ -1,6 +1,8 @@
 import { useId, useRef, useState } from "react";
+import type { MixerInsertTarget } from "../../api/mixer";
 import { DEMO_PEAKS } from "./demoPeaks";
 import { peakPlot, peakY, PLOT_HEIGHT, PLOT_WIDTH } from "./peakPlot";
+import { useLivePeaks } from "./useLivePeaks";
 
 const DEMO = peakPlot(DEMO_PEAKS);
 const DEMO_DURATION_SECONDS = 2;
@@ -11,24 +13,28 @@ const GRID = [12, 0, -24, -48];
 const FIRST_DB = GRID[0];
 const AXIS_GUTTER = 32;
 
-export function PeakComparison() {
-  const title = useId();
+function Traces({ dry, processed, difference }: ReturnType<typeof peakPlot>) {
+  return (
+    <>
+      <polygon className="ds-difference" points={difference} />
+      <polyline className="ds-processed" points={processed} />
+      <polyline className="ds-dry" points={dry} />
+    </>
+  );
+}
+
+type ScopeProps = {
+  plot: ReturnType<typeof peakPlot> | null;
+  message: string;
+  demoRun?: number;
+};
+
+function Scope({ plot, message, demoRun }: ScopeProps) {
   const source = useId();
   const clip = useId();
-  const replay = useRef<HTMLButtonElement>(null);
-  const [demo, setDemo] = useState(false);
-  const [play, setPlay] = useState(0);
+  const demo = demoRun !== undefined;
   return (
-    <figure className="ds-signal" aria-labelledby={title}>
-      <figcaption>
-        <span id={title}>Signal</span>
-        <div className="ds-demo-actions">
-          {demo && <button className="btn" type="button" onClick={() => { replay.current?.focus(); setDemo(false); }}>Show live</button>}
-          <button ref={replay} className="btn" type="button" onClick={() => { setDemo(true); setPlay((count) => count + 1); }}>
-            {demo ? "Replay demo" : "Run silent demo"}
-          </button>
-        </div>
-      </figcaption>
+    <>
       <div className="ds-scope">
         <div className="ds-legend"><span>Dry</span><span>Processed</span></div>
         <svg
@@ -47,29 +53,57 @@ export function PeakComparison() {
               </g>
             ))}
             <text x={-6} y={PLOT_HEIGHT + 11} textAnchor="end">dBFS</text>
-            {demo && (
-              <g key={play} className="ds-demo-traces">
+            {plot && (demo ? (
+              <g key={demoRun} className="ds-demo-traces">
                 <defs>
                   <clipPath id={clip}>
                     <rect className="ds-sweep" y={-3} width={PLOT_WIDTH} height={PLOT_HEIGHT + 6} />
                   </clipPath>
                 </defs>
-                <g clipPath={`url(#${clip})`}>
-                  <polygon className="ds-difference" points={DEMO.difference} />
-                  <polyline className="ds-processed" points={DEMO.processed} />
-                  <polyline className="ds-dry" points={DEMO.dry} />
-                </g>
+                <g clipPath={`url(#${clip})`}><Traces {...plot} /></g>
                 <line className="ds-cursor" y2={peakY(0)} />
-                <text y={PLOT_HEIGHT + 11}>0 s</text>
-                <text x={PLOT_WIDTH} y={PLOT_HEIGHT + 11} textAnchor="end">{DEMO_DURATION_SECONDS} s</text>
               </g>
-            )}
+            ) : <Traces {...plot} />)}
+            <text y={PLOT_HEIGHT + 11}>{demo ? "0 s" : "2 s ago"}</text>
+            <text x={PLOT_WIDTH} y={PLOT_HEIGHT + 11} textAnchor="end">{demo ? `${DEMO_DURATION_SECONDS} s` : "Now"}</text>
           </g>
         </svg>
       </div>
-      <p id={source} className="ds-signal-source" role="status">
-        {demo ? "Silent demo · Kick Punch" : "Live insert signal unavailable"}
-      </p>
+      <p id={source} className="ds-signal-source" role="status">{message}</p>
+    </>
+  );
+}
+
+const LIVE_MESSAGES = {
+  live: "Live insert signal",
+  idle: "Live insert idle",
+  unavailable: "Live insert signal unavailable",
+};
+
+function LiveScope({ target }: { target: MixerInsertTarget }) {
+  const { status, plot } = useLivePeaks(target);
+  return <Scope message={LIVE_MESSAGES[status]} plot={plot} />;
+}
+
+export function PeakComparison({ target }: { target: MixerInsertTarget | null }) {
+  const title = useId();
+  const replay = useRef<HTMLButtonElement>(null);
+  const [demo, setDemo] = useState(false);
+  const [play, setPlay] = useState(0);
+  return (
+    <figure className="ds-signal" aria-labelledby={title}>
+      <figcaption>
+        <span id={title}>Signal</span>
+        <div className="ds-demo-actions">
+          {demo && <button className="btn" type="button" onClick={() => { replay.current?.focus(); setDemo(false); }}>Show live</button>}
+          <button ref={replay} className="btn" type="button" onClick={() => { setDemo(true); setPlay((count) => count + 1); }}>
+            {demo ? "Replay demo" : "Run silent demo"}
+          </button>
+        </div>
+      </figcaption>
+      {demo ? <Scope message="Silent demo · Kick Punch" plot={DEMO} demoRun={play} />
+        : target ? <LiveScope key={`${target.generation}:${target.revision}:${target.track}:${target.insert}`} target={target} />
+        : <Scope message={LIVE_MESSAGES.unavailable} plot={null} />}
     </figure>
   );
 }

@@ -9,11 +9,21 @@ const PRESETS = {
   "Bus Softening": [-4, 2, 2, 2, 0.05, 0.7, -1],
 };
 
+type MeterMode = "running" | "frozen" | "empty" | "stale" | "silent";
+
 type FixtureWindow = Window & {
   __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
   __grooviqMock: { view: () => { generation: number }; calls: { cmd: string; args: Record<string, unknown>; at: number }[] };
-  __insertFixture: { holdDetail: () => void; releaseDetail: () => void; refuseNext: () => void };
+  __insertFixture: {
+    holdDetail: () => void;
+    releaseDetail: () => void;
+    refuseNext: () => void;
+    setMeter: (mode: MeterMode) => void;
+    holdNextMeter: () => void;
+    releaseMeter: () => void;
+  };
 };
+type FixtureAction = Exclude<keyof FixtureWindow["__insertFixture"], "setMeter">;
 
 async function installMixerFixture(page: Page, generation: number) {
   const snapshot: MixerSnapshot = {
@@ -42,10 +52,17 @@ async function installMixerFixture(page: Page, generation: number) {
     let refusal = false;
     let detailHold: Promise<void> | undefined;
     let release: (() => void) | undefined;
+    let meterMode: MeterMode = "empty";
+    let frames = 0;
+    let holdNextMeter = false;
+    let releaseMeter: (() => void) | undefined;
     fixture.__insertFixture = {
       holdDetail: () => { detailHold = new Promise<void>((resolve) => { release = resolve; }); },
       releaseDetail: () => { release?.(); detailHold = undefined; },
       refuseNext: () => { refusal = true; },
+      setMeter: (mode) => { meterMode = mode; },
+      holdNextMeter: () => { holdNextMeter = true; },
+      releaseMeter: () => { releaseMeter?.(); },
     };
     const state = () => ({
       ...snapshot, generation: fixture.__grooviqMock.view().generation, revision,
@@ -55,6 +72,25 @@ async function installMixerFixture(page: Page, generation: number) {
       if (!command.startsWith("mixer_")) return invoke(command, args, options);
       fixture.__grooviqMock.calls.push({ cmd: command, args: structuredClone(args), at: performance.now() });
       if (command === "mixer_meter") return null;
+      if (command === "mixer_insert_meter") {
+        if (!args.active || meterMode === "empty") return null;
+        const { generation, revision: requestedRevision, track, insert, lease } = args;
+        const slot = inserts.find(({ id }) => id === insert);
+        if (!slot || track !== 0 || generation !== state().generation || requestedRevision !== revision) return null;
+        if (meterMode !== "frozen") frames += 2400;
+        // Generated captures exercise the actual wire decoder without opening an audio device.
+        const peak = meterMode === "silent" ? 0 : (frames % 4800 === 0 ? 1 : 0.1);
+        const reply = {
+          generation, track, insert, lease, revision: meterMode === "stale" ? revision + 1 : revision,
+          mixRevision: String(revision), frames: String(frames),
+          before: [peak / 2, peak], after: [slot.params[0] === 12 ? peak * 2 : peak, peak / 2],
+        };
+        if (holdNextMeter) {
+          holdNextMeter = false;
+          await new Promise<void>((resolve) => { releaseMeter = resolve; });
+        }
+        return reply;
+      }
       if (command === "mixer_view") return state();
       if (command === "mixer_insert_detail") {
         const slot = inserts.find(({ id }) => id === args.insert);
@@ -102,7 +138,7 @@ test.use({ seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) }, vie
 test("Drum Shaper keeps checked controls focused and commits only completed edits", async ({ app, mock }, info) => {
   await installMixerFixture(app, (await mock.view()).generation);
   const writes = async () => (await mock.calls("mixer_edit")).map(({ args }) => JSON.parse(String(args.requestJson)).edit as MixerEdit);
-  const fixture = (action: keyof FixtureWindow["__insertFixture"]) => app.evaluate((action) => (window as unknown as FixtureWindow).__insertFixture[action](), action);
+  const fixture = (action: FixtureAction) => app.evaluate((action) => (window as unknown as FixtureWindow).__insertFixture[action](), action);
 
   await app.getByRole("button", { name: "Mixer", exact: true }).click();
   const inspector = app.getByRole("complementary", { name: "Selected mixer track" });
@@ -232,4 +268,143 @@ test("Drum Shaper keeps checked controls focused and commits only completed edit
   await expect(editor).toHaveCount(0);
   await app.mouse.up();
   expect(await writes()).toHaveLength(9);
+});
+
+test("live Drum Shaper only plots advancing pairs for the checked visible insert", async ({ app, mock }, info) => {
+  await installMixerFixture(app, (await mock.view()).generation);
+  const control = (action: FixtureAction) => app.evaluate((action) => (window as unknown as FixtureWindow).__insertFixture[action](), action);
+  const setMeter = (mode: MeterMode) => app.evaluate((mode) => (window as unknown as FixtureWindow).__insertFixture.setMeter(mode), mode);
+  const requests = async () => (await mock.calls("mixer_insert_meter")).map(({ args }) => args);
+  const active = async () => (await requests()).filter(({ active }) => active);
+  const lease = async () => String((await active()).at(-1)?.lease);
+  const expectClosed = async (lease: string) => {
+    await expect.poll(async () => (await requests()).filter((request) => request.lease === lease && !request.active)).toHaveLength(1);
+  };
+
+  await app.getByRole("button", { name: "Mixer", exact: true }).click();
+  const inspector = app.getByRole("complementary", { name: "Selected mixer track" });
+  const open = inspector.getByRole("button", { name: "Open Drum Shaper", exact: true });
+  const editor = inspector.getByRole("region", { name: "Drum Shaper controls" });
+  const scope = editor.getByRole("img");
+  const dry = scope.locator(".ds-dry");
+  const processed = scope.locator(".ds-processed");
+  const status = editor.locator(".ds-signal-source");
+  const compare = () => scope.locator("polyline").evaluateAll((lines) => lines.map((line) => line.getAttribute("points")));
+  await expect(open.first()).toBeVisible();
+  expect(await active()).toHaveLength(0);
+
+  await open.first().press("Enter");
+  await expect.poll(active).not.toHaveLength(0);
+  await expect(dry).toHaveCount(0);
+  await expect(status).toHaveText(/unavailable/);
+  const firstLease = await lease();
+
+  await setMeter("running");
+  await expect(dry).toBeVisible();
+  const neutral = await dry.getAttribute("points");
+  await expect.poll(() => dry.getAttribute("points")).not.toBe(neutral);
+  const [neutralProcessed, neutralDry] = await compare();
+  expect(neutralProcessed).toBe(neutralDry);
+  await control("holdDetail");
+  await editor.getByRole("slider", { name: "Attack" }).press("End");
+  await expectClosed(firstLease);
+  await expect(dry).toHaveCount(0);
+  expect((await active()).every(({ revision }) => revision === 0)).toBe(true);
+  await control("releaseDetail");
+
+  await expect.poll(async () => (await active()).at(-1)).toMatchObject({ revision: 1, track: 0, insert: 1 });
+  expect(BigInt(await lease())).toBeGreaterThan(BigInt(firstLease));
+  expect((await mock.calls("mixer_edit")).map(({ args }) => JSON.parse(String(args.requestJson)).edit))
+    .toEqual([{ kind: "setInsert", track: 0, insert: 1, params: [12, 0, 0, 1, 0, 1, 0] }]);
+  await expect.poll(async () => {
+    const [wet, dry] = await compare();
+    return !!wet && !!dry && wet !== dry;
+  }).toBe(true);
+  // Changed levels still use the same positions and dBFS axis as the dry envelope.
+  const [wet, reference] = (await compare()) as [string, string];
+  const positions = (points: string) => points.split(" ").map((point) => point.split(",")[0]);
+  expect(positions(wet)).toEqual(positions(reference));
+  await expect.poll(async () => (await processed.getAttribute("points"))?.split(" ").length ?? 0).toBeGreaterThan(15);
+  const liveShot = info.outputPath("live-insert-peaks.png");
+  await scope.screenshot({ path: liveShot, scale: "css" });
+  await info.attach("live-insert-peaks", { path: liveShot, contentType: "image/png" });
+
+  await setMeter("frozen");
+  await expect(dry).toHaveCount(0);
+  await expect(status).toHaveText(/unavailable/);
+  await setMeter("running");
+  await expect(dry).toBeVisible();
+  await setMeter("stale");
+  await expect(dry).toHaveCount(0);
+  await setMeter("running");
+  await expect(dry).toBeVisible();
+  await setMeter("empty");
+  await expect(dry).toHaveCount(0);
+  await setMeter("silent");
+  await expect(status).toHaveText(/idle/);
+  await expect(dry).toHaveCount(0);
+
+  const holdMeter = () => app.evaluate(() => {
+    const fixture = window as unknown as FixtureWindow;
+    fixture.__insertFixture.holdNextMeter();
+    return fixture.__grooviqMock.calls.filter(({ cmd, args }) => cmd === "mixer_insert_meter" && args.active).length;
+  });
+  await setMeter("running");
+  const oldLease = await lease();
+  const callCount = await holdMeter();
+  await expect.poll(active).toHaveLength(callCount + 1);
+  // The held active request stays alone even after the last visible capture expires.
+  await expect(status).toHaveText(/unavailable/);
+  expect(await active()).toHaveLength(callCount + 1);
+
+  await app.emulateMedia({ reducedMotion: "reduce" });
+  await editor.getByRole("button", { name: "Run silent demo" }).press("Enter");
+  await expect(status).toHaveText(/Silent demo/);
+  await expect(dry).toBeVisible();
+  const sweep = scope.locator("clipPath rect");
+  await expect.poll(() => sweep.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
+  const demo = await compare();
+  await control("releaseMeter");
+  await expectClosed(oldLease);
+  expect(await compare()).toEqual(demo);
+  expect(await active()).toHaveLength(callCount + 1);
+  await editor.getByRole("button", { name: "Show live" }).press("Enter");
+  await expect.poll(async () => BigInt(await lease()) > BigInt(oldLease)).toBe(true);
+  await expect(dry).toBeVisible();
+  const earlier = await processed.getAttribute("points");
+  await expect.poll(() => processed.getAttribute("points")).not.toBe(earlier);
+
+  const setHidden = (hidden: boolean) => app.evaluate((hidden) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const visibleLease = await lease();
+  await setHidden(true);
+  await expectClosed(visibleLease);
+  await expect(dry).toHaveCount(0);
+  await setHidden(false);
+  await expect.poll(async () => BigInt(await lease()) > BigInt(visibleLease)).toBe(true);
+  await expect(dry).toBeVisible();
+
+  const retiringLease = await lease();
+  const beforeRetire = await holdMeter();
+  await expect.poll(active).toHaveLength(beforeRetire + 1);
+  await open.nth(1).press("Enter");
+  await expect.poll(async () => (await active()).at(-1)).toMatchObject({ insert: 2, track: 0 });
+  await expect(dry).toBeVisible();
+  await control("releaseMeter");
+  await expectClosed(retiringLease);
+  const [reopenedProcessed, reopenedDry] = await compare();
+  expect(reopenedProcessed).toBe(reopenedDry);
+  const secondLease = await lease();
+  await inspector.getByRole("button", { name: "Close insert editor" }).press("Enter");
+  await expectClosed(secondLease);
+  await expect(editor).toHaveCount(0);
+  await open.nth(1).press("Enter");
+  await expect.poll(async () => BigInt(await lease()) > BigInt(secondLease)).toBe(true);
+  await expect(dry).toBeVisible();
+  const closureLease = await lease();
+  await app.getByRole("button", { name: "Mixer", exact: true }).click();
+  await expectClosed(closureLease);
+  await expect(scope).toHaveCount(0);
 });

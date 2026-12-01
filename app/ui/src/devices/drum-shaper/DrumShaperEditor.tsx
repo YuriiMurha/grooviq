@@ -70,7 +70,7 @@ export function DrumShaperEditor(editor: MixerPanelInsertEditor) {
           <button className="btn" type="button" aria-disabled={bank.locked || undefined} onClick={reset}>Reset</button>
         </div>
       )}
-      <PeakComparison />
+      <PeakComparison target={valid && !editor.pending ? detail : null} />
       {valid && (
         <div className="ds-parameters">
           {SELECTORS.map(({ index, id, name, options, does }) => {
