@@ -17,7 +17,9 @@ const clipOption = (playlist: Locator, name: string) => playlist.getByRole("list
 async function expectClipOption(playlist: Locator, name: string) {
   await expect(playlist.getByRole("status")).toHaveText("1 clips");
   await clipPicker(playlist).click();
-  await expect(clipOption(playlist, name)).toBeVisible();
+  const option = clipOption(playlist, name);
+  await expect(option).toHaveCount(1);
+  await expect(option).toBeVisible();
   await playlist.page().keyboard.press("Escape");
 }
 
@@ -94,6 +96,7 @@ const importArgs = async (mock: Mock) => (await mock.calls("audio_import")).map(
 
 test("drops one snapped edit, renders a waveform, and saves and reopens it", async ({ app, mock }) => {
   const { playlist, canvas, point } = await openPlaylist(app, mock);
+  const droppedOption = "Break.Take.2 · Track 1 · 960 ticks";
   const { generation, revision } = await arrangement(app);
   const background = await pixelsAt(app, canvas, [{ x: 56, y: 42 }]);
   const dpr = await app.evaluate(() => devicePixelRatio);
@@ -107,7 +110,8 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
   await mock.eval('m => m.emit("tauri://drag-leave", null)');
   await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).toEqual(background);
   await mock.dropAudio(audio, point, bytes);
-  await expect(clipPicker(playlist)).toHaveAccessibleName("Selected playlist clip: Break.Take.2 · Track 1 · 960 ticks");
+  await expect(clipPicker(playlist)).toHaveAccessibleName(`${selectName}: ${droppedOption}`);
+  await expectClipOption(playlist, droppedOption);
   await expect.poll(() => edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
   await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).not.toEqual(background);
   const peakPixels = await pixelsAt(app, canvas, [{ x: 56, y: 39 }, { x: 56, y: 43 }]);
@@ -117,7 +121,7 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
   await expect.poll(async () => (await mock.view()).path).toBe(saved);
   await app.keyboard.press("ControlOrMeta+o");
   await expect.poll(async () => (await mock.view()).generation).toBe(generation + 1);
-  await expectClipOption(playlist, "Break.Take.2 · Track 1 · 960 ticks");
+  await expectClipOption(playlist, droppedOption);
   const reopened = await arrangement(app);
   expect(reopened.audioAssets[0]).toMatchObject({ id: 4, sample: { file: "samples/2-Break.Take.2.wav" } });
   expect(reopened.warnings).toEqual([]);
@@ -126,6 +130,30 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
     importCall({ generation, revision }), waveform(generation, 4, 1),
     call("project_save_as", { path: saved }), call("project_open", { path: saved }), waveform(generation + 1, 4, 2),
   ]);
+});
+
+test("the clip picker uses an outer keyboard focus ring", async ({ app, mock }) => {
+  const { playlist, canvas } = await openPlaylist(app, mock);
+  const trigger = clipPicker(playlist);
+  const popup = playlist.getByRole("listbox", { name: selectName });
+
+  await playlist.getByRole("group", { name: "Playlist loop ruler" }).focus();
+  await app.keyboard.press("Tab");
+  await expect(canvas).toBeFocused();
+  await expect(canvas).toHaveCSS("outline-offset", "-2px");
+  await app.keyboard.press("Tab");
+  await expect(trigger).toBeFocused();
+  await expect.soft(trigger).toHaveCSS("outline-offset", "2px");
+  await expect(trigger).toHaveCSS("outline-style", "solid");
+
+  await app.keyboard.press("Enter");
+  await expect(popup).toBeFocused();
+  await expect.soft(popup).toHaveCSS("outline-offset", "2px");
+  await expect(popup).toHaveCSS("outline-style", "solid");
+  await app.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(popup).toBeHidden();
+  expect(await edits(mock)).toEqual([]);
 });
 
 test("undo removes the clip and its asset in one step", async ({ app, mock }) => {

@@ -352,6 +352,77 @@ fn active_fader_install_render_and_retirement_are_realtime_safe() {
     }
 }
 
+#[test]
+fn track_reroute_install_render_and_retirement_are_realtime_safe() {
+    let program = MixerTrackId(1);
+    let old = RoutedMix {
+        mixer: Mixer {
+            tracks: vec![
+                track(0, None, &[]),
+                track(1, Some(2), &[]),
+                track(2, Some(0), &[(20, 0)]),
+                track(3, Some(0), &[(30, 0)]),
+                track(4, Some(1), &[]),
+            ],
+            sources: vec![Source {
+                id: SourceId::System(SystemSource::Tone),
+                destination: program,
+            }],
+            ..Mixer::default()
+        },
+        gains: vec![],
+        devices: vec![device(20, "delay", vec![]), device(30, "delay", vec![])],
+    };
+    let mut new = old.clone();
+    new.mixer.tracks[1].output = Some(MixerTrackId(3));
+    let controls = MixerControls {
+        bypass: vec![
+            InsertBypass {
+                insert: InsertId(20),
+                bypassed: false,
+            },
+            InsertBypass {
+                insert: InsertId(30),
+                bypassed: true,
+            },
+        ],
+        ..MixerControls::default()
+    };
+    let setup = |mix| MixSetup::Controlled {
+        mix,
+        controls: controls.clone(),
+    };
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            mix: setup(old.clone()),
+            ..EngineState::default()
+        },
+    );
+    c.send(Command::TestTone {
+        on: true,
+        hz: 437.0,
+        gain_db: -12.0,
+    })
+    .unwrap();
+    let mut out = [0.0; BLOCK * 2];
+    for _ in 0..8 {
+        realtime_process(&mut p, &mut out);
+    }
+    c.set_mix(setup(new)).unwrap();
+    for _ in 0..3 {
+        realtime_process(&mut p, &mut out);
+        assert_eq!(c.set_mix(setup(old.clone())), Err(ControlError::Busy));
+    }
+    realtime_process(&mut p, &mut out);
+    c.set_mix(setup(old)).unwrap();
+    c.send(Command::AllSoundOff).unwrap();
+    realtime_process(&mut p, &mut out);
+    assert!(c.check_health().is_empty());
+}
+
 const FADING_CAPACITY: u32 = MAX_CHANNELS as u32;
 
 fn synth(id: u32) -> ChannelSetup {
