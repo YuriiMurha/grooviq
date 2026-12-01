@@ -194,6 +194,7 @@ pub struct Controller {
     live: Arc<LiveShared>,
     sample_rate: f32,
     mixer_memory: MixerMemory,
+    pub(crate) workers: Option<crate::mixer::live::LiveWorkerPool>,
     /// The state the queued commands lead to, to rebuild the graph from.
     tone: ToneState,
     synth: Vec<f32>,
@@ -259,6 +260,7 @@ impl Controller {
             live,
             sample_rate,
             mixer_memory: MixerMemory::default(),
+            workers: None,
             tone: ToneState::default(),
             synth: synth_defaults(),
             state,
@@ -585,7 +587,13 @@ impl Controller {
         let aliases = aliases(&mix, &self.instances, &self.fades)?;
         let rate = self.sample_rate;
         let prepared = catch_unwind(AssertUnwindSafe(|| {
-            live::prepare(&mix, rate, aliases, &self.mixer_memory)
+            live::prepare_with_workers(
+                &mix,
+                rate,
+                aliases,
+                &self.mixer_memory,
+                self.workers.as_mut(),
+            )
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let install = self.prepare_mix_install(&mix, prepared, || true)?;
@@ -711,7 +719,13 @@ impl Controller {
         let ramp = ramp_len(rate);
         let any_solo = channels.iter().any(|c| c.mix.solo);
         let built = catch_unwind(AssertUnwindSafe(|| {
-            let live = live::prepare(&mix, rate, aliases, &self.mixer_memory)?;
+            let live = live::prepare_with_workers(
+                &mix,
+                rate,
+                aliases,
+                &self.mixer_memory,
+                self.workers.as_mut(),
+            )?;
             let nodes: Vec<_> = added
                 .iter()
                 .map(|(setup, instance)| {
@@ -915,7 +929,13 @@ impl Controller {
             .collect();
         let aliases = aliases(&state.mix, &instances, &[])?;
         let mix = catch_unwind(AssertUnwindSafe(|| {
-            crate::mixer::live::prepare(&state.mix, self.sample_rate, aliases, &self.mixer_memory)
+            crate::mixer::live::prepare_with_workers(
+                &state.mix,
+                self.sample_rate,
+                aliases,
+                &self.mixer_memory,
+                self.workers.as_mut(),
+            )
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let old = std::mem::replace(&mut self.state, state);
@@ -1318,9 +1338,24 @@ impl Controller {
         self.reclaim_detached_trash(processor);
         // A refusal to prepare the mixer at the new rate leaves the running graph and its
         // histories alone, including queued updates. Build the rest only after admission.
-        let mix = catch_unwind(AssertUnwindSafe(|| self.prepare_replay_mix(rate)))
-            .map_err(|_| ReconfigureError::BuildFailed)?
-            .map_err(ReconfigureError::MixRefused)?;
+        let (mut workers, runner) = if self.workers.is_some() {
+            let (workers, runner) = crate::mixer::live::LiveWorkerPool::start(rate)
+                .map_err(ReconfigureError::MixRefused)?;
+            (Some(workers), Some(runner))
+        } else {
+            (None, None)
+        };
+        let mix = catch_unwind(AssertUnwindSafe(|| {
+            Self::prepare_replay_mix(
+                &self.state,
+                &self.instances,
+                &self.mixer_memory,
+                rate,
+                workers.as_mut(),
+            )
+        }))
+        .map_err(|_| ReconfigureError::BuildFailed)?
+        .map_err(ReconfigureError::MixRefused)?;
         self.settle_detached_recording_stop(processor);
         // The fresh graph is built from the state every queued message already updated, so a
         // message that only changes the graph would land in it a second time: a channel built
@@ -1333,7 +1368,7 @@ impl Controller {
         let old_rate = self.sample_rate;
         self.sample_rate = rate;
         self.generation += 1;
-        let Ok(graph) = self.try_replay_with_mix(mix) else {
+        let Ok(mut graph) = self.try_replay_with_mix(mix) else {
             self.sample_rate = old_rate;
             self.generation -= 1;
             processor.stop_after_failed_rebuild();
@@ -1357,7 +1392,11 @@ impl Controller {
             self.seen_faults = faults;
             self.restart_owed = true;
         }
+        if let Some(runner) = runner {
+            graph.start_workers(runner);
+        }
         let retired_transition = processor.restart(self.sample_rate, graph);
+        self.workers = workers;
         self.finish_mix_transition(retired_transition);
         self.master_ramp = None;
         // The old graph, and every channel fading in it, is gone; the queue no longer
@@ -1369,7 +1408,13 @@ impl Controller {
 
     pub(crate) fn try_build_graph(&mut self) -> Result<Box<Graph>, ControlError> {
         let mix = catch_unwind(AssertUnwindSafe(|| {
-            self.prepare_replay_mix(self.sample_rate)
+            Self::prepare_replay_mix(
+                &self.state,
+                &self.instances,
+                &self.mixer_memory,
+                self.sample_rate,
+                self.workers.as_mut(),
+            )
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         self.try_replay_with_mix(mix)
@@ -1392,12 +1437,15 @@ impl Controller {
     }
 
     fn prepare_replay_mix(
-        &self,
+        state: &EngineState,
+        instances: &BTreeMap<ChannelId, u64>,
+        memory: &MixerMemory,
         rate: f32,
+        workers: Option<&mut crate::mixer::live::LiveWorkerPool>,
     ) -> Result<Option<Box<crate::mixer::live::LiveMix>>, ControlError> {
         // A fresh graph has no fading channels, only the current channel instances.
-        let aliases = aliases(&self.state.mix, &self.instances, &[])?;
-        crate::mixer::live::prepare(&self.state.mix, rate, aliases, &self.mixer_memory)
+        let aliases = aliases(&state.mix, instances, &[])?;
+        crate::mixer::live::prepare_with_workers(&state.mix, rate, aliases, memory, workers)
     }
 
     fn replay_with_mix(&self, mix: Option<Box<crate::mixer::live::LiveMix>>) -> Box<Graph> {
@@ -1519,6 +1567,9 @@ impl Controller {
             let ticket = item.transition_ticket();
             drop(item);
             self.finish_mix_transition(ticket);
+        }
+        if let Some(workers) = &mut self.workers {
+            workers.reclaim();
         }
     }
 

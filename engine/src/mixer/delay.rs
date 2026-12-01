@@ -141,7 +141,6 @@ impl DelayBank {
         DelaySpan::new(start, &mut self.rings[start..end as usize])
     }
 
-    #[cfg(all(test, not(loom)))]
     pub(super) fn render_rings_ptr(&mut self) -> *mut Ring {
         self.rings.as_mut_ptr()
     }

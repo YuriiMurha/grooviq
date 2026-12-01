@@ -571,7 +571,7 @@ impl PreparedMixer {
         gains: &[TrackGain],
         config: PrepareConfig,
     ) -> Result<Self, PrepareError> {
-        Self::prepare_inner(compiled, bindings, gains, &[], None, config, false)
+        Self::prepare_inner(&compiled, bindings, gains, &[], None, config, false)
     }
 
     /// Queries the prepared devices' actual latency and reserves compensation histories.
@@ -596,7 +596,7 @@ impl PreparedMixer {
         bypass: &[InsertBypass],
         config: PrepareConfig,
     ) -> Result<Self, PrepareError> {
-        Self::prepare_inner(compiled, bindings, gains, bypass, None, config, true)
+        Self::prepare_inner(&compiled, bindings, gains, bypass, None, config, true)
     }
 
     /// Prepares an atomic set of track, detector and insert targets. A new
@@ -604,6 +604,16 @@ impl PreparedMixer {
     /// to de-click later changes. Off-thread only.
     pub fn prepare_compensated_with_controls(
         compiled: CompiledMixer,
+        bindings: Vec<PreparedInsert>,
+        gains: &[TrackGain],
+        controls: &MixerControls,
+        config: PrepareConfig,
+    ) -> Result<Self, PrepareError> {
+        Self::prepare_live(&compiled, bindings, gains, controls, config)
+    }
+
+    pub(super) fn prepare_live(
+        compiled: &CompiledMixer,
         bindings: Vec<PreparedInsert>,
         gains: &[TrackGain],
         controls: &MixerControls,
@@ -656,7 +666,7 @@ impl PreparedMixer {
     }
 
     fn prepare_inner(
-        compiled: CompiledMixer,
+        compiled: &CompiledMixer,
         bindings: Vec<PreparedInsert>,
         gains: &[TrackGain],
         bypass: &[InsertBypass],
@@ -795,7 +805,7 @@ impl PreparedMixer {
                         frames: *frames,
                     }),
             );
-            timing = PrepareDelays::new(&compiled, &snapshot, config.max_bytes)?;
+            timing = PrepareDelays::new(compiled, &snapshot, config.max_bytes)?;
         }
 
         let stride = mf.checked_mul(4).ok_or(PrepareError::Overflow)?;
@@ -837,7 +847,7 @@ impl PreparedMixer {
                     limit: config.max_bytes,
                 });
             }
-            let plan = GatePlan::new(controls, &compiled, &order, &node_of)?;
+            let plan = GatePlan::new(controls, compiled, &order, &node_of)?;
             (
                 Some(Gates {
                     audible: reserved(n_inputs - n_detector)?,
@@ -2403,8 +2413,7 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
 
 #[cfg(test)]
 mod insert_meter_tests;
-#[cfg(all(test, not(loom)))]
-mod worker_jobs;
+pub(super) mod worker_jobs;
 
 #[cfg(test)]
 mod removal_tests {

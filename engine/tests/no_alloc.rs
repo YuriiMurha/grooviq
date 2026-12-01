@@ -42,6 +42,9 @@ mod mixer_live;
 #[path = "realtime/mixer_runtime.rs"]
 mod mixer_runtime;
 #[cfg(feature = "test-hooks")]
+#[path = "realtime/mixer_workers.rs"]
+mod mixer_workers;
+#[cfg(feature = "test-hooks")]
 #[path = "realtime/rt_workers.rs"]
 mod rt_workers;
 #[path = "realtime/saturation.rs"]

@@ -704,6 +704,21 @@ impl<J: Jobs> Admitted<'_, J> {
         Some(unsafe { &mut *admitted.jobs.get() })
     }
 
+    /// Reclaim mutable access after a dropped block and consume its recovery markers.
+    /// The caller resumes with a new input block and never retries the abandoned one.
+    pub(crate) fn recovered_jobs_mut(&mut self) -> Option<&mut J> {
+        let admitted = self.pin.state();
+        // SAFETY: As in jobs_mut, only the unique runner accesses BlockState.
+        let block = unsafe { &mut *admitted.block.get() };
+        if has_late_claim(admitted, block) {
+            return None;
+        }
+        block.late.clear();
+        block.recovery = 0;
+        // SAFETY: Every late claim released its borrow and the guard remains pinned.
+        Some(unsafe { &mut *admitted.jobs.get() })
+    }
+
     /// The budget limits waiting on workers. Callback work and the fallback run to completion.
     pub fn run_block(&mut self, mode: Mode, wait_budget: Duration) -> BlockOutcome<'_> {
         execute_block(&self.pin, self.assigned, self.report, mode, wait_budget)
