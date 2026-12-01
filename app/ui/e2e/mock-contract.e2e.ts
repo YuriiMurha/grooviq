@@ -108,7 +108,7 @@ test.describe("workspace signature history", () => {
   });
 
   test("workspace history evicts the oldest signature at the step limit", async ({ mockPage }) => {
-    // MAX_UNDO in project/src/undo.rs and mockTauri.ts. One signature plus this many note edits overflows it by one.
+    // HistoryLimits::default().steps in arrangement_history.rs and MAX_UNDO in mockTauri.ts.
     const maxUndo = 200;
     await commitSignature(mockPage, (await view(mockPage)).generation);
 
@@ -146,6 +146,7 @@ test.describe("workspace signature history", () => {
     expect(await notes(mockPage)).toEqual([]);
     expect((await view(mockPage)).projectCanUndo).toBe(false);
     expect(await history(mockPage, true)).toMatchObject({ status: "applied", effect: { kind: "empty" } });
+    expect((await view(mockPage)).timeSignature).toEqual(signature);
   });
 });
 
