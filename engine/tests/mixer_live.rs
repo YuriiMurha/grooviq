@@ -1982,3 +1982,445 @@ fn pdc_rate_rebuild_remeasures_limiter_and_refusal_keeps_the_old_graph() {
     assert_eq!(actual[..143 * 2], [0.0; 143 * 2]);
     assert_eq!(actual[143 * 2..], expected[..actual.len() - 143 * 2]);
 }
+
+mod insert_removal {
+    use super::*;
+
+    const RATE: f32 = 48_000.0;
+    const FRAMES: usize = 1024;
+    const DELAY_EDIT: usize = 6;
+    const EDIT: usize = DELAY_EDIT * BLOCK;
+    const RAMP_FRAMES: usize = RATE as usize * 5 / 1000;
+    const END: usize = EDIT + RAMP_FRAMES; // exclusive
+    const DELAY_PARAMS: [f32; 9] = [0.0, 4.0, 6.0, 0.5, 0.0, 20.0, 7000.0, 1.0, 140.0];
+    const INSERT: InsertId = InsertId(10);
+
+    type Stereo = [f32; 2];
+
+    fn track(id: u64, output: Option<u64>) -> Track {
+        Track {
+            id: MixerTrackId(id),
+            output: output.map(MixerTrackId),
+            inserts: Vec::new(),
+        }
+    }
+
+    fn mix(delay: bool) -> MixSetup {
+        let mut program = track(1, Some(2));
+        let mut devices = Vec::new();
+        if delay {
+            let slot = describe_builtin_insert(INSERT, "delay").unwrap();
+            assert_eq!(slot.latency_frames, 0);
+            program.inserts.push(slot);
+            devices.push(InsertDevice {
+                insert: INSERT,
+                kind: "delay".into(),
+                seed: 0,
+                // Unsynced 6 ms, stereo feedback, 20 Hz / 7 kHz cuts, fully wet.
+                params: DELAY_PARAMS.to_vec(),
+            });
+        }
+        MixSetup::Routed(RoutedMix {
+            mixer: Mixer {
+                tracks: vec![
+                    track(0, None),
+                    program,
+                    track(2, Some(0)),
+                    track(3, Some(0)),
+                ],
+                sources: vec![Source {
+                    id: SourceId::AudioTrack(1),
+                    destination: MixerTrackId(1),
+                }],
+                ..Mixer::default()
+            },
+            gains: vec![TrackGain {
+                track: MixerTrackId(3),
+                left: 0.25,
+                right: 0.5,
+            }],
+            devices,
+        })
+    }
+
+    fn render(
+        input: fn(usize) -> Stereo,
+        initial: &MixSetup,
+        edit: Option<(usize, &MixSetup)>,
+    ) -> Vec<Stereo> {
+        render_partitioned(input, initial, edit.as_slice(), &[BLOCK], false)
+    }
+
+    fn render_partitioned(
+        input: fn(usize) -> Stereo,
+        initial: &MixSetup,
+        edits: &[(usize, &MixSetup)],
+        spans: &[usize],
+        sources: bool,
+    ) -> Vec<Stereo> {
+        let (l, r) = (0..FRAMES)
+            .map(|frame| {
+                let [l, r] = input(frame);
+                (l, r)
+            })
+            .unzip();
+        let (audio, diagnostics) = AudioSchedule::build(
+            vec![AudioAsset {
+                id: 1,
+                source_rate: RATE as u32,
+                source_frames: FRAMES as u64,
+                decoded: Some(Arc::new(SampleBuf { rate: RATE, l, r })),
+            }],
+            vec![AudioClip {
+                id: 1,
+                asset: 1,
+                start_tick: 0,
+                source_start: 0,
+                source_end: FRAMES as u64,
+                gain: 1.0,
+                reverse: false,
+                fade_in: 0,
+                fade_out: 0,
+            }],
+        )
+        .unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let (mut controller, mut processor) = engine_with(
+            EngineConfig { sample_rate: RATE },
+            EngineState {
+                playback_mode: PlaybackMode::Song,
+                song: SongData {
+                    audio: audio.with_tracks(&[(1, 1)]).unwrap(),
+                    end_tick: 100_000,
+                    end_frame: 2_500_000,
+                    frame_rate: RATE,
+                    ..SongData::default()
+                },
+                ..EngineState::default()
+            },
+        );
+        let initial_revision = controller.set_mix(initial.clone()).unwrap();
+        assert_eq!(initial_revision, 1);
+        controller.send(Command::Play).unwrap();
+
+        let mut out = Vec::with_capacity(FRAMES);
+        let mut edits = edits.iter().copied().peekable();
+        for &span in spans.iter().cycle() {
+            if let Some((_, candidate)) = edits.next_if(|(at, _)| at * BLOCK == out.len()) {
+                let base = controller.mix_revision();
+                let revision = if sources {
+                    let state = controller.state();
+                    controller
+                        .set_sources_and_mix(SourceEdit {
+                            remove: vec![],
+                            add: vec![],
+                            timeline: Some(TimelineUpdate {
+                                pattern: Box::new(state.pattern.clone()),
+                                song: Box::new(state.song.clone()),
+                                bpm: state.bpm,
+                                mode: state.playback_mode,
+                                region: state.song_loop,
+                                remove_channel: None,
+                            }),
+                            mix: candidate.clone(),
+                        })
+                        .unwrap()
+                } else {
+                    controller.set_mix(candidate.clone()).unwrap()
+                };
+                assert_eq!(revision, base + 1);
+                assert_eq!(controller.state().playback_mode, PlaybackMode::Song);
+                assert_eq!(&controller.state().mix, candidate);
+            }
+            let until = edits.peek().map_or(FRAMES, |(at, _)| at * BLOCK);
+            let frames = span.min(until - out.len());
+            let mut output = vec![0.0; frames * 2];
+            processor.process(&mut output, 2);
+            out.extend(output.as_chunks::<2>().0);
+            if out.len() == FRAMES {
+                break;
+            }
+        }
+        assert!(edits.next().is_none());
+        let health = controller.check_health();
+        assert!(health.is_empty(), "{health:?}");
+        out
+    }
+
+    fn bits(x: Stereo) -> [u32; 2] {
+        x.map(f32::to_bits)
+    }
+
+    fn same_bits(a: &[Stereo], b: &[Stereo]) {
+        assert_eq!(a.len(), b.len());
+        for (frame, (&a, &b)) in a.iter().zip(b).enumerate() {
+            assert_eq!(bits(a), bits(b), "frame {frame}");
+        }
+    }
+
+    fn burst(frame: usize) -> Stereo {
+        if (64..128).contains(&frame) {
+            [0.5, -0.25]
+        } else {
+            [0.0, 0.0]
+        }
+    }
+
+    fn burst_with_dry_marker(frame: usize) -> Stereo {
+        if frame >= EDIT {
+            let t = (frame - EDIT) as f32 / 32_768.0;
+            [-0.0625 + t, 0.03125 - t * 0.5]
+        } else {
+            burst(frame)
+        }
+    }
+
+    fn slope(next: Stereo, previous: Stereo, ch: usize) -> f64 {
+        f64::from(next[ch]) - f64::from(previous[ch])
+    }
+
+    /// Reference slope holds the previous frame's weight fixed while both controls advance.
+    /// The extra slope due to moving the weight is bounded by the current path separation / 240.
+    fn check_slopes(name: &str, blend: &[Stereo], kept: &[Stereo], dry: &[Stereo]) {
+        const ROUNDING: f64 = 0.000002;
+        const MAX_EXCESS: f64 = 0.0025;
+        for frame in EDIT - 2..=END + 2 {
+            let dry_prev = frame.saturating_sub(EDIT).min(RAMP_FRAMES) as f64 / RAMP_FRAMES as f64;
+            for ch in 0..2 {
+                let kept_step = slope(kept[frame], kept[frame - 1], ch);
+                let dry_step = slope(dry[frame], dry[frame - 1], ch);
+                let step = slope(blend[frame], blend[frame - 1], ch);
+                let excess = (step - ((1.0 - dry_prev) * kept_step + dry_prev * dry_step)).abs();
+                let envelope = if (EDIT..END).contains(&frame) {
+                    (f64::from(dry[frame][ch]) - f64::from(kept[frame][ch])).abs()
+                        / RAMP_FRAMES as f64
+                } else {
+                    0.0
+                };
+                assert!(
+                    excess <= envelope + ROUNDING,
+                    "{name} frame={frame} ch={ch}: {excess} > {envelope} + {ROUNDING}"
+                );
+                assert!(
+                    excess < MAX_EXCESS,
+                    "{name} frame={frame} ch={ch}: {excess}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_arrival_insert_removal_blends_to_dry() {
+        let old = mix(true);
+        let new = mix(false);
+        let MixSetup::Routed(mut different) = new.clone() else {
+            unreachable!();
+        };
+        // This gain belongs to an unused track. It disqualifies the edit without
+        // changing any samples, so this install is the real abrupt control.
+        different.gains[0].left = 0.125;
+        let abrupt = MixSetup::Routed(different);
+
+        for input in [burst as fn(usize) -> Stereo, burst_with_dry_marker] {
+            let kept = render(input, &old, None);
+            let dry = render(input, &new, None);
+            let cut = render(input, &old, Some((DELAY_EDIT, &abrupt)));
+            let blended = render(input, &old, Some((DELAY_EDIT, &new)));
+            same_bits(&cut[..EDIT], &kept[..EDIT]);
+            same_bits(&cut[EDIT..], &dry[EDIT..]);
+            same_bits(&blended[..EDIT], &kept[..EDIT]);
+            for ch in 0..2 {
+                let wet_step = slope(kept[EDIT], kept[EDIT - 1], ch);
+                let cut_step = slope(cut[EDIT], cut[EDIT - 1], ch);
+                let blend_step = slope(blended[EDIT], blended[EDIT - 1], ch);
+                assert!((cut_step - wet_step).abs() > 0.05);
+                assert!(
+                    (blend_step - wet_step).abs() * 200.0 < (cut_step - wet_step).abs(),
+                    "admitted edit cut the old tail at frame {EDIT}, channel {ch}: {blend_step}"
+                );
+            }
+            check_slopes("live slot", &blended, &kept, &dry);
+            for (spans, sources) in [(&[BLOCK][..], false), (&[17, 127, 31, 96][..], true)] {
+                let repeated =
+                    render_partitioned(input, &old, &[(DELAY_EDIT, &new)], spans, sources);
+                same_bits(&repeated, &blended);
+            }
+            assert_ne!(bits(kept[END - 1]), bits(dry[END - 1]));
+            assert_ne!(bits(blended[END - 2]), bits(dry[END - 2]));
+            same_bits(&blended[END - 1..], &dry[END - 1..]);
+        }
+    }
+
+    const SUFFIX: InsertId = InsertId(11);
+    const SUFFIX_PARAMS: [f32; 6] = [8.0, 17.0, 0.3, 0.37, 0.2, 1.0];
+    const BYPASS_AT: usize = EDIT - 2 * BLOCK;
+
+    fn controlled(delay: bool, suffix: bool, bypassed: bool) -> MixSetup {
+        let MixSetup::Routed(mut mix) = mix(delay) else {
+            unreachable!()
+        };
+        if suffix {
+            mix.mixer.tracks[1]
+                .inserts
+                .push(describe_builtin_insert(SUFFIX, "bitcrusher").unwrap());
+            mix.devices.push(InsertDevice {
+                insert: SUFFIX,
+                kind: "bitcrusher".into(),
+                seed: 33,
+                params: SUFFIX_PARAMS.to_vec(),
+            });
+        }
+        let controls = MixerControls {
+            bypass: mix
+                .devices
+                .iter()
+                .map(|d| InsertBypass {
+                    insert: d.insert,
+                    bypassed,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        MixSetup::Controlled { mix, controls }
+    }
+
+    fn blend(dry: Stereo, wet: Stereo, weight: f32) -> Stereo {
+        let weight = f64::from(weight);
+        std::array::from_fn(|ch| {
+            (f64::from(dry[ch]) * weight + f64::from(wet[ch]) * (1.0 - weight)) as f32
+        })
+    }
+
+    #[test]
+    fn removal_keeps_live_bypass_on_removed_slot_and_stateful_suffix() {
+        let dry = render(burst_with_dry_marker, &mix(false), None);
+        let wet = render(burst_with_dry_marker, &mix(true), None);
+        let old = controlled(true, true, false);
+        let bypass = controlled(true, true, true);
+        let removed = controlled(false, true, true);
+        let edits = [(BYPASS_AT / BLOCK, &bypass), (DELAY_EDIT, &removed)];
+        let actual = render_partitioned(burst_with_dry_marker, &old, &edits, &[19, 127, 37], true);
+
+        // Independent, fresh suffix oracle. Its jitter and held sample depend on
+        // all preceding frames, including the frames before the install.
+        let mut suffix =
+            grooviq_dsp::create_insert("bitcrusher", RATE, 33, &SUFFIX_PARAMS).unwrap();
+        let bypass_weight = |frame: usize| {
+            (frame
+                .saturating_add(1)
+                .saturating_sub(BYPASS_AT)
+                .min(RAMP_FRAMES) as f64
+                / RAMP_FRAMES as f64) as f32
+        };
+        let mut removal_weight = 0.0;
+        let stage: Vec<_> = (0..FRAMES)
+            .map(|f| {
+                let wet = blend(dry[f], wet[f], bypass_weight(f));
+                if f < EDIT {
+                    wet
+                } else if f < END - 1 {
+                    removal_weight += 1.0 / RAMP_FRAMES as f32;
+                    blend(dry[f], wet, removal_weight)
+                } else {
+                    dry[f]
+                }
+            })
+            .collect();
+
+        let mut expected = Vec::new();
+        for (block, stage) in stage.as_chunks::<BLOCK>().0.iter().enumerate() {
+            let (mut l, mut r): (Vec<_>, Vec<_>) =
+                stage.iter().copied().map(|[l, r]| (l, r)).unzip();
+            suffix.process(&mut l, &mut r, None, &[]);
+            for (i, ((l, r), &input)) in l.into_iter().zip(r).zip(stage).enumerate() {
+                expected.push(blend(input, [l, r], bypass_weight(block * BLOCK + i)));
+            }
+        }
+        assert!(bypass_weight(EDIT) > 0.5 && bypass_weight(EDIT) < 0.6);
+        for (frame, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            for ch in 0..2 {
+                assert!(
+                    (actual[ch] - expected[ch]).abs() < 0.000002,
+                    "frame {frame}, channel {ch}, actual {actual:?}, expected {expected:?}"
+                );
+            }
+        }
+        assert_ne!(bits(actual[EDIT]), bits(dry[EDIT]));
+        same_bits(&actual[END - 1..], &dry[END - 1..]);
+    }
+
+    #[test]
+    fn removal_preserves_the_downstream_feed_gate_mid_ramp() {
+        let old = controlled(true, false, false);
+        let new = controlled(false, false, false);
+        let muted = |setup: &MixSetup| {
+            let MixSetup::Controlled { mix, mut controls } = setup.clone() else {
+                unreachable!()
+            };
+            controls.muted_tracks = vec![MixerTrackId(1)];
+            MixSetup::Controlled { mix, controls }
+        };
+        let old_muted = muted(&old);
+        let new_muted = muted(&new);
+        let input = burst_with_dry_marker;
+        let unmuted = render(input, &old, Some((DELAY_EDIT, &new)));
+        let muted = render_partitioned(
+            input,
+            &old,
+            &[(BYPASS_AT / BLOCK, &old_muted), (DELAY_EDIT, &new_muted)],
+            &[BLOCK],
+            false,
+        );
+        assert!(unmuted[EDIT][0].abs() > 0.1);
+        for (frame, (actual, unmuted)) in muted.iter().zip(&unmuted).enumerate() {
+            let elapsed = (frame + 1).saturating_sub(BYPASS_AT).min(RAMP_FRAMES) as f64;
+            let gain = (1.0 - elapsed / RAMP_FRAMES as f64) as f32;
+            assert_eq!(*actual, unmuted.map(|s| s * gain), "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn removal_with_warmed_compensation_takes_the_ordinary_install_path() {
+        fn compensated(delay: bool, unrelated_gain: bool) -> MixSetup {
+            let MixSetup::Routed(mut mix) = mix(delay) else {
+                unreachable!()
+            };
+            // The silent parallel branch has genuine processing latency. It
+            // creates a warm alignment ring on the program branch into Master.
+            let limiter = InsertId(15);
+            mix.mixer.tracks[3]
+                .inserts
+                .push(describe_builtin_insert(limiter, "limiter").unwrap());
+            mix.devices.push(InsertDevice {
+                insert: limiter,
+                kind: "limiter".into(),
+                seed: 0,
+                params: vec![],
+            });
+            if unrelated_gain {
+                mix.gains[0].left = 0.125;
+            }
+            MixSetup::Routed(mix)
+        }
+
+        let old = compensated(true, false);
+        let new = compensated(false, false);
+        let ordinary = compensated(false, true);
+        let kept = render(burst_with_dry_marker, &old, None);
+        let cold = render(burst_with_dry_marker, &new, None);
+        let abrupt = render(burst_with_dry_marker, &old, Some((DELAY_EDIT, &ordinary)));
+        let actual = render(burst_with_dry_marker, &old, Some((DELAY_EDIT, &new)));
+        same_bits(&actual, &abrupt);
+        same_bits(&actual[..EDIT], &kept[..EDIT]);
+        assert_ne!(&actual[EDIT..EDIT + BLOCK], &cold[EDIT..EDIT + BLOCK]);
+        assert!(
+            actual[EDIT..EDIT + BLOCK]
+                .iter()
+                .any(|frame| frame[0].abs() > 0.01)
+        );
+        let delay = grooviq_dsp::limiter::Limiter::new(RATE).latency_frames() as usize;
+        assert!(delay > BLOCK);
+        same_bits(&actual[EDIT + delay..], &cold[EDIT + delay..]);
+    }
+}

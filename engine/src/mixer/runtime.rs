@@ -17,6 +17,7 @@
 use super::controls::{FeedGate, GATE_TABLE_BYTES, GatePlan, ROLE_BYTES};
 use super::delay::{DelayBank, DelayIndex, Ring};
 use super::insert::{BypassState, InsertSlot, ParamError, PreparedInsert, find};
+use super::live::{InsertRemoval, RemovalSite};
 use super::{
     ActualLatency, CompiledMixer, InputId, InsertId, LatencyError, MASTER, MixerControls,
     MixerTrackId, PdcBudget, PdcDelay, PdcPoint, SourceId, Tap, TrackArrival, plan_latency,
@@ -1027,7 +1028,7 @@ impl PreparedMixer {
         if n == 0 {
             return Ok(RenderReport::default());
         }
-        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None))
+        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None, None))
     }
 
     /// Allocates source buffers matching [`Self::source_order`] for [`Self::render_pulled`].
@@ -1067,7 +1068,19 @@ impl PreparedMixer {
         sources: &SourceBuffers,
         out_l: &mut [f32],
         out_r: &mut [f32],
+        capture: Option<&mut InsertCapture>,
+    ) -> Result<RenderReport, RenderError> {
+        self.render_pulled_with_removal(transport, sources, out_l, out_r, capture, None)
+    }
+
+    pub(crate) fn render_pulled_with_removal(
+        &mut self,
+        transport: &HostTransport,
+        sources: &SourceBuffers,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
+        removal: Option<&mut InsertRemoval>,
     ) -> Result<RenderReport, RenderError> {
         if let Some(capture) = &mut capture {
             capture.peaks = None;
@@ -1105,7 +1118,14 @@ impl PreparedMixer {
         if n == 0 {
             return Ok(RenderReport::default());
         }
-        Ok(self.run(transport, &Pulled(sources, n), out_l, out_r, capture))
+        Ok(self.run(
+            transport,
+            &Pulled(sources, n),
+            out_l,
+            out_r,
+            capture,
+            removal,
+        ))
     }
 
     fn insert_meter_slot(&self, target: InsertMeterTarget) -> Option<(usize, usize)> {
@@ -1130,10 +1150,20 @@ impl PreparedMixer {
         out_l: &mut [f32],
         out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
+        removal: Option<&mut InsertRemoval>,
     ) -> RenderReport {
         let selected = capture
             .as_ref()
             .and_then(|capture| self.insert_meter_slot(capture.target));
+        let mut removal = removal
+            .and_then(InsertRemoval::stage)
+            .and_then(|(site, old, dry)| {
+                let at = self
+                    .track_nodes
+                    .binary_search_by_key(&site.track, |&(id, _)| id)
+                    .ok()?;
+                Some((self.track_nodes[at].1 as usize, site, old, dry))
+            });
         let n = transport.frames as usize;
         let mf = self.max_frames;
         let stride = 4 * mf;
@@ -1185,6 +1215,13 @@ impl PreparedMixer {
             let first_bypass = bypass_at;
             let mut hidden_wet_fault = false;
             for (offset, slot) in self.inserts[chain.clone()].iter_mut().enumerate() {
+                if let Some((track, site, old, dry)) = &mut removal
+                    && *track == k
+                    && site.offset == offset
+                {
+                    hidden_wet_fault |=
+                        old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
+                }
                 self.delays.apply(slot.delay, wl, wr);
                 let before = if chain.start + offset == selected_slot {
                     stereo_peaks(wl, wr)
@@ -1241,6 +1278,13 @@ impl PreparedMixer {
                 {
                     capture.peaks = Some(InsertPeaks { before, after });
                 }
+            }
+            if let Some((track, site, old, dry)) = &mut removal
+                && *track == k
+                && site.offset == chain.len()
+            {
+                hidden_wet_fault |=
+                    old.render_removed_slot(site.insert, dry, transport, wl, wr, (dl, dr));
             }
             let block = &mut taps[k * stride..(k + 1) * stride];
             let (pre, post) = block.split_at_mut(2 * mf);
@@ -1307,6 +1351,52 @@ impl PreparedMixer {
         }
     }
 
+    /// Runs only the active prefix, borrowing the new kernel's idle detector scratch.
+    /// The aligned program buffers remain dry until a sample needs the old output.
+    fn render_removed_slot(
+        &mut self,
+        id: InsertId,
+        dry: &mut crate::graph::Ramp,
+        transport: &HostTransport,
+        l: &mut [f32],
+        r: &mut [f32],
+        (wet_l, wet_r): (&mut [f32], &mut [f32]),
+    ) -> bool {
+        let Ok(at) = find(&self.keys, id) else {
+            *dry = crate::graph::Ramp::at(1.0);
+            return false;
+        };
+        let n = l.len().min(dry.remaining() as usize);
+        let (wet_l, wet_r) = (&mut wet_l[..n], &mut wet_r[..n]);
+        wet_l.copy_from_slice(&l[..n]);
+        wet_r.copy_from_slice(&r[..n]);
+        let device = &mut self.inserts[at].device;
+        device.set_transport(&HostTransport {
+            frames: n as u32,
+            ..*transport
+        });
+        device.set_tempo(transport.bpm);
+        device.process(wet_l, wet_r, None, &[]);
+        // Even a completely dry bypass or the last ramp sample can hide a wet fault.
+        if wet_l.iter().chain(wet_r.iter()).any(|x| !x.is_finite()) {
+            *dry = crate::graph::Ramp::at(1.0);
+            return true;
+        }
+        if let Ok(b) = self.bypass.binary_search_by_key(&at, |b| b.slot) {
+            self.bypass[b].mix(self.fader_samples, wet_l, wet_r, &l[..n], &r[..n]);
+        }
+        for i in 0..n {
+            let weight = dry.tick();
+            if weight < 1.0 {
+                let weight = f64::from(weight);
+                let old = 1.0 - weight;
+                l[i] = (old * f64::from(wet_l[i]) + weight * f64::from(l[i])) as f32;
+                r[i] = (old * f64::from(wet_r[i]) + weight * f64::from(r[i])) as f32;
+            }
+        }
+        false
+    }
+
     /// Swaps matching devices and compatible compensation histories with the previous
     /// kernel. The device list must be strictly increasing and agree on identity and
     /// actual latency. On refusal nothing moves. Real-time safe.
@@ -1316,7 +1406,7 @@ impl PreparedMixer {
         inserts: &[InsertId],
     ) -> Result<(), TransferError> {
         self.validate_transfer(old, inserts, true)?;
-        self.swap_survivors(old, inserts, &[]);
+        self.swap_survivors(old, inserts, &[], None);
         Ok(())
     }
 
@@ -1328,9 +1418,10 @@ impl PreparedMixer {
         old: &mut PreparedMixer,
         inserts: &[InsertId],
         params: &[(InsertId, u32, f32)],
+        removal: Option<RemovalSite>,
     ) {
         if self.validate_transfer(old, inserts, false).is_ok() {
-            self.swap_survivors(old, inserts, params);
+            self.swap_survivors(old, inserts, params, removal);
             self.carry_faders(old);
         }
     }
@@ -1390,6 +1481,7 @@ impl PreparedMixer {
         old: &mut PreparedMixer,
         inserts: &[InsertId],
         params: &[(InsertId, u32, f32)],
+        removal: Option<RemovalSite>,
     ) {
         let mut params = params.iter().copied().peekable();
         for &id in inserts {
@@ -1408,14 +1500,19 @@ impl PreparedMixer {
         }
         self.delays.transfer_from(&mut old.delays);
         if !self.paths.is_empty() {
-            self.carry_controls(old, inserts);
+            self.carry_controls(old, inserts, removal);
         }
     }
 
     /// Compare the signal-producing prefix of each chain in execution order. A retargeted
     /// upstream send or replaced predecessor can invalidate dry history even when the
     /// slot itself, its immediate predecessor and its latency all match.
-    fn carry_controls(&mut self, old: &mut Self, survivors: &[InsertId]) {
+    fn carry_controls(
+        &mut self,
+        old: &mut Self,
+        survivors: &[InsertId],
+        removal: Option<RemovalSite>,
+    ) {
         if self.bypass.is_empty()
             && !self.gates.as_ref().is_some_and(Gates::active)
             && !old.gates.as_ref().is_some_and(Gates::active)
@@ -1459,14 +1556,17 @@ impl PreparedMixer {
                 );
             }
             let mut continues = previous.is_some_and(|previous| {
-                same_gate_ids(
-                    self.gates
-                        .as_ref()
-                        .map(|gates| span(&gates.audible, node.audible)),
-                    old.gates
-                        .as_ref()
-                        .map(|gates| span(&gates.audible, previous.audible)),
-                ) && self.same_feeds(audible, old, span(&old.audible, previous.audible))
+                // In the admitted shape only a dead channel's retired instance alias
+                // can differ in the feed list. All surviving input paths are continuous.
+                removal.is_some()
+                    || (same_gate_ids(
+                        self.gates
+                            .as_ref()
+                            .map(|gates| span(&gates.audible, node.audible)),
+                        old.gates
+                            .as_ref()
+                            .map(|gates| span(&gates.audible, previous.audible)),
+                    ) && self.same_feeds(audible, old, span(&old.audible, previous.audible)))
             });
             let chain = &self.inserts[node.inserts.0 as usize..node.inserts.1 as usize];
             let old_range = previous.map_or(0..0, |previous| {
@@ -1474,6 +1574,9 @@ impl PreparedMixer {
             });
             let old_start = old_range.start;
             let old_chain = &old.inserts[old_range];
+            let removed_offset = removal
+                .filter(|site| site.track == track)
+                .map(|site| site.offset);
             for (offset, slot) in chain.iter().enumerate() {
                 let detector = &self.detector[slot.detector.0 as usize..slot.detector.1 as usize];
                 Self::clear_discontinuous_tap_delays(
@@ -1482,7 +1585,8 @@ impl PreparedMixer {
                     stride,
                     &mut self.delays,
                 );
-                let Some(prior) = old_chain.get(offset).filter(|prior| {
+                let old_offset = offset + usize::from(removed_offset.is_some_and(|i| offset >= i));
+                let Some(prior) = old_chain.get(old_offset).filter(|prior| {
                     continues
                         && slot.id == prior.id
                         && slot.identity == prior.identity
@@ -1517,7 +1621,7 @@ impl PreparedMixer {
                     .binary_search_by_key(&(node.inserts.0 as usize + offset), |b| b.slot);
                 let b = old
                     .bypass
-                    .binary_search_by_key(&(old_start + offset), |b| b.slot);
+                    .binary_search_by_key(&(old_start + old_offset), |b| b.slot);
                 if let (Ok(a), Ok(b)) = (a, b) {
                     self.bypass[a].transfer_from(&mut old.bypass[b], self.fader_samples);
                 }
@@ -1534,7 +1638,8 @@ impl PreparedMixer {
                     )
                     && self.same_feeds(detector, old, span(&old.detector, prior.detector));
             }
-            self.paths[i].continues = continues && chain.len() == old_chain.len();
+            self.paths[i].continues =
+                continues && chain.len() + usize::from(removed_offset.is_some()) == old_chain.len();
         }
     }
 
@@ -1766,3 +1871,101 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
 
 #[cfg(test)]
 mod insert_meter_tests;
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+    use crate::BLOCK;
+    use crate::graph::Graph;
+    use crate::mixer::MixSetup;
+    use crate::mixer::live::{self, MixInstall, RemovalTicket};
+    use grooviq_dsp::{Device, NoteEvent};
+
+    #[derive(Default)]
+    struct FaultAtLastFrame {
+        span: usize,
+        processed: usize,
+    }
+
+    impl Device for FaultAtLastFrame {
+        fn set_param(&mut self, _: u32, _: f32) {}
+        fn reset(&mut self) {}
+        fn set_transport(&mut self, host: &HostTransport) {
+            self.span = host.frames as usize;
+        }
+        fn process(
+            &mut self,
+            left: &mut [f32],
+            _: &mut [f32],
+            _: Option<(&[f32], &[f32])>,
+            _: &[NoteEvent],
+        ) {
+            assert_eq!(left.len(), self.span);
+            self.processed += self.span;
+            assert!(self.processed <= 240);
+            if self.processed == 240 {
+                left[self.span - 1] = f32::NAN;
+            }
+        }
+    }
+
+    #[test]
+    fn insert_removal_checks_wet_fault_on_the_exact_dry_endpoint() {
+        let MixSetup::Routed(old) = crate::controller::restricted_rate_test_mix() else {
+            unreachable!()
+        };
+        let mut dry = old.clone();
+        let id = dry.devices[0].insert;
+        dry.devices.clear();
+        dry.mixer.tracks[0].inserts.clear();
+        let controls = MixerControls {
+            bypass: vec![InsertBypass {
+                insert: id,
+                bypassed: true,
+            }],
+            ..Default::default()
+        };
+        let old = MixSetup::Controlled { mix: old, controls };
+        let dry = MixSetup::Controlled {
+            mix: dry,
+            controls: Default::default(),
+        };
+        let rate = 48_000.0;
+        let memory = Default::default();
+        let mut previous = live::prepare(&old, rate, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        previous.kernel.inserts[0].device = Box::<FaultAtLastFrame>::default();
+        let changes = live::plan(&old, &dry, rate, &memory).unwrap();
+        let mut install = MixInstall {
+            base: 0,
+            generation: 0,
+            revision: 1,
+            live: live::prepare(&dry, rate, std::iter::empty(), &memory).unwrap(),
+            removal: live::prepare_removal(
+                &old,
+                &dry,
+                &changes,
+                RemovalTicket {
+                    generation: 0,
+                    revision: 1,
+                },
+                rate,
+                &memory,
+                || true,
+            )
+            .unwrap(),
+            changes,
+            installed_at: None,
+        };
+        let mut graph = Graph::new(rate, 0);
+        graph.set_initial_mix(Some(previous), 0);
+        graph.install_mix(&mut install, 0);
+        for guard_hits in [0, 0, 0, 1, 0] {
+            let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+            assert_eq!(graph.render(&mut l, &mut r, &[], None), (guard_hits, true));
+            assert_eq!((l, r), ([0.0; BLOCK], [0.0; BLOCK]));
+        }
+        assert!(graph.take_departed_insert().is_some());
+    }
+}

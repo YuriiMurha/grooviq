@@ -415,3 +415,89 @@ fn mixer_bypass_realtime_transfer_render_fault_and_reset() {
     );
     super::realtime(|| candidate.reset());
 }
+
+#[test]
+fn insert_removal_render_stop_and_backpressure_are_realtime_safe() {
+    use grooviq_engine::{BLOCK, Command, ControlError, EngineConfig, EngineState, engine_with};
+
+    let insert = InsertId(1);
+    let mut m = Mixer {
+        tracks: vec![track(0, None, &[])],
+        sources: vec![Source {
+            id: SourceId::System(SystemSource::Tone),
+            destination: MASTER,
+        }],
+        ..Mixer::default()
+    };
+    let dry = MixSetup::Routed(RoutedMix {
+        mixer: m.clone(),
+        gains: vec![],
+        devices: vec![],
+    });
+    let gain = grooviq_dsp::utility::SPEC
+        .iter()
+        .map(|&(_, _, default)| default)
+        .collect();
+    m.tracks[0]
+        .inserts
+        .push(describe_builtin_insert(insert, "utility").unwrap());
+    let wet = MixSetup::Routed(RoutedMix {
+        mixer: m,
+        gains: vec![],
+        devices: vec![InsertDevice {
+            insert,
+            kind: "utility".into(),
+            seed: 0,
+            params: gain,
+        }],
+    });
+    for stop in [false, true] {
+        let config = EngineConfig {
+            sample_rate: 48_000.0,
+        };
+        let (mut control, mut audio) = engine_with(
+            config,
+            EngineState {
+                mix: wet.clone(),
+                ..EngineState::default()
+            },
+        );
+        control
+            .send(Command::TestTone {
+                on: true,
+                hz: 440.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let mut out = [0.0; BLOCK * 2];
+        super::realtime(|| audio.process(&mut out, 2));
+        assert!(out.iter().any(|x| x.abs() > 0.01));
+        control.set_mix(dry.clone()).unwrap();
+        // Queue retirement messages behind the edit so its receipt can be
+        // consumed while another payload occupies the callback's parking slot.
+        while control.set_pattern(Default::default()).is_ok() {}
+        super::realtime(|| audio.process(&mut out, 2));
+        if stop {
+            // Let the queued trash-producing commands drain before the stop.
+            for _ in 0..20 {
+                assert!(control.check_health().is_empty());
+                super::realtime(|| audio.process(&mut out, 2));
+            }
+            control.set_mix(wet.clone()).unwrap();
+            control.set_mix(dry.clone()).unwrap();
+            control.send(Command::AllSoundOff).unwrap();
+            super::realtime(|| audio.process(&mut out, 2));
+            assert!(control.set_mix(wet.clone()).is_ok());
+        } else {
+            for _ in 0..5 {
+                super::realtime(|| audio.process(&mut out, 2));
+            }
+            assert_eq!(control.set_mix(wet.clone()), Err(ControlError::Busy));
+            for _ in 0..20 {
+                super::realtime(|| audio.process(&mut out, 2));
+                assert!(control.check_health().is_empty());
+            }
+            assert!(control.set_mix(wet.clone()).is_ok());
+        }
+    }
+}

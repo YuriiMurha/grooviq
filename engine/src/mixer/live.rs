@@ -354,6 +354,51 @@ pub(crate) struct LiveMix {
     _charge: Reservation,
 }
 
+/// A single former slot in an otherwise unchanged equal-arrival graph.
+#[derive(Clone, Copy)]
+pub(super) struct RemovalSite {
+    pub(super) track: MixerTrackId,
+    pub(super) offset: usize,
+    pub(super) insert: InsertId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RemovalTicket {
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+}
+
+pub(crate) struct InsertRemoval {
+    pub(crate) ticket: RemovalTicket,
+    site: RemovalSite,
+    pub(crate) outgoing: Option<Box<LiveMix>>,
+    pub(super) dry: crate::graph::Ramp,
+    _charge: Reservation,
+}
+
+impl InsertRemoval {
+    pub(crate) fn stop(&mut self) {
+        self.dry = crate::graph::Ramp::at(1.0);
+    }
+
+    pub(crate) fn done(&self) -> bool {
+        self.dry.done()
+    }
+
+    pub(super) fn stage(
+        &mut self,
+    ) -> Option<(RemovalSite, &mut PreparedMixer, &mut crate::graph::Ramp)> {
+        if self.done() {
+            return None;
+        }
+        Some((
+            self.site,
+            &mut self.outgoing.as_mut()?.kernel,
+            &mut self.dry,
+        ))
+    }
+}
+
 /// One owning queue transaction: install `live` (or go back to LegacyDirect with `None`)
 /// if the graph still runs revision `base` at `generation`. Afterwards it holds whatever
 /// leaves the graph (the old mix, or the refused new one) and retires through the trash.
@@ -363,8 +408,124 @@ pub(crate) struct MixInstall {
     pub(crate) revision: u64,
     pub(crate) live: Option<Box<LiveMix>>,
     pub(crate) changes: MixChanges,
+    pub(crate) removal: Option<Box<InsertRemoval>>,
     /// Start of the block that accepted this install, for control-side ramp checks.
     pub(crate) installed_at: Option<u64>,
+}
+
+impl MixInstall {
+    pub(crate) fn removal_ticket(&self) -> Option<RemovalTicket> {
+        self.removal.as_ref().map(|owner| owner.ticket)
+    }
+}
+
+/// Admit the sole transition envelope beside both charged mixers. It borrows the
+/// destination kernel's detector scratch, which is idle for this shape.
+pub(crate) fn prepare_removal(
+    old: &MixSetup,
+    new: &MixSetup,
+    changes: &MixChanges,
+    ticket: RemovalTicket,
+    rate: f32,
+    memory: &MixerMemory,
+    scope_unchanged: impl FnOnce() -> bool,
+) -> Result<Option<Box<InsertRemoval>>, ControlError> {
+    let Some(site) = removal_site(old, new, changes).filter(|_| scope_unchanged()) else {
+        return Ok(None);
+    };
+    let charge =
+        memory
+            .reserve(size_of::<InsertRemoval>() as u64)
+            .map_err(|error| match error {
+                ControlError::Full => mixer_memory_busy(rate, None),
+                other => other,
+            })?;
+    let mut dry = crate::graph::Ramp::at(0.0);
+    dry.start(1.0, crate::graph::ramp_len(rate));
+    Ok(Some(Box::new(InsertRemoval {
+        ticket,
+        site,
+        outgoing: None,
+        dry,
+        _charge: charge,
+    })))
+}
+
+fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RemovalSite> {
+    let (a, b, controls) = match (old, new) {
+        (MixSetup::Routed(a), MixSetup::Routed(b)) => (a, b, None),
+        (
+            MixSetup::Controlled {
+                mix: a,
+                controls: x,
+            },
+            MixSetup::Controlled {
+                mix: b,
+                controls: y,
+            },
+        ) if x.muted_tracks == y.muted_tracks
+            && x.soloed_tracks == y.soloed_tracks
+            && x.muted_detectors == y.muted_detectors =>
+        {
+            (a, b, Some((x, y)))
+        }
+        _ => return None,
+    };
+    if a.devices.len() != b.devices.len() + 1
+        || changes.transfers.len() != b.devices.len()
+        || !changes.params.is_empty()
+        || a.gains != b.gains
+        || a.mixer.sources != b.mixer.sources
+        || a.mixer.sends != b.mixer.sends
+        || !a.mixer.sidechains.is_empty()
+        || !b.mixer.sidechains.is_empty()
+        || a.mixer.tracks.len() != b.mixer.tracks.len()
+        || a.mixer
+            .tracks
+            .iter()
+            .flat_map(|t| &t.inserts)
+            .chain(b.mixer.tracks.iter().flat_map(|t| &t.inserts))
+            .any(|slot| slot.latency_frames != 0)
+    {
+        return None;
+    }
+    let mut removed = None;
+    for (a, b) in a.mixer.tracks.iter().zip(&b.mixer.tracks) {
+        if a.id != b.id || a.output != b.output {
+            return None;
+        }
+        if a.inserts == b.inserts {
+            continue;
+        }
+        if removed.is_some() || a.inserts.len() != b.inserts.len() + 1 {
+            return None;
+        }
+        let offset = a
+            .inserts
+            .iter()
+            .zip(&b.inserts)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if a.inserts[offset + 1..] != b.inserts[offset..] {
+            return None;
+        }
+        removed = Some(RemovalSite {
+            track: a.id,
+            offset,
+            insert: a.inserts[offset].id,
+        });
+    }
+    let site = removed?;
+    if let Some((a, b)) = controls
+        && !a
+            .bypass
+            .iter()
+            .filter(|target| target.insert != site.insert)
+            .eq(&b.bypass)
+    {
+        return None;
+    }
+    Some(site)
 }
 
 /// Prepares `setup` for `rate`, off-thread, plus one engine-owned source per channel
@@ -669,11 +830,20 @@ impl LiveMix {
     /// Takes compatible device, delay, gate and fader histories from `old`, applying parameter
     /// deltas only to transferred devices. Other inserts use their prepared parameter banks.
     /// Real-time safe.
-    pub(crate) fn adopt(&mut self, old: &mut LiveMix, changes: &MixChanges) {
+    pub(crate) fn adopt(
+        &mut self,
+        old: &mut LiveMix,
+        changes: &MixChanges,
+        removal: Option<&InsertRemoval>,
+    ) {
         // Same kind and sample rate imply the same registry payload bound. Only those
         // devices, and histories of equal capacity, can trade places with the old mix.
-        self.kernel
-            .adopt_prepared(&mut old.kernel, &changes.transfers, &changes.params);
+        self.kernel.adopt_prepared(
+            &mut old.kernel,
+            &changes.transfers,
+            &changes.params,
+            removal.map(|owner| owner.site),
+        );
     }
 }
 
@@ -718,7 +888,7 @@ mod tests {
         let memory = MixerMemory::default();
         let mut old = master_fader(&memory, 1.0);
         let mut next = master_fader(&memory, 0.0);
-        next.adopt(&mut old, &MixChanges::default());
+        next.adopt(&mut old, &MixChanges::default(), None);
         let mut host = HostTransport {
             domain: HostDomain::Pattern,
             frame: 0,
@@ -769,6 +939,7 @@ mod tests {
                 revision,
                 live: Some(master_fader(&memory, target)),
                 changes: MixChanges::default(),
+                removal: None,
                 installed_at: None,
             };
             graph.install_mix(&mut candidate, 0);
@@ -832,6 +1003,7 @@ mod tests {
                 revision,
                 changes: MixChanges::default(),
                 live: prepare(&setup, FADER_RATE, std::iter::empty(), &memory).unwrap(),
+                removal: None,
                 installed_at: None,
             };
             graph.install_mix(&mut update, 0);
@@ -1051,6 +1223,7 @@ mod tests {
             revision: 1,
             live: Some(candidate),
             changes: plan(&before, &after, FADER_RATE, &memory).unwrap(),
+            removal: None,
             installed_at: None,
         };
         graph.install_mix(&mut install, 0);
@@ -1068,6 +1241,94 @@ mod tests {
         ));
         drop(install);
         assert!(memory.reserve(limit - held + 1).is_ok());
+    }
+
+    #[test]
+    fn insert_removal_reserves_its_envelope_and_keeps_the_outgoing_charge_until_drop() {
+        let before = crate::controller::restricted_rate_test_mix();
+        let MixSetup::Routed(mut after) = before.clone() else {
+            unreachable!()
+        };
+        after.mixer.tracks[0].inserts.clear();
+        after.devices.clear();
+        let after = MixSetup::Routed(after);
+        let mut memory = MixerMemory::default();
+        let limit = 64 << 20;
+        memory.set_limit(limit);
+        let old = prepare(&before, FADER_RATE, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let new = prepare(&after, FADER_RATE, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let changes = plan(&before, &after, FADER_RATE, &memory).unwrap();
+        let retained = |mix: &LiveMix| {
+            let resources = mix.kernel.resources();
+            resources.audio_bytes
+                + resources.table_bytes
+                + mix.sources.storage_bytes().unwrap()
+                + size_of::<LiveMix>() as u64
+        };
+        let outgoing =
+            retained(&old) + grooviq_dsp::max_memory_bytes("bitcrusher", FADER_RATE).unwrap();
+        let held = outgoing + retained(&new);
+        let box_bytes = size_of::<InsertRemoval>() as u64;
+        let ticket = RemovalTicket {
+            generation: 0,
+            revision: 1,
+        };
+        let blocked = memory.reserve(limit - held - box_bytes + 1).unwrap();
+        assert!(matches!(
+            prepare_removal(
+                &before,
+                &after,
+                &changes,
+                ticket,
+                FADER_RATE,
+                &memory,
+                || true
+            ),
+            Err(ControlError::MixerMemoryBusy { .. }),
+        ));
+        drop(blocked);
+        let removal = prepare_removal(
+            &before,
+            &after,
+            &changes,
+            ticket,
+            FADER_RATE,
+            &memory,
+            || true,
+        )
+        .unwrap();
+        let mut graph = Graph::new(FADER_RATE, 0);
+        graph.set_initial_mix(Some(old), 0);
+        let mut install = MixInstall {
+            base: 0,
+            generation: 0,
+            revision: 1,
+            live: Some(new),
+            changes,
+            removal,
+            installed_at: None,
+        };
+        graph.install_mix(&mut install, 0);
+        assert!(install.removal_ticket().is_none());
+        assert!(install.installed_at.is_some());
+        drop(install);
+        assert!(graph.take_departed_insert().is_none());
+        for _ in 0..4 {
+            graph.render(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &[], None);
+        }
+        let owner = graph.take_departed_insert().unwrap();
+        assert!(owner.ticket == ticket);
+        assert!(memory.reserve(limit - held - box_bytes).is_ok());
+        assert!(matches!(
+            memory.reserve(limit - held - box_bytes + 1),
+            Err(ControlError::Full)
+        ));
+        drop(owner);
+        assert!(memory.reserve(limit - held + outgoing).is_ok());
     }
 
     fn oracle(kind: &str, seed: u64) -> Box<dyn Device> {
