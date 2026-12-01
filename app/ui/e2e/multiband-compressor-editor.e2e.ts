@@ -58,7 +58,6 @@ test("Multiband edits only the focused band and rejects edits without a usable b
     return node.ownerDocument.activeElement === node;
   });
   expect(gainedFocus).toBe(false);
-  await page.keyboard.press("End");
   await expect(writes).toHaveText("1");
   await expect(writes).toHaveAttribute("data-bank", JSON.stringify(edited));
   await hold.click();

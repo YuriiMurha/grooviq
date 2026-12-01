@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import effectParams from "../../../../../tests/fixtures/effect-params.json";
+import effectPresets from "../../../../../tests/fixtures/effect-presets.json";
 import {
   BAND_PARAMETERS,
   MULTIBAND_PARAMS,
@@ -14,15 +16,16 @@ const init = [0.5, 0.5, 1, 1, 0, 0, 0, 120, 2500, 0, 0, 1, 1, 1, 1, 1, 1] as con
 describe("Multiband Compressor parameter bank", () => {
   it("preserves the factory bank and the DSP index order", () => {
     expect(checkedMultibandBank(init)).toBe(init);
-    expect(MULTIBAND_PARAMS.map(({ id, range }) => [id, range.min, range.max, range.default])).toEqual([
-      ["depth", 0, 1, 0.5], ["time", 0, 1, 0.5], ["upward", 0, 1, 1], ["downward", 0, 1, 1],
-      ["low_gain", -12, 12, 0], ["mid_gain", -12, 12, 0], ["high_gain", -12, 12, 0],
-      ["low_mid_split", 40, 1000, 120], ["mid_high_split", 1000, 12000, 2500],
-      ["output_gain", -24, 12, 0], ["input_gain", -24, 12, 0],
-      ["low_upward", 0, 1, 1], ["mid_upward", 0, 1, 1], ["high_upward", 0, 1, 1],
-      ["low_downward", 0, 1, 1], ["mid_downward", 0, 1, 1], ["high_downward", 0, 1, 1],
-    ]);
+    expect(MULTIBAND_PARAMS.map(({ id, range: { min, max, default: initial, stepped } }) => ({
+      id, min, max, default: initial, stepped,
+    }))).toEqual(effectParams.ott);
     expect(BAND_PARAMETERS).toEqual([[11, 14, 4], [12, 15, 5], [13, 16, 6]]);
+  });
+
+  it("accepts every DSP factory preset", () => {
+    for (const [name, bank] of Object.entries(effectPresets.ott)) {
+      expect(checkedMultibandBank(bank), name).toBe(bank);
+    }
   });
 
   it("rejects incomplete, trailing, sparse, nonfinite and out-of-range values", () => {
