@@ -95,6 +95,11 @@ pub enum ArrangementEdit {
     MakeUnique {
         clip: u32,
     },
+    SetAudioAsset {
+        asset: u32,
+        original_tempo: Option<f32>,
+        original_key: Option<ProjectKey>,
+    },
     DeleteAudioAsset {
         asset: u32,
     },
@@ -124,16 +129,21 @@ struct EditFields {
     tick: Option<u64>,
     audio_first_frames: Option<u64>,
     asset: Option<u32>,
+    #[serde(default, deserialize_with = "read_nullable")]
+    original_tempo: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "read_nullable")]
+    original_key: Option<Option<crate::reading::Named<ProjectKey>>>,
     points: Option<crate::arrangement::Points>,
     target: Option<AutomationTarget>,
     priority: Option<u32>,
-    #[serde(default, deserialize_with = "read_region")]
+    #[serde(default, deserialize_with = "read_nullable")]
     region: Option<Option<LoopRegion>>,
 }
-fn read_region<'de, D: serde::Deserializer<'de>>(
+// The outer option tracks field presence and the inner option tracks an explicit null.
+fn read_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> Result<Option<Option<LoopRegion>>, D::Error> {
-    Option::<LoopRegion>::deserialize(d).map(Some)
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 impl<'de> Deserialize<'de> for ArrangementEdit {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -208,6 +218,11 @@ impl<'de> Deserialize<'de> for ArrangementEdit {
             },
             "makeUnique" => Self::MakeUnique {
                 clip: need(f.clip, "clip")?,
+            },
+            "setAudioAsset" => Self::SetAudioAsset {
+                asset: need(f.asset, "asset")?,
+                original_tempo: need(f.original_tempo, "originalTempo")?,
+                original_key: need(f.original_key, "originalKey")?.map(|key| key.0),
             },
             "deleteAudioAsset" => Self::DeleteAudioAsset {
                 asset: need(f.asset, "asset")?,
@@ -763,6 +778,20 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                     )
                     .map_err(|e| e.to_string())?,
                 );
+            }
+            ArrangementEdit::SetAudioAsset {
+                asset,
+                original_tempo,
+                original_key,
+            } => {
+                let asset = p
+                    .arrangement
+                    .audio_assets
+                    .iter_mut()
+                    .find(|a| a.id == asset)
+                    .ok_or("Unknown audio asset")?;
+                asset.original_tempo = original_tempo;
+                asset.original_key = original_key;
             }
             ArrangementEdit::DeleteAudioAsset { asset } => {
                 let i = p
