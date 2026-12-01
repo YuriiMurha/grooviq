@@ -176,6 +176,18 @@ impl DelayBank {
         self.rings.iter_mut().for_each(Ring::clear);
     }
 
+    pub(super) fn same_histories(&self, old: &Self) -> bool {
+        self.keys.len() == old.keys.len()
+            && self
+                .keys
+                .iter()
+                .zip(&old.keys)
+                .all(|(&(key, index), &(prior, other))| {
+                    key == prior
+                        && self.rings[index].audio.capacity() == old.rings[other].audio.capacity()
+                })
+    }
+
     pub(super) fn transfer_from(&mut self, old: &mut Self) {
         let mut candidates = old.keys.iter().peekable();
         for &(key, index) in &self.keys {
@@ -188,5 +200,69 @@ impl DelayBank {
                 self.rings[index].swap_compatible(&mut old.rings[other]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::{InputId, MASTER, SendId};
+
+    fn two_rings(reverse: bool, from: MixerTrackId, delay_end: u64) -> DelayBank {
+        let mut bank = DelayBank::default();
+        for id in if reverse { [2, 1] } else { [1, 2] } {
+            let original = id == 1;
+            bank.register(
+                PdcDelay {
+                    at: PdcPoint::Audible {
+                        track: MASTER,
+                        input: InputId::Send(SendId(id)),
+                    },
+                    frames: 2,
+                },
+                if original { delay_end } else { 2 },
+                Some((
+                    if original { from } else { MixerTrackId(3) },
+                    Tap::PostFader,
+                )),
+                None,
+            )
+            .unwrap();
+        }
+        bank.allocate().unwrap();
+        bank
+    }
+
+    #[test]
+    fn transition_compares_delay_key_interval_and_charge_independent_of_index() {
+        let mut old = two_rings(false, MixerTrackId(1), 2);
+        let mut candidate = two_rings(true, MixerTrackId(1), 2);
+        assert!(candidate.same_histories(&old));
+        let mut retargeted = two_rings(true, MixerTrackId(2), 2);
+        assert!(
+            !retargeted.same_histories(&old),
+            "same SendId, different tap source"
+        );
+        let shifted = two_rings(true, MixerTrackId(1), 3);
+        assert!(
+            !shifted.same_histories(&old),
+            "same length, shifted interval"
+        );
+
+        let (_, candidate_index) = candidate.keys[0];
+        candidate.rings[candidate_index].audio.reserve_exact(4);
+        assert!(!candidate.same_histories(&old), "ring charge differs");
+
+        let (_, changed) = old.keys[0];
+        let (_, stable) = old.keys[1];
+        old.rings[changed].exchange(0.25, -0.5);
+        old.rings[stable].exchange(0.5, -0.25);
+        retargeted.transfer_from(&mut old);
+        let (_, changed) = retargeted.keys[0];
+        let (_, stable) = retargeted.keys[1];
+        assert_eq!(retargeted.rings[changed].exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(retargeted.rings[changed].exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.5, -0.25]);
     }
 }
