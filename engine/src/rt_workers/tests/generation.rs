@@ -99,6 +99,7 @@ fn staged_jobs_receive_old_state_after_the_claim_ends_and_before_activation() {
     next_calls[0].store(19, Ordering::Relaxed);
     let mut next = pool.stage(schedule(1), next_jobs).unwrap();
     let next_id = next.id();
+    assert!(runner.can_activate(&next));
     assert!(runner.admitted(next_id).is_none());
 
     let mut pin = claim_late_job(&mut runner, old_id, &gate);
@@ -109,6 +110,7 @@ fn staged_jobs_receive_old_state_after_the_claim_ends_and_before_activation() {
     drop(pin);
     assert!(runner.admitted(next_id).is_none());
 
+    assert!(runner.can_activate(&next));
     let mut pin = runner.admitted(old_id).unwrap();
     gate.release();
     wait_for_with_trace(
@@ -291,6 +293,7 @@ fn shutdown_waits_for_callback_pin_and_worker_then_rejects_publication() {
     assert_eq!(calls[1].load(Ordering::Relaxed), 1);
     unpublished_jobs.calls[0].store(23, Ordering::Relaxed);
     let next_id = next.id();
+    assert!(!runner.can_activate(&next));
     let mut refused = runner.activate(next).unwrap_err();
     assert_eq!(refused.id(), next_id);
     assert!(Arc::ptr_eq(&refused.jobs_mut().calls, &next_calls));

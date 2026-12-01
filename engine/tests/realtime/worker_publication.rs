@@ -37,11 +37,14 @@ fn staged_worker_publication_is_realtime() {
     let (older_id, current_id, foreign_id, closed_id) =
         (older.id(), current.id(), foreign.id(), closed.id());
 
+    assert!(realtime(|| runner.can_activate(&current)));
+    assert!(!realtime(|| runner.can_activate(&foreign)));
     let activated = realtime(|| {
         current.jobs_mut().0 = 5;
         runner.activate(current)
     });
     assert_eq!(activated.unwrap(), current_id);
+    assert!(!realtime(|| runner.can_activate(&older)));
     let older = realtime(|| runner.activate(older)).unwrap_err();
     let foreign = realtime(|| runner.activate(foreign)).unwrap_err();
     assert_eq!(older.id(), older_id);
@@ -57,6 +60,7 @@ fn staged_worker_publication_is_realtime() {
     let (_, retired) = pool.reclaim(current_id).unwrap();
     assert_eq!(retired.0, 5);
     pool.shutdown();
+    assert!(!realtime(|| runner.can_activate(&closed)));
     let closed = realtime(|| runner.activate(closed)).unwrap_err();
     assert_eq!(closed.id(), closed_id);
     assert!(!realtime(|| runner.deactivate()));

@@ -105,7 +105,9 @@ pub enum CapacityError {
     Jobs,
     Dependencies,
     Allocation,
+    /// The generation identifier space is exhausted.
     Generations,
+    /// The bounded registry has no free slot until control reclaims an entry.
     RegistryFull,
     PublicationMode,
 }
@@ -141,11 +143,12 @@ impl<J: Jobs> StagedGeneration<J> {
     }
 
     /// Edit the unpublished jobs. Activation eligibility is checked separately.
-    /// Before moving state out of the selected generation, validate the exact revision,
-    /// pool identity and token order. Keep the pool owner alive and serialize shutdown
-    /// with the transfer and activation. Hold the old `Admitted` pin and obtain its
-    /// `jobs_mut()` before transferring. Complete the transfer without unwinding,
-    /// then release the pin and activate before rendering another block.
+    /// Before moving state out of the selected generation, validate the exact revision
+    /// and call [`BlockRunner::can_activate`]. Keep the pool owner alive and serialize
+    /// shutdown with the transfer and activation. If the old `Admitted::jobs_mut()`
+    /// reports a late claim, leave both states intact and defer the transfer. Complete
+    /// the transfer without unwinding, then release the pin and activate before
+    /// rendering another block. An unwind can leave the two job sets partially moved.
     pub fn jobs_mut(&mut self) -> &mut J {
         // SAFETY: This unique token has never been published. The registry cannot
         // reclaim while the token holds its Arc, and shutdown can only drop its own Arc.
@@ -305,6 +308,12 @@ pub struct BlockRunner<J: Jobs> {
 struct CallbackPublisher {
     pool: u64,
     last_activated: u64,
+}
+
+impl CallbackPublisher {
+    fn accepts(&self, id: Generation) -> bool {
+        id.pool == self.pool && id.number > self.last_activated
+    }
 }
 
 impl<J: Jobs + 'static> WorkerPool<J> {
@@ -594,6 +603,17 @@ impl<J> Drop for CallbackPin<'_, J> {
 }
 
 impl<J: Jobs> BlockRunner<J> {
+    /// Check publication mode, pool identity, generation order, and the shutdown gate.
+    /// This does not reserve publication or validate the graph revision. To move live
+    /// mixer state after this check, serialize shutdown and any other activation
+    /// through the call to [`Self::activate`].
+    pub fn can_activate(&self, staged: &StagedGeneration<J>) -> bool {
+        self.publisher
+            .as_ref()
+            .is_some_and(|publisher| publisher.accepts(staged.id()))
+            && self.shared.publication.load(Ordering::Acquire) == 0
+    }
+
     /// Publish a newer token from this pool. The caller validates its graph revision
     /// first. Refusal returns the exact token for off-thread discard.
     /// Acceptance consumes the token. The control registry retains the published state.
@@ -605,7 +625,7 @@ impl<J: Jobs> BlockRunner<J> {
         let Some(publisher) = &mut self.publisher else {
             return Err(staged);
         };
-        if id.pool != publisher.pool || id.number <= publisher.last_activated {
+        if !publisher.accepts(id) {
             return Err(staged);
         }
         let Some(_publication) = Publication::begin(&self.shared.publication) else {
