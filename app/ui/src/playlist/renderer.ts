@@ -217,7 +217,14 @@ function gpu(canvas: HTMLCanvasElement): PlaylistRenderer | null {
       if (preview?.index === -1) drawPreview(preview.clip);
       if (scene.drop) drawPreview(scene.drop);
     },
-    dispose() { for (const b of [vertices, instances, previewBuffer, membership, waveforms]) gl.deleteBuffer(b); gl.deleteVertexArray(vao); gl.deleteProgram(program); gl.deleteProgram(grid); gl.getExtension("WEBGL_lose_context")?.loseContext(); },
+    dispose() {
+      // React can replay the renderer effect on the same canvas in development.
+      gl.useProgram(null);
+      gl.deleteVertexArray(vao);
+      for (const buffer of [vertices, instances, previewBuffer, membership, waveforms]) gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteProgram(grid);
+    },
   };
 }
 function fallback(canvas: HTMLCanvasElement): PlaylistRenderer | null {
