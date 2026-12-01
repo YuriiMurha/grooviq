@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveFrame } from "../live/client";
 
 type Args = Record<string, unknown> | undefined;
@@ -98,6 +98,22 @@ const emit = (name: string, payload: unknown) =>
   act(() => {
     mocks.listeners.get(name)?.({ payload });
   });
+
+// jsdom has no dialog top layer. The browser specs exercise native focus and inertness.
+const dialogPrototype = HTMLDialogElement.prototype;
+const needsDialogMethods = typeof dialogPrototype.showModal !== "function";
+beforeAll(() => {
+  if (!needsDialogMethods) return;
+  Object.defineProperties(dialogPrototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+});
+afterAll(() => {
+  if (!needsDialogMethods) return;
+  Reflect.deleteProperty(dialogPrototype, "showModal");
+  Reflect.deleteProperty(dialogPrototype, "close");
+});
 
 beforeEach(() => {
   // jsdom has no layout/ResizeObserver. These scenes prove project commands;

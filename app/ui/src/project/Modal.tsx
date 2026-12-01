@@ -1,7 +1,15 @@
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 
 const FOCUSABLE =
   "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+type OpenModal = { dialog: HTMLDialogElement; restoreFocus: HTMLElement | null };
+const openModals: OpenModal[] = [];
+
+function focusFirst(dialog: HTMLDialogElement) {
+  const first = dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog.querySelector<HTMLElement>(FOCUSABLE);
+  first?.focus();
+}
 
 interface Props {
   title: string;
@@ -13,24 +21,45 @@ interface Props {
 /** A modal dialog: it takes focus (the element marked `data-autofocus`, else the first control),
  * keeps Tab inside, gives focus back when it closes, and Escape dismisses it if it can be. */
 export function Modal({ title, onDismiss, children }: Props) {
-  const box = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    const root = box.current;
-    const first =
-      root?.querySelector<HTMLElement>("[data-autofocus]") ?? root?.querySelector<HTMLElement>(FOCUSABLE);
-    first?.focus();
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    if (!dialog) return;
+    const entry = {
+      dialog,
+      restoreFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    };
+    dialog.showModal();
+    openModals.push(entry);
+    focusFirst(dialog);
     return () => {
-      if (before?.isConnected) before.focus();
+      const index = openModals.indexOf(entry);
+      const above = openModals[index + 1];
+      // An overlapping dialog may outlive the one containing its original focus target.
+      if (above && dialog.contains(above.restoreFocus)) above.restoreFocus = entry.restoreFocus;
+      openModals.splice(index, 1);
+      dialog.close();
+      if (!above && entry.restoreFocus?.isConnected && document.activeElement !== entry.restoreFocus) {
+        entry.restoreFocus.focus();
+      }
     };
   }, []);
 
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape" && onDismiss) {
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    // Export can replace the focused button when its options, progress or result changes.
+    if (dialog && openModals.at(-1)?.dialog === dialog && !dialog.contains(document.activeElement)) {
+      focusFirst(dialog);
+    }
+  });
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
       e.stopPropagation();
-      onDismiss();
+      onDismiss?.();
     } else if (e.key === "Tab" && box.current) {
       const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const firstItem = items[0];
@@ -46,19 +75,38 @@ export function Modal({ title, onDismiss, children }: Props) {
     }
   };
 
+  const onNativeClose = (event: SyntheticEvent<HTMLDialogElement>) => {
+    const dialog = event.currentTarget;
+    // Cleanup removes the entry before closing. A queued close also cannot re-close an open panel.
+    if (event.target !== dialog || dialog.open || !dialog.isConnected
+      || !openModals.some((entry) => entry.dialog === dialog)) return;
+    if (onDismiss) {
+      onDismiss();
+    } else {
+      dialog.showModal();
+      focusFirst(dialog);
+    }
+  };
+
   return (
-    <div className="modal-backdrop">
-      <div
-        ref={box}
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
-      >
-        <h2 id={titleId}>{title}</h2>
-        {children}
-      </div>
-    </div>
+    <dialog
+      ref={box}
+      className="modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      onKeyDown={onKeyDown}
+      onCancel={(event) => {
+        // A non-cancelable native request is recovered by the close handler.
+        if (event.cancelable) {
+          event.preventDefault();
+          onDismiss?.();
+        }
+      }}
+      onClose={onNativeClose}
+    >
+      <h2 id={titleId}>{title}</h2>
+      {children}
+    </dialog>
   );
 }
