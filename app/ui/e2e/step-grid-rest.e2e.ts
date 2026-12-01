@@ -162,6 +162,28 @@ test("live playback wakes the grid, follows the playhead and clears it in one dr
   expect(await draws(app)).toBe(beforeStop + 1);
 });
 
+test("live playback leaves the unmounted grid's frame callback quiet", async ({ app, mock }) => {
+  await settledGrid(app);
+  const gridFrames = () => app.evaluate(() => window.stepGridProbe.frames);
+  await expect.poll(gridFrames, { message: "the mounted grid callback has drawn" }).toBeGreaterThan(0);
+
+  const play = app.getByRole("button", { name: "Play", exact: true });
+  // Drive the live stream ourselves so the injected start stays current through the observation.
+  const connected = await mock.eval<number>("(m) => { m.pauseLive(true); return m.injectLive(false); }");
+  expect(connected).toBeGreaterThan(0);
+  await expect(play).toHaveAttribute("aria-pressed", "false");
+
+  await app.keyboard.press("F6");
+  await expect(app.locator(".step-grid-canvas")).toHaveCount(0);
+  await waitFrames(app, 8);
+  const before = await gridFrames();
+
+  await mock.eval("(m) => m.injectLive(true)");
+  await expect(play).toHaveAttribute("aria-pressed", "true");
+  await waitFrames(app, 8);
+  expect(await gridFrames(), "the former grid callback stays idle after the live start").toBe(before);
+});
+
 test("toggling a step repaints the stopped grid", async ({ app, mock }) => {
   await settledGrid(app);
   const point = [cellPoint(0, 2)];
