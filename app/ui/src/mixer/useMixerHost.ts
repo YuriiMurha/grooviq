@@ -86,10 +86,12 @@ export function useMixerHost(options: MixerHostOptions = {}) {
   };
 
   const owner = state.insert;
+  const loading = !owner?.detail || owner.detail.generation !== binding?.stamp.generation
+    || owner.detail.revision !== binding.stamp.revision;
   const insert = owner && {
     ...owner,
-    loading: owner.detail === null,
-    pending: state.pending,
+    loading,
+    pending: state.pending || loading,
     setParams: (params: readonly number[]) => host.applyInsert(owner, { kind: "setInsert", params }),
     applyPreset: (preset: string) => host.applyInsert(owner, { kind: "applyPreset", preset }),
     close: () => host.closeInsert(owner),

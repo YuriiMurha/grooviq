@@ -5,6 +5,7 @@ import { OutputChoice } from "./OutputChoice";
 import { UnsupportedButton } from "./UnsupportedButton";
 import { availableDetectorSources, moveTarget, unsupportedReason, type MixerDetector, type MixerError, type MixerInsert, type MixerOption, type MixerProps, type MixerTrack } from "./mixerModel";
 import type { StripActions } from "./TrackStrip";
+import type { ReactNode } from "react";
 
 interface InspectorProps {
   track: MixerTrack | null;
@@ -16,13 +17,15 @@ interface InspectorProps {
   actions: StripActions;
   nodes: ReadonlyMap<string, MixerTrack>;
   unsupported: MixerProps["unsupported"];
+  insertEditor?: ReactNode;
+  rememberInsertOpener: (button: HTMLButtonElement) => void;
 }
 
 /** Main output and insert slots for the host's selected strip. */
-export function Inspector({ track, master, masterOutput, removed, effects, error, actions, nodes, unsupported }: InspectorProps) {
+export function Inspector({ track, master, masterOutput, removed, effects, error, actions, nodes, unsupported, insertEditor, rememberInsertOpener }: InspectorProps) {
   const errorTrack = error?.nodeId != null && error.nodeId !== track?.id ? nodes.get(error.nodeId) : undefined;
   return (
-    <aside className="mx-inspector" aria-label="Selected mixer track" aria-busy={track?.pending || undefined}>
+    <aside className="mx-inspector" aria-label="Selected mixer track" tabIndex={-1} aria-busy={track?.pending || undefined}>
       {track ? (
         <>
           <header className="mx-ihead">
@@ -51,11 +54,13 @@ export function Inspector({ track, master, masterOutput, removed, effects, error
             {track.inserts.length === 0 ? <p className="mx-mini">No effects</p> : (
               <ol className="mx-inserts">
                 {track.inserts.map((slot, i) => (
-                  <InsertRow key={slot.id} track={track} slot={slot} index={i} unsupported={unsupported} command={actions.command} />
+                  <InsertRow key={slot.id} track={track} slot={slot} index={i} unsupported={unsupported} command={actions.command}
+                    rememberInsertOpener={rememberInsertOpener} />
                 ))}
               </ol>
             )}
           </div>
+          {insertEditor}
         </>
       ) : (
         <p className="mx-empty">{removed ? "The selected track is no longer in the mixer. Select another strip." : "Select a strip to see its insert rack."}</p>
@@ -73,9 +78,10 @@ interface InsertRowProps {
   index: number;
   unsupported: MixerProps["unsupported"];
   command: StripActions["command"];
+  rememberInsertOpener: InspectorProps["rememberInsertOpener"];
 }
 
-function InsertRow({ track, slot, index, unsupported, command }: InsertRowProps) {
+function InsertRow({ track, slot, index, unsupported, command, rememberInsertOpener }: InsertRowProps) {
   const { id: nodeId, inserts, pending } = track;
   const { id: slotId, detector } = slot;
   const bypassReason = unsupportedReason(unsupported, "setInsertActive");
@@ -89,7 +95,10 @@ function InsertRow({ track, slot, index, unsupported, command }: InsertRowProps)
       <div className="mx-insert-row">
         <span className="mx-slot-index" aria-hidden="true">{index + 1}</span>
         <button type="button" className="mx-open" title={slot.name} aria-label={`Open ${slot.name}`}
-          onClick={() => command({ type: "openInsert", nodeId, slotId })}>{slot.name}</button>
+          onClick={(event) => {
+            rememberInsertOpener(event.currentTarget);
+            command({ type: "openInsert", nodeId, slotId });
+          }}>{slot.name}</button>
         <UnsupportedButton type="button" className="mx-tool mx-bypass" role="switch" aria-label="On" aria-checked={slot.active}
           disabled={pending} title={`Enable or bypass ${slot.name}`} reason={bypassReason}
           onClick={() => command({ type: "setInsertActive", nodeId, slotId, active: !slot.active })}>

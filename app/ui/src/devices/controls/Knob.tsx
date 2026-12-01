@@ -42,18 +42,19 @@ export interface KnobProps {
   row?: boolean;
   /** Knob diameter, CSS px. */
   size?: number;
+  disabled?: boolean;
   onContextAction?: (anchor: HTMLDivElement, at: { x: number; y: number }) => void;
 }
 
 /** A device control: drag vertically (Shift fine), wheel, arrow keys, Home/End, double-click for
  * the default. Drags and wheel turns are gestures of the editor's owner; keys and the
  * double-click are one-shot changes. */
-export function Knob({ id, param, value, label, name, format, does, variant = "knob", row, size, control, onContextAction }: KnobProps) {
+export function Knob({ id, param, value, label, name, format, does, variant = "knob", row, size, control, disabled = false, onContextAction }: KnobProps) {
   const el = useRef<HTMLDivElement>(null);
-  const { dragging, pointer } = useVerticalDrag(param, value, control, el);
+  const { dragging, pointer } = useVerticalDrag(param, value, control, el, disabled);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (onContextAction && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+    if (!disabled && onContextAction && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat && !dragging) {
@@ -65,7 +66,7 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
     const next = keyValue(param, value, e.key, e.shiftKey);
     if (next === null) return;
     e.preventDefault();
-    if (next !== value) control.set(next);
+    if (!disabled && next !== value) control.set(next);
   };
 
   const text = format(value);
@@ -81,6 +82,7 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       role="slider"
       tabIndex={0}
       aria-label={name}
+      aria-disabled={disabled || undefined}
       aria-valuemin={param.min}
       aria-valuemax={param.max}
       aria-valuenow={Number(value.toFixed(4))}
@@ -91,13 +93,13 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       data-hint={`${does} ${GESTURES}`}
       style={size ? ({ "--ks": `${size}px` } as CSSProperties) : undefined}
       onKeyDown={onKeyDown}
-      onContextMenu={onContextAction && (event => {
+      onContextMenu={!disabled && onContextAction ? (event => {
         event.preventDefault();
         event.stopPropagation();
         if (!dragging) onContextAction(event.currentTarget, { x: event.clientX, y: event.clientY });
-      })}
+      }) : undefined}
       onDoubleClick={() => {
-        if (value !== param.default) control.set(param.default);
+        if (!disabled && value !== param.default) control.set(param.default);
       }}
       {...pointer}
     >
