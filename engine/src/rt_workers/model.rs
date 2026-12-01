@@ -211,3 +211,81 @@ fn poll_worker<J: Jobs>(worker: &Worker<J>) -> bool {
         None,
     )
 }
+
+#[test]
+fn staged_publication_cannot_reopen_after_shutdown() {
+    model(|| {
+        let config = PoolConfig {
+            workers: 0,
+            max_jobs: 1,
+            ..PoolConfig::default()
+        };
+        let mut pool = WorkerPool::prepare(config.clone()).unwrap();
+        let mut runner = pool
+            .take_staged_runner(NonZeroUsize::new(2).unwrap())
+            .unwrap();
+        let mut stage = || {
+            pool.stage(Schedule::build(1, &[], &config).unwrap(), Payload::new())
+                .unwrap()
+        };
+        let racing = stage();
+        let later = stage();
+        let later_id = later.id();
+
+        let callback = thread::spawn(move || {
+            let result = runner.activate(racing);
+            (runner, result)
+        });
+        pool.shutdown();
+        let (mut runner, _racing_result) = callback.join().unwrap();
+        assert!(runner.shared.active.load(Ordering::Acquire).is_null());
+        assert_eq!(runner.activate(later).unwrap_err().id(), later_id);
+        assert!(!runner.deactivate());
+    });
+}
+
+#[test]
+fn staged_retirement_hands_callback_writes_to_control() {
+    model(|| {
+        let config = PoolConfig {
+            workers: 0,
+            max_jobs: 1,
+            ..PoolConfig::default()
+        };
+        let mut pool = WorkerPool::prepare(config.clone()).unwrap();
+        let mut runner = pool
+            .take_staged_runner(NonZeroUsize::new(2).unwrap())
+            .unwrap();
+        let mut stage = || {
+            pool.stage(Schedule::build(1, &[], &config).unwrap(), Payload::new())
+                .unwrap()
+        };
+        let old = runner.activate(stage()).unwrap();
+        let new = stage();
+        let callback = thread::spawn(move || {
+            {
+                let mut pin = runner.admitted(old).unwrap();
+                pin.jobs_mut()
+                    .unwrap()
+                    .input
+                    .with_mut(|value| unsafe { *value = 42 });
+                assert!(matches!(
+                    pin.run_block(Mode::Serial, Duration::ZERO),
+                    BlockOutcome::Complete
+                ));
+            }
+            runner.activate(new).unwrap();
+        });
+        let reclaimed = if let Some((_, jobs)) = pool.reclaim(old) {
+            assert_eq!(jobs.result.with(|value| unsafe { *value }), 42);
+            true
+        } else {
+            false
+        };
+        callback.join().unwrap();
+        if !reclaimed {
+            let (_, jobs) = pool.reclaim(old).unwrap();
+            assert_eq!(jobs.result.with(|value| unsafe { *value }), 42);
+        }
+    });
+}
