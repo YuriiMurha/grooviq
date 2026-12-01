@@ -20,6 +20,81 @@ async function makeDirty(mock: Mock, app: import("@playwright/test").Page) {
   await expect.poll(() => mock.view().then((v) => v.dirty)).toBe(true);
 }
 
+function observeEscape(app: import("@playwright/test").Page) {
+  return app.evaluateHandle(() => {
+    const start = performance.now();
+    const controller = new AbortController();
+    const findDialog = () =>
+      Array.from(document.querySelectorAll('[role="dialog"][aria-labelledby]')).find((element) => {
+        const label = element.getAttribute("aria-labelledby");
+        return label !== null && document.getElementById(label)?.textContent?.trim() === "Save changes?";
+      });
+    const describe = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return target === window ? "#window" : target === document ? "#document" : null;
+      return {
+        tag: target.localName,
+        id: target.id.slice(0, 120) || undefined,
+        class: target.getAttribute("class")?.slice(0, 120),
+        role: target.getAttribute("role")?.slice(0, 120),
+        label: target.getAttribute("aria-label")?.slice(0, 120),
+        button: target.localName === "button" ? target.textContent?.trim().slice(0, 80) : undefined,
+      };
+    };
+    const snapshot = (dialog: Element | undefined) => {
+      const active = document.activeElement;
+      return {
+        hasFocus: document.hasFocus(),
+        dialogPresent: dialog !== undefined,
+        active: describe(active),
+        activeInDialog: dialog?.contains(active) ?? false,
+      };
+    };
+    const initial = snapshot(findDialog());
+    const events: Array<ReturnType<typeof snapshot> & {
+      ms: number;
+      type: string;
+      key?: string;
+      isTrusted: boolean;
+      target: ReturnType<typeof describe>;
+      targetInDialog: boolean;
+      pathIncludesDialog: boolean;
+      cancelable: boolean;
+      defaultPrevented: boolean;
+    }> = [];
+    let dropped = 0;
+    const record = (event: Event) => {
+      const key = event instanceof KeyboardEvent ? event.key : undefined;
+      if (!event.isTrusted || (key !== undefined && key !== "Escape")) return;
+      if (events.length === 32) {
+        dropped++;
+        return;
+      }
+      const dialog = findDialog();
+      events.push({
+        ms: Math.round((performance.now() - start) * 10) / 10,
+        type: event.type,
+        key,
+        isTrusted: event.isTrusted,
+        target: describe(event.target),
+        targetInDialog: event.target instanceof Node && (dialog?.contains(event.target) ?? false),
+        pathIncludesDialog: dialog !== undefined && event.composedPath().includes(dialog),
+        cancelable: event.cancelable,
+        defaultPrevented: event.defaultPrevented,
+        ...snapshot(dialog),
+      });
+    };
+    // React Modal stops Escape propagation. Capture sees arrival, and defaultPrevented
+    // describes this point in dispatch rather than proving the handler ran.
+    for (const type of ["focusin", "focusout", "keydown", "keyup"]) {
+      window.addEventListener(type, record, { capture: true, passive: true, signal: controller.signal });
+    }
+    return (collect: boolean) => {
+      controller.abort();
+      if (collect) return { initial, events, dropped, final: snapshot(findDialog()) };
+    };
+  });
+}
+
 test.describe("dropping files on the window (check 4)", () => {
   test.use({
     seed: {
@@ -115,13 +190,37 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
     expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
   });
 
-  test("Escape is Cancel", async ({ app, mock }) => {
-    await makeDirty(mock, app);
-    await mock.eval("(m) => m.requestClose()");
-    await expect(app.getByRole("dialog", { name: "Save changes?" })).toBeVisible();
-    await app.keyboard.press("Escape");
-    await expect(app.getByRole("dialog", { name: "Save changes?" })).toBeHidden();
-    expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
+  test("Escape is Cancel", async ({ app, mock }, info) => {
+    const journal = await observeEscape(app);
+    let failed = false;
+    try {
+      await makeDirty(mock, app);
+      await mock.eval("(m) => m.requestClose()");
+      await expect(app.getByRole("dialog", { name: "Save changes?" })).toBeVisible();
+      await app.keyboard.press("Escape");
+      await expect(app.getByRole("dialog", { name: "Save changes?" })).toBeHidden();
+      expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      try {
+        const evidence = await journal.evaluate((finish, collect) => finish(collect), failed)
+          .catch((error: unknown) => ({ collectionError: String(error).slice(0, 500) }));
+        if (failed) {
+          const body = JSON.stringify(evidence);
+          try {
+            await info.attach("escape-journal", { body, contentType: "application/json" });
+          } catch {
+            console.log("ESCAPE_JOURNAL " + body);
+          }
+        }
+      } catch {
+        // Diagnostic failures must preserve the test's result.
+      } finally {
+        await journal.dispose().catch(() => {});
+      }
+    }
   });
 
   test("Don't save quits without saving", async ({ app, mock }) => {
