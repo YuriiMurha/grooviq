@@ -129,14 +129,14 @@ fn staged_mode_is_exclusive_and_capacity_reopens_after_reclaim() {
     let queued = pool.stage(schedule(), jobs()).unwrap();
     assert!(matches!(
         pool.stage(schedule(), jobs()),
-        Err(CapacityError::Generations)
+        Err(CapacityError::RegistryFull)
     ));
     assert!(pool.discard_staged(queued).is_ok());
     let staged = pool.stage(schedule(), jobs()).unwrap();
     let active = activate(&mut runner, staged);
     assert!(matches!(
         pool.stage(schedule(), jobs()),
-        Err(CapacityError::Generations)
+        Err(CapacityError::RegistryFull)
     ));
     assert!(runner.deactivate());
     assert!(runner.deactivate());

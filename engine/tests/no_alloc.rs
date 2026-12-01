@@ -46,6 +46,8 @@ mod mixer_runtime;
 mod rt_workers;
 #[path = "realtime/saturation.rs"]
 mod saturation;
+#[path = "realtime/worker_publication.rs"]
+mod worker_publication;
 
 #[path = "realtime/drum_shaper.rs"]
 mod drum_shaper;

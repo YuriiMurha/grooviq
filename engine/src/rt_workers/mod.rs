@@ -106,6 +106,7 @@ pub enum CapacityError {
     Dependencies,
     Allocation,
     Generations,
+    RegistryFull,
     PublicationMode,
 }
 
@@ -119,6 +120,7 @@ pub struct Generation {
 /// A single-use capability to publish a generation prepared on the control thread.
 /// Return unused or refused tokens to control for [`WorkerPool::discard_staged`].
 /// Dropping the token off-thread also cancels it. Its ID remains reclaimable by control.
+/// After pool shutdown the token can own the last reference, so drop it off-thread.
 ///
 /// ```compile_fail
 /// use grooviq_engine::rt_workers::{BlockRunner, Jobs, StagedGeneration};
@@ -396,7 +398,7 @@ impl<J: Jobs + 'static> WorkerPool<J> {
     ) -> Result<StagedGeneration<J>, CapacityError> {
         let limit = self.staged_limit.ok_or(CapacityError::PublicationMode)?;
         if self.admitted.len() >= limit.get() {
-            return Err(CapacityError::Generations);
+            return Err(CapacityError::RegistryFull);
         }
         // Even IDs leave room for an odd, strictly newer deactivation epoch.
         let state = Arc::clone(self.register(schedule, jobs, 2)?);
@@ -578,8 +580,8 @@ impl<J> Drop for CallbackPin<'_, J> {
 }
 
 impl<J: Jobs> BlockRunner<J> {
-    /// Publish the token after validating its graph revision. Refusal returns the exact
-    /// token to the caller, which must arrange for any discard off-thread.
+    /// Publish a newer token from this pool. The caller validates its graph revision
+    /// first. Refusal returns the exact token for off-thread discard.
     /// Acceptance consumes the token. The control registry retains the published state.
     pub fn activate(
         &mut self,
