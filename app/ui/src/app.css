@@ -1202,37 +1202,25 @@ input[type="checkbox"] {
 }
 
 /* ---------------- dialogs ---------------- */
-.modal-backdrop {
+.modal {
   position: fixed;
   inset: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  width: auto;
-  height: auto;
+  margin: auto;
+  height: fit-content;
   max-width: none;
   max-height: none;
   overflow: visible;
   color: inherit;
-  background: var(--overlay-scrim);
-}
-
-.modal-backdrop[open] {
-  display: grid;
-  place-items: center;
-}
-
-.modal-backdrop::backdrop {
-  background: transparent;
-}
-
-.modal {
   width: min(440px, calc(100vw - 32px));
   padding: 20px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
   box-shadow: 0 22px 46px -20px var(--overlay-shadow);
+}
+
+.modal::backdrop {
+  background: var(--overlay-scrim);
 }
 
 .modal h2 {

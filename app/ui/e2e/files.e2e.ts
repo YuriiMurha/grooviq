@@ -327,6 +327,7 @@ test.describe("recovery (check 8, the UI's part)", () => {
     await expect(dialog).toBeVisible();
     await app.screenshot({ path: info.outputPath("restore.png") });
     await app.keyboard.press("Escape");
+    await app.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
     // Keyboard path: Restore has focus, and Space presses it rather than starting playback.
     await expect(dialog.getByRole("button", { name: "Restore" })).toBeFocused();

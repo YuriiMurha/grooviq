@@ -56,10 +56,10 @@ export function Modal({ title, onDismiss, children }: Props) {
   });
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
-    if (e.key === "Escape" && onDismiss) {
+    if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      onDismiss();
+      onDismiss?.();
     } else if (e.key === "Tab" && box.current) {
       const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const firstItem = items[0];
@@ -78,17 +78,15 @@ export function Modal({ title, onDismiss, children }: Props) {
   return (
     <dialog
       ref={box}
-      className="modal-backdrop"
+      className="modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
       onKeyDown={onKeyDown}
       onCancel={(event) => event.preventDefault()}
     >
-      <div className="modal">
-        <h2 id={titleId}>{title}</h2>
-        {children}
-      </div>
+      <h2 id={titleId}>{title}</h2>
+      {children}
     </dialog>
   );
 }

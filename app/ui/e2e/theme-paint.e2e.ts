@@ -65,9 +65,8 @@ for (const { id, overlay, control } of themes) {
     const [before] = await pixelsAt(app, body, sample);
     await menu.getByRole("menuitem", { name: "Remove channel…" }).click();
     const dialog = app.getByRole("dialog", { name: "Remove Bass?" });
-    const panel = dialog.locator(".modal");
-    await expect(panel).toBeVisible();
-    expect.soft(await panel.evaluate((node) => getComputedStyle(node).boxShadow), "modal shadow").toBe(overlayShadow);
+    await expect(dialog).toBeVisible();
+    expect.soft(await dialog.evaluate((node) => getComputedStyle(node).boxShadow), "modal shadow").toBe(overlayShadow);
     const [dimmed] = await pixelsAt(app, body, sample);
     const composited = overlay.map((channel, index) => 0.66 * channel + 0.34 * before[index]);
     expect.soft(colourDistance(dimmed, composited), `scrim pixel was ${dimmed}, expected ${composited}`).toBeLessThan(3);
