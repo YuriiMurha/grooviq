@@ -27,7 +27,7 @@ jobs:
   compare:
     name: Debug info (${{ matrix.image }})
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +157,7 @@ jobs:
           EVIDENCE = ROOT / "evidence"
           EVIDENCE.mkdir(exist_ok=True)
           MODE = sys.argv[1]
+          ORDER = sys.argv[2]
           MAC = os.environ["RUNNER_OS"] == "macOS"
           ENV = {
               **os.environ,
@@ -178,6 +179,7 @@ jobs:
                   "notes_m2::notes_m2_exports_bit_identical_to_its_golden_file",
                   "nested_notes::nested_notes_export_bit_identical_to_their_golden_file",
               ],
+              "grooviq-golden::character_delay": ["character_delay_exact_references_and_partitions"],
               "grooviq-golden::song_m3": ["complete_song_bytes_roundtrip_and_full_callback_partitions"],
           }
           NO_ALLOC = {"grooviq-engine::no_alloc": ["process_never_allocates"]}
@@ -307,11 +309,12 @@ jobs:
                   encoding="utf-8",
               )
               split = "unpacked" if MAC else "packed"
-              build, output = capture(
-                  ["rustc", "-C", f"debuginfo={MODE}", "-C", f"split-debuginfo={split}",
-                   "--crate-name", "rust_debug_probe", probe.name, "-o", binary.name],
-                  "probe-build", 60, cwd=directory,
-              )
+              command = ["rustc", "-C", f"debuginfo={MODE}", "-C", f"split-debuginfo={split}"]
+              # Match Cargo's implicit macOS link stripping when debug info is disabled.
+              if MAC and MODE == "0":
+                  command.extend(["-C", "strip=debuginfo"])
+              command.extend(["--crate-name", "rust_debug_probe", probe.name, "-o", binary.name])
+              build, output = capture(command, "probe-build", 60, cwd=directory)
               require(build["exit"] == 0 and not build["stopped"], output)
               run, output = capture([str(binary)], "probe-panic", 60, cwd=directory,
                                     env={**ENV, "RUST_BACKTRACE": "1"})
@@ -406,7 +409,7 @@ jobs:
               errors.extend(f"{record['phase']}: {record['error']}"
                             for record in records if "error" in record)
               result = {
-                  "mode": MODE, "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
+                  "mode": MODE, "order": ORDER, "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
                   "source_sha": os.environ["SOURCE_SHA"], "image": os.environ.get("ImageOS"),
                   "image_version": os.environ.get("ImageVersion"), "logical_cpus": os.cpu_count(),
                   "records": records, "errors": errors,
@@ -414,10 +417,15 @@ jobs:
               data = json.dumps(result, indent=2)
               (EVIDENCE / f"{MODE}.json").write_text(data + "\n", encoding="utf-8")
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  summary.write(f"## {MODE}\n\n")
+                  summary.write(f"## {MODE} ({ORDER})\n\n")
                   summary.write("Cold means an empty target with fetched registry sources. Warm uses "
                                 "workspace-cleaned dependency output from the same host. "
-                                "Cache transport and CI setup are outside these timings.\n\n")
+                                "Cache transport and CI setup are outside these timings. "
+                                "Unlike the ordinary CI Nextest step, this warm build can also "
+                                "compile workspace build scripts because Clippy did not run first.\n\n")
+                  summary.write("Each mode has one sample per OS. The first mode can pay an OS "
+                                "file-cache warm-up cost. The unfiltered suite exit status covers "
+                                "the other device goldens beyond the named witnesses.\n\n")
                   summary.write("| Phase | Wall seconds | Nextest seconds | Logical target bytes | Cargo build |\n"
                                 "| --- | ---: | ---: | ---: | --- |\n")
                   for record in records:
@@ -436,11 +444,11 @@ jobs:
           PY
       - name: Measure ${{ matrix.first }} (first)
         timeout-minutes: 55
-        run: python "$PROBE_DIR/probe.py" "${{ matrix.first }}"
+        run: python "$PROBE_DIR/probe.py" "${{ matrix.first }}" first
       - name: Measure ${{ matrix.second }} (second)
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         timeout-minutes: 55
-        run: python "$PROBE_DIR/probe.py" "${{ matrix.second }}"
+        run: python "$PROBE_DIR/probe.py" "${{ matrix.second }}" second
       - name: Upload timing, JUnit and backtrace evidence
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
