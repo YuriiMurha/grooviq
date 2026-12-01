@@ -141,10 +141,15 @@ pub fn engine(config: EngineConfig) -> (Controller, AudioProcessor) {
 /// If `state` is one [`Controller::load_state`] would refuse: more than [`MAX_CHANNELS`]
 /// channels, two with one id, or a value that is not finite.
 pub fn engine_with(config: EngineConfig, state: EngineState) -> (Controller, AudioProcessor) {
-    let state = match state.checked() {
-        Ok(state) => state,
-        Err(e) => panic!("engine_with: the state is refused: {e}"),
-    };
+    try_engine_with(config, state)
+        .unwrap_or_else(|e| panic!("engine_with: the state is refused: {e}"))
+}
+
+fn try_engine_with(
+    config: EngineConfig,
+    state: EngineState,
+) -> Result<(Controller, AudioProcessor), ControlError> {
+    let state = state.checked()?;
     let sample_rate = config.rate();
     let (commands, commands_rx) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
     let (trash_tx, trash) = rtrb::RingBuffer::new(TRASH_CAPACITY);
@@ -156,11 +161,11 @@ pub fn engine_with(config: EngineConfig, state: EngineState) -> (Controller, Aud
         Arc::clone(&live),
         state,
     );
-    let graph = controller.build_graph();
+    let graph = controller.try_build_graph()?;
     let timing = (controller.state().bpm, controller.state().time_signature);
     let queues = (commands_rx, trash_tx, recorded_tx);
     let processor = AudioProcessor::new(sample_rate, timing, graph, queues, live);
-    (controller, processor)
+    Ok((controller, processor))
 }
 
 // Each half moves to its own thread.

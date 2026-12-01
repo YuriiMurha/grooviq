@@ -1008,7 +1008,11 @@ mod tests {
             }
 
             fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
-                Ok(info.sample_rate)
+                Ok(if info.id == "new" {
+                    384_000
+                } else {
+                    info.sample_rate
+                })
             }
 
             fn close(&mut self) {}
@@ -1023,16 +1027,30 @@ mod tests {
         };
         let (old, new) = (device("old", 48_000), device("new", 96_000));
         let alternate = device("alternate", 48_000);
+        let mut mix = crate::controller::restricted_rate_test_mix();
+        let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
+            unreachable!()
+        };
+        routed.devices[0].kind = "delay".into();
+        routed.devices[0].params.clear();
+        routed.mixer.tracks[0].inserts[0].memory_bytes = 0;
         let (mut c, p) = crate::engine_with(
             EngineConfig {
                 sample_rate: 48_000.0,
             },
             crate::EngineState {
-                mix: crate::controller::restricted_rate_test_mix(),
+                mix,
                 ..crate::EngineState::default()
             },
         );
-        c.set_mixer_memory_limit(0);
+        c.set_mixer_memory_limit(20_000_000);
+        c.send(Command::TestTone {
+            on: true,
+            hz: 440.0,
+            gain_db: -12.0,
+        })
+        .unwrap();
+        let original_mix = c.state().mix.clone();
         let slot = Arc::new(AudioSlot::new(c.live_shared()));
         let controller = Arc::new(Mutex::new(c));
         let shared = Shared {
@@ -1064,12 +1082,21 @@ mod tests {
         assert_eq!(state.look(&shared), [OutputEvent::Opened(old.clone())]);
         *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
         assert!(
-            matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, .. }] if output == &new)
+            matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, error }]
+                if output == &new && error.contains("memory is busy")
+                    && error.contains("delay") && error.contains("384000"))
         );
         assert_eq!(lock(&shared.seen).current.as_ref(), Some(&old));
-        assert_eq!(lock(&controller).sample_rate(), 48_000.0);
+        {
+            let controller = lock(&controller);
+            assert_eq!(controller.sample_rate(), 48_000.0);
+            assert_eq!(controller.mix_revision(), 0);
+            assert_eq!(controller.state().mix, original_mix);
+        }
         let before = lock(&controller).live().frames;
-        shared.slot.process(&mut [0.0; BLOCK * 2], 2);
+        let mut pcm = [0.0; BLOCK * 2];
+        shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().any(|&sample| sample != 0.0));
         assert!(lock(&controller).live().frames > before);
         assert!(state.look(&shared).is_empty() && state.open.is_some());
 
@@ -1099,15 +1126,19 @@ mod tests {
         );
         lock(&controller).set_mixer_memory_limit(crate::mixer::Budget::default().memory_bytes);
         state.retry.not_before = None;
+        let actual = OutputInfo {
+            sample_rate: 384_000,
+            ..new
+        };
         assert_eq!(
             state.look(&shared),
             [OutputEvent::Switched {
                 from: alternate,
-                to: new.clone()
+                to: actual.clone()
             }]
         );
-        assert_eq!(lock(&shared.seen).current.as_ref(), Some(&new));
-        assert_eq!(lock(&controller).sample_rate(), 96_000.0);
+        assert_eq!(lock(&shared.seen).current.as_ref(), Some(&actual));
+        assert_eq!(lock(&controller).sample_rate(), 384_000.0);
     }
 
     #[test]

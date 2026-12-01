@@ -7,7 +7,8 @@
 
 use crate::leftover::{create_owned_temp, remove_stale_owned};
 use crate::{
-    AudioProcessor, BLOCK, Command, EngineConfig, EngineState, engine_with, ticks_to_frames,
+    AudioProcessor, BLOCK, Command, ControlError, Controller, EngineConfig, EngineState,
+    ticks_to_frames, try_engine_with,
 };
 use std::fmt;
 use std::fs::{self, File};
@@ -80,6 +81,7 @@ pub struct ExportReport {
 pub enum ExportError {
     Io(io::Error),
     InsertRate(crate::mixer::UnsupportedInsertRate),
+    Engine(ControlError),
     Cancelled,
 }
 
@@ -88,6 +90,7 @@ impl fmt::Display for ExportError {
         match self {
             Self::Io(e) => write!(f, "The WAV file could not be written: {e}."),
             Self::InsertRate(e) => write!(f, "{e}."),
+            Self::Engine(e) => write!(f, "The engine refused the export: {e}."),
             Self::Cancelled => write!(f, "The export was cancelled."),
         }
     }
@@ -98,6 +101,7 @@ impl std::error::Error for ExportError {
         match self {
             Self::Io(e) => Some(e),
             Self::InsertRate(e) => Some(e),
+            Self::Engine(e) => Some(e),
             Self::Cancelled => None,
         }
     }
@@ -135,9 +139,7 @@ impl From<hound::Error> for ExportError {
 /// `progress` gets 0..1 over the pattern part (never decreasing) and 1.0 once, when the file is
 /// complete. `cancel` is checked between chunks of 4 096 frames.
 ///
-/// # Panics
-///
-/// If `state` is one [`crate::Controller::load_state`] would refuse (see [`engine_with`]).
+/// The offline engine must accept the state at the export rate before any files are touched.
 pub fn export_wav(
     state: EngineState,
     options: &ExportOptions,
@@ -190,20 +192,14 @@ pub fn export_wav_with(
     if cancel.load(Ordering::Relaxed) {
         return Err(ExportError::Cancelled);
     }
-    let config = EngineConfig {
-        sample_rate: options.sample_rate as f32,
-    };
-    state
-        .mix
-        .check_sample_rate(config.rate())
-        .map_err(ExportError::InsertRate)?;
+    let render = prepare_render(state, options)?;
     // Leftovers of writers that died, never anything else (see `leftover`); best effort.
     let _ = remove_stale_owned(path, ".part");
     // A name of our own, locked while this export writes: no other export, and no cleanup, can
     // take it, and an old file of the same name in the folder is none of our business.
     let part = create_owned_temp(path, ".part")?;
     // From here the part file is ours, and goes on any error.
-    let result = write_part(state, config, options, &part.file, progress, cancel, files)
+    let result = write_part(render, options, &part.file, progress, cancel, files)
         .and_then(|report| {
             // On disk before it takes the final name: a power cut must not leave a complete
             // name on a file whose bytes never landed.
@@ -222,19 +218,24 @@ pub fn export_wav_with(
     result
 }
 
-/// Renders and writes the whole file to `part` (the caller syncs it).
-fn write_part(
-    state: EngineState,
-    config: EngineConfig,
+struct ExportRender {
+    controller: Controller,
+    processor: AudioProcessor,
+    frames: u64,
+}
+
+fn prepare_render(
+    mut state: EngineState,
     options: &ExportOptions,
-    part: &File,
-    progress: &mut dyn FnMut(f32),
-    cancel: &AtomicBool,
-    files: &dyn PartFiles,
-) -> Result<ExportReport, ExportError> {
-    // The rate the engine really runs at, which the file must say.
+) -> Result<ExportRender, ExportError> {
+    let config = EngineConfig {
+        sample_rate: options.sample_rate as f32,
+    };
     let rate = config.rate();
-    let mut state = state;
+    state
+        .mix
+        .check_sample_rate(rate)
+        .map_err(ExportError::InsertRate)?;
     let is_song = state.playback_mode == crate::PlaybackMode::Song;
     let from = if is_song {
         options.song_region.map_or(0, |r| r.start_tick)
@@ -275,7 +276,8 @@ fn write_part(
         state.song.end_frame = 0;
         state.song.frame_extent = None;
     }
-    let (mut controller, mut processor) = engine_with(config, state);
+    let (mut controller, processor) =
+        try_engine_with(config, state).map_err(ExportError::Engine)?;
     let loops = options.loops.max(1);
     let command = if is_song {
         Command::Play
@@ -300,6 +302,28 @@ fn write_part(
     } else {
         ticks_to_frames(f64::from(loops) * f64::from(length), bpm, rate)
     };
+    Ok(ExportRender {
+        controller,
+        processor,
+        frames: pattern_frames,
+    })
+}
+
+/// Renders and writes the whole file to `part` (the caller syncs it).
+fn write_part(
+    prepared: ExportRender,
+    options: &ExportOptions,
+    part: &File,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+    files: &dyn PartFiles,
+) -> Result<ExportReport, ExportError> {
+    let ExportRender {
+        controller,
+        mut processor,
+        frames: pattern_frames,
+    } = prepared;
+    let rate = controller.sample_rate();
     let max_tail = f64::from(options.max_tail_seconds);
     let max_tail = if max_tail.is_finite() && max_tail > 0.0 {
         (max_tail * f64::from(rate)).ceil() as u64

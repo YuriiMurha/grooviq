@@ -31,8 +31,8 @@ pub fn insert_kinds() -> &'static [&'static str] {
 /// Limiter lookahead grows by the same conversion. The native upper rate therefore bounds
 /// these payloads and latencies for every admitted rate and parameter bank.
 ///
-/// The controller charges this registry bound, including constructor scratch, to each
-/// prepared device for its entire lifetime. Allocator overhead is outside the payload bound.
+/// Live preparation independently checks the registry at the effective rate. A caller that
+/// supplies this descriptor still requests the full declared allowance during preparation.
 pub fn describe_builtin_insert(insert: InsertId, kind: &str) -> Option<super::Insert> {
     let (_, highest_rate) = grooviq_dsp::sample_rate_range(kind)?;
     Some(super::Insert {
@@ -246,10 +246,8 @@ impl MixSetup {
             .map(|s| s.destination)
     }
 
-    /// [`Self::validate`] plus the fade routes a graph built for `channels` adds (one per
-    /// routed channel), so a state admitted here also builds: compile budgets included.
-    /// Checks a logical mix and reserves one route per channel for its eventual fade.
-    /// Construction and verification of actual devices still happen on live preparation.
+    /// Checks the logical mix and allows for one fade route per routed channel.
+    /// Native rate and built-in payload admission happen during live preparation.
     pub fn validate_for_channels(
         &self,
         channels: impl IntoIterator<Item = crate::ChannelId>,
@@ -385,11 +383,13 @@ pub(crate) fn prepare(
         MixSetup::Routed(mix) => (mix, &empty),
         MixSetup::Controlled { mix, controls } => (mix, controls),
     };
-    setup
-        .check_sample_rate(rate)
-        .map_err(|_| ControlError::Rejected)?;
-    let (peak, device_bytes) = preparation_bound(mix, aliases.clone().count() as u64)?;
-    let mut charge = memory.reserve(sum([peak, bypass_bound(&mix.mixer, &controls.bypass)?])?)?;
+    let (mut charge, device_bytes) = reserve_preparation(
+        mix,
+        rate,
+        aliases.clone().count() as u64,
+        &controls.bypass,
+        memory,
+    )?;
     let (devices, kinds) = mix.checked()?;
     let mut mixer = mix.mixer.clone();
     mixer
@@ -441,6 +441,38 @@ pub(crate) fn prepare(
     })))
 }
 
+/// Checks whether a fresh mix's complete preparation fits alongside all retained mixes.
+pub(crate) fn check_preparation(
+    setup: &MixSetup,
+    rate: f32,
+    aliases: u64,
+    memory: &MixerMemory,
+) -> Result<(), ControlError> {
+    let (mix, bypass) = match setup {
+        MixSetup::LegacyDirect => return Ok(()),
+        MixSetup::Routed(mix) => (mix, &[][..]),
+        MixSetup::Controlled { mix, controls } => (mix, controls.bypass.as_slice()),
+    };
+    reserve_preparation(mix, rate, aliases, bypass, memory).map(|_| ())
+}
+
+fn reserve_preparation(
+    mix: &RoutedMix,
+    rate: f32,
+    aliases: u64,
+    bypass: &[InsertBypass],
+    memory: &MixerMemory,
+) -> Result<(Reservation, u64), ControlError> {
+    let (peak, payload, largest) = preparation_bound(mix, rate, aliases)?;
+    let peak = sum([peak, bypass_bound(&mix.mixer, bypass)?])?;
+    let charge = memory.reserve(peak).map_err(|error| match error {
+        ControlError::Rejected => mixer_budget_error(rate, largest),
+        ControlError::Full => mixer_memory_busy(rate, largest),
+        other => other,
+    })?;
+    Ok((charge, payload))
+}
+
 fn bypass_bound(mixer: &Mixer, targets: &[InsertBypass]) -> Result<u64, ControlError> {
     if targets.is_empty() {
         return Ok(0);
@@ -477,16 +509,32 @@ fn bypass_bound(mixer: &Mixer, targets: &[InsertBypass]) -> Result<u64, ControlE
 // Count normalized banks, pulled storage and the fixed stereo scratch separately.
 // This bounds requested payload, not allocator bookkeeping or caller-owned sessions,
 // channel devices, graph/timeline shells or fixed-size queue slots.
-fn preparation_bound(mix: &RoutedMix, aliases: u64) -> Result<(u64, u64), ControlError> {
+fn preparation_bound(
+    mix: &RoutedMix,
+    rate: f32,
+    aliases: u64,
+) -> Result<(u64, u64, Option<&str>), ControlError> {
     let normalized = mix.normalized_bytes()?;
-    let device_bytes = mix.devices.iter().try_fold(0, |total, d| {
-        let (_, highest) = grooviq_dsp::sample_rate_range(&d.kind).ok_or(ControlError::Rejected)?;
-        let bytes =
-            grooviq_dsp::max_memory_bytes(&d.kind, highest).map_err(|_| ControlError::Rejected)?;
-        sum([total, bytes])
-    })?;
+    let mut device_bytes = 0;
+    let mut largest = None;
+    let mut largest_bytes = 0;
+    for device in &mix.devices {
+        let bytes = grooviq_dsp::max_memory_bytes(&device.kind, rate)
+            .map_err(|_| ControlError::Rejected)?;
+        device_bytes = sum([device_bytes, bytes])?;
+        if bytes > largest_bytes {
+            largest = Some(device.kind.as_str());
+            largest_bytes = bytes;
+        }
+    }
     let topology =
-        admit(&mix.mixer, budget(), aliases, device_bytes).map_err(|_| ControlError::Rejected)?;
+        admit(&mix.mixer, budget(), aliases, device_bytes).map_err(|error| match error {
+            super::CompileError::Budget {
+                resource: super::Limit::Memory,
+                ..
+            } => mixer_budget_error(rate, largest),
+            _ => ControlError::Rejected,
+        })?;
     let routing_tables = product(
         sum([topology.nodes, topology.edges])?,
         ROUTING_BYTES_PER_ITEM,
@@ -512,7 +560,29 @@ fn preparation_bound(mix: &RoutedMix, aliases: u64) -> Result<(u64, u64), Contro
             sum([ROLE_BYTES, PATH_TABLE_BYTES])?,
         )?,
     ])?;
-    Ok((peak, device_bytes))
+    Ok((peak, device_bytes, largest))
+}
+
+fn mixer_budget_error(rate: f32, largest: Option<&str>) -> ControlError {
+    if let Some(kind) = registered_kind(largest) {
+        ControlError::MixerBudget {
+            rate_bits: rate.to_bits(),
+            largest_insert: kind,
+        }
+    } else {
+        ControlError::Rejected
+    }
+}
+
+fn mixer_memory_busy(rate: f32, largest: Option<&str>) -> ControlError {
+    ControlError::MixerMemoryBusy {
+        rate_bits: rate.to_bits(),
+        largest_insert: registered_kind(largest),
+    }
+}
+
+fn registered_kind(kind: Option<&str>) -> Option<&'static str> {
+    insert_kinds().iter().copied().find(|&id| Some(id) == kind)
 }
 
 fn sum(values: impl IntoIterator<Item = u64>) -> Result<u64, ControlError> {
@@ -542,6 +612,7 @@ pub(crate) struct MixChanges {
 pub(crate) fn plan(
     old: &MixSetup,
     new: &MixSetup,
+    rate: f32,
     memory: &MixerMemory,
 ) -> Result<MixChanges, ControlError> {
     let (Some(old), Some(new)) = (old.routed(), new.routed()) else {
@@ -552,12 +623,16 @@ pub(crate) fn plan(
         let spec = grooviq_dsp::param_spec(&d.kind).ok_or(ControlError::Rejected)?;
         total.checked_add(spec.len()).ok_or(ControlError::Rejected)
     })?;
-    let mut charge = memory.reserve(sum([
+    let bytes = sum([
         old.normalized_bytes()?,
         new.normalized_bytes()?,
         product(inserts as u64, size_of::<InsertId>() as u64)?,
         product(max_params as u64, size_of::<ParamDelta>() as u64)?,
-    ])?)?;
+    ])?;
+    let mut charge = memory.reserve(bytes).map_err(|error| match error {
+        ControlError::Full => mixer_memory_busy(rate, None),
+        other => other,
+    })?;
     let (old_devices, _) = old.checked()?;
     let (new_devices, _) = new.checked()?;
     let mut transfers = Vec::with_capacity(inserts);
@@ -783,6 +858,76 @@ mod tests {
     }
 
     #[test]
+    fn delay_preparation_reserves_its_exact_rate_aware_peak() {
+        let id = InsertId(1);
+        let mut mix = RoutedMix {
+            mixer: Mixer {
+                tracks: vec![Track {
+                    id: MASTER,
+                    output: None,
+                    inserts: vec![super::super::Insert {
+                        id,
+                        latency_frames: 0,
+                        memory_bytes: 0,
+                    }],
+                }],
+                ..Mixer::default()
+            },
+            gains: vec![],
+            devices: vec![InsertDevice {
+                insert: id,
+                kind: "delay".into(),
+                seed: 0,
+                params: vec![],
+            }],
+        };
+        let (peak, payload, _) = preparation_bound(&mix, 48_000.0, 0).unwrap();
+        let (higher, higher_payload, _) = preparation_bound(&mix, 96_000.0, 0).unwrap();
+        assert_eq!(payload, 2_304_424);
+        assert_eq!(higher_payload, 4_608_424);
+        assert_eq!(higher - peak, 2_304_000);
+
+        let mut memory = MixerMemory::default();
+        let setup = MixSetup::Routed(mix.clone());
+        let build =
+            |setup, rate, memory: &MixerMemory| prepare(setup, rate, std::iter::empty(), memory);
+        memory.set_limit(peak - 1);
+        assert!(matches!(
+            build(&setup, 48_000.0, &memory),
+            Err(ControlError::MixerBudget { .. })
+        ));
+        memory.set_limit(peak);
+        assert!(build(&setup, 96_000.0, &memory).is_err());
+        let live = build(&setup, 48_000.0, &memory).unwrap().unwrap();
+        let retained = payload
+            + live.kernel.resources().audio_bytes
+            + live.kernel.resources().table_bytes
+            + live.sources.storage_bytes().unwrap()
+            + size_of::<LiveMix>() as u64;
+        assert!(memory.reserve(peak - retained).is_ok());
+        assert!(matches!(
+            memory.reserve(peak - retained + 1),
+            Err(ControlError::Full)
+        ));
+        drop(live);
+        assert!(memory.reserve(peak).is_ok());
+
+        // A caller can opt into a larger preparation allowance. It still has to
+        // fit even though the rate-specific registry needs one byte less.
+        mix.mixer.tracks[0].inserts[0].memory_bytes = payload + 1;
+        let setup = MixSetup::Routed(mix);
+        assert!(matches!(
+            build(&setup, 48_000.0, &memory),
+            Err(ControlError::MixerBudget { .. })
+        ));
+        memory.set_limit(peak + 1);
+        assert!(build(&setup, 48_000.0, &memory).is_ok());
+        eprintln!(
+            "Delay at 48 kHz: prepare reservation {peak} B, retained {retained} B; 96 kHz peak {higher} B"
+        );
+    }
+
+    #[test]
     fn bypass_admission_and_latency_change_keep_retired_storage_until_reclaim() {
         let id = InsertId(12);
         let setup = |oversampling| {
@@ -817,7 +962,7 @@ mod tests {
         let MixSetup::Routed(mix) = &before else {
             unreachable!()
         };
-        let (base_peak, device_bytes) = preparation_bound(mix, 0).unwrap();
+        let (base_peak, device_bytes, _) = preparation_bound(mix, FADER_RATE, 0).unwrap();
         let extra_tables = BYPASS_TABLE_BYTES;
         let extra_peak = (64 + BLOCK as u64) * 8 + extra_tables;
         let mut memory = MixerMemory::default();
@@ -837,7 +982,7 @@ mod tests {
         memory.set_limit(base_peak + extra_peak - 1);
         assert!(matches!(
             bind(&before, false, &memory),
-            Err(ControlError::Rejected)
+            Err(ControlError::MixerBudget { .. })
         ));
         let standard = prepare(&before, FADER_RATE, std::iter::empty(), &memory)
             .unwrap()
@@ -905,7 +1050,7 @@ mod tests {
             base: 0,
             revision: 1,
             live: Some(candidate),
-            changes: plan(&before, &after, &memory).unwrap(),
+            changes: plan(&before, &after, FADER_RATE, &memory).unwrap(),
             installed_at: None,
         };
         graph.install_mix(&mut install, 0);

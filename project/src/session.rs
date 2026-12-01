@@ -2854,8 +2854,17 @@ impl Session {
     /// still refused (and reported), the new take's after it are kept, and an owed record-off
     /// is cancelled.
     pub fn set_recording(&mut self, on: bool) -> Result<(), SessionError> {
+        let controller = Arc::clone(&self.controller);
+        self.set_recording_with(&mut lock(&controller), on)
+    }
+
+    fn set_recording_with(
+        &mut self,
+        controller: &mut Controller,
+        on: bool,
+    ) -> Result<(), SessionError> {
         if self.owed_disarm || self.recorder.refusing() || !on {
-            let id = lock(&self.controller).send_marked(Command::SetRecording { on })?;
+            let id = controller.send_marked(Command::SetRecording { on })?;
             if self.recorder.refusing() || self.owed_disarm {
                 self.recorder.refuse_until_mark(Some(id));
             }
@@ -2864,7 +2873,9 @@ impl Session {
             }
             self.owed_disarm = false;
         } else {
-            self.send(Command::SetRecording { on })?;
+            controller
+                .send(Command::SetRecording { on })
+                .map_err(|_| ControlError::Rejected)?;
         }
         self.recording = on;
         Ok(())
@@ -3204,10 +3215,19 @@ impl Session {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
         let mut state = engine_state(&project, &decoded).map_err(mixer_error)?;
-        state
-            .mix
-            .check_sample_rate(lock(&self.controller).sample_rate())
-            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
+        {
+            let controller = Arc::clone(&self.controller);
+            let mut controller = lock(&controller);
+            state
+                .mix
+                .check_sample_rate(controller.sample_rate())
+                .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
+            controller.check_load_mixer(&state)?;
+            if self.recording {
+                // Keep the rate and reservations stable between admission and record-off.
+                self.set_recording_with(&mut controller, false)?;
+            }
+        }
         self.settle_recording()?;
         self.admit_media(&files, &decoded)?;
         let (song, error) =

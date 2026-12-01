@@ -2,6 +2,14 @@ use crate::mixer::*;
 use crate::*;
 
 const FRAMES: usize = BLOCK * 2;
+const DRIVE_MEMORY_BUSY: ControlError = ControlError::MixerMemoryBusy {
+    rate_bits: 48_000.0f32.to_bits(),
+    largest_insert: Some("drive"),
+};
+const DELAY_MEMORY_BUSY: ControlError = ControlError::MixerMemoryBusy {
+    rate_bits: 48_000.0f32.to_bits(),
+    largest_insert: Some("delay"),
+};
 
 fn setup(declared: u32) -> MixSetup {
     let id = InsertId(1);
@@ -97,7 +105,7 @@ fn mixer_memory_is_charged_through_queue_render_and_control_reclaim() {
     });
     assert_eq!(
         c.set_sources_and_mix(compound(refused)),
-        Err(ControlError::Full)
+        Err(DRIVE_MEMORY_BUSY)
     );
     assert_eq!(c.mix_revision(), before + 1);
     assert_eq!(c.state().mix, setup(49));
@@ -115,7 +123,7 @@ fn mixer_memory_is_charged_through_queue_render_and_control_reclaim() {
     );
     assert_eq!(
         c.set_mix(setup(49)),
-        Err(ControlError::Full),
+        Err(DRIVE_MEMORY_BUSY),
         "retirement is not reclamation"
     );
     c.free_trash();
@@ -146,7 +154,7 @@ fn prepare_rejection_and_queue_full_release_candidate_reservations() {
 fn faulted_mixer_retires_so_recovery_fits_without_two_graphs() {
     let (mut c, mut p) = fixture();
     c.set_mixer_memory_limit(33_000);
-    assert_eq!(c.set_mix(setup(49)), Err(ControlError::Full));
+    assert_eq!(c.set_mix(setup(49)), Err(DRIVE_MEMORY_BUSY));
     c.send(Command::InjectPanic).unwrap();
     assert_eq!(block(&mut p), [0.0; FRAMES]);
     assert!(
@@ -172,11 +180,86 @@ fn registry_payload_cannot_be_understated_by_a_caller() {
     };
     mix.devices[0].kind = "delay".into();
     mix.devices[0].params.clear();
-    let (_, highest) = grooviq_dsp::sample_rate_range("delay").unwrap();
-    assert!(grooviq_dsp::max_memory_bytes("delay", highest).unwrap() > limit);
-    assert_eq!(c.set_mix(expensive), Err(ControlError::Rejected));
+    assert!(grooviq_dsp::max_memory_bytes("delay", 48_000.0).unwrap() > limit);
+    assert!(matches!(
+        c.set_mix(expensive),
+        Err(ControlError::MixerBudget {
+            largest_insert: "delay",
+            ..
+        })
+    ));
     assert_eq!(c.mix_revision(), 0);
     assert_eq!(c.set_mix(setup(49)), Ok(1));
+}
+
+#[test]
+fn delay_admission_uses_the_rate_and_retains_queued_and_retired_mixers() {
+    let (mut c, mut p) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut mix = setup(0);
+    let MixSetup::Routed(routed) = &mut mix else {
+        unreachable!()
+    };
+    routed.devices[0].kind = "delay".into();
+    routed.devices[0].params.clear();
+
+    // One live graph plus one preparation fits at 48 kHz. Another candidate cannot
+    // fit while the previous install still owns its payload.
+    c.set_mixer_memory_limit(4_800_000);
+    assert_eq!(c.set_mix(mix.clone()), Ok(1));
+    block(&mut p);
+    assert_eq!(c.set_mix(mix.clone()), Ok(2));
+    assert_eq!(c.set_mix(mix.clone()), Err(DELAY_MEMORY_BUSY));
+    block(&mut p);
+    assert_eq!(c.set_mix(mix.clone()), Err(DELAY_MEMORY_BUSY));
+    c.free_trash();
+    assert_eq!(c.set_mix(mix.clone()), Ok(3));
+    block(&mut p);
+    c.free_trash();
+
+    let before = (
+        c.state().clone(),
+        c.live(),
+        c.record_mark(),
+        c.mix_revision(),
+    );
+    let higher = EngineConfig {
+        sample_rate: 96_000.0,
+    };
+    let (mut empty, _) = engine(higher);
+    empty.set_mixer_memory_limit(4_800_000);
+    assert_eq!(
+        empty.check_load_mixer(c.state()),
+        Ok(()),
+        "the higher-rate candidate fits on its own"
+    );
+    let error = c.try_reconfigure(&mut p, higher).unwrap_err().to_string();
+    assert!(
+        error.contains("96000 Hz") && error.contains("delay"),
+        "{error}"
+    );
+    assert_eq!(c.sample_rate(), 48_000.0);
+    assert_eq!(
+        (
+            c.state().clone(),
+            c.live(),
+            c.record_mark(),
+            c.mix_revision()
+        ),
+        before
+    );
+
+    c.set_mixer_memory_limit(4_000_000);
+    let replacement = c.state().clone();
+    let error = c.check_load_mixer(&replacement).unwrap_err();
+    assert_eq!(error, DELAY_MEMORY_BUSY);
+    assert_eq!(c.load_state(replacement), Err(error));
+    let message = error.to_string();
+    assert!(
+        message.contains("48000 Hz") && message.contains("delay"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -192,12 +275,12 @@ fn replacement_graph_keeps_its_charge_in_the_graph_return_queue() {
     let mark = c.record_mark();
     let mut refused = replacement();
     refused.bpm = 100.0;
-    assert_eq!(c.load_state(refused), Err(ControlError::Full));
+    assert_eq!(c.load_state(refused), Err(DRIVE_MEMORY_BUSY));
     assert_ne!(c.state().bpm, 100.0);
     assert_eq!(c.mix_revision(), revision);
     assert_eq!(c.record_mark(), mark);
     block(&mut p);
-    assert_eq!(c.load_state(replacement()), Err(ControlError::Full));
+    assert_eq!(c.load_state(replacement()), Err(DRIVE_MEMORY_BUSY));
     c.free_trash();
     assert_eq!(c.load_state(replacement()), Ok(()));
 }
