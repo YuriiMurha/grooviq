@@ -1,0 +1,158 @@
+.multiband-crossover,
+.multiband-sections {
+  --multiband-low: var(--dev-mix);
+  --multiband-mid: var(--dev-osc1);
+  --multiband-high: var(--dev-filter);
+  min-width: 0;
+}
+
+.multiband-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px;
+}
+
+.multiband-global,
+.multiband-crossover {
+  --kc: var(--dev-mix);
+}
+
+.multiband-global,
+.multiband-io {
+  grid-column: 1 / -1;
+}
+
+.multiband-io {
+  --kc: var(--ok);
+}
+
+.multiband-knobs {
+  display: grid;
+  justify-items: stretch;
+  gap: 4px;
+}
+
+.multiband-knobs[inert] {
+  opacity: 0.6;
+}
+
+.multiband-knobs > .dctl {
+  min-width: 0;
+}
+
+.multiband-global-knobs {
+  grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr));
+}
+
+.multiband-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.multiband-band-knobs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.multiband-band {
+  --kc: var(--band-ink);
+  display: grid;
+  gap: 5px;
+}
+
+.multiband-band [role="radio"] {
+  flex: 1;
+  height: 26px;
+}
+
+.multiband-band .multiband-focus button.on {
+  box-shadow: inset 0 0 0 1px var(--select);
+}
+
+.multiband-caption,
+.multiband-response figcaption {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.multiband-caption,
+.multiband-response {
+  margin: 0;
+}
+
+.multiband-response figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding-top: 5px;
+}
+
+.multiband-plot {
+  display: block;
+  width: 100%;
+  height: clamp(102px, 20vw, 158px);
+  background: var(--well);
+  border-radius: var(--radius-s);
+}
+
+.multiband-transfer .multiband-plot {
+  height: clamp(92px, 17vw, 135px);
+}
+
+.multiband-plot line {
+  stroke: var(--line);
+  vector-effect: non-scaling-stroke;
+}
+
+.multiband-plot text {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.multiband-plot .multiband-cutoff,
+.multiband-plot .multiband-unity {
+  stroke: var(--faint);
+  stroke-dasharray: 3 3;
+}
+
+.multiband-plot path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.multiband-curve {
+  stroke: var(--band-ink);
+  stroke-width: 1.2;
+}
+
+.multiband-curve[data-focused="true"] {
+  stroke-width: 2;
+}
+
+.multiband-legend {
+  display: flex;
+  gap: 9px;
+}
+
+.multiband-legend > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.multiband-legend > span::before {
+  content: "";
+  width: 8px;
+  height: 2px;
+  background: var(--band-ink);
+}
+
+.multiband-crossover [data-band="0"],
+.multiband-sections [data-band="0"] { --band-ink: var(--multiband-low); }
+
+.multiband-crossover [data-band="1"],
+.multiband-sections [data-band="1"] { --band-ink: var(--multiband-mid); }
+
+.multiband-crossover [data-band="2"],
+.multiband-sections [data-band="2"] { --band-ink: var(--multiband-high); }
