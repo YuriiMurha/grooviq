@@ -143,7 +143,7 @@ test("a confirmed time signature is one project Undo and Redo step", async ({ ap
     await expect(list).toBeHidden();
     await expect(beats).toHaveAccessibleName(`Beats per bar: ${value}`);
   };
-  const menu = (redo: boolean) => mock.eval(`m => m.emit("edit-history", ${redo})`);
+  const menu = (redo: boolean) => mock.emit("edit-history", redo);
 
   await beats.press("Enter");
   await list.press("ArrowDown");

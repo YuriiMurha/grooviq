@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand } from "./ipc";
 
 export type EnvelopeStage = "idle" | "attack" | "decay" | "sustain" | "release";
 const stages: readonly EnvelopeStage[] = ["idle", "attack", "decay", "sustain", "release"];
@@ -29,6 +29,6 @@ export function decodeSynthMeter(raw: unknown, expected: number | null): SynthMe
 let pending: Promise<unknown> | null = null;
 export function readSynthMeter(channel: number, generation: number, instance: number | null): Promise<unknown> | null {
   if (pending !== null) return null;
-  pending = invoke<unknown>("synth_meter", { channel, generation, instance }).finally(() => { pending = null; });
+  pending = invokeCommand("synth_meter", { channel, generation, instance }).finally(() => { pending = null; });
   return pending;
 }

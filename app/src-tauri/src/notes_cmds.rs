@@ -17,13 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
-/// Sent with the current pattern's new revision whenever its notes changed.
-pub(crate) const NOTES_CHANGED: &str = "notes-changed";
-/// Sent with `{ reason, dropped, message }` when recording switched itself off because recorded
-/// notes did not fit (`grooviq_project::session::RecordingStopped`).
-pub(crate) const RECORDING_STOPPED: &str = "recording-stopped";
 /// How often the recorder thread drains the engine's recording queue.
 const RECORD_PERIOD: Duration = Duration::from_millis(20);
 pub(crate) use crate::midi::NO_CHANNEL;
@@ -35,7 +30,7 @@ pub(crate) type SelectedChannel = Arc<AtomicU32>;
 pub(crate) fn notes_changed(app: &AppHandle, before: u32, after: u32) {
     if before != after {
         // Fails only while the app shuts down.
-        let _ = app.emit(NOTES_CHANGED, after);
+        let _ = crate::events::NOTES_CHANGED.emit(app, after);
     }
 }
 
@@ -232,7 +227,7 @@ pub async fn metronome_set(audio: State<'_, Audio>, on: bool) -> Result<(), Stri
 }
 
 /// Every [`RECORD_PERIOD`]: moves the engine's recorded events into the pattern and tells the
-/// UI the new revision when notes were added, or [`RECORDING_STOPPED`] when recorded notes did
+/// UI the new revision when notes were added, or `recording-stopped` when recorded notes did
 /// not fit and recording was switched off. Logs when the engine's queue dropped events.
 /// Runs for the life of the app.
 pub(crate) fn record_loop(
@@ -270,11 +265,11 @@ pub(crate) fn record_loop(
         }
         // Emits fail only while the app shuts down.
         if let Some(revision) = recorded.revision {
-            let _ = app.emit(NOTES_CHANGED, revision);
+            let _ = crate::events::NOTES_CHANGED.emit(app, revision);
         }
         if let Some(stopped) = recorded.stopped {
             lock(log).push(Level::Warn, stopped.message.clone());
-            let _ = app.emit(RECORDING_STOPPED, stopped);
+            let _ = crate::events::RECORDING_STOPPED.emit(app, stopped);
         }
     }
 }

@@ -9,12 +9,9 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::io;
 
-/// Emitted with a sentence when an autosave fails with an error not announced since the last
-/// success.
-pub(crate) const FAILED_EVENT: &str = "autosave-failed";
-
 /// What the UI is owed about autosave. `{ disabled, failure }` as JSON.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub(crate) struct AutosaveStatus {
     /// Why autosave could not start in this window.
     pub(crate) disabled: Option<String>,
@@ -73,6 +70,20 @@ pub(crate) fn disabled_notice(error: &io::Error) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_keeps_nulls_and_omits_deduplication_state() {
+        let mut status = AutosaveStatus::default();
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({ "disabled": null, "failure": null })
+        );
+        let message = status.failed(&error(FULL)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({ "disabled": null, "failure": message })
+        );
+    }
 
     fn error(text: &str) -> io::Error {
         io::Error::other(text)

@@ -19,6 +19,7 @@ const NOTE_VELOCITY: f32 = 0.8;
 
 /// Where the live stream listens.
 #[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct LiveEndpoint {
     port: u16,
     token: String,
@@ -26,6 +27,7 @@ pub struct LiveEndpoint {
 
 /// The saved choice (`"default"` or a device id) and the speaker guard, for the popover.
 #[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AudioSettings {
     output: String,
     guard: bool,

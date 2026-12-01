@@ -2,6 +2,7 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 import { readFileSync } from "node:fs";
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import { IPC_LIMITS } from "../src/api/generated/contract";
+import type { EventArgs } from "../src/api/ipc";
 import { keepWebglFrames } from "./webglProbe";
 import { installMockTauri, type MockChannel, type MockProject, type MockSeed } from "./mockTauri";
 
@@ -104,6 +105,14 @@ export function generatedWav({
   return Array.from(new Uint8Array(bytes));
 }
 
+/** Delivers Grooviq events in one browser task. Tauri-owned events use the raw bridge. */
+function emitMockEvents(page: Page, ...events: EventArgs[]): Promise<void> {
+  return page.evaluate((events) => {
+    const mock = (window as unknown as { __grooviqMock: { emitEvent: (...args: EventArgs) => void } }).__grooviqMock;
+    for (const event of events) mock.emitEvent(...event);
+  }, events);
+}
+
 export interface Mock {
   /** Every command the UI sent, in order. */
   calls: (cmd?: string) => Promise<{ cmd: string; args: Record<string, unknown> }[]>;
@@ -130,6 +139,8 @@ export interface Mock {
   refuseAudio: (path: string) => Promise<void>;
   holdWaveform: (request: number) => Promise<void>;
   releaseWaveform: (request: number) => Promise<void>;
+  emit: (...args: EventArgs) => Promise<void>;
+  emitBatch: (...events: EventArgs[]) => Promise<void>;
   eval: <T>(fn: string) => Promise<T>;
 }
 
@@ -202,6 +213,8 @@ export const test = base.extend<{ seed: MockSeed; keepFrames: boolean; startupPa
         return cmd ? all.filter((c) => c.cmd === cmd) : all;
       },
       view: () => evalIn("(m) => m.view()"),
+      emit: (...args) => emitMockEvents(app, args),
+      emitBatch: (...events) => emitMockEvents(app, ...events),
       eval: evalIn,
     });
   },

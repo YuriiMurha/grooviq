@@ -1,13 +1,13 @@
 import type { PatternStamp } from "./patterns";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { invokeCommand } from "./ipc";
-import type { ProjectView } from "./project";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { invokeCommand, listenEvent } from "./ipc";
+import type { NotesEdit as NotesEditRequest, RecordingStopped } from "./generated/contract";
 
 // The pattern's notes and the live keyboard (app/src-tauri project_cmds.rs, Task 7). Notes come
 // as one binary buffer (wire format v1) and change by id through `notesEdit`.
 
-/** One note as the wire carries it. `velocity` is 0..1, `key` 0..127, `length` >= 1 tick. */
+/** One binary GQN1 note. The byte format owns these fields and always supplies them. */
 export interface WireNote {
   id: number;
   channel: number;
@@ -18,38 +18,9 @@ export interface WireNote {
   slide: boolean;
 }
 
-/** A note to add: the engine gives it an id. */
-export interface NewNote {
-  channel: number;
-  tick: number;
-  length: number;
-  key: number;
-  velocity: number;
-  slide: boolean;
-}
-
-/** One edit to the notes: deletes, then updates, then adds. Made in the project of `generation`
- * (`ProjectView.generation`), against `baseRevision`. */
-export interface NotesEdit {
-  patternId: number;
-  generation: number;
-  baseRevision: number;
-  add: NewNote[];
-  update: WireNote[];
-  delete: number[];
-}
-
-export interface NotesAck {
-  revision: number;
-  /** The ids of `add`, in order. */
-  addedIds: number[];
-  /** Ids of `update` and `delete` the pattern no longer had. */
-  ignoredIds: number[];
-  /** The edit was made against an old revision, was refused as one made for a replaced project,
-   * or had values clamped: fetch the notes again. */
-  reload: boolean;
-  view: ProjectView;
-}
+export type { MidiInputView as MidiInput, NewNote, NotesAck, RecordingStopped } from "./generated/contract";
+/** The editor always supplies the three operation lists and complete update notes. */
+export type NotesEdit = Omit<Required<NotesEditRequest>, "update"> & { update: WireNote[] };
 
 /** "GQN1", little-endian. */
 export const NOTES_MAGIC = 0x314e5147;
@@ -121,65 +92,53 @@ export type SynthPreset = (typeof SYNTH_PRESETS)[number];
 export const TYPING_VELOCITY = 0.8;
 
 export const patternNotes = async () => decodeNotes(await invoke<ArrayBuffer>("pattern_notes"));
-export const notesEdit = (edit: NotesEdit) => invoke<NotesAck>("notes_edit", { edit });
+export const notesEdit = (edit: NotesEdit) => invokeCommand("notes_edit", { edit });
 /** Takes back the last note change (a note edit, a step edit or a recorded take) of the project of
  * `generation`; `null` when there is none. The ack always asks for a reload. */
-export const notesUndo = (stamp: PatternStamp) => invoke<NotesAck | null>("notes_undo", { stamp });
+export const notesUndo = (stamp: PatternStamp) => invokeCommand("notes_undo", { stamp });
 /** Makes the last undone note change of the project of `generation` again; `null` when there is
  * none. */
-export const notesRedo = (stamp: PatternStamp) => invoke<NotesAck | null>("notes_redo", { stamp });
+export const notesRedo = (stamp: PatternStamp) => invokeCommand("notes_redo", { stamp });
 /** Adds a synth channel named after the preset. */
 export const channelAddSynth = (preset: string, generation: number) =>
   invokeCommand("channel_add_synth", { preset, generation });
 /** Starts a note on a channel now (typing keyboard, roll keys, a synth row's preview): the press,
  * which its release names. Only from a key or a click. */
-export const channelNoteOn = (channel: number, key: number, velocity: number) =>
-  invoke<number>("channel_note", { channel, key, velocity, on: true });
+export function channelNoteOn(channel: number, key: number, velocity: number): Promise<number>;
+export function channelNoteOn(channel: number, key: number, velocity: number): Promise<number | null> {
+  return invokeCommand("channel_note", { channel, key, velocity, on: true });
+}
 /** Releases the press `press` of `key` on `channel` (only that note ends). */
-export const channelNoteOff = (channel: number, key: number, press: number) =>
-  invoke<null>("channel_note", { channel, key, velocity: 0, on: false, press });
+export function channelNoteOff(channel: number, key: number, press: number): Promise<null>;
+export function channelNoteOff(channel: number, key: number, press: number): Promise<number | null> {
+  return invokeCommand("channel_note", { channel, key, velocity: 0, on: false, press });
+}
 /** Sets a parameter in the engine only, while a control moves; the project changes on commit. */
 export const channelParamLive = (channel: number, param: string, value: number) =>
-  invoke<null>("channel_param_live", { channel, param, value });
+  invokeCommand("channel_param_live", { channel, param, value });
 /** The channel a MIDI keyboard plays (`null`: none). */
-export const channelSelect = (channel: number | null) => invoke<null>("channel_select", { channel });
+export const channelSelect = (channel: number | null) => invokeCommand("channel_select", { channel });
 /** `points` (min, max) f32 pairs of the channel's sample, little-endian. */
 export const channelWaveform = (channel: number, points: number) =>
   invoke<ArrayBuffer>("channel_waveform", { channel, points });
-export const recordSet = (on: boolean) => invoke<ProjectView>("record_set", { on });
-export const metronomeSet = (on: boolean) => invoke<null>("metronome_set", { on });
-
-/** One MIDI input as the settings show it. */
-export interface MidiInput {
-  id: string;
-  name: string;
-  enabled: boolean;
-}
+export const recordSet = (on: boolean) => invokeCommand("record_set", { on });
+export const metronomeSet = (on: boolean) => invokeCommand("metronome_set", { on });
 
 /** The MIDI keyboards plugged in now, with whether each plays. */
-export const midiInputs = () => invoke<MidiInput[]>("midi_inputs");
+export const midiInputs = () => invokeCommand("midi_inputs");
 /** Switches a MIDI keyboard on or off; the shell remembers it by opaque ID. */
-export const midiSetEnabled = (id: string, enabled: boolean) => invoke<null>("midi_set_enabled", { id, enabled });
+export const midiSetEnabled = (id: string, enabled: boolean) => invokeCommand("midi_set_enabled", { id, enabled });
 
 /** A keyboard was plugged in or out, or switched on or off: ask `midiInputs` again. */
 export function onMidiInputsChanged(handler: () => void): Promise<UnlistenFn> {
-  return listen<null>("midi-inputs-changed", () => handler());
-}
-
-/** Recording switched itself off after admission or engine recovery failed. */
-export interface RecordingStopped {
-  reason: "noteCap" | "noteIds" | "engineBusy" | "engineRecovery" | "error";
-  /** Recorded notes that were not added. */
-  dropped: number;
-  /** A sentence to show. */
-  message: string;
+  return listenEvent("midi-inputs-changed", () => handler());
 }
 
 export function onRecordingStopped(handler: (stopped: RecordingStopped) => void): Promise<UnlistenFn> {
-  return listen<RecordingStopped>("recording-stopped", (e) => handler(e.payload));
+  return listenEvent("recording-stopped", (e) => handler(e.payload));
 }
 
 /** The notes changed outside an edit the UI made (recording, ...): the new revision. */
 export function onNotesChanged(handler: (revision: number) => void): Promise<UnlistenFn> {
-  return listen<number>("notes-changed", (e) => handler(e.payload));
+  return listenEvent("notes-changed", (e) => handler(e.payload));
 }

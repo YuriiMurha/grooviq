@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const LOG_CAPACITY: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Info,
@@ -16,11 +17,16 @@ pub enum Level {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     /// Monotonic identity within this launch, shared with the emitted audio event.
+    /// JSON range: 1 through 2^53 - 1 log entries in a single launch.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub id: u64,
     /// Milliseconds since the Unix epoch.
+    /// JSON range: 0 through 2^53 - 1 Unix milliseconds; current system clocks fit.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub at_ms: u64,
     pub level: Level,
     pub message: String,

@@ -11,12 +11,11 @@ use serde::Serialize;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
-/// Sent (no payload) when the list of MIDI inputs or one's switch changed.
-pub(crate) const INPUTS_CHANGED: &str = "midi-inputs-changed";
 /// One MIDI input as the settings show it.
 #[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MidiInputView {
     id: String,
     name: String,
@@ -73,7 +72,7 @@ fn report(poll: &Poll, log: &Mutex<AudioLog>, app: &AppHandle) {
     }
     if poll.changed {
         // Fails only while the app shuts down.
-        let _ = app.emit(INPUTS_CHANGED, ());
+        let _ = crate::events::MIDI_INPUTS_CHANGED.emit(app, ());
     }
 }
 

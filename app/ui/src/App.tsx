@@ -6,7 +6,7 @@ import { Playlist } from "./playlist/Playlist";
 import { usePlaylist } from "./playlist/usePlaylist";
 import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
 import { isProjectReplacing, isProjectReplacementPending } from "./project/replacement";
 import { settleProjectEdits } from "./project/pending";
@@ -265,7 +265,7 @@ export function App() {
   useEffect(() => {
     const router = installMenuHistory(document, (redo) => menuHistoryAction.current(redo), () => modalIsOpen());
     let disposed = false;
-    const listening = listen<boolean>("edit-history", ({ payload }) => {
+    const listening = listenEvent("edit-history", ({ payload }) => {
       if (!disposed && typeof payload === "boolean") router.dispatch(payload);
     });
     return () => {

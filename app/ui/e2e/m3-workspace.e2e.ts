@@ -142,11 +142,11 @@ test("native global menu availability follows inactive-pattern and trim history 
   await expect.poll(async () => (await patterns(app)).selected).toBe(0);
   expect(await availability()).toMatchObject({ canUndo: false, projectCanUndo: true, projectCanRedo: false });
   await expect.poll(enabled).toEqual({ undo: true, redo: false });
-  await mock.eval("(m) => m.emit('edit-history', false)");
+  await mock.emit("edit-history", false);
   await expect.poll(async () => (await snapshot(mock)).patterns.find((pattern) => pattern.id === 3)!.notes.length).toBe(0);
   expect((await patterns(app)).selected).toBe(0);
   await expect.poll(enabled).toEqual({ undo: false, redo: true });
-  await mock.eval("(m) => m.emit('edit-history', true)");
+  await mock.emit("edit-history", true);
   await expect.poll(async () => (await snapshot(mock)).patterns.find((pattern) => pattern.id === 3)!.notes.length).toBe(1);
   await expect.poll(enabled).toEqual({ undo: true, redo: false });
   await reset(app);
@@ -163,7 +163,7 @@ test("native menu is enabled for a trim-only inverse and returns to empty Undo a
   await expect.poll(async () => (await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBe(0);
   await app.getByRole("complementary", { name: "Patterns" }).getByRole("heading", { name: "Patterns", exact: true }).click();
   await expect.poll(enabled).toEqual({ undo: true, redo: false });
-  await mock.eval("(m) => m.emit('edit-history', false)");
+  await mock.emit("edit-history", false);
   await expect.poll(async () => (await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBe(original.start);
   expect((await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).end).toBe(original.end);
   await expect.poll(enabled).toEqual({ undo: false, redo: true });

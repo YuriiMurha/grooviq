@@ -280,14 +280,31 @@ pub struct Recorded {
     pub stopped: Option<RecordingStopped>,
 }
 
+/// Why a recording take stopped or could not be admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingStopReason {
+    /// The pattern holds [`MAX_NOTES_PER_PATTERN`].
+    NoteCap,
+    /// The pattern ran out of note IDs.
+    NoteIds,
+    /// Notes arrived after recording switched itself off, before the engine took the switch.
+    EngineBusy,
+    /// The engine stopped recording when recovery was exhausted.
+    EngineRecovery,
+    /// Admission failed and the notes are retained for retry.
+    Admission,
+    /// The pattern refused the notes.
+    Error,
+}
+
 /// Why recording stopped by itself, and what it could not keep. The `recording-stopped` event.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStopped {
-    /// `"noteCap"` (the pattern holds [`MAX_NOTES_PER_PATTERN`]), `"noteIds"` (its note ids
-    /// are used up), `"engineBusy"` (notes played after recording switched itself off, before
-    /// the engine took the switch) or `"error"` (the pattern refused the notes).
-    pub reason: &'static str,
+    pub reason: RecordingStopReason,
     /// Recorded notes that were not added.
     pub dropped: u32,
     /// A sentence for the person.
@@ -744,16 +761,25 @@ fn finite(value: f32, what: &str) -> Result<f32, SessionError> {
 pub type PrecommitValidator = Arc<dyn Fn(&Project) -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternsView {
+    /// JSON range: 0 through 2^53 - 1 project replacements in one session.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub generation: u64,
+    /// JSON range: 0 through 2^53 - 1 pattern list changes in the current project.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub revision: u64,
+    /// Binds source lengths to the same observation as arrangement_view.
+    /// JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub arrangement_revision: u64,
     pub selected: u32,
     pub patterns: Vec<PatternSummary>,
     pub view: ProjectView,
 }
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternSummary {
     pub id: u32,
@@ -763,6 +789,7 @@ pub struct PatternSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum PatternReply {
     Applied {
@@ -777,6 +804,7 @@ pub enum PatternReply {
     },
 }
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PatternSettlement {
     pub recording_disarmed: bool,
@@ -2944,9 +2972,9 @@ impl Session {
         let room = MAX_NOTES_PER_PATTERN.saturating_sub(pattern.notes.len());
         let ids = (u32::MAX - pattern.next_note_id.max(1)) as usize;
         let (fits, mut reason) = if ids < room {
-            (ids, "noteIds")
+            (ids, RecordingStopReason::NoteIds)
         } else {
-            (room, "noteCap")
+            (room, RecordingStopReason::NoteCap)
         };
         let mut dropped = self.pending.len().saturating_sub(fits);
         // Capacity overflow is only discarded after admission succeeds (or its explicit
@@ -2956,7 +2984,7 @@ impl Session {
         let mut out = Recorded::default();
         if recovery_stopped {
             out.stopped = Some(RecordingStopped {
-                reason: "engineRecovery",
+                reason: RecordingStopReason::EngineRecovery,
                 dropped: 0,
                 message: "Recording stopped because sound engine recovery was exhausted.".into(),
             });
@@ -2973,14 +3001,14 @@ impl Session {
             Err((e, lost, revision)) => {
                 out.revision = revision;
                 dropped += lost;
-                reason = "error";
+                reason = RecordingStopReason::Error;
                 if lost == 0 {
                     self.pending.extend(overflow);
                     // End the original take through its normal End/barrier, preserving held
                     // notes. A full command queue leaves recording on and retries next poll.
                     let ending = !self.recording || self.set_recording(false).is_ok();
                     out.stopped = Some(RecordingStopped {
-                        reason: "admission",
+                        reason: RecordingStopReason::Admission,
                         dropped: 0,
                         message: format!(
                             "{} Recorded notes are retained for retry: {e}",
@@ -3012,7 +3040,7 @@ impl Session {
         };
         let (reason, message) = match (dropped > 0, error) {
             (true, Some(e)) => (reason, format!("Recording stopped: {e}")),
-            (true, None) if reason == "noteIds" => (
+            (true, None) if reason == RecordingStopReason::NoteIds => (
                 reason,
                 format!(
                     "Recording stopped: this pattern has used up its note ids (save and reopen the project to renumber them). {notes} not added."
@@ -3025,7 +3053,7 @@ impl Session {
                 ),
             ),
             (false, _) => (
-                "engineBusy",
+                RecordingStopReason::EngineBusy,
                 format!("Recording had switched itself off, so {notes} not added."),
             ),
         };

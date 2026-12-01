@@ -7,7 +7,9 @@ use grooviq_engine::{
     AudioProcessor, ChannelId, Command, Controller, EngineConfig, STEP_TICKS, SeqNote, engine,
 };
 use grooviq_project::file::Disk;
-use grooviq_project::session::{AUTOSAVE_PERIOD, Edit, STRUCTURAL_DELAY, Session, SessionError};
+use grooviq_project::session::{
+    AUTOSAVE_PERIOD, Edit, RecordingStopReason, STRUCTURAL_DELAY, Session, SessionError,
+};
 use grooviq_project::{
     Channel, Loaded, Note, Project, SampleFile, SampleRef, decode_samples, load, read_sample_file,
 };
@@ -3150,7 +3152,10 @@ fn overflow_disarm_is_retried_until_the_engine_takes_it() {
     let got = session.collect_recorded(&whole_notes(synth, 1), Instant::now());
     assert_eq!(got.revision, None);
     let stopped = got.stopped.expect("reported");
-    assert_eq!((stopped.reason, stopped.dropped), ("engineBusy", 1));
+    assert_eq!(
+        (stopped.reason, stopped.dropped),
+        (RecordingStopReason::EngineBusy, 1)
+    );
     // The queue drains: an empty poll retries record-off without committing the prefix twice.
     render(&mut processor, 4);
     assert_eq!(session.collect_recorded(&[], Instant::now()).revision, None);
@@ -3279,7 +3284,10 @@ fn retry_success_must_still_refuse_already_recorded_notes() {
         "the admitted prefix must not be committed twice"
     );
     let stopped = got.stopped.expect("the late note is reported");
-    assert_eq!((stopped.reason, stopped.dropped), ("engineBusy", 1));
+    assert_eq!(
+        (stopped.reason, stopped.dropped),
+        (RecordingStopReason::EngineBusy, 1)
+    );
     assert_eq!(session.project().patterns[0].notes.len(), 99_999);
     // The engine is off now: nothing more.
     assert_eq!(
