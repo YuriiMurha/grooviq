@@ -6,7 +6,7 @@ use grooviq_engine::{HealthEvent, OutputEvent, OutputInfo, OutputKind};
 use grooviq_project::session::RecordingStopped;
 use serde::Serialize;
 use std::marker::PhantomData;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub(crate) struct Event<P> {
     name: &'static str,
@@ -15,6 +15,8 @@ pub(crate) struct Event<P> {
 
 impl<P: Serialize + Clone> Event<P> {
     pub(crate) fn emit(&self, app: &AppHandle, payload: P) -> tauri::Result<()> {
+        use tauri::Emitter;
+
         app.emit(self.name, payload)
     }
 }
