@@ -20,7 +20,7 @@ async function makeDirty(mock: Mock, app: import("@playwright/test").Page) {
   await expect.poll(() => mock.view().then((v) => v.dirty)).toBe(true);
 }
 
-function observeEscape(app: import("@playwright/test").Page) {
+async function observeEscape(app: import("@playwright/test").Page) {
   return app.evaluateHandle(() => {
     const start = performance.now();
     const controller = new AbortController();
@@ -62,9 +62,14 @@ function observeEscape(app: import("@playwright/test").Page) {
       defaultPrevented: boolean;
     }> = [];
     let dropped = 0;
+    let untrustedEscapeEvents = 0;
     const record = (event: Event) => {
       const key = event instanceof KeyboardEvent ? event.key : undefined;
-      if (!event.isTrusted || (key !== undefined && key !== "Escape")) return;
+      if (key !== undefined && key !== "Escape") return;
+      if (!event.isTrusted) {
+        if (key === "Escape") untrustedEscapeEvents++;
+        return;
+      }
       if (events.length === 32) {
         dropped++;
         return;
@@ -85,12 +90,17 @@ function observeEscape(app: import("@playwright/test").Page) {
     };
     // React Modal stops Escape propagation. Capture sees arrival, and defaultPrevented
     // describes this point in dispatch rather than proving the handler ran.
-    for (const type of ["focusin", "focusout", "keydown", "keyup"]) {
-      window.addEventListener(type, record, { capture: true, passive: true, signal: controller.signal });
+    try {
+      for (const type of ["focusin", "focusout", "keydown", "keyup"]) {
+        window.addEventListener(type, record, { capture: true, passive: true, signal: controller.signal });
+      }
+    } catch (error) {
+      controller.abort();
+      throw error;
     }
     return (collect: boolean) => {
       controller.abort();
-      if (collect) return { initial, events, dropped, final: snapshot(findDialog()) };
+      if (collect) return { initial, events, dropped, untrustedEscapeEvents, final: snapshot(findDialog()) };
     };
   });
 }
@@ -191,7 +201,10 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
   });
 
   test("Escape is Cancel", async ({ app, mock }, info) => {
-    const journal = await observeEscape(app);
+    const { journal, installationError } = await observeEscape(app).then(
+      journal => ({ journal, installationError: undefined }),
+      (error: unknown) => ({ journal: undefined, installationError: error }),
+    );
     let failed = false;
     try {
       await makeDirty(mock, app);
@@ -205,10 +218,10 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
       throw error;
     } finally {
       try {
-        const evidence = await journal.evaluate((finish, collect) => finish(collect), failed)
+        const evidence = await journal?.evaluate((finish, collect) => finish(collect), failed)
           .catch((error: unknown) => ({ collectionError: String(error).slice(0, 500) }));
         if (failed) {
-          const body = JSON.stringify(evidence);
+          const body = JSON.stringify(evidence ?? { installationError: String(installationError).slice(0, 500) });
           try {
             await info.attach("escape-journal", { body, contentType: "application/json" });
           } catch {
@@ -218,7 +231,7 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
       } catch {
         // Diagnostic failures must preserve the test's result.
       } finally {
-        await journal.dispose().catch(() => {});
+        await journal?.dispose().catch(() => {});
       }
     }
   });
