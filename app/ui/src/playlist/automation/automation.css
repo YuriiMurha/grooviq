@@ -1,3 +1,12 @@
+.playlist:has(.automation-dock) .playlist-scroll {
+  /* Keep the track spacer out of the Playlist's intrinsic height. */
+  contain: size;
+}
+
+@media not all and (max-height: 650px) {
+  .playlist:has(.automation-dock) .playlist-scroll { min-height: 128px; }
+}
+
 .automation-dock {
   display: grid;
   gap: 6px;
