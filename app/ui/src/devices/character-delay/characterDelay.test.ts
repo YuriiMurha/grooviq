@@ -33,6 +33,14 @@ describe("Character Delay native bank", () => {
     expect(readCharacterDelayBank(detail())).toBe(init);
   });
 
+  it.each([
+    { endpoint: "Feedback maximum", index: 3, value: 0.95 },
+    { endpoint: "Mod rate minimum", index: 13, value: 0.05 },
+  ])("accepts the $endpoint as a decimal from native JSON", ({ index, value }) => {
+    const bank = bankWith({ [index]: value });
+    expect(readCharacterDelayBank(detail(bank))).toBe(bank);
+  });
+
   it("rejects unavailable or malformed detail as a whole", () => {
     expect(readCharacterDelayBank(null)).toBeNull();
     expect(readCharacterDelayBank(detail(init, "delay"))).toBeNull();
