@@ -119,7 +119,7 @@ test.describe("automation dock with 128 tracks", () => {
         workspaceHeight: column.clientHeight, dpr: Math.max(1, devicePixelRatio),
       };
     });
-    const checkCanvas = async (label: string) => {
+    const checkCanvas = async (label: string, minimumHeight = 64) => {
       await expect.poll(async () => {
         const size = await measure();
         return size.backingWidth === Math.round(size.width * size.dpr) &&
@@ -128,16 +128,18 @@ test.describe("automation dock with 128 tracks", () => {
       const size = await measure();
       await info.attach(label, { body: JSON.stringify(size), contentType: "application/json" });
       expect(size.width).toBeGreaterThan(0);
-      expect(size.height).toBeGreaterThanOrEqual(64);
+      expect(size.height, "the visible timeline must retain space for tracks").toBeGreaterThanOrEqual(minimumHeight);
       expect(size.canvasHeight).toBe(size.height);
       expect(size.height, "track rows must not set the visible timeline height").toBeLessThan(size.workspaceHeight);
       expect(size.scrollHeight - size.height).toBeGreaterThan(size.workspaceHeight);
+      return size;
     };
 
-    await checkCanvas("dock closed");
+    const closed = await checkCanvas("dock closed");
+    const dockedMinimum = Math.min(closed.height, 128);
     await select();
     await expect(graph).toHaveAttribute("aria-disabled", "false");
-    await checkCanvas("dock open");
+    await checkCanvas("dock open", dockedMinimum);
     await expect(canvas).toBeInViewport({ ratio: 0.99 });
     await expect(graph).toBeInViewport({ ratio: 0.99 });
     await expect(workspace).toBeInViewport();
@@ -146,7 +148,7 @@ test.describe("automation dock with 128 tracks", () => {
     await app.mouse.wheel(0, 7680);
     await expect.poll(() => scrollport.evaluate(element => element.scrollTop)).toBeGreaterThan(7000);
     await expect(playlist.getByText("Track 121", { exact: true })).toBeInViewport();
-    await checkCanvas("timeline scrolled");
+    await checkCanvas("timeline scrolled", dockedMinimum);
 
     const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
     await expect(interpolation).toBeInViewport({ ratio: 0.99 });
@@ -186,8 +188,8 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
 
   const initialStamp = await readArrangement(app);
-  const middle = await centre(graph);
   await expect(graph).toBeInViewport({ ratio: 0.99 });
+  const middle = await centre(graph);
   await app.mouse.dblclick(middle.x, middle.y);
   // The midpoint lies in the linear segment, and the graph midpoint is centre pan.
   await expect.poll(async () => (await readPoints(app)).length).toBe(5);

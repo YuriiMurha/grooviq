@@ -3,6 +3,10 @@
   contain: size;
 }
 
+@media (min-height: 651px) {
+  .playlist:has(.automation-dock) .playlist-scroll { min-height: 128px; }
+}
+
 .automation-dock {
   display: grid;
   gap: 6px;
