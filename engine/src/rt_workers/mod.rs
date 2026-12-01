@@ -20,14 +20,19 @@ mod worker;
 
 pub use schedule::{Schedule, ScheduleError};
 
+#[cfg(all(test, loom))]
+use ::loom::thread;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::io;
+use std::num::NonZeroUsize;
 use std::ptr;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+#[cfg(not(all(test, loom)))]
+use std::thread;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use sync::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence, spin_loop};
+use std::{fmt, io};
+use sync::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence, spin_loop};
 use worker::{Command, Worker};
 
 pub type JobId = u32;
@@ -100,7 +105,11 @@ pub enum CapacityError {
     Jobs,
     Dependencies,
     Allocation,
+    /// The generation identifier space is exhausted.
     Generations,
+    /// The bounded registry has no free slot until control reclaims an entry.
+    RegistryFull,
+    PublicationMode,
 }
 
 /// A handle is specific to the pool that admitted it.
@@ -108,6 +117,58 @@ pub enum CapacityError {
 pub struct Generation {
     pool: u64,
     number: u64,
+}
+
+/// A single-use capability to publish a generation prepared on the control thread.
+/// Return unused or refused tokens to control for [`WorkerPool::discard_staged`].
+/// Dropping the token off-thread also cancels it. Its ID remains reclaimable by control.
+/// After pool shutdown the token can own the last reference, so drop it off-thread.
+///
+/// ```compile_fail
+/// use grooviq_engine::rt_workers::{BlockRunner, Jobs, StagedGeneration};
+/// fn activate_twice<J: Jobs>(runner: &mut BlockRunner<J>, token: StagedGeneration<J>) {
+///     let _ = runner.activate(token);
+///     let _ = runner.activate(token);
+/// }
+/// ```
+#[must_use = "activate the token or return it to control for cancellation"]
+pub struct StagedGeneration<J: Jobs> {
+    state: Arc<GenerationState<J>>,
+    accepted: bool,
+}
+
+impl<J: Jobs> StagedGeneration<J> {
+    pub fn id(&self) -> Generation {
+        self.state.id
+    }
+
+    /// Edit the unpublished jobs. Activation eligibility is checked separately.
+    /// Before moving state out of the selected generation, validate the exact revision
+    /// and call [`BlockRunner::can_activate`]. Keep the pool owner alive and serialize
+    /// shutdown with the transfer and activation. If the old `Admitted::jobs_mut()`
+    /// reports a late claim, leave both states intact and defer the transfer. Complete
+    /// the transfer without unwinding, then release the pin and activate before
+    /// rendering another block. An unwind can leave the two job sets partially moved.
+    pub fn jobs_mut(&mut self) -> &mut J {
+        // SAFETY: This unique token has never been published. The registry cannot
+        // reclaim while the token holds its Arc, and shutdown can only drop its own Arc.
+        // Activation and cancellation both consume the token, which this borrow prevents.
+        unsafe { &mut *self.state.jobs.get() }
+    }
+}
+
+impl<J: Jobs> fmt::Debug for StagedGeneration<J> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("StagedGeneration").field(&self.id()).finish()
+    }
+}
+
+impl<J: Jobs> Drop for StagedGeneration<J> {
+    fn drop(&mut self) {
+        if !self.accepted {
+            self.state.cancelled.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,10 +240,12 @@ struct GenerationState<J> {
     done: Vec<AtomicBool>,
     outstanding: AtomicUsize,
     block: UnsafeCell<BlockState>,
+    cancelled: AtomicBool,
 }
 
-// SAFETY: only the unique BlockRunner accesses block state. Workers access jobs through
-// the Jobs contract, and use only atomics for the completion and lifetime handoffs.
+// SAFETY: Only the unique BlockRunner accesses block state. The live staged token can
+// borrow unpublished jobs exclusively. After publication, access is through the runner's
+// pin and the Jobs contract, with atomic handoffs for completion and lifetime.
 unsafe impl<J: Jobs> Sync for GenerationState<J> {}
 
 struct Shared<J> {
@@ -191,13 +254,42 @@ struct Shared<J> {
     published: AtomicU64,
     workers: Vec<Worker<J>>,
     stop: AtomicBool,
+    publication: AtomicU8,
 }
 
-/// The control-thread owner. Start, admit, reclaim, shut down and drop off the audio thread.
+impl<J> Shared<J> {
+    fn publish(&self, active: *mut GenerationState<J>, epoch: u64) {
+        self.active.store(active, Ordering::Release);
+        self.published.store(epoch, Ordering::Release);
+    }
+}
+
+const PUBLISHING: u8 = 1;
+const PUBLICATION_CLOSED: u8 = 2;
+
+struct Publication<'a>(&'a AtomicU8);
+
+impl<'a> Publication<'a> {
+    fn begin(gate: &'a AtomicU8) -> Option<Self> {
+        gate.compare_exchange(0, PUBLISHING, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()?;
+        Some(Self(gate))
+    }
+}
+
+impl Drop for Publication<'_> {
+    fn drop(&mut self) {
+        // A concurrent shutdown permanently seals the gate, including while it waits.
+        self.0.fetch_and(!PUBLISHING, Ordering::Release);
+    }
+}
+
+/// The control-thread owner. Start, prepare, reclaim, shut down and drop off the audio thread.
 pub struct WorkerPool<J: Jobs> {
     config: PoolConfig,
     id: u64,
-    current: u64,
+    last_registered: u64,
+    staged_limit: Option<NonZeroUsize>,
     shared: Arc<Shared<J>>,
     runner: Option<BlockRunner<J>>,
     admitted: HashMap<Generation, Arc<GenerationState<J>>>,
@@ -210,6 +302,18 @@ pub struct BlockRunner<J: Jobs> {
     assigned: Vec<Option<JobId>>,
     // Fault views must survive a concurrent admit and reclaim. Only the runner owns this copy.
     report: Vec<Progress>,
+    publisher: Option<CallbackPublisher>,
+}
+
+struct CallbackPublisher {
+    pool: u64,
+    last_activated: u64,
+}
+
+impl CallbackPublisher {
+    fn accepts(&self, id: Generation) -> bool {
+        id.pool == self.pool && id.number > self.last_activated
+    }
 }
 
 impl<J: Jobs + 'static> WorkerPool<J> {
@@ -249,16 +353,19 @@ impl<J: Jobs + 'static> WorkerPool<J> {
             published: AtomicU64::new(0),
             workers: filled(config.workers, Worker::new).map_err(allocation_error)?,
             stop: AtomicBool::new(false),
+            publication: AtomicU8::new(0),
         });
         let runner = BlockRunner {
             shared: Arc::clone(&shared),
             assigned: filled(config.workers, || None).map_err(allocation_error)?,
             report: filled(config.max_jobs, || Progress::Waiting).map_err(allocation_error)?,
+            publisher: None,
         };
         let mut pool = Self {
             config,
             id,
-            current: 0,
+            last_registered: 0,
+            staged_limit: None,
             shared,
             runner: Some(runner),
             admitted: HashMap::new(),
@@ -278,8 +385,72 @@ impl<J: Jobs + 'static> WorkerPool<J> {
         self.runner.take()
     }
 
-    /// Publish a prepared schedule and `Jobs` together. Older handles become inactive.
+    /// Opt in to callback publication before taking the runner or registering any generation.
+    /// The limit covers all registered generations, including queued, active, and retired
+    /// generations still awaiting control reclamation.
+    pub fn take_staged_runner(&mut self, max_registered: NonZeroUsize) -> Option<BlockRunner<J>> {
+        if self.last_registered != 0 {
+            return None;
+        }
+        let mut runner = self.runner.take()?;
+        runner.publisher = Some(CallbackPublisher {
+            pool: self.id,
+            last_activated: 0,
+        });
+        self.staged_limit = Some(max_registered);
+        Some(runner)
+    }
+
+    /// Publish a prepared schedule and `Jobs` together in immediate publication mode.
     pub fn admit(&mut self, schedule: Schedule, jobs: J) -> Result<Generation, CapacityError> {
+        if self.staged_limit.is_some() {
+            return Err(CapacityError::PublicationMode);
+        }
+        let admitted = self.register(schedule, jobs, 1)?;
+        let id = admitted.id;
+        let active = Arc::as_ptr(admitted).cast_mut();
+        self.shared.publish(active, id.number);
+        Ok(id)
+    }
+
+    /// Prepare and register off the audio thread. The active generation is unaffected.
+    pub fn stage(
+        &mut self,
+        schedule: Schedule,
+        jobs: J,
+    ) -> Result<StagedGeneration<J>, CapacityError> {
+        let limit = self.staged_limit.ok_or(CapacityError::PublicationMode)?;
+        if self.admitted.len() >= limit.get() {
+            return Err(CapacityError::RegistryFull);
+        }
+        // Even IDs leave room for an odd, strictly newer deactivation epoch.
+        let state = Arc::clone(self.register(schedule, jobs, 2)?);
+        Ok(StagedGeneration {
+            state,
+            accepted: false,
+        })
+    }
+
+    /// Cancel an unused or refused token off-thread and release its registry slot.
+    /// If this pool did not stage it, return the token to its caller.
+    pub fn discard_staged(
+        &mut self,
+        staged: StagedGeneration<J>,
+    ) -> Result<(Schedule, J), StagedGeneration<J>> {
+        let id = staged.id();
+        if id.pool != self.id {
+            return Err(staged);
+        }
+        drop(staged);
+        Ok(self.reclaim(id).expect("cancelled token was registered"))
+    }
+
+    fn register(
+        &mut self,
+        schedule: Schedule,
+        jobs: J,
+        stride: u64,
+    ) -> Result<&Arc<GenerationState<J>>, CapacityError> {
         if schedule.jobs() > self.config.max_jobs {
             return Err(CapacityError::Jobs);
         }
@@ -287,8 +458,8 @@ impl<J: Jobs + 'static> WorkerPool<J> {
             return Err(CapacityError::Dependencies);
         }
         let number = self
-            .current
-            .checked_add(1)
+            .last_registered
+            .checked_add(stride)
             .ok_or(CapacityError::Generations)?;
         let id = Generation {
             pool: self.id,
@@ -308,36 +479,48 @@ impl<J: Jobs + 'static> WorkerPool<J> {
             }),
             schedule,
             jobs: UnsafeCell::new(jobs),
+            cancelled: AtomicBool::new(false),
         });
         self.admitted
             .try_reserve(1)
             .map_err(|_| CapacityError::Allocation)?;
-        let admitted = self.admitted.entry(id).or_insert(admitted);
-        self.current = number;
-        self.shared
-            .active
-            .store(Arc::as_ptr(admitted).cast_mut(), Ordering::Release);
-        self.shared.published.store(number, Ordering::Release);
-        Ok(id)
+        self.last_registered = number;
+        Ok(self.admitted.entry(id).or_insert(admitted))
     }
 
-    /// A current, unknown or already reclaimed generation is never quiescent.
+    /// A cancelled or retired generation is quiescent once all access to its state ends.
     pub fn quiescent(&self, id: Generation) -> bool {
+        let Some(generation) = self.admitted.get(&id) else {
+            return false;
+        };
+        let epoch = if self.staged_limit.is_some() {
+            // After registration, the count can only fall. Once the token's reference
+            // is released, it cannot be recreated.
+            if Arc::strong_count(generation) != 1 {
+                return false;
+            }
+            // A cancelled token was never published and cannot have a pin or worker claim.
+            if generation.cancelled.load(Ordering::Acquire) {
+                return true;
+            }
+            // Acquire the pointer update before the hazard fence on this thread.
+            self.shared.published.load(Ordering::Acquire)
+        } else {
+            self.last_registered
+        };
         // The retirement publication must precede our hazard read in the SC fence order.
         fence(Ordering::SeqCst);
-        self.admitted.get(&id).is_some_and(|generation| {
-            id.number < self.current
-                && !ptr::eq(
-                    self.shared.callback.load(Ordering::Acquire),
-                    generation.as_ref(),
-                )
-                && generation.outstanding.load(Ordering::Acquire) == 0
-                && self
-                    .shared
-                    .workers
-                    .iter()
-                    .all(|worker| worker.acknowledged() > id.number)
-        })
+        id.number < epoch
+            && !ptr::eq(
+                self.shared.callback.load(Ordering::Acquire),
+                generation.as_ref(),
+            )
+            && generation.outstanding.load(Ordering::Acquire) == 0
+            && self
+                .shared
+                .workers
+                .iter()
+                .all(|worker| worker.acknowledged() > id.number)
     }
 
     pub fn reclaim(&mut self, id: Generation) -> Option<(Schedule, J)> {
@@ -355,6 +538,13 @@ impl<J: Jobs + 'static> WorkerPool<J> {
 
 impl<J: Jobs> Drop for WorkerPool<J> {
     fn drop(&mut self) {
+        if self.staged_limit.is_some() {
+            let gate = &self.shared.publication;
+            gate.fetch_or(PUBLICATION_CLOSED, Ordering::AcqRel);
+            while gate.load(Ordering::Acquire) & PUBLISHING != 0 {
+                thread::yield_now();
+            }
+        }
         self.shared.active.store(ptr::null_mut(), Ordering::Release);
         fence(Ordering::SeqCst);
         while !self.shared.callback.load(Ordering::Acquire).is_null() {
@@ -413,6 +603,59 @@ impl<J> Drop for CallbackPin<'_, J> {
 }
 
 impl<J: Jobs> BlockRunner<J> {
+    /// Check publication mode, pool identity, generation order, and the shutdown gate.
+    /// This does not reserve publication or validate the graph revision. To move live
+    /// mixer state after this check, serialize shutdown and any other activation
+    /// through the call to [`Self::activate`].
+    pub fn can_activate(&self, staged: &StagedGeneration<J>) -> bool {
+        self.publisher
+            .as_ref()
+            .is_some_and(|publisher| publisher.accepts(staged.id()))
+            && self.shared.publication.load(Ordering::Acquire) == 0
+    }
+
+    /// Publish a newer token from this pool. The caller validates its graph revision
+    /// first. Refusal returns the exact token for off-thread discard.
+    /// Acceptance consumes the token. The control registry retains the published state.
+    pub fn activate(
+        &mut self,
+        mut staged: StagedGeneration<J>,
+    ) -> Result<Generation, StagedGeneration<J>> {
+        let id = staged.id();
+        let Some(publisher) = &mut self.publisher else {
+            return Err(staged);
+        };
+        if !publisher.accepts(id) {
+            return Err(staged);
+        }
+        let Some(_publication) = Publication::begin(&self.shared.publication) else {
+            return Err(staged);
+        };
+        let active = Arc::as_ptr(&staged.state).cast_mut();
+        // The registry holds the other strong reference: the epoch has never reached
+        // this ID, the token is live, and the gate excludes the owner's registry drop.
+        staged.accepted = true;
+        drop(staged);
+        self.shared.publish(active, id.number);
+        publisher.last_activated = id.number;
+        Ok(id)
+    }
+
+    /// Retire the active generation in callback publication mode, including when
+    /// switching to a renderer that needs no worker state. Repetition is harmless.
+    /// Returns false for an immediate runner or once the owner has closed publication.
+    pub fn deactivate(&mut self) -> bool {
+        let Some(publisher) = &self.publisher else {
+            return false;
+        };
+        let Some(_publication) = Publication::begin(&self.shared.publication) else {
+            return false;
+        };
+        self.shared
+            .publish(ptr::null_mut(), publisher.last_activated + 1);
+        true
+    }
+
     pub fn admitted(&mut self, generation: Generation) -> Option<Admitted<'_, J>> {
         Some(Admitted {
             pin: CallbackPin::new(&self.shared, generation)?,
@@ -458,6 +701,21 @@ impl<J: Jobs> Admitted<'_, J> {
         }
         // SAFETY: Only this guard can begin another block. Completion releases all worker
         // borrows of J, including on the fault path. No shared borrow of this guard can overlap.
+        Some(unsafe { &mut *admitted.jobs.get() })
+    }
+
+    /// Reclaim mutable access after a dropped block and consume its recovery markers.
+    /// The caller resumes with a new input block and never retries the abandoned one.
+    pub(crate) fn recovered_jobs_mut(&mut self) -> Option<&mut J> {
+        let admitted = self.pin.state();
+        // SAFETY: As in jobs_mut, only the unique runner accesses BlockState.
+        let block = unsafe { &mut *admitted.block.get() };
+        if has_late_claim(admitted, block) {
+            return None;
+        }
+        block.late.clear();
+        block.recovery = 0;
+        // SAFETY: Every late claim released its borrow and the guard remains pinned.
         Some(unsafe { &mut *admitted.jobs.get() })
     }
 

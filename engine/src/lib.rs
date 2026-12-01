@@ -127,6 +127,46 @@ impl EngineConfig {
     }
 }
 
+/// Selects the live routed mixer renderer. Existing engine constructors use Serial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MixerRenderMode {
+    #[default]
+    Serial,
+    /// Use a bounded pool for steady routed graphs with parallel destinations.
+    Pool,
+}
+
+/// Creates an engine with an explicit live routed mixer mode, off the audio thread.
+/// Pool startup and mixer admission failures are returned to the caller. Drop both
+/// endpoints off the audio thread: the last endpoint joins the mixer workers.
+pub fn try_engine_with_mixer_mode(
+    config: EngineConfig,
+    state: EngineState,
+    mode: MixerRenderMode,
+) -> Result<(Controller, AudioProcessor), ControlError> {
+    let (pool, runner) = match mode {
+        MixerRenderMode::Serial => (None, None),
+        MixerRenderMode::Pool => {
+            let (pool, runner) = mixer::live::LiveWorkerPool::start(config.rate())?;
+            (Some(pool), Some(runner))
+        }
+    };
+    build_engine(config, state, pool, runner)
+}
+
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn try_engine_with_mixer_pool_for_test(
+    config: EngineConfig,
+    state: EngineState,
+    worker_context: Option<rt_workers::WorkerContext>,
+    job_hook: fn(usize, usize),
+) -> Result<(Controller, AudioProcessor), ControlError> {
+    let (pool, runner) =
+        mixer::live::LiveWorkerPool::start_for_test(config.rate(), worker_context, job_hook)?;
+    build_engine(config, state, Some(pool), Some(runner))
+}
+
 /// Creates the engine: the [`Controller`] for a control thread and the [`AudioProcessor`] for
 /// the audio thread, with no channels. Nothing sounds until a command asks for it.
 pub fn engine(config: EngineConfig) -> (Controller, AudioProcessor) {
@@ -149,6 +189,15 @@ fn try_engine_with(
     config: EngineConfig,
     state: EngineState,
 ) -> Result<(Controller, AudioProcessor), ControlError> {
+    try_engine_with_mixer_mode(config, state, MixerRenderMode::Serial)
+}
+
+fn build_engine(
+    config: EngineConfig,
+    state: EngineState,
+    pool: Option<mixer::live::LiveWorkerPool>,
+    runner: Option<mixer::live::LiveWorkerRunner>,
+) -> Result<(Controller, AudioProcessor), ControlError> {
     let state = state.checked()?;
     let sample_rate = config.rate();
     let (commands, commands_rx) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
@@ -161,7 +210,11 @@ fn try_engine_with(
         Arc::clone(&live),
         state,
     );
-    let graph = controller.try_build_graph()?;
+    controller.workers = pool;
+    let mut graph = controller.try_build_graph()?;
+    if let Some(runner) = runner {
+        graph.start_workers(runner);
+    }
     let timing = (controller.state().bpm, controller.state().time_signature);
     let queues = (commands_rx, trash_tx, recorded_tx);
     let processor = AudioProcessor::new(sample_rate, timing, graph, queues, live);

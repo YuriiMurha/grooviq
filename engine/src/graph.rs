@@ -13,7 +13,9 @@
 use crate::BLOCK;
 use crate::channel::ChannelNode;
 use crate::insert_meter::InsertCapture;
-use crate::mixer::live::{MixTransition, TransitionTicket};
+use crate::mixer::live::{
+    LiveWorkerRunner, MixInstall, MixTransition, TransitionTicket, WorkerRender,
+};
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
@@ -67,6 +69,8 @@ pub(crate) struct Graph {
     /// buffer and the prepared mixer renders the master.
     mix: Option<Box<crate::mixer::live::LiveMix>>,
     mix_transition: Option<Box<MixTransition>>,
+    worker: Option<LiveWorkerRunner>,
+    pub(crate) worker_panicked: bool,
     /// The controller's revision of the mix this graph runs.
     mix_revision: u64,
     /// Which controller build made this graph; fade routes recorded before it retire with it.
@@ -106,6 +110,8 @@ impl Graph {
             node_r: [0.0; BLOCK],
             mix: None,
             mix_transition: None,
+            worker: None,
+            worker_panicked: false,
             mix_revision: 0,
             epoch: 0,
         }
@@ -133,19 +139,72 @@ impl Graph {
         self.mix_revision
     }
 
+    pub(crate) fn start_workers(&mut self, mut worker: LiveWorkerRunner) {
+        let mut none = None;
+        worker.publish(self.mix.as_mut().map_or(&mut none, |mix| &mut mix.staged));
+        self.worker = Some(worker);
+    }
+
+    pub(crate) fn hand_workers_to(&mut self, next: &mut Self) -> bool {
+        if next.worker.is_some() || !self.accepts_worker_mix(next.mix.as_deref()) {
+            return false;
+        }
+        if let Some(worker) = self.worker.take() {
+            next.start_workers(worker);
+        }
+        true
+    }
+
+    fn accepts_worker_mix(&self, mix: Option<&crate::mixer::live::LiveMix>) -> bool {
+        let token = mix.and_then(|mix| mix.staged.as_ref());
+        match &self.worker {
+            Some(worker) => worker.accepts(token),
+            None => token.is_none(),
+        }
+    }
+
+    pub(crate) fn worker_holds_mix(&self) -> bool {
+        self.mix.as_ref().is_some_and(|mix| !mix.kernel.available())
+    }
+
+    pub(crate) fn recover_workers(&mut self) {
+        if self.worker_holds_mix() {
+            self.worker_panicked = self
+                .worker
+                .as_mut()
+                .unwrap()
+                .recover(self.mix.as_mut().unwrap());
+        }
+    }
+
+    pub(crate) fn mix_waits_for_worker(&self, install: &MixInstall) -> bool {
+        self.mix_installable(install) && self.worker_holds_mix()
+    }
+
+    pub(crate) fn sources_wait_for_worker(
+        &self,
+        transaction: &crate::command::SourceTransaction,
+    ) -> bool {
+        self.has_fade_room(transaction.removes.len())
+            && self.sources_admissible(transaction)
+            && self.worker_holds_mix()
+    }
+
     /// Installs a prepared mix at this block boundary if it was prepared for this graph's
     /// generation (rate) and the revision it replaces is the one running; otherwise it is
     /// refused and stays in `install`. Surviving devices move into the new mix first. The
     /// leaving mix ends up in `install` either way, to retire off-thread. Real-time safe:
     /// boxes and devices are swapped, nothing is allocated or freed.
     pub(crate) fn install_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
-        if self.mix_installable(install) {
+        if self.mix_installable(install) && !self.worker_holds_mix() {
             self.apply_mix(install, at);
         }
     }
 
     fn mix_installable(&self, install: &crate::mixer::live::MixInstall) -> bool {
-        install.generation == self.generation && install.base == self.mix_revision
+        install.generation == self.generation
+            && install.base == self.mix_revision
+            && self.accepts_worker_mix(install.live.as_deref())
     }
 
     fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
@@ -156,6 +215,15 @@ impl Graph {
                 std::mem::swap(&mut owner.outgoing, &mut self.mix);
                 std::mem::swap(&mut self.mix_transition, &mut install.transition);
             }
+        }
+        if let Some(worker) = &mut self.worker {
+            let mut none = None;
+            worker.publish(
+                install
+                    .live
+                    .as_mut()
+                    .map_or(&mut none, |mix| &mut mix.staged),
+            );
         }
         std::mem::swap(&mut self.mix, &mut install.live);
         self.mix_revision = install.revision;
@@ -185,10 +253,14 @@ impl Graph {
     }
 
     pub(crate) fn mixer_kernel(&self) -> Option<&crate::mixer::PreparedMixer> {
-        Some(&self.mix.as_ref()?.kernel)
+        let mix = self.mix.as_ref()?;
+        mix.kernel.available().then(|| &*mix.kernel)
     }
 
     pub(crate) fn take_faulted_mix(&mut self) -> Option<Box<crate::mixer::live::LiveMix>> {
+        if let Some(worker) = &mut self.worker {
+            worker.publish(&mut None);
+        }
         self.mix.take()
     }
 
@@ -221,7 +293,9 @@ impl Graph {
         for channel in &mut self.channels {
             channel.choke_all();
         }
-        if let Some(mix) = &mut self.mix {
+        if let Some(mix) = &mut self.mix
+            && mix.kernel.available()
+        {
             mix.kernel.reset();
         }
     }
@@ -683,6 +757,8 @@ impl Graph {
             host,
             mix,
             mix_transition,
+            worker,
+            worker_panicked,
             ..
         } = self;
         let Some(mix) = mix.as_mut() else {
@@ -739,7 +815,26 @@ impl Graph {
                 }
             }
         }
+        if !mix.kernel.available() {
+            l.fill(0.0);
+            r.fill(0.0);
+            return (silenced, false);
+        }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
+        if insert.is_none()
+            && mix_transition.is_none()
+            && let Some(worker) = worker.as_mut().filter(|worker| worker.active())
+        {
+            return match worker.render(mix, &transport, l, r) {
+                WorkerRender::Complete(report) => (silenced + report.silenced, true),
+                failure => {
+                    *worker_panicked = matches!(failure, WorkerRender::DevicePanic);
+                    l.fill(0.0);
+                    r.fill(0.0);
+                    (silenced, false)
+                }
+            };
+        }
         match mix.kernel.render_pulled_with_transition(
             &transport,
             &mix.sources,

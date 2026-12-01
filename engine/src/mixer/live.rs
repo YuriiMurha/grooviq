@@ -10,6 +10,8 @@
 use super::compile::{ROUTING_BYTES_PER_ITEM, admit};
 use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
+use super::runtime::worker_jobs::{KernelSlot, LiveStaged};
+pub(crate) use super::runtime::worker_jobs::{LiveWorkerPool, LiveWorkerRunner, WorkerRender};
 use super::runtime::{
     BYPASS_TABLE_BYTES, PATH_TABLE_BYTES, RouteFade, RouteMove, STEREO_FRAME_BYTES,
     TRACK_TABLE_BYTES,
@@ -352,9 +354,10 @@ fn construct(device: &InsertDevice, rate: f32) -> Result<Box<dyn Device>, Contro
 /// The routed kernel, pulled inputs and their shared memory charge. The charge is last
 /// so Rust drops it after the allocations. The callback only moves this owning box.
 pub(crate) struct LiveMix {
-    pub(crate) kernel: PreparedMixer,
+    pub(crate) kernel: KernelSlot,
     pub(crate) sources: SourceBuffers,
-    _charge: Reservation,
+    pub(crate) staged: Option<LiveStaged>,
+    pub(super) charge: Option<Reservation>,
 }
 
 /// A single former slot in an otherwise unchanged equal-arrival graph.
@@ -711,11 +714,22 @@ fn union_order(
 /// instance in `aliases` (`SourceId::Instance`) on the given track: a channel that is removed
 /// keeps that route while it fades, whatever later happens to its ID. `LegacyDirect`
 /// prepares nothing.
+#[cfg(test)]
 pub(crate) fn prepare(
     setup: &MixSetup,
     rate: f32,
     aliases: impl Iterator<Item = (u64, MixerTrackId)> + Clone,
     memory: &MixerMemory,
+) -> Result<Option<Box<LiveMix>>, ControlError> {
+    prepare_with_workers(setup, rate, aliases, memory, None)
+}
+
+pub(crate) fn prepare_with_workers(
+    setup: &MixSetup,
+    rate: f32,
+    aliases: impl Iterator<Item = (u64, MixerTrackId)> + Clone,
+    memory: &MixerMemory,
+    workers: Option<&mut LiveWorkerPool>,
 ) -> Result<Option<Box<LiveMix>>, ControlError> {
     let empty = MixerControls::default();
     let (mix, controls) = match setup {
@@ -748,8 +762,8 @@ pub(crate) fn prepare(
             InsertIdentity { kind, seed: d.seed },
         ));
     }
-    let kernel = PreparedMixer::prepare_compensated_with_controls(
-        compiled,
+    let kernel = PreparedMixer::prepare_live(
+        &compiled,
         bindings,
         &mix.gains,
         controls,
@@ -772,12 +786,18 @@ pub(crate) fn prepare(
             .map_err(|_| ControlError::Rejected)?,
         size_of::<LiveMix>() as u64,
     ])?;
-    drop((mixer, devices));
+    let staged = if let Some(workers) = workers {
+        workers.stage(&kernel, &compiled, memory)?
+    } else {
+        None
+    };
+    drop((mixer, devices, compiled));
     charge.shrink(retained);
     Ok(Some(Box::new(LiveMix {
-        kernel,
+        kernel: KernelSlot(Some(kernel)),
         sources,
-        _charge: charge,
+        staged,
+        charge: Some(charge),
     })))
 }
 
