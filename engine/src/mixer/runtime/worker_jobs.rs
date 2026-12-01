@@ -15,8 +15,8 @@ use std::cell::UnsafeCell;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice::{from_raw_parts, from_raw_parts_mut};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 enum BindError {
@@ -255,6 +255,8 @@ const FAILED: u8 = 3;
 
 struct JobResult {
     status: AtomicU8,
+    // One plus the execution slot. Zero means the job has not returned.
+    slot: AtomicUsize,
     // Dropped with the generation, off the worker, even if a custom payload's Drop panics.
     panic: UnsafeCell<Option<Box<dyn Any + Send>>>,
 }
@@ -267,6 +269,8 @@ struct MixerJobs {
     extra_scratch: Vec<f32>,
     slots: usize,
     results: Vec<JobResult>,
+    // Offline tests can hold a callback job until an independent worker job returns.
+    rendezvous: Option<(usize, usize)>,
 }
 
 impl MixerJobs {
@@ -316,6 +320,7 @@ impl MixerJobs {
         extra_scratch.resize(extra, 0.0);
         results.resize_with(kernel.nodes.len(), || JobResult {
             status: AtomicU8::new(PENDING),
+            slot: AtomicUsize::new(0),
             panic: UnsafeCell::new(None),
         });
         Ok(Self {
@@ -326,6 +331,7 @@ impl MixerJobs {
             extra_scratch,
             slots,
             results,
+            rendezvous: None,
         })
     }
 
@@ -339,11 +345,32 @@ impl MixerJobs {
         self.transport = Some(*transport);
         for result in &mut self.results {
             *result.status.get_mut() = PENDING;
+            *result.slot.get_mut() = 0;
         }
         self.views = Some(BlockViews::bind(
             self.kernel.get_mut(),
             self.extra_scratch.as_mut_ptr(),
         ));
+    }
+
+    fn wait_for_test_worker(&self, job: usize, slot: WorkerSlot) -> bool {
+        let Some((callback, worker)) = self.rendezvous.filter(|&(callback, _)| callback == job)
+        else {
+            return true;
+        };
+        debug_assert_ne!(callback, worker);
+        if slot != 0 {
+            return false;
+        }
+        let start = Instant::now();
+        let result = &self.results[worker];
+        while result.status.load(Ordering::Acquire) == PENDING {
+            if start.elapsed() >= Duration::from_secs(3) {
+                return false;
+            }
+            std::hint::spin_loop();
+        }
+        result.slot.load(Ordering::Relaxed) > 1
     }
 
     fn silenced(&self) -> Option<u32> {
@@ -399,6 +426,7 @@ unsafe impl Jobs for MixerJobs {
                 FAILED
             }
         };
+        result.slot.store(slot + 1, Ordering::Relaxed);
         result.status.store(status, Ordering::Release);
     }
 }
@@ -496,6 +524,9 @@ impl BlockViews {
         // SAFETY: Exactly one active claim per slot and the prepared scratch has a full
         // serial scratch span per slot, including optional dry history work space.
         let scratch = unsafe { from_raw_parts_mut(self.scratch_ptr(slot), self.scratch_len) };
+        if !jobs.wait_for_test_worker(job, slot) {
+            return FAILED;
+        }
         let transport = jobs.transport.as_ref().unwrap();
         let render = DestinationRender {
             transport,

@@ -214,10 +214,33 @@ fn sources(input: &[[[f32; FRAMES]; 2]; 3], n: usize) -> [SourceBlock<'_>; 3] {
     })
 }
 
+const RENDEZVOUS_BUDGET: Duration = Duration::from_secs(5);
+
+fn witnessed_pool(kernel: PreparedMixer, compiled: &CompiledMixer) -> OfflineMixer {
+    assert_eq!(compiled.levels[0], [A, B]);
+    let mut pool = OfflineMixer::prepare(kernel, compiled, config(), LIMIT).unwrap();
+    let mut pin = pool.runner.admitted(pool.generation).unwrap();
+    let jobs = pin.jobs_mut().unwrap();
+    let kernel = jobs.kernel.get_mut();
+    let a = kernel.track_index(A).unwrap() as usize;
+    let b = kernel.track_index(B).unwrap() as usize;
+    jobs.rendezvous = Some((a, b));
+    drop(pin);
+    pool
+}
+
+fn assert_worker_pair(pool: &mut OfflineMixer) {
+    let mut pin = pool.runner.admitted(pool.generation).unwrap();
+    let jobs = pin.jobs_mut().expect("a worker still owns a claim");
+    let (a, b) = jobs.rendezvous.unwrap();
+    assert_eq!(*jobs.results[a].slot.get_mut(), 1, "A ran on the callback");
+    assert!(*jobs.results[b].slot.get_mut() > 1, "B ran on a worker");
+}
+
 #[test]
 fn pool_matches_serial_pcm_reports_and_meters() {
     let (compiled, kernel) = fixture(false, None);
-    let mut pool = OfflineMixer::prepare(kernel, &compiled, config(), LIMIT).unwrap();
+    let mut pool = witnessed_pool(kernel, &compiled);
     let (_, mut serial) = fixture(false, None);
     assert_eq!(serial.master_latency_frames(), Some(3));
     let mut saw_signal = false;
@@ -233,7 +256,7 @@ fn pool_matches_serial_pcm_reports_and_meters() {
             pool.edit(|edit| edit.transfer_to(&mut next_pool, &[LATENT, KEYED]))
                 .unwrap()
                 .unwrap();
-            pool = OfflineMixer::prepare(next_pool, &compiled, config(), LIMIT).unwrap();
+            pool = witnessed_pool(next_pool, &compiled);
         }
         let mut input = input(frame);
         if block == 6 {
@@ -266,10 +289,13 @@ fn pool_matches_serial_pcm_reports_and_meters() {
                 &mut actual_l,
                 &mut actual_r,
                 Mode::Pool,
-                BUDGET,
+                RENDEZVOUS_BUDGET,
             )
             .unwrap()
         };
+        if n != 0 && block != 5 {
+            assert_worker_pair(&mut pool);
+        }
         assert_eq!(actual, expected);
         assert_eq!(actual.silenced, u32::from(block == 6));
         assert_eq!(actual_l.map(f32::to_bits), expected_l.map(f32::to_bits));
@@ -365,7 +391,7 @@ fn unpublished_tap_from_previous_block_cannot_feed_a_successor() {
 #[test]
 fn panic_releases_claim_and_withholds_master_and_meters() {
     let (compiled, kernel) = fixture(false, Some(FRAMES as u64));
-    let mut pool = OfflineMixer::prepare(kernel, &compiled, config(), LIMIT).unwrap();
+    let mut pool = witnessed_pool(kernel, &compiled);
     let input = input(0);
     let source = sources(&input, FRAMES);
     let (mut l, mut r) = ([0.0; FRAMES], [0.0; FRAMES]);
@@ -375,16 +401,24 @@ fn panic_releases_claim_and_withholds_master_and_meters() {
         &mut l,
         &mut r,
         Mode::Pool,
-        BUDGET,
+        RENDEZVOUS_BUDGET,
     )
     .unwrap();
     l.fill(99.0);
     r.fill(99.0);
     let fault = transport(FRAMES as u64, FRAMES);
     assert_eq!(
-        pool.render(&fault, &source, &mut l, &mut r, Mode::Pool, BUDGET),
+        pool.render(
+            &fault,
+            &source,
+            &mut l,
+            &mut r,
+            Mode::Pool,
+            RENDEZVOUS_BUDGET
+        ),
         Err(BlockError::JobFailed)
     );
+    assert_worker_pair(&mut pool);
     assert_eq!((l, r), ([99.0; FRAMES], [99.0; FRAMES]));
     assert_eq!(pool.peak(C), None);
     {
@@ -407,7 +441,14 @@ fn panic_releases_claim_and_withholds_master_and_meters() {
     assert_eq!((l, r), ([99.0; FRAMES], [99.0; FRAMES]));
     assert!(pool.edit(|_| ()).is_none());
     assert_eq!(
-        pool.render(&fault, &source, &mut l, &mut r, Mode::Pool, BUDGET),
+        pool.render(
+            &fault,
+            &source,
+            &mut l,
+            &mut r,
+            Mode::Pool,
+            RENDEZVOUS_BUDGET
+        ),
         Err(BlockError::Poisoned)
     );
 }
