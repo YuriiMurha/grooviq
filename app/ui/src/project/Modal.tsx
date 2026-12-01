@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 
 const FOCUSABLE =
   "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
@@ -75,6 +75,19 @@ export function Modal({ title, onDismiss, children }: Props) {
     }
   };
 
+  const onNativeClose = (event: SyntheticEvent<HTMLDialogElement>) => {
+    const dialog = event.currentTarget;
+    // Cleanup removes the entry before closing. A queued close also cannot re-close an open panel.
+    if (event.target !== dialog || dialog.open || !dialog.isConnected
+      || !openModals.some((entry) => entry.dialog === dialog)) return;
+    if (onDismiss) {
+      onDismiss();
+    } else {
+      dialog.showModal();
+      focusFirst(dialog);
+    }
+  };
+
   return (
     <dialog
       ref={box}
@@ -83,7 +96,14 @@ export function Modal({ title, onDismiss, children }: Props) {
       aria-modal="true"
       aria-labelledby={titleId}
       onKeyDown={onKeyDown}
-      onCancel={(event) => event.preventDefault()}
+      onCancel={(event) => {
+        // A non-cancelable native request is recovered by the close handler.
+        if (event.cancelable) {
+          event.preventDefault();
+          onDismiss?.();
+        }
+      }}
+      onClose={onNativeClose}
     >
       <h2 id={titleId}>{title}</h2>
       {children}

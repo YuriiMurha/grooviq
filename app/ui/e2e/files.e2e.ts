@@ -262,6 +262,15 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
     expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
   });
 
+  test("native closure dismisses the optional prompt through Cancel", async ({ app, mock }) => {
+    await makeDirty(mock, app);
+    await mock.eval("(m) => m.requestClose()");
+    const dialog = app.getByRole("dialog", { name: "Save changes?" });
+    await dialog.evaluate((node: HTMLDialogElement) => node.close());
+    await expect(app.locator("dialog.modal")).toHaveCount(0);
+    expect(await mock.eval<number>("(m) => m.state.exitCount")).toBe(0);
+  });
+
   test("closing the top prompt leaves the project inert until the last modal closes", async ({ app, mock }) => {
     await makeDirty(mock, app);
     const mute = app.locator('button[aria-label="Mute Kick"]');
@@ -320,6 +329,32 @@ test.describe("recovery (check 8, the UI's part)", () => {
       ...kitSeed,
       recovery: { savedAt: 1_794_860_000, original: "/qa/projects/Beat.grooviq", project: project(KIT, { 1: [0, 4], 2: [8] }) },
     },
+  });
+
+  test("Escape from body focus leaves mandatory Restore modal and Mute inert", async ({ app, mock }) => {
+    const dialog = app.getByRole("dialog", { name: "Restore your project?" });
+    await expect(dialog).toBeVisible();
+    await app.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(await app.evaluate(() => document.activeElement === document.body)).toBe(true);
+
+    await app.keyboard.press("Escape");
+    await app.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((node) => node.matches(":modal"))).toBe(true);
+
+    const mute = app.locator('button[aria-label="Mute Kick"]');
+    const bounds = await mute.boundingBox();
+    if (!bounds) throw new Error("Mute Kick is outside the viewport");
+    const before = (await mock.view()).channels[0].mute;
+    await app.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    expect((await mock.view()).channels[0].mute).toBe(before);
+  });
+
+  test("native closure reopens and focuses mandatory Restore", async ({ app }) => {
+    const dialog = app.getByRole("dialog", { name: "Restore your project?" });
+    await dialog.evaluate((node: HTMLDialogElement) => node.close());
+    await expect(dialog.getByRole("button", { name: "Restore", exact: true })).toBeFocused();
+    expect(await dialog.evaluate((node) => node.matches(":modal"))).toBe(true);
   });
 
   test("Restore opens the autosave unsaved; Save writes the original file", async ({ app, mock }, info) => {
