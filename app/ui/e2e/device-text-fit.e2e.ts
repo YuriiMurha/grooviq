@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { FILTER_BP, FILTER_LP24 } from "../src/devices/synth/waveShapes";
 import { contrastRatio } from "../src/theme/contrast";
 import { expect, presetValues, project, test } from "./fixture";
@@ -408,7 +408,43 @@ async function measure(dialog: Locator, state: string, findings: Set<string>) {
   }
 }
 
-async function measureExtremes(dialog: Locator, state: string, findings: Set<string>) {
+type FitEdit = { kind?: string; channel?: number; param?: string; value?: number };
+type FitView = { channels?: { id: number; sampler?: Record<string, number>; synth?: Record<string, number> }[] };
+type FitJournal = {
+  events: { at: number; entry: unknown }[];
+  rendered: Record<string, { target: string; value: string | null }>;
+};
+type FitWindow = Window & {
+  __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { edit?: FitEdit }, options?: unknown) => Promise<unknown> };
+  __grooviqMock: { view: () => FitView };
+  __fitJournal?: FitJournal;
+};
+
+const fitFields: readonly string[] = ["sustain", "vel_amp", "filter_keytrack"];
+
+async function reportFitJournal(app: Page, info: TestInfo) {
+  try {
+    const evidence = await app.evaluate((fields) => {
+      const injected = window as unknown as FitWindow;
+      if (!injected.__fitJournal) return undefined;
+      const stored = injected.__grooviqMock?.view().channels?.map(({ id, sampler, synth }) => ({
+        id,
+        values: Object.fromEntries(fields.map((param) => [
+          param, (param === "filter_keytrack" ? synth : sampler)?.[param],
+        ])),
+      }));
+      return { ...injected.__fitJournal, stored };
+    }, fitFields);
+    if (!evidence) return;
+    const body = JSON.stringify(evidence);
+    console.log("DEVICE_EXTREMA " + body);
+    await info.attach("device-extrema", { body, contentType: "application/json" });
+  } catch {
+    // A closed page or unavailable attachment must leave the assertion failure intact.
+  }
+}
+
+async function measureExtremes(dialog: Locator, state: string, findings: Set<string>, observe = false) {
   await measure(dialog, state, findings);
   // All segmented labels are already present. Batch independent controls' key events to avoid
   // one Playwright round trip per knob. The DOM values confirm that the handlers took effect.
@@ -416,13 +452,64 @@ async function measureExtremes(dialog: Locator, state: string, findings: Set<str
   expect(await knobs.count()).toBeGreaterThan(0);
   for (const key of ["Home", "End"]) {
     const target = key === "Home" ? "aria-valuemin" : "aria-valuemax";
-    await knobs.evaluateAll((elements, key) => {
-      for (const element of elements) element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    }, key);
-    await expect.poll(() => knobs.evaluateAll((elements, target) => elements.filter((element) => {
-      const value = Number(element.getAttribute("aria-valuenow"));
-      return Math.abs(value - Number(element.getAttribute(target))) > 0.0001;
-    }).map((element) => element.getAttribute("data-param")), target)).toEqual([]);
+    await knobs.evaluateAll((elements, { key, observe, fields }) => {
+      const injected = window as unknown as FitWindow;
+      if (observe && !injected.__fitJournal && injected.__TAURI_INTERNALS__) {
+        const journal: FitJournal = { events: [], rendered: {} };
+        injected.__fitJournal = journal;
+        const shell = injected.__TAURI_INTERNALS__;
+        const invoke = shell.invoke;
+        const record = (entry: unknown) => {
+          if (journal.events.length < 100) journal.events.push({ at: performance.now(), entry });
+        };
+        shell.invoke = function (this: unknown, ...args) {
+          // Keep the receiver, arguments and exact promise used by the app.
+          const result = invoke.apply(this, args);
+          try {
+            const [cmd, payload] = args;
+            const edit = cmd === "project_edit" ? payload?.edit : undefined;
+            if (edit?.kind === "setInstrumentParam" && edit.param && fields.includes(edit.param)) {
+              const { channel, param, value } = edit;
+              record({ kind: "invoke", channel, param, value });
+              void result.then((reply) => {
+                const entry = (reply as FitView | undefined)?.channels?.find(({ id }) => id === channel);
+                const stored = (param === "filter_keytrack" ? entry?.synth : entry?.sampler)?.[param];
+                record({ kind: "reply", channel, param, value, stored });
+              }, (error) => {
+                record({ kind: "refused", channel, param, value, message: String(error).slice(0, 180) });
+              }).catch(() => { /* The observer's own rejection must stay detached. */ });
+            }
+          } catch {
+            // Observation must never replace a successful invoke with an exception.
+          }
+          return result;
+        };
+      }
+      const events = observe ? injected.__fitJournal?.events : undefined;
+      for (const element of elements) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        const param = events && element.getAttribute("data-param");
+        const watched = param && fields.includes(param);
+        const before = watched ? element.getAttribute("aria-valuenow") : null;
+        const connectedBefore = watched && element.isConnected;
+        element.dispatchEvent(event);
+        if (watched && events.length < 100) {
+          events.push({
+            at: performance.now(),
+            entry: { kind: "dispatch", key, param, before, connectedBefore, connectedAfter: element.isConnected, handled: event.defaultPrevented },
+          });
+        }
+      }
+    }, { key, observe, fields: fitFields });
+    await expect.poll(() => knobs.evaluateAll((elements, { target, observe, fields }) => {
+      const rendered = observe ? (window as unknown as FitWindow).__fitJournal?.rendered : undefined;
+      return elements.filter((element) => {
+        const value = element.getAttribute("aria-valuenow");
+        const param = rendered && element.getAttribute("data-param");
+        if (param && fields.includes(param)) rendered[param] = { target, value };
+        return Math.abs(Number(value) - Number(element.getAttribute(target))) > 0.0001;
+      }).map((element) => element.getAttribute("data-param"));
+    }, { target, observe, fields: fitFields })).toEqual([]);
     await measure(dialog, state, findings);
   }
 
@@ -485,36 +572,40 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
   test.describe(`${viewport.width}×${viewport.height}`, () => {
     test.use({ viewport });
 
-    test("sampler and synth editor text fits", async ({ app }) => {
-      const findings = new Set<string>();
-      const loaded = await openEditor(app, "Percussion sampler");
-      await expect(loaded.getByRole("img", { name: "Percussion waveform" })).toBeVisible();
-      await expect(loaded.locator(".sample-name")).toHaveText(sampleName);
-      await loaded.getByText("File details", { exact: true }).click();
-      await expect(loaded.locator("dd").first()).toBeVisible();
-      await measure(loaded, "sampler / file details", findings);
-      await loaded.getByText("File details", { exact: true }).click();
-      await measureExtremes(loaded, "sampler / loaded", findings);
-      await loaded.getByRole("button", { name: "Close the Percussion sampler" }).click();
-
-      const missing = await openEditor(app, "Missing sampler");
-      await expect(missing.getByRole("button", { name: "Relink Missing" })).toBeVisible();
-      await measureExtremes(missing, "sampler / missing file", findings);
-      await missing.getByRole("button", { name: "Close the Missing sampler" }).click();
-
-      const synth = await openEditor(app, "Bass synth");
-      const status = synth.locator(".synth-output-status");
-      await app.keyboard.down("z");
+    test("sampler and synth editor text fits", async ({ app }, info) => {
       try {
-        await expect(status).toContainText("1 voice");
-        await measureExtremes(synth, "synth / live Output", findings);
-      } finally {
-        await app.keyboard.up("z");
-      }
-      await expect(status).toContainText("0 voices");
-      await measure(synth, "synth / idle Output", findings);
+        const findings = new Set<string>();
+        const loaded = await openEditor(app, "Percussion sampler");
+        await expect(loaded.getByRole("img", { name: "Percussion waveform" })).toBeVisible();
+        await expect(loaded.locator(".sample-name")).toHaveText(sampleName);
+        await loaded.getByText("File details", { exact: true }).click();
+        await expect(loaded.locator("dd").first()).toBeVisible();
+        await measure(loaded, "sampler / file details", findings);
+        await loaded.getByText("File details", { exact: true }).click();
+        await measureExtremes(loaded, "sampler / loaded", findings);
+        await loaded.getByRole("button", { name: "Close the Percussion sampler" }).click();
 
-      expect(findings.size, `Device text visibility at ${viewport.width}×${viewport.height}:\n${[...findings].join("\n")}`).toBe(0);
+        const missing = await openEditor(app, "Missing sampler");
+        await expect(missing.getByRole("button", { name: "Relink Missing" })).toBeVisible();
+        await measureExtremes(missing, "sampler / missing file", findings, true);
+        await missing.getByRole("button", { name: "Close the Missing sampler" }).click();
+
+        const synth = await openEditor(app, "Bass synth");
+        const status = synth.locator(".synth-output-status");
+        await app.keyboard.down("z");
+        try {
+          await expect(status).toContainText("1 voice");
+          await measureExtremes(synth, "synth / live Output", findings, true);
+        } finally {
+          await app.keyboard.up("z");
+        }
+        await expect(status).toContainText("0 voices");
+        await measure(synth, "synth / idle Output", findings);
+
+        expect(findings.size, `Device text visibility at ${viewport.width}×${viewport.height}:\n${[...findings].join("\n")}`).toBe(0);
+      } finally {
+        await reportFitJournal(app, info);
+      }
     });
 
     for (const { mode, type, cutoff } of [
