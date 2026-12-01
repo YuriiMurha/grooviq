@@ -284,6 +284,226 @@ fn sound(s: &Session) -> Vec<f32> {
         64,
     )
 }
+
+#[test]
+fn audio_asset_metadata_decoder_requires_explicit_nullable_fields() {
+    use grooviq_project::arrangement_edit::parse_batch;
+
+    assert!(parse_batch(r#"[{"kind":"setLoop","region":null}]"#).is_ok());
+    assert!(
+        parse_batch(r#"[{"kind":"setLoop"}]"#)
+            .unwrap_err()
+            .contains("missing field `region`")
+    );
+
+    let clear = r#"[{"asset":7,"originalTempo":null,"originalKey":null,"kind":"setAudioAsset"}]"#;
+    let decoded = parse_batch(clear).unwrap();
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap(),
+        serde_json::from_str::<serde_json::Value>(clear).unwrap()
+    );
+
+    for (json, missing) in [
+        (
+            r#"[{"kind":"setAudioAsset","asset":7,"originalKey":null}]"#,
+            "originalTempo",
+        ),
+        (
+            r#"[{"kind":"setAudioAsset","asset":7,"originalTempo":null}]"#,
+            "originalKey",
+        ),
+        (
+            r#"[{"kind":"setAudioAsset","originalTempo":null,"originalKey":null}]"#,
+            "asset",
+        ),
+    ] {
+        let error = parse_batch(json).unwrap_err();
+        assert!(
+            error.contains(&format!("missing field `{missing}`")),
+            "{error}"
+        );
+    }
+
+    for json in [
+        r#"[{"kind":"setAudioAsset","asset":7,"originalTempo":"123","originalKey":null}]"#,
+        r#"[{"kind":"setAudioAsset","asset":7,"originalTempo":123,"originalKey":{"root":3}}]"#,
+        r#"[{"kind":"setAudioAsset","asset":7,"originalTempo":123,"originalKey":[3,"minor"]}]"#,
+        r#"[{"kind":"setAudioAsset","asset":-1,"originalTempo":null,"originalKey":null}]"#,
+    ] {
+        assert!(parse_batch(json).is_err(), "{json}");
+    }
+}
+
+#[test]
+fn audio_asset_metadata_roundtrips_through_history_and_files_without_changing_media() {
+    use grooviq_project::arrangement_edit::{HistoryEffect, parse_batch};
+    use serde_json::json;
+
+    let (mut s, assets, _, _) = rig(1 << 20);
+    let track = s.project().arrangement.tracks[0].id;
+    let (intent, prepared) = prepare(&mut s, &assets, import(track), file(4800));
+    let imported = s.publish_media(&intent, prepared, Instant::now()).unwrap();
+    let asset = imported.created_ids[0];
+    s.set_play_mode(PlayMode::Song, Instant::now()).unwrap();
+    let pcm = sound(&s);
+    assert!(pcm.iter().any(|sample| *sample != 0.0));
+    let (decoded, peaks) = s.waveform_source(imported.state.generation, asset).unwrap();
+    let peaks = peaks.unwrap();
+    let budget = s.media_budget();
+    let used = budget.used();
+    let assert_media_unchanged = |s: &Session| {
+        assert_eq!(sound(s), pcm);
+        let (current, current_peaks) = s.waveform_source(imported.state.generation, asset).unwrap();
+        assert!(Arc::ptr_eq(&decoded, &current));
+        assert!(Arc::ptr_eq(&peaks, &current_peaks.unwrap()));
+        assert_eq!(budget.used(), used);
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = Vec::new();
+
+    for (name, original_tempo, original_key) in [
+        (
+            "set.grooviq",
+            Some(20.0),
+            Some(ProjectKey {
+                root: 11,
+                scale: "minor".into(),
+            }),
+        ),
+        ("clear-key.grooviq", Some(400.0), None),
+        ("clear-both.grooviq", None, None),
+    ] {
+        let before = s.project().clone();
+        let stamp = s.arrangement_view();
+        let steps = s.history_usage().0;
+        let mut expected = before.clone();
+        expected.arrangement.audio_assets[0].original_tempo = original_tempo;
+        expected.arrangement.audio_assets[0].original_key = original_key.clone();
+        let ops = parse_batch(
+            &json!([{
+                "kind": "setAudioAsset",
+                "asset": asset,
+                "originalTempo": original_tempo,
+                "originalKey": original_key,
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let ack = s
+            .edit_arrangement(
+                stamp.generation,
+                stamp.revision,
+                ops.clone(),
+                Instant::now(),
+            )
+            .unwrap();
+        assert!(ack.changed);
+        assert!(ack.created_ids.is_empty());
+        assert_eq!(ack.state.next_id, stamp.next_id);
+        assert_eq!(ack.state.revision, stamp.revision + 1);
+        assert_eq!(s.project(), &expected);
+        assert_eq!(s.history_usage().0, steps + 1);
+        assert_media_unchanged(&s);
+
+        let usage = s.history_usage();
+        let noop = s
+            .edit_arrangement(
+                ack.state.generation,
+                ack.state.revision,
+                ops,
+                Instant::now(),
+            )
+            .unwrap();
+        assert!(!noop.changed);
+        assert!(noop.created_ids.is_empty());
+        assert_eq!(noop.state.revision, ack.state.revision);
+        assert_eq!(s.history_usage(), usage);
+
+        for (undo, project) in [(true, &before), (false, &expected)] {
+            let stamp = s.arrangement_view();
+            let history = s
+                .step_project_history(stamp.generation, stamp.revision, undo, Instant::now())
+                .unwrap();
+            assert!(matches!(history.effect, HistoryEffect::Arrangement));
+            assert_eq!(s.project(), project);
+            assert_eq!(s.history_usage().0, steps + 1);
+            assert_media_unchanged(&s);
+        }
+
+        let path = dir.path().join(name);
+        let job = s.begin_save(Some(&path)).unwrap();
+        s.end_save(&job, job.write(&dir.path().join("backups")))
+            .unwrap();
+        saved.push((path, expected.arrangement));
+    }
+
+    for (path, mut expected) in saved {
+        // The writer adds the archive entry to its copy of the imported sample reference.
+        expected.audio_assets[0].sample.file = Some("samples/1-generated.wav".into());
+        let loaded = load_budgeted(&path, &budget).unwrap();
+        assert_eq!(loaded.project.arrangement, expected);
+        assert_eq!(*loaded.samples[&asset].bytes, wav(4800));
+        let decoded = decode_samples_budgeted_checked(&loaded, &budget).unwrap();
+        s.open(&path, loaded, decoded).unwrap();
+        assert_eq!(s.project().arrangement, expected);
+        assert_eq!(sound(&s), pcm);
+    }
+}
+
+#[test]
+fn audio_asset_metadata_refuses_invalid_batches_atomically() {
+    use grooviq_project::arrangement_edit::parse_batch;
+    use serde_json::{Value, json};
+
+    let (mut s, assets, _, _) = rig(1 << 20);
+    let track = s.project().arrangement.tracks[0].id;
+    let (intent, prepared) = prepare(&mut s, &assets, import(track), file(4800));
+    let imported = s.publish_media(&intent, prepared, Instant::now()).unwrap();
+    let asset = imported.created_ids[0];
+    let before = s.project().clone();
+    let history = s.history_usage();
+
+    for (asset, tempo, key, message) in [
+        (asset, json!(19.9), Value::Null, "original tempo or key"),
+        (asset, json!(400.1), Value::Null, "original tempo or key"),
+        (
+            asset,
+            json!(120),
+            json!({"root":12,"scale":"major"}),
+            "original tempo or key",
+        ),
+        (
+            asset,
+            json!(120),
+            json!({"root":0,"scale":"unknown"}),
+            "original tempo or key",
+        ),
+        (u32::MAX, Value::Null, Value::Null, "Unknown audio asset"),
+    ] {
+        let ops = parse_batch(
+            &json!([
+                {"kind":"createTrack","name":"Must roll back","color":0},
+                {"kind":"setAudioAsset","asset":asset,"originalTempo":tempo,"originalKey":key},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let failure = s
+            .edit_arrangement(
+                imported.state.generation,
+                imported.state.revision,
+                ops,
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(failure.message.contains(message), "{}", failure.message);
+        assert_eq!(failure.state.revision, imported.state.revision);
+        assert_eq!(failure.state.next_id, imported.state.next_id);
+        assert_eq!(s.project(), &before);
+        assert_eq!(s.history_usage(), history);
+    }
+}
+
 #[test]
 fn original_aliases_distinct_allocations_and_snapshot_lifetime_share_one_budget() {
     let budget = MediaBudget::with_limit(100);

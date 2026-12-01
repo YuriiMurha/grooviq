@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn native_canonical_operations_roundtrip_through_the_bounded_decoder() {
         use grooviq_project::{
-            AutomationPoint, AutomationTarget, ClipContent, LoopRegion, SegmentMode,
+            AutomationPoint, AutomationTarget, ClipContent, LoopRegion, ProjectKey, SegmentMode,
         };
         use serde_json::json;
 
@@ -639,6 +639,19 @@ mod tests {
             },
             ArrangementEdit::DeleteClip { clip: 4 },
             ArrangementEdit::MakeUnique { clip: 4 },
+            ArrangementEdit::SetAudioAsset {
+                asset: 7,
+                original_tempo: Some(123.5),
+                original_key: Some(ProjectKey {
+                    root: 3,
+                    scale: "minor".into(),
+                }),
+            },
+            ArrangementEdit::SetAudioAsset {
+                asset: 7,
+                original_tempo: None,
+                original_key: None,
+            },
             ArrangementEdit::DeleteAudioAsset { asset: 7 },
             ArrangementEdit::CreatePattern {
                 name: "New pattern".into(),
@@ -675,6 +688,8 @@ mod tests {
             {"kind":"setAutomationClip","clip":4,"target":{"type":"channelPan","channel":2},"priority":8},
             {"kind":"deleteClip","clip":4},
             {"kind":"makeUnique","clip":4},
+            {"kind":"setAudioAsset","asset":7,"originalTempo":123.5,"originalKey":{"root":3,"scale":"minor"}},
+            {"kind":"setAudioAsset","asset":7,"originalTempo":null,"originalKey":null},
             {"kind":"deleteAudioAsset","asset":7},
             {"kind":"createPattern","name":"New pattern"},
             {"kind":"setLoop","region":null},
@@ -699,6 +714,7 @@ mod tests {
                 ArrangementEdit::SetAutomationClip { .. } => "setAutomationClip",
                 ArrangementEdit::DeleteClip { .. } => "deleteClip",
                 ArrangementEdit::MakeUnique { .. } => "makeUnique",
+                ArrangementEdit::SetAudioAsset { .. } => "setAudioAsset",
                 ArrangementEdit::DeleteAudioAsset { .. } => "deleteAudioAsset",
                 ArrangementEdit::CreatePattern { .. } => "createPattern",
                 ArrangementEdit::SetLoop { .. } => "setLoop",
