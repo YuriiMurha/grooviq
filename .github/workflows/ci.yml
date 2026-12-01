@@ -90,9 +90,22 @@ jobs:
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Test the replay report verifier
+        run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
       - name: Run workspace tests
         id: nextest
-        run: cargo nextest run --workspace --all-features --profile ci
+        shell: bash
+        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
+      # Unlike the package-scoped local replay command, the workspace unifies features across
+      # members, enabling engine profiling for the project replay. Both run the same transcript
+      # assertions, which do not test feature absence.
+      # Verify here before the default-feature no_alloc run replaces the workspace JUnit report.
+      - name: Verify native semantic replays in the workspace Nextest report
+        id: nextest_replays
+        run: python scripts/verify_nextest_replays.py target/nextest/ci/junit.xml
       # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
       # Add a separate -p lint for any crate that gains a test-only feature.
       - name: Default-feature engine test lint
@@ -103,7 +116,9 @@ jobs:
         id: default_no_alloc
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
       - name: Upload failed Rust test results
-        if: failure() && (steps.default_no_alloc.outcome == 'failure' || steps.nextest.outcome == 'failure')
+        if: >-
+          failure() && (steps.default_no_alloc.outcome == 'failure' ||
+          steps.nextest.outcome == 'failure' || steps.nextest_replays.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rust-junit-${{ runner.os }}-${{ github.run_attempt }}
@@ -111,8 +126,6 @@ jobs:
           retention-days: 7
       - name: Run workspace doctests
         run: cargo test --workspace --all-features --doc
-      - name: Checked real Session replay
-        run: node scripts/semantic-replay.mjs
       - name: Note-edit budget runner tests
         run: node --test scripts/notes-edit-budget.test.mjs
       - name: Optimized 10,000-note edit budget
