@@ -1,11 +1,19 @@
 const ALGORITHMS = ["Room", "Hall", "Plate", "Chamber", "Nonlinear"];
 const LAST_ALGORITHM = ALGORITHMS.length - 1;
+const COLOUR_NAMES = ["Bright", "Warm", "Dark"];
 
 function percent(share: number) {
   const rounded = Math.round(share * 100);
   if (rounded === 0) return "<1%";
   if (rounded === 100) return ">99%";
   return `${rounded}%`;
+}
+
+export function reverbColourLabel(value: number) {
+  const native = Math.fround(value);
+  const lower = Math.floor(native);
+  if (native === lower) return COLOUR_NAMES[lower];
+  return `${COLOUR_NAMES[lower]}–${COLOUR_NAMES[lower + 1]} ${percent(native - lower)}`;
 }
 
 export function reverbAlgorithm(value: number) {

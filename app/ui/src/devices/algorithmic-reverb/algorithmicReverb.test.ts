@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import effectParams from "../../../../../tests/fixtures/effect-params.json";
 import effectPresets from "../../../../../tests/fixtures/effect-presets.json";
 import { ALGORITHMIC_REVERB_PARAMS, REVERB_INIT, isReverbInit, readAlgorithmicReverbBank } from "./algorithmicReverbParams";
-import { reverbAlgorithm, reverbTail } from "./algorithmicReverbTail";
+import { reverbAlgorithm, reverbColourLabel, reverbTail } from "./algorithmicReverbTail";
 
 const init = effectParams.algorithmic_reverb.map(({ default: value }) => value);
 const detail = (params: unknown = init, effectId = "algorithmic_reverb") => ({ effectId, params });
@@ -51,6 +51,13 @@ describe("Algorithmic Reverb timing estimate", () => {
     expect(blend.description).toBe("Chamber 75% · Nonlinear 25%");
     expect(reverbAlgorithm(4).options[4]).toBe("Nonlinear");
     expect(reverbAlgorithm(0.0001).description).toBe("Room >99% · Hall <1%");
+  });
+
+  it("distinguishes Colour blends close to the anchors from exact settings", () => {
+    expect([0, 1, 2].map(reverbColourLabel)).toEqual(["Bright", "Warm", "Dark"]);
+    expect(reverbColourLabel(0.004)).toBe("Bright–Warm <1%");
+    expect(reverbColourLabel(1.5)).toBe("Warm–Dark 50%");
+    expect(reverbColourLabel(1.996)).toBe("Warm–Dark >99%");
   });
 
   it("shifts the feedback curve by predelay, Size and mid-cycle modulation while preserving RT60", () => {

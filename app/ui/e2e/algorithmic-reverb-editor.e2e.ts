@@ -22,7 +22,7 @@ type FixtureWindow = Window & {
 };
 
 async function installMixerFixture(page: Page, generation: number) {
-  const second = bankWith({ 0: 3.25, 1: 1.5, 3: 0.1, 12: 0.05 });
+  const second = bankWith({ 0: 3.25, 1: 1.996, 3: 0.1, 12: 0.05 });
   const snapshot: MixerSnapshot = {
     generation, revision: 0, routeInputs: [{ track: 0, from: [] }],
     mixer: {
@@ -261,8 +261,8 @@ test("Algorithmic Reverb fits the compact inspector and retires stale meter data
   await expect(editor.getByRole("radiogroup", { name: "Algorithm", exact: true }))
     .toHaveAccessibleDescription("Chamber 75% · Nonlinear 25%");
   const colour = editor.getByRole("slider", { name: "Colour", exact: true });
-  await expect(colour).toHaveAttribute("aria-valuenow", "1.5");
-  await expect(colour).toHaveAttribute("aria-valuetext", "Warm–Dark 50%");
+  await expect(colour).toHaveAttribute("aria-valuenow", "1.996");
+  await expect(colour).toHaveAttribute("aria-valuetext", "Warm–Dark >99%");
   await expect(editor.getByRole("figure", { name: "Estimated tail" })).toContainText("50 ms cloud");
   await app.evaluate(async () => { await document.fonts.ready; });
   const overflow = await editor.evaluate(root =>
@@ -278,7 +278,7 @@ test("Algorithmic Reverb fits the compact inspector and retires stale meter data
   await expect(output).toHaveAttribute("aria-valuetext", "-40 dB");
   expect((await mock.calls("mixer_edit")).map(({ args }) => JSON.parse(String(args.requestJson)).edit)).toEqual([{
     kind: "setInsert", track: 0, insert: 2,
-    params: bankWith({ 0: 4, 1: 1.5, 3: 0.1, 12: 0.05 }),
+    params: bankWith({ 0: 4, 1: 1.996, 3: 0.1, 12: 0.05 }),
   }]);
   await action("freezeMeter");
   await expect(editor.getByRole("img", { name: "Input peak unavailable" })).toBeVisible();
