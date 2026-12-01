@@ -32,34 +32,3 @@ export function createGridWake(
     },
   };
 }
-
-type DprHost = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
-  devicePixelRatio: number;
-  matchMedia?: (query: string) => EventTarget;
-};
-
-const DPR_CHECK_INTERVAL_MS = 500;
-
-/** A resolution query only reports when crossing its current match, so re-arm at the new DPR. */
-export function subscribeGridDpr(host: DprHost, onChange: (ratio: number) => void): () => void {
-  let ratio: number | undefined;
-  let query: EventTarget | undefined;
-  const update = () => {
-    const next = host.devicePixelRatio || 1;
-    if (next === ratio) return;
-    ratio = next;
-    query?.removeEventListener("change", update);
-    query = host.matchMedia?.(`(resolution: ${next}dppx)`);
-    query?.addEventListener("change", update);
-    onChange(next);
-  };
-  update();
-  host.addEventListener("resize", update);
-  // Chromium can change DPR at a fixed viewport size without notifying media queries or observers.
-  const timer = setInterval(update, DPR_CHECK_INTERVAL_MS);
-  return () => {
-    clearInterval(timer);
-    host.removeEventListener("resize", update);
-    query?.removeEventListener("change", update);
-  };
-}

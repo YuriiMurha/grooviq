@@ -60,6 +60,7 @@ import { MetronomeButton } from "./transport/MetronomeButton";
 import { RecordButton } from "./transport/RecordButton";
 import { PlayGuard } from "./transport/playGuard";
 import { TransportBar } from "./transport/TransportBar";
+import { publishPlaybackStart } from "./ui/signals";
 
 /** How long a toast stays. */
 const TOAST_MS = 6000;
@@ -89,12 +90,6 @@ export function App() {
   const playGuard = useRef(new PlayGuard());
   const [latencyFrames, setLatencyFrames] = useState<number | null>(null);
   const latest = useRef<LiveFrame | null>(null);
-  const playbackStarts = useRef(new Set<() => void>());
-  const subscribePlaybackStart = useCallback((wake: () => void) => {
-    const listeners = playbackStarts.current;
-    listeners.add(wake);
-    return () => { listeners.delete(wake); };
-  }, []);
   const rulerPosition = useRef<number | null>(null);
   const [meterHistory] = useState(() => new MeterHistory());
   const meterContext = useRef<MeterContext>({});
@@ -390,7 +385,7 @@ export function App() {
           if (frame.playing) {
             // A Play the UI did not send (another window): followed on the edge.
             if (before?.playing !== true) {
-              playbackStarts.current.forEach((wake) => wake());
+              publishPlaybackStart();
               playingRef.current = true;
               setPlaying(true);
             }
@@ -522,7 +517,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} model={playlist} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} subscribePlaybackStart={subscribePlaybackStart} sampleRate={sampleRate} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} model={playlist} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

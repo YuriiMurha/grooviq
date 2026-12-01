@@ -33,10 +33,10 @@ import {
   type GridLayout,
 } from "./gridModel";
 import { readPalette, type GridRenderer, type Palette } from "./palette";
-import { subscribeThemeChange } from "../theme/changes";
+import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { createCanvasRenderer } from "./canvasRenderer";
 import { createGlRenderer } from "./glRenderer";
-import { createGridWake, subscribeGridDpr } from "./gridWake";
+import { createGridWake } from "./gridWake";
 import { rollInstances } from "./rollPreview";
 
 /** A step is a sixteenth: 240 ticks. */
@@ -69,8 +69,6 @@ interface Props {
   bpm: number;
   /** The live stream's latest frame, read once per animation frame for the playhead. */
   latest: RefObject<LiveFrame | null>;
-  /** Wakes the grid when the first playing frame arrives. */
-  subscribePlaybackStart: (wake: () => void) => () => void;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
   /** The pattern's notes: roll channels (`ChannelView.roll`) show them instead of steps. */
@@ -120,7 +118,6 @@ export function StepGrid({
   pattern,
   bpm,
   latest,
-  subscribePlaybackStart,
   sampleRate,
   notes = NO_NOTES,
   onOpenRoll = () => {},
@@ -155,7 +152,7 @@ export function StepGrid({
   const wake = useRef<ReturnType<typeof createGridWake> | null>(null);
   const markDirty = useCallback(() => wake.current?.markDirty(), []);
 
-  useEffect(() => subscribeGridDpr(window, setDpr), []);
+  useEffect(() => subscribePixelRatioChange(setDpr), []);
   const override = useRef<Override | null>(null);
   // Set once a velocity edit is applied: the next view holds the value, so the override goes.
   const settled = useRef(false);
@@ -283,7 +280,7 @@ export function StepGrid({
       wake.current = null;
       scheduler.cancel();
     };
-  }, [latest, subscribePlaybackStart]);
+  }, [latest]);
 
   const valueAt = (cell: Cell): number | null => cells[cell.row]?.[cell.step] ?? null;
   const channelAt = (cell: Cell) => channels[cell.row];
