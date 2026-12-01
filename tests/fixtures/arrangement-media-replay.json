@@ -6449,6 +6449,635 @@
         ],
         "revision": 9
       }
+    },
+    {
+      "ok": [
+        "Audio asset 2: decoded geometry differs from saved source metadata; saved trim duration is preserved."
+      ]
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": null,
+            "originalTempo": null,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 0,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 9,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 1,
+        "status": "applied",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": {
+              "root": 3,
+              "scale": "minor"
+            },
+            "originalTempo": 123.0999984741211,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 1,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 1,
+        "status": "applied",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "missing field `originalKey` at line 1 column 57",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "invalid type: sequence, expected an object with named fields at line 1 column 70",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "invalid type: string \"123\", expected f32 at line 1 column 56",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "Audio asset 2: invalid source rate, frame count, original tempo or key.",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "Audio asset 2: invalid source rate, frame count, original tempo or key.",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": false,
+        "createdIds": [],
+        "generation": 9,
+        "message": "Audio asset 2: invalid source rate, frame count, original tempo or key.",
+        "reload": true,
+        "request": null,
+        "revision": 1,
+        "status": "refused",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": null
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 9,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 2,
+        "status": "applied",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": {
+              "root": 3,
+              "scale": "minor"
+            },
+            "originalTempo": null,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 2,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 9,
+        "message": null,
+        "reload": false,
+        "request": null,
+        "revision": 3,
+        "status": "applied",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": null,
+            "originalTempo": null,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 3,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 9,
+        "revision": 4,
+        "status": "applied"
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": {
+              "root": 3,
+              "scale": "minor"
+            },
+            "originalTempo": null,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 4,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 9,
+        "revision": 5,
+        "status": "applied"
+      }
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": null,
+            "originalTempo": null,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 9,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 5,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": [
+        "Audio asset 2: decoded geometry differs from saved source metadata; saved trim duration is preserved."
+      ]
+    },
+    {
+      "ok": {
+        "audioAssets": [
+          {
+            "id": 2,
+            "missing": false,
+            "originalKey": {
+              "root": 3,
+              "scale": "minor"
+            },
+            "originalTempo": 123.0999984741211,
+            "sample": {
+              "file": "samples/1-relinked.wav",
+              "path": "relinked.wav"
+            },
+            "sourceFrames": 8,
+            "sourceRate": 32000
+          }
+        ],
+        "clips": [
+          {
+            "content": {
+              "asset": 2,
+              "fadeIn": 2,
+              "fadeOut": 0,
+              "gain": 2.0,
+              "reverse": true,
+              "sourceEnd": 7,
+              "sourceStart": 5,
+              "type": "audio"
+            },
+            "id": 3,
+            "muted": true,
+            "name": "Reverse take",
+            "startTick": 480,
+            "track": 4
+          }
+        ],
+        "generation": 10,
+        "loopRegion": null,
+        "offset": 0,
+        "pendingRequests": [],
+        "playMode": "pattern",
+        "revision": 0,
+        "songError": null,
+        "total": 3,
+        "tracks": [
+          {
+            "color": 0,
+            "id": 1,
+            "mute": false,
+            "name": "Audio"
+          },
+          {
+            "color": 1,
+            "id": 4,
+            "mute": false,
+            "name": "Patterns"
+          }
+        ],
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
     }
   ],
   "files": {
@@ -8749,6 +9378,169 @@
         "revision": 9
       },
       "command": "arrangement_curve"
+    },
+    {
+      "args": {
+        "path": "/qa/media.grooviq"
+      },
+      "command": "project_open"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":123.1,\"originalKey\":{\"root\":3,\"scale\":\"minor\"}}]",
+        "generation": 9,
+        "revision": 0
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":123.1,\"originalKey\":{\"root\":3,\"scale\":\"minor\"}}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":null}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":null,\"originalKey\":[3,\"minor\"]}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":\"123\",\"originalKey\":null}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":123,\"originalKey\":{\"root\":12,\"scale\":\"minor\"}}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":123,\"originalKey\":{\"root\":3,\"scale\":\"unknown\"}}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":401,\"originalKey\":null}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "path": "/qa/media.grooviq"
+      },
+      "command": "project_save_as"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":null,\"originalKey\":{\"root\":3,\"scale\":\"minor\"}}]",
+        "generation": 9,
+        "revision": 1
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"setAudioAsset\",\"asset\":2,\"originalTempo\":null,\"originalKey\":null}]",
+        "generation": 9,
+        "revision": 2
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "generation": 9,
+        "revision": 3,
+        "undo": true
+      },
+      "command": "arrangement_history"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "generation": 9,
+        "revision": 4,
+        "undo": false
+      },
+      "command": "arrangement_history"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "path": "/qa/media.grooviq"
+      },
+      "command": "project_open"
+    },
+    {
+      "args": {
+        "limit": 1,
+        "offset": 0
+      },
+      "command": "arrangement_view"
     }
   ]
 }

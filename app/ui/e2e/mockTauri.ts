@@ -1733,12 +1733,18 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         mute: booleanField, muted: booleanField, startTick: u64, content: decodeContent, clip: u32,
         tick: u64, audioFirstFrames: u64, asset: u32, points: automationPoints, target: automationTarget,
         priority: u32, region: decodeRegion,
+        originalTempo: (value: unknown) => value === null ? null : floatField(value),
+        originalKey: (value: unknown) => {
+          if (value === null) return null;
+          const fields = namedFields(record(value), { root: u8, scale: stringField }, ["root", "scale"]);
+          return { root: required(fields.root, "root"), scale: required(fields.scale, "scale") };
+        },
       };
       // Native streams all supplied EditFields before selecting an operation or checking its stamp.
       const decoded = operations.map((rawOperation: unknown, index): ArrangementEdit => {
         if (index === 100_000) throw "Arrangement operation limit";
         const op = record(rawOperation);
-        const fields = namedFields(op, editFields, ["kind"]);
+        const fields = namedFields(op, editFields, ["kind", "originalTempo", "originalKey"]);
         const kind = required(fields.kind, "kind");
         switch (kind) {
           case "createTrack":
@@ -1776,6 +1782,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           case "deleteClip":
           case "makeUnique":
             return { kind, clip: required(fields.clip, "clip") };
+          case "setAudioAsset":
+            return { kind, asset: required(fields.asset, "asset"),
+              originalTempo: required(fields.originalTempo, "originalTempo"),
+              originalKey: required(fields.originalKey, "originalKey") };
           case "deleteAudioAsset":
             return { kind, asset: required(fields.asset, "asset") };
           case "createPattern":
@@ -1993,6 +2003,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           addedPatterns.set(id, { pattern: { ...clone(source.pattern), id }, revision: 1, history: emptyHistory() });
           target.content.pattern = id;
           ids.push(id);
+        } else if (op.kind === "setAudioAsset") {
+          const asset = audioAssets.get(op.asset);
+          if (!asset) throw "Unknown audio asset";
+          asset.originalTempo = op.originalTempo;
+          asset.originalKey = op.originalKey;
         } else {
           switch (op.kind) {
             case "setTrack":
@@ -2008,6 +2023,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         }
       });
       if (arrangement.tracks.length > 256 || arrangement.clips.length > 100_000) throw "Arrangement bounds exceeded";
+      for (const { id, originalTempo, originalKey } of arrangement.audioAssets) {
+        if ((originalTempo !== null && !(originalTempo >= 20 && originalTempo <= 400)) ||
+            (originalKey !== null && (originalKey.root > 11 || !SCALES.includes(originalKey.scale)))) {
+          throw `Audio asset ${id}: invalid source rate, frame count, original tempo or key.`;
+        }
+      }
       const entityIds = new Set([
         ...candidate.channels.map(channel => channel.id), ...patternBank.keys(), ...addedPatterns.keys(),
         ...arrangement.tracks.map(track => track.id), ...arrangement.clips.map(clip => clip.id), ...audioAssets.keys(),

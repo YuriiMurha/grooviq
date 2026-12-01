@@ -53,7 +53,7 @@ audioFirstFrames: number | null, } | { "kind": "resize", clip: number,
 /**
  * JSON range: 0 through MAX_SONG_TICKS for an admitted onset.
  */
-startTick: number, content: ClipContent, } | { "kind": "setClip", clip: number, name: string, muted: boolean, } | { "kind": "setAutomationPoints", clip: number, points: Array<AutomationPoint>, } | { "kind": "setAutomationClip", clip: number, target: AutomationTarget, priority: number, } | { "kind": "deleteClip", clip: number, } | { "kind": "makeUnique", clip: number, } | { "kind": "deleteAudioAsset", asset: number, } | { "kind": "createPattern", name: string, } | { "kind": "setLoop", region: LoopRegion | null, };
+startTick: number, content: ClipContent, } | { "kind": "setClip", clip: number, name: string, muted: boolean, } | { "kind": "setAutomationPoints", clip: number, points: Array<AutomationPoint>, } | { "kind": "setAutomationClip", clip: number, target: AutomationTarget, priority: number, } | { "kind": "deleteClip", clip: number, } | { "kind": "makeUnique", clip: number, } | { "kind": "setAudioAsset", asset: number, originalTempo: number | null, originalKey: ProjectKey | null, } | { "kind": "deleteAudioAsset", asset: number, } | { "kind": "createPattern", name: string, } | { "kind": "setLoop", region: LoopRegion | null, };
 
 export type ArrangementPage = {
 /**

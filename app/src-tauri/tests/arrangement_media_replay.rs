@@ -297,6 +297,66 @@ fn steps() -> Vec<Value> {
     ];
     steps.extend(automation_steps());
     steps.extend(automation_edit_steps());
+    let media_path = json!({"path": "/qa/media.grooviq"});
+    let media_view = || step("arrangement_view", json!({"offset": 0, "limit": 1}));
+    let set_metadata = r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":123.1,"originalKey":{"root":3,"scale":"minor"}}]"#;
+    // Reopen the earlier asset with different saved and decoded geometry.
+    steps.extend([
+        step("project_open", media_path.clone()),
+        media_view(),
+        edit(9, 0, set_metadata),
+        media_view(),
+        edit(9, 1, set_metadata),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":null}]"#,
+        ),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":null,"originalKey":[3,"minor"]}]"#,
+        ),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":"123","originalKey":null}]"#,
+        ),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":123,"originalKey":{"root":12,"scale":"minor"}}]"#,
+        ),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":123,"originalKey":{"root":3,"scale":"unknown"}}]"#,
+        ),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":401,"originalKey":null}]"#,
+        ),
+        step("project_save_as", media_path.clone()),
+        edit(
+            9,
+            1,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":null,"originalKey":{"root":3,"scale":"minor"}}]"#,
+        ),
+        media_view(),
+        edit(
+            9,
+            2,
+            r#"[{"kind":"setAudioAsset","asset":2,"originalTempo":null,"originalKey":null}]"#,
+        ),
+        media_view(),
+        history(9, 3, true),
+        media_view(),
+        history(9, 4, false),
+        media_view(),
+        step("project_open", media_path),
+        media_view(),
+    ]);
     steps
 }
 
