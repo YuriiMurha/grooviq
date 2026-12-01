@@ -1,0 +1,173 @@
+import type { Locator, Page } from "@playwright/test";
+import { colourDistance, expect, pixelsAt, project, soundsFor, test } from "./fixture";
+
+test.use({ seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) } });
+
+const canvasFor = (page: Page) => page.getByRole("application", { name: "Playlist clips" });
+const sourceFor = (page: Page) => page.getByRole("complementary", { name: "Patterns" })
+  .getByRole("button", { name: "Pattern 1", exact: true });
+const arrangementCommands = (cmd: string) => cmd.startsWith("arrangement_");
+const mime = "application/x-grooviq-pattern";
+
+async function openPlaylist(page: Page) {
+  await expect(sourceFor(page)).toBeEnabled();
+  await page.keyboard.press("F5");
+  const canvas = canvasFor(page);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  const box = await canvas.boundingBox();
+  if (!box || box.width < 260 || box.height < 60) throw new Error("Missing playlist input area");
+  return { canvas, point: { x: box.x + 70, y: box.y + 40 } };
+}
+
+// At 192 px per bar, x=70 snaps back to x=48. A one-bar ghost ends at x=240.
+const samplePoints = [43, 55, 232, 248].map(x => ({ x, y: 55 }));
+const paint = (canvas: Locator) => pixelsAt(canvas.page(), canvas, samplePoints);
+
+async function expectGhost(canvas: Locator, background: number[][]) {
+  await expect.poll(async () => {
+    const pixels = await paint(canvas);
+    return pixels.map((pixel, index) => colourDistance(pixel, background[index]) > 5);
+  }, { message: "one-bar ghost occupies the snapped rectangle before release" })
+    .toEqual([false, true, true, false]);
+}
+
+// Keep the browser's real drag for placement. A scripted drag lets the interruption
+// cases deliver the old payload even after the browser would have ended the drag.
+async function transferFrom(page: Page) {
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await sourceFor(page).dispatchEvent("dragstart", { dataTransfer: transfer });
+  return transfer;
+}
+
+async function protectedHover(page: Page, canvas: Locator, point: { x: number; y: number }) {
+  const transfer = await page.evaluateHandle(type => {
+    const data = new DataTransfer();
+    data.setData(type, "");
+    // Like a native dragover, the transfer exposes formats and no payload bytes.
+    data.getData = () => "";
+    return data;
+  }, mime);
+  await canvas.dispatchEvent("dragover", { dataTransfer: transfer, clientX: point.x, clientY: point.y });
+  await transfer.dispose();
+}
+
+test("paints a snapped pattern ghost before one atomic placement and Undo", async ({ app, mock }) => {
+  const { canvas, point } = await openPlaylist(app);
+  const background = await paint(canvas);
+  const before = (await mock.calls()).filter(({ cmd }) => arrangementCommands(cmd));
+  const source = await sourceFor(app).boundingBox();
+  if (!source) throw new Error("Missing drag source");
+  await app.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(point.x, point.y, { steps: 12 });
+  // WebKit and Chromium can dispatch dragover on the next move after dragenter.
+  await app.mouse.move(point.x + 1, point.y);
+  await expectGhost(canvas, background);
+  expect((await mock.calls()).filter(({ cmd }) => arrangementCommands(cmd))).toEqual(before);
+
+  await app.mouse.up();
+  const status = app.getByRole("region", { name: "Playlist", exact: true }).getByRole("status");
+  await expect(status).toHaveText("1 clips");
+  const edits = await mock.calls("arrangement_edit");
+  expect(edits).toHaveLength(1);
+  expect(JSON.parse(String(edits[0].args.editsJson))).toEqual([
+    { kind: "createTrack", name: "Track 1", color: 0 },
+    { kind: "createClipOnCreatedTrack", trackOperation: 0, name: "Pattern 1", startTick: 960, muted: false,
+      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } },
+  ]);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(status).toHaveText("0 clips");
+  expect(await mock.eval("m => m.state.project.arrangement.tracks")).toEqual([]);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) => {
+  const { canvas, point } = await openPlaylist(app);
+  const background = await paint(canvas);
+  const hover = () => protectedHover(app, canvas, point);
+  const expectClear = () => expect.poll(() => paint(canvas)).toEqual(background);
+  await hover();
+  await expectClear();
+
+  const first = await transferFrom(app);
+  await hover();
+  await expectGhost(canvas, background);
+  await canvas.dispatchEvent("dragleave");
+  await expectClear();
+  await hover();
+  await expectGhost(canvas, background);
+  await app.keyboard.press("Escape");
+  await expectClear();
+  await hover();
+  await expectClear();
+  await first.dispose();
+
+  const second = await transferFrom(app);
+  await hover();
+  await expectGhost(canvas, background);
+  await sourceFor(app).dispatchEvent("dragend", { dataTransfer: second });
+  await expectClear();
+  await hover();
+  await expectClear();
+  await second.dispose();
+
+  const third = await transferFrom(app);
+  await hover();
+  await expectGhost(canvas, background);
+  await app.keyboard.press("F5");
+  await expect(canvas).toHaveCount(0);
+  const reopened = await openPlaylist(app);
+  await protectedHover(app, reopened.canvas, reopened.point);
+  await expectClear();
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+  await third.dispose();
+});
+
+test("refuses a held pattern payload during and after project replacement", async ({ app, mock }) => {
+  const { canvas, point } = await openPlaylist(app);
+  const status = app.getByRole("region", { name: "Playlist", exact: true }).getByRole("status");
+  const before = await mock.view();
+  const background = await paint(canvas);
+  const transfer = await transferFrom(app);
+  expect(await transfer.evaluate((data, type) => JSON.parse(data.getData(type)), mime))
+    .toEqual({ generation: before.generation, pattern: 0 });
+  await protectedHover(app, canvas, point);
+  await expectGhost(canvas, background);
+
+  const drop = (dataTransfer: typeof transfer, target = point) => canvas.dispatchEvent("drop", {
+    dataTransfer, clientX: target.x, clientY: target.y,
+  });
+  await mock.eval("m => m.holdCommand('project_new')");
+  await app.keyboard.press("ControlOrMeta+n");
+  await expect.poll(async () => (await mock.calls("project_new")).length).toBe(1);
+  await expect.poll(() => paint(canvas)).toEqual(background);
+  expect((await mock.view()).generation).toBe(before.generation);
+  await drop(transfer);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+
+  await mock.eval("m => m.releaseCommand('project_new')");
+  await expect.poll(async () => (await mock.view()).generation).toBe(before.generation + 1);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await expect(sourceFor(app)).toBeEnabled();
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("Missing replacement canvas");
+  const target = { x: box.x + 70, y: box.y + 40 };
+  await drop(transfer, target);
+  await expect(status).toHaveText("0 clips");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+
+  // The replacement reuses pattern 0. Its current payload still works without a preview.
+  const current = await app.evaluateHandle(({ mime, generation }) => {
+    const data = new DataTransfer();
+    data.setData(mime, JSON.stringify({ generation, pattern: 0 }));
+    return data;
+  }, { mime, generation: before.generation + 1 });
+  await drop(current, target);
+  await expect(status).toHaveText("1 clips");
+  const edits = await mock.calls("arrangement_edit");
+  expect(edits).toHaveLength(1);
+  expect(edits[0].args.generation).toBe(before.generation + 1);
+  await transfer.dispose();
+  await current.dispose();
+});

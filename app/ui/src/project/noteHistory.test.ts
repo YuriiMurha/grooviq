@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { NotesAck } from "../api/notes";
 import type { NotesCommand } from "../roll/commitQueue";
-import { setRollHistory, stepNotesHistory, trackDrags } from "./noteHistory";
+import { historyDragActive, setRollHistory, stepNotesHistory, trackDrags } from "./noteHistory";
 
 const ACK = { revision: 3, reload: true } as NotesAck;
 const pointer = (type: string, pointerId: number) => Object.assign(new Event(type), { pointerId });
+const mouseDown = (pointerId: number) => Object.assign(pointer("pointerdown", pointerId),
+  { button: 0, pointerType: "mouse", isPrimary: true });
+const nativeDrag = (type: "dragstart" | "dragend") => Object.defineProperty(new Event(type, { cancelable: true }),
+  "isTrusted", { value: true });
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const cleanups: (() => void)[] = [];
@@ -36,6 +40,39 @@ describe("note history", () => {
     win.dispatchEvent(pointer("pointerdown", 3));
     win.dispatchEvent(new Event("blur"));
     expect(stepNotesHistory(command, () => {}, () => {})).toBe(true);
+  });
+
+  it("keeps history blocked until the trusted native drag ends and preserves other pressed pointers", () => {
+    const target = new EventTarget();
+    cleanups.push(trackDrags(target as unknown as Window));
+    target.dispatchEvent(mouseDown(1));
+    target.dispatchEvent(nativeDrag("dragstart"));
+    target.dispatchEvent(pointer("pointercancel", 1));
+    expect(historyDragActive()).toBe(true);
+    target.dispatchEvent(new Event("dragend"));
+    expect(historyDragActive()).toBe(true);
+
+    target.dispatchEvent(pointer("pointerdown", 2));
+    target.dispatchEvent(nativeDrag("dragend"));
+    expect(historyDragActive()).toBe(true);
+    target.dispatchEvent(pointer("pointerup", 2));
+    expect(historyDragActive()).toBe(false);
+  });
+
+  it("does not retire a newer press with the same pointer ID or take over a prevented drag", () => {
+    const target = new EventTarget();
+    cleanups.push(trackDrags(target as unknown as Window));
+    target.dispatchEvent(mouseDown(1));
+    target.dispatchEvent(nativeDrag("dragstart"));
+    target.dispatchEvent(mouseDown(1));
+    target.dispatchEvent(nativeDrag("dragend"));
+    expect(historyDragActive()).toBe(true);
+
+    const prevented = nativeDrag("dragstart");
+    prevented.preventDefault();
+    target.dispatchEvent(prevented);
+    target.dispatchEvent(pointer("pointercancel", 1));
+    expect(historyDragActive()).toBe(false);
   });
 
   it("with_the_roll_closed_the_view_is_adopted_and_a_refusal_shown", async () => {
