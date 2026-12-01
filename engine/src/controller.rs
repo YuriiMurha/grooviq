@@ -96,7 +96,7 @@ impl std::fmt::Display for ControlError {
             Self::ChannelExists => "a channel with that id exists already",
             Self::TooManyChannels => "the engine holds as many channels as it can",
             Self::WrongInstrument => "the channel's instrument has no such setting",
-            Self::Busy => "a removed channel or insert is still fading out through the mix; try again",
+            Self::Busy => "the mixer is still finishing the previous change",
         })
     }
 }

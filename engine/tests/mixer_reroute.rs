@@ -3,8 +3,9 @@ use std::sync::Arc;
 use grooviq_dsp::{Device, delay::Delay};
 use grooviq_engine::mixer::*;
 use grooviq_engine::{
-    AudioAsset, AudioClip, AudioSchedule, BLOCK, Command, EngineConfig, EngineState, PlaybackMode,
-    SampleBuf, SongData, SourceEdit, TimelineUpdate, engine_with,
+    AudioAsset, AudioClip, AudioSchedule, BLOCK, ChannelId, ChannelMix, ChannelSetup, Command,
+    EngineConfig, EngineState, PlaybackMode, SampleBuf, SongData, SourceEdit, TimelineUpdate,
+    engine_with,
 };
 
 type Stereo = [f32; 2];
@@ -149,19 +150,21 @@ fn render(
     edits: &[(usize, MixSetup)],
     partition: &[usize],
 ) -> Vec<Stereo> {
-    render_with_compound_at(audio, initial, edits, partition, None)
+    render_with_options(audio, initial, edits, partition, None, None)
 }
 
-fn render_with_compound_at(
+fn render_with_options(
     audio: &AudioSchedule,
     initial: MixSetup,
     edits: &[(usize, MixSetup)],
     partition: &[usize],
     compound_at: Option<usize>,
+    channel: Option<ChannelSetup>,
 ) -> Vec<Stereo> {
     let (mut controller, mut processor) = engine_with(
         EngineConfig { sample_rate: RATE },
         EngineState {
+            channels: channel.into_iter().collect(),
             playback_mode: PlaybackMode::Song,
             song: SongData {
                 audio: audio.clone(),
@@ -266,6 +269,13 @@ fn sum(a: Stereo, b: Stereo) -> Stereo {
     std::array::from_fn(|ch| a[ch] + b[ch])
 }
 
+fn stateless_reroute(tap: Stereo, frame: usize) -> Stereo {
+    let arriving = arriving(frame);
+    let old = stereo_scale(tap, [1.0 - arriving; 2]);
+    let new = stereo_scale(stereo_scale(tap, [arriving; 2]), BUS_GAIN);
+    sum(old, new)
+}
+
 fn assert_pcm(label: &str, frame_start: usize, actual: &[Stereo], expected: &[Stereo]) {
     assert_eq!(actual.len(), expected.len());
     for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
@@ -320,12 +330,7 @@ fn stateless_output_move_fades_for_240_frames_and_reaches_exact_new_route() {
         steady_old[EDIT], steady_new[EDIT], actual[EDIT]
     );
     let envelope: Vec<_> = (EDIT..ENDPOINT)
-        .map(|f| {
-            std::array::from_fn(|ch| {
-                let tap = source[f][ch];
-                tap * (1.0 - arriving(f)) + (tap * arriving(f)) * BUS_GAIN[ch]
-            })
-        })
+        .map(|frame| stateless_reroute(source[frame], frame))
         .collect();
     assert_pcm(
         "complementary route weights",
@@ -639,7 +644,7 @@ fn live_departing_and_surviving_gates_keep_their_trajectories() {
             (EDIT, setup(&new, after == 1.0)),
         ];
         let uniform = render(&audio, initial.clone(), &edits, UNIFORM);
-        let irregular = render_with_compound_at(&audio, initial, &edits, IRREGULAR, Some(EDIT));
+        let irregular = render_with_options(&audio, initial, &edits, IRREGULAR, Some(EDIT), None);
         assert_pcm(
             "compound reroute with the same timeline",
             0,
@@ -668,6 +673,76 @@ fn live_departing_and_surviving_gates_keep_their_trajectories() {
             &expected,
         );
     }
+}
+
+#[test]
+fn master_mute_ramp_keeps_its_trajectory_across_the_reroute() {
+    const GATE_EDIT: usize = EDIT - BLOCK;
+    let old = scene(false, false);
+    let new = rerouted(&old);
+    let program = program();
+    let audio = audio_schedule(&[(1, program.clone())]);
+    let setup = |mix: &RoutedMix, muted| MixSetup::Controlled {
+        mix: mix.clone(),
+        controls: MixerControls {
+            muted_tracks: if muted { vec![MASTER] } else { vec![] },
+            ..MixerControls::default()
+        },
+    };
+    for (before, after) in [(0.0, 1.0), (1.0, 0.0)] {
+        let edits = [
+            (GATE_EDIT, setup(&old, after == 0.0)),
+            (EDIT, setup(&new, after == 0.0)),
+        ];
+        let actual = render(&audio, setup(&old, before == 0.0), &edits, IRREGULAR);
+        let expected: Vec<_> = program
+            .iter()
+            .enumerate()
+            .map(|(frame, &tap)| {
+                let progress = frame.saturating_add(1).saturating_sub(GATE_EDIT).min(FADE);
+                let gain = (before + (after - before) * progress as f64 / FADE as f64) as f32;
+                stereo_scale(stateless_reroute(tap, frame), [gain; 2])
+            })
+            .collect();
+        assert_pcm("live master gate", 0, &actual, &expected);
+    }
+}
+
+#[test]
+fn solo_compatible_reroute_accepts_a_channel_instance_alias() {
+    let channel = ChannelId(1);
+    let mut old = scene(false, false);
+    old.mixer.sources.push(Source {
+        id: SourceId::Channel(u64::from(channel.0)),
+        destination: PROGRAM,
+    });
+    let new = rerouted(&old);
+    let setup = |mix| MixSetup::Controlled {
+        mix,
+        controls: MixerControls {
+            soloed_tracks: vec![MASTER],
+            ..MixerControls::default()
+        },
+    };
+    let program = program();
+    let audio = audio_schedule(&[(1, program.clone())]);
+    // Keep the installed sampler silent so the PCM oracle isolates the known program.
+    // Controller::set_mix still prepares its instance alias in both routings.
+    let sampler = ChannelSetup::sampler(channel, None, vec![], ChannelMix::default());
+    let actual = render_with_options(
+        &audio,
+        setup(old),
+        &[(EDIT, setup(new))],
+        IRREGULAR,
+        None,
+        Some(sampler),
+    );
+    let expected: Vec<_> = program
+        .iter()
+        .enumerate()
+        .map(|(frame, &tap)| stateless_reroute(tap, frame))
+        .collect();
+    assert_pcm("Solo and a channel-instance alias", 0, &actual, &expected);
 }
 
 #[test]
