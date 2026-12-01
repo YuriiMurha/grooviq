@@ -557,16 +557,19 @@ mod tests {
             total: 1,
             clips: vec![ClipSummary::from(&clip)],
             tracks: vec![],
-            audio_assets: vec![AudioAsset {
-                id: 2,
-                sample: SampleRef {
-                    path: "audio.wav".into(),
-                    file: None,
+            audio_assets: vec![AudioAssetView {
+                asset: AudioAsset {
+                    id: 2,
+                    sample: SampleRef {
+                        path: "audio.wav".into(),
+                        file: None,
+                    },
+                    source_rate: 48_000,
+                    source_frames: 48_000,
+                    original_tempo: Some(0.1),
+                    original_key: None,
                 },
-                source_rate: 48_000,
-                source_frames: 48_000,
-                original_tempo: Some(0.1),
-                original_key: None,
+                missing: false,
             }],
             loop_region: None,
             play_mode: PlayMode::Song,

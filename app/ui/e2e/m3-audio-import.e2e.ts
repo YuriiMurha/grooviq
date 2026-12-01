@@ -279,7 +279,8 @@ const clip = { id: 5, track: 2, name: "Stored audio", startTick: 960, muted: fal
 const storedArrangement = { tracks, clips: [clip], audioAssets: [asset], loopRegion: null };
 
 async function overrideNextAudioView(app: Page, warnings: string[], missing?: boolean) {
-  await app.evaluate(({ warnings, missing }) => {
+  return app.evaluateHandle(({ warnings, missing }) => {
+    const override = { used: false };
     const shell = (window as unknown as { __TAURI_INTERNALS__: {
       invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
     } }).__TAURI_INTERNALS__;
@@ -289,8 +290,10 @@ async function overrideNextAudioView(app: Page, warnings: string[], missing?: bo
       shell.invoke = invoke;
       const page = await invoke(command, args) as ArrangementPage;
       const audioAssets = missing === undefined ? page.audioAssets : page.audioAssets.map(asset => ({ ...asset, missing }));
+      override.used = true;
       return { ...page, audioAssets, warnings };
     };
+    return override;
   }, { warnings, missing });
 }
 
@@ -307,10 +310,12 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
   const rendered = await pixelsAt(app, canvas, peaks);
   const before = await arrangement(app);
   // Keep the sample reference and cached waveform bucket while the view reports the source missing.
-  await overrideNextAudioView(app, [], true);
+  const override = await overrideNextAudioView(app, [], true);
   await playlist.getByRole("button", { name: "Refresh playlist" }).click();
   const relink = playlist.getByRole("button", { name: "Relink missing audio" });
   await expect(relink).toBeEnabled();
+  expect(await override.evaluate(state => state.used)).toBe(true);
+  await override.dispose();
   await expect.poll(() => pixelsAt(app, canvas, peaks)).not.toEqual(rendered);
   expect(await edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
   await mock.registerAudio(audio, generatedWav({ rate: sourceRate, samples: Array.from({ length: sourceFrames }, () => [0, 0] as const) }));
@@ -362,10 +367,15 @@ test.describe("a decoded asset with different source geometry", () => {
     const before = await arrangement(app);
     expect(before.audioAssets).toEqual([{ ...asset, missing: false }]);
     expect(before.warnings).toEqual([expect.stringContaining("decoded geometry differs")]);
-    await overrideNextAudioView(app, ["Audio asset 4 is missing; relink it to hear its clips."]);
     const { playlist, canvas } = await openPlaylist(app, mock);
     await clipPicker(playlist).click();
     await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    const override = await overrideNextAudioView(app, ["Audio asset 4 is missing; relink it to hear its clips."]);
+    await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+    await expect.poll(() => override.evaluate(state => state.used)).toBe(true);
+    await override.dispose();
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await displayedFrames(app);
     await expect(playlist.getByRole("button", { name: "Relink missing audio" })).toHaveCount(0);
     await expect.poll(() => edits(mock)).toEqual([waveform(before.generation, 4, 1)]);
     await expect.poll(async () => {
