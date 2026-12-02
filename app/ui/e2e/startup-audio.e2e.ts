@@ -60,7 +60,8 @@ test.describe("startup replay with delayed master observations", () => {
     await expect.poll(async () => (await mock.calls("audio_log")).length).toBeGreaterThan(0);
     await expect.poll(async () => (await mock.calls("audio_outputs")).length).toBeGreaterThan(0);
     await app.evaluate(() => {
-      let now = performance.now();
+      // Start on a whole millisecond so a 100 ms timer lands on the exact step boundary.
+      let now = Math.ceil(performance.now());
       let nextId = 100000;
       const pending = new Map<number, FrameRequestCallback>();
       const timers = new Map<number, { deadline: number; run: () => void }>();
