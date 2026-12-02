@@ -765,6 +765,7 @@ impl Graph {
     /// Returns the guard hit count and whether this render filled the routed taps.
     // Keep the block renderer separate so the compiler can vectorize its finite-sample guard.
     #[inline(never)]
+    #[cfg(test)]
     pub(crate) fn render(
         &mut self,
         l: &mut [f32; BLOCK],
@@ -772,8 +773,20 @@ impl Graph {
         events: &[NoteEvent],
         insert: Option<&mut InsertCapture>,
     ) -> (u32, bool) {
+        self.render_with_clock(l, r, events, insert, None)
+    }
+
+    #[inline(never)]
+    pub(crate) fn render_with_clock(
+        &mut self,
+        l: &mut [f32; BLOCK],
+        r: &mut [f32; BLOCK],
+        events: &[NoteEvent],
+        insert: Option<&mut InsertCapture>,
+        history: Option<&crate::mixer::clock::ClockHistory>,
+    ) -> (u32, bool) {
         if self.mix.is_some() {
-            return self.render_routed(l, r, events, insert);
+            return self.render_routed(l, r, events, insert, history);
         }
         let mut silenced = 0;
         let (node_l, node_r) = (&mut self.node_l, &mut self.node_r);
@@ -836,6 +849,7 @@ impl Graph {
         r: &mut [f32; BLOCK],
         events: &[NoteEvent],
         insert: Option<&mut InsertCapture>,
+        history: Option<&crate::mixer::clock::ClockHistory>,
     ) -> (u32, bool) {
         use crate::mixer::{SourceId, SystemSource};
         let Self {
@@ -919,7 +933,7 @@ impl Graph {
             && pending_main_fade.is_none()
             && let Some(worker) = worker.as_mut().filter(|worker| worker.active())
         {
-            return match worker.render(mix, &transport, l, r) {
+            return match worker.render(mix, &transport, history, l, r) {
                 WorkerRender::Complete(report) => (silenced + report.silenced, true),
                 failure => {
                     *worker_panicked = matches!(failure, WorkerRender::DevicePanic);
@@ -937,8 +951,8 @@ impl Graph {
                     .as_ref()
                     .map(|fade| RenderTransition::BeforeInstall(fade.gain))
             });
-        match mix.kernel.render_pulled_with_live_transition(
-            &transport,
+        match mix.kernel.render_pulled_with_clock(
+            (&transport, history),
             &mix.sources,
             l,
             r,

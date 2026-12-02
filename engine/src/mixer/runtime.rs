@@ -14,6 +14,7 @@
 //!
 //! Dropping a `PreparedMixer` frees its devices and buffers: do it off the audio thread.
 
+use super::clock::{ClockHistory, LIVE_MAX_ARRIVAL, StageSources};
 use super::controls::{FeedGate, GATE_TABLE_BYTES, GatePlan, ROLE_BYTES};
 use super::delay::{DelayBank, DelayIndex, DelaySpan, Ring};
 use super::insert::{BypassState, InsertSlot, ParamError, PreparedInsert, find};
@@ -270,6 +271,7 @@ impl RemovedSlot<'_> {
     fn render(
         &mut self,
         transport: &HostTransport,
+        stage_sources: StageSources<'_>,
         l: &mut [f32],
         r: &mut [f32],
         (wet_l, wet_r): (&mut [f32], &mut [f32]),
@@ -282,13 +284,12 @@ impl RemovedSlot<'_> {
         let (wet_l, wet_r) = (&mut wet_l[..n], &mut wet_r[..n]);
         wet_l.copy_from_slice(&l[..n]);
         wet_r.copy_from_slice(&r[..n]);
-        let device = &mut slot.device;
-        device.set_transport(&HostTransport {
+        let transport = HostTransport {
             frames: n as u32,
             ..*transport
-        });
-        device.set_tempo(transport.bpm);
-        device.process(wet_l, wet_r, None, &[]);
+        };
+        slot.set_block_clock(&transport);
+        slot.process_stage(&transport, stage_sources, (wet_l, wet_r), None);
         // Even a completely dry bypass or the last ramp sample can hide a wet fault.
         if wet_l.iter().chain(wet_r.iter()).any(|x| !x.is_finite()) {
             *self.dry = crate::graph::Ramp::at(1.0);
@@ -326,6 +327,7 @@ struct Destination<'a> {
 
 struct DestinationRender<'a, 'transition> {
     transport: &'a HostTransport,
+    stage_sources: StageSources<'a>,
     sources: &'a dyn SourceView,
     fader_samples: u32,
     capture: Option<(usize, &'a mut InsertCapture)>,
@@ -469,6 +471,8 @@ pub struct PreparedMixer {
     audible: Vec<Feed>,
     detector: Vec<Feed>,
     inserts: Vec<InsertSlot>,
+    clock_arrivals: Vec<u64>,
+    local_clock: ClockHistory,
     keys: Vec<(InsertId, u32)>,
     /// Sorted persistent track IDs and their indices in compiled execution order.
     track_nodes: Vec<(MixerTrackId, u32)>,
@@ -485,6 +489,13 @@ pub struct PreparedMixer {
     delays: DelayBank,
     /// None for the original uncompensated static renderer.
     master_latency: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Timing {
+    Uncompensated,
+    Variable,
+    Live,
 }
 
 pub(super) fn reserved<T>(n: usize) -> Result<Vec<T>, PrepareError> {
@@ -572,7 +583,15 @@ impl PreparedMixer {
         gains: &[TrackGain],
         config: PrepareConfig,
     ) -> Result<Self, PrepareError> {
-        Self::prepare_inner(&compiled, bindings, gains, &[], None, config, false)
+        Self::prepare_inner(
+            &compiled,
+            bindings,
+            gains,
+            &[],
+            None,
+            config,
+            Timing::Uncompensated,
+        )
     }
 
     /// Queries the prepared devices' actual latency and reserves compensation histories.
@@ -597,7 +616,15 @@ impl PreparedMixer {
         bypass: &[InsertBypass],
         config: PrepareConfig,
     ) -> Result<Self, PrepareError> {
-        Self::prepare_inner(&compiled, bindings, gains, bypass, None, config, true)
+        Self::prepare_inner(
+            &compiled,
+            bindings,
+            gains,
+            bypass,
+            None,
+            config,
+            Timing::Variable,
+        )
     }
 
     /// Prepares an atomic set of track, detector and insert targets. A new
@@ -610,7 +637,15 @@ impl PreparedMixer {
         controls: &MixerControls,
         config: PrepareConfig,
     ) -> Result<Self, PrepareError> {
-        Self::prepare_live(&compiled, bindings, gains, controls, config)
+        Self::prepare_inner(
+            &compiled,
+            bindings,
+            gains,
+            &controls.bypass,
+            Some(controls),
+            config,
+            Timing::Variable,
+        )
     }
 
     pub(super) fn prepare_live(
@@ -627,7 +662,7 @@ impl PreparedMixer {
             &controls.bypass,
             Some(controls),
             config,
-            true,
+            Timing::Live,
         )
     }
 
@@ -673,8 +708,9 @@ impl PreparedMixer {
         bypass: &[InsertBypass],
         controls: Option<&MixerControls>,
         config: PrepareConfig,
-        compensate: bool,
+        clock: Timing,
     ) -> Result<Self, PrepareError> {
+        let compensate = !matches!(clock, Timing::Uncompensated);
         if !config.sample_rate.is_finite() || config.sample_rate <= 0.0 {
             return Err(PrepareError::InvalidSampleRate);
         }
@@ -1002,6 +1038,7 @@ impl PreparedMixer {
                         blend: FaderGain::at(f32::from(bypass[i].bypassed)),
                     });
                 }
+                let stage_arrival = device.follows_stage_transport().then_some(arrival);
                 inserts.push(InsertSlot {
                     id: insert.id,
                     device,
@@ -1009,6 +1046,9 @@ impl PreparedMixer {
                     detector: (d0, to_u32(detector.len())?),
                     delay,
                     latency,
+                    stage_arrival,
+                    clock_index: 0,
+                    stage_clock: Default::default(),
                 });
                 arrival += u64::from(latency);
                 predecessor = Some(insert.id);
@@ -1033,6 +1073,30 @@ impl PreparedMixer {
         assert!(timing.points.len() == 0 && timing.tracks.len() == 0);
         keys.sort_unstable_by_key(|(id, _)| *id);
         track_nodes.sort_unstable_by_key(|(id, _)| *id);
+        let positive_arrival = |slot: &InsertSlot| slot.stage_arrival.filter(|&frames| frames != 0);
+        let mut clock_arrivals = reserved(inserts.iter().filter_map(positive_arrival).count())?;
+        clock_arrivals.extend(inserts.iter().filter_map(positive_arrival));
+        clock_arrivals.sort_unstable();
+        clock_arrivals.dedup();
+        for slot in &mut inserts {
+            if let Some(arrival) = positive_arrival(slot) {
+                slot.clock_index = clock_arrivals
+                    .binary_search(&arrival)
+                    .expect("prepared arrival");
+            }
+        }
+        let max_arrival = clock_arrivals.last().copied().unwrap_or(0);
+        let clock_records = if matches!(clock, Timing::Live) {
+            if max_arrival > LIVE_MAX_ARRIVAL {
+                return Err(PrepareError::Overflow);
+            }
+            0
+        } else {
+            ClockHistory::capacity(max_arrival)?
+        };
+        let clock_estimate = (clock_records as u64)
+            .checked_mul(size_of::<Option<HostTransport>>() as u64)
+            .ok_or(PrepareError::Overflow)?;
 
         drop(gate_plan);
         let samples = order
@@ -1052,6 +1116,7 @@ impl PreparedMixer {
             bytes(&audible)?,
             bytes(&detector)?,
             bytes(&inserts)?,
+            bytes(&clock_arrivals)?,
             bytes(&keys)?,
             bytes(&track_nodes)?,
             bytes(&sources)?,
@@ -1074,6 +1139,7 @@ impl PreparedMixer {
         .ok_or(PrepareError::Overflow)?;
         let required = audio_estimate
             .checked_add(table_bytes)
+            .and_then(|bytes| bytes.checked_add(clock_estimate))
             .ok_or(PrepareError::Overflow)?;
         if required > config.max_bytes {
             return Err(PrepareError::Budget {
@@ -1081,6 +1147,10 @@ impl PreparedMixer {
                 limit: config.max_bytes,
             });
         }
+        let local_clock = ClockHistory::reserve(clock_records, 0)?;
+        let table_bytes = table_bytes
+            .checked_add(local_clock.bytes()?)
+            .ok_or(PrepareError::Overflow)?;
         let mut buffers = reserved(samples)?;
         buffers.resize(samples, 0.0);
         let mut audio_bytes = bytes(&buffers)?
@@ -1116,6 +1186,8 @@ impl PreparedMixer {
             audible,
             detector,
             inserts,
+            clock_arrivals,
+            local_clock,
             keys,
             track_nodes,
             sources,
@@ -1396,7 +1468,14 @@ impl PreparedMixer {
         if n == 0 {
             return Ok(RenderReport::default());
         }
-        Ok(self.run(transport, &Blocks(sources), out_l, out_r, None, None))
+        Ok(self.run(
+            (transport, None),
+            &Blocks(sources),
+            out_l,
+            out_r,
+            None,
+            None,
+        ))
     }
 
     fn validate_blocks(
@@ -1504,6 +1583,25 @@ impl PreparedMixer {
         sources: &SourceBuffers,
         out_l: &mut [f32],
         out_r: &mut [f32],
+        capture: Option<&mut InsertCapture>,
+        transition: Option<RenderTransition<'_>>,
+    ) -> Result<RenderReport, RenderError> {
+        self.render_pulled_with_clock(
+            (transport, None),
+            sources,
+            out_l,
+            out_r,
+            capture,
+            transition,
+        )
+    }
+
+    pub(crate) fn render_pulled_with_clock(
+        &mut self,
+        (transport, history): (&HostTransport, Option<&ClockHistory>),
+        sources: &SourceBuffers,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
         transition: Option<RenderTransition<'_>>,
     ) -> Result<RenderReport, RenderError> {
@@ -1544,7 +1642,7 @@ impl PreparedMixer {
             return Ok(RenderReport::default());
         }
         Ok(self.run(
-            transport,
+            (transport, history),
             &Pulled(sources, n),
             out_l,
             out_r,
@@ -1575,7 +1673,7 @@ impl PreparedMixer {
     /// The validated render core shared by both source forms.
     fn run(
         &mut self,
-        transport: &HostTransport,
+        (transport, history): (&HostTransport, Option<&ClockHistory>),
         sources: &dyn SourceView,
         out_l: &mut [f32],
         out_r: &mut [f32],
@@ -1638,6 +1736,13 @@ impl PreparedMixer {
                 }
             }
         }
+        let stage_sources = StageSources::History(match history {
+            Some(history) => history,
+            None => {
+                self.local_clock.push(*transport);
+                &self.local_clock
+            }
+        });
         let mf = self.max_frames;
         let stride = 4 * mf;
         let node_count = self.nodes.len();
@@ -1683,6 +1788,7 @@ impl PreparedMixer {
             };
             let render = DestinationRender {
                 transport,
+                stage_sources,
                 sources,
                 fader_samples: self.fader_samples,
                 capture: selected
@@ -1880,14 +1986,16 @@ impl PreparedMixer {
                 if fade.adding {
                     fade.save_prefix(wl, wr);
                 } else {
-                    hidden_wet_fault |= fade.render_removed(transport, wl, wr);
+                    hidden_wet_fault |=
+                        fade.render_removed(transport, render.stage_sources, wl, wr);
                     fade.blend_slot_output(wl, wr);
                 }
             }
             if let Some(removed) = &mut render.removal
                 && removed.offset == offset
             {
-                hidden_wet_fault |= removed.render(transport, wl, wr, (dl, dr));
+                hidden_wet_fault |=
+                    removed.render(transport, render.stage_sources, wl, wr, (dl, dr));
             }
             destination.delays.apply(slot.delay, wl, wr);
             let measure = render
@@ -1929,8 +2037,7 @@ impl PreparedMixer {
                 }
                 Some((&dl[..], &dr[..]))
             };
-            slot.device.set_transport(transport);
-            slot.device.set_tempo(transport.bpm);
+            slot.set_block_clock(transport);
             if let Some(bypass) = bypass.next_if(|state| state.slot == index) {
                 let (dry_l, dry_r) = dry.split_at_mut(mf);
                 let (dry_l, dry_r) = (&mut dry_l[..n], &mut dry_r[..n]);
@@ -1942,10 +2049,10 @@ impl PreparedMixer {
                 if measure_dry {
                     before = stereo_peaks(dry_l, dry_r);
                 }
-                slot.device.process(wl, wr, sidechain, &[]);
+                slot.process_stage(transport, render.stage_sources, (wl, wr), sidechain);
                 hidden_wet_fault |= bypass.mix(duration, wl, wr, dry_l, dry_r);
             } else {
-                slot.device.process(wl, wr, sidechain, &[]);
+                slot.process_stage(transport, render.stage_sources, (wl, wr), sidechain);
             }
             if let Some(before) = before
                 && let Some((_, capture)) = &mut render.capture
@@ -1964,13 +2071,13 @@ impl PreparedMixer {
         if let Some(removed) = render.removal
             && removed.offset == destination.inserts.len()
         {
-            hidden_wet_fault |= removed.render(transport, wl, wr, (dl, dr));
+            hidden_wet_fault |= removed.render(transport, render.stage_sources, wl, wr, (dl, dr));
         }
         if let Some(terminal) = &mut edited
             && !terminal.adding
             && !terminal.shared_suffix
         {
-            hidden_wet_fault |= terminal.render_removed(transport, wl, wr);
+            hidden_wet_fault |= terminal.render_removed(transport, render.stage_sources, wl, wr);
         }
         let (pre, post) = destination.tap.split_at_mut(2 * mf);
         let (pre_l, pre_r) = pre.split_at_mut(mf);
@@ -2002,7 +2109,7 @@ impl PreparedMixer {
             post_r.fill(0.0);
             destination.delays.clear();
             for slot in destination.inserts {
-                slot.device.reset();
+                slot.reset();
             }
             destination.bypass.iter_mut().for_each(BypassState::reset);
             return 1;
@@ -2370,8 +2477,9 @@ impl PreparedMixer {
     /// Clears devices, taps and histories and snaps to the admitted control targets.
     pub fn reset(&mut self) {
         for slot in &mut self.inserts {
-            slot.device.reset();
+            slot.reset();
         }
+        self.local_clock.clear();
         self.bypass.iter_mut().for_each(BypassState::reset);
         if let Some(gates) = &mut self.gates {
             gates.reset();

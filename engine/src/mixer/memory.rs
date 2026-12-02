@@ -11,6 +11,8 @@ use std::sync::{
 pub(crate) struct MixerMemory {
     used: Arc<AtomicU64>,
     limit: u64,
+    #[cfg(test)]
+    fixed: u64,
 }
 
 impl Default for MixerMemory {
@@ -18,6 +20,8 @@ impl Default for MixerMemory {
         Self {
             used: Arc::default(),
             limit: Budget::default().memory_bytes,
+            #[cfg(test)]
+            fixed: 0,
         }
     }
 }
@@ -38,13 +42,25 @@ impl MixerMemory {
         })
     }
 
+    pub(super) fn reserve_fixed(&mut self, bytes: u64) -> Result<Reservation, ControlError> {
+        let charge = self.reserve(bytes)?;
+        #[cfg(test)]
+        {
+            self.fixed += bytes;
+        }
+        Ok(charge)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_limit(&mut self, limit: u64) {
-        self.limit = limit;
+        // Test overrides set the capacity available to candidate/active mixers.
+        self.limit = limit
+            .saturating_add(self.fixed)
+            .min(Budget::default().memory_bytes);
     }
 }
 
-pub(super) struct Reservation {
+pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
     bytes: u64,
 }

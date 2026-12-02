@@ -1,6 +1,7 @@
 use super::*;
 use crate::mixer::{Budget, Insert, Mixer, Send, SendId, Sidechain, Source, Track, compile};
 use grooviq_dsp::{Device, HostDomain, NoteEvent};
+use std::sync::atomic::AtomicBool;
 
 const A: MixerTrackId = MixerTrackId(1);
 const B: MixerTrackId = MixerTrackId(2);
@@ -8,6 +9,7 @@ const C: MixerTrackId = MixerTrackId(3);
 const D: MixerTrackId = MixerTrackId(4);
 const LATENT: InsertId = InsertId(10);
 const KEYED: InsertId = InsertId(20);
+const CLOCKED: InsertId = InsertId(30);
 const FRAMES: usize = 32;
 const RATE: u32 = 48_000;
 const LIMIT: u64 = 1 << 20;
@@ -75,6 +77,15 @@ impl Device for Keyed {
 }
 
 fn fixture(bypassed: bool, panic_at: Option<u64>) -> (CompiledMixer, PreparedMixer) {
+    fixture_with_clock(bypassed, panic_at, FRAMES, None)
+}
+
+fn fixture_with_clock(
+    bypassed: bool,
+    panic_at: Option<u64>,
+    frames: usize,
+    clock: Option<EpochProbe>,
+) -> (CompiledMixer, PreparedMixer) {
     let delay = Insert {
         id: LATENT,
         latency_frames: 3,
@@ -85,12 +96,20 @@ fn fixture(bypassed: bool, panic_at: Option<u64>) -> (CompiledMixer, PreparedMix
         latency_frames: 0,
         memory_bytes: 0,
     };
+    let mut b_inserts = vec![delay];
+    if clock.is_some() {
+        b_inserts.push(Insert {
+            id: CLOCKED,
+            latency_frames: 0,
+            memory_bytes: 0,
+        });
+    }
     let compiled = compile(
         &Mixer {
             tracks: [
                 (MASTER, None, vec![]),
                 (A, Some(C), vec![]),
-                (B, Some(MASTER), vec![delay]),
+                (B, Some(MASTER), b_inserts),
                 (C, Some(MASTER), vec![keyed]),
                 (D, Some(MASTER), vec![]),
             ]
@@ -124,18 +143,22 @@ fn fixture(bypassed: bool, panic_at: Option<u64>) -> (CompiledMixer, PreparedMix
         Budget::default(),
     )
     .unwrap();
+    let mut bindings = vec![
+        PreparedInsert::new(
+            LATENT,
+            Box::new(Delay3 {
+                panic_at,
+                ..Delay3::default()
+            }),
+        ),
+        PreparedInsert::new(KEYED, Box::new(Keyed)),
+    ];
+    if let Some(clock) = clock {
+        bindings.push(PreparedInsert::new(CLOCKED, Box::new(clock)));
+    }
     let kernel = PreparedMixer::prepare_compensated_with_controls(
         compiled.clone(),
-        vec![
-            PreparedInsert::new(
-                LATENT,
-                Box::new(Delay3 {
-                    panic_at,
-                    ..Delay3::default()
-                }),
-            ),
-            PreparedInsert::new(KEYED, Box::new(Keyed)),
-        ],
+        bindings,
         &[
             TrackGain {
                 track: A,
@@ -158,7 +181,7 @@ fn fixture(bypassed: bool, panic_at: Option<u64>) -> (CompiledMixer, PreparedMix
         },
         PrepareConfig {
             sample_rate: RATE as f32,
-            max_frames: FRAMES,
+            max_frames: frames,
             max_bytes: LIMIT,
         },
     )
@@ -479,4 +502,277 @@ fn scratch_spans_cover_distinct_slots_and_are_charged_at_capacity() {
     let (_, under_limit) = fixture(false, None);
     assert!(matches!(MixerJobs::prepare(under_limit, 3, required - 1),
         Err(PrepareError::Budget { required: charged, limit }) if charged == required && limit == required - 1));
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Heard {
+    host: HostTransport,
+    first: [f32; 2],
+}
+
+#[derive(Default)]
+struct EpochProbe {
+    host: Option<HostTransport>,
+    tempo: f32,
+    heard: Arc<Mutex<Vec<Heard>>>,
+    resets: Arc<AtomicUsize>,
+}
+
+impl Device for EpochProbe {
+    fn follows_stage_transport(&self) -> bool {
+        true
+    }
+
+    fn set_transport(&mut self, host: &HostTransport) {
+        self.host = Some(*host);
+    }
+
+    fn set_param(&mut self, _: u32, _: f32) {}
+
+    fn set_tempo(&mut self, tempo: f32) {
+        self.tempo = tempo;
+    }
+
+    fn reset(&mut self) {
+        self.resets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _: Option<(&[f32], &[f32])>,
+        _: &[NoteEvent],
+    ) {
+        let host = self.host.take().unwrap();
+        assert_eq!(host.frames as usize, left.len());
+        assert_eq!(self.tempo, host.bpm);
+        self.heard.lock().unwrap().push(Heard {
+            host,
+            first: [left[0], right[0]],
+        });
+        let color = host.bpm * 0.001;
+        left.iter_mut().for_each(|x| *x += color);
+        right.iter_mut().for_each(|x| *x -= color);
+    }
+}
+
+fn probe_epoch(frame: u64, n: usize, epoch: u64, changed: bool) -> HostTransport {
+    HostTransport {
+        bpm: 107.0 - epoch as f32 * 9.0,
+        anchor_frame: epoch * 3,
+        anchor_tick: 317.0 + epoch as f64 * 11.0,
+        shift: epoch,
+        loop_start: 15,
+        loop_end: 960 - epoch,
+        discontinuity: epoch,
+        changed,
+        ..transport(frame, n)
+    }
+}
+
+#[test]
+fn actual_pool_claim_matches_serial_stage_pcm_and_epoch_spans() {
+    let serial_probe = EpochProbe::default();
+    let pool_probe = EpochProbe::default();
+    let serial_heard = Arc::clone(&serial_probe.heard);
+    let pool_heard = Arc::clone(&pool_probe.heard);
+    let (_, mut serial) = fixture_with_clock(false, None, FRAMES, Some(serial_probe));
+    let (compiled, kernel) = fixture_with_clock(false, None, FRAMES, Some(pool_probe));
+    let mut pool = witnessed_pool(kernel, &compiled);
+    let mut frame = 0;
+    for (n, epoch, changed) in [
+        (1, 0, true),
+        (2, 0, false),
+        (4, 0, false),
+        (0, 3, true),
+        (12, 1, true),
+        (7, 1, false),
+    ] {
+        let transport = probe_epoch(frame, n, epoch, changed);
+        let pcm = input(frame);
+        let sources = sources(&pcm, n);
+        let (mut expected_l, mut expected_r) = ([99.0; FRAMES], [99.0; FRAMES]);
+        let (mut actual_l, mut actual_r) = (expected_l, expected_r);
+        let expected = serial
+            .render(&transport, &sources, &mut expected_l, &mut expected_r)
+            .unwrap();
+        let actual = pool
+            .render(
+                &transport,
+                &sources,
+                &mut actual_l,
+                &mut actual_r,
+                Mode::Pool,
+                RENDEZVOUS_BUDGET,
+            )
+            .unwrap();
+        if n != 0 {
+            assert_worker_pair(&mut pool);
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(actual_l.map(f32::to_bits), expected_l.map(f32::to_bits));
+        assert_eq!(actual_r.map(f32::to_bits), expected_r.map(f32::to_bits));
+        frame += n as u64;
+    }
+    let serial_heard = serial_heard.lock().unwrap();
+    let pool_heard = pool_heard.lock().unwrap();
+    assert_eq!(*pool_heard, *serial_heard);
+    let spans: Vec<_> = pool_heard.iter().map(|event| event.host).collect();
+    assert_eq!(
+        spans,
+        [
+            probe_epoch(0, 1, 0, true),
+            probe_epoch(1, 2, 0, false),
+            probe_epoch(3, 1, 0, false),
+            probe_epoch(4, 3, 0, false),
+            probe_epoch(7, 9, 1, true),
+            probe_epoch(16, 3, 1, false),
+            probe_epoch(19, 4, 1, false),
+        ]
+    );
+}
+
+#[test]
+fn a_held_claim_owns_its_epoch_and_recovery_waits_for_real_input() {
+    static HOLD: AtomicBool = AtomicBool::new(false);
+    static CALLBACKS: AtomicUsize = AtomicUsize::new(0);
+    static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+    fn wait_until(mut ready: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < RENDEZVOUS_BUDGET,
+                "stage worker rendezvous"
+            );
+            std::hint::spin_loop();
+        }
+    }
+
+    fn hook(job: usize, slot: usize) {
+        if job == 0 && slot == 0 {
+            let count = CALLBACKS.fetch_add(1, Ordering::Relaxed) + 1;
+            wait_until(|| WORKERS.load(Ordering::Acquire) >= count);
+        } else if job == 1 && slot != 0 {
+            WORKERS.fetch_add(1, Ordering::Release);
+            while HOLD.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            HOLD.store(false, Ordering::Release);
+        }
+    }
+
+    let probe = EpochProbe::default();
+    let heard = Arc::clone(&probe.heard);
+    let resets = Arc::clone(&probe.resets);
+    let (compiled, kernel) = fixture_with_clock(false, None, BLOCK, Some(probe));
+    assert_eq!(kernel.track_index(A), Some(0));
+    assert_eq!(kernel.track_index(B), Some(1));
+    let mut memory = MixerMemory::default();
+    let mut history = crate::mixer::clock::LiveClock::prepare(&mut memory).unwrap();
+    let (mut control, mut runner) =
+        LiveWorkerPool::start_for_test(RATE as f32, None, hook).unwrap();
+    let staged = control.stage(&kernel, &compiled, &memory).unwrap();
+    let mut mix = LiveMix {
+        staged,
+        sources: kernel.source_buffers().unwrap(),
+        kernel: KernelSlot(Some(kernel)),
+        charge: None,
+    };
+    runner.publish(&mut mix.staged);
+    let _release = Release;
+
+    fn sample(frame: u64) -> [f32; 2] {
+        [frame as f32 / 4096.0, -(frame as f32 + 17.0) / 8192.0]
+    }
+
+    fn render(
+        runner: &mut LiveWorkerRunner,
+        mix: &mut LiveMix,
+        history: &crate::mixer::clock::LiveClock,
+        transport: HostTransport,
+    ) -> WorkerRender {
+        for index in 0..mix.sources.ids().len() {
+            let (left, right) = mix.sources.block_mut(index);
+            for (offset, (l, r)) in left.iter_mut().zip(right).enumerate() {
+                [*l, *r] = sample(transport.frame + offset as u64);
+            }
+        }
+        runner.render(
+            mix,
+            &transport,
+            Some(history.history()),
+            &mut [0.0; BLOCK],
+            &mut [0.0; BLOCK],
+        )
+    }
+
+    let first = probe_epoch(0, BLOCK, 0, true);
+    let held = probe_epoch(64, BLOCK, 1, true);
+    let skipped = probe_epoch(128, BLOCK, 2, true);
+    let recovered = probe_epoch(192, BLOCK, 3, true);
+    history.record(first);
+    assert!(matches!(
+        render(&mut runner, &mut mix, &history, first),
+        WorkerRender::Complete(_)
+    ));
+    HOLD.store(true, Ordering::Release);
+    history.record(held);
+    assert!(matches!(
+        render(&mut runner, &mut mix, &history, held),
+        WorkerRender::Late
+    ));
+    assert_eq!(WORKERS.load(Ordering::Acquire), 2);
+    assert!(!mix.kernel.available());
+
+    history.record(skipped);
+    history.record(recovered);
+    HOLD.store(false, Ordering::Release);
+    wait_until(|| {
+        assert!(!runner.recover(&mut mix));
+        mix.kernel.available()
+    });
+    let pre_recovery = heard.lock().unwrap().clone();
+    assert_eq!(
+        pre_recovery,
+        [
+            Heard {
+                host: first.span(0, 61).unwrap(),
+                first: sample(0)
+            },
+            Heard {
+                host: first.span(61, 3).unwrap(),
+                first: sample(61)
+            },
+            Heard {
+                host: held.span(0, 61).unwrap(),
+                first: sample(64)
+            },
+        ]
+    );
+
+    assert!(matches!(
+        render(&mut runner, &mut mix, &history, recovered),
+        WorkerRender::Complete(_)
+    ));
+    let post_recovery = heard.lock().unwrap();
+    assert_eq!(
+        &post_recovery[pre_recovery.len()..],
+        &[Heard {
+            host: recovered.span(0, 61).unwrap(),
+            first: sample(192)
+        },]
+    );
+    assert_eq!(resets.load(Ordering::Relaxed), 1);
+    assert_eq!(WORKERS.load(Ordering::Acquire), 3);
+    let b_pre = &mix.kernel.buffers[4 * BLOCK..5 * BLOCK];
+    assert_eq!(b_pre[..3], [0.0; 3]);
+    assert_eq!(b_pre[3], sample(192)[0] + recovered.bpm * 0.001);
 }

@@ -211,6 +211,10 @@ fn frame_at(clock: &HostTransport, unwrapped_tick: f64) -> u64 {
 }
 
 impl Device for HalfTime {
+    fn follows_stage_transport(&self) -> bool {
+        true
+    }
+
     fn set_transport(&mut self, transport: &HostTransport) {
         self.pending = Some(*transport);
     }

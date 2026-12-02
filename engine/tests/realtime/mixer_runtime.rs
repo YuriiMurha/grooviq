@@ -501,3 +501,64 @@ fn insert_removal_render_stop_and_backpressure_are_realtime_safe() {
         }
     }
 }
+
+#[test]
+fn compensated_half_time_projects_and_restarts_inside_the_realtime_boundary() {
+    const SR: f32 = 48_000.0;
+    const N: usize = 64;
+    let mut master = track(0, None, &[1, 2]);
+    master.inserts[0].latency_frames = 49;
+    let mixer = Mixer {
+        tracks: vec![master],
+        sources: vec![source(1, 0)],
+        ..Mixer::default()
+    };
+    let mut half_time = grooviq_dsp::half_time::HalfTime::new(SR);
+    half_time.set_param(3, 1.0);
+    let mut kernel = PreparedMixer::prepare_compensated(
+        compile(&mixer, Budget::default()).unwrap(),
+        vec![
+            PreparedInsert::new(InsertId(1), Box::new(sat(SR))),
+            PreparedInsert::new(InsertId(2), Box::new(half_time)),
+        ],
+        &[],
+        PrepareConfig {
+            sample_rate: SR,
+            max_frames: N,
+            max_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    let inputs = [SourceBlock {
+        id: SourceId::Channel(1),
+        left: &std::array::from_fn::<_, N, _>(|i| i as f32 * 0.003 - 0.16),
+        right: &std::array::from_fn::<_, N, _>(|i| 0.18 - i as f32 * 0.002),
+    }];
+    let epochs = [
+        transport(SR, 0, N),
+        HostTransport {
+            bpm: 107.0,
+            anchor_frame: N as u64,
+            anchor_tick: 317.0,
+            discontinuity: 1,
+            changed: true,
+            ..transport(SR, N as u64, N)
+        },
+        HostTransport {
+            stream_generation: 1,
+            ..transport(SR, 3 * N as u64, N)
+        },
+    ];
+    let [mut left, mut right] = [[0.0; N]; 2];
+    let mut reports = [RenderReport::default(); 3];
+    super::realtime(|| {
+        for (host, report) in epochs.iter().zip(&mut reports) {
+            *report = kernel.render(host, &inputs, &mut left, &mut right).unwrap();
+        }
+    });
+    assert_eq!(reports.map(|report| report.silenced), [0; 3]);
+    assert_eq!(left[..49], [0.0; 49]);
+    assert_eq!(right[..49], [0.0; 49]);
+    assert!(left[49..].iter().any(|&sample| sample != 0.0));
+    assert_ne!(left[49..], right[49..]);
+}
