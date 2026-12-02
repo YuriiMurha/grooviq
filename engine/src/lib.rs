@@ -71,7 +71,9 @@ pub use export::{ExportError, ExportOptions, ExportReport, WavFormat, export_wav
 pub use export::{PartFiles, RealFiles, export_wav_with};
 pub use grooviq_dsp::sampler::SampleBuf;
 pub use leftover::{OwnedTemp, STALE_AFTER, create_owned_temp, remove_stale_owned, sibling};
-pub use live::{LIVE_LEN, LIVE_VERSION, LiveShared, LiveSnapshot, decode_live, encode_live};
+pub use live::{
+    LIVE_LEN, LIVE_VERSION, LiveShared, LiveSnapshot, WorkerFault, decode_live, encode_live,
+};
 pub use offline::{render_offline, render_offline_with};
 pub use output::{
     AudioOutput, AudioSlot, NULL_OUTPUT_ID, OutputBackend, OutputChoice, OutputEvent, OutputInfo,

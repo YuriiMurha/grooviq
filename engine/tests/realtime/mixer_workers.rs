@@ -130,10 +130,10 @@ fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
         assert!(controller.check_health().is_empty());
     }
 
-    // Resume a short loss under the same guards, including the first-block fade.
+    // Both edges of a short worker loss run under the same guards.
     RELEASE.store(false, Ordering::Release);
     HOLD.store(true, Ordering::Release);
-    assert_eq!(render(), (true, false));
+    assert_eq!(render(), (true, true));
     assert_eq!(controller.live().faults, 1);
     let held = WORKER.load(Ordering::Acquire);
     RELEASE.store(true, Ordering::Release);
@@ -144,7 +144,7 @@ fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
 
     RELEASE.store(false, Ordering::Release);
     HOLD.store(true, Ordering::Release);
-    assert_eq!(render(), (true, false));
+    assert_eq!(render(), (true, true));
     REQUIRE_WORKER.store(false, Ordering::Release);
     let revision = controller.set_mix(silent).unwrap();
     for _ in 1..75 {

@@ -30,11 +30,22 @@ pub struct LiveSnapshot {
     pub applied_seek_id: u64,
 }
 
+/// The latest worker-loss mute. The frame count grows until the fade-in starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerFault {
+    /// Public fault count at the first dropped block of this mute.
+    pub first_fault: u32,
+    /// Frames at zero gain, including the zero endpoints of the two ramps.
+    /// Saturates at `u32::MAX` if a faulted graph stays silent for longer.
+    pub muted_frames: u32,
+}
+
 /// The atomics behind [`LiveSnapshot`]. The processor writes them once per block; the output
 /// layer writes the latency.
 #[derive(Debug, Default)]
 pub struct LiveShared {
     recovery: AtomicU64,
+    worker_fault: AtomicU64,
     pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
     pub(crate) synth: crate::synth_meter::SynthMeterShared,
@@ -63,6 +74,24 @@ impl LiveShared {
     pub(crate) fn recovery(&self) -> (u32, u32) {
         let word = self.recovery.load(Relaxed);
         ((word >> 32) as u32, word as u32)
+    }
+
+    pub(crate) fn publish_worker_fault(&self, first_fault: u32, muted_frames: u64) {
+        let muted_frames = u32::try_from(muted_frames).unwrap_or(u32::MAX);
+        self.worker_fault.store(
+            (u64::from(first_fault) << 32) | u64::from(muted_frames),
+            Relaxed,
+        );
+    }
+
+    /// Reads the latest worker-loss mute as one coherent record.
+    pub fn last_worker_fault(&self) -> Option<WorkerFault> {
+        let word = self.worker_fault.load(Relaxed);
+        let muted_frames = word as u32;
+        (muted_frames != 0).then_some(WorkerFault {
+            first_fault: (word >> 32) as u32,
+            muted_frames,
+        })
     }
 
     /// Renews a bounded display lease and reads only this channel instance.
