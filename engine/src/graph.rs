@@ -257,6 +257,19 @@ impl Graph {
         mix.kernel.available().then(|| &*mix.kernel)
     }
 
+    pub(crate) fn mixer_history_frames(&self) -> u64 {
+        let current = self
+            .mixer_kernel()
+            .and_then(|kernel| kernel.master_latency_frames());
+        let outgoing = self
+            .mix_transition
+            .as_ref()
+            .and_then(|transition| transition.outgoing.as_ref())
+            .filter(|mix| mix.kernel.available())
+            .and_then(|mix| mix.kernel.master_latency_frames());
+        current.unwrap_or(0).max(outgoing.unwrap_or(0))
+    }
+
     pub(crate) fn take_faulted_mix(&mut self) -> Option<Box<crate::mixer::live::LiveMix>> {
         if let Some(worker) = &mut self.worker {
             worker.publish(&mut None);

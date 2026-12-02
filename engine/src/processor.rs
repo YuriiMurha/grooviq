@@ -78,6 +78,13 @@ const NO_EVENT: NoteEvent = NoteEvent {
 
 type HostSignature = (bool, u64, u64, u64, u64, u64, u64, u64);
 
+struct WorkerMute {
+    first_fault: u32,
+    first_silent: u64,
+    fade_at: Option<u64>,
+    route: (u64, u64, u64),
+}
+
 /// Renders audio on the audio thread. Created by [`crate::engine`].
 pub struct AudioProcessor {
     commands: Consumer<Msg>,
@@ -111,6 +118,7 @@ pub struct AudioProcessor {
     held_worker_frames: usize,
     // Blocks muted before the recovery threshold still belong in the public fault count.
     lost_worker_blocks: u32,
+    worker_mute: Option<WorkerMute>,
     faults: u32,
     guard_hits: u32,
     meter: [f32; 2],
@@ -162,6 +170,7 @@ impl AudioProcessor {
             successful_blocks: 0,
             held_worker_frames: 0,
             lost_worker_blocks: 0,
+            worker_mute: None,
             faults: 0,
             guard_hits: 0,
             meter: [0.0; 2],
@@ -280,6 +289,8 @@ impl AudioProcessor {
         self.faulted = false;
         // Leftover frames were rendered at the old rate.
         self.served = BLOCK;
+        self.block_l.fill(0.0);
+        self.block_r.fill(0.0);
         self.meter_release = meter_release(sample_rate);
         transition
     }
@@ -303,7 +314,8 @@ impl AudioProcessor {
             .map(|_| Instant::now());
         let start = self.clock;
         let end = start + BLOCK as u64;
-        let resume_after_worker_loss = self.held_worker_frames != 0;
+        // The output FIFO has served this whole block before requesting another one.
+        let last = [self.block_l[BLOCK - 1], self.block_r[BLOCK - 1]];
         self.retry_trash();
         if self.faulted {
             self.retire_faulted_mix();
@@ -382,8 +394,6 @@ impl AudioProcessor {
                         start,
                     );
                     if self.graph.worker_holds_mix() {
-                        self.block_l.fill(0.0);
-                        self.block_r.fill(0.0);
                         self.successful_blocks = 0;
                         self.held_worker_frames += BLOCK;
                         let rate = self.transport.sample_rate();
@@ -395,20 +405,14 @@ impl AudioProcessor {
                         } else {
                             self.lost_worker_blocks = self.lost_worker_blocks.wrapping_add(1);
                         }
+                        self.fade_out_worker_loss(start, end, last);
                     } else {
-                        if resume_after_worker_loss {
-                            // Skipped destinations can retain pre-drop history. Fade in
-                            // the first available output to avoid a step from silence.
-                            for (frame, (l, r)) in
-                                self.block_l.iter_mut().zip(&mut self.block_r).enumerate()
-                            {
-                                let gain = frame as f32 / (BLOCK - 1) as f32;
-                                *l *= gain;
-                                *r *= gain;
-                            }
-                        }
+                        let output_open =
+                            self.worker_mute.is_none() || self.render_worker_recovery(start, end);
                         self.held_worker_frames = 0;
-                        self.successful_blocks = self.successful_blocks.saturating_add(1);
+                        if output_open {
+                            self.successful_blocks = self.successful_blocks.saturating_add(1);
+                        }
                     }
                     self.collect_departed();
                 }
@@ -421,6 +425,19 @@ impl AudioProcessor {
         if self.faulted {
             self.block_l = [0.0; BLOCK];
             self.block_r = [0.0; BLOCK];
+        }
+        if let Some(mute) = &self.worker_mute {
+            let silent_end = mute.fade_at.map_or(end, |at| end.min(at.saturating_add(1)));
+            self.live.publish_worker_fault(
+                mute.first_fault,
+                silent_end.saturating_sub(mute.first_silent),
+            );
+            if mute
+                .fade_at
+                .is_some_and(|at| end >= at.saturating_add(BLOCK as u64))
+            {
+                self.worker_mute = None;
+            }
         }
         // Before the next block's commands can change the tick-to-frame map: a sequencer that
         // re-seeks there starts from the first tick this block did not cover.
@@ -998,6 +1015,8 @@ impl AudioProcessor {
         self.live.publish_recovery(self.faults, 0);
         self.publish_live(false);
         self.served = BLOCK;
+        self.block_l.fill(0.0);
+        self.block_r.fill(0.0);
     }
 
     fn publish_live(&self, tone: bool) {
@@ -1010,6 +1029,63 @@ impl AudioProcessor {
         );
     }
 
+    fn fade_out_worker_loss(&mut self, start: u64, end: u64, last: [f32; 2]) {
+        let silence_is_continuing = self
+            .worker_mute
+            .as_ref()
+            .is_some_and(|mute| mute.fade_at.is_none_or(|at| start <= at.saturating_add(1)));
+        if !silence_is_continuing {
+            self.worker_mute = Some(WorkerMute {
+                first_fault: self.faults.wrapping_add(self.lost_worker_blocks),
+                first_silent: end - 1,
+                fade_at: None,
+                route: (0, 0, 0),
+            });
+        }
+        self.worker_mute.as_mut().unwrap().fade_at = None;
+        for (frame, (l, r)) in self.block_l.iter_mut().zip(&mut self.block_r).enumerate() {
+            let gain = (BLOCK - 1 - frame) as f32 / (BLOCK - 1) as f32;
+            *l = last[0] * gain;
+            *r = last[1] * gain;
+        }
+    }
+
+    fn render_worker_recovery(&mut self, start: u64, end: u64) -> bool {
+        let mute = self.worker_mute.as_mut().unwrap();
+        let route = (
+            self.stream_generation,
+            self.graph.epoch(),
+            self.graph.mix_revision(),
+        );
+        if mute
+            .fade_at
+            .is_none_or(|at| start <= at && mute.route != route)
+        {
+            // Read the admitted route after the command drain. While silent, an install
+            // can replace or adopt a different set of histories, including an outgoing mix.
+            mute.fade_at = Some(start.saturating_add(self.graph.mixer_history_frames()));
+            mute.route = route;
+        }
+        let fade_at = mute.fade_at.unwrap();
+        if fade_at >= end {
+            self.block_l.fill(0.0);
+            self.block_r.fill(0.0);
+            return false;
+        }
+        for (frame, (l, r)) in self.block_l.iter_mut().zip(&mut self.block_r).enumerate() {
+            let at = start + frame as u64;
+            if at < fade_at {
+                *l = 0.0;
+                *r = 0.0;
+            } else {
+                let gain = (at - fade_at).min((BLOCK - 1) as u64) as f32 / (BLOCK - 1) as f32;
+                *l *= gain;
+                *r *= gain;
+            }
+        }
+        fade_at < end - 1
+    }
+
     fn recover_mixer(&mut self) {
         if !self.faulted {
             self.graph.recover_workers();
@@ -1020,6 +1096,16 @@ impl AudioProcessor {
     }
 
     fn fault(&mut self) {
+        if let Some(mute) = &mut self.worker_mute {
+            if mute
+                .fade_at
+                .is_none_or(|at| self.clock <= at.saturating_add(1))
+            {
+                mute.fade_at = None;
+            } else {
+                self.worker_mute = None;
+            }
+        }
         self.graph.stop_mix_transition();
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
@@ -1575,6 +1661,7 @@ mod tests {
 
     #[cfg(not(loom))]
     fn late_pool_fixture(
+        rate: f32,
         mix: crate::mixer::MixSetup,
         job_hook: fn(usize, usize),
     ) -> (
@@ -1583,13 +1670,13 @@ mod tests {
     ) {
         use crate::{EngineConfig, EngineState, engine_with, mixer::live};
 
-        let config = EngineConfig { sample_rate: SR };
+        let config = EngineConfig { sample_rate: rate };
         let state = EngineState {
             mix,
             ..EngineState::default()
         };
         let (mut serial, reference) = engine_with(config, state.clone());
-        let (pool, runner) = live::LiveWorkerPool::start_for_test(SR, None, job_hook).unwrap();
+        let (pool, runner) = live::LiveWorkerPool::start_for_test(rate, None, job_hook).unwrap();
         let (mut control, processor) =
             crate::build_engine(config, state, Some(pool), Some(runner)).unwrap();
         let tone = Command::TestTone {
@@ -1607,7 +1694,7 @@ mod tests {
     fn late_pool_blocks_report_each_lost_block() {
         static GATE: WorkerGate = WorkerGate::new();
         let ((_serial, mut reference), (mut control, mut processor)) =
-            late_pool_fixture(worker_reroute_pair().0, |job, slot| GATE.job(job, slot));
+            late_pool_fixture(SR, worker_reroute_pair().0, |job, slot| GATE.job(job, slot));
         let _release = ReleaseWorker(&GATE);
 
         let mut expected = [0.0; BLOCK * 2];
@@ -1625,10 +1712,12 @@ mod tests {
             reference.process(&mut expected, 2);
             assert!(expected.iter().any(|&sample| sample != 0.0));
             let before = control.live().faults;
+            let last = actual.as_chunks::<2>().0[BLOCK - 1];
             processor.process(&mut actual, 2);
             if (2..5).contains(&block) {
                 assert!(GATE.claimed());
-                assert_eq!(actual, [0.0; BLOCK * 2]);
+                assert_eq!(actual[..2], last);
+                assert_eq!(actual[BLOCK * 2 - 2..], [0.0; 2]);
                 assert_eq!(control.live().faults - before, 1, "lost Pool block {block}");
             } else {
                 if block == 5 {
@@ -1647,6 +1736,13 @@ mod tests {
             assert_eq!(control.live().guard_hits, 0);
             assert!(control.check_health().is_empty());
         }
+        assert_eq!(
+            control.live_shared().last_worker_fault(),
+            Some(crate::WorkerFault {
+                first_fault: 1,
+                muted_frames: (2 * BLOCK + 2) as u32,
+            })
+        );
         assert!(control.reconfigure(
             &mut processor,
             crate::EngineConfig {
@@ -1662,81 +1758,257 @@ mod tests {
     }
 
     #[cfg(not(loom))]
-    #[test]
-    fn late_pool_resumption_fades_once_with_retained_limiter_history() {
+    fn pool_mix_with_limiters(tracks: &[usize]) -> crate::mixer::MixSetup {
         use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert};
 
-        static GATE: WorkerGate = WorkerGate::new();
-        const LATENCY: usize = 71;
-        const LOST: usize = 2;
-        const RESUMED: usize = LOST + 1;
         let mut mix = worker_reroute_pair().0;
         let MixSetup::Routed(routed) = &mut mix else {
             unreachable!()
         };
-        let insert = InsertId(10);
-        assert_eq!(
-            grooviq_dsp::create("limiter", SR).unwrap().latency_frames() as usize,
-            LATENCY
-        );
-        routed.mixer.tracks[0]
-            .inserts
-            .push(describe_builtin_insert(insert, "limiter").unwrap());
-        routed.devices.push(InsertDevice {
-            insert,
-            kind: "limiter".into(),
-            seed: 0,
-            params: vec![],
-        });
-        let ((_serial, mut reference), (_control, mut processor)) =
-            late_pool_fixture(mix, |job, slot| GATE.job(job, slot));
-        let _release = ReleaseWorker(&GATE);
-
-        let mut serial = [[0.0; BLOCK * 2]; 6];
-        for out in &mut serial {
-            reference.process(out, 2);
+        for &track in tracks {
+            let insert = InsertId(10 + track as u64);
+            routed.mixer.tracks[track]
+                .inserts
+                .push(describe_builtin_insert(insert, "limiter").unwrap());
+            routed.devices.push(InsertDevice {
+                insert,
+                kind: "limiter".into(),
+                seed: 0,
+                params: vec![],
+            });
         }
-        assert_ne!(serial[LOST], [0.0; BLOCK * 2]);
-        let mut actual = [0.0; BLOCK * 2];
-        for block in 0..serial.len() {
-            if block == LOST {
-                GATE.arm();
-            } else if block == RESUMED {
-                GATE.release();
-                wait_for_worker(|| {
-                    processor.recover_mixer();
-                    !processor.graph.worker_holds_mix()
-                });
+        mix
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_resumption_drains_retained_history_with_ramped_edges() {
+        use crate::mixer::MixSetup;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Edit {
+            Keep,
+            LegacyDirect,
+            RemoveLimiter,
+        }
+
+        static GATE: WorkerGate = WorkerGate::new();
+        const LOST: usize = 6;
+        const RESUMED: usize = LOST + 1;
+        const FRAMES: usize = BLOCK * 15;
+        let max_step = |frames: &[[f32; 2]]| {
+            frames
+                .windows(2)
+                .flat_map(|w| [(w[1][0] - w[0][0]).abs(), (w[1][1] - w[0][1]).abs()])
+                .fold(0.0, f32::max)
+        };
+        let max_sample = |frames: &[[f32; 2]]| {
+            frames
+                .as_flattened()
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0, f32::max)
+        };
+        for (rate, insert_delay, compensated, edit) in [
+            (32_000.0, 47, false, Edit::Keep),
+            (SR, 71, false, Edit::Keep),
+            (96_000.0, 143, true, Edit::Keep),
+            (96_000.0, 143, true, Edit::LegacyDirect),
+            (96_000.0, 143, true, Edit::RemoveLimiter),
+        ] {
+            assert_eq!(
+                grooviq_dsp::create("limiter", rate)
+                    .unwrap()
+                    .latency_frames() as usize,
+                insert_delay
+            );
+            let tracks = if compensated { &[0, 2][..] } else { &[0] };
+            let mix = pool_mix_with_limiters(tracks);
+            // In the deep case the program feed is aligned to the other track before
+            // it reaches the limiter on Master. Both retained histories must drain.
+            let latency = insert_delay * tracks.len();
+            let removal = (edit == Edit::RemoveLimiter).then(|| pool_mix_with_limiters(&[0]));
+            let ((mut serial_control, mut reference), (mut control, mut processor)) =
+                late_pool_fixture(rate, mix, |job, slot| GATE.job(job, slot));
+            let _release = ReleaseWorker(&GATE);
+            assert_eq!(processor.graph.mixer_history_frames(), latency as u64);
+            let mut serial = [[0.0; 2]; FRAMES];
+            let mut actual = [[0.0; 2]; FRAMES];
+            let mut transition_revision = None;
+            for (block, (expected, out)) in serial
+                .as_chunks_mut::<BLOCK>()
+                .0
+                .iter_mut()
+                .zip(actual.as_chunks_mut::<BLOCK>().0)
+                .enumerate()
+            {
+                if block == LOST {
+                    GATE.arm();
+                } else if block == RESUMED {
+                    assert!(GATE.claimed());
+                    if let Some(candidate) = &removal {
+                        serial_control.set_mix(candidate.clone()).unwrap();
+                        transition_revision = Some(control.set_mix(candidate.clone()).unwrap());
+                    }
+                    GATE.release();
+                    wait_for_worker(|| {
+                        processor.recover_mixer();
+                        !processor.graph.worker_holds_mix()
+                    });
+                }
+                if edit == Edit::LegacyDirect && block == RESUMED + 1 {
+                    // This install discards the old route while the deep drain is silent.
+                    serial_control.set_mix(MixSetup::LegacyDirect).unwrap();
+                    control.set_mix(MixSetup::LegacyDirect).unwrap();
+                }
+                reference.process(expected.as_flattened_mut(), 2);
+                processor.process(out.as_flattened_mut(), 2);
+                if block == RESUMED
+                    && let Some(revision) = transition_revision
+                {
+                    assert_eq!(processor.graph.mix_revision(), revision);
+                    assert!(processor.graph.transition_ticket().is_some());
+                    assert_eq!(
+                        processor
+                            .graph
+                            .mixer_kernel()
+                            .unwrap()
+                            .master_latency_frames(),
+                        Some(insert_delay as u64)
+                    );
+                    assert_eq!(processor.graph.mixer_history_frames(), latency as u64);
+                }
             }
-            processor.process(&mut actual, 2);
-            if block == LOST {
-                assert!(GATE.claimed());
-                assert_eq!(actual, [0.0; BLOCK * 2]);
-                continue;
+            let loss = LOST * BLOCK;
+            let drain = RESUMED * BLOCK;
+            let warm = if edit == Edit::LegacyDirect {
+                BLOCK
+            } else {
+                latency
+            };
+            let fresh = drain + warm;
+            if edit == Edit::RemoveLimiter {
+                assert!(max_sample(&serial[drain + insert_delay..fresh]) > 0.01);
             }
-            for (frame, pair) in actual.as_chunks::<2>().0.iter().enumerate() {
-                let at = block * BLOCK + frame;
-                // Master did not run in the lost block. Until its FIFO drains, it reads
-                // the samples that would have left one block earlier in uninterrupted Serial.
-                let from = if (RESUMED * BLOCK..RESUMED * BLOCK + LATENCY).contains(&at) {
-                    at - BLOCK
+            let prior = serial[loss - 1];
+            assert!(max_sample(&[prior]) > 0.01);
+            let down = max_step(&actual[loss - 1..drain]);
+            let up = max_step(&actual[fresh - 1..fresh + BLOCK]);
+            let reference_edge = &serial[fresh..fresh + BLOCK];
+            let ramp = (BLOCK - 1) as f32;
+            let epsilon = 2.0 * f32::EPSILON;
+            assert!(
+                down <= max_sample(&[prior]) / ramp + epsilon,
+                "{rate} Hz, {edit:?}, down edge: {down}"
+            );
+            assert!(
+                up <= max_step(reference_edge) + max_sample(reference_edge) / ramp + epsilon,
+                "{rate} Hz, {edit:?}, up edge: {up}"
+            );
+            for (at, pair) in actual.into_iter().enumerate() {
+                let expected = if (loss..drain).contains(&at) {
+                    prior.map(|sample| sample * ((drain - 1 - at) as f32 / ramp))
+                } else if (drain..fresh).contains(&at) {
+                    [0.0; 2]
+                } else if (fresh..fresh + BLOCK).contains(&at) {
+                    serial[at].map(|sample| sample * ((at - fresh) as f32 / ramp))
                 } else {
-                    at
-                };
-                let expected = serial[from / BLOCK].as_chunks::<2>().0[from % BLOCK];
-                let expected = if block == RESUMED {
-                    let gain = frame as f32 / (BLOCK - 1) as f32;
-                    expected.map(|sample| sample * gain)
-                } else {
-                    expected
+                    serial[at]
                 };
                 assert_eq!(
                     pair.map(f32::to_bits),
                     expected.map(f32::to_bits),
-                    "frame {at}"
+                    "{rate} Hz, {edit:?}, frame {at}"
                 );
             }
+            assert_eq!(control.live().faults, 1);
+            assert_eq!(
+                control.live_shared().last_worker_fault(),
+                Some(crate::WorkerFault {
+                    first_fault: 1,
+                    muted_frames: warm as u32 + 2,
+                })
+            );
         }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_fault_during_drain_keeps_mute_open_through_rebuild() {
+        use crate::{EngineConfig, HealthEvent, WorkerFault, engine, mixer::MixSetup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
+        const RATE: f32 = 96_000.0;
+        let (_, (mut control, mut processor)) =
+            late_pool_fixture(RATE, pool_mix_with_limiters(&[0, 2]), |job, slot| {
+                GATE.job(job, slot);
+                if job == 0 && slot == 0 && PANIC_NEXT.swap(false, Ordering::Relaxed) {
+                    panic!("device fault during worker mute");
+                }
+            });
+        let _release = ReleaseWorker(&GATE);
+        let mut audio = [0.0; BLOCK * 2];
+        for _ in 0..6 {
+            processor.process(&mut audio, 2);
+        }
+        assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+
+        GATE.arm();
+        processor.process(&mut audio, 2);
+        assert!(GATE.claimed());
+        let silence_start = processor.clock - 1;
+        GATE.release();
+        wait_for_worker(|| {
+            processor.recover_mixer();
+            !processor.graph.worker_holds_mix()
+        });
+        processor.process(&mut audio, 2);
+        assert_eq!(audio, [0.0; BLOCK * 2]);
+        let original_fade = processor.worker_mute.as_ref().unwrap().fade_at.unwrap();
+        assert!(original_fade > processor.clock);
+
+        PANIC_NEXT.store(true, Ordering::Relaxed);
+        processor.process(&mut audio, 2);
+        assert!(processor.faulted);
+        assert_eq!(control.live().faults, 2);
+        for _ in 0..7 {
+            processor.process(&mut audio, 2);
+            assert_eq!(audio, [0.0; BLOCK * 2]);
+        }
+        let fresh = processor.clock;
+        assert!(fresh > original_fade + BLOCK as u64);
+        control.set_mix(MixSetup::LegacyDirect).unwrap();
+        assert_eq!(
+            control.check_health(),
+            [HealthEvent::Restarted { faults: 1 }]
+        );
+        processor.process(&mut audio, 2);
+        assert_eq!(
+            control.live_shared().last_worker_fault(),
+            Some(WorkerFault {
+                first_fault: 1,
+                muted_frames: (fresh - silence_start + 1) as u32,
+            })
+        );
+
+        let (mut reference_control, mut reference) = engine(EngineConfig { sample_rate: RATE });
+        reference_control
+            .send(Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let mut expected = [0.0; BLOCK * 2];
+        reference.process(&mut expected, 2);
+        for (frame, pair) in expected.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let gain = frame as f32 / (BLOCK - 1) as f32;
+            *pair = pair.map(|sample| sample * gain);
+        }
+        assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
     }
 
     #[cfg(not(loom))]
@@ -1776,7 +2048,10 @@ mod tests {
         GATE.arm();
         for faults in 1..=3 {
             p.process(&mut audio, 2);
-            assert!(audio.iter().all(|&sample| sample == 0.0));
+            assert_eq!(audio[BLOCK * 2 - 2..], [0.0; 2]);
+            if faults > 1 {
+                assert!(audio.iter().all(|&sample| sample == 0.0));
+            }
             assert_eq!(p.successful_blocks, 0);
             assert_eq!(controller.live().faults, faults);
         }
@@ -1791,7 +2066,7 @@ mod tests {
         GATE.arm();
         p.process(&mut audio, 2);
         assert!(GATE.claimed());
-        assert!(audio.iter().all(|&sample| sample == 0.0));
+        assert_eq!(audio[BLOCK * 2 - 2..], [0.0; 2]);
 
         let revision = controller.set_mix(new).unwrap();
         controller.send(Command::Play).unwrap();
@@ -1913,7 +2188,7 @@ mod tests {
             p.process(&mut audio, 2);
             assert!(GATE.claimed());
             assert!(p.graph.worker_holds_mix());
-            assert!(audio.iter().all(|&sample| sample == 0.0));
+            assert_eq!(audio[BLOCK * 2 - 2..], [0.0; 2]);
 
             if matches!(edit, Edit::Replace) {
                 // A fresh graph transfers no mixer history and may replace the whole
