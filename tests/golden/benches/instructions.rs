@@ -120,6 +120,7 @@ mod counts {
     #[bench::voices_0(sampler(0, None))]
     #[bench::voices_2(sampler(2, None))]
     #[bench::voices_16(sampler(16, None))]
+    #[bench::step_3_voices_16(sampler(16, Some(3.0)))]
     #[bench::step_4_voices_16(sampler(16, Some(4.0)))]
     #[bench::step_16_voices_16(sampler(16, Some(16.0)))]
     #[bench::filter_static_16(scenario(0.0, false))]

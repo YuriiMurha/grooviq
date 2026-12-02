@@ -1,4 +1,4 @@
-use wide::f32x4;
+use wide::{bytemuck::cast, f32x4, u32x4};
 
 use super::{SampleBuf, Voice};
 
@@ -7,6 +7,9 @@ include!(concat!(env!("OUT_DIR"), "/sampler-fir.rs"));
 type Band<const N: usize> = [[f32; N]; PHASES + 1];
 
 const SHORT_BANDS: usize = BANDS + 1 - JOIN_BAND;
+// Rows 18–20 have two whole zero groups on each side, even at the phase endpoints.
+const CENTERED_WIDE_START: usize = 18;
+const CENTERED_WIDE: std::ops::Range<usize> = 8..WIDE_TAPS - 8;
 static FIR: [Band<TAPS>; SHORT_BANDS] = read_bands::<TAPS, SHORT_BANDS>(0);
 static FIR_WIDE: [Band<WIDE_TAPS>; JOIN_BAND + 1] =
     read_bands::<WIDE_TAPS, { JOIN_BAND + 1 }>(size_of::<[Band<TAPS>; SHORT_BANDS]>());
@@ -116,6 +119,10 @@ fn sinc(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
         // The shared row is wide band 6, at step 8. Keep that row on the old path.
         if band < EXTREME_JOIN_BAND as f64 / EXTREME_SUBDIVISIONS as f64 {
             sinc_extreme(sample, voice, band)
+        } else if let Some((pos, l, r)) = centered_wide_window(sample, voice, band_index) {
+            let (kernels, phase_mix) = phase_rows(&FIR_WIDE, band_index, voice.pos - pos);
+            let kernels = kernels.map(|row| &row[CENTERED_WIDE]);
+            convolve_taps(l, r, kernels, phase_mix, band_mix)
         } else {
             convolve(sample, voice, &FIR_WIDE, band_index, band_mix)
         }
@@ -124,12 +131,79 @@ fn sinc(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
     }
 }
 
+#[inline(always)]
+fn centered_wide_window<'a>(
+    sample: &'a SampleBuf,
+    voice: &Voice,
+    band_index: usize,
+) -> Option<(f64, &'a [f32], &'a [f32])> {
+    if !(CENTERED_WIDE_START..JOIN_BAND).contains(&band_index) {
+        return None;
+    }
+    let pos = voice.pos.floor();
+    let first = pos as i64 - (WIDE_TAPS / 2 - 1) as i64;
+    if !contiguous_window::<WIDE_TAPS>(voice, first) {
+        return None;
+    }
+    let first = first as usize;
+    let l = sample.l.get(first..)?.first_chunk::<WIDE_TAPS>()?;
+    let r = sample.r.get(first..)?.first_chunk::<WIDE_TAPS>()?;
+    // The high exponent bit marks |sample| >= 2, including all infinities and NaNs.
+    // Retain the old zero-times-nonfinite result without classifying each group.
+    let tails: u32x4 = cast(wide_tail_bits(l) | wide_tail_bits(r));
+    let high_exponent = u32x4::splat(0x4000_0000);
+    if (tails & high_exponent).simd_eq(high_exponent).any() {
+        return None;
+    }
+
+    // Drop whole groups, keeping every retained tap in its original SIMD lane.
+    Some((pos, &l[CENTERED_WIDE], &r[CENTERED_WIDE]))
+}
+
+#[inline(always)]
+fn wide_tail_bits(samples: &[f32; WIDE_TAPS]) -> f32x4 {
+    let groups = samples.as_chunks::<4>().0;
+    f32x4::new(groups[0])
+        | f32x4::new(groups[1])
+        | f32x4::new(groups[WIDE_TAPS / 4 - 2])
+        | f32x4::new(groups[WIDE_TAPS / 4 - 1])
+}
+
 #[inline(never)]
 fn sinc_extreme(sample: &SampleBuf, voice: &Voice, band: f64) -> (f32, f32) {
     let band = band * EXTREME_SUBDIVISIONS as f64;
     let index = band as usize;
     let mix = f32x4::splat((band - index as f64) as f32);
     convolve(sample, voice, &FIR_EXTREME, index, mix)
+}
+
+#[inline(always)]
+fn contiguous_window<const N: usize>(voice: &Voice, first: i64) -> bool {
+    let first = first as f64;
+    let last = first + (N - 1) as f64;
+    first >= voice.start
+        && last < voice.end
+        && (!voice.looping || (first >= voice.lo && last < voice.hi))
+}
+
+#[inline(always)]
+fn phase_rows<const N: usize>(
+    fir: &[Band<N>],
+    band_index: usize,
+    fraction: f64,
+) -> ([&[f32; N]; 4], f32x4) {
+    let phase = fraction * PHASES as f64;
+    let phase_index = phase as usize;
+    let phase_mix = f32x4::splat((phase - phase_index as f64) as f32);
+    (
+        [
+            &fir[band_index][phase_index],
+            &fir[band_index][phase_index + 1],
+            &fir[band_index + 1][phase_index],
+            &fir[band_index + 1][phase_index + 1],
+        ],
+        phase_mix,
+    )
 }
 
 #[inline(always)]
@@ -142,24 +216,11 @@ fn convolve<const N: usize>(
 ) -> (f32, f32) {
     let pos = voice.pos.floor();
     let first = pos as i64 - (N / 2 - 1) as i64;
-    let phase = (voice.pos - pos) * PHASES as f64;
-    let phase_index = phase as usize;
-    let phase_mix = f32x4::splat((phase - phase_index as f64) as f32);
-    let kernels = [
-        &fir[band_index][phase_index],
-        &fir[band_index][phase_index + 1],
-        &fir[band_index + 1][phase_index],
-        &fir[band_index + 1][phase_index + 1],
-    ];
+    let (kernels, phase_mix) = phase_rows(fir, band_index, voice.pos - pos);
 
     let mut edge_l = [0.0; N];
     let mut edge_r = [0.0; N];
-    let first_f = first as f64;
-    let last_f = first_f + (N - 1) as f64;
-    let contiguous = first_f >= voice.start
-        && last_f < voice.end
-        && (!voice.looping || (first_f >= voice.lo && last_f < voice.hi));
-    let (l, r) = if contiguous
+    let (l, r) = if contiguous_window::<N>(voice, first)
         && let first = first as usize
         && let Some(l) = sample.l.get(first..first + N)
         && let Some(r) = sample.r.get(first..first + N)
@@ -188,6 +249,17 @@ fn convolve<const N: usize>(
         (&edge_l[..], &edge_r[..])
     };
 
+    convolve_taps(l, r, kernels.map(|row| row.as_slice()), phase_mix, band_mix)
+}
+
+#[inline(always)]
+fn convolve_taps(
+    l: &[f32],
+    r: &[f32],
+    kernels: [&[f32]; 4],
+    phase_mix: f32x4,
+    band_mix: f32x4,
+) -> (f32, f32) {
     let [a, b, c, d] = kernels.map(|weights| weights.as_chunks::<4>().0);
     let (mut sl, mut sr) = (f32x4::ZERO, f32x4::ZERO);
     for (i, (l, r)) in l
@@ -297,6 +369,314 @@ fn gather_wrapped_loop<const N: usize>(
 mod tests {
     use super::*;
     use crate::sampler::hermite;
+
+    fn old_sinc(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+        let nyquist = 0.5 / voice.step.abs();
+        let band = (nyquist - 0.025_f64.min(nyquist * 0.25)) * (2 * BANDS) as f64;
+        let index = band as usize;
+        let mix = f32x4::splat((band - index as f64) as f32);
+        if band < 6.0 {
+            sinc_extreme(sample, voice, band)
+        } else if index < JOIN_BAND {
+            convolve(sample, voice, &FIR_WIDE, index, mix)
+        } else {
+            convolve(sample, voice, &FIR, index - JOIN_BAND, mix)
+        }
+    }
+
+    fn asymmetric_sample() -> SampleBuf {
+        SampleBuf {
+            rate: 144_000.0,
+            l: (0..256)
+                .map(|i| (i * 43 % 251) as f32 / 128.0 - 1.0)
+                .collect(),
+            r: (0..256)
+                .map(|i| (i * 61 % 137) as f32 / 256.0 - 0.25)
+                .collect(),
+        }
+    }
+
+    fn stereo_bits((l, r): (f32, f32)) -> [u32; 2] {
+        [l.to_bits(), r.to_bits()]
+    }
+
+    #[test]
+    fn centered_wide_rows_have_zero_tails_including_phase_endpoints() {
+        for (band, rows) in FIR_WIDE.iter().enumerate().take(21).skip(18) {
+            for (phase, row) in rows.iter().enumerate() {
+                for tap in (0..8).chain(72..80) {
+                    assert_eq!(
+                        row[tap].to_bits(),
+                        0,
+                        "band {band}, phase {phase}, tap {tap}"
+                    );
+                }
+            }
+        }
+        // Band 17 has a surviving Blackman endpoint on each side of the crop.
+        assert_ne!(FIR_WIDE[17][0][7], 0.0);
+        assert_ne!(FIR_WIDE[17][PHASES][72], 0.0);
+    }
+
+    #[test]
+    fn centered_wide_read_requires_a_finite_complete_old_window() {
+        let sample = asymmetric_sample();
+        let voice = Voice {
+            pos: 100.25,
+            step: 3.0,
+            start: 5.25,
+            end: 250.75,
+            ..Voice::OFF
+        };
+        let candidate_width = |sample: &SampleBuf, voice: &Voice, band| {
+            centered_wide_window(sample, voice, band).map(|(_, l, r)| (l.len(), r.len()))
+        };
+        // A no-op candidate fails both width witnesses despite matching old PCM.
+        for band in [18, 19] {
+            assert_eq!(candidate_width(&sample, &voice, band), Some((64, 64)));
+        }
+        for band in [1, 6, 12, 17, 20, 33] {
+            assert!(
+                candidate_width(&sample, &voice, band).is_none(),
+                "band {band}"
+            );
+        }
+        // In each case all 64 retained taps would fit, but the original 80 do not.
+        for edge in [
+            Voice {
+                pos: 40.25,
+                ..voice
+            },
+            Voice {
+                pos: 214.25,
+                ..voice
+            },
+            Voice {
+                looping: true,
+                lo: 66.25,
+                hi: 220.25,
+                len: 154.0,
+                wrapped: true,
+                ..voice
+            },
+            Voice {
+                looping: true,
+                lo: 10.25,
+                hi: 136.25,
+                len: 126.0,
+                wrapped: true,
+                ..voice
+            },
+        ] {
+            assert!(candidate_width(&sample, &edge, 18).is_none(), "{edge:?}");
+        }
+        let mut short_right = asymmetric_sample();
+        short_right.r.truncate(138);
+        assert!(candidate_width(&short_right, &voice, 18).is_none());
+        assert_eq!(
+            stereo_bits(read(&short_right, &voice)),
+            stereo_bits(old_sinc(&short_right, &voice))
+        );
+    }
+
+    #[test]
+    fn centered_wide_read_shortens_contiguous_loop_interior() {
+        let sample = asymmetric_sample();
+        for (band, step) in [(18, 3.0), (19, 2.8)] {
+            for reverse in [false, true] {
+                for wrapped in [false, true] {
+                    let voice = Voice {
+                        pos: 100.25,
+                        step: if reverse { -step } else { step },
+                        start: if reverse { 40.25 } else { 5.25 },
+                        end: if reverse { 250.75 } else { 200.25 },
+                        looping: true,
+                        wrapped,
+                        lo: 40.25,
+                        hi: 200.25,
+                        len: 160.0,
+                        ..Voice::OFF
+                    };
+                    let selected = centered_wide_window(&sample, &voice, band)
+                        .map(|(_, l, r)| (l.len(), r.len()));
+                    assert_eq!(selected, Some((64, 64)), "{voice:?}");
+                    assert_eq!(
+                        stereo_bits(read(&sample, &voice)),
+                        stereo_bits(old_sinc(&sample, &voice)),
+                        "{voice:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn centered_wide_read_matches_old_bits_at_interior_trim_and_loop_seams() {
+        let mut sample = asymmetric_sample();
+        let lower_step = 80.0 / 29.0;
+        let upper_step = 160.0 / 53.0;
+        for silence in [false, true] {
+            if silence {
+                sample.l.fill(-0.0);
+                sample.r.fill(0.0);
+            }
+            for step in [
+                lower_step - 1e-6,
+                lower_step,
+                lower_step + 1e-6,
+                2.92,
+                3.0,
+                3.017457253500467,
+                upper_step - 1e-6,
+                upper_step,
+                upper_step + 1e-6,
+                3.02,
+                4.0,
+                8.0 - 1e-6,
+                8.0,
+                8.0 + 1e-6,
+                16.0,
+                32.0,
+            ] {
+                for direction in [-1.0, 1.0] {
+                    for phase in [
+                        0.0,
+                        1.0 / 128.0,
+                        1.0 / 32.0,
+                        0.213,
+                        0.5,
+                        0.779,
+                        31.0 / 32.0,
+                        127.0 / 128.0,
+                    ] {
+                        for (frame, looping, wrapped) in [
+                            (6.0, false, false),
+                            (100.0, false, false),
+                            (249.0, false, false),
+                            (81.0, true, false),
+                            (81.0, true, true),
+                            (103.0, true, false),
+                            (103.0, true, true),
+                        ] {
+                            let voice = Voice {
+                                pos: frame + phase,
+                                start: if looping && direction < 0.0 {
+                                    80.25
+                                } else {
+                                    5.25
+                                },
+                                end: if looping && direction > 0.0 {
+                                    104.25
+                                } else {
+                                    250.75
+                                },
+                                step: step * direction,
+                                looping,
+                                wrapped,
+                                lo: 80.25,
+                                hi: 104.25,
+                                len: 24.0,
+                                ..Voice::OFF
+                            };
+                            if !looping && direction < 0.0 && voice.pos > voice.end - 1.0 {
+                                continue;
+                            }
+                            assert_eq!(
+                                stereo_bits(read(&sample, &voice)),
+                                stereo_bits(old_sinc(&sample, &voice)),
+                                "{voice:?}, signed-zero fixture {silence}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn centered_wide_read_falls_back_at_magnitude_two() {
+        let mut sample = asymmetric_sample();
+        let voice = Voice {
+            pos: 100.25,
+            step: 3.0,
+            end: 256.0,
+            ..Voice::OFF
+        };
+        let first = 100 - (WIDE_TAPS / 2 - 1);
+        let below = 2.0_f32.next_down();
+        for channel in 0..2 {
+            for tap in (0..8).chain(72..80) {
+                for (value, centered) in
+                    [(2.0, false), (-2.0, false), (below, true), (-below, true)]
+                {
+                    let plane = if channel == 0 {
+                        &mut sample.l
+                    } else {
+                        &mut sample.r
+                    };
+                    let previous = std::mem::replace(&mut plane[first + tap], value);
+                    assert_eq!(
+                        centered_wide_window(&sample, &voice, 18).is_some(),
+                        centered,
+                        "channel {channel}, tap {tap}, {value}"
+                    );
+                    assert_eq!(
+                        stereo_bits(read(&sample, &voice)),
+                        stereo_bits(old_sinc(&sample, &voice)),
+                        "channel {channel}, tap {tap}, {value}"
+                    );
+                    let plane = if channel == 0 {
+                        &mut sample.l
+                    } else {
+                        &mut sample.r
+                    };
+                    plane[first + tap] = previous;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn centered_wide_read_preserves_nonfinite_discarded_samples() {
+        let mut sample = asymmetric_sample();
+        let voice = Voice {
+            pos: 100.25,
+            step: 3.0,
+            end: 256.0,
+            ..Voice::OFF
+        };
+        let first = 100 - 39;
+        for channel in 0..2 {
+            for tap in (0..8).chain(72..80) {
+                for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let plane = if channel == 0 {
+                        &mut sample.l
+                    } else {
+                        &mut sample.r
+                    };
+                    let previous = std::mem::replace(&mut plane[first + tap], poison);
+                    assert!(
+                        centered_wide_window(&sample, &voice, 18).is_none(),
+                        "channel {channel}, tap {tap}, {poison}"
+                    );
+                    let (l, r) = read(&sample, &voice);
+                    let expected = stereo_bits(old_sinc(&sample, &voice));
+                    let actual = [l, r];
+                    assert!(
+                        actual[channel].is_nan(),
+                        "channel {channel}, tap {tap}, {poison}"
+                    );
+                    assert_eq!(actual[1 - channel].to_bits(), expected[1 - channel]);
+                    let plane = if channel == 0 {
+                        &mut sample.l
+                    } else {
+                        &mut sample.r
+                    };
+                    plane[first + tap] = previous;
+                }
+            }
+        }
+    }
 
     fn alternating_sample() -> SampleBuf {
         let l: Vec<f32> = (0..128)

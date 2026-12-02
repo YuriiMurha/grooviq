@@ -155,6 +155,73 @@ fn faster_reads_reject_folded_tones() {
 }
 
 #[test]
+fn centered_wide_sampler_keeps_passband_and_rejection() {
+    // At root with these rates, source Hz are the pre-fold output Hz. Step 3
+    // starts in phase zero and 3.02 walks through the phases on the old path.
+    for (rate, step) in [(144_000.0, 3.0), (144_960.0, 3.02)] {
+        for hz in [8_000.0, 12_000.0, 16_000.0] {
+            let level = measure_tone(rate, 60, hz, hz);
+            eprintln!("step {step}, {hz} Hz wanted: {level:.6?} dBFS");
+            assert!(level.into_iter().all(|db| db.abs() < 0.25));
+        }
+        for (hz, limit) in [
+            (17_000.0, -70.0),
+            (19_000.0, -75.0),
+            (21_000.0, -48.0),
+            (22_000.0, -37.0),
+        ] {
+            let fold = measure_tone(rate, 60, f64::from(SR) - hz, hz);
+            eprintln!("step {step}, {hz} Hz fold: {fold:.6?} dBFS");
+            assert!(fold.into_iter().all(|db| db <= limit));
+        }
+    }
+}
+
+#[test]
+fn centered_wide_sampler_trimmed_stereo_is_block_independent_without_allocations() {
+    let mut l = vec![1.0; 1024];
+    let mut r = vec![-1.0; 1024];
+    l[128..896].copy_from_slice(&noise(768));
+    for (i, value) in r[128..896].iter_mut().enumerate() {
+        *value = (i * 19 % 89) as f32 / 128.0 - 0.125;
+    }
+    let source = Arc::new(SampleBuf {
+        rate: 143_040.0,
+        l,
+        r,
+    });
+    let note = [on(0, 60, 1.0)];
+    for reverse in [0.0, 1.0] {
+        let play = |block| {
+            let mut s = sampler(SR, Arc::clone(&source));
+            for (name, value) in [
+                ("start", 128.25 / 1024.0),
+                ("end", 895.75 / 1024.0),
+                ("loop", 1.0),
+                ("loop_start", 0.625),
+                ("reverse", reverse),
+            ] {
+                s.set_param(p(name), value);
+            }
+            let (mut l, mut r) = (vec![0.0; 1024], vec![0.0; 1024]);
+            for (i, (l, r)) in l.chunks_mut(block).zip(r.chunks_mut(block)).enumerate() {
+                let events = if i == 0 { &note[..] } else { &[] };
+                assert_no_alloc(|| s.process(l, r, None, events));
+            }
+            (l, r)
+        };
+        let reference = play(1);
+        assert!(peak(&reference.0[512..]) > 0.01 && peak(&reference.1[512..]) > 0.01);
+        for block in [37, 64, 128, 512] {
+            assert!(
+                same_bits(&play(block), &reference),
+                "reverse {reverse}, block {block}"
+            );
+        }
+    }
+}
+
+#[test]
 fn faster_reads_keep_trimmed_stereo_edges_isolated() {
     let mut l = vec![1.0; 512];
     let mut r = vec![-1.0; 512];
