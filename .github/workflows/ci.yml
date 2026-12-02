@@ -213,6 +213,8 @@ jobs:
       - run: npm test -- --run
       - name: CI path selection tests
         run: node --test ../../scripts/ci-paths.test.cjs
+      - name: macOS Rust batch receipt policy tests
+        run: make -C ../.. ci-mac-rust-shadow-test
       - name: E2e browser accounting safety tests
         run: node --test ../../scripts/e2e-browser-results.test.mjs
       - name: E2e diagnostic safety tests
