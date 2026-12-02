@@ -1,7 +1,7 @@
 import { registerGestureCancellation } from "../project/pending";
 import { isProjectReplacing } from "../project/replacement";
 import type { PatternStamp } from "../api/patterns";
-import { useEffect, useRef, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type PointerEvent, type RefObject } from "react";
 import type { CommitQueue } from "./commitQueue";
 import { FALLBACK } from "../rack/palette";
 import { subscribePixelRatioChange, subscribeThemeChange } from "../ui/signals";
@@ -22,6 +22,7 @@ interface Props {
   channel: number | null;
   /** The roll's view: the lane scrolls and zooms with it. */
   view: RefObject<RollView>;
+  viewChangedRef: RefObject<(() => void) | null>;
   /** The channel's ink, 0..5. */
   ink: number;
 }
@@ -29,20 +30,24 @@ interface Props {
 /** The velocity lane under the roll: one bar per note, as tall as its velocity. Dragging sets
  * the selected notes' velocity to the pointer's height (or paints the bars passed over when
  * nothing is selected) and commits once, when the pointer lets go. */
-export function VelocityLane({ store, queue, channel, view, ink }: Props) {
+export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const live = useRef({ channel, ink });
   /** A drag under way: the velocities it shows, and the project it started in (its edit is that
    * project's, and is dropped if another replaced it). */
-  const drag = useRef<{ values: Map<number, number>; rev: number; origin: PatternStamp } | null>(null);
-  const redraw = useRef(true);
-  const palette = useRef<RollPalette | null>(null);
-  useEffect(() => registerGestureCancellation(() => { drag.current = null; redraw.current = true; }), []);
+  const drag = useRef<{ values: Map<number, number>; origin: PatternStamp } | null>(null);
+  const drawFrame = useRef<(() => void) | null>(null);
+  const clearDrag = useCallback(() => {
+    if (!drag.current) return;
+    drag.current = null;
+    drawFrame.current?.();
+  }, []);
+  useEffect(() => registerGestureCancellation(clearDrag), [clearDrag]);
   useEffect(() => {
     live.current = { channel, ink };
-    redraw.current = true;
-  });
+    drawFrame.current?.();
+  }, [channel, ink]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -50,35 +55,22 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
     if (!el || !box) return;
     const ctx = el.getContext("2d", { alpha: false });
     if (!ctx) return;
-    const refreshPalette = () => {
-      palette.current = readRollPalette(document.documentElement);
-      redraw.current = true;
-    };
-    refreshPalette();
-    const unsubscribeTheme = subscribeThemeChange(refreshPalette);
+    let colours: RollPalette;
     let dpr = 1;
-    const unsubscribePixelRatio = subscribePixelRatioChange((ratio) => {
-      dpr = ratio;
-      redraw.current = true;
-    });
-    const css = (c: number[]) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
     let width = 0;
-    const ro = new ResizeObserver(() => {
-      width = box.clientWidth;
-      redraw.current = true;
-    });
-    ro.observe(box);
-    let seen = { version: -1, scroll: NaN, px: NaN, rev: -1 };
-    let raf = 0;
+    let raf: number | null = null;
+    const schedule = () => {
+      if (raf === null) raf = requestAnimationFrame(frame);
+    };
+    const refreshPalette = () => {
+      colours = readRollPalette(document.documentElement);
+      schedule();
+    };
+    const css = (c: number[]) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
     const frame = () => {
-      raf = requestAnimationFrame(frame);
+      raf = null;
+      if (canvas.current !== el || width <= 0) return;
       const v = view.current;
-      const rev = drag.current?.rev ?? -1;
-      if (!redraw.current && seen.version === store.version && seen.scroll === v.scrollTick && seen.px === v.tickPx && seen.rev === rev) return;
-      const colours = palette.current;
-      if (!colours) return;
-      seen = { version: store.version, scroll: v.scrollTick, px: v.tickPx, rev };
-      redraw.current = false;
       const w = Math.round(width * dpr);
       const h = Math.round(LANE_HEIGHT * dpr);
       if (el.width !== w || el.height !== h) {
@@ -106,14 +98,30 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
         ctx.fillRect((tick - v.scrollTick) * v.tickPx, top, BAR_PX, LANE_HEIGHT - top);
       }
     };
-    raf = requestAnimationFrame(frame);
+    drawFrame.current = schedule;
+    viewChangedRef.current = schedule;
+    refreshPalette();
+    const unsubscribeTheme = subscribeThemeChange(refreshPalette);
+    const unsubscribeDpr = subscribePixelRatioChange((ratio) => {
+      dpr = ratio;
+      schedule();
+    });
+    const unsubscribeStore = store.subscribe(schedule);
+    const ro = new ResizeObserver(() => {
+      width = box.clientWidth;
+      schedule();
+    });
+    ro.observe(box);
     return () => {
+      drawFrame.current = null;
+      viewChangedRef.current = null;
       unsubscribeTheme();
-      unsubscribePixelRatio();
-      cancelAnimationFrame(raf);
+      unsubscribeDpr();
+      unsubscribeStore();
+      if (raf !== null) cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [store, view]);
+  }, [store, view, viewChangedRef]);
 
   const point = (e: PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -126,7 +134,7 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
     if (!d || ch === null) return;
     const p = point(e);
     laneSet(store, ch, p.tick, p.value, REACH_PX / view.current.tickPx, d.values);
-    d.rev++;
+    drawFrame.current?.();
   };
 
   return (
@@ -148,23 +156,19 @@ export function VelocityLane({ store, queue, channel, view, ink }: Props) {
             } catch {
               /* no pointer capture here */
             }
-            drag.current = { values: new Map(), rev: 0, origin: queue.stamp() };
+            drag.current = { values: new Map(), origin: queue.stamp() };
             apply(e);
           }}
           onPointerMove={(e) => drag.current && apply(e)}
           onPointerUp={(e) => {
             const d = drag.current;
-            if (!d || !queue.accepts(d.origin)) { drag.current = null; return; }
+            if (!d || !queue.accepts(d.origin)) { clearDrag(); return; }
             apply(e);
-            drag.current = null;
+            clearDrag();
             const edit = laneEdit(store, d.values);
             if (edit) queue.commit(edit, d.origin);
-            redraw.current = true;
           }}
-          onPointerCancel={() => {
-            drag.current = null;
-            redraw.current = true;
-          }}
+          onPointerCancel={clearDrag}
         />
       </div>
     </div>

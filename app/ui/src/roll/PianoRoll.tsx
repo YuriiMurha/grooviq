@@ -1,7 +1,7 @@
 import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { subscribeThemeChange } from "../theme/changes";
+import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
 import type { LiveFrame } from "../live/decode";
@@ -94,6 +94,18 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   const renderer = useRef<RollRenderer | null>(null);
   const palette = useRef<RollPalette | null>(null);
   const view = useRef<RollView>({ tickPx: 0.1, keyPx: 14, scrollTick: 0, topKey: 84, width: 0, height: 0 });
+  const laneViewChangedRef = useRef<(() => void) | null>(null);
+  const setRollView = useCallback((next: RollView) => {
+    const previous = view.current;
+    view.current = next;
+    if (previous.scrollTick !== next.scrollTick || previous.tickPx !== next.tickPx) laneViewChangedRef.current?.();
+  }, []);
+  const drawFrame = useRef<(() => void) | null>(null);
+  const dirty = useRef(true);
+  const invalidate = useCallback(() => {
+    dirty.current = true;
+    drawFrame.current?.();
+  }, []);
   const centred = useRef<number | null | undefined>(undefined);
   /** The key the view was centred on, kept in the middle as the roll is resized until the person scrolls or zooms. */
   const centreKey = useRef<number | null>(null);
@@ -107,11 +119,10 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
 
   const lastLength = useRef(STEP_TICKS);
   const tempId = useRef(0);
-  const dirty = useRef(true);
   useEffect(() => registerGestureCancellation(() => {
     if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
-    gesture.current = null; gestureOrigin.current = null; dirty.current = true;
-  }), [queue, store]);
+    gesture.current = null; gestureOrigin.current = null; invalidate();
+  }), [invalidate, queue, store]);
 
 
   const built = useRef<{ version: number; channel: number | null; renderer: RollRenderer | null; ghosts: string }>({ version: -1, channel: null, renderer: null, ghosts: "" });
@@ -131,9 +142,13 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   const humanizeSeed = useRef(1);
   const amounts = useTransformAmounts();
 
-  const sig = project?.timeSignature ?? { beats: 4, unit: 4 };
+  const beats = project?.timeSignature.beats ?? 4;
+  const unit = project?.timeSignature.unit ?? 4;
+  const sig = useMemo(() => ({ beats, unit }), [beats, unit]);
+  const steps = project?.pattern.steps ?? 16;
+  const bpm = project?.bpm ?? 120;
   const grid = gridTicks(GRIDS[gridIndex], sig);
-  // What the draw loop and the pointer handlers read: the latest props, without re-subscribing.
+  // The draw and pointer handlers read the latest props without re-subscribing.
   const projectKey: ProjectKey | null = project?.key ?? null;
   const inkOf = useMemo(() => {
     const colours = new Map(project?.channels.map((c) => [c.id, c.color]));
@@ -161,8 +176,8 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       channel,
       ink,
       sig,
-      steps: project?.pattern.steps ?? 16,
-      bpm: project?.bpm ?? 120,
+      steps,
+      bpm,
       sampleRate,
       tool,
       grid,
@@ -173,22 +188,22 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       chord: chord ? { name: chord, inversion } : null,
       inkOf,
     };
-    dirty.current = true;
-  });
+    invalidate();
+  }, [bpm, channel, chord, ghosts, grid, ink, inkOf, invalidate, inversion, projectKey, sampleRate, sig, slide, snapScale, steps, tool]);
 
   const showFocus = useCallback((focus: FocusedNote | null, reveal: FocusReveal = "moved") => {
     const previous = focusedNote.current;
     const note = focus?.note ?? null;
     focusedNote.current = note;
-    dirty.current = true;
     if (note && reveal !== "never" && (reveal === "always" || previous?.id !== note.id || previous.tick !== note.tick ||
       previous.key !== note.key || previous.length !== note.length)) {
       centred.current = note.channel;
       centreKey.current = null;
-      view.current = revealNote(view.current, note);
+      setRollView(revealNote(view.current, note));
     }
+    invalidate();
     setAnnouncement(focus ? describeFocusedNote(focus, scene.current.sig) : queue.notesReady ? "No notes." : "Loading notes.");
-  }, [queue]);
+  }, [invalidate, queue, setRollView]);
 
   const refreshFocus = useCallback((reveal?: FocusReveal) => {
     if (document.activeElement === wrap.current && !gesture.current) {
@@ -204,6 +219,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     let scheduled = false;
     let active = true;
     const refresh = () => {
+      invalidate();
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
@@ -214,7 +230,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const unsubscribe = store.subscribe(refresh);
     refresh();
     return () => { active = false; unsubscribe(); };
-  }, [channel, generation, patternId, refreshFocus, sig.beats, sig.unit, store]);
+  }, [channel, generation, invalidate, patternId, refreshFocus, sig.beats, sig.unit, store]);
 
   // The notes: fetched when the engine's revision moves past the store's, and after a reload.
   const revision = project?.notesRevision;
@@ -233,7 +249,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const before = onProjectReplacing(() => {
       abandon(store, gesture.current);
       gesture.current = null;
-      dirty.current = true;
+      invalidate();
       queue.replacing();
       if (document.activeElement === wrap.current) showFocus(null);
     });
@@ -247,7 +263,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       after();
       failed();
     };
-  }, [store, queue, navigation, showFocus]);
+  }, [invalidate, store, queue, navigation, showFocus]);
 
   // Another channel: nothing stays selected, and the view centres on its notes once loaded.
   useEffect(() => {
@@ -264,9 +280,11 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const el = canvas.current;
     if (!el) return;
     let wait: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+    const giveUp = () => { if (active) setUse2d(true); };
     const refreshPalette = () => {
       palette.current = readRollPalette(document.documentElement);
-      dirty.current = true;
+      invalidate();
     };
     const build = () => {
       clearTimeout(wait);
@@ -278,20 +296,21 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
         if (STATS) rollStats.renderer = made.kind;
       } else if (!use2d) {
         // Deferred: a state change straight from an effect would render in a cascade.
-        queueMicrotask(() => setUse2d(true));
+        queueMicrotask(giveUp);
       }
     };
     const onLost = (e: Event) => {
       e.preventDefault();
       renderer.current = null;
       clearTimeout(wait);
-      wait = setTimeout(() => setUse2d(true), RESTORE_WAIT_MS);
+      wait = setTimeout(giveUp, RESTORE_WAIT_MS);
     };
     build();
     const unsubscribeTheme = subscribeThemeChange(refreshPalette);
     el.addEventListener("webglcontextlost", onLost);
     el.addEventListener("webglcontextrestored", build);
     return () => {
+      active = false;
       unsubscribeTheme();
       clearTimeout(wait);
       el.removeEventListener("webglcontextlost", onLost);
@@ -299,7 +318,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       renderer.current?.dispose();
       renderer.current = null;
     };
-  }, [use2d]);
+  }, [invalidate, use2d]);
 
   // The size, in CSS pixels; the backing store follows the device pixel ratio in the draw loop.
   useEffect(() => {
@@ -309,24 +328,29 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       const v = { ...view.current, width: el.clientWidth, height: el.clientHeight };
       if (centreKey.current !== null) v.topKey = centreKey.current + v.height / v.keyPx / 2;
       const note = focusedNote.current;
-      view.current = note ? revealNote(clampView(v), note) : clampView(v);
-      dirty.current = true;
+      const clamped = clampView(v);
+      setRollView(note ? revealNote(clamped, note) : clamped);
+      invalidate();
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [invalidate, setRollView]);
 
   // The draw loop. Motion comes from the animation frame's timestamp, never from a frame count,
   // so it runs the same at any refresh rate.
   useEffect(() => {
-    let raf = 0;
+    let raf: number | null = null;
+    let dpr = 1;
+    const schedule = () => {
+      if (raf === null) raf = requestAnimationFrame(frame);
+    };
     const playhead = new Playhead();
     let seenFrame: LiveFrame | null = null;
     let shownPlayhead: number | null = null;
     let shownEmpty: boolean | null = null;
     let keys = { top: NaN, px: NaN };
     const frame = (now: number) => {
-      raf = requestAnimationFrame(frame);
+      raf = null;
       const el = canvas.current;
       const r = renderer.current;
       const p = palette.current;
@@ -335,7 +359,6 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       let v = view.current;
       if (v.width <= 0 || v.height <= 0) return;
 
-      const dpr = window.devicePixelRatio || 1;
       const w = Math.round(v.width * dpr);
       const h = Math.round(v.height * dpr);
       if (el.width !== w || el.height !== h) {
@@ -374,7 +397,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
             hi = Math.max(hi, store.keys[i]);
           }
           const mid = hi >= 0 ? (lo + hi + 1) / 2 : 60.5;
-          view.current = clampView({ ...v, topKey: mid + v.height / v.keyPx / 2 });
+          setRollView(clampView({ ...v, topKey: mid + v.height / v.keyPx / 2 }));
           centreKey.current = mid;
           centred.current = s.channel;
           v = view.current;
@@ -385,6 +408,8 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       const live = latest?.current ?? null;
       const loop = s.steps * STEP_TICKS;
       if (live?.playing) {
+        // A stopped frame falls through to clear the playhead without queuing a successor.
+        schedule();
         if (live !== seenFrame) {
           const heard = displayTicks(live.positionTicks, live.outputLatencyFrames, s.bpm, s.sampleRate);
           playhead.observe(Number(heard % BigInt(Math.max(1, loop))), live.receivedAt ?? now, (s.bpm * 16) / 1000);
@@ -430,9 +455,19 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
         strip.current.style.transform = `translateY(${(v.topKey - 128) * v.keyPx}px)`;
       }
     };
-    raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
-  }, [store, latest]);
+    drawFrame.current = schedule;
+    const unsubscribeDpr = subscribePixelRatioChange((ratio) => {
+      dpr = ratio;
+      invalidate();
+    });
+    const unsubscribePlayback = latest ? subscribePlaybackStart(schedule) : undefined;
+    return () => {
+      drawFrame.current = null;
+      unsubscribeDpr();
+      unsubscribePlayback?.();
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, [invalidate, latest, setRollView, store]);
 
   // Wheel: scroll; Shift scrolls time; Cmd/Ctrl (and a pinch) zooms time about the pointer.
   useEffect(() => {
@@ -445,17 +480,17 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       const v = view.current;
       if (e.ctrlKey || e.metaKey) {
         const x = e.clientX - el.getBoundingClientRect().left;
-        view.current = clampView(zoomAt(v, Math.exp(-e.deltaY * scale * 0.002), x));
+        setRollView(clampView(zoomAt(v, Math.exp(-e.deltaY * scale * 0.002), x)));
       } else if (e.shiftKey) {
-        view.current = scrollBy(v, (e.deltaY || e.deltaX) * scale, 0);
+        setRollView(scrollBy(v, (e.deltaY || e.deltaX) * scale, 0));
       } else {
-        view.current = scrollBy(v, e.deltaX * scale, e.deltaY * scale);
+        setRollView(scrollBy(v, e.deltaX * scale, e.deltaY * scale));
       }
-      dirty.current = true;
+      invalidate();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [use2d]);
+  }, [invalidate, setRollView, use2d]);
 
   // Tool letters, while the typing keyboard is off.
   useEffect(() => {
@@ -503,7 +538,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     if (step.edit) queue.commit(step.edit, origin);
     if (step.select) store.setSelection(step.select);
     if (step.lastLength !== undefined) lastLength.current = step.lastLength;
-    dirty.current = true;
+    invalidate();
     return step.gesture;
   };
 
@@ -543,14 +578,14 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       else queue.rejectHeld();
     }
     gestureOrigin.current = null;
-    dirty.current = true;
+    invalidate();
     // Keep the pointer's view even when erasing the cursor's note recovers it offscreen.
     refreshFocus("never");
   };
   const onPointerCancel = () => {
     if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
     gesture.current = null; gestureOrigin.current = null;
-    dirty.current = true;
+    invalidate();
     refreshFocus("never");
   };
 
@@ -569,7 +604,6 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   };
   const select = (notes: WireNote[]) => {
     store.setSelection(notes.map((n) => n.id));
-    dirty.current = true;
   };
   const add = (notes: WireNote[]) => {
     if (!notes.length) return;
@@ -583,7 +617,6 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     selectAll: () => {
       const ch = scene.current.channel;
       if (ch !== null) store.setSelection(store.channelNotes(ch));
-      dirty.current = true;
     },
     copy: () => {
       const ch = scene.current.channel;
@@ -695,7 +728,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
         <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"
           aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
           onFocus={() => refreshFocus("always")}
-          onBlur={() => { focusedNote.current = null; dirty.current = true; setAnnouncement(""); }}>
+          onBlur={() => { focusedNote.current = null; invalidate(); setAnnouncement(""); }}>
           <span id={keyboardHelp} className="visually-hidden">
             Use Left and Right to move between notes, Home and End to jump. Enter selects one note, Shift+Enter toggles selection, and Escape clears it.
           </span>
@@ -717,7 +750,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
           {empty && channel !== null && <p className="roll-empty">{EMPTY_HINT}</p>}
         </div>
       </div>
-      {lane && <VelocityLane store={store} queue={queue} channel={channel} view={view} ink={ink} />}
+      {lane && <VelocityLane store={store} queue={queue} channel={channel} view={view} viewChangedRef={laneViewChangedRef} ink={ink} />}
     </div>
   );
 }
