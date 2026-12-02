@@ -241,6 +241,85 @@ fn production_level_early_cancel_races_worker_claim() {
 }
 
 #[test]
+fn production_level_reoffer_requires_fresh_completion() {
+    model(|| {
+        struct Level {
+            entered: AtomicBool,
+            result: UnsafeCell<u32>,
+        }
+
+        // SAFETY: Only job 1 writes result, once per offer. The callback reads it
+        // after collecting that offer's completion. The relaxed flag only witnesses entry.
+        unsafe impl Sync for Level {}
+        unsafe impl Jobs for Level {
+            fn run(&self, job: JobId, slot: WorkerSlot) {
+                if job == 0 {
+                    while !self.entered.load(Ordering::Relaxed) {
+                        thread::yield_now();
+                    }
+                } else {
+                    assert_eq!(slot, 1, "job 1 must be claimed by the worker");
+                    self.entered.store(true, Ordering::Relaxed);
+                    self.result.with_mut(|value| unsafe { *value += 1 });
+                }
+            }
+        }
+
+        let config = PoolConfig {
+            workers: 1,
+            max_jobs: 2,
+            ..PoolConfig::default()
+        };
+        let mut pool = WorkerPool::prepare(config.clone()).unwrap();
+        let id = pool
+            .admit(
+                Schedule::build(2, &[], &config).unwrap(),
+                Level {
+                    entered: AtomicBool::new(false),
+                    result: UnsafeCell::new(0),
+                },
+            )
+            .unwrap();
+
+        // Complete the first offer before starting the next block. The mailbox
+        // is idle, but this generation still holds the first offer's done bit.
+        {
+            let pin = CallbackPin::new(&pool.shared, id).unwrap();
+            let admitted = pin.state();
+            let mailbox = &pool.shared.workers[0];
+            offer_job(mailbox, admitted, 1);
+            assert!(poll_worker(mailbox));
+            assert!(mailbox.is_idle());
+            assert!(admitted.done[1].load(Ordering::Acquire));
+        }
+
+        let mut runner = pool.take_runner().unwrap();
+        let mut admitted = runner.admitted(id).unwrap();
+        assert_eq!(admitted.jobs().result.with(|value| unsafe { *value }), 1);
+        admitted.jobs().entered.store(false, Ordering::Relaxed);
+
+        let shared = Arc::clone(&pool.shared);
+        let worker = thread::spawn(move || {
+            while !poll_worker(&shared.workers[0]) {
+                thread::yield_now();
+            }
+        });
+        assert!(matches!(
+            admitted.run_block(Mode::Pool, Duration::MAX),
+            BlockOutcome::Complete
+        ));
+        // While the worker still holds the claim, only the fresh done load
+        // can order this read with the worker's write.
+        assert_eq!(
+            admitted.jobs().result.with(|value| unsafe { *value }),
+            2,
+            "the second offer must publish a fresh result"
+        );
+        worker.join().unwrap();
+    });
+}
+
+#[test]
 fn production_idle_acquire_protects_mailbox_reuse_after_swap() {
     model(|| {
         let config = PoolConfig {
