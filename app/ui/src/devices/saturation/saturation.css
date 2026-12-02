@@ -1,0 +1,114 @@
+.saturation-character {
+  --kc: var(--ink-4);
+}
+
+.saturation-tone {
+  --kc: var(--ink-2);
+}
+
+.saturation-output {
+  --kc: var(--ink-3);
+}
+
+.saturation-character .dseg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.saturation-character .dseg button {
+  min-height: 24px;
+  padding-inline: 5px;
+}
+
+.saturation-knobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 51px), 1fr));
+  gap: 4px;
+}
+
+.saturation-knobs .dctl {
+  padding-block: 2px;
+}
+
+.saturation-knobs .dk-label {
+  color: var(--muted);
+  text-transform: none;
+}
+
+.saturation-knobs :is(.dk-label, .dk-value) {
+  font-size: 11px;
+}
+
+.saturation-preview {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 8px;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-m);
+  background: var(--well);
+}
+
+.saturation-preview-header,
+.saturation-preview-axis {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.saturation-preview figcaption {
+  font-weight: 750;
+}
+
+.saturation-preview-axis,
+.saturation-preview-legend,
+.saturation-preview-note,
+.saturation-write-state {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.saturation-preview-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.saturation-preview-legend::before {
+  content: "";
+  width: 14px;
+  border-top: 1px dashed currentColor;
+}
+
+.saturation-preview-note {
+  margin: 3px 0 0;
+}
+
+.saturation-preview-plot {
+  display: block;
+  width: 100%;
+  height: 64px;
+}
+
+.saturation-preview-plot :is(path, polyline) {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.saturation-preview-grid {
+  stroke: var(--line-soft);
+}
+
+.saturation-preview-unity,
+.saturation-preview-bypass {
+  stroke: var(--muted);
+  stroke-dasharray: 4 3;
+}
+
+.saturation-preview-curve {
+  stroke: var(--ink-4);
+  stroke-width: 1.75;
+}
