@@ -236,17 +236,26 @@ for (const fallback of [false, true]) {
         };
 
         await visibleInk("idle");
+        expect(await draws(), "screenshots leave both idle canvases unchanged").toEqual(initial);
         const settings = app.getByRole("dialog", { name: "Settings" });
         await app.getByRole("button", { name: /Silent \(QA mode\)/ }).click();
         await expect(settings).toBeVisible();
         await app.keyboard.press("Escape");
         await expect(settings).toBeHidden();
+        await nextFrame(app);
+        expect(await draws(), "the overlay recomposites without repainting either canvas").toEqual(initial);
         await visibleInk("after settings closed");
+        expect(await draws()).toEqual(initial);
 
         const scroll = (await stats(app)).view.scrollTick;
-        await canvas(app).dispatchEvent("wheel", { deltaX: 40 });
+        await canvas(app).hover();
+        await app.mouse.wheel(40, 0);
         await expect.poll(async () => (await stats(app)).view.scrollTick).toBeGreaterThan(scroll);
+        const [rollDraws, gridDraws] = await draws();
+        expect(rollDraws).toBeGreaterThan(initial[0]);
+        expect(gridDraws, "roll scrolling leaves the step grid idle").toBe(initial[1]);
         await visibleInk("after scrolling");
+        expect((await draws())[1]).toBe(initial[1]);
 
         await app.setViewportSize({ width: 1120, height: 760 });
         await settled(app);
