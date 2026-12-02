@@ -278,12 +278,7 @@ impl Graph {
             .and_then(|fade| (fade.matches(install) && fade.install_at == at).then_some(fade.gain));
         let compensated = install.begin_compensated_fade(fade, at);
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
-            let overlap = if compensated {
-                None
-            } else {
-                install.transition.as_deref_mut()
-            };
-            new.adopt(old, &install.changes, overlap);
+            new.adopt(old, &install.changes, install.transition.as_deref_mut());
             if let Some(owner) = &mut install.transition
                 && (!compensated || fade.is_some())
             {

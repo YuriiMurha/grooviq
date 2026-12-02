@@ -22,6 +22,7 @@ const EDITED: MixerTrackId = MixerTrackId(1);
 const PARALLEL: MixerTrackId = MixerTrackId(2);
 const INSERT: InsertId = InsertId(10);
 const MASTER_DELAY: InsertId = InsertId(11);
+const MASTER_BYPASSED_LIMITER: InsertId = InsertId(16);
 const TRACK_DELAY: InsertId = InsertId(14);
 const SECOND_SURVIVOR: InsertId = InsertId(15);
 const LIMITER: [f32; 3] = [0.0, -0.3, 60.0];
@@ -40,6 +41,7 @@ enum SecondSurvivor {
 #[derive(Clone, Copy, Default)]
 struct Scene {
     master_delay: bool,
+    master_bypassed_limiter: bool,
     track_delay: bool,
     track_delay_bypassed: bool,
     second_survivor: Option<SecondSurvivor>,
@@ -147,6 +149,13 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             "limiter",
             LIMITER.as_slice(),
         ),
+        (
+            scene.master_bypassed_limiter,
+            0,
+            MASTER_BYPASSED_LIMITER,
+            "limiter",
+            LIMITER.as_slice(),
+        ),
     ] {
         if enabled {
             let mut slot = describe_builtin_insert(insert, kind).unwrap();
@@ -160,7 +169,8 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             });
             controls.bypass.push(InsertBypass {
                 insert,
-                bypassed: insert == TRACK_DELAY && scene.track_delay_bypassed,
+                bypassed: insert == MASTER_BYPASSED_LIMITER
+                    || (insert == TRACK_DELAY && scene.track_delay_bypassed),
             });
         }
     }
@@ -1145,6 +1155,7 @@ mod compensated_main {
         longer_alignment: true,
         stop: Some(STOP_AFTER_RECOVERY),
         master_delay: false,
+        master_bypassed_limiter: false,
         track_delay_bypassed: false,
         second_survivor: None,
         send: None,
@@ -1409,6 +1420,37 @@ mod compensated_main {
     #[test]
     fn removing_limiter_ducks_only_the_compensated_main_feed() {
         check_duck(true);
+    }
+
+    #[test]
+    fn bypassed_master_limiter_keeps_the_parallel_marker_across_install() {
+        let scene = Scene {
+            master_bypassed_limiter: true,
+            ..SCENE
+        };
+        let latency = configured_limiter().latency_frames() as usize;
+        assert_eq!(latency, LOOKAHEAD);
+        let expected = shift(&parallel(), latency, 0);
+        let boundary = EDIT + OVERLAP.div_ceil(BLOCK) * BLOCK;
+        assert!(
+            expected[boundary..boundary + latency]
+                .iter()
+                .all(|&[left, right]| left > 0.0 && right == -left)
+        );
+
+        for removing in [false, true] {
+            let steady = render(parallel_only, removing, false, scene, REGULAR);
+            assert_pcm("no-edit Master bypass reference", 0, &steady, &expected);
+            let (edited, installed) =
+                render_with_install(parallel_only, removing, Some(EDIT), scene, IRREGULAR);
+            assert_eq!(installed, Some(boundary));
+            assert_pcm(
+                "Master bypass retains the parallel marker",
+                0,
+                &edited,
+                &expected,
+            );
+        }
     }
 
     #[test]

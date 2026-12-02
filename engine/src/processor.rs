@@ -2674,8 +2674,47 @@ mod tests {
         install
             .prepare_transition(old, new, SR, memory, || true)
             .unwrap();
-        assert!(install.transition_ticket().is_some());
         install
+    }
+
+    #[test]
+    fn compensated_duck_does_not_reserve_when_removal_changes_master_arrival() {
+        use crate::mixer::{MixSetup, describe_builtin_insert, live};
+        let (MixSetup::Routed(mut dry), MixSetup::Routed(mut wet)) = compensated_duck_pair() else {
+            unreachable!()
+        };
+        for mix in [&mut wet, &mut dry] {
+            let anchor = &mut mix.mixer.tracks[1].inserts;
+            let removed = anchor.pop().unwrap().id;
+            let retained = anchor[0].id;
+            anchor[0] = describe_builtin_insert(retained, "saturation").unwrap();
+            mix.devices.retain(|device| device.insert != removed);
+            mix.devices
+                .iter_mut()
+                .find(|device| device.insert == retained)
+                .unwrap()
+                .kind = "saturation".into();
+        }
+        let (old, new) = (MixSetup::Routed(wet), MixSetup::Routed(dry));
+        let memory = Default::default();
+        let prior = live::prepare(&old, SR, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.kernel.master_latency_frames(), Some(71));
+        let install = compensated_install(&old, &new, &memory, None);
+        assert_eq!(
+            install
+                .live
+                .as_ref()
+                .unwrap()
+                .kernel
+                .master_latency_frames(),
+            Some(49),
+        );
+        assert!(
+            install.transition_ticket().is_none(),
+            "a 49-frame anchor cannot sustain the outgoing 71-frame arrival",
+        );
     }
 
     #[test]
@@ -2690,6 +2729,7 @@ mod tests {
         );
         let install = compensated_install(&old, &new, &memory, None);
         let ticket = install.transition_ticket();
+        assert!(ticket.is_some());
         p.discard(Trash::Pattern(Box::default()));
         p.discard(Trash::Pattern(Box::default()));
         assert!(commands.push(Msg::SetMix(install)).is_ok());
@@ -2754,6 +2794,7 @@ mod tests {
             );
             let mut install = compensated_install(&old, &new, &memory, None);
             let ticket = install.transition_ticket();
+            assert!(ticket.is_some());
             if reason == "stale" {
                 install.base = 0;
             }
@@ -2805,6 +2846,7 @@ mod tests {
         );
         p.graph.start_workers(runner);
         let install = compensated_install(&old, &new, &memory, Some(&mut pool));
+        assert!(install.transition_ticket().is_some());
         let mut pcm = [0.0; 2 * BLOCK];
         GATE.arm();
         p.process(&mut pcm, 2);

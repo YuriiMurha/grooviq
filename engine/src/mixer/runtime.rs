@@ -1218,8 +1218,12 @@ impl PreparedMixer {
         survivors: &[InsertId],
         kind: &mut TransitionKind,
     ) -> bool {
-        if let TransitionKind::TerminalLatency(fade) = kind {
-            return fade.bind(self, old, survivors);
+        match kind {
+            TransitionKind::TerminalLatency(fade) => return fade.bind(self, old, survivors),
+            // Graph sets the incoming fade only after the armed FIFO head matches at
+            // the swap. Its binding already validated the exact kernels' Master interval.
+            TransitionKind::CompensatedMain(fade) => return fade.incoming.is_some(),
+            _ => {}
         }
         if !self.delays.same_histories(&old.delays)
             || self.validate_transfer(old, survivors, true).is_err()
@@ -2116,9 +2120,12 @@ impl PreparedMixer {
             Some(TransitionKind::TerminalLatency(_)) => self.carry_terminal_controls(old),
             Some(TransitionKind::Reroute(route)) => self.carry_reroute_controls(old, route),
             Some(TransitionKind::RemoveInsert { site, .. }) if !self.paths.is_empty() => {
-                self.carry_controls(old, inserts, Some(*site));
+                self.carry_controls(old, inserts, Some(*site), false);
             }
-            _ if !self.paths.is_empty() => self.carry_controls(old, inserts, None),
+            Some(TransitionKind::CompensatedMain(_)) if !self.paths.is_empty() => {
+                self.carry_controls(old, inserts, None, true);
+            }
+            _ if !self.paths.is_empty() => self.carry_controls(old, inserts, None, false),
             _ => {}
         }
     }
@@ -2165,6 +2172,7 @@ impl PreparedMixer {
         old: &mut Self,
         survivors: &[InsertId],
         removal: Option<RemovalSite>,
+        preserve_master_bypass: bool,
     ) {
         if self.bypass.is_empty()
             && !self.gates.as_ref().is_some_and(Gates::active)
@@ -2209,9 +2217,11 @@ impl PreparedMixer {
                 );
             }
             let mut continues = previous.is_some_and(|previous| {
-                // In the admitted shape only a dead channel's retired instance alias
-                // can differ in the feed list. All surviving input paths are continuous.
-                removal.is_some()
+                // A matched duck changes one feed's amplitude at a fixed Master arrival.
+                // Keep the Master dry history of that shaped sum. Only a removal can
+                // carry the histories of nodes whose retired instance aliases differ.
+                (preserve_master_bypass && track == MASTER)
+                    || removal.is_some()
                     || (same_gate_ids(
                         self.gates
                             .as_ref()
