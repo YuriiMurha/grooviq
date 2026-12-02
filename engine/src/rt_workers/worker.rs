@@ -16,6 +16,16 @@ const WARM_POLL: Duration = Duration::from_micros(50);
 const COLD_POLL: Duration = Duration::from_millis(2);
 const COLD_AFTER: Duration = Duration::from_millis(8);
 
+#[cfg(all(test, not(loom)))]
+std::thread_local! {
+    static AFTER_RESULT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, not(loom)))]
+pub(crate) fn set_after_result_for_test(hook: fn()) {
+    AFTER_RESULT.set(Some(hook));
+}
+
 pub(super) struct Command<J> {
     pub(super) generation: *const GenerationState<J>,
     pub(super) job: super::JobId,
@@ -94,6 +104,10 @@ impl<J: Jobs> Worker<J> {
         #[cfg(not(feature = "profiling"))]
         run();
         admitted.done[command.job as usize].store(true, Ordering::Release);
+        #[cfg(all(test, not(loom)))]
+        if let Some(after_result) = AFTER_RESULT.get() {
+            after_result();
+        }
         admitted.outstanding.fetch_sub(1, Ordering::AcqRel);
         self.state.store(IDLE, Ordering::Release);
         true
