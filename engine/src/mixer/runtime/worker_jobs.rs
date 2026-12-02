@@ -281,6 +281,21 @@ pub(crate) enum WorkerRender {
 }
 
 impl LiveWorkerPool {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_output_workgroup(&self, group: Option<crate::rt_workers::AudioWorkgroup>) {
+        self.owner.lock().unwrap().set_output_workgroup(group);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take_workgroup_error(&mut self) -> Option<std::io::Error> {
+        self.owner.lock().unwrap().take_workgroup_error()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workgroup_status(&self) -> crate::rt_workers::WorkgroupStatus {
+        self.owner.lock().unwrap().workgroup_status()
+    }
+
     fn config() -> PoolConfig {
         let config = PoolConfig::default();
         let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
@@ -453,6 +468,11 @@ impl LiveWorkerPool {
 }
 
 impl LiveWorkerRunner {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workgroup_status(&self) -> crate::rt_workers::WorkgroupStatus {
+        self.runner.workgroup_status()
+    }
+
     pub(crate) fn accepts(&self, staged: Option<&LiveStaged>) -> bool {
         staged.is_none_or(|token| self.runner.can_activate(&token.0))
     }

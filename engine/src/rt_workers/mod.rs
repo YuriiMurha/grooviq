@@ -19,6 +19,12 @@ mod trace;
 mod worker;
 #[cfg(all(test, not(loom)))]
 pub(crate) use worker::set_after_result_for_test;
+#[cfg(any(target_os = "macos", all(test, not(loom))))]
+pub(crate) mod workgroup;
+#[cfg(target_os = "macos")]
+pub use workgroup::AudioWorkgroup;
+#[cfg(target_os = "macos")]
+pub(crate) mod native_workgroup;
 
 pub use schedule::{Schedule, ScheduleError};
 
@@ -39,6 +45,42 @@ use worker::{Command, Worker};
 
 pub type JobId = u32;
 pub type WorkerSlot = usize;
+
+/// Membership and offer eligibility for the current output workgroup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkgroupStatus {
+    /// The output supplied a device workgroup.
+    pub selected: bool,
+    /// Workers are still acknowledging a membership change.
+    pub pending: bool,
+    /// Workers eligible for offers after both the CPU and workgroup limits.
+    pub active_workers: u16,
+    /// Workers that successfully joined this output group.
+    pub joined_workers: u16,
+    /// Join failures in this handoff. These workers may run unjoined.
+    pub join_failures: u16,
+}
+
+#[cfg(any(target_os = "macos", all(test, not(loom))))]
+impl WorkgroupStatus {
+    pub(crate) fn encode(self) -> u64 {
+        u64::from(self.active_workers)
+            | (u64::from(self.joined_workers) << 16)
+            | (u64::from(self.join_failures) << 32)
+            | (u64::from(self.selected) << 48)
+            | (u64::from(self.pending) << 49)
+    }
+
+    pub(crate) fn decode(word: u64) -> Self {
+        Self {
+            active_workers: word as u16,
+            joined_workers: (word >> 16) as u16,
+            join_failures: (word >> 32) as u16,
+            selected: word & (1 << 48) != 0,
+            pending: word & (1 << 49) != 0,
+        }
+    }
+}
 
 /// Stateful render jobs, owned by their admitted generation.
 ///
@@ -257,9 +299,22 @@ struct Shared<J> {
     workers: Vec<Worker<J>>,
     stop: AtomicBool,
     publication: AtomicU8,
+    #[cfg(any(target_os = "macos", all(test, not(loom))))]
+    output_workgroup: std::sync::OnceLock<workgroup::WorkgroupState>,
 }
 
 impl<J> Shared<J> {
+    #[cfg(target_os = "macos")]
+    fn workgroup_status(&self) -> WorkgroupStatus {
+        self.output_workgroup.get().map_or_else(
+            || WorkgroupStatus {
+                active_workers: u16::try_from(self.workers.len()).unwrap_or(u16::MAX),
+                ..WorkgroupStatus::default()
+            },
+            workgroup::WorkgroupState::status,
+        )
+    }
+
     fn publish(&self, active: *mut GenerationState<J>, epoch: u64) {
         self.active.store(active, Ordering::Release);
         self.published.store(epoch, Ordering::Release);
@@ -356,6 +411,8 @@ impl<J: Jobs + 'static> WorkerPool<J> {
             workers: filled(config.workers, Worker::new).map_err(allocation_error)?,
             stop: AtomicBool::new(false),
             publication: AtomicU8::new(0),
+            #[cfg(any(target_os = "macos", all(test, not(loom))))]
+            output_workgroup: std::sync::OnceLock::new(),
         });
         let runner = BlockRunner {
             shared: Arc::clone(&shared),
@@ -381,6 +438,31 @@ impl<J: Jobs + 'static> WorkerPool<J> {
 
     pub fn slots(&self) -> usize {
         self.config.workers + 1
+    }
+
+    /// The output control path calls this while the processor is parked.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_output_workgroup(&mut self, group: Option<AudioWorkgroup>) {
+        if group.is_some() || self.shared.output_workgroup.get().is_some() {
+            self.shared
+                .output_workgroup
+                .get_or_init(|| {
+                    workgroup::WorkgroupState::new(
+                        u16::try_from(self.config.workers).unwrap_or(u16::MAX),
+                    )
+                })
+                .set(group);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take_workgroup_error(&mut self) -> Option<io::Error> {
+        self.shared.output_workgroup.get()?.take_error()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workgroup_status(&self) -> WorkgroupStatus {
+        self.shared.workgroup_status()
     }
 
     pub fn take_runner(&mut self) -> Option<BlockRunner<J>> {
@@ -666,6 +748,11 @@ impl<J: Jobs> BlockRunner<J> {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn workgroup_status(&self) -> WorkgroupStatus {
+        self.shared.workgroup_status()
+    }
+
     /// Render without accessing the generation's jobs before or after the block.
     pub fn run_block(
         &mut self,
@@ -757,9 +844,17 @@ fn execute_block<'a, J: Jobs>(
         return BlockOutcome::Recovered { job };
     }
 
+    #[cfg(any(target_os = "macos", all(test, not(loom))))]
+    let assigned = if let Some(workgroup) = shared.output_workgroup.get() {
+        let workers = usize::from(workgroup.status().active_workers).min(assigned.len());
+        &mut assigned[..workers]
+    } else {
+        assigned
+    };
+
     if mode == Mode::Serial
         || wait_budget.is_zero()
-        || shared.workers.is_empty()
+        || assigned.is_empty()
         || admitted.schedule.max_width() <= 1
     {
         for job in 0..admitted.schedule.jobs() {

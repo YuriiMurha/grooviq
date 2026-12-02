@@ -463,6 +463,10 @@ impl AudioProcessor {
             .publish_recovery(self.faults, self.successful_blocks);
         let tone = !self.faulted && self.graph.tone_on();
         self.publish_live(tone);
+        #[cfg(target_os = "macos")]
+        if let Some(status) = self.graph.worker_workgroup() {
+            self.live.publish_worker_workgroup(status);
+        }
         if let Some(kernel) = self.graph.mixer_kernel().filter(|_| routed_block) {
             self.mixer_meter.observe(
                 &self.live.mixer_meter,

@@ -81,6 +81,12 @@ impl OutputBackend for CpalBackend {
             .unwrap_or_else(|_| Err("the audio system failed while opening the device".into()))
     }
 
+    #[cfg(target_os = "macos")]
+    fn output_workgroup(&self, info: &OutputInfo) -> Option<crate::rt_workers::AudioWorkgroup> {
+        self.stream.as_ref()?;
+        super::macos::workgroup(&info.id)
+    }
+
     fn close(&mut self) {
         // Dropping the stream stops it; its callback does not run again.
         let stream = self.stream.take();

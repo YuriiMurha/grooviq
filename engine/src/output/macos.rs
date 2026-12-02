@@ -3,9 +3,12 @@
 //! CoreAudio's notifications arrive on.
 
 use super::Transport;
+use crate::rt_workers::AudioWorkgroup;
+use crate::rt_workers::native_workgroup::NativeWorkgroup;
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, AudioObjectSetPropertyData, kAudioDevicePropertyTransportType,
+    AudioObjectPropertySelector, AudioObjectSetPropertyData,
+    kAudioDevicePropertyIOThreadOSWorkgroup, kAudioDevicePropertyTransportType,
     kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
     kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeDisplayPort,
     kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeUSB, kAudioHardwareNoError,
@@ -58,6 +61,28 @@ pub(super) fn transport(uid: &str) -> Option<Transport> {
         _ => Transport::Other,
     };
     Some(transport)
+}
+
+pub(super) fn workgroup(uid: &str) -> Option<AudioWorkgroup> {
+    let device = device_for_uid(uid)?;
+    let mut group: *mut c_void = ptr::null_mut();
+    let mut size = size_of::<*mut c_void>() as u32;
+    // SAFETY: This global device property returns one retained os_workgroup_t.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&address(kAudioDevicePropertyIOThreadOSWorkgroup)),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut group).cast(),
+        )
+    };
+    if status != kAudioHardwareNoError || size as usize != size_of::<*mut c_void>() {
+        return None;
+    }
+    // SAFETY: The successful, sized read transfers one owned native reference.
+    Some(unsafe { NativeWorkgroup::from_retained(NonNull::new(group)?) })
 }
 
 fn address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {

@@ -213,6 +213,8 @@ fn work<J: Jobs>(
         Duration::from_secs_f64(f64::from(config.max_frames) / f64::from(config.sample_rate))
             .min(COLD_AFTER);
     let mut last_job: Option<Instant> = None;
+    #[cfg(any(target_os = "macos", all(test, not(loom))))]
+    let mut membership = super::workgroup::WorkerMembership::default();
     let mut acknowledged = 0;
     let mut poll = || {
         let published = shared.published.load(Ordering::Acquire);
@@ -227,6 +229,10 @@ fn work<J: Jobs>(
         )
     };
     while !shared.stop.load(Ordering::Acquire) {
+        #[cfg(any(target_os = "macos", all(test, not(loom))))]
+        if let Some(workgroup) = shared.output_workgroup.get() {
+            membership.refresh(workgroup, index);
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         let worked = match config.test_worker_context {
             Some(guard) => guard(&mut poll),
