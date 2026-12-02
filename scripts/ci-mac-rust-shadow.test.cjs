@@ -123,6 +123,7 @@ test("accepts the exact full train landing and successful acquired macOS receipt
 test("accepts the effective successful rerun that completed before the landing", async () => {
   const f = fixture();
   withRerun(f);
+  f.attempts[2].updated_at = at("12:22:01");
   assert.deepEqual(await decideMacRustShadow(f.input), receipt(2, 32));
 });
 
@@ -226,6 +227,7 @@ test("rejects old or unrelated attempts, even if an earlier job passed", async (
     f => { f.run.status = "in_progress"; f.run.conclusion = null; },
     f => { f.run.run_attempt = 5; },
     f => { f.run.updated_at = at("12:31:04"); },
+    f => { f.attempts[2].updated_at = at("12:30:15"); },
     f => { f.attempts[2].updated_at = at("12:30:15"); f.run.updated_at = at("12:30:15"); },
     f => { f.attempts[2].head_sha = first; },
     f => { f.attempts[2].check_suite_id++; },

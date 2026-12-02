@@ -208,9 +208,10 @@ async function decideMacRustShadow(input) {
     const attemptPath = `${runPath}/attempts/${run.run_attempt}`;
     const effective = await get(attemptPath);
     const completed = time(effective?.updated_at);
+    // The run and attempt records can carry different update timestamps.
     if (!sameRun(effective, run, run.run_attempt) || !success(effective) ||
         !(time(run.created_at) <= time(effective.run_started_at) && time(effective.run_started_at) < completed &&
-          completed < firstSquash && completed === time(run.updated_at))) return wouldRun("landing-attempt-unproven");
+          completed < firstSquash)) return wouldRun("landing-attempt-unproven");
 
     const [receipt, latestJobs] = await Promise.all([
       get(`${attemptPath}/jobs?per_page=${MAX_JOBS}`),
