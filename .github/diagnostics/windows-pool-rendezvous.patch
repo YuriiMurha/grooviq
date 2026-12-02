@@ -1,0 +1,248 @@
+--- a/engine/tests/mixer_workers.rs
++++ b/engine/tests/mixer_workers.rs
+@@ -6,6 +6,7 @@
+ const PROGRAM: MixerTrackId = MixerTrackId(1);
+ const OLD: MixerTrackId = MixerTrackId(2);
+ const NEW: MixerTrackId = MixerTrackId(3);
++const POOL_SAMPLES: usize = 46;
+
+ fn mix(to: MixerTrackId, compensated: bool) -> MixSetup {
+     let tracks = [
+@@ -87,16 +88,24 @@
+         }
+
+         pub fn job(&self, job: usize, slot: usize) {
++            self.job_with_timeout(job, slot, |_, _| "worker rendezvous".into());
++        }
++
++        pub fn job_with_timeout(
++            &self,
++            job: usize,
++            slot: usize,
++            timeout: impl FnOnce(usize, Instant) -> String,
++        ) {
+             if slot != 0 {
+                 self.claims.fetch_add(1, Ordering::Release);
+             } else if job == 0 {
+                 let before = self.before_chunk.load(Ordering::Acquire);
+                 let start = Instant::now();
+                 while self.claims() == before {
+-                    assert!(
+-                        start.elapsed() < Duration::from_secs(5),
+-                        "worker rendezvous"
+-                    );
++                    if start.elapsed() >= Duration::from_secs(5) {
++                        panic!("{}", timeout(before, start));
++                    }
+                     std::hint::spin_loop();
+                 }
+             }
+@@ -104,6 +113,92 @@
+     }
+ }
+
++#[cfg(feature = "test-hooks")]
++mod parity_trace {
++    use std::cell::Cell;
++    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++    use std::time::Instant;
++
++    use super::POOL_SAMPLES;
++
++    static LAST_ENTRY: AtomicU64 = AtomicU64::new(0);
++    static TIMED_OUT: AtomicBool = AtomicBool::new(false);
++
++    thread_local! {
++        static CHUNK: Cell<Option<Chunk>> = const { Cell::new(None) };
++    }
++
++    #[derive(Copy, Clone)]
++    pub struct Phase {
++        pub edit: usize,
++        pub route: &'static str,
++        pub rate: f32,
++        pub compensated: bool,
++        pub accepted_mix_revision: u64,
++    }
++
++    impl std::fmt::Display for Phase {
++        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            write!(
++                f,
++                "edit={} route={} mode=Pool-vs-Serial rate={} compensated={} accepted_mix_revision={} serial_partition_frames={}",
++                self.edit,
++                self.route,
++                self.rate,
++                self.compensated,
++                self.accepted_mix_revision,
++                super::BLOCK * 28,
++            )
++        }
++    }
++
++    #[derive(Copy, Clone)]
++    struct Chunk {
++        phase: Phase,
++        index: usize,
++        frames: usize,
++        rendered_before: u64,
++        callback_start: Instant,
++    }
++
++    pub fn before_callback(phase: Phase, index: usize, len: usize, rendered_before: u64) {
++        CHUNK.set(Some(Chunk {
++            phase,
++            index,
++            frames: len / 2,
++            rendered_before,
++            callback_start: Instant::now(),
++        }));
++    }
++
++    pub fn job(witness: &super::witness::Witness, job: usize, slot: usize) {
++        if slot != 0 {
++            // Publish the worker entry before the existing witness count. The two
++            // observations need not form a coherent snapshot if a claim races timeout.
++            LAST_ENTRY.store((job as u64) << 32 | slot as u64, Ordering::Relaxed);
++        }
++        witness.job_with_timeout(job, slot, |baseline, rendezvous_start| {
++            let at_report = witness.claims();
++            let entry = LAST_ENTRY.load(Ordering::Relaxed);
++            let first = !TIMED_OUT.swap(true, Ordering::Relaxed);
++            let details = CHUNK.get().map_or_else(
++                || "chunk_context=unavailable".into(),
++                |chunk| format!(
++                    "{} chunk={} partition_frames={} phase_frame={} rendered_frames_before_callback={} callback_to_rendezvous_us={}",
++                    chunk.phase, chunk.index, chunk.frames, chunk.index * (POOL_SAMPLES / 2),
++                    chunk.rendered_before,
++                    rendezvous_start.saturating_duration_since(chunk.callback_start).as_micros(),
++                ),
++            );
++            format!(
++                "GROOVIQ_DIAG_RENDEZVOUS worker rendezvous first={first} {details} callback_job={job} callback_slot={slot} claim_baseline={baseline} claims_at_last_poll={baseline} claims_at_report={at_report} claims_since_baseline_at_report={} latest_worker_entry={:?} expected_assignment=same_level_sibling_on_worker_slot_1 mailbox_offer=unobserved",
++                at_report.saturating_sub(baseline),
++                (entry != 0).then_some((entry >> 32, entry & u64::from(u32::MAX))),
++            )
++        });
++    }
++}
++
+ #[test]
+ fn live_pool_matches_serial_across_partitions_and_reroutes() {
+     #[cfg(feature = "test-hooks")]
+@@ -125,7 +220,7 @@
+                 config,
+                 state,
+                 None,
+-                |job, slot| WITNESS.job(job, slot),
++                |job, slot| parity_trace::job(&WITNESS, job, slot),
+             )
+             .unwrap();
+             let tone = Command::TestTone {
+@@ -135,12 +230,15 @@
+             };
+             serial.send(tone).unwrap();
+             pool.send(tone).unwrap();
+-            for edit in [
+-                None,
+-                Some(mix(NEW, compensated)),
+-                Some(MixSetup::LegacyDirect),
+-                Some(mix(OLD, compensated)),
+-            ] {
++            for (edit_index, (route, edit)) in [
++                ("initial-old", None),
++                ("old-to-new", Some(mix(NEW, compensated))),
++                ("new-to-legacy-direct", Some(MixSetup::LegacyDirect)),
++                ("legacy-direct-to-old", Some(mix(OLD, compensated))),
++            ]
++            .into_iter()
++            .enumerate()
++            {
+                 #[cfg(feature = "test-hooks")]
+                 let (claims_before, routed) = (
+                     WITNESS.claims(),
+@@ -153,22 +251,75 @@
+                 let mut expected = [0.0f32; BLOCK * 56];
+                 let mut actual = [0.0f32; BLOCK * 56];
+                 a.process(&mut expected, 2);
+-                for chunk in actual.chunks_mut(46) {
++                #[cfg(feature = "test-hooks")]
++                let phase = parity_trace::Phase {
++                    edit: edit_index,
++                    route,
++                    rate,
++                    compensated,
++                    accepted_mix_revision: pool.mix_revision(),
++                };
++                #[cfg(feature = "test-hooks")]
++                let mut rendered_before = [0; (BLOCK * 56).div_ceil(POOL_SAMPLES)];
++                for (_index, chunk) in actual.chunks_mut(POOL_SAMPLES).enumerate() {
+                     #[cfg(feature = "test-hooks")]
+-                    WITNESS.before_chunk();
++                    {
++                        rendered_before[_index] = pool.live().frames;
++                        WITNESS.before_chunk();
++                        parity_trace::before_callback(
++                            phase,
++                            _index,
++                            chunk.len(),
++                            rendered_before[_index],
++                        );
++                    }
+                     b.process(chunk, 2);
+                 }
++
++                let live = pool.live();
+                 #[cfg(feature = "test-hooks")]
+-                assert_eq!(WITNESS.claims() > claims_before, routed);
++                {
++                    let claims = WITNESS.claims();
++                    assert_eq!(
++                        claims > claims_before,
++                        routed,
++                        "GROOVIQ_DIAG_WORKER_WITNESS {phase} claim_baseline={claims_before} claims={claims} faults={}",
++                        live.faults,
++                    );
++                }
+                 assert!(expected.iter().any(|&sample| sample != 0.0));
++                if let Some(sample) = actual
++                    .iter()
++                    .zip(&expected)
++                    .position(|(pool, serial)| pool.to_bits() != serial.to_bits())
++                {
++                    #[cfg(feature = "test-hooks")]
++                    {
++                        let pair = sample & !1;
++                        let index = sample / POOL_SAMPLES;
++                        let pool_bits = [actual[pair].to_bits(), actual[pair + 1].to_bits()];
++                        let serial_bits = [expected[pair].to_bits(), expected[pair + 1].to_bits()];
++                        panic!(
++                            "GROOVIQ_DIAG_PCM {phase} chunk={index} partition_frames={} rendered_frames_before_callback={} phase_frame={} channel={} pool_bits={pool_bits:08x?} serial_bits={serial_bits:08x?} faults={}",
++                            POOL_SAMPLES.min(actual.len() - index * POOL_SAMPLES) / 2,
++                            rendered_before[index],
++                            pair / 2,
++                            sample % 2,
++                            live.faults,
++                        );
++                    }
++                    #[cfg(not(feature = "test-hooks"))]
++                    panic!("first PCM mismatch at sample {sample}");
++                }
++                assert_eq!(
++                    live.faults, 0,
++                    "GROOVIQ_DIAG_FAULT edit={edit_index} route={route} rate={rate} compensated={compensated}",
++                );
++                let health = pool.check_health();
+                 assert!(
+-                    actual
+-                        .iter()
+-                        .zip(expected)
+-                        .all(|(&x, y)| x.to_bits() == y.to_bits())
++                    health.is_empty(),
++                    "GROOVIQ_DIAG_HEALTH edit={edit_index} route={route} rate={rate} compensated={compensated} {health:?}",
+                 );
+-                assert_eq!(pool.live().faults, 0);
+-                assert!(pool.check_health().is_empty());
+                 let _ = serial.check_health();
+             }
+         }
