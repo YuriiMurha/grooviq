@@ -239,7 +239,27 @@ qa-driver-stop: ## Stop QA_HOME's automation app without a native dialog
 
 .PHONY: qa-driver-app
 qa-driver-app: ## Launch the qa-driver build hidden; use QA_HOME=<private temporary directory>
-	$(MAKE) qa-app QA_AUTOMATION=1
+	$(MAKE) qa-app QA_AUTOMATION=1 QA_PRESENT=0
+
+.PHONY: qa-roll-hidden qa-roll-hand-check qa-roll-hand-build test-qa-roll
+qa-roll-hidden: export APP := $(APP)
+qa-roll-hidden: export APP_SHA256 := $(APP_SHA256)
+qa-roll-hidden: export SOURCE_SHA := $(SOURCE_SHA)
+qa-roll-hidden: export REPORT := $(REPORT)
+qa-roll-hidden: ## Measure a prepared QA bundle (APP, APP_SHA256, SOURCE_SHA, REPORT) while hidden
+	@python3 -B scripts/qa-roll-check.py
+
+qa-roll-hand-check: ## Owner only: check native piano roll pacing on ProMotion and save the report
+	@python3 -B scripts/qa-roll-check.py --hand-check
+
+qa-roll-hand-build: ui-install
+	npm --prefix $(UI) run tauri build -- --bundles app --features qa-driver --config '{"identifier":"io.github.yuriimurha.grooviq.qa-roll","productName":"Grooviq QA Roll"}'
+
+check: test-qa-roll
+
+test-qa-roll: ## Check the roll probe and runner offline
+	node --check scripts/qa-roll-probe.js
+	python3 -B -m unittest discover -s scripts -p test_qa_roll_check.py -v
 
 .PHONY: qa-fixture
 export QA_HOME

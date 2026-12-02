@@ -229,6 +229,9 @@ jobs:
       - name: Private QA command tests
         working-directory: .
         run: make test-qa-driver
+      - name: QA roll runner tests
+        working-directory: .
+        run: make test-qa-roll
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
