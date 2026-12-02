@@ -13,9 +13,8 @@ pub(in crate::mixer) struct TerminalFade {
 
 struct Binding {
     edited: usize,
-    changed_slot: usize,
-    changed_bypass: Option<usize>,
-    shared_suffix: bool,
+    terminal_slot: usize,
+    terminal_bypass: Option<usize>,
     master_feed: usize,
 }
 
@@ -87,46 +86,50 @@ impl TerminalFade {
         let (wet, dry) = if self.adding { (new, old) } else { (old, new) };
         let wet_chain = wet.nodes[edited].inserts;
         let dry_chain = dry.nodes[edited].inserts;
-        let changed_slot = wet_chain.0 as usize + self.site.offset;
-        let dry_suffix = dry_chain.0 as usize + self.site.offset;
-        let suffix_len = (dry_chain.1 as usize).checked_sub(dry_suffix)?;
-        if suffix_len > 1
-            || wet_chain.1 as usize != changed_slot + 1 + suffix_len
+        let terminal_slot = wet_chain.0 as usize + self.site.offset;
+        if wet_chain.1 as usize != terminal_slot + 1
+            || dry_chain.1 - dry_chain.0 != self.site.offset as u32
             || dry.inserts.len() != survivors.len()
             || wet.inserts.len() != survivors.len() + 1
         {
             return None;
         }
-        let changed = &wet.inserts[changed_slot];
-        if changed.id != self.site.insert || changed.latency == 0 {
+        let terminal = &wet.inserts[terminal_slot];
+        if terminal.id != self.site.insert || terminal.latency == 0 {
             return None;
         }
-        let shared_suffix = suffix_len == 1;
-        if shared_suffix
-            && (wet.inserts[changed_slot + 1].latency != 0 || dry.inserts[dry_suffix].latency != 0)
-        {
-            return None;
-        }
-        let changed_bypass = wet
+        let terminal_bypass = wet
             .bypass
-            .binary_search_by_key(&changed_slot, |b| b.slot)
+            .binary_search_by_key(&terminal_slot, |b| b.slot)
             .ok();
-        if let Some(bypass) = changed_bypass
-            && wet.bypass[bypass].history.as_ref()?.frames() != changed.latency as usize
+        if let Some(bypass) = terminal_bypass
+            && wet.bypass[bypass].history.as_ref()?.frames() != terminal.latency as usize
         {
             return None;
         }
         // Every other insert must be the same actual slot in the same chain, including
         // the sparse dry bypass state that will move with its surviving device.
-        for (i, (a, b)) in wet.nodes.iter().zip(&dry.nodes).enumerate() {
-            let wet_slots = a.inserts.0 as usize..a.inserts.1 as usize;
-            let dry_slots = b.inserts.0 as usize..b.inserts.1 as usize;
-            if wet_slots.len() != dry_slots.len() + usize::from(i == edited)
-                || wet_slots
-                    .filter(|&slot| slot != changed_slot)
-                    .zip(dry_slots)
-                    .any(|(a, b)| {
-                        wet.inserts[a].id != dry.inserts[b].id || !matching_bypass(wet, a, dry, b)
+        for (i, (a, b)) in new.nodes.iter().zip(&old.nodes).enumerate() {
+            let prefix = |(start, end): (u32, u32), includes_terminal| {
+                (start, end - u32::from(includes_terminal))
+            };
+            let a = prefix(a.inserts, i == edited && self.adding);
+            let b = prefix(b.inserts, i == edited && !self.adding);
+            let a_chain = span(&new.inserts, a);
+            let b_chain = span(&old.inserts, b);
+            if a_chain.len() != b_chain.len()
+                || a_chain
+                    .iter()
+                    .zip(b_chain)
+                    .enumerate()
+                    .any(|(offset, (a_slot, b_slot))| {
+                        a_slot.id != b_slot.id
+                            || !matching_bypass(
+                                new,
+                                a.0 as usize + offset,
+                                old,
+                                b.0 as usize + offset,
+                            )
                     })
             {
                 return None;
@@ -142,10 +145,7 @@ impl TerminalFade {
             return None;
         }
         let gather_shift = new_master as i64 - old_master as i64;
-        let slot_shift = i64::from(changed.latency) * if self.adding { 1 } else { -1 };
-        if shared_suffix && gather_shift != slot_shift {
-            return None;
-        }
+        let slot_shift = i64::from(terminal.latency) * if self.adding { 1 } else { -1 };
         let pre = (edited * 4 * new.max_frames) as u32;
         let post = pre + (2 * new.max_frames) as u32;
         let mut master_feed = None;
@@ -163,7 +163,7 @@ impl TerminalFade {
                 return None;
             }
             for (offset, (feed, prior)) in feeds.iter().zip(previous).enumerate() {
-                let edited_feed = match (feed.input, prior.input) {
+                let terminal_feed = match (feed.input, prior.input) {
                     (
                         FeedInput::Tap { at, gain },
                         FeedInput::Tap {
@@ -191,31 +191,27 @@ impl TerminalFade {
                 };
                 let arriving = new.delays.frames(feed.delay);
                 let outgoing = old.delays.frames(prior.delay);
-                // Both gathers must see the current shared suffix output.
-                if shared_suffix && edited_feed && (arriving != 0 || outgoing != 0) {
-                    return None;
-                }
                 let expected = if i == master {
-                    gather_shift - if edited_feed { slot_shift } else { 0 }
+                    gather_shift - if terminal_feed { slot_shift } else { 0 }
                 } else {
                     0
                 };
                 if arriving as i64 - outgoing as i64 != expected {
                     return None;
                 }
-                if edited_feed || arriving != outgoing {
+                if terminal_feed || arriving != outgoing {
                     warm = warm.max(
                         arriving
-                            + if edited_feed && self.adding {
-                                changed.latency as usize
+                            + if terminal_feed && self.adding {
+                                terminal.latency as usize
                             } else {
                                 0
                             },
                     );
                     pending = pending.max(
                         outgoing
-                            + if edited_feed && !self.adding {
-                                changed.latency as usize
+                            + if terminal_feed && !self.adding {
+                                terminal.latency as usize
                             } else {
                                 0
                             },
@@ -229,9 +225,8 @@ impl TerminalFade {
         Some((
             Binding {
                 edited,
-                changed_slot,
-                changed_bypass,
-                shared_suffix,
+                terminal_slot,
+                terminal_bypass,
                 master_feed: master_feed?,
             },
             warm,
@@ -255,25 +250,21 @@ impl TerminalFade {
         let master = old.nodes.last()?;
         let removed = (!self.adding).then(|| {
             (
-                &mut old.inserts[binding.changed_slot],
-                binding.changed_bypass.map(|i| &mut old.bypass[i]),
+                &mut old.inserts[binding.terminal_slot],
+                binding.terminal_bypass.map(|i| &mut old.bypass[i]),
             )
         });
         Some(TerminalRender {
             edited: binding.edited,
             adding: self.adding,
-            offset: self.site.offset,
-            shared_suffix: binding.shared_suffix,
             master_feed: binding.master_feed,
             old_feeds: span(&old.audible, master.audible),
             old_delays: old.delays.render_span(master.delays),
             removed,
-            span: FadeSpan {
-                duration: self.duration,
-                warm,
-                first_step,
-                active: warm + fade,
-            },
+            duration: self.duration,
+            warm,
+            first_step,
+            active: warm + fade,
             old_tap: &mut self.old_tap,
             old_sum: &mut self.old_sum,
         })
@@ -300,27 +291,6 @@ fn matching_bypass(new: &PreparedMixer, a: usize, old: &PreparedMixer, b: usize)
 }
 
 impl PreparedMixer {
-    /// Reject known ineligible incoming suffixes before reserving the optional fade.
-    pub(in crate::mixer) fn supports_incoming_suffix(
-        &self,
-        edited_track: MixerTrackId,
-        suffix: InsertId,
-    ) -> bool {
-        if self.insert_latency_frames(suffix) != Some(0) {
-            return false;
-        }
-        let Some(edited) = self.track_index(edited_track) else {
-            return false;
-        };
-        let post = (4 * edited as usize + 2) * self.max_frames;
-        self.nodes.last().is_some_and(|master| {
-            span(&self.audible, master.audible).iter().any(|feed| {
-                feed.delay.is_none()
-                    && matches!(feed.input, FeedInput::Tap { at, .. } if at as usize == post)
-            })
-        })
-    }
-
     fn master_gather(&self) -> Option<u64> {
         let suffix: u64 = span(&self.inserts, self.nodes.last()?.inserts)
             .iter()
@@ -355,46 +325,22 @@ pub(super) enum TerminalNode {
 pub(super) struct TerminalRender<'a> {
     pub(super) edited: usize,
     pub(super) adding: bool,
-    pub(super) offset: usize,
-    pub(super) shared_suffix: bool,
     master_feed: usize,
     old_feeds: &'a [Feed],
     old_delays: DelaySpan<'a>,
     removed: Option<(&'a mut InsertSlot, Option<&'a mut BypassState>)>,
-    span: FadeSpan,
-    old_tap: &'a mut [[f32; crate::BLOCK]; 2],
-    old_sum: &'a mut [[f32; crate::BLOCK]; 2],
-}
-
-struct FadeSpan {
     duration: usize,
     warm: usize,
     first_step: usize,
     active: usize,
-}
-
-impl FadeSpan {
-    fn blend(&self, new: &mut [f32], old: &[f32]) {
-        new[..self.warm].copy_from_slice(&old[..self.warm]);
-        // The overlap changes effective latency without retiming the source.
-        for i in self.warm..self.active {
-            let incoming = (self.first_step + i - self.warm) as f64 / self.duration as f64;
-            let outgoing = 1.0 - incoming;
-            new[i] = (outgoing * f64::from(old[i]) + incoming * f64::from(new[i])) as f32;
-        }
-    }
+    old_tap: &'a mut [[f32; crate::BLOCK]; 2],
+    old_sum: &'a mut [[f32; crate::BLOCK]; 2],
 }
 
 impl TerminalRender<'_> {
     pub(super) fn save_prefix(&mut self, l: &[f32], r: &[f32]) {
-        let n = self.span.active;
-        self.old_tap[0][..n].copy_from_slice(&l[..n]);
-        self.old_tap[1][..n].copy_from_slice(&r[..n]);
-    }
-
-    pub(super) fn blend_slot_output(&self, l: &mut [f32], r: &mut [f32]) {
-        self.span.blend(l, &self.old_tap[0]);
-        self.span.blend(r, &self.old_tap[1]);
+        self.old_tap[0][..self.active].copy_from_slice(&l[..self.active]);
+        self.old_tap[1][..self.active].copy_from_slice(&r[..self.active]);
     }
 
     pub(super) fn render_removed(
@@ -407,7 +353,7 @@ impl TerminalRender<'_> {
         let Some((slot, bypass)) = &mut self.removed else {
             return false;
         };
-        let n = self.span.active;
+        let n = self.active;
         let [wet_l, wet_r] = &mut *self.old_tap;
         let (wet_l, wet_r) = (&mut wet_l[..n], &mut wet_r[..n]);
         // The aligned dry bypass needs the same input that drives the retained device.
@@ -424,7 +370,7 @@ impl TerminalRender<'_> {
         slot.device.process(wet_l, wet_r, None, &[]);
         let wet_fault = wet_l.iter().chain(wet_r.iter()).any(|x| !x.is_finite());
         if let Some(state) = bypass {
-            state.mix(self.span.duration as u32, wet_l, wet_r, dry_l, dry_r);
+            state.mix(self.duration as u32, wet_l, wet_r, dry_l, dry_r);
         }
         wet_fault
     }
@@ -437,20 +383,19 @@ impl TerminalRender<'_> {
         outputs: [&mut [f32]; 2],
     ) -> bool {
         let mut finite = true;
-        let active = self.span.active;
         for (((gain, input), output), old) in fader
             .iter_mut()
             .zip(inputs)
             .zip(outputs)
             .zip(self.old_tap.iter_mut())
         {
-            for i in 0..active {
+            for i in 0..self.active {
                 let amount = gain.next(duration);
                 output[i] = input[i] * amount;
                 old[i] *= amount;
                 finite &= old[i].is_finite();
             }
-            gain.apply(duration, &input[active..], &mut output[active..]);
+            gain.apply(duration, &input[self.active..], &mut output[self.active..]);
         }
         finite
     }
@@ -464,10 +409,9 @@ impl TerminalRender<'_> {
         duration: u32,
     ) {
         let n = left.len();
-        let active = self.span.active;
         let [old_l, old_r] = &mut *self.old_sum;
-        old_l[..active].fill(0.0);
-        old_r[..active].fill(0.0);
+        old_l[..self.active].fill(0.0);
+        old_r[..self.active].fill(0.0);
         for (offset, (feed, prior)) in destination.audible.iter().zip(self.old_feeds).enumerate() {
             let (l, r, gain) = match feed.input {
                 FeedInput::Tap { at, gain } => {
@@ -485,7 +429,7 @@ impl TerminalRender<'_> {
                 .map(|gates| &mut gates[offset].gain);
             let mut arriving = destination.delays.ring(feed.delay);
             let mut outgoing = self.old_delays.ring(prior.delay);
-            let terminal = offset == self.master_feed && !self.shared_suffix;
+            let terminal = offset == self.master_feed;
             let shared = !terminal
                 && arriving.as_ref().map(|ring| ring.frames())
                     == outgoing.as_ref().map(|ring| ring.frames());
@@ -493,7 +437,7 @@ impl TerminalRender<'_> {
                 let [new_l, new_r] = exchange(&mut arriving, l[i], r[i]);
                 let amount = gate.as_deref_mut().map_or(1.0, |gate| gate.next(duration));
                 let gain = gain * amount;
-                if i < active {
+                if i < self.active {
                     let [l, r] = if shared {
                         [new_l, new_r]
                     } else if terminal {
@@ -506,14 +450,22 @@ impl TerminalRender<'_> {
                         old_r[i] += r * gain;
                     }
                 }
-                if i >= self.span.warm && amount != 0.0 {
+                if i >= self.warm && amount != 0.0 {
                     left[i] += new_l * gain;
                     right[i] += new_r * gain;
                 }
             }
         }
-        self.span.blend(left, old_l);
-        self.span.blend(right, old_r);
+        left[..self.warm].copy_from_slice(&old_l[..self.warm]);
+        right[..self.warm].copy_from_slice(&old_r[..self.warm]);
+        // Correlated offsets use a linear overlap without retiming. Effective latency
+        // changes at the handoff, which can briefly attenuate opposing phases.
+        for i in self.warm..self.active {
+            let new = (self.first_step + i - self.warm) as f64 / self.duration as f64;
+            let old = 1.0 - new;
+            left[i] = (old * f64::from(old_l[i]) + new * f64::from(left[i])) as f32;
+            right[i] = (old * f64::from(old_r[i]) + new * f64::from(right[i])) as f32;
+        }
     }
 }
 
