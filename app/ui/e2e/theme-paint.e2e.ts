@@ -95,3 +95,47 @@ for (const { id, overlay, control } of themes) {
     await expectTint(filter.locator(".dw-grid.dash"), "stroke", "--paper", 10);
   });
 }
+
+test("paints a modal scrim when the backdrop cannot inherit its theme token", async ({ app, mock }) => {
+  await app.evaluate((key) => localStorage.setItem(key, "taste"), THEME_PREFERENCE_KEY);
+  await app.reload();
+  await workspaceReady(app);
+  await expect(app.locator("html")).toHaveAttribute("data-theme", "taste");
+  // An unregistered custom property's initial value is guaranteed-invalid, as if inheritance failed.
+  await app.addStyleTag({ content: "dialog.modal { --overlay-scrim: initial; }" });
+
+  const mute = app.getByRole("button", { name: "Mute Bass" });
+  await mute.focus();
+  await expect(mute).toBeFocused();
+  const bounds = await mute.boundingBox();
+  if (!bounds) throw new Error("Mute Bass is outside the viewport");
+  const body = app.locator("body");
+  const sample = [{ x: 3, y: 3 }];
+  const [before] = await pixelsAt(app, body, sample);
+
+  await app.keyboard.press("ControlOrMeta+r");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  await expect(dialog).toBeVisible();
+  const backdrop = await dialog.evaluate((node) => {
+    const style = getComputedStyle(node, "::backdrop");
+    return { token: style.getPropertyValue("--overlay-scrim"), paint: style.backgroundColor };
+  });
+  expect(backdrop.token, "inherited CSS token").toBe("");
+  const fallback = [4, 4, 22];
+  expect.soft(backdrop.paint, "computed fallback backdrop paint").toBe(rgba(fallback, 0.66));
+  const [dimmed] = await pixelsAt(app, body, sample);
+  const composited = fallback.map((channel, index) => 0.66 * channel + 0.34 * before[index]);
+  expect(colourDistance(dimmed, composited), `fallback scrim pixel was ${dimmed}, expected ${composited}`).toBeLessThan(3);
+
+  expect(await dialog.evaluate((node) => node.matches(":modal"))).toBe(true);
+  await expect(dialog.getByRole("button", { name: "Export…", exact: true })).toBeFocused();
+  const wasMuted = (await mock.view()).channels[0].mute;
+  await app.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  expect((await mock.view()).channels[0].mute).toBe(wasMuted);
+  await expect(dialog).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(mute).toBeFocused();
+  await mute.click();
+  await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(!wasMuted);
+});

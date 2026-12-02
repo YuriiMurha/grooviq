@@ -1220,7 +1220,8 @@ input[type="checkbox"] {
 }
 
 .modal::backdrop {
-  background: var(--overlay-scrim);
+  /* Older WebKit does not inherit custom properties into ::backdrop. */
+  background: var(--overlay-scrim, rgba(4, 4, 22, 0.66));
 }
 
 .modal h2 {
