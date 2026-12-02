@@ -532,9 +532,15 @@ impl MixInstall {
                     TransitionKind::CompensatedMain(CompensatedFade::new(
                         site,
                         adding,
-                        survivor.id,
+                        Some(survivor.id),
                         rate,
                     )),
+                    charge,
+                )
+            } else if live.kernel.needs_stage_transport_fade(site, adding) {
+                let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
+                (
+                    TransitionKind::CompensatedMain(CompensatedFade::new(site, adding, None, rate)),
                     charge,
                 )
             } else {
@@ -1242,6 +1248,8 @@ mod tests {
     use super::*;
     use crate::graph::Graph;
     use grooviq_dsp::{HostDomain, HostTransport};
+
+    mod stage_clock_edit;
 
     const FADER_RATE: f32 = 48_000.0;
     const FADER_SOURCE: SourceId = SourceId::System(SystemSource::Tone);

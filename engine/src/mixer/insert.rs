@@ -61,7 +61,6 @@ pub(super) struct StageClock {
 }
 
 impl InsertSlot {
-    #[allow(dead_code, reason = "used by the stage transport install binder")]
     pub(super) fn carry_stage_clock(&mut self, old: &Self) {
         if self.stage_arrival.is_some() && self.stage_arrival == old.stage_arrival {
             self.stage_clock = old.stage_clock;

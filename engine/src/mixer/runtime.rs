@@ -1947,7 +1947,7 @@ impl PreparedMixer {
                     );
                     continue;
                 }
-                if let Some(fade) = main_fade.filter(|fade| fade.feed == offset) {
+                if let Some(fade) = main_fade.filter(|fade| fade.affects(offset)) {
                     target.faded_feed(
                         destination.delays.ring(feed.delay),
                         gate,
@@ -2226,6 +2226,15 @@ impl PreparedMixer {
             let slots = self.compatible_slots(old, id);
             if let Some((a, b)) = slots {
                 std::mem::swap(&mut self.inserts[a].device, &mut old.inserts[b].device);
+                self.inserts[a].restart_stage_clock();
+                if matches!(
+                    transition,
+                    Some(TransitionKind::TerminalLatency(_) | TransitionKind::Reroute(_))
+                ) {
+                    // These exact bindings preserved each affected clock-aware slot's
+                    // input age and rejected the paths that would mix ages.
+                    self.inserts[a].carry_stage_clock(&old.inserts[b]);
+                }
             }
             // Deltas and survivors are both ordered by insert ID.
             while let Some((target, index, value)) = params.next_if(|(target, ..)| *target <= id) {
@@ -2243,8 +2252,11 @@ impl PreparedMixer {
             Some(TransitionKind::RemoveInsert { site, .. }) if !self.paths.is_empty() => {
                 self.carry_controls(old, inserts, Some(*site), false);
             }
-            Some(TransitionKind::CompensatedMain(_)) if !self.paths.is_empty() => {
-                self.carry_controls(old, inserts, None, true);
+            Some(TransitionKind::CompensatedMain(fade)) if !self.paths.is_empty() => {
+                let compatible = fade
+                    .incoming
+                    .is_some_and(MainFeedFade::carries_master_interval);
+                self.carry_controls(old, inserts, None, compatible);
             }
             _ if !self.paths.is_empty() => self.carry_controls(old, inserts, None, false),
             _ => {}
@@ -2298,6 +2310,7 @@ impl PreparedMixer {
         if self.bypass.is_empty()
             && !self.gates.as_ref().is_some_and(Gates::active)
             && !old.gates.as_ref().is_some_and(Gates::active)
+            && !self.inserts.iter().any(|slot| slot.stage_arrival.is_some())
         {
             return;
         }
@@ -2352,7 +2365,8 @@ impl PreparedMixer {
                             .map(|gates| span(&gates.audible, previous.audible)),
                     ) && self.same_feeds(audible, old, span(&old.audible, previous.audible)))
             });
-            let chain = &self.inserts[node.inserts.0 as usize..node.inserts.1 as usize];
+            let chain = node.inserts.0 as usize..node.inserts.1 as usize;
+            let chain_len = chain.len();
             let old_range = previous.map_or(0..0, |previous| {
                 previous.inserts.0 as usize..previous.inserts.1 as usize
             });
@@ -2361,7 +2375,8 @@ impl PreparedMixer {
             let removed_offset = removal
                 .filter(|site| site.track == track)
                 .map(|site| site.offset);
-            for (offset, slot) in chain.iter().enumerate() {
+            for (offset, index) in chain.enumerate() {
+                let slot = &self.inserts[index];
                 let detector = &self.detector[slot.detector.0 as usize..slot.detector.1 as usize];
                 Self::clear_discontinuous_tap_delays(
                     detector,
@@ -2421,9 +2436,12 @@ impl PreparedMixer {
                             .map(|gates| span(&gates.detector, prior.detector)),
                     )
                     && self.same_feeds(detector, old, span(&old.detector, prior.detector));
+                if continues {
+                    self.inserts[index].carry_stage_clock(prior);
+                }
             }
             self.paths[i].continues =
-                continues && chain.len() + usize::from(removed_offset.is_some()) == old_chain.len();
+                continues && chain_len + usize::from(removed_offset.is_some()) == old_chain.len();
         }
     }
 

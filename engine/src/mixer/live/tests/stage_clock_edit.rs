@@ -1,0 +1,418 @@
+use super::*;
+use crate::mixer::clock::LiveClock;
+use grooviq_dsp::half_time::HalfTime;
+
+const EDITED: MixerTrackId = MixerTrackId(1);
+const PARALLEL: MixerTrackId = MixerTrackId(2);
+const LATENT: InsertId = InsertId(10);
+const CLOCK: InsertId = InsertId(11);
+const MASTER_LIMITER: InsertId = InsertId(12);
+const PARALLEL_LIMITER: InsertId = InsertId(13);
+const EDIT: u64 = 10 * BLOCK as u64;
+
+fn realtime<T>(operation: impl FnOnce() -> T) -> T {
+    rtsan_standalone::realtime_enter();
+    let result = operation();
+    rtsan_standalone::realtime_exit();
+    result
+}
+
+fn setup(wet: bool, clock_track: MixerTrackId) -> MixSetup {
+    let limiter = InsertDevice {
+        insert: LATENT,
+        kind: "limiter".into(),
+        seed: 0,
+        params: vec![],
+    };
+    // The test binds Half-time directly below. It does not need the #44 registry entry.
+    let clock = InsertDevice {
+        insert: CLOCK,
+        kind: "delay".into(),
+        seed: 0,
+        params: vec![],
+    };
+    let slot =
+        |device: &InsertDevice| describe_builtin_insert(device.insert, &device.kind).unwrap();
+    let track = |id| Track {
+        id,
+        output: (id != MASTER).then_some(MASTER),
+        inserts: (wet && id == EDITED)
+            .then(|| slot(&limiter))
+            .into_iter()
+            .chain((id == clock_track).then(|| slot(&clock)))
+            .collect(),
+    };
+    MixSetup::Routed(RoutedMix {
+        mixer: Mixer {
+            tracks: [MASTER, EDITED, PARALLEL].into_iter().map(track).collect(),
+            sources: [
+                (SourceId::System(SystemSource::Tone), EDITED),
+                (SourceId::System(SystemSource::Synth), PARALLEL),
+            ]
+            .map(|(id, destination)| Source { id, destination })
+            .to_vec(),
+            ..Mixer::default()
+        },
+        gains: vec![],
+        devices: wet.then_some(limiter).into_iter().chain([clock]).collect(),
+    })
+}
+
+fn bind(setup: &MixSetup, extra_alias: bool) -> Box<LiveMix> {
+    let routed = setup.routed().unwrap();
+    let empty = MixerControls::default();
+    let controls = match setup {
+        MixSetup::Controlled { controls, .. } => controls,
+        _ => &empty,
+    };
+    let mut mixer = routed.mixer.clone();
+    if extra_alias {
+        mixer.sources.push(Source {
+            id: SourceId::Instance(73),
+            destination: PARALLEL,
+        });
+    }
+    let (devices, ids) = routed.checked().unwrap();
+    let bindings = devices
+        .iter()
+        .zip(ids)
+        .map(|(device, kind)| {
+            let dsp: Box<dyn Device> = if device.insert == CLOCK {
+                let mut half_time = HalfTime::new(FADER_RATE);
+                half_time.set_param(3, 0.0);
+                Box::new(half_time)
+            } else {
+                construct(device, FADER_RATE).unwrap()
+            };
+            PreparedInsert::with_identity(
+                device.insert,
+                dsp,
+                InsertIdentity {
+                    kind,
+                    seed: device.seed,
+                },
+            )
+        })
+        .collect();
+    let compiled = compile(&mixer, budget()).unwrap();
+    let kernel = PreparedMixer::prepare_live(
+        &compiled,
+        bindings,
+        &[],
+        controls,
+        PrepareConfig {
+            sample_rate: FADER_RATE,
+            max_frames: BLOCK,
+            max_bytes: budget().memory_bytes,
+        },
+    )
+    .unwrap();
+    Box::new(LiveMix {
+        sources: kernel.source_buffers().unwrap(),
+        kernel: KernelSlot(Some(kernel)),
+        staged: None,
+        charge: None,
+    })
+}
+
+fn render_lane(
+    live: &mut LiveMix,
+    clock: &mut LiveClock,
+    start: u64,
+    end: u64,
+    signal: SourceId,
+    mut transition: Option<RenderTransition<'_>>,
+) -> Vec<[f32; 2]> {
+    let order = live
+        .sources
+        .ids()
+        .iter()
+        .position(|&id| id == signal)
+        .unwrap();
+    let mut pcm = Vec::new();
+    for frame in (start..end).step_by(BLOCK) {
+        let host = HostTransport {
+            domain: HostDomain::Song,
+            frame,
+            frames: BLOCK as u32,
+            sample_rate: FADER_RATE,
+            bpm: 120.0,
+            playing: true,
+            anchor_frame: 0,
+            anchor_tick: 0.0,
+            shift: 0,
+            loop_start: 0,
+            loop_end: 0,
+            stream_generation: 1,
+            discontinuity: 0,
+            changed: frame == 0,
+        };
+        clock.record(host);
+        let (left, right) = live.sources.block_mut(order);
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            // The marker is distinct on both channels and stays below limiter threshold.
+            *l = 0.0625 + (frame + i as u64) as f32 / 65_536.0;
+            *r = -0.125 + (frame + i as u64) as f32 / 32_768.0;
+        }
+        let [mut left, mut right] = [[0.0; BLOCK]; 2];
+        let render_transition = transition.as_mut().map(|fade| match fade {
+            RenderTransition::BeforeInstall(fade) => RenderTransition::BeforeInstall(*fade),
+            RenderTransition::Installed(owner) => RenderTransition::Installed(owner),
+        });
+        realtime(|| {
+            live.kernel.render_pulled_with_clock(
+                (&host, Some(clock.history())),
+                &live.sources,
+                &mut left,
+                &mut right,
+                None,
+                render_transition,
+            )
+        })
+        .unwrap();
+        pcm.extend(left.into_iter().zip(right).map(|(l, r)| [l, r]));
+    }
+    pcm
+}
+
+#[test]
+fn unequal_master_arrival_fades_both_equal_depth_and_resized_feeds() {
+    let memory = MixerMemory::default();
+    for removing in [false, true] {
+        let old_setup = setup(removing, MASTER);
+        let next_setup = setup(!removing, MASTER);
+        for input in [SystemSource::Tone, SystemSource::Synth] {
+            let source = SourceId::System(input);
+            let (_, install) = candidate(&memory, removing, MASTER, false);
+            let mut plain = bind(&old_setup, false);
+            let mut faded = bind(&old_setup, false);
+            let [mut plain_clock, mut fade_clock] =
+                std::array::from_fn(|_| LiveClock::prepare(&mut MixerMemory::default()).unwrap());
+            let (fade, boundary) = realtime(|| install.compensated_fade(&faded, EDIT))
+                .expect("exact mixed-age binding");
+            let next = bind(&next_setup, false);
+            assert_ne!(
+                plain.kernel.master_latency_frames(),
+                next.kernel.master_latency_frames()
+            );
+            render_lane(&mut plain, &mut plain_clock, 0, EDIT, source, None);
+            render_lane(&mut faded, &mut fade_clock, 0, EDIT, source, None);
+            let reference = render_lane(&mut plain, &mut plain_clock, EDIT, boundary, source, None);
+            let ducked = render_lane(
+                &mut faded,
+                &mut fade_clock,
+                EDIT,
+                boundary,
+                source,
+                Some(RenderTransition::BeforeInstall(fade)),
+            );
+            let start = (boundary - EDIT - 240) as usize;
+            assert_eq!(ducked[..start], reference[..start]);
+            assert_ne!(reference.last().copied(), Some([0.0; 2]));
+            // The edited tap's FIFO is zero in both plans; the parallel FIFO changes.
+            // Both fade from the same boundary, since both audio intervals move.
+            for (step, (&actual, &dry)) in
+                ducked[start..].iter().zip(&reference[start..]).enumerate()
+            {
+                let gain = (239 - step) as f64 / 240.0;
+                let expected = dry.map(|sample| (f64::from(sample) * gain) as f32);
+                assert_eq!(
+                    actual, expected,
+                    "removing={removing}, input={input:?}, step={step}"
+                );
+            }
+        }
+    }
+}
+
+fn with_master_bypass(wet: bool) -> MixSetup {
+    let MixSetup::Routed(mut mix) = setup(wet, MASTER) else {
+        unreachable!();
+    };
+    add_limiter(&mut mix, MASTER, MASTER_LIMITER);
+    MixSetup::Controlled {
+        mix,
+        controls: MixerControls {
+            bypass: vec![InsertBypass {
+                insert: MASTER_LIMITER,
+                bypassed: true,
+            }],
+            ..MixerControls::default()
+        },
+    }
+}
+
+fn add_limiter(mix: &mut RoutedMix, track: MixerTrackId, insert: InsertId) {
+    mix.mixer
+        .tracks
+        .iter_mut()
+        .find(|candidate| candidate.id == track)
+        .unwrap()
+        .inserts
+        .push(describe_builtin_insert(insert, "limiter").unwrap());
+    mix.devices.push(InsertDevice {
+        insert,
+        kind: "limiter".into(),
+        seed: 0,
+        params: vec![],
+    });
+}
+
+#[test]
+fn clock_aware_master_keeps_the_existing_overlap_when_its_input_age_matches() {
+    fn fixed_master(wet: bool) -> MixSetup {
+        let MixSetup::Routed(mut mix) = setup(wet, MASTER) else {
+            unreachable!();
+        };
+        // The parallel strip fixes Master arrival on either side of the edit.
+        add_limiter(&mut mix, PARALLEL, PARALLEL_LIMITER);
+        MixSetup::Routed(mix)
+    }
+
+    let memory = MixerMemory::default();
+    let old = fixed_master(false);
+    let next = fixed_master(true);
+    let mut graph = Graph::new(FADER_RATE, 0);
+    graph.set_initial_mix(Some(bind(&old, false)), 0);
+    let mut install = prepare_install(&memory, &old, &next);
+    assert_eq!(
+        graph.mixer_kernel().unwrap().master_latency_frames(),
+        install
+            .live
+            .as_ref()
+            .unwrap()
+            .kernel
+            .master_latency_frames(),
+    );
+    assert!(!realtime(|| graph.wait_for_main_fade(&install, EDIT)));
+    realtime(|| graph.install_mix(&mut install, EDIT));
+    assert_eq!(install.installed_at, Some(EDIT));
+    assert!(graph.transition_ticket().is_some());
+    assert!(
+        graph.take_finished_transition().is_none(),
+        "overlap has active work"
+    );
+}
+
+#[test]
+fn unequal_master_arrival_discards_the_warmed_bypass_interval() {
+    let memory = MixerMemory::default();
+    let source = SourceId::System(SystemSource::Synth);
+    for removing in [false, true] {
+        let mut clock = LiveClock::prepare(&mut MixerMemory::default()).unwrap();
+        let old_setup = with_master_bypass(removing);
+        let next_setup = with_master_bypass(!removing);
+        let mut old = bind(&old_setup, false);
+        let mut install = prepare_install(&memory, &old_setup, &next_setup);
+        let (fade, boundary) =
+            realtime(|| install.compensated_fade(&old, EDIT)).expect("exact mixed-age binding");
+        let history = old.kernel.insert_latency_frames(MASTER_LIMITER).unwrap() as usize;
+        // Keep the old source audible up to install to make any carried dry samples visible.
+        let old_signal = render_lane(&mut old, &mut clock, 0, boundary, source, None);
+        assert!(
+            old_signal[old_signal.len() - history..]
+                .iter()
+                .all(|&x| x != [0.0; 2])
+        );
+        assert!(install.begin_compensated_fade(Some(fade), boundary));
+        let next = install.live.as_mut().unwrap();
+        realtime(|| {
+            next.adopt(
+                &mut old,
+                &install.changes,
+                install.transition.as_deref_mut(),
+            )
+        });
+        let incoming = render_lane(
+            next,
+            &mut clock,
+            boundary,
+            boundary + 8 * BLOCK as u64,
+            source,
+            install
+                .transition
+                .as_deref_mut()
+                .map(RenderTransition::Installed),
+        );
+        assert!(incoming[..history].iter().all(|&x| x == [0.0; 2]));
+        assert_ne!(incoming.last().copied(), Some([0.0; 2]));
+    }
+}
+
+fn candidate(
+    memory: &MixerMemory,
+    removing: bool,
+    clock_track: MixerTrackId,
+    extra_old_alias: bool,
+) -> (Graph, MixInstall) {
+    let old = setup(removing, clock_track);
+    let next = setup(!removing, clock_track);
+    let mut graph = Graph::new(FADER_RATE, 0);
+    graph.set_initial_mix(Some(bind(&old, extra_old_alias)), 0);
+    (graph, prepare_install(memory, &old, &next))
+}
+
+fn prepare_install(memory: &MixerMemory, old: &MixSetup, next: &MixSetup) -> MixInstall {
+    let mut install = MixInstall {
+        generation: 0,
+        base: 0,
+        revision: 1,
+        live: Some(bind(next, false)),
+        changes: plan(old, next, FADER_RATE, memory).unwrap(),
+        transition: None,
+        installed_at: None,
+    };
+    install
+        .prepare_transition(old, next, FADER_RATE, memory, || true)
+        .unwrap();
+    install
+}
+
+#[test]
+fn clock_aware_suffix_or_master_holds_install_for_the_single_path_fade() {
+    for removing in [false, true] {
+        for track in [EDITED, MASTER] {
+            let memory = MixerMemory::default();
+            let (mut graph, mut install) = candidate(&memory, removing, track, false);
+            assert!(
+                realtime(|| graph.wait_for_main_fade(&install, EDIT)),
+                "fade before install: removing={removing}, clock track={track:?}"
+            );
+            assert_eq!(install.installed_at, None);
+            assert!(graph.transition_ticket().is_none());
+            for block in 1..4 {
+                assert!(realtime(
+                    || graph.wait_for_main_fade(&install, EDIT + block * BLOCK as u64)
+                ));
+            }
+            // 240 fade samples fit in four 64-frame render blocks.
+            let boundary = EDIT + 4 * BLOCK as u64;
+            assert!(!realtime(|| graph.wait_for_main_fade(&install, boundary)));
+            realtime(|| graph.install_mix(&mut install, boundary));
+            assert_eq!(install.installed_at, Some(boundary));
+            assert!(graph.transition_ticket().is_some());
+            assert!(install.transition_ticket().is_none());
+        }
+    }
+}
+
+#[test]
+fn refused_clock_aware_bind_installs_once_without_activating_an_overlap() {
+    let memory = MixerMemory::default();
+    let (mut graph, mut install) = candidate(&memory, false, MASTER, true);
+    // A real alias in the old kernel is missing from the control-side topology comparison.
+    // The exact binder refuses it, even though the next kernel alone can stage a fade.
+    let ticket = install.transition_ticket().expect("transition reserved");
+    assert!(!realtime(|| graph.wait_for_main_fade(&install, EDIT)));
+    realtime(|| graph.install_mix(&mut install, EDIT));
+    assert_eq!(install.installed_at, Some(EDIT));
+    assert_eq!(graph.mix_revision(), 1);
+    assert!(!graph.has_pending_main_fade());
+    assert!(graph.transition_ticket().is_none());
+    assert!(
+        install.transition_ticket() == Some(ticket),
+        "ticket retires with receipt"
+    );
+    realtime(|| graph.install_mix(&mut install, EDIT + BLOCK as u64));
+    assert_eq!(install.installed_at, Some(EDIT));
+}
