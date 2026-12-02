@@ -34,19 +34,34 @@ fn constructs_event(source: &str) -> syn::Result<bool> {
 #[derive(Default)]
 struct EventConstruction {
     found: bool,
+    in_event_impl: bool,
 }
 
 impl<'ast> Visit<'ast> for EventConstruction {
+    fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
+        let enclosing_event_impl = self.in_event_impl;
+        self.in_event_impl = matches!(
+            implementation.self_ty.as_ref(),
+            Type::Path(ty) if ty.qself.is_none() && is_event_path(&ty.path)
+        );
+        syn::visit::visit_item_impl(self, implementation);
+        self.in_event_impl = enclosing_event_impl;
+    }
+
     fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
-        // This bridge-only check matches the final path segment. It sees inline modules and
-        // cfg-gated items, but cannot distinguish same-named types or follow aliases or macros.
-        self.found |= expression
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident.unraw() == "Event");
+        self.found |= is_event_path(&expression.path)
+            || (self.in_event_impl
+                && expression.qself.is_none()
+                && expression.path.is_ident("Self"));
         syn::visit::visit_expr_struct(self, expression);
     }
+}
+
+// This bridge-only check follows written types, without name resolution or macro expansion.
+fn is_event_path(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident.unraw() == "Event")
 }
 
 fn scan(directory: &Path, bridge: &Path, violations: &mut Vec<String>) -> std::io::Result<()> {
@@ -193,6 +208,22 @@ fn native_event_boundary_detects_handwritten_event_construction() {
         }
         "#,
         r#"const MANUAL: Event<()> = crate::events::r#Event { name: "manual", payload: PhantomData };"#,
+        r#"
+        impl<P> crate::events::Event<P> {
+            const fn new(name: &'static str) -> Self {
+                Self { name, payload: PhantomData }
+            }
+        }
+        const MANUAL: Event<()> = Event::new("manual");
+        "#,
+        r#"
+        impl<P> Event<P> {
+            fn new() -> Self {
+                impl Other { fn new() -> Self { Self { code: 1 } } }
+                Self { name: "manual", payload: PhantomData }
+            }
+        }
+        "#,
     ] {
         assert!(constructs_event(source).unwrap(), "{source}");
     }
@@ -207,6 +238,13 @@ fn native_event_boundary_detects_handwritten_event_construction() {
         events! { #[cfg(feature = "ipc-contract")] ENABLED: () = "enabled"; }
         const NOTICE: Notice = Notice { code: 1 };
         fn forward(event: Event<()>) -> Event<()> { event }
+        impl Notice { fn new() -> Self { Self { code: 1 } } }
+        impl<P> Event<P> {
+            fn forward(self) -> Self {
+                impl Other { fn new() -> Self { Self { code: 1 } } }
+                self
+            }
+        }
     "#;
     assert!(!constructs_event(registry).unwrap());
 }
