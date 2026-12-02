@@ -508,6 +508,8 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
                 report["frameBudget"]["status"] = "unqualified"
         report["cleanup"] = cleanup
         publish(report_path, report)
+    if owner and report.get("error"):
+        print(report["error"], file=sys.stderr, flush=True)
     return {"measured": 0, "failed": 1, "blocked": 2, "partial": 2, "unqualified": 2}[report["status"]]
 
 
@@ -558,6 +560,20 @@ def build_hand_bundle(cache, log):
     return cache / "release/bundle/macos/Grooviq QA Roll.app"
 
 
+def owner_preflight():
+    load = os.getloadavg()[0]
+    require(load <= 12, f"One-minute load is {load:.2f}. Run the QA hand check when it is 12 or lower.")
+    installed = (r"^(grooviq|(/System/Volumes/Data)?/(Applications|Users/[^/]+/Applications)/"
+                 r"Grooviq[.]app/Contents/MacOS/grooviq)( |$)")
+    try:
+        probe = subprocess.run(["/usr/bin/pgrep", "-f", installed], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError("Could not check whether the installed Grooviq is running.") from error
+    require(probe.returncode in (0, 1), "Could not check whether the installed Grooviq is running.")
+    require(probe.returncode == 1, "The installed Grooviq is running. Quit it before starting the QA hand check.")
+
+
 def owner_hand_check():
     import fcntl
 
@@ -573,6 +589,7 @@ def owner_hand_check():
         def prepare():
             require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty(),
                     "Run make qa-roll-hand-check directly in a macOS terminal")
+            owner_preflight()
             lock_path = cache / "hand.lock"
             fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             resources.callback(os.close, fd)
@@ -588,6 +605,7 @@ def owner_hand_check():
             provenance.update(path=str(app), executableSha256=digest)
 
         def launch(home):
+            owner_preflight()
             app, digest = bundle_identity(Path(provenance["path"]), owner=True)
             require(digest == provenance["executableSha256"], "QA Roll bundle changed after build")
             return launch_qa_app(app, home, owner=True)

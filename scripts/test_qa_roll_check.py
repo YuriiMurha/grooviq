@@ -215,6 +215,29 @@ class RunnerTests(unittest.TestCase):
                 with patch.object(qa.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")):
                     self.assertEqual(qa.group_alive(child), alive)
 
+    def test_owner_preflight_refuses_high_load_before_checking_processes(self):
+        with (patch.object(qa.os, "getloadavg", return_value=(12.01, 5, 5)),
+              patch.object(qa.subprocess, "run") as probe):
+            with self.assertRaisesRegex(ValueError, "load.*12"):
+                qa.owner_preflight()
+            probe.assert_not_called()
+
+    def test_owner_preflight_refuses_installed_grooviq_and_unknown_process_state(self):
+        for returncode, message in ((0, "installed Grooviq is running"), (2, "Could not check"), (1, None)):
+            with (self.subTest(returncode=returncode), patch.object(qa.os, "getloadavg", return_value=(12, 7, 5)),
+                  patch.object(qa.subprocess, "run") as probe):
+                probe.return_value = SimpleNamespace(returncode=returncode)
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        qa.owner_preflight()
+                else:
+                    qa.owner_preflight()
+                args = probe.call_args.args[0]
+                self.assertEqual(args[:2], ["/usr/bin/pgrep", "-f"])
+                app = "/Applications/Grooviq.app/Contents/MacOS/grooviq"
+                self.assertRegex(app, args[2])
+                self.assertNotRegex("/tmp/Grooviq QA Roll.app/Contents/MacOS/grooviq", args[2])
+
     def test_owner_on_still_needs_genuine_frames_and_always_quits(self):
         result, report = self.run_fake("owner-on", owner=True, owner_wait=2)
         self.assertEqual(result, 2)
