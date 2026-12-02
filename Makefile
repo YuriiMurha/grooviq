@@ -97,8 +97,12 @@ notes-edit-budget: ## Optimized 10,000-note edit budget, including undo bookkeep
 	node --test scripts/notes-edit-budget.test.mjs
 	node scripts/notes-edit-budget.mjs
 
-check-changed: ## Only the checks the changes against origin/main need (ARGS=--plan prints the plan)
+check-changed: ## Only needed checks against origin/main (ARGS=--plan, LOCAL_SCCACHE=1 uses a local 2 GiB cache with sccache 0.20.1)
+ifeq ($(LOCAL_SCCACHE):$(strip $(CI)$(GITHUB_ACTIONS)$(filter --plan,$(ARGS))),1:)
+	exec python3 -B scripts/local-sccache.py node scripts/check-changed.mjs $(ARGS)
+else
 	node scripts/check-changed.mjs $(ARGS)
+endif
 
 .PHONY: ipc-contract-update ipc-contract-check ipc-contract-ui
 ipc-contract-ui:
