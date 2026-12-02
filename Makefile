@@ -73,7 +73,7 @@ ui-install: ## Install the UI's locked dependencies (npm ci)
 fmt: ## Format all Rust code
 	$(CARGO) fmt --all
 
-check: test-instruction-profiles test-verify-nextest-replays test-windows-python-policy test-merge-train test-merge-train-agent test-pre-commit test-qa-driver ci-paths-test e2e-browser-results-test e2e-diagnostics-test rerun-no-runner-test optional-rust-policy-test ui-install test-refresh-app ## Everything CI runs: fmt, clippy, workspace tests, UI lint/typecheck/tests/build
+check: test-instruction-profiles test-verify-nextest-replays test-windows-python-policy test-merge-train test-merge-train-agent test-pre-commit test-qa-driver ci-paths-test ci-mac-rust-shadow-test e2e-browser-results-test e2e-diagnostics-test rerun-no-runner-test optional-rust-policy-test ui-install test-refresh-app ## Everything CI runs: fmt, clippy, workspace tests, UI lint/typecheck/tests/build
 	npm --prefix $(UI) run lint
 	npm --prefix $(UI) run typecheck
 	npm --prefix $(UI) test -- --run
@@ -262,6 +262,10 @@ optional-rust-policy-test: ## Test optional Rust CI selection and conservative f
 .PHONY: ci-paths-test
 ci-paths-test: ## Test CI path selection and conservative failure fallback
 	node --test scripts/ci-paths.test.cjs
+
+.PHONY: ci-mac-rust-shadow-test
+ci-mac-rust-shadow-test: ## Test macOS Rust batch receipt observation
+	node --test scripts/ci-mac-rust-shadow.test.cjs
 
 .PHONY: rerun-no-runner-test
 rerun-no-runner-test: ## Test the macOS runner acquisition retry policy
