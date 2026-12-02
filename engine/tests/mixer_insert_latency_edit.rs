@@ -33,6 +33,7 @@ const ROUNDING: f32 = 2.0 * f32::EPSILON;
 struct Scene {
     master_delay: bool,
     track_delay: bool,
+    track_delay_bypassed: bool,
     longer_alignment: bool,
     send: Option<Tap>,
     stop: Option<usize>,
@@ -136,7 +137,7 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             });
             controls.bypass.push(InsertBypass {
                 insert,
-                bypassed: false,
+                bypassed: insert == TRACK_DELAY && scene.track_delay_bypassed,
             });
         }
     }
@@ -911,6 +912,65 @@ fn removing_a_limiter_before_a_surviving_delay_drains_then_keeps_its_tail() {
     check_surviving_track_delay(true);
 }
 
+fn check_bypassed_surviving_delay(removing: bool) {
+    let scene = Scene {
+        track_delay: true,
+        track_delay_bypassed: true,
+        stop: Some(SUFFIX_STOP),
+        ..Scene::default()
+    };
+    let (old_start, new_start, first_valid) = if removing {
+        (Some(0), None, EDIT)
+    } else {
+        (None, Some(EDIT), EDIT + LOOKAHEAD)
+    };
+    let captured = transition(
+        &suffix_input(old_start),
+        &suffix_input(new_start),
+        first_valid,
+    );
+    let expected = transition(
+        &add_parallel(&captured, &suffix_parallel(old_start)),
+        &add_parallel(&captured, &suffix_parallel(new_start)),
+        first_valid,
+    );
+    let pcm = edited_pcm(suffix_signal, removing, scene);
+    assert_pcm(
+        "bypassed suffix uses the blended capture",
+        0,
+        &pcm,
+        &expected,
+    );
+}
+
+#[test]
+fn adding_before_a_bypassed_surviving_delay_captures_the_blend() {
+    check_bypassed_surviving_delay(false);
+}
+
+#[test]
+fn removing_before_a_bypassed_surviving_delay_captures_the_blend() {
+    check_bypassed_surviving_delay(true);
+}
+
+fn assert_consecutive_mix_edits(initial: MixSetup, mut next: MixSetup) {
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig { sample_rate: RATE },
+        state(suffix_signal, initial),
+    );
+    controller.send(Command::Play).unwrap();
+    process_realtime(&mut processor, &mut [0.0; EDIT * 2]);
+    assert_eq!(controller.set_mix(next.clone()), Ok(1));
+    let MixSetup::Controlled { mix, .. } = &mut next else {
+        unreachable!();
+    };
+    mix.gains[2].left = 0.5;
+    assert_eq!(controller.set_mix(next), Ok(2));
+    assert!(controller.mixer_meter(&[EDITED]).is_none());
+    process_realtime(&mut processor, &mut [0.0; BLOCK * 2]);
+    assert_eq!(controller.mixer_meter(&[EDITED]).unwrap().mix_revision, 2);
+}
+
 #[test]
 fn surviving_delay_with_compensated_main_does_not_overlap() {
     let scene = Scene {
@@ -949,6 +1009,32 @@ fn surviving_delay_with_compensated_main_does_not_overlap() {
             &pcm,
             &expected,
         );
+        assert_consecutive_mix_edits(setup(removing, scene), setup(!removing, scene));
+    }
+}
+
+#[test]
+fn surviving_slot_with_actual_latency_allows_consecutive_ordinary_edits() {
+    let setup = |enabled| {
+        let scene = Scene {
+            track_delay: true,
+            ..Scene::default()
+        };
+        let mut result = setup(enabled, scene);
+        let MixSetup::Controlled { mix, .. } = &mut result else {
+            unreachable!();
+        };
+        let mut suffix = describe_builtin_insert(TRACK_DELAY, "limiter").unwrap();
+        suffix.memory_bytes = 0;
+        *mix.mixer.tracks[1].inserts.last_mut().unwrap() = suffix;
+        let device = mix.devices.last_mut().unwrap();
+        assert_eq!(device.insert, TRACK_DELAY);
+        device.kind = "limiter".into();
+        device.params = LIMITER.to_vec();
+        result
+    };
+    for removing in [false, true] {
+        assert_consecutive_mix_edits(setup(removing), setup(!removing));
     }
 }
 

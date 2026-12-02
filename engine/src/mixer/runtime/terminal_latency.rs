@@ -300,6 +300,27 @@ fn matching_bypass(new: &PreparedMixer, a: usize, old: &PreparedMixer, b: usize)
 }
 
 impl PreparedMixer {
+    /// Reject known ineligible incoming suffixes before reserving the optional fade.
+    pub(in crate::mixer) fn supports_incoming_suffix(
+        &self,
+        edited_track: MixerTrackId,
+        suffix: InsertId,
+    ) -> bool {
+        if self.insert_latency_frames(suffix) != Some(0) {
+            return false;
+        }
+        let Some(edited) = self.track_index(edited_track) else {
+            return false;
+        };
+        let post = (4 * edited as usize + 2) * self.max_frames;
+        self.nodes.last().is_some_and(|master| {
+            span(&self.audible, master.audible).iter().any(|feed| {
+                feed.delay.is_none()
+                    && matches!(feed.input, FeedInput::Tap { at, .. } if at as usize == post)
+            })
+        })
+    }
+
     fn master_gather(&self) -> Option<u64> {
         let suffix: u64 = span(&self.inserts, self.nodes.last()?.inserts)
             .iter()

@@ -473,14 +473,12 @@ impl MixInstall {
                 return Ok(());
             };
             (TransitionKind::Reroute(route), charge)
-        } else if let Some((site, adding)) = latency {
-            if adding
-                && self
-                    .live
-                    .as_ref()
-                    .and_then(|live| live.kernel.insert_latency_frames(site.insert))
-                    .unwrap_or(0)
-                    == 0
+        } else if let Some((site, adding, suffix)) = latency
+            && let Some(live) = &self.live
+        {
+            if (adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0)
+                || suffix
+                    .is_some_and(|suffix| !live.kernel.supports_incoming_suffix(site.track, suffix))
             {
                 return Ok(());
             }
@@ -524,7 +522,7 @@ fn insert_latency_site(
     old: &MixSetup,
     new: &MixSetup,
     changes: &MixChanges,
-) -> Option<(RemovalSite, bool)> {
+) -> Option<(RemovalSite, bool, Option<InsertId>)> {
     let adding = new.routed()?.devices.len() > old.routed()?.devices.len();
     let (wet, dry) = if adding { (new, old) } else { (old, new) };
     let (a, b, controls) = match (wet, dry) {
@@ -589,13 +587,16 @@ fn insert_latency_site(
         {
             return None;
         }
-        site = Some(RemovalSite {
-            track: a.id,
-            insert: a.inserts[offset].id,
-            offset,
-        });
+        site = Some((
+            RemovalSite {
+                track: a.id,
+                insert: a.inserts[offset].id,
+                offset,
+            },
+            b.inserts.get(offset).map(|insert| insert.id),
+        ));
     }
-    let site = site?;
+    let (site, suffix) = site?;
     if a.mixer.sends.iter().any(|send| send.from == site.track)
         || controls.is_some_and(|(a, b)| {
             !a.bypass
@@ -606,7 +607,7 @@ fn insert_latency_site(
     {
         return None;
     }
-    Some((site, adding))
+    Some((site, adding, suffix))
 }
 
 fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RemovalSite> {
