@@ -4,6 +4,7 @@ import { displayTicks, formatPosition, type Signature } from "./position";
 
 interface Props {
   latest: RefObject<LiveFrame | null>;
+  positionChangedRef: RefObject<(() => void) | null>;
   bpm: number;
   signature: Signature;
   /** The output's rate, for the latency shift. */
@@ -13,38 +14,36 @@ interface Props {
 
 const IDLE = "1.1.01";
 
-/** "bar.beat.step" from the live stream. It reads the latest frame once per animation frame and
- * writes the text itself, so playing never re-renders React. */
-export function PositionReadout({ latest, bpm, signature, sampleRate, playMode }: Props) {
+/** Coalesces live position changes into one DOM update per frame. */
+export function PositionReadout({ latest, positionChangedRef, bpm, signature, sampleRate, playMode }: Props) {
   const text = useRef<HTMLSpanElement>(null);
-  // What the animation loop needs, kept current without restarting it.
-  const params = useRef({ bpm, signature, sampleRate });
+  const { beats, unit } = signature;
 
   useEffect(() => {
-    params.current = { bpm, signature, sampleRate };
-  }, [bpm, signature, sampleRate]);
-
-  useEffect(() => {
-    let raf = 0;
-    let shown = IDLE;
+    const label = text.current;
+    if (!label) return;
+    let raf: number | null = null;
     const draw = () => {
+      raf = null;
       const frame = latest.current;
-      const p = params.current;
       const next = frame
         ? formatPosition(
-            displayTicks(frame.positionTicks, frame.outputLatencyFrames, p.bpm, p.sampleRate),
-            p.signature,
+            displayTicks(frame.positionTicks, frame.outputLatencyFrames, bpm, sampleRate),
+            { beats, unit },
           )
         : IDLE;
-      if (next !== shown && text.current) {
-        text.current.textContent = next;
-        shown = next;
-      }
-      raf = requestAnimationFrame(draw);
+      if (label.textContent !== next) label.textContent = next;
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [latest]);
+    const schedule = () => {
+      if (raf === null) raf = requestAnimationFrame(draw);
+    };
+    positionChangedRef.current = schedule;
+    schedule();
+    return () => {
+      positionChangedRef.current = null;
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, [latest, positionChangedRef, bpm, beats, unit, sampleRate]);
 
   return (
     <div className="position" data-hint={playMode ? `Where the ${playMode} is now: bar, beat and step (a sixteenth).` : "Current playback position: bar, beat and step (a sixteenth)."}>

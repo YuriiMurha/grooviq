@@ -13,6 +13,7 @@ interface Props {
   view: ProjectView;
   playing: boolean;
   latest: RefObject<LiveFrame | null>;
+  positionChangedRef: RefObject<(() => void) | null>;
   sampleRate: number;
   playMode: "pattern" | "song" | null;
   onPlay: () => void;
@@ -25,7 +26,7 @@ interface Props {
 }
 
 /** Play and stop, the tempo with its time signature under it, and the position. */
-export function TransportBar({ view, playing, latest, sampleRate, playMode, onPlay, onStop, onTempo, onSignature, extra, modeControls }: Props) {
+export function TransportBar({ view, playing, latest, positionChangedRef, sampleRate, playMode, onPlay, onStop, onTempo, onSignature, extra, modeControls }: Props) {
   const { beats, unit } = view.timeSignature;
   const beatChoices = Array.from({ length: Math.max(BEATS_MAX, beats) }, (_, i) => i + 1);
   const unitChoices = UNITS.includes(unit) ? UNITS : [...UNITS, unit].sort((a, b) => a - b);
@@ -86,7 +87,7 @@ export function TransportBar({ view, playing, latest, sampleRate, playMode, onPl
           </div>
         </div>
       </div>
-      <PositionReadout latest={latest} bpm={view.bpm} signature={view.timeSignature} sampleRate={sampleRate} playMode={playMode} />
+      <PositionReadout latest={latest} positionChangedRef={positionChangedRef} bpm={view.bpm} signature={view.timeSignature} sampleRate={sampleRate} playMode={playMode} />
     </div>
   );
 }

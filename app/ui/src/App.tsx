@@ -91,6 +91,7 @@ export function App() {
   const playGuard = useRef(new PlayGuard());
   const [latencyFrames, setLatencyFrames] = useState<number | null>(null);
   const latest = useRef<LiveFrame | null>(null);
+  const positionChangedRef = useRef<(() => void) | null>(null);
   const rulerPosition = useRef<number | null>(null);
   const rulerLive = useRef({ appliedSeekId: 0n });
   const [meterHistory] = useState(() => new MeterHistory());
@@ -385,6 +386,11 @@ export function App() {
           meterHistory.push(frame, meterContext.current, performance.now());
           const before = latest.current;
           latest.current = frame;
+          if (before?.positionTicks !== frame.positionTicks ||
+              before.outputLatencyFrames !== frame.outputLatencyFrames ||
+              before.playing !== frame.playing) {
+            positionChangedRef.current?.();
+          }
           if (!isProjectReplacementPending()) {
             rulerPosition.current = Number(frame.positionTicks);
             const live = rulerLive.current;
@@ -476,6 +482,7 @@ export function App() {
               view={view}
               playing={playing}
               latest={latest}
+              positionChangedRef={positionChangedRef}
               sampleRate={sampleRate}
               playMode={patterns.mode}
               modeControls={<PatternModeControls picker={patterns} />}

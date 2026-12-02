@@ -78,3 +78,36 @@ test("invalid or absent latency adds zero, and adjacent large counters remain di
     expect(h.read(1)).toEqual([0.4, 0.5]);
   }
 });
+
+test("display deadlines skip silent and sub-floor observations but keep a future audible peak", () => {
+  const h = new MeterHistory();
+  h.push(obs(1n, 4800, [0.0001, 0]), context, 0);
+  h.push(obs(2n, 4800, [0, 0.0002]), context, 16);
+  expect(h.nextDisplayChange()).toBe(Infinity);
+  h.push(obs(3n), context, 32);
+  expect(h.nextDisplayChange()).toBe(132);
+  expect(h.read(132)).toEqual([1.2, 0.5]);
+  expect(h.nextDisplayChange()).toBe(1132);
+  h.read(1132);
+  expect(h.nextDisplayChange()).toBe(Infinity);
+});
+
+test("identical clipped values can extend expiry without forcing a paint", () => {
+  const h = new MeterHistory();
+  h.push(obs(1n, 0, [1.2, 0]), context, 0);
+  h.read(0);
+  h.push(obs(2n, 4800, [3, 0]), context, 16);
+  expect(h.nextDisplayChange()).toBe(1116);
+  h.push(obs(3n, 4800, [0.5, 0]), context, 32);
+  expect(h.nextDisplayChange()).toBe(132);
+});
+
+test("a superseded peak or a peak due after expiry does not wake the display", () => {
+  const h = new MeterHistory();
+  h.push(obs(1n), context, 0);
+  h.push(obs(2n, 0, [0, 0]), context, 16);
+  expect(h.nextDisplayChange()).toBe(Infinity);
+  h.push(obs(3n, 96000), context, 32);
+  h.push(obs(4n, 0), context, 48);
+  expect(h.nextDisplayChange()).toBe(Infinity);
+});
