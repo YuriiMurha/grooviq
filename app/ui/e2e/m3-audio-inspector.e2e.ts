@@ -8,22 +8,25 @@ const audio: AudioContent = {
   type: "audio", asset: 4, sourceStart: 22050, sourceEnd: 66150,
   gain: 0.75, fadeIn: 441, fadeOut: 882, reverse: false,
 };
+const inspectorArrangement = {
+  tracks: [{ id: 2, name: "Audio", color: 1, mute: false }],
+  clips: [{ id: 5, track: 2, name: "Break", startTick: 960, muted: false, content: audio }],
+  audioAssets: [{ id: 4, sourceRate, sourceFrames, sample: { path: "break.wav", file: "samples/break.wav" },
+    originalTempo: 99.5, originalKey: { root: 1, scale: "minor" as const } }],
+  loopRegion: null,
+};
 
-test.use({ seed: {
+const inspectorSeed = {
   project: project(["Kick"], {}, {
     nextId: 6,
-    arrangement: {
-      tracks: [{ id: 2, name: "Audio", color: 1, mute: false }],
-      clips: [{ id: 5, track: 2, name: "Break", startTick: 960, muted: false, content: audio }],
-      audioAssets: [{ id: 4, sourceRate, sourceFrames, sample: { path: "break.wav", file: "samples/break.wav" },
-        originalTempo: 99.5, originalKey: { root: 1, scale: "minor" } }],
-      loopRegion: null,
-    },
+    arrangement: inspectorArrangement,
     arrangementMedia: { 4: generatedWav({ rate: sourceRate, samples: Array<number>(sourceFrames).fill(0) }) },
   }),
   files: soundsFor(["Kick"]),
   audioLog: [],
-} });
+};
+
+test.use({ seed: inspectorSeed });
 
 const arrangement = (page: Page): Promise<ArrangementPage> => page.evaluate(() =>
   (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<ArrangementPage> } })
@@ -35,26 +38,120 @@ test.afterEach(async ({ mock }) => {
     (["channel_note", "test_tone", "channel_preview"].includes(cmd) && args.on === true))).toEqual([]);
 });
 
-async function openInspector(app: Page) {
+async function openPlaylist(app: Page) {
   await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
-  const select = async () => {
+  const pickClip = async (option: string) => {
     await playlist.getByRole("button", { name: /^Selected playlist clip:/ }).click();
     await playlist.getByRole("listbox", { name: "Selected playlist clip" })
-      .getByRole("option", { name: "Break · Track 1 · 960 ticks", exact: true }).click();
+      .getByRole("option", { name: option, exact: true }).click();
   };
-  await select();
   const inspector = playlist.getByRole("group", { name: "Audio clip inspector" });
-  return { canvas, select, inspector };
+  const select = () => pickClip("Break · Track 1 · 960 ticks");
+  return { playlist, canvas, inspector, pickClip, select };
+}
+
+async function openInspector(app: Page) {
+  const playlist = await openPlaylist(app);
+  await playlist.select();
+  return playlist;
 }
 
 const slider = (inspector: Locator, name: string) => inspector.getByRole("slider", { name, exact: true });
 
+test.describe("audio inspector with 128 tracks", () => {
+  const tracks = Array.from({ length: 128 }, (_, row) => ({
+    id: row + 100, name: `Track ${row + 1}`, color: 1, mute: false,
+  }));
+  test.use({ deviceScaleFactor: 2, seed: {
+    ...inspectorSeed,
+    project: {
+      ...inspectorSeed.project, nextId: 300, arrangement: {
+        ...inspectorArrangement, tracks,
+        clips: inspectorArrangement.clips.map(clip => ({ ...clip, track: tracks[0].id })),
+      },
+    },
+  } });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 }]) {
+    test(`keeps the timeline bounded with the audio inspector at ${viewport.width}×${viewport.height}`, async ({ app, mock }, info) => {
+      await app.setViewportSize(viewport);
+      const { playlist, canvas, inspector, pickClip, select } = await openPlaylist(app);
+      const scrollport = playlist.locator(".playlist-scroll");
+      const measure = () => canvas.evaluate(element => {
+        const scrollport = element.closest(".playlist-scroll");
+        const workspace = element.closest(".pattern-workspace-content")?.querySelector(".workspace-viewport");
+        if (!(element instanceof HTMLCanvasElement) || !scrollport || !workspace) {
+          throw new Error("Missing Playlist canvas or its layout containers");
+        }
+        return {
+          width: scrollport.clientWidth, height: scrollport.clientHeight, scrollHeight: scrollport.scrollHeight,
+          backingWidth: element.width, backingHeight: element.height, dpr: window.devicePixelRatio,
+          workspaceHeight: workspace.clientHeight,
+        };
+      });
+      const checkLayout = async (phase: string, minimumHeight: number) => {
+        await expect.poll(async () => {
+          const size = await measure();
+          return size.backingWidth === Math.round(size.width * size.dpr) &&
+            size.backingHeight === Math.round(size.height * size.dpr);
+        }, { message: "canvas backing follows the visible scrollport at the browser DPR" }).toBe(true);
+        const size = await measure();
+        await info.attach(phase, { body: JSON.stringify(size), contentType: "application/json" });
+        expect(size.height, "track rows must not set the visible timeline height").toBeLessThan(viewport.height);
+        expect(size.height, "leave a visible timeline when the inspector opens").toBeGreaterThanOrEqual(minimumHeight);
+        expect(size.scrollHeight - size.height, "the tracks must still overflow the scrollport").toBeGreaterThan(7000);
+        expect(size.workspaceHeight, "leave room for the workspace below the Playlist").toBeGreaterThanOrEqual(64);
+        await expect(canvas).toBeInViewport({ ratio: 0.99 });
+        await expect(playlist.getByRole("group", { name: "Playlist seek ruler" })).toBeInViewport({ ratio: 0.99 });
+        await expect(playlist.getByRole("group", { name: "Playlist loop ruler" })).toBeInViewport({ ratio: 0.99 });
+        await expect(app.getByRole("region", { name: "Channel rack" })).toBeInViewport();
+        return size;
+      };
+
+      const minimumHeight = viewport.height === 800 ? 128 : 64;
+      await expect(inspector).toHaveCount(0);
+      const closed = await checkLayout("inspector closed", minimumHeight);
+      await select();
+      await expect(inspector).toBeVisible();
+      await checkLayout("inspector open", minimumHeight);
+      await expect(inspector).toBeInViewport({ ratio: 0.99 });
+
+      await scrollport.hover();
+      await app.mouse.wheel(0, 7680);
+      await expect.poll(() => scrollport.evaluate(element => element.scrollTop)).toBeGreaterThan(7000);
+      await expect(playlist.getByText("Track 121", { exact: true })).toBeInViewport();
+      await checkLayout("timeline scrolled", minimumHeight);
+
+      const gain = slider(inspector, "Gain");
+      const fadeIn = slider(inspector, "Fade in");
+      await expect(gain).toBeInViewport({ ratio: 0.99 });
+      await expect(fadeIn).toBeInViewport({ ratio: 0.99 });
+      await gain.press("End");
+      await gain.press("Enter");
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: 2 });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+      await fadeIn.press("End");
+      await fadeIn.press("Enter");
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: 2, fadeIn: 44100 });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+
+      await pickClip("None");
+      await expect(inspector).toHaveCount(0);
+      const closedAgain = await checkLayout("inspector closed again", minimumHeight);
+      expect(closedAgain.height).toBe(closed.height);
+    });
+  }
+});
+
 test("commits each audio setting once, with one undo, and keeps the settings on reopen", async ({ app, mock }) => {
   const { canvas, select, inspector } = await openInspector(app);
+  await expect.poll(() => canvas.evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(128);
   const gain = inspector.getByRole("slider", { name: "Gain", exact: true });
   const fadeIn = inspector.getByRole("slider", { name: "Fade in", exact: true });
   const fadeOut = inspector.getByRole("slider", { name: "Fade out", exact: true });

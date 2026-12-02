@@ -45,6 +45,10 @@ impl MediaIntent {
     }
 }
 impl Session {
+    pub fn has_decoded_audio_asset(&self, id: u32) -> bool {
+        self.decoded.contains_key(&id)
+    }
+
     pub fn media_warnings(&self) -> Vec<String> {
         self.project.arrangement.audio_assets.iter().filter_map(|a|match self.decoded.get(&a.id){
         Some(sample) if sample.rate!=a.source_rate as f32||sample.len() as u64!=a.source_frames=>Some(format!("Audio asset {}: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent.",a.id)),

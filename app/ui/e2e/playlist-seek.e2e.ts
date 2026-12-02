@@ -1,5 +1,6 @@
+import type { Page } from "@playwright/test";
 import type { ArrangementStamp } from "../src/api/arrangement";
-import { test, expect, project, workspaceReady, mockSeed } from "./fixture";
+import { test, expect, project, workspaceReady, mockSeed, type Mock } from "./fixture";
 import { installMockTauri } from "./mockTauri";
 
 const song = project([], {}, { playMode: "song", arrangement: {
@@ -7,6 +8,29 @@ const song = project([], {}, { playMode: "song", arrangement: {
   clips: [{ id: 2, track: 1, name: "Pattern", startTick: 0, muted: false, content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 15360 } }],
 }, nextId: 3 });
 test.use({ seed: { project: song, files: { "/qa/projects/Replacement.grooviq": { kind: "project", project: song } } } });
+
+const seekStamp = (mock: Mock) => mock.eval<ArrangementStamp>("m => { const { generation, revision } = m.workspaceSnapshot(); return { generation, revision }; }");
+const seekCalls = async (mock: Mock) => (await mock.calls("arrangement_seek")).map(call => call.args);
+const afterPlayheadDraw = (app: Page) =>
+  app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+async function openSeekAtOldPosition(app: Page, mock: Mock) {
+  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await app.keyboard.press("Space");
+  await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
+  await app.keyboard.press("F5");
+  const ruler = app.getByRole("group", { name: "Playlist seek ruler" });
+  await expect(ruler).toHaveAttribute("aria-disabled", "false");
+  const box = await ruler.boundingBox();
+  if (!box) throw new Error("No seek ruler");
+  const playhead = ruler.locator(".playlist-seek-playhead");
+  const playheadX = async () => (await playhead.boundingBox())?.x;
+  const oldX = box.x + 85;
+  const pointerY = box.y + box.height / 2;
+  await expect.poll(() => mock.eval("m => { m.pauseLive(true); m.hold(1700); return m.injectLive(true); }")).toBe(1);
+  await expect.poll(playheadX).toBeCloseTo(oldX, 0);
+  return { ruler, box, playheadX, oldX, pointerY };
+}
 
 test("playlist loads after discarding recovery shown before the initial project view", async ({ page }) => {
   await page.addInitScript(installMockTauri, mockSeed({
@@ -183,19 +207,101 @@ test("playlist seek uses the current arrangement revision after a playback mode 
     .toEqual([{ ...current, tick: 0 }]);
 });
 
-for (const reason of ["capture loss", "replacement"] as const) test(`held click cancels on ${reason}`, async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
-  await app.keyboard.press("F5");
-  const ruler = app.getByRole("group", { name: "Playlist seek ruler" });
-  await expect(ruler).toHaveAttribute("aria-disabled", "false");
+for (const outcome of ["success", "refusal"] as const) test(`seek preview stays snapped until native ${outcome}`, async ({ app, mock }) => {
+  const { ruler, box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
+  const targetX = box.x + 240;
+  const stamp = await seekStamp(mock);
+  await mock.eval("m => m.holdCommand('arrangement_seek')");
+  try {
+    if (outcome === "refusal") await mock.eval("m => m.refuseWorkspaceNext('generated seek refusal')");
+    await app.mouse.move(box.x + 49, pointerY);
+    await app.mouse.down();
+    await app.mouse.move(targetX + 7, pointerY);
+    await expect(ruler).toBeFocused();
+    await expect.poll(playheadX).toBeCloseTo(targetX, 0);
+    expect(await seekCalls(mock)).toEqual([]);
+    await app.mouse.up();
+    await expect.poll(() => seekCalls(mock)).toEqual([{ ...stamp, tick: 4800 }]);
+    // Sample after the post-pointerup lost-capture event and the playhead's next draw.
+    await afterPlayheadDraw(app);
+    expect(await playheadX()).toBeCloseTo(targetX, 0);
+    expect(await mock.eval("m => m.ticks()")).toBe(1700);
+  } finally {
+    await mock.eval("m => m.releaseCommand('arrangement_seek')");
+  }
+  if (outcome === "refusal") {
+    await expect(app.getByRole("region", { name: "Playlist", exact: true }).getByRole("alert")).toContainText("generated seek refusal");
+  } else {
+    await expect.poll(() => mock.eval("m => m.ticks()")).toBe(4800);
+  }
+  // No new frame has been injected, so settlement gives control back to the old live position.
+  await expect.poll(playheadX).toBeCloseTo(oldX, 0);
+  await expect(ruler).toBeFocused();
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+});
+
+test("an older seek settlement preserves a newer preview at the same tick", async ({ app, mock }) => {
+  const { box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
+  const targetX = box.x + 240;
+  const target = { ...await seekStamp(mock), tick: 4800 };
+  await mock.eval("m => m.holdCommand('arrangement_seek')");
+  try {
+    await app.mouse.click(targetX + 7, pointerY);
+    await expect.poll(() => seekCalls(mock)).toEqual([target]);
+    await expect.poll(playheadX).toBeCloseTo(targetX, 0);
+    await app.mouse.click(targetX + 7, pointerY);
+    // The second seek queues behind the first, then waits on its own native gate.
+    await mock.eval("m => { m.releaseCommand('arrangement_seek'); m.holdCommand('arrangement_seek'); }");
+    await expect.poll(() => seekCalls(mock)).toEqual([target, target]);
+    await afterPlayheadDraw(app);
+    expect(await playheadX()).toBeCloseTo(targetX, 0);
+  } finally {
+    await mock.eval("m => m.releaseCommand('arrangement_seek')");
+  }
+  await expect.poll(playheadX).toBeCloseTo(oldX, 0);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+});
+
+for (const reason of ["capture loss", "Escape", "modal", "replacement"] as const) test(`held click cancels on ${reason}`, async ({ app, mock }) => {
+  const { ruler, box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
+  const initial = await seekStamp(mock);
+  const modal = app.getByRole("dialog", { name: "Export WAV" });
   await ruler.evaluate(element => element.addEventListener("gotpointercapture", event => element.setAttribute("data-pointer", String((event as PointerEvent).pointerId)), { once: true }));
-  const box = await ruler.boundingBox(); if (!box) throw new Error("No ruler");
-  await app.mouse.move(box.x + 48, box.y + 10); await app.mouse.down();
-  await app.mouse.move(box.x + 49, box.y + 10);
+  await app.mouse.move(box.x + 48, pointerY);
+  await app.mouse.down();
+  await app.mouse.move(box.x + 49, pointerY);
   await expect.poll(() => ruler.evaluate(element => element.hasPointerCapture(Number(element.getAttribute("data-pointer"))))).toBe(true);
-  if (reason === "capture loss") await ruler.evaluate(element => element.releasePointerCapture(Number(element.getAttribute("data-pointer"))));
-  else await app.keyboard.press("ControlOrMeta+n");
+  await expect.poll(playheadX).toBeCloseTo(box.x + 48, 0);
+  if (reason === "capture loss") {
+    await ruler.evaluate(element => element.releasePointerCapture(Number(element.getAttribute("data-pointer"))));
+    // Deliver lostpointercapture without a seek-ruler move handling the loss independently.
+    await app.mouse.move(box.x + 49, box.y - 2);
+  } else if (reason === "Escape") {
+    await app.keyboard.press("Escape");
+  } else if (reason === "modal") {
+    await app.keyboard.press("ControlOrMeta+r");
+    await expect(modal).toBeVisible();
+  } else {
+    await app.keyboard.press("ControlOrMeta+n");
+    await expect(app).toHaveTitle("Untitled — Grooviq");
+    await expect.poll(async () => (await seekStamp(mock)).generation).toBeGreaterThan(initial.generation);
+  }
+  const cancelledX = reason === "replacement" ? box.x - 4 : oldX;
+  await expect.poll(playheadX).toBeCloseTo(cancelledX, 0);
+  // Release over the ruler for capture loss so an erroneously retained gesture sees pointerup.
+  if (reason === "capture loss") await app.mouse.move(box.x + 49, pointerY);
   await app.mouse.up();
-  expect(await mock.calls("arrangement_seek")).toHaveLength(0);
+  if (reason === "modal") await modal.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(ruler).toHaveAttribute("aria-disabled", "false");
+  const current = await seekStamp(mock);
+  await ruler.press("Home");
+  await expect.poll(async () => (await seekCalls(mock)).map(args => args.tick)).toEqual([0]);
+  expect(await seekCalls(mock)).toEqual([{ ...current, tick: 0 }]);
+  if (reason === "replacement") {
+    // A clean New starts in Pattern mode. This refusal follows the native stamp check.
+    await expect(app.getByRole("region", { name: "Playlist", exact: true }).getByRole("alert")).toContainText("Seek requires Song mode");
+  } else {
+    await expect.poll(() => mock.eval("m => m.ticks()")).toBe(0);
+  }
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
 });

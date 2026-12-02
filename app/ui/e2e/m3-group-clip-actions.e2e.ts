@@ -22,12 +22,17 @@ function ipc<T>(page: Page, command: string, args: Record<string, unknown> = {})
 const state = (page: Page) => ipc<ArrangementPage>(page, "arrangement_view", { offset: 0, limit: 256 });
 const view = (page: Page) => ipc<ProjectView>(page, "project_view");
 
-async function selectGroup(page: Page) {
+async function openPlaylist(page: Page) {
   await expect(page.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
   await page.keyboard.press("F5");
   const playlist = page.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  return { playlist, canvas };
+}
+
+async function selectGroup(page: Page) {
+  const { playlist, canvas } = await openPlaylist(page);
   const box = await canvas.boundingBox();
   if (!box) throw new Error("Missing playlist canvas");
   await playlist.getByRole("button", { name: "Select", exact: true }).click();
@@ -89,6 +94,46 @@ const savedArrangement = async (mock: Mock, path: string) => {
   );
   return saved?.project.arrangement ?? null;
 };
+
+test("the clip picker distinguishes a group from an empty selection and can clear it", async ({ app, mock }) => {
+  const { playlist, canvas } = await openPlaylist(app);
+  await expect(playlist.getByRole("status")).toHaveText("3 clips");
+  const before = await state(app);
+  const picker = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const selected = playlist.getByText(/^\d+ selected$/);
+  const expectSelection = async (count: number, label: string) => {
+    await expect(selected).toHaveText(`${count} selected`);
+    await expect(picker.getByText(label, { exact: true })).toBeVisible();
+    await expect(picker).toHaveAccessibleName(`Selected playlist clip: ${label}`);
+  };
+
+  await expectSelection(0, "None");
+  await playlist.getByRole("button", { name: "Select", exact: true }).click();
+  await canvas.click({ position: { x: 140, y: 40 } });
+  await expectSelection(1, "Kick in · Track 1 · 960 ticks");
+  const makeUnique = playlist.getByRole("button", { name: "Make selected clip unique" });
+  await expect(makeUnique).toBeEnabled();
+
+  await canvas.click({ position: { x: 380, y: 40 }, modifiers: ["Shift"] });
+  await expectSelection(2, "Multiple clips");
+  await expect(playlist.getByRole("button", { name: "Mute selected clips", exact: true })).toBeEnabled();
+  await expect(playlist.getByRole("button", { name: "Delete selected clips", exact: true })).toBeEnabled();
+  await expect(makeUnique).toBeDisabled();
+
+  await picker.press("Enter");
+  const list = playlist.getByRole("listbox", { name: "Selected playlist clip" });
+  await expect(list).toBeFocused();
+  await expect(list.getByRole("option", { name: "None", exact: true })).toHaveAttribute("aria-selected", "false");
+  await app.keyboard.press("Home");
+  await app.keyboard.press("Enter");
+  await expect(list).toBeHidden();
+  await expectSelection(0, "None");
+  await expect(picker).toBeFocused();
+
+  expect(await state(app)).toEqual(before);
+  expect(await view(app)).toMatchObject({ projectCanUndo: false, projectCanRedo: false, dirty: false });
+  expect(await mock.calls("arrangement_edit")).toEqual([]);
+});
 
 for (const { action, operations, after, selectedCount, undoSelectedCount } of cases) {
   test(`group ${action} sends one ordered batch and one Undo restores the group`, async ({ app, mock }) => {

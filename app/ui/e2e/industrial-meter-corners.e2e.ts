@@ -178,13 +178,21 @@ test.describe("toolbar meter", () => {
     await app.getByRole("button", { name: "Play", exact: true }).click();
     await expect.poll(async () => Math.min(...await widths())).toBeGreaterThan(0);
 
+    const html = app.locator("html");
     for (const { id, name } of themeSequence) {
-      await app.getByRole("button", { name: /Silent \(QA mode\)/ }).click();
-      const appearance = app.getByRole("radiogroup", { name: "Appearance" });
-      await appearance.getByRole("radio", { name, exact: true }).click();
-      await expect(app.locator("html")).toHaveAttribute("data-theme", id);
-      await app.keyboard.press("Escape");
-      await expect(appearance).toBeHidden();
+      // theme-picker.e2e.ts exercises every Settings option. Keep the final Industrial switch
+      // through Settings here so it repaints the live meter through the actual control.
+      if (id === "industrial") {
+        await app.getByRole("button", { name: /Silent \(QA mode\)/ }).click();
+        const appearance = app.getByRole("radiogroup", { name: "Appearance" });
+        await appearance.getByRole("radio", { name, exact: true }).click();
+        await expect(html).toHaveAttribute("data-theme", id);
+        await app.keyboard.press("Escape");
+        await expect(appearance).toBeHidden();
+      } else {
+        await app.evaluate(id => { document.documentElement.dataset.theme = id; }, id);
+        await expect(html).toHaveAttribute("data-theme", id);
+      }
       for (const surface of surfaces) {
         await checkRadii(surface, id);
         await checkPaintedCorner(app, surface, id);

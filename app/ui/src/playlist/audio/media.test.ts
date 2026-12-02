@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { audioClipName, detectDropPlatform, dropNotice, missingAudioAssets } from "./media";
+import { audioClipName, detectDropPlatform, dropNotice } from "./media";
 
 it.each([
   ["/qa/Break.Take.2.wav", "Break.Take.2"],
@@ -15,13 +15,6 @@ it.each([
   ["Windows", "windows"], ["Linux x86_64", "linux"],
 ] as const)("detects the drop platform %s", (platform, expected) => {
   expect(detectDropPlatform(platform)).toBe(expected);
-});
-
-it("identifies missing assets without treating a provenance warning as missing", () => {
-  expect(missingAudioAssets([
-    "Audio asset 17 is missing; relink it to hear its clips.",
-    "Audio asset 22: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent.",
-  ])).toEqual(new Set([17]));
 });
 
 it.each([

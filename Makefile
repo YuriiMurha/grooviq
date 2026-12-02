@@ -73,7 +73,7 @@ ui-install: ## Install the UI's locked dependencies (npm ci)
 fmt: ## Format all Rust code
 	$(CARGO) fmt --all
 
-check: test-instruction-profiles test-merge-train test-merge-train-agent test-pre-commit test-qa-driver ci-paths-test e2e-browser-results-test e2e-diagnostics-test rerun-no-runner-test optional-rust-policy-test ui-install test-refresh-app ## Everything CI runs: fmt, clippy, workspace tests, UI lint/typecheck/tests/build
+check: test-instruction-profiles test-verify-nextest-replays test-merge-train test-merge-train-agent test-pre-commit test-qa-driver ci-paths-test e2e-browser-results-test e2e-diagnostics-test rerun-no-runner-test optional-rust-policy-test ui-install test-refresh-app ## Everything CI runs: fmt, clippy, workspace tests, UI lint/typecheck/tests/build
 	npm --prefix $(UI) run lint
 	npm --prefix $(UI) run typecheck
 	npm --prefix $(UI) test -- --run
@@ -300,6 +300,10 @@ capture-instruction-profiles: ## Historical Linux capture; ARGS must give --repo
 
 test-instruction-profiles: ## Safe profile capture tests (no Rust build or measurement)
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_capture_instruction_profiles.py
+
+.PHONY: test-verify-nextest-replays
+test-verify-nextest-replays: ## Exercise the required native replay receipt checks
+	python3 -B -m unittest discover -s scripts -p test_verify_nextest_replays.py -v
 
 .PHONY: e2e-diagnostics-test
 e2e-diagnostics-test: ## Test bounded timeout-surviving e2e diagnostics (Node only)

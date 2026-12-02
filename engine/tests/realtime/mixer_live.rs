@@ -352,6 +352,219 @@ fn active_fader_install_render_and_retirement_are_realtime_safe() {
     }
 }
 
+#[test]
+fn track_reroute_install_render_and_retirement_are_realtime_safe() {
+    let program = MixerTrackId(1);
+    let old = RoutedMix {
+        mixer: Mixer {
+            tracks: vec![
+                track(0, None, &[]),
+                track(1, Some(2), &[]),
+                track(2, Some(0), &[(20, 0)]),
+                track(3, Some(0), &[(30, 0)]),
+                track(4, Some(1), &[]),
+                track(5, Some(0), &[(50, 575)]),
+            ],
+            sources: vec![Source {
+                id: SourceId::System(SystemSource::Tone),
+                destination: program,
+            }],
+            ..Mixer::default()
+        },
+        gains: vec![],
+        devices: vec![
+            device(20, "delay", vec![]),
+            device(30, "delay", vec![]),
+            device(50, "limiter", vec![]),
+        ],
+    };
+    let mut new = old.clone();
+    new.mixer.tracks[1].output = Some(MixerTrackId(3));
+    let controls = MixerControls {
+        bypass: vec![
+            InsertBypass {
+                insert: InsertId(20),
+                bypassed: false,
+            },
+            InsertBypass {
+                insert: InsertId(30),
+                bypassed: true,
+            },
+            InsertBypass {
+                insert: InsertId(50),
+                bypassed: false,
+            },
+        ],
+        ..MixerControls::default()
+    };
+    let setup = |mix| MixSetup::Controlled {
+        mix,
+        controls: controls.clone(),
+    };
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            mix: setup(old.clone()),
+            ..EngineState::default()
+        },
+    );
+    c.send(Command::TestTone {
+        on: true,
+        hz: 437.0,
+        gain_db: -12.0,
+    })
+    .unwrap();
+    let mut out = [0.0; BLOCK * 2];
+    for _ in 0..8 {
+        realtime_process(&mut p, &mut out);
+    }
+    c.set_mix(setup(new)).unwrap();
+    for _ in 0..3 {
+        realtime_process(&mut p, &mut out);
+        assert_eq!(c.set_mix(setup(old.clone())), Err(ControlError::Busy));
+    }
+    realtime_process(&mut p, &mut out);
+    c.set_mix(setup(old)).unwrap();
+    c.send(Command::AllSoundOff).unwrap();
+    realtime_process(&mut p, &mut out);
+    assert!(c.check_health().is_empty());
+}
+
+#[test]
+fn retired_instance_history_demotes_compound_reroute_and_returns_its_ticket() {
+    let channel = ChannelId(1);
+    let old = RoutedMix {
+        mixer: Mixer {
+            tracks: vec![
+                track(0, None, &[]),
+                track(1, Some(2), &[]),
+                track(2, Some(0), &[]),
+                track(3, Some(0), &[]),
+                track(4, Some(0), &[(40, 575)]),
+            ],
+            sources: vec![
+                Source {
+                    id: SourceId::Channel(u64::from(channel.0)),
+                    destination: MASTER,
+                },
+                Source {
+                    id: SourceId::System(SystemSource::Tone),
+                    destination: MixerTrackId(1),
+                },
+            ],
+            ..Mixer::default()
+        },
+        gains: vec![TrackGain {
+            track: MixerTrackId(3),
+            left: 0.25,
+            right: 0.25,
+        }],
+        devices: vec![device(40, "limiter", vec![])],
+    };
+    let mut new = old.clone();
+    new.mixer.tracks[1].output = Some(MixerTrackId(3));
+    let mut ordinary = new.clone();
+    // Disqualify the transition with a gain change on the silent limiter bus.
+    ordinary.gains.push(TrackGain {
+        track: MixerTrackId(4),
+        left: 0.5,
+        right: 0.5,
+    });
+    let old = MixSetup::Routed(old);
+    let new = MixSetup::Routed(new);
+    let setup = || {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                mix: old.clone(),
+                channels: vec![ChannelSetup::sampler(
+                    channel,
+                    Some(Arc::new(SampleBuf {
+                        rate: 48_000.0,
+                        l: vec![0.5; 2048],
+                        r: vec![0.5; 2048],
+                    })),
+                    vec![],
+                    ChannelMix::default(),
+                )],
+                ..EngineState::default()
+            },
+        );
+        c.send(start_note(channel.0, 1)).unwrap();
+        c.send(Command::TestTone {
+            on: true,
+            hz: 437.0,
+            gain_db: -12.0,
+        })
+        .unwrap();
+        let mut out = [0.0; BLOCK * 2];
+        for _ in 0..8 {
+            realtime_process(&mut p, &mut out);
+        }
+        c.remove_channel(channel).unwrap();
+        for _ in 0..4 {
+            realtime_process(&mut p, &mut out);
+        }
+        // The channel's 240-frame fade finished, but Master has 71 frames of PDC.
+        // Draining trash now omits its instance from the next preparation.
+        assert!(c.check_health().is_empty());
+        (c, p)
+    };
+    let (mut c, mut p) = setup();
+    let (mut reference, mut reference_p) = setup();
+    let (_kept, mut kept_p) = setup();
+    let state = c.state();
+    let timeline = TimelineUpdate {
+        pattern: Box::new(state.pattern.clone()),
+        song: Box::new(state.song.clone()),
+        bpm: state.bpm,
+        mode: state.playback_mode,
+        region: state.song_loop,
+        remove_channel: None,
+    };
+    let revision = c
+        .set_sources_and_mix(SourceEdit {
+            remove: vec![],
+            add: vec![],
+            mix: new.clone(),
+            timeline: Some(timeline.clone()),
+        })
+        .unwrap();
+    assert_eq!(c.set_mix(old.clone()), Err(ControlError::Busy));
+    assert_eq!(c.mix_revision(), revision);
+    assert_eq!(c.state().mix, new);
+    reference.set_mix(MixSetup::Routed(ordinary)).unwrap();
+
+    let mut actual = [0.0; BLOCK * 2];
+    let mut expected = [0.0; BLOCK * 2];
+    let mut kept = [0.0; BLOCK * 2];
+    realtime_process(&mut p, &mut actual);
+    realtime_process(&mut reference_p, &mut expected);
+    realtime_process(&mut kept_p, &mut kept);
+    assert_ne!(
+        kept[0], expected[0],
+        "the retired alias still has queued PCM"
+    );
+    assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    assert_eq!(c.mix_revision(), revision);
+    assert_eq!(c.state().mix, new);
+    assert!(c.state().channels.is_empty());
+    assert_eq!(c.state().song, *timeline.song);
+    assert_eq!(c.state().pattern, *timeline.pattern);
+    c.set_mix(new.clone())
+        .expect("fallback owner was returned after one block");
+    for _ in 0..5 {
+        realtime_process(&mut p, &mut actual);
+        realtime_process(&mut reference_p, &mut expected);
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+    assert!(c.check_health().is_empty());
+}
+
 const FADING_CAPACITY: u32 = MAX_CHANNELS as u32;
 
 fn synth(id: u32) -> ChannelSetup {

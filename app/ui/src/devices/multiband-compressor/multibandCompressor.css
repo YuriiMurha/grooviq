@@ -32,8 +32,9 @@
   gap: 4px;
 }
 
-.multiband-knobs[inert] {
+.multiband-knobs > .dctl[aria-disabled="true"] {
   opacity: 0.6;
+  cursor: default;
 }
 
 .multiband-knobs > .dctl {

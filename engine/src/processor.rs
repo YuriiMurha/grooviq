@@ -32,8 +32,8 @@ thread_local! {
     static RENDERING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the calling thread is inside [`AudioProcessor::process`]. A panic hook calls it to
-/// stay silent for a panic the engine catches on the audio thread, where printing is I/O.
+/// Whether the calling thread is inside [`AudioProcessor::process`] or a mixer worker job.
+/// A panic hook calls it to stay silent for a panic the engine catches in realtime code.
 ///
 /// This is also true during the off-stream render in `stop_sound` (the guard stop), which
 /// calls [`AudioProcessor::process`] with no stream open, on the thread that looked at the
@@ -43,10 +43,10 @@ pub fn in_audio_callback() -> bool {
 }
 
 /// Turns [`RENDERING`] on until dropped.
-struct Rendering;
+pub(crate) struct Rendering;
 
 impl Rendering {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         RENDERING.with(|r| r.set(true));
         Self
     }
@@ -60,6 +60,8 @@ impl Drop for Rendering {
 
 /// Note events one block takes; more wait in the queue for the next block.
 const MAX_EVENTS: usize = 256;
+/// Fault after this much consecutive routed audio is muted by an outstanding worker claim.
+const HELD_WORKER_TIMEOUT_MS: f32 = 100.0;
 /// Meter release time constant.
 const METER_RELEASE_SECONDS: f32 = 0.3;
 /// Meter values below this read as silence (and never decay into denormals).
@@ -85,8 +87,7 @@ pub struct AudioProcessor {
     graph: Box<Graph>,
     /// The generation of the last `restart`: replacements from earlier ones are stale.
     generation: u64,
-    /// A panic unwound out of the graph: it stays untouched (and the output silent) until the
-    /// controller sends a replacement.
+    /// The graph faulted: its output stays silent until the controller sends a replacement.
     faulted: bool,
     live: Arc<LiveShared>,
     /// The last rendered block; `served` of its frames are already out (the FIFO between
@@ -106,6 +107,7 @@ pub struct AudioProcessor {
     recorder: Recorder,
     metronome: Metronome,
     successful_blocks: u32,
+    held_worker_frames: usize,
     faults: u32,
     guard_hits: u32,
     meter: [f32; 2],
@@ -154,6 +156,7 @@ impl AudioProcessor {
             recorder: Recorder::new(recorded),
             metronome: Metronome::new(sample_rate, time_signature),
             successful_blocks: 0,
+            held_worker_frames: 0,
             faults: 0,
             guard_hits: 0,
             meter: [0.0; 2],
@@ -237,7 +240,7 @@ impl AudioProcessor {
         &mut self,
         sample_rate: f32,
         graph: Box<Graph>,
-    ) -> Option<crate::mixer::live::RemovalTicket> {
+    ) -> Option<crate::mixer::live::TransitionTicket> {
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
         self.stream_generation = self.stream_generation.wrapping_add(1);
@@ -261,18 +264,19 @@ impl AudioProcessor {
         if !self.faulted {
             graph.keep_audio(&self.graph);
         }
-        let removal = self
+        let transition = self
             .graph
-            .removal_ticket()
-            .or_else(|| self.unsent.as_ref().and_then(Trash::removal_ticket));
+            .transition_ticket()
+            .or_else(|| self.unsent.as_ref().and_then(Trash::transition_ticket));
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
+        self.held_worker_frames = 0;
         self.faulted = false;
         // Leftover frames were rendered at the old rate.
         self.served = BLOCK;
         self.meter_release = meter_release(sample_rate);
-        removal
+        transition
     }
 
     /// Takes every queued message out in order while the caller owns the detached processor.
@@ -298,6 +302,7 @@ impl AudioProcessor {
         if self.faulted {
             self.retire_faulted_mix();
         }
+        self.recover_mixer();
         let count = self.drain(start, end);
         let region = self.graph.song_loop;
         let signature = (
@@ -356,13 +361,13 @@ impl AudioProcessor {
                 graph.sequence(transport, start);
                 graph.render(block_l, block_r, &events[..count], insert.as_mut())
             })) {
+                Ok(_) if self.graph.worker_panicked => self.fault(),
                 Ok((silenced, routed)) => {
                     routed_block = routed;
                     if let Some((stamp, _)) = selection {
                         let peaks = insert.filter(|_| routed).and_then(|capture| capture.peaks);
                         self.live.insert_meter.publish(stamp, end, peaks);
                     }
-                    self.successful_blocks = self.successful_blocks.saturating_add(1);
                     self.guard_hits = self.guard_hits.wrapping_add(silenced);
                     self.metronome.render(
                         &mut self.block_l,
@@ -370,6 +375,22 @@ impl AudioProcessor {
                         &self.transport,
                         start,
                     );
+                    if self.graph.worker_holds_mix() {
+                        self.block_l.fill(0.0);
+                        self.block_r.fill(0.0);
+                        self.successful_blocks = 0;
+                        self.held_worker_frames += BLOCK;
+                        let rate = self.transport.sample_rate();
+                        if self.held_worker_frames as f32 * 1000.0 >= rate * HELD_WORKER_TIMEOUT_MS
+                        {
+                            // The old generation still owns the kernel and its charge.
+                            // The normal fault path retires it without touching those jobs.
+                            self.fault();
+                        }
+                    } else {
+                        self.held_worker_frames = 0;
+                        self.successful_blocks = self.successful_blocks.saturating_add(1);
+                    }
                     self.collect_departed();
                 }
                 // Dropping the payload frees what the panic allocated: the one path that
@@ -377,7 +398,7 @@ impl AudioProcessor {
                 Err(_payload) => self.fault(),
             }
         }
-        self.retire_insert_removal();
+        self.retire_mix_transition();
         if self.faulted {
             self.block_l = [0.0; BLOCK];
             self.block_r = [0.0; BLOCK];
@@ -476,7 +497,19 @@ impl AudioProcessor {
                         },
                     ..
                 } => !self.faulted && self.graph.channel_events_full(*channel),
+                Msg::Command {
+                    cmd: Command::AllSoundOff,
+                    ..
+                } => !self.faulted && self.graph.worker_holds_mix(),
                 Msg::Command { .. } => false,
+                Msg::SetMix(install) => {
+                    self.unsent.is_some()
+                        || (!self.faulted && self.graph.mix_waits_for_worker(install))
+                }
+                Msg::Sources(transaction) => {
+                    self.unsent.is_some()
+                        || (!self.faulted && self.graph.sources_wait_for_worker(transaction))
+                }
                 // What it replaces or removes needs a free spot to go to.
                 other => other.makes_trash() && self.unsent.is_some(),
             };
@@ -585,7 +618,11 @@ impl AudioProcessor {
                 }
                 Msg::Sources(mut t) => {
                     let fade_room = self.faulted || self.graph.has_fade_room(t.removes.len());
-                    if !self.faulted && fade_room && self.graph.sources_admissible(&t) {
+                    if !self.faulted
+                        && fade_room
+                        && self.graph.sources_admissible(&t)
+                        && !self.graph.worker_holds_mix()
+                    {
                         // One boundary: sources, timeline, then the mix that names them.
                         self.graph.apply_sources(&mut t);
                         if let Some((update, mode_changed, loop_changed)) = t.timeline.take() {
@@ -601,6 +638,7 @@ impl AudioProcessor {
                             t.timeline = Some((update, mode_changed, loop_changed));
                         }
                         self.graph.apply_transaction_mix(&mut t, start);
+                        self.held_worker_frames = 0;
                         t.applied = true;
                     } else if detached
                         && fade_room
@@ -616,6 +654,9 @@ impl AudioProcessor {
                 Msg::SetMix(mut install) => {
                     if !self.faulted {
                         self.graph.install_mix(&mut install, start);
+                        if install.installed_at.is_some() {
+                            self.held_worker_frames = 0;
+                        }
                     }
                     self.discard(Trash::Mix(install));
                 }
@@ -902,6 +943,7 @@ impl AudioProcessor {
     pub(crate) fn recovery_prefix_step(&mut self) -> bool {
         let before = self.commands.slots();
         self.retry_trash();
+        self.recover_mixer();
         self.drain_commands(self.clock, self.clock + BLOCK as u64, true);
         self.live.publish_transport(
             self.transport.playing(),
@@ -934,11 +976,21 @@ impl AudioProcessor {
         self.served = BLOCK;
     }
 
+    fn recover_mixer(&mut self) {
+        if !self.faulted {
+            self.graph.recover_workers();
+            if self.graph.worker_panicked {
+                self.fault();
+            }
+        }
+    }
+
     fn fault(&mut self) {
-        self.graph.stop_insert_removal();
+        self.graph.stop_mix_transition();
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
         self.successful_blocks = 0;
+        self.held_worker_frames = 0;
         self.faulted = true;
         self.faults = self.faults.wrapping_add(1);
     }
@@ -948,28 +1000,30 @@ impl AudioProcessor {
     /// (cutting held voices, or bringing back the old rate).
     fn replace_graph(&mut self, mut graph: Box<Graph>, at: u64) {
         self.host_last = None;
-        let leaving = if graph.generation() == self.generation {
-            self.mixer_meter.clear(&self.live.mixer_meter);
-            self.live.insert_meter.clear();
-            self.successful_blocks = 0;
-            let new_len = graph.pattern_length();
-            if !self.faulted {
-                graph.keep_audio(&self.graph);
-            }
-            self.faulted = false;
-            let leaving = std::mem::replace(&mut self.graph, graph);
-            // A pattern swap a faulted graph refused arrives with the fresh graph.
-            if self.graph.playback_mode == crate::PlaybackMode::Pattern {
-                self.transport
-                    .keep_position(at, leaving.pattern_length(), new_len);
+        let leaving =
+            if graph.generation() == self.generation && self.graph.hand_workers_to(&mut graph) {
+                self.mixer_meter.clear(&self.live.mixer_meter);
+                self.live.insert_meter.clear();
+                self.successful_blocks = 0;
+                self.held_worker_frames = 0;
+                let new_len = graph.pattern_length();
+                if !self.faulted {
+                    graph.keep_audio(&self.graph);
+                }
+                self.faulted = false;
+                let leaving = std::mem::replace(&mut self.graph, graph);
+                // A pattern swap a faulted graph refused arrives with the fresh graph.
+                if self.graph.playback_mode == crate::PlaybackMode::Pattern {
+                    self.transport
+                        .keep_position(at, leaving.pattern_length(), new_len);
+                } else {
+                    self.transport.keep_position(at, new_len, new_len);
+                    self.recorder.set(false, &self.transport, at, &self.live);
+                }
+                leaving
             } else {
-                self.transport.keep_position(at, new_len, new_len);
-                self.recorder.set(false, &self.transport, at, &self.live);
-            }
-            leaving
-        } else {
-            graph
-        };
+                graph
+            };
         self.discard(Trash::Graph(leaving));
     }
 
@@ -989,27 +1043,27 @@ impl AudioProcessor {
         if self.faulted {
             drop(self.graph.take_faulted_mix());
         }
-        self.retire_insert_removal();
+        self.retire_mix_transition();
     }
 
     /// Stop and free an exact active owner when the processor stays parked.
-    pub(crate) fn reclaim_parked_insert_removal(
+    pub(crate) fn reclaim_parked_mix_transition(
         &mut self,
-        ticket: crate::mixer::live::RemovalTicket,
+        ticket: crate::mixer::live::TransitionTicket,
     ) -> bool {
-        if self.graph.removal_ticket() != Some(ticket) {
+        if self.graph.transition_ticket() != Some(ticket) {
             return false;
         }
-        self.graph.stop_insert_removal();
-        drop(self.graph.take_departed_insert());
+        self.graph.stop_mix_transition();
+        drop(self.graph.take_finished_transition());
         true
     }
 
-    fn retire_insert_removal(&mut self) {
+    fn retire_mix_transition(&mut self) {
         if self.unsent.is_none()
-            && let Some(owner) = self.graph.take_departed_insert()
+            && let Some(owner) = self.graph.take_finished_transition()
         {
-            self.discard(Trash::InsertRemoval(owner));
+            self.discard(Trash::MixTransition(owner));
         }
     }
 
@@ -1392,15 +1446,575 @@ mod tests {
             )
             .unwrap(),
             changes: Default::default(),
-            removal: None,
+            transition: None,
             installed_at: None,
         }))
     }
 
+    #[cfg(not(loom))]
+    fn wait_for_worker(mut ready: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "worker rendezvous"
+            );
+            std::hint::spin_loop();
+        }
+    }
+
+    #[cfg(not(loom))]
+    struct WorkerGate(std::sync::atomic::AtomicU8);
+
+    #[cfg(not(loom))]
+    impl WorkerGate {
+        const RELEASED: u8 = 0;
+        const ARMED: u8 = 1;
+        const CLAIMED: u8 = 2;
+
+        const fn new() -> Self {
+            Self(std::sync::atomic::AtomicU8::new(Self::RELEASED))
+        }
+
+        fn arm(&self) {
+            self.0
+                .store(Self::ARMED, std::sync::atomic::Ordering::Release);
+        }
+
+        fn claimed(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Acquire) == Self::CLAIMED
+        }
+
+        fn job(&self, job: usize, slot: usize) {
+            use std::sync::atomic::Ordering;
+            if slot != 0
+                && self
+                    .0
+                    .compare_exchange(
+                        Self::ARMED,
+                        Self::CLAIMED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                wait_for_worker(|| self.0.load(Ordering::Acquire) == Self::RELEASED);
+            } else if job == 0 && slot == 0 && self.0.load(Ordering::Acquire) == Self::ARMED {
+                wait_for_worker(|| self.claimed());
+            }
+        }
+
+        fn release(&self) {
+            self.0
+                .store(Self::RELEASED, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    #[cfg(not(loom))]
+    struct ReleaseWorker(&'static WorkerGate);
+
+    #[cfg(not(loom))]
+    impl Drop for ReleaseWorker {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    #[cfg(not(loom))]
+    fn worker_reroute_pair() -> (crate::mixer::MixSetup, crate::mixer::MixSetup) {
+        use crate::mixer::{MASTER, MixSetup, MixerTrackId, Track};
+        let (mut old, mut new) = crate::controller::reroute_test_pair();
+        for setup in [&mut old, &mut new] {
+            let MixSetup::Routed(mix) = setup else {
+                unreachable!()
+            };
+            // Both the old and new route have a level wide enough for a worker.
+            mix.mixer.tracks.push(Track {
+                id: MixerTrackId(3),
+                output: Some(MASTER),
+                inserts: vec![],
+            });
+        }
+        (old, new)
+    }
+
+    #[cfg(not(loom))]
     #[test]
-    fn insert_removal_parks_in_graph_behind_full_trash_and_unsent() {
-        use crate::mixer::{MixSetup, live};
+    fn held_live_worker_faults_once_and_recovery_replaces_the_graph_before_release() {
+        use crate::{EngineConfig, EngineState, HealthEvent, mixer::live};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        let (old, new) = worker_reroute_pair();
+        let (pool, runner) =
+            live::LiveWorkerPool::start_for_test(SR, None, |job, slot| GATE.job(job, slot))
+                .unwrap();
+        let (mut controller, mut p) = crate::build_engine(
+            EngineConfig { sample_rate: SR },
+            EngineState {
+                mix: old,
+                ..EngineState::default()
+            },
+            Some(pool),
+            Some(runner),
+        )
+        .unwrap();
+        let _release = ReleaseWorker(&GATE);
+        controller
+            .send(Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -6.0,
+            })
+            .unwrap();
+        let mut audio = [0.0; BLOCK * 2];
+        p.process(&mut audio, 2);
+        assert!(p.successful_blocks > 0);
+        let old_revision = p.graph.mix_revision();
+
+        // A completed block between two held claims starts a new timeout window.
+        GATE.arm();
+        for _ in 0..3 {
+            p.process(&mut audio, 2);
+            assert!(audio.iter().all(|&sample| sample == 0.0));
+            assert_eq!(p.successful_blocks, 0);
+        }
+        GATE.release();
+        wait_for_worker(|| {
+            p.recover_mixer();
+            !p.graph.worker_holds_mix()
+        });
+        p.process(&mut audio, 2);
+        assert_eq!(p.successful_blocks, 1);
+
+        GATE.arm();
+        p.process(&mut audio, 2);
+        assert!(GATE.claimed());
+        assert!(audio.iter().all(|&sample| sample == 0.0));
+
+        let revision = controller.set_mix(new).unwrap();
+        controller.send(Command::Play).unwrap();
+        // Including the first late block, exactly 75 blocks are 100 ms at 48 kHz.
+        for _ in 1..74 {
+            p.process(&mut audio, 2);
+            assert!(audio.iter().all(|&sample| sample == 0.0));
+            assert_eq!(controller.live().faults, 0);
+        }
+        assert!(
+            matches!(p.commands.peek(), Ok(Msg::SetMix(install)) if install.installed_at.is_none())
+        );
+        assert_eq!(p.graph.mix_revision(), old_revision);
+        assert!(!p.transport.playing());
+
+        p.process(&mut audio, 2);
+        assert_eq!(
+            controller.live().faults,
+            1,
+            "100 ms of held blocks must fault"
+        );
+        assert_eq!(p.successful_blocks, 0);
+        assert!(GATE.claimed());
+        assert!(audio.iter().all(|&sample| sample == 0.0));
+        assert!(
+            matches!(p.commands.peek(), Ok(Msg::SetMix(install)) if install.installed_at.is_none())
+        );
+
+        for _ in 0..3 {
+            p.process(&mut audio, 2);
+            assert!(audio.iter().all(|&sample| sample == 0.0));
+            assert_eq!(controller.live().faults, 1);
+            assert_eq!(p.graph.mix_revision(), old_revision);
+        }
+        assert!(
+            p.transport.playing(),
+            "the faulted queue consumes the following Play"
+        );
+        assert_eq!(
+            controller.check_health(),
+            [HealthEvent::Restarted { faults: 1 }]
+        );
+        p.process(&mut audio, 2);
+        assert_eq!(p.graph.mix_revision(), revision);
+        assert!(p.transport.playing());
+        assert!(audio.iter().any(|&sample| sample != 0.0));
+        assert_eq!(p.successful_blocks, 1);
+        assert_eq!(controller.live().faults, 1);
+        assert!(controller.check_health().is_empty());
+
+        let pool = controller.workers.as_mut().unwrap();
+        assert_eq!(
+            pool.reclaim_pending_for_test(),
+            2,
+            "the running graph and held claim both own a generation"
+        );
+        GATE.release();
+        wait_for_worker(|| pool.reclaim_pending_for_test() == 1);
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn held_live_worker_preserves_fifo_and_allows_whole_graph_replacement() {
+        use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert, live};
+
+        static GATE: WorkerGate = WorkerGate::new();
+
+        enum Edit {
+            Mix,
+            Sources,
+            Replace,
+            AllSoundOff,
+        }
+
+        for edit in [Edit::Mix, Edit::Sources, Edit::Replace, Edit::AllSoundOff] {
+            let compound = matches!(edit, Edit::Sources);
+            let (mut p, mut commands, mut trash) = processor();
+            let (mut pool, runner) =
+                live::LiveWorkerPool::start_for_test(SR, None, |job, slot| GATE.job(job, slot))
+                    .unwrap();
+            let _release = ReleaseWorker(&GATE);
+            let memory = Default::default();
+            let (mut old, new) = worker_reroute_pair();
+            if matches!(edit, Edit::AllSoundOff) {
+                let MixSetup::Routed(mix) = &mut old else {
+                    unreachable!()
+                };
+                let insert = InsertId(10);
+                mix.mixer.tracks[1]
+                    .inserts
+                    .push(describe_builtin_insert(insert, "delay").unwrap());
+                mix.devices.push(InsertDevice {
+                    insert,
+                    kind: "delay".into(),
+                    seed: 0,
+                    // Unsynced 12 ms, fully wet. Prime the delay before holding the kernel.
+                    params: vec![0.0, 4.0, 12.0, 0.5, 0.0, 20.0, 7000.0, 1.0, 140.0],
+                });
+            }
+            p.graph.set_initial_mix(
+                live::prepare_with_workers(&old, SR, std::iter::empty(), &memory, Some(&mut pool))
+                    .unwrap(),
+                1,
+            );
+            p.graph.start_workers(runner);
+            p.graph.set_tone(true, 370.0, -6.0);
+            let before = (p.graph.channel_ids(), p.graph.pattern_length());
+
+            let mut audio = [1.0; BLOCK * 2];
+            if matches!(edit, Edit::AllSoundOff) {
+                for _ in 0..16 {
+                    p.process(&mut audio, 2);
+                }
+                assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+            }
+            GATE.arm();
+            p.process(&mut audio, 2);
+            assert!(GATE.claimed());
+            assert!(p.graph.worker_holds_mix());
+            assert!(audio.iter().all(|&sample| sample == 0.0));
+
+            if matches!(edit, Edit::Replace) {
+                // A fresh graph transfers no mixer history and may replace the whole
+                // graph immediately. The old worker's state outlives that receipt.
+                assert!(
+                    commands
+                        .push(Msg::ReplaceGraph(Box::new(Graph::new(SR, 0))))
+                        .is_ok()
+                );
+                p.process(&mut audio, 2);
+                assert_eq!(p.graph.mix_revision(), 0);
+                assert!(matches!(trash.pop(), Ok(Trash::Graph(_))));
+                assert_eq!(pool.reclaim_pending_for_test(), 1);
+                GATE.release();
+                wait_for_worker(|| pool.reclaim_pending_for_test() == 0);
+                continue;
+            }
+
+            if matches!(edit, Edit::AllSoundOff) {
+                assert!(commands.push(cmd(Command::AllSoundOff)).is_ok());
+                assert!(commands.push(cmd(Command::Play)).is_ok());
+                p.process(&mut audio, 2);
+                assert_eq!(commands.slots(), QUEUE_CAPACITY - 2);
+                assert!(
+                    p.graph.tone_on(),
+                    "the graph must not be reset while the mixer is held"
+                );
+                assert!(!p.transport.playing());
+                assert!(trash.pop().is_err());
+
+                GATE.release();
+                wait_for_worker(|| {
+                    p.recover_mixer();
+                    !p.graph.worker_holds_mix()
+                });
+                p.process(&mut audio, 2);
+                assert_eq!(commands.slots(), QUEUE_CAPACITY);
+                assert!(!p.graph.tone_on());
+                // The fully wet delay retains a tiny dry coefficient from cos(pi/2).
+                assert!(
+                    audio.iter().all(|sample| sample.abs() < 1e-6),
+                    "the preexisting mixer delay tail must be cleared immediately"
+                );
+                assert!(
+                    p.transport.playing(),
+                    "Play follows the reset in the same block"
+                );
+                for _ in 0..4 {
+                    p.process(&mut audio, 2);
+                    assert!(p.transport.playing(), "the reset must only run once");
+                }
+                assert!(audio.iter().all(|&sample| sample == 0.0));
+                assert!(trash.pop().is_err());
+                continue;
+            }
+
+            let mut mix = live::MixInstall {
+                generation: 0,
+                base: 1,
+                revision: 2,
+                changes: live::plan(&old, &new, SR, &memory).unwrap(),
+                live: live::prepare_with_workers(
+                    &new,
+                    SR,
+                    std::iter::empty(),
+                    &memory,
+                    Some(&mut pool),
+                )
+                .unwrap(),
+                transition: None,
+                installed_at: None,
+            };
+            // A real source or timeline edit cannot qualify for a single-route transition.
+            if !compound {
+                mix.prepare_transition(&old, &new, SR, &memory, || true)
+                    .unwrap();
+                assert!(mix.transition_ticket().is_some());
+            }
+            let installed = if compound {
+                let mut transaction = sources(0, 1, vec![], vec![17]);
+                transaction.mix = mix;
+                Msg::Sources(transaction)
+            } else {
+                Msg::SetMix(Box::new(mix))
+            };
+            assert!(commands.push(installed).is_ok());
+            assert!(commands.push(cmd(Command::Play)).is_ok());
+
+            p.process(&mut audio, 2);
+            assert_eq!(commands.slots(), QUEUE_CAPACITY - 2);
+            assert_eq!(p.graph.mix_revision(), 1);
+            assert_eq!((p.graph.channel_ids(), p.graph.pattern_length()), before);
+            assert!(!p.transport.playing());
+            assert!(trash.pop().is_err());
+            let mix = match p.commands.peek().unwrap() {
+                Msg::Sources(t) => {
+                    assert!(!t.applied);
+                    &t.mix
+                }
+                Msg::SetMix(mix) => mix,
+                _ => panic!("install must still be at the original queue head"),
+            };
+            assert!(mix.installed_at.is_none());
+            assert!(mix.live.as_ref().unwrap().staged.is_some());
+            assert_eq!(mix.transition_ticket().is_some(), !compound);
+
+            GATE.release();
+            wait_for_worker(|| {
+                p.recover_mixer();
+                !p.graph.worker_holds_mix()
+            });
+            let at = p.clock;
+            p.process(&mut audio, 2);
+            assert_eq!(commands.slots(), QUEUE_CAPACITY);
+            assert_eq!(p.graph.mix_revision(), 2);
+            assert!(p.transport.playing());
+            match trash.pop().unwrap() {
+                Trash::Sources(t) if compound => {
+                    assert!(t.applied);
+                    assert_eq!(t.mix.installed_at, Some(at));
+                    assert_eq!(p.graph.channel_ids(), [ChannelId(17)]);
+                    assert_eq!(p.graph.pattern_length(), 480);
+                }
+                Trash::Mix(mix) if !compound => {
+                    assert_eq!(mix.installed_at, Some(at));
+                    assert!(mix.transition_ticket().is_none());
+                    assert!(p.graph.transition_ticket().is_some());
+                }
+                _ => panic!("expected exactly one install receipt"),
+            }
+            assert!(trash.pop().is_err());
+        }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn panicking_live_worker_releases_its_claim_and_faults_the_whole_block() {
+        use crate::mixer::live;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        static WORKER_ENTERED: AtomicBool = AtomicBool::new(false);
+        static WORKER_MARKED: AtomicBool = AtomicBool::new(false);
+        fn panic_on_worker(job: usize, slot: usize) {
+            if slot != 0 {
+                WORKER_MARKED.store(in_audio_callback(), Ordering::Relaxed);
+                WORKER_ENTERED.store(true, Ordering::Release);
+                panic!("worker device fault");
+            } else if job == 0 {
+                let start = Instant::now();
+                while !WORKER_ENTERED.load(Ordering::Acquire) {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "worker rendezvous"
+                    );
+                    std::hint::spin_loop();
+                }
+            }
+        }
+
         let (mut p, mut commands, mut trash) = processor();
+        let (mut pool, runner) =
+            live::LiveWorkerPool::start_for_test(SR, None, panic_on_worker).unwrap();
+        let memory = Default::default();
+        let (mix, _) = crate::controller::reroute_test_pair();
+        p.graph.set_initial_mix(
+            live::prepare_with_workers(&mix, SR, std::iter::empty(), &memory, Some(&mut pool))
+                .unwrap(),
+            1,
+        );
+        p.graph.start_workers(runner);
+        p.graph.set_tone(true, 370.0, -6.0);
+
+        let mut audio = [1.0; BLOCK * 2];
+        let start = Instant::now();
+        while !p.faulted {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "panic never reached the processor"
+            );
+            p.process(&mut audio, 2);
+            assert!(audio.iter().all(|&sample| sample == 0.0));
+        }
+        assert!(WORKER_ENTERED.load(Ordering::Acquire));
+        assert!(WORKER_MARKED.load(Ordering::Relaxed));
+        assert_eq!(p.faults, 1);
+        assert_eq!(p.successful_blocks, 0);
+
+        // A graph replacement can immediately use the same runner. The failed
+        // generation, including its panic payload, retires off-thread.
+        let mut next = Box::new(Graph::new(SR, 0));
+        next.set_tone(true, 370.0, -6.0);
+        assert!(commands.push(Msg::ReplaceGraph(next)).is_ok());
+        p.process(&mut audio, 2);
+        assert!(!p.faulted);
+        assert!(audio.iter().any(|&sample| sample != 0.0));
+        assert!(matches!(trash.pop(), Ok(Trash::FaultedMix(_))));
+        p.process(&mut audio, 2);
+        assert!(matches!(trash.pop(), Ok(Trash::Graph(_))));
+        let start = Instant::now();
+        while pool.reclaim_pending_for_test() != 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "claim was stranded"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn invalid_live_worker_tokens_refuse_the_whole_transaction() {
+        use crate::mixer::live;
+        let (mut p, mut commands, mut trash) = processor();
+        let (mut pool, runner) = live::LiveWorkerPool::start_for_test(SR, None, |_, _| {}).unwrap();
+        let (mut foreign, _foreign_runner) =
+            live::LiveWorkerPool::start_for_test(SR, None, |_, _| {}).unwrap();
+        let memory = Default::default();
+        let (mix, _) = crate::controller::reroute_test_pair();
+        let prepare = |pool: &mut live::LiveWorkerPool| {
+            live::prepare_with_workers(&mix, SR, std::iter::empty(), &memory, Some(pool)).unwrap()
+        };
+        let older = prepare(&mut pool);
+        p.graph.set_initial_mix(prepare(&mut pool), 1);
+        p.graph.start_workers(runner);
+        for (replacement, base, graph_generation) in [
+            (older, 1, 0),
+            (prepare(&mut foreign), 1, 0),
+            (prepare(&mut pool), 0, 0),
+            (prepare(&mut pool), 1, 1),
+        ] {
+            let mut t = sources(graph_generation, base, vec![], vec![17]);
+            t.mix.live = replacement;
+            assert!(commands.push(Msg::Sources(t)).is_ok());
+            p.process(&mut [0.0; 2 * BLOCK], 2);
+            assert_eq!(p.graph.mix_revision(), 1);
+            assert!(p.graph.channel_ids().is_empty());
+            let Trash::Sources(returned) = trash.pop().unwrap() else {
+                unreachable!()
+            };
+            assert!(returned.mix.live.as_ref().unwrap().staged.is_some());
+            assert!(!returned.applied);
+            assert!(returned.mix.installed_at.is_none());
+        }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn live_worker_registry_backpressure_preserves_the_controller_revision() {
+        use crate::mixer::live;
+        use std::time::{Duration, Instant};
+
+        let (pool, runner) = live::LiveWorkerPool::start_for_test(SR, None, |_, _| {}).unwrap();
+        let (mix, _) = crate::controller::reroute_test_pair();
+        let (mut controller, mut processor) = crate::build_engine(
+            crate::EngineConfig { sample_rate: SR },
+            crate::EngineState {
+                mix: mix.clone(),
+                ..Default::default()
+            },
+            Some(pool),
+            Some(runner),
+        )
+        .unwrap();
+        let mut last = 0;
+        loop {
+            let result = controller.set_mix(mix.clone());
+            assert!(
+                last < 16,
+                "registry must apply backpressure before the command queue fills"
+            );
+            match result {
+                Ok(revision) => last = revision,
+                Err(crate::ControlError::Full) => break,
+                Err(other) => panic!("unexpected admission error: {other}"),
+            }
+        }
+        assert_eq!(last, 15);
+        assert_eq!(controller.mix_revision(), last);
+        assert_eq!(processor.graph.mix_revision(), 0);
+        processor.process(&mut [0.0; 2 * BLOCK], 2);
+        assert_eq!(processor.graph.mix_revision(), last);
+        let start = Instant::now();
+        loop {
+            controller.free_trash();
+            match controller.set_mix(mix.clone()) {
+                Ok(revision) => {
+                    assert_eq!(revision, last + 1);
+                    break;
+                }
+                Err(crate::ControlError::Full) => {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "retired generations were stranded"
+                    );
+                    std::thread::yield_now();
+                }
+                Err(other) => panic!("unexpected admission error: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn mix_transition_parks_in_graph_behind_full_trash_and_unsent() {
+        use crate::mixer::{MixSetup, live};
         let old = tone_mix();
         let MixSetup::Routed(mut dry) = old.clone() else {
             unreachable!()
@@ -1408,49 +2022,54 @@ mod tests {
         dry.mixer.tracks[0].inserts.clear();
         dry.devices.clear();
         let dry = MixSetup::Routed(dry);
-        let memory = Default::default();
-        p.graph.set_initial_mix(
-            live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
-            1,
-        );
-        let changes = live::plan(&old, &dry, SR, &memory).unwrap();
-        let ticket = live::RemovalTicket {
-            generation: 0,
-            revision: 2,
-        };
-        let removal =
-            live::prepare_removal(&old, &dry, &changes, ticket, SR, &memory, || true).unwrap();
-        let msg = Msg::SetMix(Box::new(live::MixInstall {
-            base: 1,
-            generation: 0,
-            revision: 2,
-            live: live::prepare(&dry, SR, std::iter::empty(), &memory).unwrap(),
-            changes,
-            removal,
-            installed_at: None,
-        }));
-        p.discard(Trash::Pattern(Box::default()));
-        assert!(commands.push(msg).is_ok());
-        let mut audio = [0.0; BLOCK * 2];
-        for _ in 0..6 {
+        for (old, dry) in [(old, dry), crate::controller::reroute_test_pair()] {
+            let (mut p, mut commands, mut trash) = processor();
+            let memory = Default::default();
+            p.graph.set_initial_mix(
+                live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
+                1,
+            );
+            let changes = live::plan(&old, &dry, SR, &memory).unwrap();
+            let ticket = live::TransitionTicket {
+                generation: 0,
+                revision: 2,
+            };
+            let mut install = live::MixInstall {
+                base: 1,
+                generation: 0,
+                revision: 2,
+                live: live::prepare(&dry, SR, std::iter::empty(), &memory).unwrap(),
+                changes,
+                transition: None,
+                installed_at: None,
+            };
+            install
+                .prepare_transition(&old, &dry, SR, &memory, || true)
+                .unwrap();
+            let msg = Msg::SetMix(Box::new(install));
+            p.discard(Trash::Pattern(Box::default()));
+            assert!(commands.push(msg).is_ok());
+            let mut audio = [0.0; BLOCK * 2];
+            for _ in 0..6 {
+                p.process(&mut audio, 2);
+            }
+            assert!(p.graph.transition_ticket() == Some(ticket));
+            assert!(
+                matches!(p.unsent, Some(Trash::Mix(ref install)) if install.transition_ticket().is_none())
+            );
+            assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
             p.process(&mut audio, 2);
+            assert!(p.graph.transition_ticket().is_none());
+            assert!(matches!(p.unsent, Some(Trash::MixTransition(_))));
+            let receipt = trash.pop().unwrap();
+            assert!(matches!(&receipt, Trash::Mix(m) if m.installed_at.is_some()));
+            assert!(receipt.transition_ticket().is_none());
+            p.process(&mut audio, 2);
+            assert!(p.unsent.is_none());
+            let returned = trash.pop().unwrap();
+            assert!(matches!(returned, Trash::MixTransition(_)));
+            assert!(returned.transition_ticket() == Some(ticket));
         }
-        assert!(p.graph.removal_ticket() == Some(ticket));
-        assert!(
-            matches!(p.unsent, Some(Trash::Mix(ref install)) if install.removal_ticket().is_none())
-        );
-        assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
-        p.process(&mut audio, 2);
-        assert!(p.graph.removal_ticket().is_none());
-        assert!(matches!(p.unsent, Some(Trash::InsertRemoval(_))));
-        let receipt = trash.pop().unwrap();
-        assert!(matches!(&receipt, Trash::Mix(m) if m.installed_at.is_some()));
-        assert!(receipt.removal_ticket().is_none());
-        p.process(&mut audio, 2);
-        assert!(p.unsent.is_none());
-        let returned = trash.pop().unwrap();
-        assert!(matches!(returned, Trash::InsertRemoval(_)));
-        assert!(returned.removal_ticket() == Some(ticket));
     }
 
     /// The retired envelope: whether it installed, and whether it carries a mix.

@@ -24,3 +24,4 @@ pub use model::*;
 pub use runtime::*;
 #[cfg(test)]
 mod memory_tests;
+mod worker_plan;

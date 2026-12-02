@@ -1,15 +1,24 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ListPicker } from "../layout/ListPicker";
+import { isProjectReplacing } from "../project/replacement";
+import { endPatternDrag, PATTERN_DRAG_TYPE, startPatternDrag } from "./patternDrag";
 import type { PatternPicker } from "./usePatterns";
 import "./rail.css";
 
-/** T10 may consume this MIME payload; this rail never places a clip. */
-export const PATTERN_DRAG_TYPE = "application/x-grooviq-pattern";
 export function PickerRail({ picker }: { picker: PatternPicker }) {
   const { state, loading, message, act } = picker;
   const [editing, setEditing] = useState<{ id: number; name: string } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const busy = Boolean(state.pending) || picker.modePending || loading;
+  const startedDrag = useRef<ReturnType<typeof startPatternDrag> | null>(null);
+  useLayoutEffect(() => {
+    const drag = startedDrag.current;
+    if (drag && (busy || !drag.element.isConnected || drag.payload.generation !== state.canonical?.generation)) {
+      endPatternDrag(drag);
+      startedDrag.current = null;
+    }
+  }, [busy, state.canonical]);
+  useLayoutEffect(() => () => endPatternDrag(startedDrag.current), []);
   const selected = state.canonical?.selected;
   const focusSelected = () => list.current?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus();
   return <aside className="pattern-rail" aria-label="Patterns" aria-busy={busy}>
@@ -27,9 +36,16 @@ export function PickerRail({ picker }: { picker: PatternPicker }) {
       {state.canonical?.patterns.map((pattern) => <li key={pattern.id}>
         <button type="button" data-pattern={pattern.id} aria-current={pattern.id === selected ? "true" : undefined}
           disabled={busy} draggable={!busy} onDragStart={(event) => {
-            if (busy || !state.canonical) { event.preventDefault(); return; }
+            if (busy || !state.canonical || isProjectReplacing()) { event.preventDefault(); return; }
+            const payload = { generation: state.canonical.generation, pattern: pattern.id };
             event.dataTransfer.effectAllowed = "copy";
-            event.dataTransfer.setData(PATTERN_DRAG_TYPE, JSON.stringify({ generation: state.canonical.generation, pattern: pattern.id }));
+            event.dataTransfer.setData(PATTERN_DRAG_TYPE, JSON.stringify(payload));
+            startedDrag.current = startPatternDrag(event.currentTarget, payload);
+          }} onDragEnd={(event) => {
+            const drag = startedDrag.current;
+            if (drag?.element !== event.currentTarget) return;
+            endPatternDrag(drag);
+            startedDrag.current = null;
           }} onClick={() => { void act({ kind: "select", pattern: pattern.id }); }}
           data-hint="Selects this pattern for the rack and piano roll.">{pattern.name}</button>
       </li>)}

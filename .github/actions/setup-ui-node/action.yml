@@ -1,0 +1,35 @@
+name: Set up Node.js for the UI
+description: Restore the npm cache in CI and save it on main pushes only.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      with:
+        node-version: 24
+        cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'npm' || '' }}
+        package-manager-cache: false
+        cache-dependency-path: app/ui/package-lock.json
+    - name: Resolve the setup-node npm cache key and path
+      id: npm-cache
+      if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      shell: bash
+      working-directory: .
+      env:
+        LOCKFILE_HASH: ${{ hashFiles('app/ui/package-lock.json') }}
+      run: |
+        # Match setup-node's root npm lookup and keep the native Windows path.
+        cache_path=$(npm config get cache)
+        cache_path=${cache_path%$'\r'}
+        arch=$(node -p process.arch)
+        if [[ -z "$LOCKFILE_HASH" || -z "$cache_path" ]]; then
+          echo '::error::Could not resolve the UI lockfile hash or npm cache path.'
+          exit 1
+        fi
+        printf 'path=%s\nkey=node-cache-%s-%s-npm-%s\n' \
+          "$cache_path" "$RUNNER_OS" "$arch" "$LOCKFILE_HASH" >> "$GITHUB_OUTPUT"
+    - name: Restore the npm cache
+      if: steps.npm-cache.outcome == 'success'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.npm-cache.outputs.path }}
+        key: ${{ steps.npm-cache.outputs.key }}

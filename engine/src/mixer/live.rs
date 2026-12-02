@@ -10,11 +10,16 @@
 use super::compile::{ROUTING_BYTES_PER_ITEM, admit};
 use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
-use super::runtime::{BYPASS_TABLE_BYTES, PATH_TABLE_BYTES, STEREO_FRAME_BYTES, TRACK_TABLE_BYTES};
+use super::runtime::worker_jobs::{KernelSlot, LiveStaged};
+pub(crate) use super::runtime::worker_jobs::{LiveWorkerPool, LiveWorkerRunner, WorkerRender};
+use super::runtime::{
+    BYPASS_TABLE_BYTES, PATH_TABLE_BYTES, RouteFade, RouteMove, STEREO_FRAME_BYTES,
+    TRACK_TABLE_BYTES,
+};
 use super::{
     Budget, InsertBypass, InsertId, InsertIdentity, MASTER, Mixer, MixerControls, MixerTrackId,
-    PrepareConfig, PreparedInsert, PreparedMixer, Source, SourceBuffers, SourceId, SystemSource,
-    TrackGain, compile,
+    PrepareConfig, PreparedInsert, PreparedMixer, Send, SendId, Source, SourceBuffers, SourceId,
+    SystemSource, Tap, TrackGain, compile,
 };
 use crate::BLOCK;
 use crate::controller::ControlError;
@@ -349,9 +354,10 @@ fn construct(device: &InsertDevice, rate: f32) -> Result<Box<dyn Device>, Contro
 /// The routed kernel, pulled inputs and their shared memory charge. The charge is last
 /// so Rust drops it after the allocations. The callback only moves this owning box.
 pub(crate) struct LiveMix {
-    pub(crate) kernel: PreparedMixer,
+    pub(crate) kernel: KernelSlot,
     pub(crate) sources: SourceBuffers,
-    _charge: Reservation,
+    pub(crate) staged: Option<LiveStaged>,
+    pub(super) charge: Option<Reservation>,
 }
 
 /// A single former slot in an otherwise unchanged equal-arrival graph.
@@ -363,39 +369,39 @@ pub(super) struct RemovalSite {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RemovalTicket {
+pub(crate) struct TransitionTicket {
     pub(crate) generation: u64,
     pub(crate) revision: u64,
 }
 
-pub(crate) struct InsertRemoval {
-    pub(crate) ticket: RemovalTicket,
-    site: RemovalSite,
+pub(crate) struct MixTransition {
+    pub(crate) ticket: TransitionTicket,
     pub(crate) outgoing: Option<Box<LiveMix>>,
-    pub(super) dry: crate::graph::Ramp,
+    pub(super) kind: TransitionKind,
     _charge: Reservation,
 }
 
-impl InsertRemoval {
+pub(super) enum TransitionKind {
+    RemoveInsert {
+        site: RemovalSite,
+        dry: crate::graph::Ramp,
+    },
+    Reroute(RouteFade),
+}
+
+impl MixTransition {
     pub(crate) fn stop(&mut self) {
-        self.dry = crate::graph::Ramp::at(1.0);
+        match &mut self.kind {
+            TransitionKind::RemoveInsert { dry, .. } => *dry = crate::graph::Ramp::at(1.0),
+            TransitionKind::Reroute(route) => route.stop(),
+        }
     }
 
     pub(crate) fn done(&self) -> bool {
-        self.dry.done()
-    }
-
-    pub(super) fn stage(
-        &mut self,
-    ) -> Option<(RemovalSite, &mut PreparedMixer, &mut crate::graph::Ramp)> {
-        if self.done() {
-            return None;
+        match &self.kind {
+            TransitionKind::RemoveInsert { dry, .. } => dry.done(),
+            TransitionKind::Reroute(route) => route.done(),
         }
-        Some((
-            self.site,
-            &mut self.outgoing.as_mut()?.kernel,
-            &mut self.dry,
-        ))
     }
 }
 
@@ -408,47 +414,83 @@ pub(crate) struct MixInstall {
     pub(crate) revision: u64,
     pub(crate) live: Option<Box<LiveMix>>,
     pub(crate) changes: MixChanges,
-    pub(crate) removal: Option<Box<InsertRemoval>>,
+    pub(crate) transition: Option<Box<MixTransition>>,
     /// Start of the block that accepted this install, for control-side ramp checks.
     pub(crate) installed_at: Option<u64>,
 }
 
 impl MixInstall {
-    pub(crate) fn removal_ticket(&self) -> Option<RemovalTicket> {
-        self.removal.as_ref().map(|owner| owner.ticket)
+    pub(crate) fn transition_ticket(&self) -> Option<TransitionTicket> {
+        self.transition.as_ref().map(|owner| owner.ticket)
+    }
+
+    pub(crate) fn prepare_transition(
+        &mut self,
+        old: &MixSetup,
+        new: &MixSetup,
+        rate: f32,
+        memory: &MixerMemory,
+        scope_unchanged: impl FnOnce() -> bool,
+    ) -> Result<(), ControlError> {
+        let removal = removal_site(old, new, &self.changes);
+        let route = removal
+            .is_none()
+            .then(|| reroute_site(old, new, &self.changes))
+            .flatten();
+        if (removal.is_none() && route.is_none()) || !scope_unchanged() {
+            return Ok(());
+        }
+        let (kind, charge) = if let Some(site) = removal {
+            let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
+            let mut dry = crate::graph::Ramp::at(0.0);
+            dry.start(1.0, crate::graph::ramp_len(rate));
+            (TransitionKind::RemoveInsert { site, dry }, charge)
+        } else if let Some(site) = route
+            && let (Some(before), Some(after), Some(live)) =
+                (old.routed(), new.routed(), self.live.as_deref())
+        {
+            let controls = match new {
+                MixSetup::Controlled { controls, .. } => Some(controls),
+                _ => None,
+            };
+            let Some((route, charge)) = prepare_reroute(
+                site,
+                &before.mixer,
+                &after.mixer,
+                controls,
+                live,
+                rate,
+                memory,
+            )?
+            else {
+                return Ok(());
+            };
+            (TransitionKind::Reroute(route), charge)
+        } else {
+            return Ok(());
+        };
+        self.transition = Some(Box::new(MixTransition {
+            ticket: TransitionTicket {
+                generation: self.generation,
+                revision: self.revision,
+            },
+            outgoing: None,
+            kind,
+            _charge: charge,
+        }));
+        Ok(())
     }
 }
 
-/// Admit the sole transition envelope beside both charged mixers. It borrows the
-/// destination kernel's detector scratch, which is idle for this shape.
-pub(crate) fn prepare_removal(
-    old: &MixSetup,
-    new: &MixSetup,
-    changes: &MixChanges,
-    ticket: RemovalTicket,
-    rate: f32,
+fn reserve_transition(
     memory: &MixerMemory,
-    scope_unchanged: impl FnOnce() -> bool,
-) -> Result<Option<Box<InsertRemoval>>, ControlError> {
-    let Some(site) = removal_site(old, new, changes).filter(|_| scope_unchanged()) else {
-        return Ok(None);
-    };
-    let charge =
-        memory
-            .reserve(size_of::<InsertRemoval>() as u64)
-            .map_err(|error| match error {
-                ControlError::Full => mixer_memory_busy(rate, None),
-                other => other,
-            })?;
-    let mut dry = crate::graph::Ramp::at(0.0);
-    dry.start(1.0, crate::graph::ramp_len(rate));
-    Ok(Some(Box::new(InsertRemoval {
-        ticket,
-        site,
-        outgoing: None,
-        dry,
-        _charge: charge,
-    })))
+    rate: f32,
+    bytes: u64,
+) -> Result<Reservation, ControlError> {
+    memory.reserve(bytes).map_err(|error| match error {
+        ControlError::Full => mixer_memory_busy(rate, None),
+        other => other,
+    })
 }
 
 fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RemovalSite> {
@@ -480,12 +522,14 @@ fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
         || !a.mixer.sidechains.is_empty()
         || !b.mixer.sidechains.is_empty()
         || a.mixer.tracks.len() != b.mixer.tracks.len()
+        || a.gains.iter().zip(&b.gains).any(|(a, b)| {
+            a.left.to_bits() != b.left.to_bits() || a.right.to_bits() != b.right.to_bits()
+        })
         || a.mixer
-            .tracks
+            .sends
             .iter()
-            .flat_map(|t| &t.inserts)
-            .chain(b.mixer.tracks.iter().flat_map(|t| &t.inserts))
-            .any(|slot| slot.latency_frames != 0)
+            .zip(&b.mixer.sends)
+            .any(|(a, b)| a.gain.to_bits() != b.gain.to_bits())
     {
         return None;
     }
@@ -506,7 +550,9 @@ fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
             .zip(&b.inserts)
             .take_while(|(a, b)| a == b)
             .count();
-        if a.inserts[offset + 1..] != b.inserts[offset..] {
+        // With identical routes, zero stage delays and equal survivor latencies,
+        // deleting this zero-bound slot cannot retime any track or surviving stage.
+        if a.inserts[offset].latency_frames != 0 || a.inserts[offset + 1..] != b.inserts[offset..] {
             return None;
         }
         removed = Some(RemovalSite {
@@ -528,15 +574,162 @@ fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<
     Some(site)
 }
 
+fn reroute_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RouteMove> {
+    let (a, b) = match (old, new) {
+        (MixSetup::Routed(a), MixSetup::Routed(b)) => (a, b),
+        (
+            MixSetup::Controlled {
+                mix: a,
+                controls: x,
+            },
+            MixSetup::Controlled {
+                mix: b,
+                controls: y,
+            },
+        ) if x == y => (a, b),
+        _ => return None,
+    };
+    if a.devices.len() != b.devices.len()
+        || changes.transfers.len() != b.devices.len()
+        || !changes.params.is_empty()
+        || a.gains != b.gains
+        || a.gains.iter().zip(&b.gains).any(|(a, b)| {
+            a.left.to_bits() != b.left.to_bits() || a.right.to_bits() != b.right.to_bits()
+        })
+        || a.mixer.sources != b.mixer.sources
+        || a.mixer.sends != b.mixer.sends
+        || a.mixer
+            .sends
+            .iter()
+            .zip(&b.mixer.sends)
+            .any(|(a, b)| a.gain.to_bits() != b.gain.to_bits())
+        || !a.mixer.sidechains.is_empty()
+        || !b.mixer.sidechains.is_empty()
+        || a.mixer.tracks.len() != b.mixer.tracks.len()
+    {
+        return None;
+    }
+    let mut route = None;
+    for (a, b) in a.mixer.tracks.iter().zip(&b.mixer.tracks) {
+        if a.id != b.id || a.inserts != b.inserts {
+            return None;
+        }
+        if a.output != b.output {
+            if route.is_some() {
+                return None;
+            }
+            route = Some(RouteMove {
+                source: a.id,
+                from: a.output?,
+                to: b.output?,
+            });
+        }
+    }
+    route
+}
+
+fn prepare_reroute(
+    site: RouteMove,
+    old: &Mixer,
+    new: &Mixer,
+    controls: Option<&MixerControls>,
+    live: &LiveMix,
+    rate: f32,
+    memory: &MixerMemory,
+) -> Result<Option<(RouteFade, Reservation)>, ControlError> {
+    let budget = budget();
+    let aliases = (live.kernel.source_order().len() - new.sources.len()) as u64;
+    // Include the extra edge and live aliases in the union limits. Aliases have no
+    // dependencies, so the scheduling compile below only needs the logical sources.
+    let Ok(bound) = admit(
+        new,
+        Budget {
+            edges: budget.edges - 1,
+            buffers: budget.buffers - 1,
+            memory_bytes: budget.memory_bytes
+                - ROUTING_BYTES_PER_ITEM
+                - BLOCK as u64 * STEREO_FRAME_BYTES,
+            ..budget
+        },
+        aliases,
+        0,
+    ) else {
+        return Ok(None);
+    };
+    let envelope = product(new.tracks.len() as u64, size_of::<u32>() as u64)?
+        + size_of::<MixTransition>() as u64;
+    let scratch = product(bound.nodes + bound.edges + 1, ROUTING_BYTES_PER_ITEM)?;
+    let timing = if live.kernel.master_latency_frames() == Some(0) {
+        0
+    } else {
+        product(new.tracks.len() as u64, size_of::<(u64, u64)>() as u64)?
+    };
+    let mut charge = reserve_transition(memory, rate, sum([envelope, scratch, timing])?)?;
+    let Some(order) = union_order(new, site, budget, &live.kernel)? else {
+        return Ok(None);
+    };
+    let old = compile(old, budget).map_err(|_| ControlError::Rejected)?;
+    let Some(route) = live.kernel.prepare_reroute(site, &old, controls, order)? else {
+        return Ok(None);
+    };
+    drop(old);
+    charge.shrink(size_of::<MixTransition>() as u64 + route.order_bytes());
+    Ok(Some((route, charge)))
+}
+
+fn union_order(
+    new: &Mixer,
+    site: RouteMove,
+    budget: Budget,
+    kernel: &PreparedMixer,
+) -> Result<Option<Vec<u32>>, ControlError> {
+    let mut union = new.clone();
+    let mut ids: Vec<_> = union.sends.iter().map(|send| send.id.0).collect();
+    ids.sort_unstable();
+    let spare = (0..)
+        .zip(ids)
+        .find_map(|(expected, actual)| (expected != actual).then_some(expected))
+        .unwrap_or(union.sends.len() as u64);
+    // This send adds only the departing dependency to the compiler's schedule.
+    // Rendering reads the real main tap at its original gather position.
+    union.sends.push(Send {
+        id: SendId(spare),
+        from: site.source,
+        to: site.from,
+        tap: Tap::PostFader,
+        gain: 0.0,
+    });
+    let Ok(compiled) = compile(&union, budget) else {
+        return Ok(None);
+    };
+    let mut order =
+        super::runtime::reserved(new.tracks.len()).map_err(|_| ControlError::BuildFailed)?;
+    for &track in compiled.levels.iter().flatten() {
+        order.push(kernel.track_index(track).ok_or(ControlError::Rejected)?);
+    }
+    Ok(Some(order))
+}
+
 /// Prepares `setup` for `rate`, off-thread, plus one engine-owned source per channel
 /// instance in `aliases` (`SourceId::Instance`) on the given track: a channel that is removed
 /// keeps that route while it fades, whatever later happens to its ID. `LegacyDirect`
 /// prepares nothing.
+#[cfg(test)]
 pub(crate) fn prepare(
     setup: &MixSetup,
     rate: f32,
     aliases: impl Iterator<Item = (u64, MixerTrackId)> + Clone,
     memory: &MixerMemory,
+) -> Result<Option<Box<LiveMix>>, ControlError> {
+    prepare_with_workers(setup, rate, aliases, memory, None)
+}
+
+pub(crate) fn prepare_with_workers(
+    setup: &MixSetup,
+    rate: f32,
+    aliases: impl Iterator<Item = (u64, MixerTrackId)> + Clone,
+    memory: &MixerMemory,
+    workers: Option<&mut LiveWorkerPool>,
 ) -> Result<Option<Box<LiveMix>>, ControlError> {
     let empty = MixerControls::default();
     let (mix, controls) = match setup {
@@ -569,8 +762,8 @@ pub(crate) fn prepare(
             InsertIdentity { kind, seed: d.seed },
         ));
     }
-    let kernel = PreparedMixer::prepare_compensated_with_controls(
-        compiled,
+    let kernel = PreparedMixer::prepare_live(
+        &compiled,
         bindings,
         &mix.gains,
         controls,
@@ -593,12 +786,18 @@ pub(crate) fn prepare(
             .map_err(|_| ControlError::Rejected)?,
         size_of::<LiveMix>() as u64,
     ])?;
-    drop((mixer, devices));
+    let staged = if let Some(workers) = workers {
+        workers.stage(&kernel, &compiled, memory)?
+    } else {
+        None
+    };
+    drop((mixer, devices, compiled));
     charge.shrink(retained);
     Ok(Some(Box::new(LiveMix {
-        kernel,
+        kernel: KernelSlot(Some(kernel)),
         sources,
-        _charge: charge,
+        staged,
+        charge: Some(charge),
     })))
 }
 
@@ -834,15 +1033,26 @@ impl LiveMix {
         &mut self,
         old: &mut LiveMix,
         changes: &MixChanges,
-        removal: Option<&InsertRemoval>,
+        transition: Option<&mut MixTransition>,
     ) {
-        // Same kind and sample rate imply the same registry payload bound. Only those
-        // devices, and histories of equal capacity, can trade places with the old mix.
+        let transition = transition.and_then(|owner| {
+            if self
+                .kernel
+                .can_carry_transition(&old.kernel, &changes.transfers, &owner.kind)
+            {
+                Some(&mut owner.kind)
+            } else {
+                // The edit is already accepted. Retire the now-silent owner through
+                // the same ticket path and use ordinary provenance for the install.
+                owner.stop();
+                None
+            }
+        });
         self.kernel.adopt_prepared(
             &mut old.kernel,
             &changes.transfers,
             &changes.params,
-            removal.map(|owner| owner.site),
+            transition,
         );
     }
 }
@@ -939,7 +1149,7 @@ mod tests {
                 revision,
                 live: Some(master_fader(&memory, target)),
                 changes: MixChanges::default(),
-                removal: None,
+                transition: None,
                 installed_at: None,
             };
             graph.install_mix(&mut candidate, 0);
@@ -1003,7 +1213,7 @@ mod tests {
                 revision,
                 changes: MixChanges::default(),
                 live: prepare(&setup, FADER_RATE, std::iter::empty(), &memory).unwrap(),
-                removal: None,
+                transition: None,
                 installed_at: None,
             };
             graph.install_mix(&mut update, 0);
@@ -1223,7 +1433,7 @@ mod tests {
             revision: 1,
             live: Some(candidate),
             changes: plan(&before, &after, FADER_RATE, &memory).unwrap(),
-            removal: None,
+            transition: None,
             installed_at: None,
         };
         graph.install_mix(&mut install, 0);
@@ -1244,7 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn insert_removal_reserves_its_envelope_and_keeps_the_outgoing_charge_until_drop() {
+    fn mix_transition_reserves_its_footprint_and_keeps_the_outgoing_charge_until_drop() {
         let before = crate::controller::restricted_rate_test_mix();
         let MixSetup::Routed(mut after) = before.clone() else {
             unreachable!()
@@ -1252,83 +1462,79 @@ mod tests {
         after.mixer.tracks[0].inserts.clear();
         after.devices.clear();
         let after = MixSetup::Routed(after);
-        let mut memory = MixerMemory::default();
-        let limit = 64 << 20;
-        memory.set_limit(limit);
-        let old = prepare(&before, FADER_RATE, std::iter::empty(), &memory)
-            .unwrap()
-            .unwrap();
-        let new = prepare(&after, FADER_RATE, std::iter::empty(), &memory)
-            .unwrap()
-            .unwrap();
-        let changes = plan(&before, &after, FADER_RATE, &memory).unwrap();
-        let retained = |mix: &LiveMix| {
-            let resources = mix.kernel.resources();
-            resources.audio_bytes
-                + resources.table_bytes
-                + mix.sources.storage_bytes().unwrap()
-                + size_of::<LiveMix>() as u64
-        };
-        let outgoing =
-            retained(&old) + grooviq_dsp::max_memory_bytes("bitcrusher", FADER_RATE).unwrap();
-        let held = outgoing + retained(&new);
-        let box_bytes = size_of::<InsertRemoval>() as u64;
-        let ticket = RemovalTicket {
-            generation: 0,
-            revision: 1,
-        };
-        let blocked = memory.reserve(limit - held - box_bytes + 1).unwrap();
-        assert!(matches!(
-            prepare_removal(
-                &before,
-                &after,
-                &changes,
-                ticket,
-                FADER_RATE,
-                &memory,
-                || true
-            ),
-            Err(ControlError::MixerMemoryBusy { .. }),
-        ));
-        drop(blocked);
-        let removal = prepare_removal(
-            &before,
-            &after,
-            &changes,
-            ticket,
-            FADER_RATE,
-            &memory,
-            || true,
-        )
-        .unwrap();
-        let mut graph = Graph::new(FADER_RATE, 0);
-        graph.set_initial_mix(Some(old), 0);
-        let mut install = MixInstall {
-            base: 0,
-            generation: 0,
-            revision: 1,
-            live: Some(new),
-            changes,
-            removal,
-            installed_at: None,
-        };
-        graph.install_mix(&mut install, 0);
-        assert!(install.removal_ticket().is_none());
-        assert!(install.installed_at.is_some());
-        drop(install);
-        assert!(graph.take_departed_insert().is_none());
-        for _ in 0..4 {
-            graph.render(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &[], None);
+        for ((before, after), reroute) in [
+            ((before, after), false),
+            (crate::controller::reroute_test_pair(), true),
+        ] {
+            let mut memory = MixerMemory::default();
+            let limit = 64 << 20;
+            memory.set_limit(limit);
+            let old = prepare(&before, FADER_RATE, std::iter::empty(), &memory)
+                .unwrap()
+                .unwrap();
+            let new = prepare(&after, FADER_RATE, std::iter::empty(), &memory)
+                .unwrap()
+                .unwrap();
+            let changes = plan(&before, &after, FADER_RATE, &memory).unwrap();
+            let retained = |mix: &LiveMix| {
+                let resources = mix.kernel.resources();
+                resources.audio_bytes
+                    + resources.table_bytes
+                    + mix.sources.storage_bytes().unwrap()
+                    + size_of::<LiveMix>() as u64
+            };
+            let payload = if reroute {
+                0
+            } else {
+                grooviq_dsp::max_memory_bytes("bitcrusher", FADER_RATE).unwrap()
+            };
+            let outgoing = retained(&old) + payload;
+            let held = outgoing + retained(&new);
+            let order_bytes = if reroute {
+                after.routed().unwrap().mixer.tracks.len() * size_of::<u32>()
+            } else {
+                0
+            };
+            let footprint = (size_of::<MixTransition>() + order_bytes) as u64;
+            let mut install = MixInstall {
+                base: 0,
+                generation: 0,
+                revision: 1,
+                live: Some(new),
+                changes,
+                transition: None,
+                installed_at: None,
+            };
+            let blocked = memory.reserve(limit - held - footprint + 1).unwrap();
+            assert!(matches!(
+                install.prepare_transition(&before, &after, FADER_RATE, &memory, || true),
+                Err(ControlError::MixerMemoryBusy { .. }),
+            ));
+            drop(blocked);
+            install
+                .prepare_transition(&before, &after, FADER_RATE, &memory, || true)
+                .unwrap();
+            let mut graph = Graph::new(FADER_RATE, 0);
+            graph.set_initial_mix(Some(old), 0);
+            let ticket = install.transition_ticket().unwrap();
+            graph.install_mix(&mut install, 0);
+            assert!(install.transition_ticket().is_none());
+            assert!(install.installed_at.is_some());
+            drop(install);
+            assert!(graph.take_finished_transition().is_none());
+            for _ in 0..4 {
+                graph.render(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &[], None);
+            }
+            let owner = graph.take_finished_transition().unwrap();
+            assert!(owner.ticket == ticket);
+            assert!(memory.reserve(limit - held - footprint).is_ok());
+            assert!(matches!(
+                memory.reserve(limit - held - footprint + 1),
+                Err(ControlError::Full)
+            ));
+            drop(owner);
+            assert!(memory.reserve(limit - held + outgoing).is_ok());
         }
-        let owner = graph.take_departed_insert().unwrap();
-        assert!(owner.ticket == ticket);
-        assert!(memory.reserve(limit - held - box_bytes).is_ok());
-        assert!(matches!(
-            memory.reserve(limit - held - box_bytes + 1),
-            Err(ControlError::Full)
-        ));
-        drop(owner);
-        assert!(memory.reserve(limit - held + outgoing).is_ok());
     }
 
     fn oracle(kind: &str, seed: u64) -> Box<dyn Device> {

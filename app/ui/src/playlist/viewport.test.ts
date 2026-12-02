@@ -25,7 +25,7 @@ it("projects the timeline extents of all clip kinds", () => {
     { id: 10, track: 5, name: "Pattern", startTick: 960, muted: false, content: { type: "pattern", pattern: 1, offsetTick: 480, lengthTicks: 1920 } },
     { id: 11, track: 5, name: "Audio", startTick: 960, muted: false, content: { type: "audio", asset: 20, sourceStart: 0, sourceEnd: 48000, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } },
     { id: 12, track: 5, name: "Automation", startTick: 240, muted: true, content: { type: "automation", target: { type: "channelPan", channel: 1 }, priority: 30, offsetTick: 120, lengthTicks: 960, pointCount: 2 } },
-  ], audioAssets: [{ id: 20, sourceRate: 48000, sourceFrames: 48000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null }], loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [] };
+  ], audioAssets: [{ id: 20, sourceRate: 48000, sourceFrames: 48000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null, missing: false }], loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [] };
   const clips = projectClips(page, 120);
   expect(clips.map(c => [c.id, c.kind, c.lengthTicks])).toEqual([[10, "pattern", 1920], [11, "audio", 1920], [12, "automation", 960]]);
   expect(clips.every(c => c.trackIndex === 0 && c.ink === 2)).toBe(true);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { subscribePixelRatioChange } from "./signals";
+import { publishPlaybackStart, subscribePixelRatioChange, subscribePlaybackStart } from "./signals";
 
 const makeHost = () => Object.assign(new EventTarget(), {
   devicePixelRatio: 1,
@@ -113,4 +113,43 @@ it("immediately reports the current ratio to a subscriber that joins before the 
   vi.advanceTimersByTime(500);
   expect(first.mock.calls).toEqual([[1], [2]]);
   expect(second.mock.calls).toEqual([[2]]);
+});
+
+it("keeps duplicate DPR subscriptions independent through unsubscribe", () => {
+  const changed = vi.fn();
+  const stopFirst = subscribe(changed);
+  const stopSecond = subscribe(changed);
+  changed.mockClear();
+
+  host.devicePixelRatio = 2;
+  host.dispatchEvent(new Event("resize"));
+  expect(changed.mock.calls).toEqual([[2], [2]]);
+
+  stopFirst();
+  host.devicePixelRatio = 3;
+  host.dispatchEvent(new Event("resize"));
+  expect(changed.mock.calls).toEqual([[2], [2], [3]]);
+
+  stopSecond();
+  host.devicePixelRatio = 1;
+  host.dispatchEvent(new Event("resize"));
+  expect(changed.mock.calls).toEqual([[2], [2], [3]]);
+});
+
+it("keeps duplicate playback start subscriptions independent through unsubscribe", () => {
+  const started = vi.fn();
+  const stopFirst = subscribePlaybackStart(started);
+  const stopSecond = subscribePlaybackStart(started);
+  cleanups.push(stopFirst, stopSecond);
+
+  publishPlaybackStart();
+  expect(started).toHaveBeenCalledTimes(2);
+
+  stopFirst();
+  publishPlaybackStart();
+  expect(started).toHaveBeenCalledTimes(3);
+
+  stopSecond();
+  publishPlaybackStart();
+  expect(started).toHaveBeenCalledTimes(3);
 });

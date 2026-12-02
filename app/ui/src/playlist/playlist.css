@@ -7,7 +7,7 @@
 .playlist button:hover:not(:disabled, .list-picker) { background: var(--line-soft); }
 .playlist button:active:not(:disabled, .list-picker) { background: var(--line); }
 .playlist button:disabled { color: var(--faint); cursor: default; }
-.playlist :focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
+.playlist :focus-visible:not(:where(.list-picker, .list-picker-popup)) { outline: 2px solid var(--select); outline-offset: -2px; }
 .playlist ::selection { background: var(--select); color: var(--bg); }
 .playlist-tools label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 .playlist input { accent-color: var(--accent); width: 90px; }
@@ -32,6 +32,10 @@
   .playlist-tools { gap: 4px; }
   .playlist-snap { display: none; }
   .playlist-status { flex-wrap: wrap; gap: 4px; line-height: 14px; }
+  /* Let the help wrap before Cancel takes a row from the selection controls. */
+  .playlist-status:has(> button) { flex-wrap: nowrap; align-items: center; padding-block: 0; }
+  .playlist-status:has(> button) > :not(#playlist-help) { flex: none; }
+  .playlist-status:has(> button) + .playlist-selection { padding-bottom: 4px; }
 }
 
 .playlist-ruler { touch-action: none; cursor: ew-resize; user-select: none; }
@@ -42,6 +46,15 @@
 .playlist-loop[data-enabled="false"] { opacity: .1; }
 
 .playlist:has(.playlist-audio-inspector, .automation-dock) { min-height: min-content; }
+
+.playlist:has(.playlist-audio-inspector, .automation-dock) .playlist-scroll {
+  /* Keep the track spacer out of the Playlist's intrinsic height. */
+  contain: size;
+}
+
+@media not all and (max-height: 650px) {
+  .playlist:has(.playlist-audio-inspector, .automation-dock) .playlist-scroll { min-height: 128px; }
+}
 
 .playlist-audio-inspector { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0; padding: 6px 8px; border: 0; border-top: 1px solid var(--line); min-inline-size: 0; background: var(--panel); }
 .playlist-audio-controls, .playlist-audio-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }

@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
-import type { ArrangementOperation, ArrangementPage, AutomationContent, PatternContent } from "../src/api/arrangement";
+import type { ArrangementOperation, ArrangementPage, AutomationContent } from "../src/api/arrangement";
 import { expect, project, soundsFor, test, type Mock } from "./fixture";
+import type { MockClipContent } from "./mockTauri";
 
 const curve = {
   type: "automation", target: { type: "channelVolume", channel: 1 }, priority: 8, offsetTick: 4800, lengthTicks: 3840,
@@ -11,7 +12,7 @@ const curve = {
     { tick: 9600, value: 1, mode: "linear" },
   ],
 } satisfies AutomationContent;
-type Clip = { id: number; track: number; name: string; startTick: number; muted: boolean; content: (AutomationContent & { sourceId?: number }) | PatternContent };
+type Clip = { id: number; track: number; name: string; startTick: number; muted: boolean; content: MockClipContent };
 const automation = { id: 4, track: 2, name: "Volume curve", startTick: 1920, muted: false, content: curve } satisfies Clip;
 const pattern = { id: 5, track: 2, name: "Beat", startTick: 6720, muted: false,
   content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 1920 },
