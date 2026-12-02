@@ -59,6 +59,10 @@ fn setup(wet: bool, clock_track: MixerTrackId) -> MixSetup {
 }
 
 fn bind(setup: &MixSetup, extra_alias: bool) -> Box<LiveMix> {
+    bind_with_clock_mix(setup, extra_alias, 0.0)
+}
+
+fn bind_with_clock_mix(setup: &MixSetup, extra_alias: bool, clock_mix: f32) -> Box<LiveMix> {
     let routed = setup.routed().unwrap();
     let empty = MixerControls::default();
     let controls = match setup {
@@ -79,7 +83,7 @@ fn bind(setup: &MixSetup, extra_alias: bool) -> Box<LiveMix> {
         .map(|(device, kind)| {
             let dsp: Box<dyn Device> = if device.insert == CLOCK {
                 let mut half_time = HalfTime::new(FADER_RATE);
-                half_time.set_param(3, 0.0);
+                half_time.set_param(3, clock_mix);
                 Box::new(half_time)
             } else {
                 construct(device, FADER_RATE).unwrap()
@@ -113,6 +117,131 @@ fn bind(setup: &MixSetup, extra_alias: bool) -> Box<LiveMix> {
         staged: None,
         charge: None,
     })
+}
+
+fn with_bypassed_drive(enabled: bool) -> MixSetup {
+    let MixSetup::Routed(mut mix) = setup(false, EDITED) else {
+        unreachable!();
+    };
+    let mut controls = MixerControls::default();
+    if enabled {
+        let drive = describe_builtin_insert(LATENT, "drive").unwrap();
+        assert!(drive.latency_frames > 0);
+        mix.mixer.tracks[1].inserts.insert(0, drive);
+        mix.devices.push(InsertDevice {
+            insert: LATENT,
+            kind: "drive".into(),
+            seed: 0,
+            params: vec![1.0, 6.0, 0.0, 1.0, 0.0, 0.0],
+        });
+        controls.bypass.push(InsertBypass {
+            insert: LATENT,
+            bypassed: true,
+        });
+    }
+    MixSetup::Controlled { mix, controls }
+}
+
+#[test]
+fn zero_arrival_edit_preserves_a_warmed_capture_with_identical_input() {
+    let memory = MixerMemory::default();
+    let [
+        mut input_clock,
+        mut drive_clock,
+        mut reference_clock,
+        mut edited_clock,
+    ] = std::array::from_fn(|_| LiveClock::prepare(&mut MixerMemory::default()).unwrap());
+    let before = with_bypassed_drive(false);
+    let after = with_bypassed_drive(true);
+    let source = SourceId::System(SystemSource::Tone);
+    let end = EDIT + BLOCK as u64;
+    let mut input = bind(&before, false);
+    let mut drive = bind(&after, false);
+    assert_eq!(input.kernel.master_latency_frames(), Some(0));
+    assert_eq!(drive.kernel.master_latency_frames(), Some(0));
+    assert_eq!(drive.kernel.insert_latency_frames(LATENT), Some(0));
+    let raw = render_lane(&mut input, &mut input_clock, 0, end, source, None);
+    let dry = render_lane(&mut drive, &mut drive_clock, 0, end, source, None);
+    assert_eq!(first_sample_difference(&dry, &raw), None, "Half-time input");
+
+    let mut reference = bind_with_clock_mix(&before, false, 1.0);
+    let mut edited = bind_with_clock_mix(&before, false, 1.0);
+    let expected = render_lane(&mut reference, &mut reference_clock, 0, end, source, None);
+    assert_ne!(
+        expected[EDIT as usize], raw[EDIT as usize],
+        "capture is mid-cell"
+    );
+    render_lane(&mut edited, &mut edited_clock, 0, EDIT, source, None);
+    let mut install = prepare_install(&memory, &before, &after);
+    assert!(install.transition.is_none(), "ordinary install");
+    let incoming = install.live.as_mut().unwrap();
+    realtime(|| incoming.adopt(&mut edited, &install.changes, None));
+    let actual = render_lane(incoming, &mut edited_clock, EDIT, end, source, None);
+    assert_eq!(
+        first_sample_difference(&actual, &expected[EDIT as usize..]),
+        None,
+        "first changed sample after a zero-arrival edit",
+    );
+}
+
+#[test]
+fn transfer_from_positive_arrival_restarts_the_capture_at_zero_arrival() {
+    let memory = MixerMemory::default();
+    let mut reference_clock = LiveClock::prepare(&mut MixerMemory::default()).unwrap();
+    let before = setup(true, EDITED);
+    let after = setup(false, EDITED);
+    let source = SourceId::System(SystemSource::Tone);
+    let end = EDIT + BLOCK as u64;
+    let mut reference = bind_with_clock_mix(&after, false, 1.0);
+    let expected = render_lane(
+        &mut reference,
+        &mut reference_clock,
+        EDIT,
+        end,
+        source,
+        None,
+    );
+    for another_edit in [false, true] {
+        let mut clock = LiveClock::prepare(&mut MixerMemory::default()).unwrap();
+        let mut old = bind_with_clock_mix(&before, true, 1.0);
+        let mut install = prepare_install(&memory, &before, &after);
+        assert!(old.kernel.master_latency_frames().unwrap() > 0);
+        assert!(install.transition_ticket().is_some(), "fade reserved");
+        assert!(
+            realtime(|| install.compensated_fade(&old, EDIT)).is_none(),
+            "alias refuses fade"
+        );
+        render_lane(&mut old, &mut clock, 0, EDIT, source, None);
+        let incoming = install.live.as_mut().unwrap();
+        assert_eq!(incoming.kernel.master_latency_frames(), Some(0));
+        realtime(|| incoming.adopt(&mut old, &install.changes, None));
+
+        // A second zero-arrival install before the next block keeps the pending reset.
+        let mut follow_up =
+            another_edit.then(|| prepare_install(&memory, &after, &with_bypassed_drive(true)));
+        let final_mix = if let Some(install) = &mut follow_up {
+            assert!(install.transition.is_none());
+            let next = install.live.as_mut().unwrap();
+            realtime(|| next.adopt(incoming, &install.changes, None));
+            next
+        } else {
+            incoming
+        };
+        let actual = render_lane(final_mix, &mut clock, EDIT, end, source, None);
+        assert_eq!(
+            first_sample_difference(&actual, &expected),
+            None,
+            "first changed sample after the cold restart, another_edit={another_edit}",
+        );
+    }
+}
+
+fn first_sample_difference(actual: &[[f32; 2]], expected: &[[f32; 2]]) -> Option<usize> {
+    assert_eq!(actual.len(), expected.len());
+    actual
+        .iter()
+        .zip(expected)
+        .position(|(&a, &b)| a.map(f32::to_bits) != b.map(f32::to_bits))
 }
 
 fn render_lane(

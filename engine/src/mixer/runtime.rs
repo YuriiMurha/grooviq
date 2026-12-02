@@ -2225,15 +2225,21 @@ impl PreparedMixer {
         for &id in inserts {
             let slots = self.compatible_slots(old, id);
             if let Some((a, b)) = slots {
-                std::mem::swap(&mut self.inserts[a].device, &mut old.inserts[b].device);
-                self.inserts[a].restart_stage_clock();
-                if matches!(
-                    transition,
-                    Some(TransitionKind::TerminalLatency(_) | TransitionKind::Reroute(_))
-                ) {
-                    // These exact bindings preserved each affected clock-aware slot's
-                    // input age and rejected the paths that would mix ages.
-                    self.inserts[a].carry_stage_clock(&old.inserts[b]);
+                let slot = &mut self.inserts[a];
+                let prior = &mut old.inserts[b];
+                std::mem::swap(&mut slot.device, &mut prior.device);
+                // Zero-age survivors keep the source clock, including any pending
+                // reset from an earlier edit. The exact overlap binds also prove age.
+                if slot.stage_arrival == prior.stage_arrival
+                    && (slot.stage_arrival == Some(0)
+                        || matches!(
+                            transition,
+                            Some(TransitionKind::TerminalLatency(_) | TransitionKind::Reroute(_))
+                        ))
+                {
+                    slot.carry_stage_clock(prior);
+                } else {
+                    slot.restart_stage_clock();
                 }
             }
             // Deltas and survivors are both ordered by insert ID.
