@@ -461,18 +461,53 @@ pub fn run() {
         eprintln!("automation requires a macOS qa-driver build");
         std::process::exit(2);
     }
+    let presentation = std::env::var_os("GROOVIQ_QA_PRESENT");
+    if presentation
+        .as_deref()
+        .is_some_and(|value| value != std::ffi::OsStr::new("1") || !qa_automation())
+    {
+        eprintln!("QA presentation requires explicit opt-in and a macOS qa-driver build");
+        std::process::exit(2);
+    }
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
     #[cfg(all(feature = "qa-driver", target_os = "macos"))]
+    let qa_present = presentation.is_some();
+    #[cfg(all(feature = "qa-driver", target_os = "macos"))]
     let qa_dir = if qa_automation() {
+        if qa_present {
+            use std::os::unix::fs::PermissionsExt;
+            use std::path::{Path, PathBuf};
+
+            let private_temp = Path::new("/tmp").canonicalize().ok();
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let private_home = home.zip(private_temp).is_some_and(|(home, temp)| {
+                home != temp
+                    && home.starts_with(temp)
+                    && home.symlink_metadata().is_ok_and(|meta| {
+                        meta.is_dir() && meta.permissions().mode() & 0o777 == 0o700
+                    })
+            });
+            if context.config().identifier != "io.github.yuriimurha.grooviq.qa-roll"
+                || !private_home
+            {
+                eprintln!(
+                    "QA presentation requires the separate QA Roll bundle and private temporary home"
+                );
+                std::process::exit(2);
+            }
+        }
         let dir = qa_driver::validate().unwrap_or_else(|error| {
             eprintln!("QA launch refused: {error}");
             std::process::exit(2);
         });
         for window in &mut context.config_mut().app.windows {
             window.create = false;
-            window.visible = false;
+            window.visible = qa_present;
             window.focus = false;
+            if qa_present {
+                window.title = "Grooviq QA Roll".into();
+            }
         }
         Some(dir)
     } else {
@@ -497,7 +532,9 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
             if let Some(dir) = qa_dir {
-                app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+                if !qa_present {
+                    app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+                }
                 for config in &app.config().app.windows {
                     tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
                 }
