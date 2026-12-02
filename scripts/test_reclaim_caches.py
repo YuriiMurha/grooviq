@@ -104,9 +104,11 @@ class PreflightDispatchTests(unittest.TestCase):
         (self.bin / "python3").symlink_to(sys.executable)
         self.shim("git", 'case "$1" in\nmerge-base) echo fixture-base;;\n'
                   'ls-files) printf "%s\\n" "$CHANGED_PATH";;\nesac\n')
-        metadata = json.dumps({"packages": [{
-            "name": "grooviq-engine", "manifest_path": str(self.root / "engine/Cargo.toml"), "dependencies": [],
-        }]})
+        metadata = json.dumps({"packages": [
+            {"name": "grooviq-engine", "manifest_path": str(self.root / "engine/Cargo.toml"), "dependencies": []},
+            {"name": "grooviq-golden", "manifest_path": str(self.root / "tests/golden/Cargo.toml"),
+             "dependencies": [{"name": "grooviq-engine"}]},
+        ]})
         self.shim("cargo", f'case "$1" in\nmetadata) printf "%s\\n" {shlex.quote(metadata)};;\n'
                   '--list) echo "    nextest";;\n*) echo "cargo $*" >> "$DISPATCH";;\nesac\n')
         self.shim("make", f'if [ "$*" = disk-check ]; then exec {shlex.quote(self.make)} "$@"; fi\n'
@@ -151,6 +153,7 @@ class PreflightDispatchTests(unittest.TestCase):
     def test_low_disk_stops_every_heavy_plan_before_dispatch(self):
         for path, expected in (
             ("engine/src/lib.rs", ("cargo clippy", "node scripts/export-budget.mjs")),
+            ("tests/golden/src/lib.rs", ("cargo clippy -p grooviq-golden", "cargo nextest run -p grooviq-golden")),
             ("app/ui/src/example.ts", ("npm ci", "npm run build", "npx playwright install")),
             ("scripts/export-budget.mjs", ("node scripts/export-budget.mjs",)),
             ("scripts/notes-edit-budget.mjs", ("node scripts/notes-edit-budget.mjs",
