@@ -308,7 +308,8 @@ fn production_level_reoffer_requires_fresh_completion() {
             admitted.run_block(Mode::Pool, Duration::MAX),
             BlockOutcome::Complete
         ));
-        // Only the fresh done load may order this read with the worker's write.
+        // While the worker still holds the claim, only the fresh done load
+        // can order this read with the worker's write.
         assert_eq!(
             admitted.jobs().result.with(|value| unsafe { *value }),
             2,
