@@ -178,7 +178,7 @@ mod tests {
         BlockOutcome, JobId, Jobs, Mode, PoolConfig, Schedule, Shared, WorkerPool, WorkerSlot,
     };
     use std::sync::Weak;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
     #[derive(Clone, Default)]
@@ -266,6 +266,36 @@ mod tests {
         assert_eq!(state.status().join_failures, 1);
         assert_eq!(state.take_error().unwrap().to_string(), "join failure");
         assert!(state.take_error().is_none());
+    }
+
+    #[test]
+    fn switching_directly_between_groups_leaves_before_joining() {
+        let state = WorkgroupState::new(1);
+        let mut worker = WorkerMembership::default();
+        let member = Arc::new(AtomicBool::new(false));
+        let group = || {
+            let member = Arc::clone(&member);
+            AudioWorkgroup::new(1, move || {
+                if member.swap(true, Ordering::Relaxed) {
+                    return Err(io::Error::other("worker already joined a workgroup"));
+                }
+                let member = Arc::clone(&member);
+                Ok(Membership::new(move || {
+                    assert!(member.swap(false, Ordering::Relaxed));
+                }))
+            })
+        };
+
+        for target in [group(), group()] {
+            state.set(Some(target));
+            worker.refresh(&state, 0);
+            assert!(!state.status().pending);
+            assert_eq!(state.status().joined_workers, 1);
+            assert_eq!(state.status().join_failures, 0);
+            assert!(member.load(Ordering::Relaxed));
+        }
+        drop(worker);
+        assert!(!member.load(Ordering::Relaxed));
     }
 
     #[test]

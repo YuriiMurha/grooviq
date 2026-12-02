@@ -61,8 +61,8 @@ pub struct WorkgroupStatus {
     pub join_failures: u16,
 }
 
+#[cfg(any(target_os = "macos", all(test, not(loom))))]
 impl WorkgroupStatus {
-    #[cfg(any(target_os = "macos", all(test, not(loom))))]
     pub(crate) fn encode(self) -> u64 {
         u64::from(self.active_workers)
             | (u64::from(self.joined_workers) << 16)

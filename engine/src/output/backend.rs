@@ -869,7 +869,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn same_rate_workgroup_handoffs_preserve_pcm_and_report_join_failure() {
+    fn output_workgroup_handoffs_preserve_pcm_and_report_join_failure() {
         use crate::mixer::live::LiveWorkerPool;
         use crate::rt_workers::AudioWorkgroup;
         use crate::rt_workers::workgroup::Membership;
@@ -886,11 +886,11 @@ mod tests {
                 vec![]
             }
 
-            fn open(&mut self, _: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String> {
+            fn open(&mut self, info: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String> {
                 let mut out = [1.0; BLOCK * 2];
                 slot.process(&mut out, 2);
                 assert_eq!(out, [0.0; BLOCK * 2]);
-                Ok(48_000)
+                Ok(info.sample_rate)
             }
 
             fn output_workgroup(&self, info: &OutputInfo) -> Option<AudioWorkgroup> {
@@ -953,14 +953,27 @@ mod tests {
 
         let mut actual = [0.0; BLOCK * 2];
         let mut expected = [0.0; BLOCK * 2];
-        for (id, failures) in [("first", 0), ("failing", 1), ("second", 0)] {
+        for (id, rate, failures) in [
+            ("first", 48_000, 0),
+            ("failing", 48_000, 1),
+            ("second", 48_000, 0),
+            ("different-rate", 44_100, 0),
+        ] {
             let target = OutputInfo {
                 id: id.into(),
                 name: id.into(),
                 kind: super::super::OutputKind::Headphones,
                 is_default: true,
-                sample_rate: 48_000,
+                sample_rate: rate,
             };
+            if reference_control.sample_rate() != rate as f32 {
+                assert!(reference_control.reconfigure(
+                    &mut reference,
+                    EngineConfig {
+                        sample_rate: rate as f32
+                    },
+                ));
+            }
             state.open_stream(&target, &slot, None).unwrap();
             let start = Instant::now();
             loop {
@@ -981,16 +994,21 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 thread::sleep(Duration::from_millis(1));
             }
+            if rate == 44_100 {
+                assert_eq!(lock(&state.controller).sample_rate(), 44_100.0);
+                assert_eq!(joins.load(Ordering::Acquire), 3);
+                assert_eq!(leaves.load(Ordering::Acquire), 2);
+            }
             state.close(&slot);
         }
         // The controller and processor still exist. The last leave comes from closing
         // the stream rather than destroying the pool.
         let start = Instant::now();
-        while leaves.load(Ordering::Acquire) != 2 {
+        while leaves.load(Ordering::Acquire) != 3 {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(joins.load(Ordering::Acquire), 2);
+        assert_eq!(joins.load(Ordering::Acquire), 3);
     }
 
     #[test]

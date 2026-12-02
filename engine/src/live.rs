@@ -46,6 +46,7 @@ pub struct WorkerFault {
 pub struct LiveShared {
     recovery: AtomicU64,
     worker_fault: AtomicU64,
+    #[cfg(target_os = "macos")]
     worker_workgroup: AtomicU64,
     pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
@@ -95,7 +96,9 @@ impl LiveShared {
         })
     }
 
-    /// Membership reported by the latest live Pool callback.
+    /// Membership reported by the latest macOS Pool callback. While the output
+    /// is parked, read the current handoff through the controller instead.
+    #[cfg(target_os = "macos")]
     pub fn worker_workgroup(&self) -> crate::rt_workers::WorkgroupStatus {
         crate::rt_workers::WorkgroupStatus::decode(self.worker_workgroup.load(Relaxed))
     }
