@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { decideMacRustShadow } = require("./ci-mac-rust-shadow.cjs");
+const { decideMacRustShadow, formatShadowReport } = require("./ci-mac-rust-shadow.cjs");
 
 const repo = 1459356589;
 const base = "1".repeat(40);
@@ -114,6 +114,25 @@ function withRerun(f, carried = false) {
 const wouldRun = (reason) => ({ decision: "would-run", reason });
 const receipt = (attempt, jobId, executionAttempt = attempt) => ({
   decision: "would-skip", runId: 12, attempt, jobId, executionAttempt, tree,
+});
+
+test("keeps the structured receipt and links its effective GitHub run attempt and job", async () => {
+  const f = fixture();
+  withRerun(f, true);
+  const result = await decideMacRustShadow(f.input);
+  const { line, summary } = formatShadowReport(result);
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf("{"))), receipt(2, 32, 1));
+  assert.equal(summary.split("\n")[0], line);
+  assert.match(summary, /\]\(https:\/\/github\.com\/YuriiMurha\/grooviq\/actions\/runs\/12\/attempts\/2\)/);
+  assert.match(summary, /\]\(https:\/\/github\.com\/YuriiMurha\/grooviq\/actions\/runs\/12\/job\/32\)/);
+});
+
+test("reports a cache miss without linking a batch receipt", async () => {
+  const { input } = fixture();
+  input.npmCacheHit = "";
+  const { line, summary } = formatShadowReport(await decideMacRustShadow(input));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf("{"))), wouldRun("npm-cache-status-missing"));
+  assert.equal(summary.trimEnd(), line);
 });
 
 test("accepts the exact full train landing and successful acquired macOS receipt", async () => {

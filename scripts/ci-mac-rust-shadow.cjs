@@ -242,6 +242,15 @@ async function decideMacRustShadow(input) {
   }
 }
 
+function formatShadowReport(result) {
+  const line = `Mac Rust shadow: ${JSON.stringify(result)}`;
+  if (result.decision !== "would-skip") return { line, summary: `${line}\n` };
+  const run = `https://github.com/${REPO}/actions/runs/${result.runId}`;
+  const attempt = `[Batch run ${result.runId}, attempt ${result.attempt}](${run}/attempts/${result.attempt})`;
+  const job = `[macOS job ${result.jobId}](${run}/job/${result.jobId})`;
+  return { line, summary: `${line}\n\n${attempt} · ${job}\n` };
+}
+
 async function observe() {
   const env = process.env;
   const checkout = (object) => execFileSync("git", ["rev-parse", "--verify", object], {
@@ -275,11 +284,11 @@ async function observe() {
   } catch {
     result = wouldRun("evidence-unavailable");
   }
-  const line = `Mac Rust shadow: ${JSON.stringify(result)}`;
+  const { line, summary } = formatShadowReport(result);
   process.stdout.write(`${line}\n`);
   if (env.GITHUB_STEP_SUMMARY) {
     try {
-      appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
+      appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
     } catch {
       // The workflow log is still available if the summary cannot be written.
     }
@@ -287,4 +296,4 @@ async function observe() {
 }
 
 if (require.main === module) void observe();
-module.exports = { decideMacRustShadow };
+module.exports = { decideMacRustShadow, formatShadowReport };

@@ -1,9 +1,14 @@
 name: Set up Node.js for the UI
 description: Restore the npm cache in CI and save it on main pushes only.
+outputs:
+  npm-cache-hit:
+    description: Whether setup-node restored the main-push npm cache.
+    value: ${{ steps.setup-node.outputs.cache-hit }}
 runs:
   using: composite
   steps:
     - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      id: setup-node
       with:
         node-version: 24
         cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'npm' || '' }}
