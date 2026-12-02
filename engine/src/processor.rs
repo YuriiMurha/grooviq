@@ -1758,9 +1758,39 @@ mod tests {
     }
 
     #[cfg(not(loom))]
+    fn pool_mix_with_limiters(tracks: &[usize]) -> crate::mixer::MixSetup {
+        use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert};
+
+        let mut mix = worker_reroute_pair().0;
+        let MixSetup::Routed(routed) = &mut mix else {
+            unreachable!()
+        };
+        for &track in tracks {
+            let insert = InsertId(10 + track as u64);
+            routed.mixer.tracks[track]
+                .inserts
+                .push(describe_builtin_insert(insert, "limiter").unwrap());
+            routed.devices.push(InsertDevice {
+                insert,
+                kind: "limiter".into(),
+                seed: 0,
+                params: vec![],
+            });
+        }
+        mix
+    }
+
+    #[cfg(not(loom))]
     #[test]
     fn late_pool_resumption_drains_retained_history_with_ramped_edges() {
-        use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert};
+        use crate::mixer::MixSetup;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Edit {
+            Keep,
+            LegacyDirect,
+            RemoveLimiter,
+        }
 
         static GATE: WorkerGate = WorkerGate::new();
         const LOST: usize = 6;
@@ -1779,16 +1809,13 @@ mod tests {
                 .map(|x| x.abs())
                 .fold(0.0, f32::max)
         };
-        for (rate, insert_delay, compensated, replace) in [
-            (32_000.0, 47, false, false),
-            (SR, 71, false, false),
-            (96_000.0, 143, true, false),
-            (96_000.0, 143, true, true),
+        for (rate, insert_delay, compensated, edit) in [
+            (32_000.0, 47, false, Edit::Keep),
+            (SR, 71, false, Edit::Keep),
+            (96_000.0, 143, true, Edit::Keep),
+            (96_000.0, 143, true, Edit::LegacyDirect),
+            (96_000.0, 143, true, Edit::RemoveLimiter),
         ] {
-            let mut mix = worker_reroute_pair().0;
-            let MixSetup::Routed(routed) = &mut mix else {
-                unreachable!()
-            };
             assert_eq!(
                 grooviq_dsp::create("limiter", rate)
                     .unwrap()
@@ -1796,27 +1823,18 @@ mod tests {
                 insert_delay
             );
             let tracks = if compensated { &[0, 2][..] } else { &[0] };
-            for &track in tracks {
-                let insert = InsertId(10 + track as u64);
-                routed.mixer.tracks[track]
-                    .inserts
-                    .push(describe_builtin_insert(insert, "limiter").unwrap());
-                routed.devices.push(InsertDevice {
-                    insert,
-                    kind: "limiter".into(),
-                    seed: 0,
-                    params: vec![],
-                });
-            }
+            let mix = pool_mix_with_limiters(tracks);
             // In the deep case the program feed is aligned to the other track before
             // it reaches the limiter on Master. Both retained histories must drain.
             let latency = insert_delay * tracks.len();
+            let removal = (edit == Edit::RemoveLimiter).then(|| pool_mix_with_limiters(&[0]));
             let ((mut serial_control, mut reference), (mut control, mut processor)) =
                 late_pool_fixture(rate, mix, |job, slot| GATE.job(job, slot));
             let _release = ReleaseWorker(&GATE);
             assert_eq!(processor.graph.mixer_history_frames(), latency as u64);
             let mut serial = [[0.0; 2]; FRAMES];
             let mut actual = [[0.0; 2]; FRAMES];
+            let mut transition_revision = None;
             for (block, (expected, out)) in serial
                 .as_chunks_mut::<BLOCK>()
                 .0
@@ -1828,24 +1846,50 @@ mod tests {
                     GATE.arm();
                 } else if block == RESUMED {
                     assert!(GATE.claimed());
+                    if let Some(candidate) = &removal {
+                        serial_control.set_mix(candidate.clone()).unwrap();
+                        transition_revision = Some(control.set_mix(candidate.clone()).unwrap());
+                    }
                     GATE.release();
                     wait_for_worker(|| {
                         processor.recover_mixer();
                         !processor.graph.worker_holds_mix()
                     });
                 }
-                if replace && block == RESUMED + 1 {
+                if edit == Edit::LegacyDirect && block == RESUMED + 1 {
                     // This install discards the old route while the deep drain is silent.
                     serial_control.set_mix(MixSetup::LegacyDirect).unwrap();
                     control.set_mix(MixSetup::LegacyDirect).unwrap();
                 }
                 reference.process(expected.as_flattened_mut(), 2);
                 processor.process(out.as_flattened_mut(), 2);
+                if block == RESUMED
+                    && let Some(revision) = transition_revision
+                {
+                    assert_eq!(processor.graph.mix_revision(), revision);
+                    assert!(processor.graph.transition_ticket().is_some());
+                    assert_eq!(
+                        processor
+                            .graph
+                            .mixer_kernel()
+                            .unwrap()
+                            .master_latency_frames(),
+                        Some(insert_delay as u64)
+                    );
+                    assert_eq!(processor.graph.mixer_history_frames(), latency as u64);
+                }
             }
             let loss = LOST * BLOCK;
             let drain = RESUMED * BLOCK;
-            let warm = if replace { BLOCK } else { latency };
+            let warm = if edit == Edit::LegacyDirect {
+                BLOCK
+            } else {
+                latency
+            };
             let fresh = drain + warm;
+            if edit == Edit::RemoveLimiter {
+                assert!(max_sample(&serial[drain + insert_delay..fresh]) > 0.01);
+            }
             let prior = serial[loss - 1];
             assert!(max_sample(&[prior]) > 0.01);
             let down = max_step(&actual[loss - 1..drain]);
@@ -1855,11 +1899,11 @@ mod tests {
             let epsilon = 2.0 * f32::EPSILON;
             assert!(
                 down <= max_sample(&[prior]) / ramp + epsilon,
-                "{rate} Hz, replace={replace}, down edge: {down}"
+                "{rate} Hz, {edit:?}, down edge: {down}"
             );
             assert!(
                 up <= max_step(reference_edge) + max_sample(reference_edge) / ramp + epsilon,
-                "{rate} Hz, replace={replace}, up edge: {up}"
+                "{rate} Hz, {edit:?}, up edge: {up}"
             );
             for (at, pair) in actual.into_iter().enumerate() {
                 let expected = if (loss..drain).contains(&at) {
@@ -1874,7 +1918,7 @@ mod tests {
                 assert_eq!(
                     pair.map(f32::to_bits),
                     expected.map(f32::to_bits),
-                    "{rate} Hz, replace={replace}, frame {at}"
+                    "{rate} Hz, {edit:?}, frame {at}"
                 );
             }
             assert_eq!(control.live().faults, 1);
@@ -1886,6 +1930,85 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_fault_during_drain_keeps_mute_open_through_rebuild() {
+        use crate::{EngineConfig, HealthEvent, WorkerFault, engine, mixer::MixSetup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
+        const RATE: f32 = 96_000.0;
+        let (_, (mut control, mut processor)) =
+            late_pool_fixture(RATE, pool_mix_with_limiters(&[0, 2]), |job, slot| {
+                GATE.job(job, slot);
+                if job == 0 && slot == 0 && PANIC_NEXT.swap(false, Ordering::Relaxed) {
+                    panic!("device fault during worker mute");
+                }
+            });
+        let _release = ReleaseWorker(&GATE);
+        let mut audio = [0.0; BLOCK * 2];
+        for _ in 0..6 {
+            processor.process(&mut audio, 2);
+        }
+        assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+
+        GATE.arm();
+        processor.process(&mut audio, 2);
+        assert!(GATE.claimed());
+        let silence_start = processor.clock - 1;
+        GATE.release();
+        wait_for_worker(|| {
+            processor.recover_mixer();
+            !processor.graph.worker_holds_mix()
+        });
+        processor.process(&mut audio, 2);
+        assert_eq!(audio, [0.0; BLOCK * 2]);
+        let original_fade = processor.worker_mute.as_ref().unwrap().fade_at.unwrap();
+        assert!(original_fade > processor.clock);
+
+        PANIC_NEXT.store(true, Ordering::Relaxed);
+        processor.process(&mut audio, 2);
+        assert!(processor.faulted);
+        assert_eq!(control.live().faults, 2);
+        for _ in 0..7 {
+            processor.process(&mut audio, 2);
+            assert_eq!(audio, [0.0; BLOCK * 2]);
+        }
+        let fresh = processor.clock;
+        assert!(fresh > original_fade + BLOCK as u64);
+        control.set_mix(MixSetup::LegacyDirect).unwrap();
+        assert_eq!(
+            control.check_health(),
+            [HealthEvent::Restarted { faults: 1 }]
+        );
+        processor.process(&mut audio, 2);
+        assert_eq!(
+            control.live_shared().last_worker_fault(),
+            Some(WorkerFault {
+                first_fault: 1,
+                muted_frames: (fresh - silence_start + 1) as u32,
+            })
+        );
+
+        let (mut reference_control, mut reference) = engine(EngineConfig { sample_rate: RATE });
+        reference_control
+            .send(Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let mut expected = [0.0; BLOCK * 2];
+        reference.process(&mut expected, 2);
+        for (frame, pair) in expected.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let gain = frame as f32 / (BLOCK - 1) as f32;
+            *pair = pair.map(|sample| sample * gain);
+        }
+        assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
     }
 
     #[cfg(not(loom))]
