@@ -23,17 +23,26 @@ const PARALLEL: MixerTrackId = MixerTrackId(2);
 const INSERT: InsertId = InsertId(10);
 const MASTER_DELAY: InsertId = InsertId(11);
 const TRACK_DELAY: InsertId = InsertId(14);
+const SECOND_SURVIVOR: InsertId = InsertId(15);
 const LIMITER: [f32; 3] = [0.0, -0.3, 60.0];
 const DELAY: [f32; 9] = [0.0, 4.0, 7.0, 0.42, 0.0, 200.0, 7000.0, 0.50, 140.0];
+const SECOND_DELAY: [f32; 9] = [0.0, 4.0, 11.0, 0.63, 0.0, 85.0, 3600.0, 0.67, 140.0];
 const REGULAR: &[usize] = &[BLOCK];
 const IRREGULAR: &[usize] = &[1, 97, 13, 184, 3, 65, 29];
 const ROUNDING: f32 = 2.0 * f32::EPSILON;
+
+#[derive(Clone, Copy)]
+enum SecondSurvivor {
+    Delay,
+    Limiter,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Scene {
     master_delay: bool,
     track_delay: bool,
     track_delay_bypassed: bool,
+    second_survivor: Option<SecondSurvivor>,
     longer_alignment: bool,
     send: Option<Tap>,
     stop: Option<usize>,
@@ -124,6 +133,20 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             LIMITER.as_slice(),
         ),
         (scene.track_delay, 1, TRACK_DELAY, "delay", DELAY.as_slice()),
+        (
+            matches!(scene.second_survivor, Some(SecondSurvivor::Delay)),
+            1,
+            SECOND_SURVIVOR,
+            "delay",
+            SECOND_DELAY.as_slice(),
+        ),
+        (
+            matches!(scene.second_survivor, Some(SecondSurvivor::Limiter)),
+            1,
+            SECOND_SURVIVOR,
+            "limiter",
+            LIMITER.as_slice(),
+        ),
     ] {
         if enabled {
             let mut slot = describe_builtin_insert(insert, kind).unwrap();
@@ -630,9 +653,9 @@ fn configured_limiter() -> Limiter {
     limiter
 }
 
-fn configured_delay() -> Delay {
+fn configured_delay(params: [f32; 9]) -> Delay {
     let mut delay = Delay::new(RATE);
-    for (index, value) in DELAY.into_iter().enumerate() {
+    for (index, value) in params.into_iter().enumerate() {
         delay.set_param(index as u32, value);
     }
     assert_eq!(delay.latency_frames(), 0);
@@ -640,7 +663,11 @@ fn configured_delay() -> Delay {
 }
 
 fn render_delay(input: &[Stereo]) -> Vec<Stereo> {
-    let mut delay = configured_delay();
+    render_delay_with(DELAY, input)
+}
+
+fn render_delay_with(params: [f32; 9], input: &[Stereo]) -> Vec<Stereo> {
+    let mut delay = configured_delay(params);
     input
         .iter()
         .map(|&sample| effect_frame(&mut delay, sample))
@@ -709,9 +736,14 @@ fn assert_suffix_pdc(wet: bool, scene: Scene) {
     let compiled = compile(&mix.mixer, Budget::default()).unwrap();
     let mut actual = vec![ActualLatency {
         insert: TRACK_DELAY,
-        frames: configured_delay().latency_frames(),
+        frames: configured_delay(DELAY).latency_frames(),
     }];
-    assert_eq!(actual[0].frames, 0);
+    if matches!(scene.second_survivor, Some(SecondSurvivor::Delay)) {
+        actual.push(ActualLatency {
+            insert: SECOND_SURVIVOR,
+            frames: configured_delay(SECOND_DELAY).latency_frames(),
+        });
+    }
     if wet {
         actual.push(ActualLatency {
             insert: INSERT,
@@ -912,6 +944,105 @@ fn removing_a_limiter_before_a_surviving_delay_drains_then_keeps_its_tail() {
     check_surviving_track_delay(true);
 }
 
+fn check_two_survivors(removing: bool) {
+    let scene = Scene {
+        track_delay: true,
+        second_survivor: Some(SecondSurvivor::Delay),
+        stop: Some(SUFFIX_STOP),
+        ..Scene::default()
+    };
+    assert_suffix_pdc(false, scene);
+    assert_suffix_pdc(true, scene);
+    let (old_start, new_start, first_valid) = if removing {
+        (Some(0), None, EDIT)
+    } else {
+        (None, Some(EDIT), EDIT + LOOKAHEAD)
+    };
+    let endpoint = first_valid + OVERLAP - 1;
+    let old = suffix_input(old_start);
+    let new = suffix_input(new_start);
+    let old_parallel = suffix_parallel(old_start);
+    let new_parallel = suffix_parallel(new_start);
+    let mixed = transition(&old, &new, first_valid);
+    let first = render_delay(&mixed);
+    let second = render_delay_with(SECOND_DELAY, &first);
+    let parallel = transition(&old_parallel, &new_parallel, first_valid);
+    let expected = transition(
+        &add_parallel(&second, &old_parallel),
+        &add_parallel(&second, &new_parallel),
+        first_valid,
+    );
+
+    // Reset each Delay independently at adoption while retaining the other one's history.
+    let first_reset = [&first[..EDIT], &render_delay(&mixed[EDIT..])].concat();
+    let lost_first = render_delay_with(SECOND_DELAY, &first_reset);
+    let lost_second = render_delay_with(SECOND_DELAY, &first[EDIT..]);
+    for reset in [&lost_first[EDIT..], lost_second.as_slice()] {
+        assert!(
+            second[EDIT..endpoint]
+                .iter()
+                .zip(reset)
+                .any(|(held, reset)| (held[0] - reset[0]).abs() > 0.001),
+            "each pre-edit Delay history must be audible during the transition"
+        );
+    }
+
+    let tail = SUFFIX_STOP + LOOKAHEAD..FRAMES;
+    assert!(mixed[tail.clone()].iter().all(|&s| s == [0.0; 2]));
+    assert!(parallel[tail.clone()].iter().all(|&s| s == [0.0; 2]));
+    assert!(second[tail.clone()].iter().any(|s| s[0].abs() > 0.01));
+    let second_only = render_delay_with(SECOND_DELAY, &mixed);
+    let reversed = render_delay(&second_only);
+    let switched = [&old[..EDIT], &new[EDIT..]].concat();
+    let unblended = render_delay_with(SECOND_DELAY, &render_delay(&switched));
+    for alternative in [&first, &second_only, &reversed, &unblended] {
+        assert!(
+            second[tail.clone()]
+                .iter()
+                .zip(&alternative[tail.clone()])
+                .any(|(expected, other)| (expected[0] - other[0]).abs() > 0.001),
+            "the tail must distinguish both Delays in order and the blended input"
+        );
+    }
+
+    let pcm = edited_pcm(suffix_signal, removing, scene);
+    assert_pcm(
+        "old and buffered prefix",
+        0,
+        &pcm[..EDIT],
+        &expected[..EDIT],
+    );
+    assert_pcm(
+        "two surviving Delays receive one blended input during warm and overlap",
+        EDIT,
+        &pcm[EDIT..endpoint],
+        &expected[EDIT..endpoint],
+    );
+    for f in EDIT..EDIT + LOOKAHEAD {
+        let [l, r] = pcm[f];
+        assert!(
+            ((l - r) * 0.5 - parallel[f][0]).abs() <= ROUNDING,
+            "parallel marker at {f}"
+        );
+    }
+    assert_pcm(
+        "exact unweighted endpoint and continued Delay tails after Stop",
+        endpoint,
+        &pcm[endpoint..],
+        &expected[endpoint..],
+    );
+}
+
+#[test]
+fn adding_a_limiter_before_two_survivors_blends_once_and_keeps_both_tails() {
+    check_two_survivors(false);
+}
+
+#[test]
+fn removing_a_limiter_before_two_survivors_blends_once_and_keeps_both_tails() {
+    check_two_survivors(true);
+}
+
 fn check_bypassed_surviving_delay(removing: bool) {
     let scene = Scene {
         track_delay: true,
@@ -1035,6 +1166,18 @@ fn surviving_slot_with_actual_latency_allows_consecutive_ordinary_edits() {
     };
     for removing in [false, true] {
         assert_consecutive_mix_edits(setup(removing), setup(!removing));
+    }
+}
+
+#[test]
+fn two_survivors_with_only_the_second_latent_allow_consecutive_ordinary_edits() {
+    let scene = Scene {
+        track_delay: true,
+        second_survivor: Some(SecondSurvivor::Limiter),
+        ..Scene::default()
+    };
+    for removing in [false, true] {
+        assert_consecutive_mix_edits(setup(removing, scene), setup(!removing, scene));
     }
 }
 
