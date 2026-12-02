@@ -289,6 +289,81 @@ fn poll_worker<J: Jobs>(worker: &Worker<J>) -> bool {
 }
 
 #[test]
+fn production_retirement_excludes_a_held_worker_claim() {
+    model(|| {
+        struct HeldClaim {
+            entered: AtomicBool,
+            released: AtomicBool,
+        }
+
+        // SAFETY: The job only accesses atomic flags.
+        unsafe impl Jobs for HeldClaim {
+            fn run(&self, job: JobId, slot: WorkerSlot) {
+                assert_eq!((job, slot), (0, 1));
+                self.entered.store(true, Ordering::Release);
+                while !self.released.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+            }
+        }
+
+        let config = PoolConfig {
+            workers: 1,
+            max_jobs: 1,
+            ..PoolConfig::default()
+        };
+        let job = || HeldClaim {
+            entered: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        };
+        let mut pool = WorkerPool::prepare(config.clone()).unwrap();
+        let old = pool
+            .admit(Schedule::build(1, &[], &config).unwrap(), job())
+            .unwrap();
+        // Keep the address valid if a regression removes the registry's reference.
+        // Immediate publication does not consult the reference count in quiescent().
+        let retired = Arc::clone(&pool.admitted[&old]);
+        let shared = Arc::clone(&pool.shared);
+        let pin = CallbackPin::new(&shared, old).unwrap();
+        let admitted = pin.state();
+        offer_job(&shared.workers[0], admitted, 0);
+        let successor = pool
+            .admit(Schedule::build(0, &[], &config).unwrap(), job())
+            .unwrap();
+
+        // The real loop acknowledges the successor before polling the old offer.
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || worker::work_for_model(&worker_shared, config));
+        // SAFETY: The retained generation keeps the atomic job payload alive.
+        let payload = unsafe { &*retired.jobs.get() };
+        while !payload.entered.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert_eq!(shared.workers[0].acknowledged(), successor.number);
+        // SAFETY: Only this model callback writes the block state.
+        let block = unsafe { &mut *admitted.block.get() };
+        settle_timeout(&shared, &mut [Some(0)], admitted, block);
+        assert_eq!(block.late.as_slice(), [0]);
+        drop(pin);
+
+        assert!(shared.callback.load(Ordering::Acquire).is_null());
+        assert!(!pool.quiescent(old), "the worker still holds the old claim");
+        assert!(pool.reclaim(old).is_none());
+        assert!(pool.admitted.contains_key(&old));
+
+        shared.stop.store(true, Ordering::Release);
+        payload.released.store(true, Ordering::Release);
+        worker.join().unwrap();
+        drop(retired);
+
+        let (schedule, reclaimed) = pool.reclaim(old).unwrap();
+        assert_eq!(schedule.jobs(), 1);
+        assert!(reclaimed.entered.into_inner());
+        assert!(reclaimed.released.into_inner());
+    });
+}
+
+#[test]
 fn staged_publication_cannot_reopen_after_shutdown() {
     model(|| {
         let config = PoolConfig {

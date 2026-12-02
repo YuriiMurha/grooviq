@@ -202,6 +202,17 @@ fn setup(
     Ok(priority)
 }
 
+#[cfg(all(test, loom))]
+pub(super) fn work_for_model<J: Jobs>(shared: &Shared<J>, config: PoolConfig) {
+    work(
+        shared,
+        0,
+        config,
+        #[cfg(feature = "profiling")]
+        None,
+    );
+}
+
 fn work<J: Jobs>(
     shared: &Shared<J>,
     index: usize,
