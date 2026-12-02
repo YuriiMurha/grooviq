@@ -63,13 +63,29 @@ test.describe("startup replay with delayed master observations", () => {
       let now = performance.now();
       let nextId = 100000;
       const pending = new Map<number, FrameRequestCallback>();
+      const timers = new Map<number, { deadline: number; run: () => void }>();
+      const timerHost: Window = window;
+      const nativeClearTimeout = timerHost.clearTimeout.bind(timerHost);
       Object.defineProperty(performance, "now", { configurable: true, value: () => now });
       window.requestAnimationFrame = callback => { pending.set(++nextId, callback); return nextId; };
       window.cancelAnimationFrame = handle => { pending.delete(handle); };
+      timerHost.setTimeout = (handler, delay = 0, ...args: unknown[]) => {
+        if (typeof handler !== "function") throw new Error("Expected a callable timeout");
+        timers.set(++nextId, { deadline: now + delay, run: () => handler(...args) });
+        return nextId;
+      };
+      timerHost.clearTimeout = (handle) => {
+        if (handle !== undefined && !timers.delete(handle)) nativeClearTimeout(handle);
+      };
       Object.assign(window, {
         startupMeterReady: () => pending.size,
         startupMeterStep: (delta: number) => {
           now += delta;
+          for (const [id, timer] of timers) {
+            if (timer.deadline > now) continue;
+            timers.delete(id);
+            timer.run();
+          }
           const callbacks = [...pending.values()]; pending.clear();
           callbacks.forEach(callback => callback(now));
         },
@@ -90,8 +106,10 @@ test.describe("startup replay with delayed master observations", () => {
         },
       });
     });
-    // Let the already scheduled real frame hand over to this case's virtual scheduler.
+    // A changed position gives the manual scheduler a frame to step, even at initial silence.
+    await app.evaluate("startupMeterSend(0, 0, 0, 1920)");
     await expect.poll(() => app.evaluate("startupMeterReady()")).toBeGreaterThan(0);
+    await app.evaluate("startupMeterStep(100)");
   });
 
   test("held startup history preserves pending stereo peaks and immediate transport", async ({ app, mock }) => {

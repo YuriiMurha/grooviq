@@ -1,39 +1,76 @@
 import { useEffect, useRef } from "react";
-import type { MeterHistory } from "./history";
+import { CLIPPED_LEVEL, type MeterHistory } from "./history";
 
-/** The meter's floor: quieter reads as empty. */
-const FLOOR_DB = -60;
-
-/** A linear peak as a 0..1 bar length on a dB scale. */
-function barLength(peak: number): number {
-  if (!(peak > 0)) return 0;
-  const db = 20 * Math.log10(peak);
-  return Math.min(1, Math.max(0, (db - FLOOR_DB) / -FLOOR_DB));
-}
-
-/** The two-bar master meter. It reads delayed master peaks once per animation frame and moves
- * the bars with CSS transforms, without re-rendering. */
+/** The two-bar master meter. React mounts the bars, and live history drives their display. */
 export function Meter({ history }: { history: MeterHistory }) {
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let raf = 0;
-    const draw = () => {
-      const peak = history.read(performance.now());
-      for (const [bar, value] of [
-        [left.current, peak[0]],
-        [right.current, peak[1]],
-      ] as const) {
-        if (bar) {
-          bar.style.transform = `scaleX(${barLength(value)})`;
-          bar.classList.toggle("clip", value >= 1);
-        }
-      }
-      raf = requestAnimationFrame(draw);
+    let raf: number | null = null;
+    let wake: { timer: number; deadline: number } | null = null;
+    let shown: readonly [number, number] | null = null;
+    const bars = [left.current, right.current];
+
+    const cancelWake = () => {
+      if (wake) window.clearTimeout(wake.timer);
+      wake = null;
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const armDeadline = (now: number) => {
+      const deadline = history.nextDisplayChange();
+      if (deadline === Infinity) {
+        cancelWake();
+        return;
+      }
+      // Equal peaks can keep extending expiry. Let an earlier timer check once at its deadline.
+      if (wake && wake.deadline <= deadline) return;
+      cancelWake();
+      wake = {
+        deadline,
+        timer: window.setTimeout(() => {
+          wake = null;
+          update();
+        }, Math.ceil(deadline - now)),
+      };
+    };
+    const draw = () => {
+      raf = null;
+      const now = performance.now();
+      const next = history.readDisplay(now);
+      bars.forEach((bar, index) => {
+        if (!bar) return;
+        const level = next[index];
+        const previous = shown?.[index];
+        const length = Math.min(1, level);
+        if (previous === undefined || Math.min(1, previous) !== length) {
+          bar.style.transform = `scaleX(${length})`;
+        }
+        const clipped = level === CLIPPED_LEVEL;
+        if (previous === undefined || (previous === CLIPPED_LEVEL) !== clipped) {
+          bar.classList.toggle("clip", clipped);
+        }
+      });
+      shown = next;
+      armDeadline(now);
+    };
+    const update = () => {
+      if (raf !== null) return;
+      const now = performance.now();
+      const next = history.readDisplay(now);
+      if (shown === null || next[0] !== shown[0] || next[1] !== shown[1]) {
+        cancelWake();
+        raf = requestAnimationFrame(draw);
+      } else {
+        armDeadline(now);
+      }
+    };
+    const unsubscribe = history.subscribe(update);
+    update();
+    return () => {
+      unsubscribe();
+      cancelWake();
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
   }, [history]);
 
   return (
