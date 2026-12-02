@@ -548,6 +548,8 @@ test("device text contrast sees filters on ink and on the painted group", async 
     { filter: "grayscale(1)", group: value, ink: "#ff0000", backdrop: "#363636" },
     { filter: "saturate(0)", group: value, ink: "#ff0000", backdrop: "#363636" },
     { filter: "hue-rotate(90deg)", group: value, ink: "#ff0000", backdrop: "black", expectedRatio: 2.49 },
+    // At 60° the CSS hue-rotation matrix maps green to sRGB (0, 0.97874, 0.97671) after clamping.
+    { filter: "hue-rotate(60deg)", group: value, ink: "#00ff00", backdrop: "black", expectedRatio: 15.99 },
     { filter: "sepia(1)", group: value, ink: "#00ff00", backdrop: "#7c7c7c", expectedRatio: 1.95 },
   ]) {
     const base = await app.addStyleTag({ content: `${field} { background: ${backdrop}; } ${value} { color: ${ink}; }` });
