@@ -67,6 +67,10 @@ impl Ring {
         }
     }
 
+    pub(super) fn is_primed(&self) -> bool {
+        self.unfilled == 0
+    }
+
     pub(super) fn clear(&mut self) {
         // Long histories are made silent in constant time, including on the fault path.
         // Each slot is overwritten before it can be read again.
