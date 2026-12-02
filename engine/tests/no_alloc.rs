@@ -1578,7 +1578,7 @@ fn active_insert_meter_capture_is_realtime_safe() {
             for (before, after) in capture.before.into_iter().zip(capture.after) {
                 assert!(before > 0.0 && after > 0.0, "warm {kind}");
                 if latency != 0 {
-                    assert!((after / before - 10.0_f32.powf(-12.0 / 20.0)).abs() < 1e-5);
+                    assert!((after / before - libm::powf(10.0, -12.0 / 20.0)).abs() < 1e-5);
                 }
             }
         }
