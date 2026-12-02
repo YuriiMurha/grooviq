@@ -9,12 +9,16 @@ export type InsertEditorRegistration = Readonly<{
 }>;
 
 export function createInsertEditorRegistry(
-  registrations: Readonly<Record<string, InsertEditorRegistration>>,
+  registrations: Readonly<Record<string, InsertEditorRegistration | undefined>>,
 ): ReadonlyMap<string, InsertEditorRegistration["render"]> {
   const editors = new Map<string, InsertEditorRegistration["render"]>();
   const paths = new Map<string, string>();
   for (const path of Object.keys(registrations).sort()) {
-    const { effectId, render } = registrations[path];
+    const registration = registrations[path];
+    if (registration === undefined) {
+      throw new Error(`Missing insertEditorRegistration export in ${path}`);
+    }
+    const { effectId, render } = registration;
     const previousPath = paths.get(effectId);
     if (previousPath !== undefined) {
       throw new Error(`Duplicate insert editor "${effectId}": ${previousPath} and ${path}`);
