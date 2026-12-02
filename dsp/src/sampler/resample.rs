@@ -480,6 +480,37 @@ mod tests {
     }
 
     #[test]
+    fn centered_wide_read_shortens_contiguous_loop_interior() {
+        let sample = asymmetric_sample();
+        for (band, step) in [(18, 3.0), (19, 2.8)] {
+            for reverse in [false, true] {
+                for wrapped in [false, true] {
+                    let voice = Voice {
+                        pos: 100.25,
+                        step: if reverse { -step } else { step },
+                        start: if reverse { 40.25 } else { 5.25 },
+                        end: if reverse { 250.75 } else { 200.25 },
+                        looping: true,
+                        wrapped,
+                        lo: 40.25,
+                        hi: 200.25,
+                        len: 160.0,
+                        ..Voice::OFF
+                    };
+                    let selected = centered_wide_window(&sample, &voice, band)
+                        .map(|(_, l, r)| (l.len(), r.len()));
+                    assert_eq!(selected, Some((64, 64)), "{voice:?}");
+                    assert_eq!(
+                        stereo_bits(read(&sample, &voice)),
+                        stereo_bits(old_sinc(&sample, &voice)),
+                        "{voice:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn centered_wide_read_matches_old_bits_at_interior_trim_and_loop_seams() {
         let mut sample = asymmetric_sample();
         let lower_step = 80.0 / 29.0;
