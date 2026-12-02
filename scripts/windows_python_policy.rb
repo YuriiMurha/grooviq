@@ -3,12 +3,15 @@ require 'psych'
 module WindowsPythonPolicy
   # Inspect direct shell commands in run steps. Quoted arguments stay together
   # so flags in Python source or script arguments do not count as options.
+  # Shell-computed executable names and changes to the process env are outside
+  # this check. Workflow, job and step env declarations are checked separately.
   SEPARATORS = [';', '&&', '||', '|', '&', '$('].freeze
   SHELL_WORD = /"[^"]*"|'[^']*'|&&|\|\||\$\(|[;|&]|[^\s"';&|]+/
   PYTHON = %r{\A(?:.*[\\/])?(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?\z}i
 
   def self.violations(source)
     workflow = Psych.safe_load(source, aliases: true)
+    workflow_env = workflow.fetch('env', {})
     workflow.fetch('jobs', {}).flat_map do |name, job|
       next [] unless windows_job?(job)
 
@@ -23,12 +26,23 @@ module WindowsPythonPolicy
       next [] if python_steps.empty?
 
       problems = []
-      unless workflow.dig('env', 'PYTHONUTF8') == '1'
+      workflow_utf8 = workflow_env['PYTHONUTF8'] == '1'
+      unless workflow_utf8
         problems << "#{name}: set workflow env PYTHONUTF8: '1' for Python on Windows"
       end
+      job_env = workflow_env.merge(job.fetch('env', {}))
       python_steps.each do |step, invocations|
+        step_name = "#{name} / #{step.fetch('name', step['run'].lines.first.strip)}"
+        env = job_env.merge(step.fetch('env', {}))
+        if workflow_utf8 && env['PYTHONUTF8'] != '1'
+          problems << "#{step_name}: PYTHONUTF8 is overridden; keep UTF-8 enabled"
+        end
+        encoding = env['PYTHONIOENCODING'].to_s.split(':', 2).first.to_s.downcase.delete('-_')
+        unless encoding.empty? || encoding == 'utf8'
+          problems << "#{step_name}: PYTHONIOENCODING overrides UTF-8 on the standard streams"
+        end
         if invocations.any? { |args| explicit_utf8_required?(args) }
-          problems << "#{name} / #{step.fetch('name', step['run'].lines.first.strip)}: " \
+          problems << "#{step_name}: " \
                       'Python -I and -E need explicit -X utf8 before the script or -m/-c; keep UTF-8 enabled'
         end
       end
@@ -37,7 +51,13 @@ module WindowsPythonPolicy
   end
 
   def self.windows_job?(job)
-    Array(job['runs-on']).any? do |runner|
+    runners = job['runs-on']
+    if runners.is_a?(Hash)
+      return true unless runners.key?('labels')
+
+      runners = runners['labels']
+    end
+    Array(runners).any? do |runner|
       if (match = runner.to_s.match(/\A\$\{\{\s*matrix\.([\w-]+)\s*\}\}\z/))
         matrix = job.dig('strategy', 'matrix') || {}
         next true unless matrix.is_a?(Hash)
