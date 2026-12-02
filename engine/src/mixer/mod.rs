@@ -4,6 +4,7 @@
 //! or pulled source blocks; only its `render*`, `reset`, `set_param` and `transfer_from` run
 //! on the audio thread. LegacyDirect stays a separate graph path: a routed canonical sum is
 //! not claimed to reproduce the legacy addition order.
+pub(crate) mod clock;
 mod compile;
 mod controls;
 mod delay;

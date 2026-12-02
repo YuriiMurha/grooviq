@@ -213,13 +213,14 @@ fn build_engine(
         state,
     );
     controller.workers = pool;
+    let stage_clock = controller.prepare_stage_clock()?;
     let mut graph = controller.try_build_graph()?;
     if let Some(runner) = runner {
         graph.start_workers(runner);
     }
     let timing = (controller.state().bpm, controller.state().time_signature);
     let queues = (commands_rx, trash_tx, recorded_tx);
-    let processor = AudioProcessor::new(sample_rate, timing, graph, queues, live);
+    let processor = AudioProcessor::new(sample_rate, timing, graph, queues, live, stage_clock);
     Ok((controller, processor))
 }
 

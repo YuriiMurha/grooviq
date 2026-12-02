@@ -94,7 +94,7 @@ impl Default for Budget {
             nodes: 16_384,
             edges: 65_536,
             buffers: 131_072,
-            latency_frames: 1_048_576,
+            latency_frames: super::clock::LIVE_MAX_ARRIVAL,
             memory_bytes: 512 * 1024 * 1024,
             block_frames: 64,
         }

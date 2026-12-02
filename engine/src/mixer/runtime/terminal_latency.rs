@@ -683,6 +683,7 @@ impl TerminalRender<'_> {
     pub(super) fn render_removed(
         &mut self,
         transport: &HostTransport,
+        stage_sources: StageSources<'_>,
         l: &[f32],
         r: &[f32],
     ) -> bool {
@@ -699,12 +700,12 @@ impl TerminalRender<'_> {
         if let Some(state) = bypass.as_mut() {
             state.capture(wet_l, wet_r, dry_l, dry_r);
         }
-        slot.device.set_transport(&HostTransport {
+        let transport = HostTransport {
             frames: n as u32,
             ..*transport
-        });
-        slot.device.set_tempo(transport.bpm);
-        slot.device.process(wet_l, wet_r, None, &[]);
+        };
+        slot.set_block_clock(&transport);
+        slot.process_stage(&transport, stage_sources, (wet_l, wet_r), None);
         let wet_fault = wet_l.iter().chain(wet_r.iter()).any(|x| !x.is_finite());
         if let Some(state) = bypass {
             state.mix(self.span.duration as u32, wet_l, wet_r, dry_l, dry_r);
