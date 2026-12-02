@@ -8,7 +8,6 @@ export const IPC_LIMITS = {
   exportRateMin: 8000,
   exportRateMax: 384000,
   exportLoopsMax: 999,
-  exportTailSeconds: 10,
 } as const;
 
 export type ArrangementCurve = {

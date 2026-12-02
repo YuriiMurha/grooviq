@@ -120,7 +120,7 @@ export function BpmField({ bpm, onCommit }: Props) {
       type="text"
       inputMode="decimal"
       aria-label="BPM"
-      data-hint="The tempo in beats per minute, 20 to 400. Type it, scroll over it, or drag it up and down. Hold Shift for fine steps."
+      data-hint={`The tempo in beats per minute, ${BPM_MIN} to ${BPM_MAX}. Type it, scroll over it, or drag it up and down. Hold Shift for fine steps.`}
       value={draft ?? bpm.toFixed(2)}
       onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => updateDraft(e.target.value)}
