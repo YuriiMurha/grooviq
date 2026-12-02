@@ -1,5 +1,5 @@
-import { expect, test } from "./fixture";
-import { at, canvas, lane, nextFrame, openRoll, settled, stats, tool, twoChannels } from "./rollHelpers";
+import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { at, canvas, lane, local, nextFrame, openRoll, settled, stats, tool, twoChannels } from "./rollHelpers";
 
 type Surface = "roll" | "lane";
 type Counts = { callbacks: number; ms: number; nonzero: number };
@@ -13,6 +13,7 @@ declare global {
         silent: boolean; identified: Surface[]; clockStep: number;
       }>;
       draws: Record<Surface, number>;
+      gridDraws: number;
       bars: Rect[];
       playhead: number | null;
       dpr: number | undefined;
@@ -99,7 +100,7 @@ function installProbe(fallback: boolean) {
   const context = HTMLCanvasElement.prototype.getContext;
   if (fallback) {
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
-      if (this.classList.contains("roll-canvas") && type === "webgl2") return null;
+      if (type === "webgl2" && this.matches(".roll-canvas, .step-grid-canvas")) return null;
       return (context as (...a: unknown[]) => unknown).call(this, type, ...args);
     } as typeof context;
   }
@@ -124,6 +125,18 @@ function installProbe(fallback: boolean) {
     }
     fillRect.call(this, x, y, width, height);
   };
+  const clearRect = CanvasRenderingContext2D.prototype.clearRect;
+  CanvasRenderingContext2D.prototype.clearRect = function (x, y, width, height) {
+    if (this.canvas.classList.contains("step-grid-canvas")) window.rollProbe.gridDraws++;
+    clearRect.call(this, x, y, width, height);
+  };
+  const clear = WebGL2RenderingContext.prototype.clear;
+  WebGL2RenderingContext.prototype.clear = function (mask) {
+    if (this.canvas instanceof HTMLCanvasElement && this.canvas.classList.contains("step-grid-canvas")) {
+      window.rollProbe.gridDraws++;
+    }
+    clear.call(this, mask);
+  };
   const drawArrays = WebGL2RenderingContext.prototype.drawArrays;
   WebGL2RenderingContext.prototype.drawArrays = function (mode, first, count) {
     if (this.canvas instanceof HTMLCanvasElement && this.canvas.classList.contains("roll-canvas") && mode === this.TRIANGLES) {
@@ -145,7 +158,7 @@ function installProbe(fallback: boolean) {
   Object.defineProperty(window, "devicePixelRatio", { get: () => window.rollProbe?.dpr ?? dpr?.get?.call(window) ?? dpr?.value ?? 1 });
 
   window.rollProbe = {
-    draws, bars: [], playhead: null, dpr: undefined,
+    draws, gridDraws: 0, bars: [], playhead: null, dpr: undefined,
     sample: async (duration) => {
       const start = performance.now();
       const startPackets = packets;
@@ -187,6 +200,59 @@ async function ready(page: Parameters<typeof openRoll>[0]) {
 for (const fallback of [false, true]) {
   test.describe(fallback ? "Canvas2D" : "default renderer", () => {
     test.beforeEach(async ({ page }) => { await page.addInitScript(installProbe, fallback); });
+
+    test.describe("with the shipping drawing-buffer lifetime", () => {
+      const drum = project(["Kick"], { 1: [6] });
+      const both = twoChannels([...seed.project.pattern.notes]);
+      both.channels[1] = { ...drum.channels[0], id: 2 };
+      both.pattern.notes.push({ ...drum.pattern.notes[0], id: 3, channel: 2 });
+      test.use({ keepFrames: false, seed: { project: both, files: soundsFor(["Kick"]) } });
+
+      test("idle roll and step grid keep their pixels after recomposition", async ({ app }) => {
+        await app.keyboard.press("F7");
+        await expect(canvas(app)).toBeVisible();
+        await expect(grid(app)).toBeVisible();
+        await settled(app);
+        for (const surface of [canvas(app), grid(app)]) {
+          const kind = await surface.evaluate((el: HTMLCanvasElement) => {
+            const gl = el.getContext("webgl2");
+            return gl ? { webgl2: gl.getContextAttributes()?.preserveDrawingBuffer } : { canvas2d: !!el.getContext("2d") };
+          });
+          expect(kind).toEqual(fallback ? { canvas2d: true } : { webgl2: false });
+        }
+
+        const draws = () => app.evaluate(() => [window.rollProbe.draws.roll, window.rollProbe.gridDraws]);
+        const initial = await draws();
+        expect(initial.every(count => count > 0)).toBe(true);
+        await nextFrame(app);
+        await nextFrame(app);
+        expect(await draws()).toEqual(initial);
+
+        const visibleInk = async (phase: string) => {
+          const roll = await pixelsAt(app, canvas(app), [await local(app, 1680, 60), await local(app, 2160, 60)]);
+          const steps = await pixelsAt(app, grid(app), [cellPoint(1, 6), cellPoint(1, 7)]);
+          expect.soft(colourDistance(roll[0], roll[1]), `${phase}: roll note ink`).toBeGreaterThan(35);
+          expect.soft(colourDistance(steps[0], steps[1]), `${phase}: step ink`).toBeGreaterThan(35);
+        };
+
+        await visibleInk("idle");
+        const settings = app.getByRole("dialog", { name: "Settings" });
+        await app.getByRole("button", { name: /Silent \(QA mode\)/ }).click();
+        await expect(settings).toBeVisible();
+        await app.keyboard.press("Escape");
+        await expect(settings).toBeHidden();
+        await visibleInk("after settings closed");
+
+        const scroll = (await stats(app)).view.scrollTick;
+        await canvas(app).dispatchEvent("wheel", { deltaX: 40 });
+        await expect.poll(async () => (await stats(app)).view.scrollTick).toBeGreaterThan(scroll);
+        await visibleInk("after scrolling");
+
+        await app.setViewportSize({ width: 1120, height: 760 });
+        await settled(app);
+        await visibleInk("after resizing");
+      });
+    });
 
     test("stopped roll and velocity lane schedule no frames on unchanged live packets", async ({ app, browserName }) => {
       await ready(app);
