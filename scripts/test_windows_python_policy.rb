@@ -67,6 +67,20 @@ class WindowsPythonPolicyTest < Minitest::Test
     assert_empty WindowsPythonPolicy.violations(Psych.dump('jobs' => { 'linux' => linux }))
   end
 
+  def test_dynamic_matrix_includes_can_add_windows_to_a_linux_axis
+    rows = '${{ fromJSON(needs.plan.outputs.rows) }}'
+    matrix = { 'os' => ['ubuntu-latest'] }
+    job = { 'runs-on' => '${{ matrix.os }}', 'strategy' => { 'matrix' => matrix },
+            'steps' => [{ 'run' => 'python report.py' }] }
+    workflow = { 'jobs' => { 'diagnostic' => job } }
+    [rows, [rows]].each do |include_rows|
+      matrix['include'] = include_rows
+      assert_match(/diagnostic.*workflow.*PYTHONUTF8/, WindowsPythonPolicy.violations(Psych.dump(workflow)).join)
+    end
+    matrix['include'] = [{ 'os' => 'ubuntu-24.04' }]
+    assert_empty WindowsPythonPolicy.violations(Psych.dump(workflow))
+  end
+
   def test_environment_ignoring_flags_require_explicit_interpreter_utf8
     ['python -I', 'python3 -BE', '& py -3.12 -EI', 'python.exe -E'].each do |command|
       assert_match(/explicit.*-X utf8/, violations_for("#{command} report.py").join)
@@ -113,6 +127,15 @@ class WindowsPythonPolicyTest < Minitest::Test
     end
     job['env'] = { 'PYTHONUTF8' => '0', 'PYTHONIOENCODING' => 'cp1252' }
     step['env'] = { 'PYTHONUTF8' => '1', 'PYTHONIOENCODING' => 'UTF-8:strict' }
+    assert_empty WindowsPythonPolicy.violations(Psych.dump(workflow))
+  end
+
+  def test_empty_yaml_environment_is_equivalent_to_no_environment
+    step = { 'run' => 'python report.py', 'env' => nil }
+    job = { 'runs-on' => 'windows-latest', 'env' => nil, 'steps' => [step] }
+    workflow = { 'env' => nil, 'jobs' => { 'diagnostic' => job } }
+    assert_match(/diagnostic.*workflow.*PYTHONUTF8/, WindowsPythonPolicy.violations(Psych.dump(workflow)).join)
+    workflow['env'] = { 'PYTHONUTF8' => '1' }
     assert_empty WindowsPythonPolicy.violations(Psych.dump(workflow))
   end
 

@@ -11,7 +11,7 @@ module WindowsPythonPolicy
 
   def self.violations(source)
     workflow = Psych.safe_load(source, aliases: true)
-    workflow_env = workflow.fetch('env', {})
+    workflow_env = workflow['env'] || {}
     workflow.fetch('jobs', {}).flat_map do |name, job|
       next [] unless windows_job?(job)
 
@@ -30,10 +30,10 @@ module WindowsPythonPolicy
       unless workflow_utf8
         problems << "#{name}: set workflow env PYTHONUTF8: '1' for Python on Windows"
       end
-      job_env = workflow_env.merge(job.fetch('env', {}))
+      job_env = workflow_env.merge(job['env'] || {})
       python_steps.each do |step, invocations|
         step_name = "#{name} / #{step.fetch('name', step['run'].lines.first.strip)}"
-        env = job_env.merge(step.fetch('env', {}))
+        env = job_env.merge(step['env'] || {})
         if workflow_utf8 && env['PYTHONUTF8'] != '1'
           problems << "#{step_name}: PYTHONUTF8 is overridden; keep UTF-8 enabled"
         end
@@ -62,8 +62,11 @@ module WindowsPythonPolicy
         matrix = job.dig('strategy', 'matrix') || {}
         next true unless matrix.is_a?(Hash)
 
+        includes = matrix['include'] || []
+        next true unless includes.is_a?(Array) && includes.all? { |row| row.is_a?(Hash) }
+
         key = match[1]
-        labels = Array(matrix[key]) + Array(matrix['include']).map { |row| row[key] }.compact
+        labels = Array(matrix[key]) + includes.map { |row| row[key] }.compact
         labels.empty? || labels.any? { |label| windows_label?(label) }
       else
         windows_label?(runner)
