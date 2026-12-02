@@ -1,5 +1,5 @@
 use std::{fs, path::Path};
-use syn::{ImplItem, Item, Type, UseTree, visit::Visit};
+use syn::{ExprStruct, ImplItem, Item, Type, UseTree, ext::IdentExt, visit::Visit};
 
 #[test]
 fn native_event_boundary_routes_emission_through_the_typed_bridge() {
@@ -11,6 +11,42 @@ fn native_event_boundary_routes_emission_through_the_typed_bridge() {
         violations.is_empty(),
         "Use a typed Event<P> from events.rs instead of tauri::Emitter in: {violations:#?}"
     );
+}
+
+#[test]
+fn native_event_boundary_requires_event_registry() {
+    let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/events.rs");
+    let source = fs::read_to_string(&bridge).unwrap();
+    assert!(
+        !constructs_event(&source)
+            .unwrap_or_else(|error| panic!("parse {}: {error}", bridge.display())),
+        "Handwritten Event<P> construction in {}. Use events! to declare typed events.",
+        bridge.display()
+    );
+}
+
+fn constructs_event(source: &str) -> syn::Result<bool> {
+    let mut detector = EventConstruction::default();
+    detector.visit_file(&syn::parse_file(source)?);
+    Ok(detector.found)
+}
+
+#[derive(Default)]
+struct EventConstruction {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for EventConstruction {
+    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
+        // This bridge-only check matches the final path segment. It sees inline modules and
+        // cfg-gated items, but cannot distinguish same-named types or follow aliases or macros.
+        self.found |= expression
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident.unraw() == "Event");
+        syn::visit::visit_expr_struct(self, expression);
+    }
 }
 
 fn scan(directory: &Path, bridge: &Path, violations: &mut Vec<String>) -> std::io::Result<()> {
@@ -144,4 +180,33 @@ fn native_event_boundary_exempts_only_the_typed_bridge_method() {
     ] {
         assert!(uses_raw_emitter(&format!("{bridge}\n{extra}"), true).unwrap());
     }
+}
+
+#[test]
+fn native_event_boundary_detects_handwritten_event_construction() {
+    for source in [
+        r#"const MANUAL: Event<()> = Event { name: "manual", payload: PhantomData };"#,
+        r#"
+        #[cfg(target_os = "windows")]
+        mod nested {
+            const MANUAL: super::Event<()> = super::Event { name: "manual", payload: PhantomData };
+        }
+        "#,
+        r#"const MANUAL: Event<()> = crate::events::r#Event { name: "manual", payload: PhantomData };"#,
+    ] {
+        assert!(constructs_event(source).unwrap(), "{source}");
+    }
+
+    let registry = r#"
+        macro_rules! events {
+            ($(#[$attr:meta])* $constant:ident: $payload:ty = $name:literal;) => {
+                $(#[$attr])*
+                const $constant: Event<$payload> = Event { name: $name, payload: PhantomData };
+            };
+        }
+        events! { #[cfg(feature = "ipc-contract")] ENABLED: () = "enabled"; }
+        const NOTICE: Notice = Notice { code: 1 };
+        fn forward(event: Event<()>) -> Event<()> { event }
+    "#;
+    assert!(!constructs_event(registry).unwrap());
 }
