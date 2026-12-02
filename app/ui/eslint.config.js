@@ -1,4 +1,5 @@
 import deviceBoundary from "./lint/device-boundary.js";
+import eventBoundary from "./lint/event-boundary.js";
 import js from "@eslint/js";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
@@ -21,6 +22,12 @@ export default tseslint.config(
     files: ["src/devices/**/*.{ts,tsx}"],
     plugins: { "device-boundary": { rules: { "guarded-edits": deviceBoundary } } },
     rules: { "device-boundary/guarded-edits": "error" },
+  },
+  {
+    files: ["src/**/*.{ts,tsx,js,mjs,cjs}"],
+    ignores: ["src/api/ipc.ts", "src/test/**", "src/**/*.test.{ts,tsx,js,mjs,cjs}"],
+    plugins: { "event-boundary": { rules: { "typed-events": eventBoundary } } },
+    rules: { "event-boundary/typed-events": "error" },
   },
   {
     // Run in Node, not the webview: build config and tests.

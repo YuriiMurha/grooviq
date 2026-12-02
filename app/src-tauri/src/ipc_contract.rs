@@ -294,6 +294,8 @@ pub fn check() -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod event_boundary;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wide;
