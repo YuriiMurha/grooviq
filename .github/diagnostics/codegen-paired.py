@@ -173,10 +173,14 @@ def suite_evidence(lines, report, expected_counts, witnesses=()):
     build = one_match(lines, r"Finished `test` profile .+ in (?:(\d+)m )?(\d+(?:\.\d+)?)s")
     run = one_match(lines, r"Nextest run ID ([0-9a-f-]{36}) with nextest profile: ci")
     start = one_match(lines, r"Starting (\d+) tests? across (\d+) binar(?:y|ies)(?: \((\d+) tests? skipped\))?")
-    summary = one_match(lines, r"Summary\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(\d+) tests? run: (\d+) passed, (\d+) skipped")
+    summary = one_match(
+        lines, r"Summary\s+\[\s*(\d+(?:\.\d+)?)s\]\s+(\d+) tests? run: "
+        r"(\d+) passed(?: \((\d+) slow\))?, (\d+) skipped",
+    )
     count, binaries, skipped = (int(value or 0) for value in start.groups())
+    ran, passed_count, slow, skipped_count = (int(value or 0) for value in summary.groups()[1:])
     require((count, binaries, skipped) == expected_counts
-            and tuple(map(int, summary.groups()[1:])) == (count, count, skipped),
+            and (ran, passed_count, skipped_count) == (count, count, skipped) and slow <= passed_count,
             f"Unexpected workspace coverage: {start[0]} / {summary[0]}")
     passes = junit_passes(report, run[1], count, witnesses)
     skip_lines = [line for line in lines if line.startswith("SKIP ")]
