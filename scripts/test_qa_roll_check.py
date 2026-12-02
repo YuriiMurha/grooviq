@@ -1,6 +1,8 @@
 """Offline lifecycle checks with the real qa-driver.py client and a fake app."""
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,6 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("qa_roll_check", Path(__file__).with_name("qa-roll-check.py"))
 qa = importlib.util.module_from_spec(spec)
@@ -21,17 +22,36 @@ spec.loader.exec_module(qa)
 SEED = {"count": 10000, "revision": 4, "patternId": 0, "generation": 1, "channel": 1, "steps": 256}
 BASELINE = {"windowMs": 4326, "delivered": 0, "intervalsMs": []}
 
+
+def workload_evidence():
+    phases = {name: {"status": "verified", "drawMs": [2.4, 1, 0.3], "forcedDraws": 3,
+                     "intervalsMs": [], "minInstances": 10012, "maxInstances": 10012}
+              for name in ("move", "draw", "resize", "zoom", "scroll")}
+    phases["move"].update(minInstances=10000, maxInstances=10000)
+    phases["draw"]["minInstances"] = 10000
+    phases["move"]["commit"] = {"before": 4, "after": 5, "changed": 1000, "added": 0, "count": 10000}
+    phases["draw"]["commit"] = {"before": 5, "after": 17, "changed": 0, "added": 12, "count": 10012}
+    phases["resize"]["commit"] = {"before": 17, "after": 18, "changed": 200, "added": 0, "count": 10012}
+    phases["zoom"]["viewDelta"] = {"before": 0.1, "after": 0.2}
+    phases["scroll"]["viewDelta"] = {"before": 0, "after": 2000}
+    return {"mode": "timer-work", "baseline": BASELINE.copy(), "seed": SEED, "phases": phases,
+            "canvas": {"renderer": "ANGLE Metal", "context": "webgl2", "dpr": 2,
+                       "cssWidth": 640, "cssHeight": 360, "width": 1280, "height": 720,
+                       "instances": 10000, "endTick": 61440}}
+
 # The launched child owns the socket. It speaks the native driver's response envelope,
 # and can independently refuse shutdown or stop answering probe polls.
 FAKE = r"""
 import json, os, signal, socket, sys
 from pathlib import Path
-home, mode, trace = sys.argv[1:]
+home, mode, trace, measurement = sys.argv[1:]
 home = Path(home)
-if mode in {"owner-on", "owner-unavailable"}:
+measurement = json.loads(measurement)
+owner_on = mode in {"owner-on", "owner-display-changed", "owner-no-silence"}
+if owner_on or mode == "owner-unavailable":
     settings = home / "Library/Application Support/io.github.yuriimurha.grooviq.qa-roll/settings.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps({"highRefresh": mode == "owner-on"}))
+    settings.write_text(json.dumps({"highRefresh": owner_on}))
 with open(trace, "w") as f:
     json.dump({"pid": os.getpid(), "home": str(home)}, f)
 path = home / ".qa-driver"
@@ -46,6 +66,7 @@ with socket.socket(socket.AF_UNIX) as server:
     server.listen()
     seed = {"count": 10000, "revision": 4, "patternId": 0, "generation": 1, "channel": 1, "steps": 256}
     startup_disconnected = False
+    display_checks = 0
     while True:
         conn, _ = server.accept()
         with conn:
@@ -71,11 +92,14 @@ with socket.socket(socket.AF_UNIX) as server:
             elif 'invoke("audio_log")' in script:
                 state = {"state": "armed"}
             elif "return window.__qaRollDisplayCheck;" in script:
-                refresh = {"owner-on": "High refresh rate on: applied", "owner-unavailable":
-                            "High refresh rate is not available: fake WebKit"}.get(mode)
-                state = {"state": "done", "visible": True, "focused": True, "silent": True,
+                display_checks += 1
+                refresh = "High refresh rate on: applied" if owner_on else None
+                if mode == "owner-unavailable":
+                    refresh = "High refresh rate is not available: fake WebKit"
+                refresh_id = 3 if mode == "owner-display-changed" and display_checks > 1 else 2
+                state = {"state": "done", "visible": True, "focused": True, "silent": mode != "owner-no-silence",
                          "screen": {"width": 1512, "height": 982, "dpr": 2},
-                         "refresh": refresh, "refreshEventId": 2 if refresh else None}
+                         "refresh": refresh, "refreshEventId": refresh_id if refresh else None}
             elif "location.reload()" in script:
                 state = {"state": "reloading"}
             elif "document.readyState" in script:
@@ -84,6 +108,8 @@ with socket.socket(socket.AF_UNIX) as server:
                 state = {"state": "seeded", "seed": seed}
             elif mode == "timeout":
                 state = {"state": "running", "stage": "raf-baseline"}
+            elif measurement is not None:
+                state = measurement
             else:
                 state = {"state": "done", "mode": "blocked", "baseline":
                      {"windowMs": 4326, "delivered": 0, "intervalsMs": []},
@@ -100,12 +126,19 @@ class RunnerTests(unittest.TestCase):
         self.report = self.root / "report.json"
         self.trace = self.root / "child.json"
 
-    def run_fake(self, mode, timeout=1.5, *, owner=False, owner_wait=0.25):
+    def run_fake(self, mode, timeout=1.5, *, owner=False, owner_wait=0.25, measurement=None):
+        def finish_fake(child):
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=2)
+
         def launch(home):
-            return subprocess.Popen(
-                [sys.executable, "-c", FAKE, str(home), mode, str(self.trace)],
+            child = subprocess.Popen(
+                [sys.executable, "-c", FAKE, str(home), mode, str(self.trace), json.dumps(measurement)],
                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+            self.addCleanup(finish_fake, child)
+            return child
 
         result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
                         timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
@@ -157,6 +190,16 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(report["cleanup"]["homeRemoved"])
         self.assert_clean()
 
+    def test_unconfirmed_exit_retains_the_private_home(self):
+        with patch.object(qa, "stop", return_value={"exited": False, "homeRemoved": False, "error": "permission denied"}):
+            result, report = self.run_fake("blocked")
+        home = Path(json.loads(self.trace.read_text())["home"])
+        self.assertEqual(result, 1)
+        self.assertEqual(report["status"], "failed")
+        self.assertFalse(report["cleanup"]["homeRemoved"])
+        self.assertEqual(report["cleanup"]["retainedHome"], str(home))
+        self.assertTrue(home.is_dir())
+
     def test_symlink_endpoint_is_never_contacted(self):
         result, report = self.run_fake("unsafe")
         self.assertEqual(result, 1)
@@ -194,6 +237,14 @@ class RunnerTests(unittest.TestCase):
         finally:
             os.close(tty)
             os.close(master)
+
+    def test_qa_launcher_refuses_an_armed_nonterminal(self):
+        env = dict(os.environ, APP=str(self.root / "absent.app"), QA_HOME=str(self.root), TMPDIR="/tmp",
+                   QA_PRESENT="1", QA_AUTOMATION="1", QA_ROLL_HAND_CHECK="1", GROOVIQ_AUDIO="null")
+        result = subprocess.run(["sh", Path(__file__).with_name("qa-app.sh")], stdin=subprocess.DEVNULL,
+                                env=env, text=True, capture_output=True, timeout=2)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("in a terminal", result.stderr)
 
     def test_owner_build_failure_still_publishes_and_does_not_launch(self):
         def prepare():
@@ -238,6 +289,41 @@ class RunnerTests(unittest.TestCase):
                 self.assertRegex(app, args[2])
                 self.assertNotRegex("/tmp/Grooviq QA Roll.app/Contents/MacOS/grooviq", args[2])
 
+    def run_fake_owner_command(self, *, terminal, preflight):
+        output, error = StringIO(), StringIO()
+        output.isatty = lambda: terminal
+        app = self.root / "fake.app"
+        with (patch.object(qa, "SCRIPTS", self.root / "scripts"), patch.object(qa.sys, "platform", "darwin"),
+              patch.object(qa.sys, "stdin", SimpleNamespace(isatty=lambda: terminal)),
+              patch.object(qa, "owner_preflight", side_effect=preflight),
+              patch.object(qa, "source_snapshot", return_value={"sourceSha": "a" * 40}),
+              patch.object(qa, "build_hand_bundle", return_value=app) as build,
+              patch.object(qa, "bundle_identity", return_value=(app, "b" * 64)),
+              patch.object(qa, "launch_qa_app", side_effect=AssertionError("Unexpected launch")) as launch,
+              redirect_stdout(output), redirect_stderr(error)):
+            result = qa.owner_hand_check()
+        launch.assert_not_called()
+        report_path, = self.root.glob("target/qa-roll-hand/reports/hand-*/report.json")
+        return result, json.loads(report_path.read_text()), error.getvalue(), build.call_count
+
+    def test_owner_rechecks_preflight_after_the_build_and_refuses_launch(self):
+        reason = "The installed Grooviq is running"
+        result, report, error, builds = self.run_fake_owner_command(
+            terminal=True, preflight=[None, ValueError(reason)],
+        )
+        self.assertEqual(builds, 1)
+        self.assertEqual(result, 1)
+        self.assertEqual(report["status"], "failed")
+        self.assertIn(reason, report["error"])
+        self.assertIn(reason, error)
+
+    def test_owner_command_refuses_nonterminal_before_build(self):
+        result, report, error, builds = self.run_fake_owner_command(terminal=False, preflight=[])
+        self.assertEqual(builds, 0)
+        self.assertEqual(result, 1)
+        self.assertIn("macOS terminal", report["error"])
+        self.assertIn("macOS terminal", error)
+
     def test_owner_on_still_needs_genuine_frames_and_always_quits(self):
         result, report = self.run_fake("owner-on", owner=True, owner_wait=2)
         self.assertEqual(result, 2)
@@ -258,6 +344,31 @@ class RunnerTests(unittest.TestCase):
                 self.assert_clean()
                 self.report.unlink()
 
+    def test_owner_rejects_a_changed_display_after_valid_timing(self):
+        evidence = workload_evidence()
+        evidence.update(state="done", mode="raf", baseline={"windowMs": 167, "delivered": 21,
+                                                               "intervalsMs": [8.333] * 20},
+                        idle={"intervalsMs": [8.333] * 60, "drawMs": [], "forcedDraws": 0})
+        for phase in evidence["phases"].values():
+            phase.update(forcedDraws=0, intervalsMs=[8.333] * 20)
+        for mode, qualified in (("owner-on", True), ("owner-display-changed", False)):
+            with self.subTest(mode=mode):
+                result, report = self.run_fake(mode, owner=True, owner_wait=2, measurement=evidence)
+                self.assertEqual(result, 0 if qualified else 2)
+                self.assertIs(report["physicalRefreshQualified"], qualified)
+                self.assertEqual(report["status"], "measured" if qualified else "unqualified")
+                if not qualified:
+                    self.assertIn("changed", report["frameBudget"]["reason"])
+                self.assert_clean()
+                self.report.unlink()
+
+    def test_owner_requires_the_apps_null_audio_log(self):
+        result, report = self.run_fake("owner-no-silence", owner=True, owner_wait=2)
+        self.assertEqual(result, 1)
+        self.assertIn("null audio", report["error"])
+        self.assertFalse(self.trace.with_suffix(".json.measure").exists())
+        self.assert_clean()
+
     def test_only_the_qualified_driver_bundle_is_admitted(self):
         app = self.root / "Grooviq.app"
         exe = app / "Contents/MacOS/grooviq"
@@ -276,24 +387,8 @@ class RunnerTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
-    def evidence(self):
-        phases = {name: {"status": "verified", "drawMs": [2.4, 1, 0.3], "forcedDraws": 3,
-                         "intervalsMs": [], "minInstances": 10012, "maxInstances": 10012}
-                  for name in ("move", "draw", "resize", "zoom", "scroll")}
-        phases["move"].update(minInstances=10000, maxInstances=10000)
-        phases["draw"]["minInstances"] = 10000
-        phases["move"]["commit"] = {"before": 4, "after": 5, "changed": 1000, "added": 0, "count": 10000}
-        phases["draw"]["commit"] = {"before": 5, "after": 17, "changed": 0, "added": 12, "count": 10012}
-        phases["resize"]["commit"] = {"before": 17, "after": 18, "changed": 200, "added": 0, "count": 10012}
-        phases["zoom"]["viewDelta"] = {"before": 0.1, "after": 0.2}
-        phases["scroll"]["viewDelta"] = {"before": 0, "after": 2000}
-        return {"mode": "timer-work", "baseline": BASELINE, "seed": SEED, "phases": phases,
-                "canvas": {"renderer": "ANGLE Metal", "context": "webgl2", "dpr": 2,
-                           "cssWidth": 640, "cssHeight": 360, "width": 1280, "height": 720,
-                           "instances": 10000, "endTick": 61440}}
-
     def test_timer_draws_have_cpu_summary_without_frame_interval_budget(self):
-        evidence = self.evidence()
+        evidence = workload_evidence()
         self.assertEqual(qa.summarize(evidence, SEED), "measured")
         self.assertEqual(evidence["phases"]["move"]["drawWallMs"]["max"], 2.4)
         self.assertIsNone(evidence["phases"]["move"]["rafIntervalsMs"])
@@ -309,20 +404,20 @@ class EvidenceTests(unittest.TestCase):
             lambda e: e["phases"].pop("draw"),
         ):
             with self.subTest(change=change):
-                evidence = self.evidence()
+                evidence = workload_evidence()
                 change(evidence)
                 with self.assertRaises(ValueError):
                     qa.summarize(evidence, SEED)
 
     def test_an_explicitly_unsupported_phase_reports_partial(self):
-        evidence = self.evidence()
+        evidence = workload_evidence()
         evidence["phases"]["resize"] = {
             "status": "unsupported", "reason": "No usable edge", "drawMs": [], "intervalsMs": [], "forcedDraws": 0,
         }
         self.assertEqual(qa.summarize(evidence, SEED), "partial")
 
     def test_genuine_hidden_intervals_remain_observations(self):
-        evidence = self.evidence()
+        evidence = workload_evidence()
         evidence.update(mode="raf", baseline={"windowMs": 400, "delivered": 21, "intervalsMs": [16.7] * 20},
                         idle={"drawMs": [], "intervalsMs": [16.7] * 20, "forcedDraws": 0})
         for phase in evidence["phases"].values():
@@ -334,7 +429,7 @@ class EvidenceTests(unittest.TestCase):
             qa.summarize(evidence, SEED)
 
     def test_owner_budget_requires_cadence_all_phases_and_both_limits(self):
-        evidence = self.evidence()
+        evidence = workload_evidence()
         evidence.update(mode="raf", idle={"intervalsMs": [8.333] * 60},
                         screen={"width": 1512, "height": 982, "dpr": 2})
         for phase in evidence["phases"].values():

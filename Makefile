@@ -255,6 +255,8 @@ qa-roll-hand-check: ## Owner only: check native piano roll pacing on ProMotion a
 qa-roll-hand-build: ui-install
 	npm --prefix $(UI) run tauri build -- --bundles app --features qa-driver --config '{"identifier":"io.github.yuriimurha.grooviq.qa-roll","productName":"Grooviq QA Roll"}'
 
+check: test-qa-roll
+
 test-qa-roll: ## Check the roll probe and runner offline
 	node --check scripts/qa-roll-probe.js
 	python3 -B -m unittest discover -s scripts -p test_qa_roll_check.py -v
