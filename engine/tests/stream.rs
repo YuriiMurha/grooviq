@@ -22,6 +22,7 @@ fn sample() -> LiveSnapshot {
         guard_hits: 3,
         output_latency_frames: 7_680,
         position_ticks: 0x0102_0304_0506_0708,
+        applied_seek_id: 0,
     }
 }
 
@@ -59,18 +60,16 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 #[test]
 fn live_v2_layout_matches_fixture() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/live-v2.bin");
-    let encoded = encode_live(&sample());
-    if std::env::var_os("FIXTURE_UPDATE").is_some() {
-        std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
-        std::fs::write(path, encoded).unwrap();
-    }
-    let fixture = std::fs::read(path).expect("fixture (create it with FIXTURE_UPDATE=1)");
-    assert_eq!(LIVE_LEN, 40);
-    assert_eq!(LIVE_VERSION, 2);
-    assert_eq!(fixture.len(), LIVE_LEN);
-    assert_eq!(encoded.as_slice(), fixture.as_slice());
-    assert_eq!(&fixture[32..40], 0x0102_0304_0506_0708u64.to_le_bytes());
+    let fixture = std::fs::read(path).expect("shared v2 fixture");
+    assert_eq!(fixture.len(), 40);
     assert_eq!(decode_live(&fixture), Some(sample()));
+    let encoded = encode_live(&sample());
+    assert_eq!(LIVE_LEN, 48);
+    assert_eq!(LIVE_VERSION, 3);
+    assert_eq!(&encoded[1..40], &fixture[1..40]);
+    assert_eq!(&encoded[40..48], [0; 8]);
+    assert_eq!(decode_live(&encoded), Some(sample()));
+    assert_eq!(decode_live(&encoded[..40]), None);
     // An unknown version, and a v1 frame, are refused.
     assert_eq!(decode_live(&[3; 40]), None);
     let mut v1 = fixture.clone();
@@ -508,9 +507,11 @@ fn flags_and_wide_counters_round_trip() {
     assert_eq!(decode_live(&b), Some(wide));
     let far = LiveSnapshot {
         position_ticks: u64::MAX - 1,
+        applied_seek_id: u64::MAX,
         ..sample()
     };
     let b = encode_live(&far);
     assert_eq!(&b[32..40], (u64::MAX - 1).to_le_bytes());
+    assert_eq!(&b[40..48], u64::MAX.to_le_bytes());
     assert_eq!(decode_live(&b), Some(far));
 }

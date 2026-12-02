@@ -104,6 +104,7 @@ pub struct AudioProcessor {
     /// Play state and tempo. Owned here, not by the graph, so it survives graph swaps, as do
     /// the recording tap and the metronome.
     transport: TransportClock,
+    applied_seek_id: u64,
     recorder: Recorder,
     metronome: Metronome,
     successful_blocks: u32,
@@ -153,6 +154,7 @@ impl AudioProcessor {
             host_revision: 0,
             host_last: None,
             transport,
+            applied_seek_id: 0,
             recorder: Recorder::new(recorded),
             metronome: Metronome::new(sample_rate, time_signature),
             successful_blocks: 0,
@@ -457,6 +459,7 @@ impl AudioProcessor {
         self.live.publish_transport(
             self.transport.playing(),
             self.graph.position(self.transport.position_ticks(start)),
+            self.applied_seek_id,
         );
         #[cfg(feature = "profiling")]
         if let (Some(profile), Some(start)) = (&mut self.profile, profile_start) {
@@ -688,6 +691,7 @@ impl AudioProcessor {
                     due,
                     cmd,
                     mode_changed,
+                    seek_id,
                 } => match cmd {
                     Command::Note {
                         key,
@@ -764,6 +768,9 @@ impl AudioProcessor {
                     Command::Seek { tick } => {
                         self.with_graph(Graph::transport_stopped);
                         self.transport.seek(start, tick);
+                        if let Some(id) = seek_id {
+                            self.applied_seek_id = id.get();
+                        }
                     }
                     Command::SetPlaybackMode { mode } => {
                         if mode_changed {
@@ -949,6 +956,7 @@ impl AudioProcessor {
             self.transport.playing(),
             self.graph
                 .position(self.transport.position_ticks(self.clock)),
+            self.applied_seek_id,
         );
         self.commands.slots() < before
     }
@@ -965,6 +973,7 @@ impl AudioProcessor {
             self.transport.playing(),
             self.graph
                 .position(self.transport.position_ticks(self.clock)),
+            self.applied_seek_id,
         );
     }
 
@@ -1221,6 +1230,7 @@ mod tests {
             due: 0,
             cmd,
             mode_changed: matches!(cmd, Command::SetPlaybackMode { .. }),
+            seek_id: None,
         }
     }
 
@@ -2344,6 +2354,7 @@ mod tests {
                 id: NoteId(1),
             },
             mode_changed: false,
+            seek_id: None,
         };
         let kept = crate::command::rebuilt_queue(vec![note(5), note(7), Msg::Sources(t)]);
         assert_eq!(kept.len(), 2, "the removed channel's earlier note is cut");
@@ -2358,6 +2369,45 @@ mod tests {
             }
         ));
         assert!(matches!(kept[1], Msg::TimelineRebuilt { bpm: 90.0, .. }));
+    }
+
+    #[test]
+    fn seek_receipt_waits_behind_deferred_mix_or_sources() {
+        for preceding in [
+            install(0, 0, 1),
+            Msg::Sources(sources(0, 0, vec![], vec![1])),
+        ] {
+            let (mut p, mut commands, mut trash) = processor();
+            let mut out = [0.0; BLOCK * 2];
+            for _ in 0..2 {
+                assert!(
+                    commands
+                        .push(Msg::ReplaceGraph(Box::new(Graph::new(SR, 0))))
+                        .is_ok()
+                );
+            }
+            assert!(commands.push(preceding).is_ok());
+            assert!(
+                commands
+                    .push(Msg::Command {
+                        due: 0,
+                        cmd: Command::Seek { tick: 100 },
+                        mode_changed: false,
+                        seek_id: std::num::NonZeroU64::new(1),
+                    })
+                    .is_ok()
+            );
+            p.process(&mut out, 2);
+            let before = p.live.snapshot();
+            assert_eq!(commands.slots(), QUEUE_CAPACITY - 2);
+            assert_eq!((before.applied_seek_id, before.position_ticks), (0, 0));
+
+            assert!(trash.pop().is_ok());
+            p.process(&mut out, 2);
+            let after = p.live.snapshot();
+            assert_eq!(commands.slots(), QUEUE_CAPACITY);
+            assert_eq!((after.applied_seek_id, after.position_ticks), (1, 100));
+        }
     }
 
     #[test]

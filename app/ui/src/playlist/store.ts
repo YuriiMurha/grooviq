@@ -1,5 +1,5 @@
 import { IPC_LIMITS } from "../api/generated/contract";
-import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementStamp } from "../api/arrangement";
+import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementSeekReply, ArrangementStamp } from "../api/arrangement";
 import type { ProjectView } from "../api/project";
 import type { PatternReply, PatternsView } from "../api/patterns";
 import type { ProjectStamp } from "../project/context";
@@ -41,7 +41,7 @@ export type PlaylistAdapter = Readonly<{
   importAudio: (stamp: ArrangementStamp, input: AudioImportInput, ticket: number) => Promise<ArrangementReply>;
   relinkAudio: (stamp: ArrangementStamp, asset: number, path: string, ticket: number) => Promise<ArrangementReply>;
   cancelAudio: (ticket: number) => Promise<boolean>;
-  seek: (stamp: ArrangementStamp, tick: number) => Promise<ArrangementReply>;
+  seek: (stamp: ArrangementStamp, tick: number) => Promise<ArrangementSeekReply>;
   readProject: () => Promise<ProjectView>;
   publishProject: (view: ProjectView, origin: ProjectStamp) => boolean;
   changed: (state: PlaylistState) => void;
@@ -313,7 +313,7 @@ export class PlaylistController {
     }
   };
 
-  seek = async (expected: ArrangementStamp, tick: number): Promise<void> => {
+  seek = async (expected: ArrangementStamp, tick: number): Promise<bigint | undefined> => {
     const blocked = () => this.adapter.blocked() || this.adapter.seekBlocked();
     if (this.value.busy || this.mediaFlight || this.value.requiresRefresh || blocked()) return;
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return;
@@ -324,17 +324,23 @@ export class PlaylistController {
       !!this.value.snapshot && stampEquals(captured, this.value.snapshot);
     if (!current()) return;
     try {
-      await this.adapter.enqueueRead(async () => {
+      return await this.adapter.enqueueRead(async () => {
         if (!current() || blocked()) return;
         const reply = await this.adapter.seek(captured, tick);
         if (!current()) return;
-        requireStamp(reply);
         if (reply.status === "refused") {
           this.set({ ...this.value, message: reply.message ?? "Seek refused" });
           return;
         }
-        if (reply.status !== "applied" || !stampEquals(reply, captured) || reply.changed) throw new Error("Invalid native seek acknowledgement");
+        requireStamp(reply);
+        if (reply.status !== "admitted" || !stampEquals(reply, captured) ||
+          typeof reply.seekId !== "string" || !/^[1-9][0-9]{0,19}$/.test(reply.seekId)) {
+          throw new Error("Invalid native seek acknowledgement");
+        }
+        const id = BigInt(reply.seekId);
+        if (id > 0xffff_ffff_ffff_ffffn) throw new Error("Invalid native seek acknowledgement");
         this.set({ ...this.value, message: null });
+        return id;
       });
     } catch (error) {
       if (current()) this.set({ ...this.value, message: messageOf(error) });

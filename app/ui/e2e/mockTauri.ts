@@ -1102,6 +1102,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     return view();
   };
   const openProject = (p: Project, path: string | null, unsaved: boolean): OpenReport => {
+    applySeeks();
     stopTransport();
     // Like Controller::load_state, replacing the graph cuts live notes without sending offs.
     s.live.clear();
@@ -1173,15 +1174,31 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.transport = { playing: false, startMs: 0, startTicks: 0, held: null };
   };
 
-  // --- The live stream: a fake WebSocket that sends v2 frames at 60 Hz. ---
+  let seekApplicationHeld = false;
+  let admittedSeekId = 0n;
+  let appliedSeekId = 0n;
+  // Only the last seek in a block affects the published position and ID.
+  let queuedSeek: { tick: number; id: bigint } | null = null;
+  const applySeeks = () => {
+    if (!queuedSeek) return;
+    const { tick, id } = queuedSeek;
+    queuedSeek = null;
+    s.transport.startTicks = tick;
+    s.transport.startMs = performance.now();
+    if (s.transport.held !== null) s.transport.held = tick;
+    appliedSeekId = id;
+    return id.toString();
+  };
+
+  // --- The live stream: a fake WebSocket that sends v3 frames at 60 Hz. ---
   const LIVE_PORT = 47999;
   let synthObservation: number[] | null = null;
   type SynthMotionSnapshot = { ampStage: number; filterStage: number; lfoPhase: number; ampLevel: number; filterLevel: number; lfoValue: number; voices: number; frames?: number };
   let synthMotion: SynthMotionSnapshot | null = null;
   const encodeLive = () => {
-    const buf = new ArrayBuffer(40);
+    const buf = new ArrayBuffer(48);
     const v = new DataView(buf);
-    v.setUint8(0, 2);
+    v.setUint8(0, 3);
     const sounding = s.tone || (s.transport.playing && s.project.channels.length > 0);
     v.setUint8(1, (s.transport.playing ? 1 : 0) | (s.tone ? 2 : 0));
     const level = sounding ? 0.5 : 0;
@@ -1190,6 +1207,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     v.setBigUint64(12, BigInt(Math.floor(performance.now() * 48)), true);
     v.setUint32(28, 0, true);
     v.setBigUint64(32, BigInt(ticksNow()), true);
+    v.setBigUint64(40, appliedSeekId, true);
     return buf;
   };
   const RealWebSocket = window.WebSocket;
@@ -2270,10 +2288,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (loop?.enabled) tick = Math.max(loop.startTick, Math.min(loop.endTick - 1, tick));
       const end = Math.max(0, ...(arrangement?.clips ?? []).map(c => c.startTick + (c.content.type === "pattern" ? c.content.lengthTicks : 0)));
       if (tick > end) throw "Seek outside Song extent";
-      s.transport.startTicks = tick; s.transport.startMs = performance.now();
-      if (s.transport.held !== null) s.transport.held = tick;
-      return { status: "applied", generation: s.generation, revision: arrangementRevision, changed: false, request: null, createdIds: [], reload: false, message: null, warnings: [] };
-    } catch (error) { return { status: "refused", generation: s.generation, revision: arrangementRevision, changed: false, request: null, createdIds: [], reload: true, message: String(error), warnings: [] }; }
+      admittedSeekId += 1n;
+      queuedSeek = { tick, id: admittedSeekId };
+      if (!seekApplicationHeld) applySeeks();
+      return { status: "admitted", generation: s.generation, revision: arrangementRevision, seekId: admittedSeekId.toString() };
+    } catch (error) { return { status: "refused", message: String(error) }; }
   };
   const nativeArrangementOnly = () => { throw "Arrangement/media commands are not simulated by this browser fixture; use native offline acceptance."; };
   const nativeMixerOnly = () => { throw "Mixer commands require a generated mixer fixture or native offline acceptance."; };
@@ -2923,7 +2942,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     holds.set(command, { promise, release });
   }
   const replyHolds = new Map<string, { promise: Promise<void>; release: () => void }>();
-  const replyHoldCommands = new Set(["pattern_list", "pattern_edit", "arrangement_view", "arrangement_mode", "arrangement_history", "arrangement_edit"]);
+  const replyHoldCommands = new Set(["pattern_list", "pattern_edit", "arrangement_view", "arrangement_mode", "arrangement_history", "arrangement_edit", "arrangement_seek"]);
   const refusals = new Map<string, string>();
   const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
     calls.push({ cmd, args: clone(args ?? {}), at: performance.now() });
@@ -3041,13 +3060,16 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     },
     /** Delivers one frame now that says `playing` whatever the transport does: a frame the
      * engine rendered earlier and the stream delivers late. */
-    injectLive: (playing: boolean) => {
+    injectLive: (playing: boolean, seekId?: string) => {
       const data = encodeLive();
       const v = new DataView(data);
       v.setUint8(1, (v.getUint8(1) & ~1) | (playing ? 1 : 0));
+      if (seekId !== undefined) v.setBigUint64(40, BigInt(seekId), true);
       for (const socket of sockets) socket.onmessage?.(new MessageEvent("message", { data }));
       return sockets.size;
     },
+    holdSeekApplication: () => { seekApplicationHeld = true; },
+    applySeeks,
     /** The next call of `cmd` fails with `error`, as when the engine's queue is full. */
     refuseNext: (cmd: string, error: string) => {
       refusals.set(cmd, error);

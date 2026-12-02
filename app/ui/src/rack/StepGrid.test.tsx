@@ -281,6 +281,7 @@ describe("StepGrid", () => {
       guardHits: 0,
       outputLatencyFrames: latency,
       positionTicks: BigInt(ticks),
+      appliedSeekId: 0n,
     });
     const { rec, startPlayback } = setup(project([KICK]), { latest });
     await grid();

@@ -25,7 +25,7 @@ function setup() {
     driver, requests,
     advance: (ms: number) => { time += ms; },
     publish(frames: bigint, peak: [number, number], receivedAt = time) {
-      latest = { frames, receivedAt, peak, playing: false, tone: false, faults: 0, guardHits: 0, outputLatencyFrames: 0, positionTicks: 0n };
+      latest = { frames, receivedAt, peak, playing: false, tone: false, faults: 0, guardHits: 0, outputLatencyFrames: 0, positionTicks: 0n, appliedSeekId: 0n };
     },
     open() {
       driver.start(() => { liveReads++; return latest; });

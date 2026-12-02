@@ -3,6 +3,7 @@ import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
+import { latestAppliedSeekId } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
 import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
 import { invoke } from "@tauri-apps/api/core";
@@ -91,6 +92,7 @@ export function App() {
   const [latencyFrames, setLatencyFrames] = useState<number | null>(null);
   const latest = useRef<LiveFrame | null>(null);
   const rulerPosition = useRef<number | null>(null);
+  const rulerLive = useRef({ appliedSeekId: 0n });
   const [meterHistory] = useState(() => new MeterHistory());
   const meterContext = useRef<MeterContext>({});
   const outputRequest = useRef(0);
@@ -130,7 +132,11 @@ export function App() {
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
   const { invalidateWaveforms } = playlist;
-  useEffect(() => onProjectReplacing(() => { rulerPosition.current = null; }), []);
+  const resetRulerLive = useCallback(() => {
+    rulerPosition.current = null;
+    rulerLive.current = { appliedSeekId: 0n };
+  }, []);
+  useEffect(() => onProjectReplacing(resetRulerLive), [resetRulerLive]);
 
   // A project that is replaced must not go on playing, nor keep notes held on its channels.
   const stopIfPlaying = useCallback(async () => {
@@ -379,7 +385,11 @@ export function App() {
           meterHistory.push(frame, meterContext.current, performance.now());
           const before = latest.current;
           latest.current = frame;
-          if (!isProjectReplacementPending()) rulerPosition.current = Number(frame.positionTicks);
+          if (!isProjectReplacementPending()) {
+            rulerPosition.current = Number(frame.positionTicks);
+            const live = rulerLive.current;
+            live.appliedSeekId = latestAppliedSeekId(live.appliedSeekId, frame.appliedSeekId);
+          }
           if (before?.tone !== frame.tone) setTone(frame.tone);
           const believed = playGuard.current.believe(frame.playing);
           if (frame.playing) {
@@ -401,7 +411,7 @@ export function App() {
           }
         }, { onConnectionChange: () => {
           meterHistory.reset();
-          rulerPosition.current = null;
+          resetRulerLive();
         } });
       },
       (e: unknown) => toast(`Live meters are off: ${String(e)}`, true),
@@ -410,7 +420,7 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
@@ -517,7 +527,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} model={playlist} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} rulerLive={rulerLive} model={playlist} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
