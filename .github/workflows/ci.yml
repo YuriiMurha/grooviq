@@ -88,6 +88,9 @@ jobs:
       # `tauri-build` needs the built UI (`frontendDist`) to compile the app crate.
       - uses: ./.github/actions/setup-ui-node
         id: ui_node
+      - name: macOS Rust batch receipt policy tests
+        if: runner.os == 'macOS'
+        run: make ci-mac-rust-shadow-test
       - name: Observe macOS Rust batch receipt
         if: >-
           ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'push' &&
@@ -232,8 +235,6 @@ jobs:
       - run: npm test -- --run
       - name: CI path selection tests
         run: node --test ../../scripts/ci-paths.test.cjs
-      - name: macOS Rust batch receipt policy tests
-        run: make -C ../.. ci-mac-rust-shadow-test
       - name: E2e browser accounting safety tests
         run: node --test ../../scripts/e2e-browser-results.test.mjs
       - name: E2e diagnostic safety tests

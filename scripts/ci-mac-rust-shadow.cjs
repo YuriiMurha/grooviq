@@ -13,6 +13,7 @@ const MAX_ATTEMPT = 4;
 const MAX_MEMBERS = 4;
 const MAX_JOBS = 30;
 const MAX_READS = 24;
+const READ_LIMIT = new Error("read limit");
 const LOOKBACK_MS = 6 * 60 * 60 * 1000;
 const REQUIRED_STEPS = [
   "Set up job", "Run actions/checkout@v5", "Key the Rust cache on the root manifest",
@@ -25,6 +26,14 @@ const isId = (value) => Number.isSafeInteger(value) && value > 0;
 const time = (value) => typeof value === "string" ? Date.parse(value) : NaN;
 const success = (item) => item?.status === "completed" && item.conclusion === "success";
 const wouldRun = (reason) => ({ decision: "would-run", reason });
+
+function limitEvidenceReads(get) {
+  let reads = 0;
+  return path => {
+    if (++reads > MAX_READS) throw READ_LIMIT;
+    return get(path);
+  };
+}
 
 function cacheReason(cache, value) {
   if (value === "true") return null;
@@ -160,12 +169,7 @@ async function decideMacRustShadow(input) {
   const cacheMiss = cacheReason("rust", input.rustCacheHit) ?? cacheReason("npm", input.npmCacheHit);
   if (cacheMiss) return wouldRun(cacheMiss);
 
-  let reads = 0;
-  const readLimit = new Error("read limit");
-  const get = (path) => {
-    if (++reads > MAX_READS) throw readLimit;
-    return input.get(path);
-  };
+  const get = limitEvidenceReads(input.get);
 
   try {
     const [mainRun, main] = await Promise.all([get(`actions/runs/${runId}`), get(`git/commits/${sha}`)]);
@@ -238,7 +242,7 @@ async function decideMacRustShadow(input) {
       executionAttempt: execution, tree: checkoutTree,
     };
   } catch (error) {
-    return wouldRun(error === readLimit ? "evidence-read-limit" : "evidence-unavailable");
+    return wouldRun(error === READ_LIMIT ? "evidence-read-limit" : "evidence-unavailable");
   }
 }
 
@@ -296,4 +300,4 @@ async function observe() {
 }
 
 if (require.main === module) void observe();
-module.exports = { decideMacRustShadow, formatShadowReport };
+module.exports = { decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS };

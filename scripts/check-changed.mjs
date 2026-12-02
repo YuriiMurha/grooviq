@@ -192,7 +192,7 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
   step("optional Rust policy tests", "make", ["optional-rust-policy-test"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/ci-mac-rust-shadow.cjs", "scripts/ci-mac-rust-shadow.test.cjs",
-    ".github/actions/setup-ui-node/action.yml"].includes(path)))
+    ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml"].includes(path)))
   step("macOS Rust batch receipt policy tests", "make", ["ci-mac-rust-shadow-test"]);
 const uiDir = join(root, "app", "ui");
 const needsUi = ui || workspace || rustCrates.has("grooviq-app");

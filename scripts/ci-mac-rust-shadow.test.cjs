@@ -1,6 +1,9 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { join } = require("node:path");
 const test = require("node:test");
-const { decideMacRustShadow, formatShadowReport } = require("./ci-mac-rust-shadow.cjs");
+const { decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
+  require("./ci-mac-rust-shadow.cjs");
 
 const repo = 1459356589;
 const base = "1".repeat(40);
@@ -98,22 +101,45 @@ function fixture() {
   };
 }
 
-function withRerun(f, carried = false) {
+function withRerun(f, carried = false, attempt = 2) {
   const earlier = { ...f.run, status: "completed", conclusion: "failure" };
   const earlierJob = { ...f.job };
   f.attempts[1] = earlier;
   if (!carried) earlierJob.conclusion = "cancelled";
   f.jobs[1] = { total_count: 1, jobs: [earlierJob] };
-  Object.assign(f.run, { run_attempt: 2, updated_at: at("12:22:00") });
-  f.attempts[2] = { ...f.run, created_at: at("12:15:01"), run_started_at: at("12:15:00") };
-  Object.assign(f.job, { id: 32, run_attempt: 2 });
+  Object.assign(f.run, { run_attempt: attempt, updated_at: at("12:22:00") });
+  f.attempts[attempt] = { ...f.run, created_at: at("12:15:01"), run_started_at: at("12:15:00") };
+  Object.assign(f.job, { id: 32, run_attempt: attempt });
   if (!carried) Object.assign(f.job, { started_at: at("12:16:00"), completed_at: at("12:21:00") });
-  f.jobs[2] = { total_count: 1, jobs: [f.job] };
+  f.jobs[attempt] = { total_count: 1, jobs: [f.job] };
 }
 
 const wouldRun = (reason) => ({ decision: "would-run", reason });
 const receipt = (attempt, jobId, executionAttempt = attempt) => ({
   decision: "would-skip", runId: 12, attempt, jobId, executionAttempt, tree,
+});
+
+test("the receipt's ordered step names agree with ci.yml", () => {
+  const workflow = join(__dirname, "../.github/workflows/ci.yml");
+  const steps = JSON.parse(execFileSync("ruby", ["-rjson", "-rpsych", "-e",
+    "puts JSON.generate(Psych.safe_load(File.read(ARGV[0]), aliases: true).fetch('jobs').fetch('rust-macos').fetch('steps'))",
+    workflow], { encoding: "utf8", timeout: 5000 }));
+  const names = ["Set up job", ...steps.map(step => step.name ?? `Run ${step.uses ?? step.run.split("\n")[0]}`),
+    "Complete job"];
+  let previous = -1;
+  for (const step of REQUIRED_STEPS) {
+    const index = names.indexOf(step);
+    assert.ok(index > previous && names.lastIndexOf(step) === index, `Missing, duplicate or reordered CI step: ${step}`);
+    previous = index;
+  }
+});
+
+test("stops issuing API reads when the evidence budget is exhausted", () => {
+  let requests = 0;
+  const read = limitEvidenceReads(path => { requests++; return path; });
+  for (let i = 0; i < 24; i++) assert.equal(read("actions/runs/12"), "actions/runs/12");
+  assert.throws(() => read("actions/runs/12"), /read limit/);
+  assert.equal(requests, 24);
 });
 
 test("keeps the structured receipt and links its effective GitHub run attempt and job", async () => {
@@ -151,6 +177,16 @@ test("accepts carried execution only when a prior attempt proves the same succes
   withRerun(f, true);
   assert.deepEqual(await decideMacRustShadow(f.input), receipt(2, 32, 1));
   f.jobs[1].jobs[0].runner_id++;
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
+});
+
+test("rejects a carried job whose step receipts changed", async () => {
+  const f = fixture();
+  withRerun(f, true);
+  const earlier = f.jobs[1].jobs[0];
+  earlier.steps = structuredClone(earlier.steps);
+  earlier.steps[0].completed_at = at("12:01:03");
+  f.job.steps[0].completed_at = at("12:01:04");
   assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
 });
 
@@ -226,10 +262,13 @@ for (const [name, change] of [
   ["missing", f => { f.jobs[1].jobs = []; f.jobs[1].total_count = 0; }],
   ["not acquired", f => { f.job.runner_id = 0; }],
   ["wrong runner", f => { f.job.labels = ["self-hosted", "macos-latest"]; }],
+  ["wrong runner group", f => { f.job.runner_group_name = "Different runner group"; }],
   ["wrong run", f => { f.job.run_id = 13; }],
+  ["wrong checkout head", f => { f.job.head_sha = first; }],
   ["old job", f => { f.job.run_attempt = 0; }],
   ["missing toolchain setup", f => { f.job.steps.splice(3, 1); }],
   ["skipped Rust cache setup", f => { f.job.steps[4].conclusion = "skipped"; }],
+  ["wrong step order", f => { f.job.steps[4].number = f.job.steps[3].number; }],
   ["duplicate", f => { f.jobs[1].jobs.push({ ...f.job, id: 99 }); f.jobs[1].total_count++; }],
   ["truncated page", f => { f.jobs[1].total_count++; }],
   ["latest job mismatch", f => { f.currentJobs.jobs = [{ ...f.job, id: 77 }]; }],
@@ -244,7 +283,6 @@ for (const [name, change] of [
 test("rejects old or unrelated attempts, even if an earlier job passed", async () => {
   for (const change of [
     f => { f.run.status = "in_progress"; f.run.conclusion = null; },
-    f => { f.run.run_attempt = 5; },
     f => { f.run.updated_at = at("12:31:04"); },
     f => { f.attempts[2].updated_at = at("12:30:15"); },
     f => { f.attempts[2].updated_at = at("12:30:15"); f.run.updated_at = at("12:30:15"); },
@@ -258,6 +296,12 @@ test("rejects old or unrelated attempts, even if an earlier job passed", async (
     change(f);
     assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("landing-attempt-unproven"));
   }
+});
+
+test("rejects an otherwise successful attempt beyond the supported range", async () => {
+  const f = fixture();
+  withRerun(f, false, 5);
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("landing-attempt-unproven"));
 });
 
 test("a newer push on the batch ref supersedes the candidate before main", async () => {
@@ -274,15 +318,36 @@ test("two push receipts for the same synthetic commit are ambiguous", async () =
   assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("batch-superseded-or-ambiguous"));
 });
 
+test("two distinct batch heads created in the same second are ambiguous", async () => {
+  const f = fixture();
+  f.runs.workflow_runs.push({ ...f.run, id: 13, head_sha: first });
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("batch-superseded-or-ambiguous"));
+});
+
+test("an incomplete exact-head query cannot hide a second push receipt", async () => {
+  const { input, run } = fixture();
+  const get = input.get;
+  input.get = path => path.includes("head_sha=") ? { total_count: 2, workflow_runs: [run] } : get(path);
+  assert.deepEqual(await decideMacRustShadow(input), wouldRun("batch-superseded-or-ambiguous"));
+});
+
 test("rejects partial, manual/unproven and divergent train compositions", async () => {
   for (const change of [
     f => { f.batchCommit.message = f.batchCommit.message.split("\n").slice(0, -1).join("\n"); },
     f => { f.batchCommit.message = "ordinary commit"; },
     f => { f.firstSynthetic.tree.sha = otherTree; },
+    f => { f.firstSynthetic.message = "Train squash of #62"; },
+    f => { f.firstSynthetic.parents = [{ sha: first }]; },
     f => { f.firstPr.head.sha = approvedLast; },
+    f => { f.firstPr.head.repo = { id: 555 }; },
+    f => { f.firstPr.base.ref = "other-branch"; },
     f => { f.lastPr.merge_commit_sha = first; },
     f => { f.lastPr.merged_by.id = 502; },
     f => { f.firstCommit.verification.verified = false; },
+    f => { f.firstCommit.verification.reason = "unknown_key"; },
+    f => { f.firstCommit.committer.email = "signer@example.invalid"; },
+    f => { f.firstPr.merged_at = at("12:31:01"); },
+    f => { f.lastPr.merged_at = at("12:30:59"); },
   ]) {
     const f = fixture();
     change(f);
