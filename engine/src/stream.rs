@@ -649,7 +649,7 @@ mod tests {
                 }
             };
             // Exercise the production frame write path without waiting minutes for
-            // Frames at 60 Hz to fill the OS buffers. The peer stays open.
+            // frames at 60 Hz to fill the OS buffers. The peer stays open.
             let start = Instant::now();
             let mut sent = 0;
             while start.elapsed() < Duration::from_secs(4) && sent < 1_000_000 {
@@ -696,7 +696,7 @@ mod tests {
                 .headers_mut()
                 .insert("origin", origin.parse().unwrap());
             let (mut client, _) = tungstenite::connect(request).unwrap();
-            assert_eq!(client.read().unwrap().into_data().len(), 40);
+            assert_eq!(client.read().unwrap().into_data().len(), crate::LIVE_LEN);
             drop(client);
         }
         for origin in ["null", "http://127.0.0.1:1421", "tauri://localhost.evil"] {
