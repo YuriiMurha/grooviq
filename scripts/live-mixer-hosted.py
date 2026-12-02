@@ -28,6 +28,8 @@ TARGETS = {
 }
 RUST = "1.100.0"
 ORDER = [(0, "serial"), (0, "pool"), (1, "pool"), (1, "serial")]
+DESTINATION_LEVELS = [[1, 2, 3], [4], [0]]
+JOBS_PER_BLOCK = sum(map(len, DESTINATION_LEVELS))
 WARM, MEASURED = 128, 768
 CALLBACKS = WARM + MEASURED
 BLOCKS = CALLBACKS * 2
@@ -662,6 +664,7 @@ def check_run(record, manifest, os_name, arch):
         "engine_block_frames": 64, "sampler_channels": 16, "warmup_callbacks": WARM,
         "measured_callbacks": MEASURED, "pairs": 2, "period_ns_numerator": PERIOD_NUM,
         "period_ns_denominator": RATE, "kit_sha256": manifest["kit_sha256"],
+        "destination_levels": DESTINATION_LEVELS,
         "pool_worker_policy": "production default; worker priority requested at startup",
     }
     require(all(record.get(k) == v for k, v in expected.items()), "wrong paced workload metadata")
@@ -698,24 +701,37 @@ def trace_rows(record, batches, stderr):
                     f"{slug} did not record two successful worker priority handshakes")
         block_rows = []
         for i, values in enumerate(rows[batch_id * BLOCKS:(batch_id + 1) * BLOCKS]):
-            require(len(values) == len(COLUMNS) and all(type(n) is int and 0 <= n <= 5 for n in values),
+            require(len(values) == len(COLUMNS) and all(type(n) is int and 0 <= n <= JOBS_PER_BLOCK for n in values),
                     f"invalid trace counters in {slug} block {i}")
             row = dict(zip(COLUMNS, values))
             seen = "setup_error" not in batch
             require(row["seen"] == int(seen), f"missing or repeated engine block {slug} {i}")
             require((seen and mode == "pool") or sum(values[1:]) == 0, f"out-of-regime worker data in {slug} {i}")
             outcomes = sum(row[name] for name in ("complete", "faulted", "recovered", "inactive"))
-            require(outcomes <= 1 and (row["faulted"] or row["refused_jobs"] == 0),
+            require(outcomes <= 1,
                     f"contradictory scheduler outcomes in {slug} {i}")
             for slot in (1, 2):
+                # Only the three-wide first level makes offers. It reserves one job
+                # for inline execution and can offer at most one to each worker.
+                require(row[f"offer_{slot}"] <= 1, f"repeated offer in {slug} {i} slot {slot}")
                 require(row[f"offer_{slot}"] == sum(row[f"{kind}_{slot}"] for kind in ("claim", "early", "timeout"))
                         and row[f"claim_{slot}"] == row[f"return_{slot}"],
                         f"unaccounted mailbox transitions after shutdown in {slug} {i} slot {slot}")
+            offers = row["offer_1"] + row["offer_2"]
             returns = row["return_1"] + row["return_2"]
-            require(row["offer_1"] + row["offer_2"] <= 2
-                    and row["late_claims"] <= returns and row["inline"] + returns <= 5
-                    and (not row["complete"] or row["inline"] + returns == 5)
-                    and (outcomes or sum(values[1:]) == 0),
+            inline, late, refused = row["inline"], row["late_claims"], row["refused_jobs"]
+            if row["complete"]:
+                accounted = late == refused == 0 and inline + returns == JOBS_PER_BLOCK
+            elif row["faulted"] and late:
+                # A late job returns on its original row, but also appears in the
+                # refusal report alongside its blocked successors (at least Master).
+                accounted = late <= returns and late < refused and inline + returns + refused - late == JOBS_PER_BLOCK
+            elif row["faulted"]:
+                # The scheduler refuses all jobs if a claim from an older block is still held.
+                accounted = offers == inline == 0 and refused == JOBS_PER_BLOCK
+            else:
+                accounted = offers == inline == late == refused == 0
+            require(accounted and offers - returns <= inline,
                     f"unaccounted scheduled jobs in {slug} {i}")
             block_rows.append(row)
 
