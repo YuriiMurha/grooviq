@@ -441,10 +441,10 @@ impl MixInstall {
             .is_none()
             .then(|| reroute_site(old, new, &self.changes))
             .flatten();
-        let terminal = (removal.is_none() && route.is_none())
-            .then(|| terminal_latency_site(old, new, &self.changes))
+        let latency = (removal.is_none() && route.is_none())
+            .then(|| insert_latency_site(old, new, &self.changes))
             .flatten();
-        if (removal.is_none() && route.is_none() && terminal.is_none()) || !scope_unchanged() {
+        if (removal.is_none() && route.is_none() && latency.is_none()) || !scope_unchanged() {
             return Ok(());
         }
         let (kind, charge) = if let Some(site) = removal {
@@ -473,7 +473,7 @@ impl MixInstall {
                 return Ok(());
             };
             (TransitionKind::Reroute(route), charge)
-        } else if let Some((site, adding)) = terminal {
+        } else if let Some((site, adding)) = latency {
             if adding
                 && self
                     .live
@@ -520,7 +520,7 @@ fn reserve_transition(
     })
 }
 
-fn terminal_latency_site(
+fn insert_latency_site(
     old: &MixSetup,
     new: &MixSetup,
     changes: &MixChanges,
@@ -574,18 +574,25 @@ fn terminal_latency_site(
         if a.inserts == b.inserts {
             continue;
         }
-        let (terminal, prefix) = a.inserts.split_last()?;
+        let offset = a
+            .inserts
+            .iter()
+            .zip(&b.inserts)
+            .take_while(|(a, b)| a == b)
+            .count();
         if site.is_some()
             || a.output != Some(MASTER)
-            || prefix != b.inserts
-            || terminal.latency_frames == 0
+            || a.inserts.len() != b.inserts.len() + 1
+            || b.inserts.len() - offset > 1
+            || a.inserts[offset + 1..] != b.inserts[offset..]
+            || a.inserts[offset].latency_frames == 0
         {
             return None;
         }
         site = Some(RemovalSite {
             track: a.id,
-            insert: terminal.id,
-            offset: prefix.len(),
+            insert: a.inserts[offset].id,
+            offset,
         });
     }
     let site = site?;

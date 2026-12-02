@@ -1814,16 +1814,18 @@ impl PreparedMixer {
             Some((TerminalNode::Edited, terminal)) => Some(terminal),
             _ => None,
         };
-        let last = destination.inserts.len().saturating_sub(1);
         let mut bypass = destination.bypass.iter_mut().peekable();
         let mut hidden_wet_fault = false;
         for (offset, slot) in destination.inserts.iter_mut().enumerate() {
             let index = destination.insert_start + offset;
-            if offset == last
-                && let Some(terminal) = &mut edited
-                && terminal.adding
-            {
-                terminal.save_prefix(wl, wr);
+            let mut latency_edit = edited.as_mut().filter(|fade| offset == fade.offset);
+            if let Some(fade) = &mut latency_edit {
+                if fade.adding {
+                    fade.save_prefix(wl, wr);
+                } else {
+                    hidden_wet_fault |= fade.render_removed(transport, wl, wr);
+                    fade.blend_slot_output(wl, wr);
+                }
             }
             if let Some(removed) = &mut render.removal
                 && removed.offset == offset
@@ -1887,6 +1889,13 @@ impl PreparedMixer {
             {
                 capture.peaks = Some(InsertPeaks { before, after });
             }
+            if let Some(fade) = latency_edit
+                && fade.adding
+                && fade.shared_suffix
+            {
+                hidden_wet_fault |= wl.iter().chain(wr.iter()).any(|x| !x.is_finite());
+                fade.blend_slot_output(wl, wr);
+            }
         }
         if let Some(removed) = render.removal
             && removed.offset == destination.inserts.len()
@@ -1895,6 +1904,7 @@ impl PreparedMixer {
         }
         if let Some(terminal) = &mut edited
             && !terminal.adding
+            && !terminal.shared_suffix
         {
             hidden_wet_fault |= terminal.render_removed(transport, wl, wr);
         }
@@ -1905,7 +1915,7 @@ impl PreparedMixer {
         let (post_l, post_r) = (&mut post_l[..n], &mut post_r[..n]);
         pre_l.copy_from_slice(wl);
         pre_r.copy_from_slice(wr);
-        let old_finite = if let Some(terminal) = edited {
+        let old_finite = if let Some(terminal) = edited.filter(|fade| !fade.shared_suffix) {
             terminal.apply_fader(duration, destination.fader, [wl, wr], [post_l, post_r])
         } else {
             destination.fader[0].apply(duration, wl, post_l);
