@@ -1512,66 +1512,81 @@ fn active_insert_meter_capture_is_realtime_safe() {
         track: MASTER,
         insert: InsertId(1),
     };
-    let state = EngineState {
-        mix: MixSetup::Controlled {
-            mix: RoutedMix {
-                mixer: Mixer {
-                    tracks: vec![Track {
-                        id: target.track,
-                        output: None,
-                        inserts: vec![Insert {
-                            id: target.insert,
-                            latency_frames: 0,
-                            memory_bytes: 0,
+    // At 0% Mix, Saturation still processes and delays the signal. Output gain
+    // gives the aligned pair a known non-unity ratio even as the tone ramps in.
+    let saturation = vec![0.0, 0.0, 0.0, 0.0, 20.0, 20_000.0, 1.0, 0.0, -12.0];
+    for (kind, latency, params) in [
+        ("drum_shaper", 0, vec![8.0]),
+        ("saturation", 49, saturation),
+    ] {
+        let insert = describe_builtin_insert(target.insert, kind).unwrap();
+        assert_eq!(insert.latency_frames, latency);
+        let state = EngineState {
+            mix: MixSetup::Controlled {
+                mix: RoutedMix {
+                    mixer: Mixer {
+                        tracks: vec![Track {
+                            id: target.track,
+                            output: None,
+                            inserts: vec![insert],
                         }],
+                        sources: vec![Source {
+                            id: SourceId::System(SystemSource::Tone),
+                            destination: target.track,
+                        }],
+                        ..Mixer::default()
+                    },
+                    gains: vec![],
+                    devices: vec![InsertDevice {
+                        insert: target.insert,
+                        kind: kind.into(),
+                        seed: 0,
+                        params,
                     }],
-                    sources: vec![Source {
-                        id: SourceId::System(SystemSource::Tone),
-                        destination: target.track,
-                    }],
-                    ..Mixer::default()
                 },
-                gains: vec![],
-                devices: vec![InsertDevice {
-                    insert: target.insert,
-                    kind: "drum_shaper".into(),
-                    seed: 0,
-                    params: vec![8.0],
-                }],
+                controls: MixerControls {
+                    bypass: vec![InsertBypass {
+                        insert: target.insert,
+                        bypassed: false,
+                    }],
+                    ..MixerControls::default()
+                },
             },
-            controls: MixerControls {
-                bypass: vec![InsertBypass {
-                    insert: target.insert,
-                    bypassed: false,
-                }],
-                ..MixerControls::default()
-            },
-        },
-        ..EngineState::default()
-    };
-    let (mut controller, mut processor) = engine_with(EngineConfig { sample_rate: SR }, state);
-    controller
-        .send(Command::TestTone {
-            on: true,
-            hz: 90.0,
-            gain_db: -12.0,
-        })
-        .unwrap();
-    let lease = NonZeroU64::MIN;
-    assert!(controller.insert_meter(target, lease).is_none());
-    let mut output = [0.0; 2 * grooviq_engine::BLOCK];
-    for _ in 0..8 {
+            ..EngineState::default()
+        };
+        let (mut controller, mut processor) = engine_with(EngineConfig { sample_rate: SR }, state);
+        controller
+            .send(Command::TestTone {
+                on: true,
+                hz: 90.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let lease = NonZeroU64::MIN;
+        assert!(controller.insert_meter(target, lease).is_none());
+        let mut output = [0.0; 2 * grooviq_engine::BLOCK];
+        if latency != 0 {
+            realtime(|| processor.process(&mut output, 2));
+            assert!(
+                controller.insert_meter(target, lease).is_none(),
+                "cold {kind}"
+            );
+        }
+        for _ in 0..8 {
+            realtime(|| processor.process(&mut output, 2));
+            let capture = controller.insert_meter(target, lease).unwrap();
+            for (before, after) in capture.before.into_iter().zip(capture.after) {
+                assert!(before > 0.0 && after > 0.0, "warm {kind}");
+                if latency != 0 {
+                    assert!((after / before - 10.0_f32.powf(-12.0 / 20.0)).abs() < 1e-5);
+                }
+            }
+        }
+        controller.cancel_insert_meter(target, lease);
         realtime(|| processor.process(&mut output, 2));
-        let capture = controller.insert_meter(target, lease).unwrap();
         assert!(
-            capture
-                .before
-                .iter()
-                .chain(&capture.after)
-                .all(|&x| x > 0.0)
+            controller.insert_meter(target, lease).is_none(),
+            "canceled {kind}"
         );
     }
-    controller.cancel_insert_meter(target, lease);
-    realtime(|| processor.process(&mut output, 2));
-    assert!(controller.insert_meter(target, lease).is_none());
 }

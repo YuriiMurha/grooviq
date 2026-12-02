@@ -1,13 +1,26 @@
 import { describe, expect, it } from "vitest";
 import effectParams from "../../../../../tests/fixtures/effect-params.json";
 import effectPresets from "../../../../../tests/fixtures/effect-presets.json";
-import { saturationPreview, saturationTransfer } from "./saturationModel";
+import { saturationPeak, saturationPreview, saturationTransfer } from "./saturationModel";
 import { formatSaturationValue, isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
 
 const presets = effectPresets.saturation;
 const init = presets.Init;
 const detail = (params: unknown, effectId = "saturation") => ({ effectId, params });
 const bankWith = (patch: Record<number, number>) => init.map((value, index) => patch[index] ?? value);
+
+describe("Saturation live peaks", () => {
+  it("maps the louder channel of either row to the same dBFS scale", () => {
+    expect(saturationPeak([0.001, 0.1])).toEqual({ db: -20, fill: 2 / 3, text: "-20.0" });
+    expect(saturationPeak([1, 0.1])).toEqual({ db: 0, fill: 1, text: "0.0" });
+    expect(saturationPeak([0.001, 2])).toEqual({ db: 0, fill: 1, text: "6.0" });
+  });
+
+  it("distinguishes silence from positive peaks below the display range", () => {
+    expect(saturationPeak([0, 0])).toEqual({ db: -60, fill: 0, text: "−∞" });
+    expect(saturationPeak([0.0001, 0])).toEqual({ db: -60, fill: 0, text: "≤−60" });
+  });
+});
 
 describe("Saturation bank", () => {
   it("uses the ordered native slots, ranges, modes and Init", () => {
