@@ -167,6 +167,11 @@ impl Graph {
         self.mix.as_ref().is_some_and(|mix| !mix.kernel.available())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn worker_workgroup(&self) -> Option<crate::rt_workers::WorkgroupStatus> {
+        self.worker.as_ref().map(|worker| worker.workgroup_status())
+    }
+
     pub(crate) fn recover_workers(&mut self) {
         if self.worker_holds_mix() {
             self.worker_panicked = self

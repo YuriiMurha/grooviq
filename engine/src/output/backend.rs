@@ -47,6 +47,12 @@ pub trait OutputBackend: Send {
     /// callback. Returns the rate the stream runs at: `info.sample_rate`, or the device's own
     /// rate if it would not switch. Any previous stream is already closed.
     fn open(&mut self, info: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String>;
+    /// The current device's group, queried after open with the processor still parked.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    fn output_workgroup(&self, _info: &OutputInfo) -> Option<crate::rt_workers::AudioWorkgroup> {
+        None
+    }
     /// Stops and closes the open stream, if any. Once this returns, its callback never runs
     /// again.
     fn close(&mut self);
@@ -644,6 +650,8 @@ impl State {
                 self.processor = Some(processor);
                 return Err(OpenError::Reconfigure(error));
             }
+            #[cfg(target_os = "macos")]
+            controller.set_output_workgroup(|| self.backend.output_workgroup(target));
         }
         slot.put(processor);
         Ok(OutputInfo {
@@ -669,6 +677,8 @@ impl State {
         self.backend.close();
         if let Some(processor) = slot.take() {
             self.processor = Some(processor);
+            #[cfg(target_os = "macos")]
+            lock(&self.controller).set_output_workgroup(|| None);
         }
         self.open = None;
         slot.set_output_latency_frames(0);
@@ -855,6 +865,132 @@ mod tests {
         assert!(out.iter().any(|x| *x != 0.0));
         // Final processor destruction happens here, after the callback has finished.
         drop(processor);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_rate_workgroup_handoffs_preserve_pcm_and_report_join_failure() {
+        use crate::mixer::live::LiveWorkerPool;
+        use crate::rt_workers::AudioWorkgroup;
+        use crate::rt_workers::workgroup::Membership;
+        use crate::{EngineState, build_engine, engine_with};
+        use std::sync::atomic::AtomicUsize;
+
+        struct Fake {
+            group: AudioWorkgroup,
+            failing: AudioWorkgroup,
+        }
+
+        impl OutputBackend for Fake {
+            fn outputs(&self) -> Vec<OutputInfo> {
+                vec![]
+            }
+
+            fn open(&mut self, _: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String> {
+                let mut out = [1.0; BLOCK * 2];
+                slot.process(&mut out, 2);
+                assert_eq!(out, [0.0; BLOCK * 2]);
+                Ok(48_000)
+            }
+
+            fn output_workgroup(&self, info: &OutputInfo) -> Option<AudioWorkgroup> {
+                Some(if info.id == "failing" {
+                    self.failing.clone()
+                } else {
+                    self.group.clone()
+                })
+            }
+
+            fn close(&mut self) {}
+        }
+
+        let config = EngineConfig {
+            sample_rate: 48_000.0,
+        };
+        let state = EngineState {
+            mix: crate::controller::reroute_test_pair().0,
+            ..EngineState::default()
+        };
+        let (mut reference_control, mut reference) = engine_with(config, state.clone());
+        let (pool, runner) =
+            LiveWorkerPool::start_for_test(config.rate(), None, |_, _| {}).unwrap();
+        let (mut control, processor) =
+            build_engine(config, state, Some(pool), Some(runner)).unwrap();
+        let tone = Command::TestTone {
+            on: true,
+            hz: 370.0,
+            gain_db: -12.0,
+        };
+        control.send(tone).unwrap();
+        reference_control.send(tone).unwrap();
+        let live = control.live_shared();
+        let slot = Arc::new(AudioSlot::new(Arc::clone(&live)));
+        let joins = Arc::new(AtomicUsize::new(0));
+        let leaves = Arc::new(AtomicUsize::new(0));
+        let group = AudioWorkgroup::new(1, {
+            let joins = Arc::clone(&joins);
+            let leaves = Arc::clone(&leaves);
+            move || {
+                joins.fetch_add(1, Ordering::Relaxed);
+                let leaves = Arc::clone(&leaves);
+                Ok(Membership::new(move || {
+                    leaves.fetch_add(1, Ordering::Relaxed);
+                }))
+            }
+        });
+        let failing = AudioWorkgroup::new(1, || Err(std::io::Error::other("fake join failure")));
+        let mut state = State {
+            backend: Box::new(Fake { group, failing }),
+            controller: Arc::new(Mutex::new(control)),
+            monitor: OutputMonitor::new(OutputChoice::SystemDefault, false),
+            processor: Some(processor),
+            open: None,
+            target: None,
+            retry: Retry::default(),
+            owed: false,
+            reported: HashSet::new(),
+        };
+
+        let mut actual = [0.0; BLOCK * 2];
+        let mut expected = [0.0; BLOCK * 2];
+        for (id, failures) in [("first", 0), ("failing", 1), ("second", 0)] {
+            let target = OutputInfo {
+                id: id.into(),
+                name: id.into(),
+                kind: super::super::OutputKind::Headphones,
+                is_default: true,
+                sample_rate: 48_000,
+            };
+            state.open_stream(&target, &slot, None).unwrap();
+            let start = Instant::now();
+            loop {
+                reference.process(&mut expected, 2);
+                rtsan_standalone::realtime_enter();
+                slot.process(&mut actual, 2);
+                rtsan_standalone::realtime_exit();
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+                assert_eq!(live.snapshot().faults, 0);
+                let status = live.worker_workgroup();
+                assert!(status.selected);
+                if !status.pending {
+                    assert_eq!(status.active_workers, 1);
+                    assert_eq!(status.joined_workers, 1 - failures);
+                    assert_eq!(status.join_failures, failures);
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(1));
+            }
+            state.close(&slot);
+        }
+        // The controller and processor still exist. The last leave comes from closing
+        // the stream rather than destroying the pool.
+        let start = Instant::now();
+        while leaves.load(Ordering::Acquire) != 2 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(joins.load(Ordering::Acquire), 2);
     }
 
     #[test]

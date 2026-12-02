@@ -1198,9 +1198,40 @@ impl Controller {
         self.sample_rate
     }
 
+    /// The output has parked the processor before calling this.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_output_workgroup(
+        &mut self,
+        group: impl FnOnce() -> Option<crate::rt_workers::AudioWorkgroup>,
+    ) {
+        if let Some(pool) = &self.workers {
+            pool.set_output_workgroup(group());
+        }
+    }
+
+    /// Reads the current handoff, including while the output is parked.
+    /// Call from a control thread.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn output_workgroup_status(&self) -> crate::rt_workers::WorkgroupStatus {
+        self.workers
+            .as_ref()
+            .map_or_else(crate::rt_workers::WorkgroupStatus::default, |pool| {
+                pool.workgroup_status()
+            })
+    }
+
     /// Frees graphs the processor replaced, restarts a faulted graph and reports what
     /// happened since the previous call. Call it every 250 ms from a control thread.
     pub fn check_health(&mut self) -> Vec<HealthEvent> {
+        #[cfg(target_os = "macos")]
+        if let Some(error) = self
+            .workers
+            .as_mut()
+            .and_then(|pool| pool.take_workgroup_error())
+        {
+            eprintln!("output workgroup join failed: {error}");
+        }
         self.check_health_at(Instant::now())
     }
 

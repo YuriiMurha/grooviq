@@ -46,6 +46,7 @@ pub struct WorkerFault {
 pub struct LiveShared {
     recovery: AtomicU64,
     worker_fault: AtomicU64,
+    worker_workgroup: AtomicU64,
     pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
     pub(crate) synth: crate::synth_meter::SynthMeterShared,
@@ -92,6 +93,16 @@ impl LiveShared {
             first_fault: (word >> 32) as u32,
             muted_frames,
         })
+    }
+
+    /// Membership reported by the latest live Pool callback.
+    pub fn worker_workgroup(&self) -> crate::rt_workers::WorkgroupStatus {
+        crate::rt_workers::WorkgroupStatus::decode(self.worker_workgroup.load(Relaxed))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publish_worker_workgroup(&self, status: crate::rt_workers::WorkgroupStatus) {
+        self.worker_workgroup.store(status.encode(), Relaxed);
     }
 
     /// Renews a bounded display lease and reads only this channel instance.
