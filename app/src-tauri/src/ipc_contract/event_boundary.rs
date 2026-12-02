@@ -1,5 +1,5 @@
 use std::{fs, path::Path};
-use syn::{ImplItem, Item, Type, UseTree, visit::Visit};
+use syn::{ExprStruct, ImplItem, Item, Type, UseTree, ext::IdentExt, visit::Visit};
 
 #[test]
 fn native_event_boundary_routes_emission_through_the_typed_bridge() {
@@ -11,6 +11,57 @@ fn native_event_boundary_routes_emission_through_the_typed_bridge() {
         violations.is_empty(),
         "Use a typed Event<P> from events.rs instead of tauri::Emitter in: {violations:#?}"
     );
+}
+
+#[test]
+fn native_event_boundary_requires_event_registry() {
+    let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/events.rs");
+    let source = fs::read_to_string(&bridge).unwrap();
+    assert!(
+        !constructs_event(&source)
+            .unwrap_or_else(|error| panic!("parse {}: {error}", bridge.display())),
+        "Handwritten Event<P> construction in {}. Use events! to declare typed events.",
+        bridge.display()
+    );
+}
+
+fn constructs_event(source: &str) -> syn::Result<bool> {
+    let mut detector = EventConstruction::default();
+    detector.visit_file(&syn::parse_file(source)?);
+    Ok(detector.found)
+}
+
+#[derive(Default)]
+struct EventConstruction {
+    found: bool,
+    in_event_impl: bool,
+}
+
+impl<'ast> Visit<'ast> for EventConstruction {
+    fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
+        let enclosing_event_impl = self.in_event_impl;
+        self.in_event_impl = matches!(
+            implementation.self_ty.as_ref(),
+            Type::Path(ty) if ty.qself.is_none() && is_event_path(&ty.path)
+        );
+        syn::visit::visit_item_impl(self, implementation);
+        self.in_event_impl = enclosing_event_impl;
+    }
+
+    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
+        self.found |= is_event_path(&expression.path)
+            || (self.in_event_impl
+                && expression.qself.is_none()
+                && expression.path.is_ident("Self"));
+        syn::visit::visit_expr_struct(self, expression);
+    }
+}
+
+// This bridge-only check follows written types, without name resolution or macro expansion.
+fn is_event_path(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident.unraw() == "Event")
 }
 
 fn scan(directory: &Path, bridge: &Path, violations: &mut Vec<String>) -> std::io::Result<()> {
@@ -144,4 +195,56 @@ fn native_event_boundary_exempts_only_the_typed_bridge_method() {
     ] {
         assert!(uses_raw_emitter(&format!("{bridge}\n{extra}"), true).unwrap());
     }
+}
+
+#[test]
+fn native_event_boundary_detects_handwritten_event_construction() {
+    for source in [
+        r#"const MANUAL: Event<()> = Event { name: "manual", payload: PhantomData };"#,
+        r#"
+        #[cfg(target_os = "windows")]
+        mod nested {
+            const MANUAL: super::Event<()> = super::Event { name: "manual", payload: PhantomData };
+        }
+        "#,
+        r#"const MANUAL: Event<()> = crate::events::r#Event { name: "manual", payload: PhantomData };"#,
+        r#"
+        impl<P> crate::events::Event<P> {
+            const fn new(name: &'static str) -> Self {
+                Self { name, payload: PhantomData }
+            }
+        }
+        const MANUAL: Event<()> = Event::new("manual");
+        "#,
+        r#"
+        impl<P> Event<P> {
+            fn new() -> Self {
+                impl Other { fn new() -> Self { Self { code: 1 } } }
+                Self { name: "manual", payload: PhantomData }
+            }
+        }
+        "#,
+    ] {
+        assert!(constructs_event(source).unwrap(), "{source}");
+    }
+
+    let registry = r#"
+        macro_rules! events {
+            ($(#[$attr:meta])* $constant:ident: $payload:ty = $name:literal;) => {
+                $(#[$attr])*
+                const $constant: Event<$payload> = Event { name: $name, payload: PhantomData };
+            };
+        }
+        events! { #[cfg(feature = "ipc-contract")] ENABLED: () = "enabled"; }
+        const NOTICE: Notice = Notice { code: 1 };
+        fn forward(event: Event<()>) -> Event<()> { event }
+        impl Notice { fn new() -> Self { Self { code: 1 } } }
+        impl<P> Event<P> {
+            fn forward(self) -> Self {
+                impl Other { fn new() -> Self { Self { code: 1 } } }
+                self
+            }
+        }
+    "#;
+    assert!(!constructs_event(registry).unwrap());
 }
