@@ -544,6 +544,7 @@ mod tests {
             AutomationPoint, AutomationTarget, ClipContent, LoopRegion, SegmentMode,
         };
         use serde_json::json;
+        use std::collections::BTreeSet;
 
         let point = AutomationPoint {
             tick: 240,
@@ -682,8 +683,8 @@ mod tests {
         ]);
         assert_eq!(json!(operations), expected);
         assert_eq!(json!(decoded), expected);
+        let mut exercised_kinds = BTreeSet::new();
         for (index, operation) in operations.iter().enumerate() {
-            // A new variant must add a specimen to this wire test.
             let kind = match operation {
                 ArrangementEdit::CreateTrack { .. } => "createTrack",
                 ArrangementEdit::SetTrack { .. } => "setTrack",
@@ -704,7 +705,32 @@ mod tests {
                 ArrangementEdit::SetLoop { .. } => "setLoop",
             };
             assert_eq!(expected[index]["kind"], kind);
+            exercised_kinds.insert(kind);
         }
+        // Keep this list independent so paired deletions from the rows above fail.
+        let expected_kinds = BTreeSet::from([
+            "copy",
+            "createClip",
+            "createClipOnCreatedTrack",
+            "createPattern",
+            "createTrack",
+            "deleteAudioAsset",
+            "deleteClip",
+            "deleteTrack",
+            "makeUnique",
+            "move",
+            "resize",
+            "setAutomationClip",
+            "setAutomationPoints",
+            "setClip",
+            "setLoop",
+            "setTrack",
+            "slice",
+        ]);
+        assert_eq!(
+            exercised_kinds, expected_kinds,
+            "native roundtrip must exercise every arrangement edit kind"
+        );
     }
 
     #[test]
