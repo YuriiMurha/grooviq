@@ -22,6 +22,7 @@ const EDITED: MixerTrackId = MixerTrackId(1);
 const PARALLEL: MixerTrackId = MixerTrackId(2);
 const INSERT: InsertId = InsertId(10);
 const MASTER_DELAY: InsertId = InsertId(11);
+const TRACK_DELAY: InsertId = InsertId(14);
 const LIMITER: [f32; 3] = [0.0, -0.3, 60.0];
 const DELAY: [f32; 9] = [0.0, 4.0, 7.0, 0.42, 0.0, 200.0, 7000.0, 0.50, 140.0];
 const REGULAR: &[usize] = &[BLOCK];
@@ -31,6 +32,8 @@ const ROUNDING: f32 = 2.0 * f32::EPSILON;
 #[derive(Clone, Copy, Default)]
 struct Scene {
     master_delay: bool,
+    track_delay: bool,
+    track_delay_bypassed: bool,
     longer_alignment: bool,
     send: Option<Tap>,
     stop: Option<usize>,
@@ -120,6 +123,7 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             "limiter",
             LIMITER.as_slice(),
         ),
+        (scene.track_delay, 1, TRACK_DELAY, "delay", DELAY.as_slice()),
     ] {
         if enabled {
             let mut slot = describe_builtin_insert(insert, kind).unwrap();
@@ -133,7 +137,7 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             });
             controls.bypass.push(InsertBypass {
                 insert,
-                bypassed: false,
+                bypassed: insert == TRACK_DELAY && scene.track_delay_bypassed,
             });
         }
     }
@@ -347,10 +351,7 @@ fn dry(signal: Signal, stop: Option<usize>) -> Vec<Stereo> {
 }
 
 fn wet(signal: Signal, start: usize, stop: Option<usize>) -> Vec<Stereo> {
-    let mut limiter = Limiter::new(RATE);
-    for (index, value) in LIMITER.into_iter().enumerate() {
-        limiter.set_param(index as u32, value);
-    }
+    let mut limiter = configured_limiter();
     let latency = limiter.latency_frames() as usize;
     assert_eq!(latency, LOOKAHEAD);
     let mut pcm = vec![[0.0; 2]; start];
@@ -621,19 +622,28 @@ fn new_limiter_has_its_own_release_history_after_warmup_and_at_the_endpoint() {
     );
 }
 
-fn master_delay(input: &[Stereo]) -> Vec<Stereo> {
+fn configured_limiter() -> Limiter {
+    let mut limiter = Limiter::new(RATE);
+    for (index, value) in LIMITER.into_iter().enumerate() {
+        limiter.set_param(index as u32, value);
+    }
+    limiter
+}
+
+fn configured_delay() -> Delay {
     let mut delay = Delay::new(RATE);
     for (index, value) in DELAY.into_iter().enumerate() {
         delay.set_param(index as u32, value);
     }
     assert_eq!(delay.latency_frames(), 0);
+    delay
+}
+
+fn render_delay(input: &[Stereo]) -> Vec<Stereo> {
+    let mut delay = configured_delay();
     input
         .iter()
-        .map(|&[l, r]| {
-            let (mut l, mut r) = ([l], [r]);
-            delay.process(&mut l, &mut r, None, &[]);
-            [l[0], r[0]]
-        })
+        .map(|&sample| effect_frame(&mut delay, sample))
         .collect()
 }
 
@@ -652,8 +662,8 @@ fn master_delay_processes_the_blend_once_and_keeps_its_tail_through_stop() {
         (true, 2048, 2287, &hot, &dry, &dry),
     ] {
         let input = transition(old, new, first_valid);
-        let expected = master_delay(&input);
-        let always_new = master_delay(always_new);
+        let expected = render_delay(&input);
+        let always_new = render_delay(always_new);
         let tail = endpoint.max(STOP + LOOKAHEAD)..FRAMES;
         assert!(input[tail.clone()].iter().all(|&s| s == [0.0; 2]));
         assert!(
@@ -676,6 +686,355 @@ fn master_delay_processes_the_blend_once_and_keeps_its_tail_through_stop() {
             &pcm[EDIT..],
             &expected[EDIT..],
         );
+    }
+}
+
+const SUFFIX_STOP: usize = EDIT + 7 * BLOCK;
+
+fn suffix_signal(track: MixerTrackId, frame: usize) -> Stereo {
+    if track == PARALLEL {
+        return ramp(track, frame);
+    }
+    let mid = 0.6 + frame as f32 / 16_384.0;
+    let burst =
+        (EDIT - 160..EDIT - 100).contains(&frame) || (EDIT + 23..EDIT + 201).contains(&frame);
+    [mid + if burst { 1.15 } else { 0.0 }; 2]
+}
+
+fn assert_suffix_pdc(wet: bool, scene: Scene) {
+    let mix = setup(wet, scene);
+    let MixSetup::Controlled { mix, .. } = mix else {
+        unreachable!();
+    };
+    let compiled = compile(&mix.mixer, Budget::default()).unwrap();
+    let mut actual = vec![ActualLatency {
+        insert: TRACK_DELAY,
+        frames: configured_delay().latency_frames(),
+    }];
+    assert_eq!(actual[0].frames, 0);
+    if wet {
+        actual.push(ActualLatency {
+            insert: INSERT,
+            frames: configured_limiter().latency_frames(),
+        });
+    }
+    let plan = plan_latency(
+        &compiled,
+        &actual,
+        PdcBudget {
+            descriptors: 64,
+            ring_samples: 1024,
+            memory_bytes: 4096,
+        },
+    )
+    .unwrap();
+    let arrival = if wet { LOOKAHEAD as u64 } else { 0 };
+    assert_eq!(plan.master_frames, arrival);
+    assert!(plan.tracks.contains(&TrackArrival {
+        track: EDITED,
+        gather: 0,
+        tap: arrival,
+    }));
+    for (track, frames) in [(EDITED, 0), (PARALLEL, arrival)] {
+        assert!(plan.delays.contains(&PdcDelay {
+            at: PdcPoint::Audible {
+                track: MASTER,
+                input: InputId::Main(track),
+            },
+            frames,
+        }));
+    }
+    assert!(plan.delays.iter().all(|delay| match delay.at {
+        PdcPoint::Stage { .. } => delay.frames == 0,
+        PdcPoint::Detector { .. } => false,
+        PdcPoint::Audible { .. } => true,
+    }));
+}
+
+fn effect_frame(device: &mut impl Device, [left, right]: Stereo) -> Stereo {
+    let (mut l, mut r) = ([left], [right]);
+    device.process(&mut l, &mut r, None, &[]);
+    [l[0], r[0]]
+}
+
+fn suffix_input(start: Option<usize>) -> Vec<Stereo> {
+    let mut limiter = configured_limiter();
+    (0..FRAMES)
+        .map(|f| {
+            let dry = source(suffix_signal, EDITED, f, Some(SUFFIX_STOP));
+            match start {
+                Some(start) if f >= start => effect_frame(&mut limiter, dry),
+                Some(_) => [0.0; 2],
+                None => dry,
+            }
+        })
+        .collect()
+}
+
+fn suffix_parallel(start: Option<usize>) -> Vec<Stereo> {
+    (0..FRAMES)
+        .map(|f| {
+            let frame = match start {
+                Some(start) if f < start + LOOKAHEAD => return [0.0; 2],
+                Some(_) => f - LOOKAHEAD,
+                None => f,
+            };
+            source(suffix_signal, PARALLEL, frame, Some(SUFFIX_STOP))
+        })
+        .collect()
+}
+
+fn add_parallel(suffix: &[Stereo], parallel: &[Stereo]) -> Vec<Stereo> {
+    suffix
+        .iter()
+        .zip(parallel)
+        .map(|(&a, &b)| sum(a, b))
+        .collect()
+}
+
+fn check_surviving_track_delay(removing: bool) {
+    let scene = Scene {
+        track_delay: true,
+        stop: Some(SUFFIX_STOP),
+        ..Scene::default()
+    };
+    assert_suffix_pdc(false, scene);
+    assert_suffix_pdc(true, scene);
+    let dry = suffix_input(None);
+    let hot = suffix_input(Some(0));
+    let cold = suffix_input(Some(EDIT));
+    let dry_parallel = suffix_parallel(None);
+    let hot_parallel = suffix_parallel(Some(0));
+    let cold_parallel = suffix_parallel(Some(EDIT));
+    let dry_mix = render(suffix_signal, false, false, scene, REGULAR);
+    let hot_mix = render(suffix_signal, true, false, scene, REGULAR);
+    assert_pcm(
+        "fixed dry graph",
+        0,
+        &dry_mix,
+        &add_parallel(&render_delay(&dry), &dry_parallel),
+    );
+    assert_pcm(
+        "fixed latent graph",
+        0,
+        &hot_mix,
+        &add_parallel(&render_delay(&hot), &hot_parallel),
+    );
+    let (old, new, old_parallel, new_parallel, old_mix, first_valid) = if removing {
+        (&hot, &dry, &hot_parallel, &dry_parallel, &hot_mix, EDIT)
+    } else {
+        let valid = EDIT + LOOKAHEAD;
+        assert!(cold[EDIT..valid].iter().all(|&s| s == [0.0; 2]));
+        assert!(cold_parallel[EDIT..valid].iter().all(|&s| s == [0.0; 2]));
+        assert!(cold[valid][0] > 0.0 && (cold[valid][0] - hot[valid][0]).abs() > 0.01);
+        (&dry, &cold, &dry_parallel, &cold_parallel, &dry_mix, valid)
+    };
+    let endpoint = first_valid + OVERLAP - 1;
+    let input = transition(old, new, first_valid);
+    let suffix = render_delay(&input);
+    let parallel = transition(old_parallel, new_parallel, first_valid);
+    let expected = transition(
+        &add_parallel(&suffix, old_parallel),
+        &add_parallel(&suffix, new_parallel),
+        first_valid,
+    );
+    let quiet = SUFFIX_STOP + LOOKAHEAD..FRAMES;
+    assert!(input[quiet.clone()].iter().all(|&s| s == [0.0; 2]));
+    assert!(parallel[quiet.clone()].iter().all(|&s| s == [0.0; 2]));
+    assert!(
+        suffix[quiet.clone()]
+            .iter()
+            .flatten()
+            .any(|x| x.abs() > 0.01)
+    );
+
+    // The echo reads the common pre-overlap history throughout the ramp.
+    // Two Delay outputs blended after processing can agree there to rounding.
+    let unblended_input = [&old[..first_valid], &new[first_valid..]].concat();
+    let post_delay_blend = transition(
+        &render_delay(old),
+        &render_delay(&unblended_input),
+        first_valid,
+    );
+    assert!(
+        suffix[quiet.clone()]
+            .iter()
+            .zip(&post_delay_blend[quiet])
+            .any(|(once, late)| (once[0] - late[0]).abs() > 0.001)
+    );
+
+    let pcm = edited_pcm(suffix_signal, removing, scene);
+    assert_pcm(
+        "installed graph retains queued prefix",
+        0,
+        &pcm[..EDIT],
+        &old_mix[..EDIT],
+    );
+    assert_pcm(
+        "preserve old mix while the new input and marker ring warm",
+        EDIT,
+        &pcm[EDIT..first_valid],
+        &old_mix[EDIT..first_valid],
+    );
+    assert_pcm(
+        "overlap before the surviving Delay, with aligned parallel markers",
+        first_valid,
+        &pcm[first_valid..endpoint],
+        &expected[first_valid..endpoint],
+    );
+    assert!(
+        step(&pcm, EDIT) < 0.002,
+        "install step {}",
+        step(&pcm, EDIT)
+    );
+    for f in EDIT..EDIT + LOOKAHEAD {
+        let [l, r] = pcm[f];
+        assert!(
+            ((l - r) * 0.5 - parallel[f][0]).abs() <= ROUNDING,
+            "queued parallel marker at {f}"
+        );
+    }
+    assert_pcm(
+        "exact new input with surviving Delay history",
+        endpoint,
+        &pcm[endpoint..],
+        &expected[endpoint..],
+    );
+}
+
+#[test]
+fn adding_a_limiter_before_a_surviving_delay_warms_then_overlaps() {
+    check_surviving_track_delay(false);
+}
+
+#[test]
+fn removing_a_limiter_before_a_surviving_delay_drains_then_keeps_its_tail() {
+    check_surviving_track_delay(true);
+}
+
+fn check_bypassed_surviving_delay(removing: bool) {
+    let scene = Scene {
+        track_delay: true,
+        track_delay_bypassed: true,
+        stop: Some(SUFFIX_STOP),
+        ..Scene::default()
+    };
+    let (old_start, new_start, first_valid) = if removing {
+        (Some(0), None, EDIT)
+    } else {
+        (None, Some(EDIT), EDIT + LOOKAHEAD)
+    };
+    let captured = transition(
+        &suffix_input(old_start),
+        &suffix_input(new_start),
+        first_valid,
+    );
+    let expected = transition(
+        &add_parallel(&captured, &suffix_parallel(old_start)),
+        &add_parallel(&captured, &suffix_parallel(new_start)),
+        first_valid,
+    );
+    let pcm = edited_pcm(suffix_signal, removing, scene);
+    assert_pcm(
+        "bypassed suffix uses the blended capture",
+        0,
+        &pcm,
+        &expected,
+    );
+}
+
+#[test]
+fn adding_before_a_bypassed_surviving_delay_captures_the_blend() {
+    check_bypassed_surviving_delay(false);
+}
+
+#[test]
+fn removing_before_a_bypassed_surviving_delay_captures_the_blend() {
+    check_bypassed_surviving_delay(true);
+}
+
+fn assert_consecutive_mix_edits(initial: MixSetup, mut next: MixSetup) {
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig { sample_rate: RATE },
+        state(suffix_signal, initial),
+    );
+    controller.send(Command::Play).unwrap();
+    process_realtime(&mut processor, &mut [0.0; EDIT * 2]);
+    assert_eq!(controller.set_mix(next.clone()), Ok(1));
+    let MixSetup::Controlled { mix, .. } = &mut next else {
+        unreachable!();
+    };
+    mix.gains[2].left = 0.5;
+    assert_eq!(controller.set_mix(next), Ok(2));
+    assert!(controller.mixer_meter(&[EDITED]).is_none());
+    process_realtime(&mut processor, &mut [0.0; BLOCK * 2]);
+    assert_eq!(controller.mixer_meter(&[EDITED]).unwrap().mix_revision, 2);
+}
+
+#[test]
+fn surviving_delay_with_compensated_main_does_not_overlap() {
+    let scene = Scene {
+        track_delay: true,
+        longer_alignment: true,
+        stop: Some(SUFFIX_STOP),
+        ..Scene::default()
+    };
+    let dry = suffix_input(None);
+    let hot = suffix_input(Some(0));
+    let cold = suffix_input(Some(EDIT));
+    for (removing, old, new) in [(false, &dry, &cold), (true, &hot, &dry)] {
+        let pcm = edited_pcm(suffix_signal, removing, scene);
+        let program = render_delay(&[&old[..EDIT], &new[EDIT..]].concat());
+        // The silent track sets the Master arrival at 142 in both graphs.
+        // Ordinary adoption retains the parallel FIFO and starts a fresh edited FIFO.
+        let old_delay = if removing { LOOKAHEAD } else { 2 * LOOKAHEAD };
+        let new_delay = 3 * LOOKAHEAD - old_delay;
+        let expected = (0..FRAMES)
+            .map(|f| {
+                let edited = if f < EDIT {
+                    f.checked_sub(old_delay)
+                } else {
+                    f.checked_sub(new_delay).filter(|&t| t >= EDIT)
+                }
+                .map_or([0.0; 2], |t| program[t]);
+                let parallel = f
+                    .checked_sub(2 * LOOKAHEAD)
+                    .map_or([0.0; 2], |t| source(suffix_signal, PARALLEL, t, scene.stop));
+                sum(edited, parallel)
+            })
+            .collect::<Vec<_>>();
+        assert_pcm(
+            "ordinary install with compensated edited Main",
+            0,
+            &pcm,
+            &expected,
+        );
+        assert_consecutive_mix_edits(setup(removing, scene), setup(!removing, scene));
+    }
+}
+
+#[test]
+fn surviving_slot_with_actual_latency_allows_consecutive_ordinary_edits() {
+    let setup = |enabled| {
+        let scene = Scene {
+            track_delay: true,
+            ..Scene::default()
+        };
+        let mut result = setup(enabled, scene);
+        let MixSetup::Controlled { mix, .. } = &mut result else {
+            unreachable!();
+        };
+        let mut suffix = describe_builtin_insert(TRACK_DELAY, "limiter").unwrap();
+        suffix.memory_bytes = 0;
+        *mix.mixer.tracks[1].inserts.last_mut().unwrap() = suffix;
+        let device = mix.devices.last_mut().unwrap();
+        assert_eq!(device.insert, TRACK_DELAY);
+        device.kind = "limiter".into();
+        device.params = LIMITER.to_vec();
+        result
+    };
+    for removing in [false, true] {
+        assert_consecutive_mix_edits(setup(removing), setup(!removing));
     }
 }
 
