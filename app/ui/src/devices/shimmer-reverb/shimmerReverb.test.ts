@@ -58,6 +58,8 @@ describe("Shimmer Reverb model", () => {
     expect(blended.summary).toEqual(["Octave down 75%", "Fifth down 25%"]);
     expect(pitchMode(1.5).summary).toEqual(["Fifth up 50%", "Octave down 50%"]);
     expect(pitchMode(2.125).summary).toEqual(["Octave down 87.5%", "Fifth down 12.5%"]);
+    // The native f32 lands below the rounding tie.
+    expect(pitchMode(0.0025).summary).toEqual(["Octave up 99.8%", "Fifth up 0.2%"]);
     expect(pitchMode(0.0001).summary).toEqual(["Octave up >99.9%", "Fifth up <0.1%"]);
     expect(pitchMode(0.9999).summary).toEqual(["Octave up <0.1%", "Fifth up >99.9%"]);
   });
