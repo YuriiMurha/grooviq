@@ -353,6 +353,13 @@ fn production_retirement_excludes_a_held_worker_claim() {
 
         shared.stop.store(true, Ordering::Release);
         payload.released.store(true, Ordering::Release);
+        // Quiescence must acquire the worker's completion even before the join.
+        if pool.quiescent(old) {
+            assert!(
+                retired.done[0].load(Ordering::Relaxed),
+                "quiescent before the worker published completion"
+            );
+        }
         worker.join().unwrap();
         drop(retired);
 
