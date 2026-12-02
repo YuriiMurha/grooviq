@@ -2,7 +2,7 @@ use super::*;
 use crate::BLOCK;
 use crate::insert_meter::SAMPLE_READS;
 use crate::mixer::{Budget, Insert, InsertBypass, Mixer, Sidechain, Source, Track, compile};
-use grooviq_dsp::{Device, HostDomain, NoteEvent, drum_shaper::DrumShaper};
+use grooviq_dsp::{Device, HostDomain, NoteEvent, drum_shaper::DrumShaper, saturation::Saturation};
 
 const RATE: f32 = 48_000.0;
 const TRACK: MixerTrackId = MixerTrackId(5);
@@ -65,6 +65,7 @@ impl Device for Delay3 {
 }
 
 fn fixture(stage: Box<dyn Device>, bypassed: bool, align: bool) -> (PreparedMixer, SourceBuffers) {
+    let stage_latency = stage.latency_frames();
     let insert = |id, latency_frames| Insert {
         id,
         latency_frames,
@@ -80,7 +81,11 @@ fn fixture(stage: Box<dyn Device>, bypassed: bool, align: bool) -> (PreparedMixe
             Track {
                 id: TRACK,
                 output: Some(MASTER),
-                inserts: vec![insert(PRE, 0), insert(TARGET.insert, 0), insert(POST, 0)],
+                inserts: vec![
+                    insert(PRE, 0),
+                    insert(TARGET.insert, stage_latency),
+                    insert(POST, 0),
+                ],
             },
             // No audible feeds; this node can still set the detector arrival time.
             Track {
@@ -224,6 +229,107 @@ fn pair_matches_aligned_stereo_insert_boundaries_and_preserves_pcm_bits() {
             assert_eq!(out_l, effective_l.map(|x| x * -0.0625));
             assert_eq!(out_r, effective_r);
         }
+    }
+}
+
+#[test]
+fn saturation_meter_pair_aligns_active_output() {
+    saturation_meter_pair(false);
+}
+
+#[test]
+fn saturation_meter_pair_aligns_bypassed_output() {
+    saturation_meter_pair(true);
+}
+
+fn saturation_meter_pair(bypassed: bool) {
+    const LATENCY: usize = 49;
+    let saturation = || Saturation::new(RATE);
+    let mut reference = saturation();
+    assert_eq!(reference.latency_frames() as usize, LATENCY);
+    let (mut kernel, mut sources) = fixture(Box::new(saturation()), bypassed, false);
+    let (mut unleased, _) = fixture(Box::new(saturation()), bypassed, false);
+    let mut capture = InsertCapture {
+        target: TARGET,
+        peaks: None,
+    };
+
+    let mut source_l = [-0.125; 2 * BLOCK];
+    let mut source_r = [0.25; 2 * BLOCK];
+    // The aligned warm window peaks on opposite sides of the seam. The larger
+    // peaks near the end of the current block belong to later output frames.
+    source_l[BLOCK - 1] = -0.5;
+    source_r[BLOCK + 1] = -0.5;
+    source_l[2 * BLOCK - 1] = 0.75;
+    source_r[2 * BLOCK - 2] = 0.75;
+    let input_l = source_l.map(|sample| sample * 2.0);
+    let input_r = source_r.map(|sample| sample * -0.5);
+
+    for first in [0, BLOCK] {
+        let end = first + BLOCK;
+        let (l, r) = sources.block_mut(0);
+        l.copy_from_slice(&source_l[first..end]);
+        r.copy_from_slice(&source_r[first..end]);
+        let mut wet_l: [f32; BLOCK] = input_l[first..end].try_into().unwrap();
+        let mut wet_r: [f32; BLOCK] = input_r[first..end].try_into().unwrap();
+        reference.process(&mut wet_l, &mut wet_r, None, &[]);
+
+        let transport = HostTransport {
+            frame: first as u64,
+            ..host()
+        };
+        let (mut plain_l, mut plain_r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let (mut out_l, mut out_r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        SAMPLE_READS.set(0);
+        let plain = unleased
+            .render_pulled(&transport, &sources, &mut plain_l, &mut plain_r)
+            .unwrap();
+        assert_eq!(plain.silenced, 0);
+        assert_eq!(SAMPLE_READS.get(), 0, "unleased");
+        let selected = kernel
+            .render_pulled_with_insert(
+                &transport,
+                &sources,
+                &mut out_l,
+                &mut out_r,
+                Some(&mut capture),
+            )
+            .unwrap();
+        assert_eq!(selected.silenced, 0);
+        assert_eq!(out_l.map(f32::to_bits), plain_l.map(f32::to_bits));
+        assert_eq!(out_r.map(f32::to_bits), plain_r.map(f32::to_bits));
+
+        if first == 0 {
+            assert!(capture.peaks.is_none(), "partly zero-padded dry history");
+            assert_eq!(SAMPLE_READS.get(), 0, "cold history");
+            continue;
+        }
+
+        let aligned = (first - LATENCY)..(end - LATENCY);
+        let before = [peak(&input_l[aligned.clone()]), peak(&input_r[aligned])];
+        assert_eq!(before, [1.0, 0.25]);
+        assert_eq!(
+            [peak(&input_l[first..end]), peak(&input_r[first..end])],
+            [1.5, 0.375]
+        );
+        let peaks = capture
+            .peaks
+            .take()
+            .expect("warmed Saturation must capture a meter pair");
+        let after = if bypassed {
+            before
+        } else {
+            [peak(&wet_l), peak(&wet_r)]
+        };
+        if !bypassed {
+            assert_ne!(
+                before, after,
+                "the active reference must distinguish the two boundaries"
+            );
+        }
+        assert_eq!(peaks.before, before);
+        assert_eq!(peaks.after, after);
+        assert!(SAMPLE_READS.get() <= 4 * BLOCK, "two stereo peak scans");
     }
 }
 
