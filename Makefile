@@ -62,7 +62,7 @@ reclaim-caches: ## Preview idle worktree target cleanup (RECLAIM_APPLY=1 deletes
 	@python3 -B scripts/reclaim_caches.py reclaim-caches $(if $(filter command line,$(origin RECLAIM_APPLY)),--apply="$$RECLAIM_APPLY") --recent-minutes="$${RECENT_MINUTES:-45}"
 
 disk-check: ## Require free space on the repo volume (MIN_GIB=20)
-	@python3 -B scripts/reclaim_caches.py disk-check --min-gib="$${MIN_GIB:-20}"
+	@python3 -B scripts/reclaim_caches.py disk-check $${MIN_GIB:+--min-gib="$$MIN_GIB"}
 
 test-reclaim-caches: ## Exercise cache reclamation in temporary repositories
 	python3 -B -m unittest discover -s scripts -p test_reclaim_caches.py -v
@@ -199,7 +199,7 @@ profile-tracy: ui-install ## Build an optimised profiling bundle in target/profi
 build-app: ui-install ## Build the release Grooviq.app (no .dmg) into target/release/bundle/macos
 	npm --prefix $(UI) run tauri build -- --bundles app
 
-qa-app: ## Run the built app silently (GROOVIQ_AUDIO=null) with a throwaway home folder (QA_HOME=<dir> reuses one)
+qa-app: disk-check ## Run the built app silently (GROOVIQ_AUDIO=null) with a throwaway home folder (QA_HOME=<dir> reuses one)
 	sh scripts/qa-app.sh
 
 install-app: refresh-app ## Alias for the verified merged-main refresh

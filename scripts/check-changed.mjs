@@ -246,13 +246,16 @@ if (workspace || rustCrates.size > 0) {
     step("rust tests", "cargo", ["test", ...scope, "--all-features"]);
   }
 }
-if (workspace || rustCrates.has("grooviq-project") || changed.some((path) => path.startsWith("scripts/notes-edit-budget."))) {
+const notesBudgetChanged = changed.some((path) => path.startsWith("scripts/notes-edit-budget."));
+const notesBudget = workspace || rustCrates.has("grooviq-project") || notesBudgetChanged;
+const exportBudget = workspace || rustCrates.has("grooviq-engine") || notesBudgetChanged ||
+  changed.includes("scripts/export-budget.mjs");
+if (notesBudget) {
   step("notes budget runner tests", "node", ["--test", "scripts/notes-edit-budget.test.mjs"]);
   step("notes edit budget", "node", ["scripts/notes-edit-budget.mjs"]);
-}
-if (workspace || rustCrates.has("grooviq-project") || changed.some((path) => path.startsWith("scripts/notes-edit-budget.")))
   step("real Session replay", "node", ["scripts/semantic-replay.mjs"]);
-if (workspace || rustCrates.has("grooviq-engine") || changed.some((path) => path === "scripts/export-budget.mjs" || path.startsWith("scripts/notes-edit-budget."))) {
+}
+if (exportBudget) {
   step("export budget runner tests", "node", ["--test", "scripts/notes-edit-budget.test.mjs"]);
   step("export budget", "node", ["scripts/export-budget.mjs"]);
 }
@@ -262,6 +265,9 @@ if (tooling) {
     step("tooling syntax: pre-commit hook", "sh", ["-n", ".githooks/pre-commit"]);
   step("tooling syntax: Makefile", "make", ["-n", "help"]);
 }
+
+if (!env.CI && !env.GITHUB_ACTIONS && (needsUi || rustCrates.size > 0 || notesBudget || exportBudget))
+  steps.unshift({ name: "local disk preflight", cmd: "make", args: ["disk-check"], cwd: root });
 
 console.log(`Base ${base} (${mergeBase.slice(0, 10)}); ${changed.length} changed paths.`);
 for (const reason of reasons) console.log(`  ${reason}`);

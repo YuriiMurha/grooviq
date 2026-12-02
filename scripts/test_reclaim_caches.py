@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,35 +19,49 @@ SCRIPT = Path(__file__).with_name("reclaim_caches.py")
 
 
 class RuntimeTests(unittest.TestCase):
-    def test_old_python_refuses_both_commands_before_probing_disk(self):
+    def test_old_python_refuses_reclaim_before_probing_disk(self):
         import reclaim_caches
 
-        for command in ("reclaim-caches", "disk-check"):
-            with self.subTest(command=command):
-                error = io.StringIO()
-                with (
-                    patch.object(sys, "version_info", (3, 10)),
-                    patch.object(sys, "argv", [str(SCRIPT), command]),
-                    patch.object(shutil, "disk_usage", side_effect=AssertionError("disk probe ran")),
-                    redirect_stderr(error),
-                ):
-                    self.assertEqual(reclaim_caches.main(), 1)
-                self.assertIn("requires Python 3.11", error.getvalue())
+        error = io.StringIO()
+        with (
+            patch.object(sys, "version_info", (3, 10)),
+            patch.object(sys, "argv", [str(SCRIPT), "reclaim-caches"]),
+            patch.object(shutil, "disk_usage", side_effect=AssertionError("disk probe ran")),
+            redirect_stderr(error),
+        ):
+            self.assertEqual(reclaim_caches.main(), 1)
+        self.assertIn("requires Python 3.11", error.getvalue())
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/python3").is_file(),
+                         "requires macOS system Python")
+    def test_disk_check_runs_with_system_python_and_restricted_path(self):
+        result = subprocess.run(
+            ["/usr/bin/python3", "-B", str(SCRIPT), "disk-check", "--min-gib=0"],
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("GiB free", result.stdout)
 
 
 class DiskCheckTests(unittest.TestCase):
-    def test_free_space_at_threshold_passes(self):
-        from reclaim_caches import disk_check
+    def test_default_floor_accepts_exactly_twenty_gib(self):
+        import reclaim_caches
 
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(shutil, "disk_usage", return_value=SimpleNamespace(
-                free=20 * 1024**3,
-            )), redirect_stdout(io.StringIO()):
-                self.assertEqual(disk_check(Path(directory), 20), 0)
+        for free, status in ((20 * 1024**3 - 1, 1), (20 * 1024**3, 0), (21 * 1024**3, 0)):
+            with (
+                self.subTest(free=free),
+                patch.object(sys, "argv", [str(SCRIPT), "disk-check"]),
+                patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=free)),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(reclaim_caches.main(), status)
 
     def test_threshold_controls_exit_status(self):
         with tempfile.TemporaryDirectory() as repo:
-            for minimum, status in (("0", 0), ("1e12", 1)):
+            for minimum, status in (("0", 0), ("123456", 1)):
                 with self.subTest(minimum=minimum):
                     result = subprocess.run(
                         [sys.executable, "-B", str(SCRIPT), "disk-check", "--min-gib", minimum],
@@ -56,7 +71,122 @@ class DiskCheckTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertIn("GiB free", result.stdout)
-                    self.assertEqual("Warning" in result.stdout, status == 1)
+                    if status:
+                        self.assertIn(str(Path(repo).resolve()), result.stdout)
+                        self.assertIn("123456 GiB", result.stdout)
+                        self.assertIn("make reclaim-caches", result.stdout)
+                        self.assertIn("preview", result.stdout)
+                        self.assertIn("make disk-check", result.stdout)
+                        self.assertNotIn("RECLAIM_APPLY", result.stdout)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("node") and shutil.which("make"),
+                     "requires a POSIX shell, Node and Make")
+class PreflightDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.node = shutil.which("node")
+        self.make = shutil.which("make")
+        (self.root / "scripts").mkdir()
+        (self.root / "app" / "ui").mkdir(parents=True)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for path in ("Makefile", "scripts/check-changed.mjs", "scripts/reclaim_caches.py"):
+            shutil.copyfile(SCRIPT.parents[1] / path, self.root / path)
+
+        # Keep Make, the selector and the disk CLI real. Stub the filesystem reading
+        # and every command that could compile, install, test or launch outside this fixture.
+        (self.root / "sitecustomize.py").write_text(
+            "import os, shutil\n"
+            "from types import SimpleNamespace\n"
+            "shutil.disk_usage = lambda path: SimpleNamespace(free=int(os.environ['FAKE_FREE_GIB']) * 1024**3)\n"
+        )
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.shim("git", 'case "$1" in\nmerge-base) echo fixture-base;;\n'
+                  'ls-files) printf "%s\\n" "$CHANGED_PATH";;\nesac\n')
+        metadata = json.dumps({"packages": [{
+            "name": "grooviq-engine", "manifest_path": str(self.root / "engine/Cargo.toml"), "dependencies": [],
+        }]})
+        self.shim("cargo", f'case "$1" in\nmetadata) printf "%s\\n" {shlex.quote(metadata)};;\n'
+                  '--list) echo "    nextest";;\n*) echo "cargo $*" >> "$DISPATCH";;\nesac\n')
+        self.shim("make", f'if [ "$*" = disk-check ]; then exec {shlex.quote(self.make)} "$@"; fi\n'
+                  'echo "make $*" >> "$DISPATCH"\n')
+        for tool in ("npm", "npx", "node"):
+            self.shim(tool, f'echo "{tool} $*" >> "$DISPATCH"\n')
+        (self.root / "scripts" / "qa-app.sh").write_text('echo qa-launcher >> "$DISPATCH"\n')
+        self.dispatch = self.root / "dispatch"
+        self.env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.root),
+            "PYTHONPATH": str(self.root),
+            "DISPATCH": str(self.dispatch),
+        }
+
+    def shim(self, name, body):
+        script = self.bin / name
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+
+    def run_fixture(self, *args, free=19, path="", **env):
+        self.dispatch.unlink(missing_ok=True)
+        result = subprocess.run(
+            args, cwd=self.root, capture_output=True, text=True, timeout=20,
+            env=self.env | {"FAKE_FREE_GIB": str(free), "CHANGED_PATH": path} | env,
+        )
+        dispatched = self.dispatch.read_text().splitlines() if self.dispatch.exists() else []
+        return result, dispatched
+
+    def test_low_disk_blocks_qa_launcher_and_exact_default_allows_it(self):
+        result, dispatched = self.run_fixture(self.make, "qa-app")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("19.00 GiB free", result.stdout)
+        self.assertEqual(dispatched, [])
+        result, dispatched = self.run_fixture(self.make, "qa-app", free=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(dispatched, ["qa-launcher"])
+        result, dispatched = self.run_fixture(self.make, "qa-app", "MIN_GIB=19")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(dispatched, ["qa-launcher"])
+
+    def test_low_disk_stops_every_heavy_plan_before_dispatch(self):
+        for path, expected in (
+            ("engine/src/lib.rs", ("cargo clippy", "node scripts/export-budget.mjs")),
+            ("app/ui/src/example.ts", ("npm ci", "npm run build", "npx playwright install")),
+            ("scripts/export-budget.mjs", ("node scripts/export-budget.mjs",)),
+            ("scripts/notes-edit-budget.mjs", ("node scripts/notes-edit-budget.mjs",
+                                              "node scripts/semantic-replay.mjs")),
+        ):
+            with self.subTest(path=path):
+                command = (self.node, "scripts/check-changed.mjs")
+                result, dispatched = self.run_fixture(*command, path=path)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("19.00 GiB free", result.stdout)
+                self.assertEqual(dispatched, [])
+                result, dispatched = self.run_fixture(*command, path=path, free=21)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("21.00 GiB free", result.stdout)
+                for prefix in expected:
+                    self.assertTrue(any(line.startswith(prefix) for line in dispatched), dispatched)
+
+    def test_plan_noop_light_and_ci_skip_the_disk_probe(self):
+        for path, args, env, expected in (
+            ("app/ui/src/example.ts", ("--plan",), {}, ()),
+            ("README.md", (), {}, ()),
+            ("scripts/example.sh", (), {}, ("make test-instruction-profiles",)),
+            ("app/ui/src/example.ts", (), {"CI": "true"}, ("npm ci",)),
+            ("app/ui/src/example.ts", (), {"GITHUB_ACTIONS": "true"}, ("npm ci",)),
+        ):
+            with self.subTest(path=path, args=args, env=env):
+                result, dispatched = self.run_fixture(
+                    self.node, "scripts/check-changed.mjs", *args, path=path, **env,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("GiB free", result.stdout)
+                if expected:
+                    self.assertTrue(all(any(line.startswith(prefix) for line in dispatched)
+                                        for prefix in expected), dispatched)
+                else:
+                    self.assertEqual(dispatched, [])
 
 
 class ReclaimTests(unittest.TestCase):
