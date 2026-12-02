@@ -3,6 +3,7 @@ import { RoutePreview } from "./RoutePreview";
 import { useSendRouting } from "./useSendRouting";
 import { Inspector } from "./Inspector";
 import { meterWindowNodes } from "./mixerMeterDriver";
+import { createMixerStripMeters } from "./mixerStripMeters";
 import { MixerGestures, navTarget, renderIndices, revealScroll, unsupportedReason, visibleWindow, type MixerProps, type MixerTrack, type ParamTarget, type Window } from "./mixerModel";
 import { TrackStrip, type StripActions } from "./TrackStrip";
 import "./mixer.css";
@@ -11,14 +12,7 @@ import "./mixer.css";
 const PITCH = 80;
 /** Strips drawn beyond each edge of the view. */
 const OVERSCAN = 2;
-/** The meter's floor: quieter reads as empty. */
-const FLOOR_DB = -60;
 type MountedWindow = Window & { visible: Window };
-
-function barLength(peak: number): number {
-  if (!(peak > 0)) return 0;
-  return Math.min(1, Math.max(0, (20 * Math.log10(peak) - FLOOR_DB) / -FLOOR_DB));
-}
 
 /** The mixer: windowed vertical strips, the pinned master and the selected track's inspector. A
  * controlled component: the host's props are the truth, and every change is a command. */
@@ -128,27 +122,8 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
   }, [hasInsertEditor, selectedId]);
 
   // ---------------- meters ----------------
-  const meterEls = useRef(new Map<string, HTMLElement>());
-  useEffect(() => {
-    const peaks = new Float32Array(2);
-    let raf = 0;
-    const draw = (time: number) => {
-      for (const [id, el] of meterEls.current) {
-        const has = meters?.read(id, peaks, time);
-        const bars = el.children;
-        for (let c = 0; c < 2; c++) {
-          const bar = bars[c] as HTMLElement | undefined;
-          if (!bar) continue;
-          const v = has ? peaks[c] : 0;
-          bar.style.transform = `scaleY(${barLength(v)})`;
-          bar.classList.toggle("clip", v >= 1);
-        }
-      }
-      if (meters) raf = requestAnimationFrame(draw);
-    };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [meters]);
+  const [stripMeters] = useState(createMixerStripMeters);
+  useLayoutEffect(() => stripMeters.connect(meters), [stripMeters, meters]);
 
   const [actions] = useState<StripActions>(() => ({
     command: (c) => {
@@ -160,10 +135,15 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
     gestures,
     routing,
     focused: (id) => setFocusId(id),
-    meter: (id, el) => {
-      if (el) meterEls.current.set(id, el);
-      else meterEls.current.delete(id);
-    },
+    meter: (id, el) => stripMeters.setStrip(id, el && ((left, right, clips) => {
+      const bars = el.children;
+      for (let c = 0; c < 2; c++) {
+        const bar = bars[c] as HTMLElement | undefined;
+        if (!bar) continue;
+        bar.style.transform = `scaleY(${c === 0 ? left : right})`;
+        bar.classList.toggle("clip", (clips & (1 << c)) !== 0);
+      }
+    })),
     navigate: (fromId, key) => {
       const { tracks: list, master: m } = latest.current;
       const order = [...list.map((t) => t.id), m.id];
