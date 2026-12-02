@@ -328,3 +328,7 @@ bench-mixer: ## Static mixer kernel render timings at 64/128 frames (smoke only,
 .PHONY: bench-rt-workers
 bench-rt-workers: ## Worker pool block timings, wake latency or idle CPU (ARGS=--wake-latency or --idle-cpu=2)
 	$(CARGO) bench -p grooviq-engine --bench rt_workers -- $(ARGS)
+
+.PHONY: test-qa-driver-native
+test-qa-driver-native: ## Manual hidden macOS transport smoke (build with make qa-driver-build first)
+	python3 -I scripts/qa-driver-smoke.py
