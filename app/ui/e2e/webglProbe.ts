@@ -1,13 +1,10 @@
 /** Init script (runs in the page before the app): every WebGL context is created with
  * `preserveDrawingBuffer: true`, so a screenshot reads the canvas's last drawn frame.
  *
- * Why: the grid draws only when something changed. Without a preserved buffer, Linux WebKit
- * (Playwright's WebKitGTK) shows a cleared or stale buffer for a canvas that went idle after its
- * last draw: about half the page loads screenshot a blank grid, and a later draw can be missed
- * the same way. macOS WebKit and Chromium present the last frame either way. The attribute only
- * changes how long the buffer lives, never what is drawn, so the pixel checks still read the
- * renderer's output. Tests that read canvas pixels get this through the `app` fixture and
- * `pixelsAt`; nothing in the app changes.
+ * Linux WebKit screenshots of an idle canvas can show cleared or stale pixels when the app
+ * does not preserve its buffer. The roll and step grid now request retention themselves.
+ * This shim still protects pixel checks for other canvases, such as the Playlist, through
+ * the `app` fixture. It changes the buffer lifetime without changing the renderer's output.
  *
  * Scope: contexts of HTMLCanvasElements created after navigation (`webgl2`, `webgl`,
  * `experimental-webgl`). Not OffscreenCanvas, and not a context that already exists. Checks of the

@@ -239,8 +239,8 @@ export async function clickCell(page: Page, row: number, step: number, button: "
 export const position = (page: Page) => page.getByRole("timer", { name: "Position" });
 
 /** RGBA at points (CSS pixels, relative to the element) of what the element shows on screen.
- * WebGL canvases are read through a screenshot; `keepWebglFrames` (see webglProbe.ts) makes that
- * deterministic on Linux WebKit. */
+ * WebGL canvases are read through a screenshot. The app fixture's `keepWebglFrames` shim
+ * retains buffers on Linux WebKit for canvases that do not request retention themselves. */
 export async function pixelsAt(page: Page, el: Locator, points: { x: number; y: number }[]) {
   const png = (await el.screenshot({ scale: "css" })).toString("base64");
   return page.evaluate(

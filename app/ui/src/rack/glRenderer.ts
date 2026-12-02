@@ -153,7 +153,13 @@ const flatten = (colours: number[][]) => new Float32Array(colours.flat());
 
 /** A WebGL2 renderer for the canvas, or `null` when WebGL2 (or its shaders) is not available. */
 export function createGlRenderer(canvas: HTMLCanvasElement): GridRenderer | null {
-  const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: true });
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    premultipliedAlpha: true,
+    alpha: true,
+    // The grid skips unchanged draws; keep its last frame available to the compositor.
+    preserveDrawingBuffer: true,
+  });
   if (!gl) return null;
   const program = link(gl);
   if (!program) return null;

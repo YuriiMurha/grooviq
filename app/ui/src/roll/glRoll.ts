@@ -258,7 +258,14 @@ function locations<T extends string>(gl: WebGL2RenderingContext, p: WebGLProgram
 
 /** A WebGL2 renderer for the canvas, or `null` without WebGL2 (or its shaders). */
 export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | null {
-  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, premultipliedAlpha: true, powerPreference: "high-performance" });
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    alpha: false,
+    premultipliedAlpha: true,
+    powerPreference: "high-performance",
+    // The roll skips unchanged draws; keep its last frame available to the compositor.
+    preserveDrawingBuffer: true,
+  });
   if (!gl) return null;
   const grid = program(gl, GRID_VS, GRID_FS);
   const notes = program(gl, NOTE_VS, NOTE_FS);

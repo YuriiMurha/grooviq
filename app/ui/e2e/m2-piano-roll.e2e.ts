@@ -498,6 +498,6 @@ test.describe("the production build", () => {
       canvas2d: c.getContext("2d") !== null,
       preserveDrawingBuffer: c.getContext("webgl2")?.getContextAttributes()?.preserveDrawingBuffer,
     }));
-    expect(kind).toEqual({ webgl2: true, canvas2d: false, preserveDrawingBuffer: false });
+    expect(kind).toEqual({ webgl2: true, canvas2d: false, preserveDrawingBuffer: true });
   });
 });
