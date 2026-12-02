@@ -2313,14 +2313,13 @@ impl PreparedMixer {
         removal: Option<RemovalSite>,
         preserve_master_bypass: bool,
     ) {
-        if self.bypass.is_empty()
-            && !self.gates.as_ref().is_some_and(Gates::active)
-            && !old.gates.as_ref().is_some_and(Gates::active)
-            && !self.inserts.iter().any(|slot| slot.stage_arrival.is_some())
-        {
+        let carry_control_history = !self.bypass.is_empty()
+            || self.gates.as_ref().is_some_and(Gates::active)
+            || old.gates.as_ref().is_some_and(Gates::active);
+        if !carry_control_history && self.clock_arrivals.is_empty() {
             return;
         }
-        if let (Some(new), Some(old)) = (&mut self.gates, &old.gates) {
+        if carry_control_history && let (Some(new), Some(old)) = (&mut self.gates, &old.gates) {
             carry_gain(&mut new.master, old.master, self.fader_samples);
         }
         let stride = 4 * self.max_frames;
@@ -2335,9 +2334,18 @@ impl PreparedMixer {
             self.paths[i].previous = previous_index;
             let previous = previous_index.map(|j| old.nodes[j as usize]);
             let audible = span(&self.audible, node.audible);
-            Self::clear_discontinuous_tap_delays(audible, &self.paths, stride, &mut self.delays);
-            if let (Some(previous), Some(new), Some(prior)) =
-                (previous, &mut self.gates, &old.gates)
+            // A clock-only continuity walk preserves PCM already queued by the mixer.
+            if carry_control_history {
+                Self::clear_discontinuous_tap_delays(
+                    audible,
+                    &self.paths,
+                    stride,
+                    &mut self.delays,
+                );
+            }
+            if carry_control_history
+                && let (Some(previous), Some(new), Some(prior)) =
+                    (previous, &mut self.gates, &old.gates)
             {
                 RouteSpan {
                     feeds: audible,
@@ -2384,12 +2392,14 @@ impl PreparedMixer {
             for (offset, index) in chain.enumerate() {
                 let slot = &self.inserts[index];
                 let detector = &self.detector[slot.detector.0 as usize..slot.detector.1 as usize];
-                Self::clear_discontinuous_tap_delays(
-                    detector,
-                    &self.paths,
-                    stride,
-                    &mut self.delays,
-                );
+                if carry_control_history {
+                    Self::clear_discontinuous_tap_delays(
+                        detector,
+                        &self.paths,
+                        stride,
+                        &mut self.delays,
+                    );
+                }
                 let old_offset = offset + usize::from(removed_offset.is_some_and(|i| offset >= i));
                 let Some(prior) = old_chain.get(old_offset).filter(|prior| {
                     continues
@@ -2399,11 +2409,15 @@ impl PreparedMixer {
                         && self.delays.frames(slot.delay) == old.delays.frames(prior.delay)
                         && survivors.binary_search(&slot.id).is_ok()
                 }) else {
-                    self.delays.clear(slot.delay);
+                    if carry_control_history {
+                        self.delays.clear(slot.delay);
+                    }
                     continues = false;
                     continue;
                 };
-                if let (Some(new), Some(old_gates)) = (&mut self.gates, &old.gates) {
+                if carry_control_history
+                    && let (Some(new), Some(old_gates)) = (&mut self.gates, &old.gates)
+                {
                     RouteSpan {
                         feeds: detector,
                         delays: &self.delays,

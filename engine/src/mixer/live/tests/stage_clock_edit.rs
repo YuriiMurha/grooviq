@@ -1,6 +1,7 @@
 use super::*;
 use crate::mixer::clock::LiveClock;
 use grooviq_dsp::half_time::HalfTime;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const EDITED: MixerTrackId = MixerTrackId(1);
 const PARALLEL: MixerTrackId = MixerTrackId(2);
@@ -8,6 +9,7 @@ const LATENT: InsertId = InsertId(10);
 const CLOCK: InsertId = InsertId(11);
 const MASTER_LIMITER: InsertId = InsertId(12);
 const PARALLEL_LIMITER: InsertId = InsertId(13);
+const DRIVE: InsertId = InsertId(14);
 const EDIT: u64 = 10 * BLOCK as u64;
 
 fn realtime<T>(operation: impl FnOnce() -> T) -> T {
@@ -63,6 +65,13 @@ fn bind(setup: &MixSetup, extra_alias: bool) -> Box<LiveMix> {
 }
 
 fn bind_with_clock_mix(setup: &MixSetup, extra_alias: bool, clock_mix: f32) -> Box<LiveMix> {
+    let mut half_time = HalfTime::new(FADER_RATE);
+    half_time.set_param(3, clock_mix);
+    bind_with_clock(setup, extra_alias, Box::new(half_time))
+}
+
+fn bind_with_clock(setup: &MixSetup, extra_alias: bool, clock: Box<dyn Device>) -> Box<LiveMix> {
+    let mut clock = Some(clock);
     let routed = setup.routed().unwrap();
     let empty = MixerControls::default();
     let controls = match setup {
@@ -82,9 +91,7 @@ fn bind_with_clock_mix(setup: &MixSetup, extra_alias: bool, clock_mix: f32) -> B
         .zip(ids)
         .map(|(device, kind)| {
             let dsp: Box<dyn Device> = if device.insert == CLOCK {
-                let mut half_time = HalfTime::new(FADER_RATE);
-                half_time.set_param(3, clock_mix);
-                Box::new(half_time)
+                clock.take().unwrap()
             } else {
                 construct(device, FADER_RATE).unwrap()
             };
@@ -242,6 +249,161 @@ fn first_sample_difference(actual: &[[f32; 2]], expected: &[[f32; 2]]) -> Option
         .iter()
         .zip(expected)
         .position(|(&a, &b)| a.map(f32::to_bits) != b.map(f32::to_bits))
+}
+
+fn with_drive(setup: &MixSetup, track: MixerTrackId) -> MixSetup {
+    let MixSetup::Routed(mut mix) = setup.clone() else {
+        unreachable!();
+    };
+    let slot = describe_builtin_insert(DRIVE, "drive").unwrap();
+    let node = mix
+        .mixer
+        .tracks
+        .iter_mut()
+        .find(|node| node.id == track)
+        .unwrap();
+    let offset = node
+        .inserts
+        .iter()
+        .position(|slot| slot.id == CLOCK)
+        .unwrap_or(node.inserts.len());
+    node.inserts.insert(offset, slot);
+    mix.devices.push(InsertDevice {
+        insert: DRIVE,
+        kind: "drive".into(),
+        seed: 0,
+        params: vec![1.0, 6.0, 0.0, 1.0, 0.0, 0.0],
+    });
+    MixSetup::Routed(mix)
+}
+
+#[test]
+fn clock_carry_leaves_an_unrelated_tracks_queued_pcm_intact() {
+    let memory = MixerMemory::default();
+    let [mut left_clock, mut right_clock] =
+        std::array::from_fn(|_| LiveClock::prepare(&mut MixerMemory::default()).unwrap());
+    let prior = setup(true, EDITED);
+    let after = with_drive(&prior, PARALLEL);
+    let source = SourceId::System(SystemSource::Synth);
+    let mut reference = bind(&prior, false);
+    let mut live = bind(&prior, false);
+    let arrival = reference.kernel.master_latency_frames().unwrap() as usize;
+    assert!(arrival > BLOCK && arrival < 2 * BLOCK);
+    let end = EDIT + (2 * BLOCK) as u64;
+    let expected = render_lane(&mut reference, &mut left_clock, 0, end, source, None);
+    let expected = &expected[EDIT as usize..];
+    assert!(expected[..arrival].iter().all(|&sample| sample != [0.0; 2]));
+    render_lane(&mut live, &mut right_clock, 0, EDIT, source, None);
+    let mut install = prepare_install(&memory, &prior, &after);
+    assert!(install.transition.is_none());
+    let incoming = install.live.as_mut().unwrap();
+    assert_eq!(incoming.kernel.insert_latency_frames(DRIVE), Some(0));
+    realtime(|| incoming.adopt(&mut live, &install.changes, None));
+    let actual = render_lane(incoming, &mut right_clock, EDIT, end, source, None);
+    assert_eq!(
+        first_sample_difference(&actual, expected),
+        Some(arrival),
+        "the edit should first appear after the unrelated FIFO drains",
+    );
+}
+
+#[derive(Default)]
+struct ClockCalls {
+    resets: AtomicU32,
+    first: AtomicU64,
+    end: AtomicU64,
+    gap: AtomicBool,
+}
+
+struct ClockProbe {
+    calls: std::sync::Arc<ClockCalls>,
+    host: Option<HostTransport>,
+}
+
+impl Device for ClockProbe {
+    fn follows_stage_transport(&self) -> bool {
+        true
+    }
+
+    fn set_transport(&mut self, host: &HostTransport) {
+        self.host = Some(*host);
+    }
+
+    fn set_param(&mut self, _: u32, _: f32) {}
+
+    fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _: Option<(&[f32], &[f32])>,
+        _: &[grooviq_dsp::NoteEvent],
+    ) {
+        let host = self.host.take().expect("clock for the rendered span");
+        let frames = left.len() as u64;
+        let last = self.calls.end.swap(host.frame + frames, Relaxed);
+        if last == 0 {
+            self.calls.first.store(host.frame, Relaxed);
+        }
+        if (last != 0 && last != host.frame)
+            || frames != u64::from(host.frames)
+            || left.len() != right.len()
+        {
+            self.calls.gap.store(true, Relaxed);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.calls.resets.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn ordinary_installs_keep_contiguous_clock_spans_or_wait_and_restart_once() {
+    let memory = MixerMemory::default();
+    let prior = setup(true, EDITED);
+    let source = SourceId::System(SystemSource::Tone);
+    let end = EDIT + (3 * BLOCK) as u64;
+    for changed_input in [false, true] {
+        let after = with_drive(&prior, if changed_input { EDITED } else { PARALLEL });
+        let mut clock = LiveClock::prepare(&mut MixerMemory::default()).unwrap();
+        let calls = std::sync::Arc::new(ClockCalls::default());
+        let probe = ClockProbe {
+            calls: calls.clone(),
+            host: None,
+        };
+        let mut old = bind_with_clock(&prior, false, Box::new(probe));
+        let arrival = u64::from(old.kernel.insert_latency_frames(LATENT).unwrap());
+        assert!(arrival > BLOCK as u64 && arrival < (2 * BLOCK) as u64);
+        render_lane(&mut old, &mut clock, 0, EDIT, source, None);
+        assert_eq!(calls.resets.load(Relaxed), 0);
+        assert_eq!(calls.end.swap(0, Relaxed), EDIT - arrival);
+        let mut install = prepare_install(&memory, &prior, &after);
+        assert!(install.transition.is_none());
+        let incoming = install.live.as_mut().unwrap();
+        realtime(|| incoming.adopt(&mut old, &install.changes, None));
+
+        let boundary = EDIT + BLOCK as u64;
+        let first = render_lane(incoming, &mut clock, EDIT, boundary, source, None);
+        assert_eq!(calls.resets.load(Relaxed), 0, "before the new interval");
+        if changed_input {
+            assert_eq!(calls.end.load(Relaxed), 0, "no early span");
+            assert!(first.iter().all(|&sample| sample == [0.0; 2]));
+        } else {
+            assert_eq!(calls.first.load(Relaxed), EDIT - arrival);
+            assert_eq!(calls.end.load(Relaxed), boundary - arrival);
+        }
+        render_lane(incoming, &mut clock, boundary, end, source, None);
+        assert_eq!(calls.resets.load(Relaxed), u32::from(changed_input));
+        if changed_input {
+            assert_eq!(
+                calls.first.load(Relaxed),
+                EDIT,
+                "source frame at install + arrival"
+            );
+        }
+        assert_eq!(calls.end.load(Relaxed), end - arrival);
+        assert!(!calls.gap.load(Relaxed));
+    }
 }
 
 fn render_lane(
