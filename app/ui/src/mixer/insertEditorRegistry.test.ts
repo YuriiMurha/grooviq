@@ -45,8 +45,9 @@ test("all discovered editors register an ID from the native effect contract", ()
 test("reports the module path and named export when a registration is missing", () => {
   const path = "../devices/broken/registerInsertEditor.tsx";
   expect(() => createInsertEditorRegistry({
-    [path]: undefined,
     "../devices/a/registerInsertEditor.tsx": registration,
+    [path]: undefined,
+    "../devices/z/registerInsertEditor.tsx": { ...registration, effectId: "saturation" },
   })).toThrow(/insertEditorRegistration.*\.\.\/devices\/broken\/registerInsertEditor\.tsx/);
 });
 
