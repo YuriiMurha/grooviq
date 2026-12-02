@@ -14,24 +14,19 @@ export function pitchMode(value: number) {
   const options = [...PITCH_ROUTES];
   const values: (number | null)[] = PITCH_ROUTES.map((_, index) => index);
   if (blend === 0) {
-    const label = PITCH_ROUTES[lower];
-    return { options, values, selected: lower, routes: [{ label, weight: 1 }], summary: [label] };
+    return { options, values, selected: lower, summary: [PITCH_ROUTES[lower]] };
   }
 
   // A stored blend sits between its real choices in the keyboard order.
   const selected = lower + 1;
   options.splice(selected, 0, "Blend");
   values.splice(selected, 0, null);
-  const routes = [
-    { label: PITCH_ROUTES[lower], weight: 1 - blend },
-    { label: PITCH_ROUTES[lower + 1], weight: blend },
-  ];
   const upperTenths = Math.round(blend * 1000);
   const summary = [
-    `${routes[0].label} ${formatWeight(1000 - upperTenths)}`,
-    `${routes[1].label} ${formatWeight(upperTenths)}`,
+    `${PITCH_ROUTES[lower]} ${formatWeight(1000 - upperTenths)}`,
+    `${PITCH_ROUTES[lower + 1]} ${formatWeight(upperTenths)}`,
   ];
-  return { options, values, selected, routes, summary };
+  return { options, values, selected, summary };
 }
 
 type ShimmerTail = { state: "wet"; gain: number } | { state: "dry" } | { state: "bypassed" };
