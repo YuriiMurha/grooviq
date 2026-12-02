@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import effectParams from "../../../../../tests/fixtures/effect-params.json";
 import effectPresets from "../../../../../tests/fixtures/effect-presets.json";
-import { saturationTransfer } from "./saturationModel";
-import { isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
+import { saturationPreview, saturationTransfer } from "./saturationModel";
+import { formatSaturationValue, isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
 
 const presets = effectPresets.saturation;
 const init = presets.Init;
@@ -40,6 +40,12 @@ describe("Saturation bank", () => {
       bankWith({ 5: 999 }), bankWith({ 7: NaN }), bankWith({ 8: 12.01 })]) {
       expect(readSaturationBank(detail(params))).toBeNull();
     }
+  });
+
+  it("chooses the frequency unit after rounding to the displayed Hz precision", () => {
+    expect(formatSaturationValue(999.94, "Hz")).toBe("999.9 Hz");
+    expect(formatSaturationValue(999.96, "Hz")).toBe("1 kHz");
+    expect(formatSaturationValue(15752.75, "Hz")).toBe("15.75 kHz");
   });
 });
 
@@ -84,6 +90,31 @@ describe("Saturation transfer", () => {
     for (const input of [-1, -0.4, 0, 0.4, 1]) {
       expect(bypass(input)).toBe(input);
       expect(filtered(input)).toBe(nominal(input));
+    }
+  });
+
+  it("fits each factory preset and keeps a hot bank's scale on bypass", () => {
+    for (const [name, bank] of Object.entries(presets)) {
+      expect(saturationPreview(bank, true).limit, name).toBe(1);
+    }
+    const hot = bankWith({ 0: 3, 1: 30, 3: 18, 6: 0, 7: 1, 8: 12 });
+    const preview = saturationPreview(hot, true);
+    expect(preview.limit).toBe(7);
+    expect(preview.points.at(-1)).toEqual([1, saturationTransfer(hot, true)(1)]);
+    expect(saturationPreview(hot, false)).toEqual({ limit: 7, points: [[-1, -1], [1, 1]] });
+  });
+
+  it.each([0, 1, 2, 3])("contains the sampled curve for model %i at gain extremes", model => {
+    const preGain = [[0, 0], [0, 18], [30, 0], [30, 18]];
+    const blending = [[0, 0], [0, 0.5], [0, 1], [1, 0], [1, 0.5], [1, 1]];
+    for (const [drive, boost] of preGain) {
+      for (const [autoGain, mix] of blending) {
+        for (const output of [-24, 12]) {
+          const bank = bankWith({ 0: model, 1: drive, 3: boost, 6: autoGain, 7: mix, 8: output });
+          const { limit, points } = saturationPreview(bank, true);
+          expect(points.every(([, value]) => Math.abs(value) <= limit), `bank ${bank.join(", ")}`).toBe(true);
+        }
+      }
     }
   });
 });

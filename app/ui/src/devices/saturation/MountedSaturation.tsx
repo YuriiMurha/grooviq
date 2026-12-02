@@ -5,20 +5,12 @@ import { Segmented } from "../controls/Segmented";
 import { InsertEditorSection, InsertEditorShell } from "../insert-editor/InsertEditorShell";
 import { useInsertBank } from "../insert-editor/useInsertBank";
 import { SaturationTransferPreview } from "./SaturationTransferPreview";
-import { isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
+import { formatSaturationValue, isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
 import "./saturation.css";
 
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
 const [MODEL, DRIVE, TONE, BOOST, LOW_CUT, HIGH_CUT, AUTO_GAIN, MIX, OUTPUT] = SLOTS;
 type KnobSlot = Exclude<(typeof SLOTS)[number], typeof MODEL>;
-
-function formatValue(value: number, unit: "%" | "dB" | "Hz") {
-  const rounded = (amount: number) => Number(amount.toFixed(2));
-  if (unit === "%") return `${rounded(value * 100)}%`;
-  if (unit === "Hz" && value >= 1000) return `${rounded(value / 1000)} kHz`;
-  if (unit === "Hz") return `${Number(value.toFixed(1))} Hz`;
-  return `${rounded(value)} ${unit}`;
-}
 
 export function MountedSaturation({ editor, trackName }: Readonly<{
   editor: MixerPanelInsertEditor;
@@ -43,7 +35,7 @@ export function MountedSaturation({ editor, trackName }: Readonly<{
         return (
           <Knob key={param.id} id={param.id} param={param} value={values[index]}
             label={param.label} name={param.label} does={param.does} size={36} disabled={bank.locked}
-            format={value => formatValue(value, param.unit)}
+            format={value => formatSaturationValue(value, param.unit)}
             control={{ begin: () => bank.begin(index), set: value => bank.set(index, value) }} />
         );
       })}

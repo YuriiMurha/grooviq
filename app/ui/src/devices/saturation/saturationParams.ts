@@ -25,6 +25,16 @@ export const SATURATION_PARAMS = [
 
 export const SATURATION_INIT: readonly number[] = SATURATION_PARAMS.map(({ default: value }) => value);
 
+export function formatSaturationValue(value: number, unit: NonNullable<SaturationParam["unit"]>): string {
+  const rounded = (amount: number) => Number(amount.toFixed(2));
+  if (unit === "%") return `${rounded(value * 100)}%`;
+  if (unit === "Hz") {
+    const hz = Number(value.toFixed(1));
+    return hz >= 1000 ? `${rounded(value / 1000)} kHz` : `${hz} Hz`;
+  }
+  return `${rounded(value)} ${unit}`;
+}
+
 export function readSaturationBank(detail: Readonly<{ effectId: string; params: unknown }>): readonly number[] | null {
   if (detail.effectId !== SATURATION_EFFECT_ID) return null;
   const { params } = detail;

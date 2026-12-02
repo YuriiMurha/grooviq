@@ -27,6 +27,11 @@ function shape(model: number, x: number) {
 }
 
 const dbToGain = (db: number) => 10 ** (db / 20);
+const previewInputs = Array.from({ length: 129 }, (_, index) => {
+  const x = (index - 64) / 64;
+  // Resolve the knee near zero even at the full 48 dB of input gain.
+  return x * Math.abs(x);
+});
 
 /** Preview at settled control values. Tone, cuts, FIR oversampling and timing are signal-dependent. */
 export function saturationTransfer(bank: readonly number[], active: boolean): (input: number) => number {
@@ -41,4 +46,13 @@ export function saturationTransfer(bank: readonly number[], active: boolean): (i
     const wet = shape(model, input * inputGain) * compensation;
     return (input + (wet - input) * mix) * outputGain;
   };
+}
+
+export function saturationPreview(bank: readonly number[], active: boolean) {
+  const nominal = saturationTransfer(bank, true);
+  // The models are monotonic. Keep their active range on bypass for comparison.
+  const limit = Math.max(1, Math.ceil(Math.max(-nominal(-1), nominal(1))));
+  const inputs = active ? previewInputs : [-1, 1];
+  const transfer = active ? nominal : saturationTransfer(bank, false);
+  return { limit, points: inputs.map(input => [input, transfer(input)] as const) };
 }
