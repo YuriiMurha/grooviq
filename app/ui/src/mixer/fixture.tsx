@@ -243,25 +243,34 @@ function apply(state: State, c: MixerCommand): State {
 }
 
 const measure = q.has("measure");
-let meterFrames = 0;
+const still = q.has("still");
+let meterSamples = 0;
 let mixerCommits = 0;
 
 /** Synthetic stereo peaks sampled on demand. No signal or audio device is created. */
-function meterSource(get: () => State | null): MeterSource {
+function meterSource(get: () => State | null) {
+  const listeners = new Set<(id?: string) => void>();
+  let time = 0;
   return {
     read(id, out) {
       const state = get();
-      // Master is registered for every frame, regardless of the windowed strip count.
-      if (measure && state?.master.id === id) meterFrames++;
       const track = state && node(state, id);
-      if (!track || track.mute) return false;
-      const time = q.has("still") ? 0 : performance.now() / 450;
+      if (!track || track.mute) return null;
       const peak = Math.pow(10, (track.level - 5) / 20);
       out[0] = peak * (0.75 + 0.17 * Math.sin(time + track.level)) * (1 - Math.max(0, track.pan) * 0.5);
       out[1] = peak * (0.65 + 0.18 * Math.cos(time + track.level)) * (1 + Math.min(0, track.pan) * 0.5);
-      return true;
+      return Infinity;
     },
-  };
+    subscribePeaks(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    publish() {
+      if (measure) meterSamples++;
+      time = still ? 0 : performance.now() / 450;
+      for (const listener of listeners) listener();
+    },
+  } satisfies MeterSource & { publish(): void };
 }
 
 declare global {
@@ -269,7 +278,7 @@ declare global {
     /** The fixture's host, for the Playwright spec. */
     mixerFixture: {
       log: MixerCommand[];
-      stats(): { meterFrames: number; mixerCommits: number; stripCommits: Record<string, number> };
+      stats(): { meterSamples: number; mixerCommits: number; stripCommits: Record<string, number> };
       refuseNext(message: string): void;
       deferNextCommit(): void;
       settleCommit(accepted: boolean): void;
@@ -299,6 +308,7 @@ export function Fixture() {
   const afterRender = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     shownState = state;
+    METERS.publish();
     // Settle only after the controlled child received the host's authoritative props.
     const resolve = afterRender.current;
     afterRender.current = null;
@@ -306,9 +316,15 @@ export function Fixture() {
   });
 
   useLayoutEffect(() => {
+    if (still) return;
+    const timer = setInterval(METERS.publish, 50);
+    return () => clearInterval(timer);
+  }, []);
+
+  useLayoutEffect(() => {
     window.mixerFixture = {
       log: LOG,
-      stats: () => ({ meterFrames, mixerCommits, stripCommits: Object.fromEntries(stripCommits) }),
+      stats: () => ({ meterSamples, mixerCommits, stripCommits: Object.fromEntries(stripCommits) }),
       refuseNext: (message) => setState((s) => ({ ...s, refuse: message })),
       deferNextCommit: () => { deferNext.current = true; },
       settleCommit: (accepted) => {

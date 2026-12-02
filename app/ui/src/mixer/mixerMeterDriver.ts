@@ -44,10 +44,15 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
   let lastMasterArrival = -Infinity;
   let masterAbove = false;
   let masterClip = false;
-  const listeners = new Set<() => void>();
+  const clipListeners = new Set<() => void>();
+  const peakListeners = new Set<(nodeId?: string) => void>();
 
   function notifyClips() {
-    for (const listener of listeners) listener();
+    for (const listener of clipListeners) listener();
+  }
+
+  function notifyPeaks(nodeId?: string) {
+    for (const listener of peakListeners) listener(nodeId);
   }
 
   function setMasterClip(clipped: boolean) {
@@ -70,7 +75,8 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       masterAbove = false;
       setMasterClip(false);
     }
-    syncWindow();
+    if (next) syncWindow();
+    else notifyPeaks();
   }
 
   function syncWindow() {
@@ -83,15 +89,17 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     }
     windowIds = selected;
     cache.setVisible(scope.stamp, [...selected.values()]);
+    notifyPeaks();
   }
 
   function freshMaster(frame: LiveFrame | null, time: number): frame is LiveFrame & { receivedAt: number } {
     const arrival = frame?.receivedAt;
-    return arrival !== undefined && time >= arrival && time - arrival < MASTER_MAX_AGE_MS;
+    return arrival !== undefined && time >= arrival && time < arrival + MASTER_MAX_AGE_MS;
   }
 
   function observeMaster(latch: boolean) {
     if (!latest || !scope) return;
+    const masterId = scope.masterId;
     const frame = latest();
     if (freshMaster(frame, clock()) && frame.frames > lastMasterFrame && frame.receivedAt > lastMasterArrival
       && frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) {
@@ -101,6 +109,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       const above = frame.peak[0] >= 1 || frame.peak[1] >= 1;
       if (latch && above && !masterAbove) setMasterClip(true);
       masterAbove = above;
+      notifyPeaks(masterId);
     }
   }
 
@@ -116,14 +125,22 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       syncWindow();
     },
     read(nodeId, out, time = clock()) {
+      if (nodeId === scope?.masterId) {
+        if (!freshMaster(master, time)) return null;
+        out[0] = master.peak[0];
+        out[1] = master.peak[1];
+        return master.receivedAt + MASTER_MAX_AGE_MS;
+      }
       const id = windowIds.get(nodeId);
-      const peak = nodeId === scope?.masterId
-        ? (freshMaster(master, time) ? master.peak : null)
-        : (id === undefined ? null : cache.read(id, time));
-      if (!peak) return false;
+      const peak = id === undefined ? null : cache.read(id, time);
+      if (!peak) return null;
       out[0] = peak[0];
       out[1] = peak[1];
-      return true;
+      return cache.expiresAt;
+    },
+    subscribePeaks(listener) {
+      peakListeners.add(listener);
+      return () => { peakListeners.delete(listener); };
     },
     isClipped(nodeId) {
       if (nodeId === scope?.masterId) return masterClip;
@@ -131,8 +148,8 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       return id !== undefined && cache.isClipped(id);
     },
     subscribeClips(listener) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      clipListeners.add(listener);
+      return () => { clipListeners.delete(listener); };
     },
   } satisfies MeterSource;
 
@@ -140,7 +157,11 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     source, setScope, tick,
     start(readLatest: () => LiveFrame | null) {
       latest = readLatest;
-      unsubscribeCache ??= cache.subscribeClips(notifyClips);
+      if (!unsubscribeCache) {
+        const offClips = cache.subscribeClips(notifyClips);
+        const offPeaks = cache.subscribePeaks(() => notifyPeaks());
+        unsubscribeCache = () => { offClips(); offPeaks(); };
+      }
       syncWindow();
     },
     stop() {

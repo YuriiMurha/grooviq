@@ -84,8 +84,11 @@ export interface MixerError {
 
 /** Linear peaks per channel, 0..1+ (1 is full scale), for the meters that are on screen. */
 export interface MeterSource {
-  /** Writes the latest peaks of `nodeId` into `out` (left, right); false while there are none. */
-  read(nodeId: string, out: Float32Array, time?: number): boolean;
+  /** Writes the stereo peaks and returns their expiry on the performance clock. Null means no
+   * fresh peaks, and Infinity means the source holds them until its next notification. */
+  read(nodeId: string, out: Float32Array, time?: number): number | null;
+  /** One changed node, or the whole source when the node is omitted. */
+  subscribePeaks(listener: (nodeId?: string) => void): () => void;
   /** Mounted non-Master strips in observation priority order. */
   setVisible?(nodeIds: readonly string[]): void;
   isClipped?(nodeId: string): boolean;

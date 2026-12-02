@@ -902,11 +902,11 @@ test("meters change through MeterSource without React subtree commits", async ({
   const page = await fixture("?measure=1");
   const stats = () => page.evaluate(() => window.mixerFixture.stats());
   const meter = strip(page, "Snare").getByRole("img", { name: "Snare meter" });
-  await expect.poll(async () => (await stats()).meterFrames).toBeGreaterThanOrEqual(5);
+  await expect.poll(async () => (await stats()).meterSamples).toBeGreaterThanOrEqual(5);
   const before = await stats();
   const bars = await meter.locator("span").evaluateAll((els) => els.map((el) => (el as HTMLElement).style.transform));
   expect(before.mixerCommits).toBeGreaterThan(0);
-  await expect.poll(async () => (await stats()).meterFrames).toBeGreaterThanOrEqual(before.meterFrames + 60);
+  await expect.poll(async () => (await stats()).meterSamples).toBeGreaterThanOrEqual(before.meterSamples + 8);
   await expect.poll(() => meter.locator("span").evaluateAll((els) => els.map((el) => (el as HTMLElement).style.transform))).not.toEqual(bars);
   expect((await stats()).mixerCommits).toBe(before.mixerCommits);
   await strip(page, "Kick").getByRole("button", { name: "Kick", exact: true }).click();

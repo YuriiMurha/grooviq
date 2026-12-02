@@ -32,6 +32,7 @@ function setup() {
     },
     liveReads: () => liveReads,
     read: (id: string) => driver.source.read(id, out, time) ? [...out] : null,
+    expiry: (id: string) => driver.source.read(id, out, time),
     answer(index: number, frames: bigint, clipFrame: bigint | null, peak: [number, number] = [0.25, 0.75]) {
       const input = requests[index];
       replies[index]({ ...input, mixRevision: 1n, frames, tracks: input.tracks.map((track) => ({ track, peak, clipFrame })) });
@@ -115,6 +116,42 @@ describe("mounted mixer meter driver", () => {
     expect(driver.source.isClipped("1:track")).toBe(true);
     expect(notifications).toBe(3);
     off();
+  });
+
+  it("reports deadlines for accepted peaks and wakes independently from the clip latch", async () => {
+    const { driver, open, answer, cancel, expiry, advance, publish } = setup();
+    open();
+    driver.setScope(scope(1, 1));
+    driver.source.setVisible(["1:track"]);
+    const events: (string | undefined)[] = [];
+    const off = driver.source.subscribePeaks((id) => events.push(id));
+
+    advance(10);
+    publish(20n, [1.25, 0.25], 105);
+    const first = driver.tick();
+    answer(0, 80n, 70n);
+    await first;
+    expect(events).toEqual(["1:master", undefined]);
+    expect(expiry("1:master")).toBe(355);
+    expect(expiry("1:track")).toBe(360);
+
+    driver.clearClip("1:track");
+    const empty = driver.tick();
+    cancel(1);
+    await empty;
+    expect(events).toHaveLength(2);
+    advance(245);
+    expect(expiry("1:master")).toBeNull();
+    expect(expiry("1:track")).toBe(360);
+    expect(driver.source.isClipped("1:master")).toBe(true);
+    advance(5);
+    expect(expiry("1:track")).toBeNull();
+
+    driver.setScope(scope(1, 2));
+    expect(events).toHaveLength(3);
+    off();
+    driver.stop();
+    expect(events).toHaveLength(3);
   });
 
   it("fences retained Master frames and only latches a new observed crossing after Clear", () => {
