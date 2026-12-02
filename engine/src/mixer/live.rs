@@ -10,7 +10,8 @@
 use super::compile::{ROUTING_BYTES_PER_ITEM, admit};
 use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
-use super::runtime::terminal_latency::TerminalFade;
+pub(crate) use super::runtime::terminal_latency::MainFeedFade;
+use super::runtime::terminal_latency::{CompensatedFade, TerminalFade};
 use super::runtime::worker_jobs::{KernelSlot, LiveStaged};
 pub(crate) use super::runtime::worker_jobs::{LiveWorkerPool, LiveWorkerRunner, WorkerRender};
 use super::runtime::{
@@ -382,6 +383,11 @@ pub(crate) struct MixTransition {
     _charge: Reservation,
 }
 
+pub(crate) enum RenderTransition<'a> {
+    Installed(&'a mut MixTransition),
+    BeforeInstall(MainFeedFade),
+}
+
 pub(super) enum TransitionKind {
     RemoveInsert {
         site: RemovalSite,
@@ -389,6 +395,7 @@ pub(super) enum TransitionKind {
     },
     Reroute(RouteFade),
     TerminalLatency(Box<TerminalFade>),
+    CompensatedMain(CompensatedFade),
 }
 
 impl MixTransition {
@@ -397,6 +404,7 @@ impl MixTransition {
             TransitionKind::RemoveInsert { dry, .. } => *dry = crate::graph::Ramp::at(1.0),
             TransitionKind::Reroute(route) => route.stop(),
             TransitionKind::TerminalLatency(fade) => fade.stop(),
+            TransitionKind::CompensatedMain(fade) => fade.incoming = None,
         }
     }
 
@@ -405,6 +413,7 @@ impl MixTransition {
             TransitionKind::RemoveInsert { dry, .. } => dry.done(),
             TransitionKind::Reroute(route) => route.done(),
             TransitionKind::TerminalLatency(fade) => fade.done(),
+            TransitionKind::CompensatedMain(fade) => fade.incoming.is_none(),
         }
     }
 }
@@ -426,6 +435,29 @@ pub(crate) struct MixInstall {
 impl MixInstall {
     pub(crate) fn transition_ticket(&self) -> Option<TransitionTicket> {
         self.transition.as_ref().map(|owner| owner.ticket)
+    }
+
+    pub(crate) fn compensated_fade(&self, old: &LiveMix, at: u64) -> Option<(MainFeedFade, u64)> {
+        let TransitionKind::CompensatedMain(fade) = &self.transition.as_ref()?.kind else {
+            return None;
+        };
+        fade.arm(
+            &self.live.as_ref()?.kernel,
+            &old.kernel,
+            &self.changes.transfers,
+            at,
+        )
+    }
+
+    /// Returns true for this variant even when demoted to an ordinary install.
+    pub(crate) fn begin_compensated_fade(&mut self, fade: Option<MainFeedFade>, at: u64) -> bool {
+        let Some(TransitionKind::CompensatedMain(owner)) =
+            self.transition.as_mut().map(|owner| &mut owner.kind)
+        else {
+            return false;
+        };
+        owner.incoming = fade.map(|fade| fade.after_install(at));
+        true
     }
 
     pub(crate) fn prepare_transition(
@@ -476,20 +508,51 @@ impl MixInstall {
         } else if let Some((site, adding, suffix)) = latency
             && let Some(live) = &self.live
         {
-            if (adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0)
-                || (!suffix.is_empty() && !live.kernel.supports_incoming_suffix(site.track, suffix))
-            {
+            if adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0 {
                 return Ok(());
             }
-            let charge = reserve_transition(
-                memory,
-                rate,
-                (size_of::<MixTransition>() + size_of::<TerminalFade>()) as u64,
-            )?;
-            (
-                TransitionKind::TerminalLatency(Box::new(TerminalFade::new(site, adding, rate))),
-                charge,
-            )
+            if let [survivor] = suffix
+                && let (Some(wet), Some(next)) =
+                    ((if adding { new } else { old }).routed(), new.routed())
+                && wet.mixer.sends.is_empty()
+                && wet
+                    .devices
+                    .iter()
+                    .any(|d| d.insert == site.insert && d.kind == "limiter")
+                && next
+                    .devices
+                    .iter()
+                    .any(|d| d.insert == survivor.id && d.kind == "delay")
+                && live
+                    .kernel
+                    .supports_compensated_main(site, adding, survivor.id)
+            {
+                let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
+                (
+                    TransitionKind::CompensatedMain(CompensatedFade::new(
+                        site,
+                        adding,
+                        survivor.id,
+                        rate,
+                    )),
+                    charge,
+                )
+            } else {
+                if !suffix.is_empty() && !live.kernel.supports_incoming_suffix(site.track, suffix) {
+                    return Ok(());
+                }
+                let charge = reserve_transition(
+                    memory,
+                    rate,
+                    (size_of::<MixTransition>() + size_of::<TerminalFade>()) as u64,
+                )?;
+                (
+                    TransitionKind::TerminalLatency(Box::new(TerminalFade::new(
+                        site, adding, rate,
+                    ))),
+                    charge,
+                )
+            }
         } else {
             return Ok(());
         };

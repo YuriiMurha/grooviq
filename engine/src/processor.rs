@@ -298,6 +298,7 @@ impl AudioProcessor {
     /// Takes every queued message out in order while the caller owns the detached processor.
     /// Allocates, and the caller requeues or frees the messages on its thread.
     pub(crate) fn take_queued(&mut self) -> Vec<Msg> {
+        self.graph.cancel_pending_main_fade();
         let mut queued = Vec::with_capacity(self.commands.slots());
         while let Ok(msg) = self.commands.pop() {
             queued.push(msg);
@@ -513,6 +514,9 @@ impl AudioProcessor {
     }
 
     fn drain_commands(&mut self, start: u64, end: u64, detached: bool) -> usize {
+        if detached {
+            self.graph.cancel_pending_main_fade();
+        }
         // First: no event recorded in this block may go ahead of a waiting barrier.
         self.recorder.flush_mark();
         let mut count = 0;
@@ -555,6 +559,27 @@ impl AudioProcessor {
             };
             if wait && !detached {
                 break;
+            }
+            if !detached && !self.faulted {
+                let mix = match next {
+                    Msg::SetMix(install) => Some(install.as_ref()),
+                    Msg::Sources(t)
+                        if t.timeline.is_none()
+                            && t.removes.is_empty()
+                            && t.adds.is_empty()
+                            && self.graph.sources_admissible(t) =>
+                    {
+                        Some(&t.mix)
+                    }
+                    _ => None,
+                };
+                if let Some(install) = mix {
+                    if self.graph.wait_for_main_fade(install, start) {
+                        break;
+                    }
+                } else {
+                    self.graph.cancel_pending_main_fade();
+                }
             }
             let Ok(msg) = self.commands.pop() else {
                 break;
@@ -907,6 +932,10 @@ impl AudioProcessor {
     /// Hands the removed channels whose fade ended to the trash queue, while it has room (one
     /// more is parked when it is full; the rest wait in the graph, silent).
     fn collect_departed(&mut self) {
+        // The faded head needs the parked trash slot at its scheduled boundary.
+        if self.graph.has_pending_main_fade() {
+            return;
+        }
         while self.unsent.is_none() {
             let Some(node) = self.graph.take_departed() else {
                 break;
@@ -2669,6 +2698,358 @@ mod tests {
             assert!(matches!(returned, Trash::MixTransition(_)));
             assert!(returned.transition_ticket() == Some(ticket));
         }
+    }
+
+    fn compensated_duck_pair() -> (crate::mixer::MixSetup, crate::mixer::MixSetup) {
+        use crate::mixer::*;
+        let edited = MixerTrackId(1);
+        let anchor = MixerTrackId(2);
+        let delay = InsertId(20);
+        let first = InsertId(21);
+        let second = InsertId(22);
+        let inserted = InsertId(23);
+        let slot = |id, kind| describe_builtin_insert(id, kind).unwrap();
+        let device = |insert, kind: &str| InsertDevice {
+            insert,
+            kind: kind.into(),
+            seed: 0,
+            params: vec![],
+        };
+        let dry = RoutedMix {
+            mixer: Mixer {
+                tracks: vec![
+                    Track {
+                        id: edited,
+                        output: Some(MASTER),
+                        inserts: vec![slot(delay, "delay")],
+                    },
+                    Track {
+                        id: anchor,
+                        output: Some(MASTER),
+                        inserts: vec![slot(first, "limiter"), slot(second, "limiter")],
+                    },
+                    Track {
+                        id: MASTER,
+                        output: None,
+                        inserts: vec![],
+                    },
+                ],
+                sources: vec![Source {
+                    id: SourceId::System(SystemSource::Tone),
+                    destination: edited,
+                }],
+                ..Mixer::default()
+            },
+            gains: vec![],
+            devices: vec![
+                device(delay, "delay"),
+                device(first, "limiter"),
+                device(second, "limiter"),
+            ],
+        };
+        let mut wet = dry.clone();
+        wet.mixer.tracks[0]
+            .inserts
+            .insert(0, slot(inserted, "limiter"));
+        wet.devices.push(device(inserted, "limiter"));
+        (MixSetup::Routed(dry), MixSetup::Routed(wet))
+    }
+
+    fn compensated_install(
+        old: &crate::mixer::MixSetup,
+        new: &crate::mixer::MixSetup,
+        memory: &crate::mixer::memory::MixerMemory,
+        pool: Option<&mut crate::mixer::live::LiveWorkerPool>,
+    ) -> Box<crate::mixer::live::MixInstall> {
+        use crate::mixer::live;
+        let mut install = Box::new(live::MixInstall {
+            generation: 0,
+            base: 1,
+            revision: 2,
+            live: live::prepare_with_workers(new, SR, std::iter::empty(), memory, pool).unwrap(),
+            changes: live::plan(old, new, SR, memory).unwrap(),
+            transition: None,
+            installed_at: None,
+        });
+        install
+            .prepare_transition(old, new, SR, memory, || true)
+            .unwrap();
+        install
+    }
+
+    #[test]
+    fn compensated_duck_before_install_keeps_the_old_aligned_meter() {
+        use crate::InsertMeterTarget;
+        use crate::insert_meter::SAMPLE_READS;
+        use crate::mixer::live::{self, RenderTransition};
+        use crate::mixer::{InsertBypass, MixSetup, MixerControls};
+
+        let (MixSetup::Routed(dry), MixSetup::Routed(wet)) = compensated_duck_pair() else {
+            unreachable!()
+        };
+        let track = &wet.mixer.tracks[0];
+        let target = InsertMeterTarget {
+            track: track.id,
+            insert: track.inserts[0].id,
+        };
+        let old = MixSetup::Controlled {
+            mix: wet,
+            controls: MixerControls {
+                bypass: vec![InsertBypass {
+                    insert: target.insert,
+                    bypassed: true,
+                }],
+                ..MixerControls::default()
+            },
+        };
+        let next = MixSetup::Controlled {
+            mix: dry,
+            controls: MixerControls::default(),
+        };
+        let memory = Default::default();
+        let mut previous = live::prepare(&old, SR, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let install = compensated_install(&old, &next, &memory, None);
+        let (left, right) = previous.sources.block_mut(0);
+        left.fill(0.25);
+        right.fill(-0.125);
+        let clock = TransportClock::new(SR, 120.0);
+        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for frame in [0, BLOCK as u64] {
+            previous
+                .kernel
+                .render_pulled(
+                    &clock.host(frame, 0, 0, false, None),
+                    &previous.sources,
+                    &mut left,
+                    &mut right,
+                )
+                .unwrap();
+        }
+
+        let frame = 2 * BLOCK as u64;
+        let (fade, install_at) = install.compensated_fade(&previous, frame).unwrap();
+        assert_eq!(
+            install_at - frame,
+            (ramp_len(SR) as u64).div_ceil(BLOCK as u64) * BLOCK as u64,
+        );
+        let mut capture = InsertCapture {
+            target,
+            peaks: None,
+        };
+        SAMPLE_READS.set(0);
+        previous
+            .kernel
+            .render_pulled_with_live_transition(
+                &clock.host(frame, 0, 0, false, None),
+                &previous.sources,
+                &mut left,
+                &mut right,
+                Some(&mut capture),
+                Some(RenderTransition::BeforeInstall(fade)),
+            )
+            .unwrap();
+        let peaks = capture.peaks.expect("the warm old path is still meterable");
+        assert_eq!(peaks.before, [0.25, 0.125]);
+        assert_eq!(peaks.after, peaks.before);
+        assert_eq!(SAMPLE_READS.get(), 4 * BLOCK);
+    }
+
+    #[test]
+    fn compensated_duck_does_not_reserve_when_removal_changes_master_arrival() {
+        use crate::mixer::{MixSetup, describe_builtin_insert, live};
+        let (MixSetup::Routed(mut dry), MixSetup::Routed(mut wet)) = compensated_duck_pair() else {
+            unreachable!()
+        };
+        for mix in [&mut wet, &mut dry] {
+            let anchor = &mut mix.mixer.tracks[1].inserts;
+            let removed = anchor.pop().unwrap().id;
+            let retained = anchor[0].id;
+            anchor[0] = describe_builtin_insert(retained, "saturation").unwrap();
+            mix.devices.retain(|device| device.insert != removed);
+            mix.devices
+                .iter_mut()
+                .find(|device| device.insert == retained)
+                .unwrap()
+                .kind = "saturation".into();
+        }
+        let (old, new) = (MixSetup::Routed(wet), MixSetup::Routed(dry));
+        let memory = Default::default();
+        let prior = live::prepare(&old, SR, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.kernel.master_latency_frames(), Some(71));
+        let install = compensated_install(&old, &new, &memory, None);
+        assert_eq!(
+            install
+                .live
+                .as_ref()
+                .unwrap()
+                .kernel
+                .master_latency_frames(),
+            Some(49),
+        );
+        assert!(
+            install.transition_ticket().is_none(),
+            "a 49-frame anchor cannot sustain the outgoing 71-frame arrival",
+        );
+    }
+
+    #[test]
+    fn compensated_duck_waits_for_unsent_then_installs_and_returns_the_exact_ticket() {
+        use crate::mixer::live;
+        let (old, new) = compensated_duck_pair();
+        let (mut p, mut commands, mut trash) = processor();
+        let memory = Default::default();
+        p.graph.set_initial_mix(
+            live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
+            1,
+        );
+        let install = compensated_install(&old, &new, &memory, None);
+        let ticket = install.transition_ticket();
+        assert!(ticket.is_some());
+        p.discard(Trash::Pattern(Box::default()));
+        p.discard(Trash::Pattern(Box::default()));
+        assert!(commands.push(Msg::SetMix(install)).is_ok());
+        assert!(commands.push(cmd(Command::Play)).is_ok());
+        let mut pcm = [0.0; 2 * BLOCK];
+        p.process(&mut pcm, 2);
+        assert!(!p.graph.has_pending_main_fade());
+        assert_eq!(p.graph.mix_revision(), 1);
+        assert!(!p.transport.playing());
+        assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
+
+        let arm = p.clock;
+        let ramp_blocks = (ramp_len(SR) as usize).div_ceil(BLOCK);
+        for _ in 0..ramp_blocks {
+            p.process(&mut pcm, 2);
+            assert!(p.graph.has_pending_main_fade());
+            assert_eq!(p.graph.mix_revision(), 1);
+            assert!(p.graph.transition_ticket().is_none());
+            assert_eq!(commands.slots(), QUEUE_CAPACITY - 2);
+        }
+        assert!(!p.transport.playing());
+        let boundary = arm + (ramp_blocks * BLOCK) as u64;
+        p.process(&mut pcm, 2);
+        assert!(p.transport.playing());
+        assert_eq!(p.graph.mix_revision(), 2);
+        assert!(!p.graph.has_pending_main_fade());
+        assert!(p.graph.transition_ticket() == ticket);
+        assert!(matches!(&p.unsent, Some(Trash::Mix(m))
+            if m.installed_at == Some(boundary) && m.live.is_some() && m.transition_ticket().is_none()));
+        assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
+        for _ in 0..8 {
+            p.process(&mut pcm, 2);
+        }
+        let receipt = trash.pop().unwrap();
+        assert!(matches!(receipt, Trash::Mix(m) if m.installed_at == Some(boundary)));
+        assert!(matches!(&p.unsent, Some(owner) if owner.transition_ticket() == ticket));
+        p.process(&mut pcm, 2);
+        let returned = trash.pop().unwrap();
+        assert!(matches!(&returned, Trash::MixTransition(_)));
+        assert!(returned.transition_ticket() == ticket);
+    }
+
+    #[test]
+    fn compensated_duck_demotion_retires_at_the_ordinary_boundary() {
+        use crate::mixer::{MixSetup, live};
+        for reason in ["detach", "fault", "stale", "mismatch"] {
+            let (old, new) = compensated_duck_pair();
+            let mut actual = old.clone();
+            if reason == "mismatch" {
+                let MixSetup::Routed(mix) = &mut actual else {
+                    unreachable!()
+                };
+                // The old fixed producer is absent in this prepared graph.
+                mix.mixer.tracks.remove(1);
+                mix.devices.truncate(1);
+            }
+            let (mut p, mut commands, mut trash) = processor();
+            let memory = Default::default();
+            p.graph.set_initial_mix(
+                live::prepare(&actual, SR, std::iter::empty(), &memory).unwrap(),
+                1,
+            );
+            let mut install = compensated_install(&old, &new, &memory, None);
+            let ticket = install.transition_ticket();
+            assert!(ticket.is_some());
+            if reason == "stale" {
+                install.base = 0;
+            }
+            assert!(commands.push(Msg::SetMix(install)).is_ok());
+            let mut pcm = [0.0; 2 * BLOCK];
+            let expected = match reason {
+                "detach" | "fault" => {
+                    p.process(&mut pcm, 2);
+                    assert!(p.graph.has_pending_main_fade());
+                    assert!(trash.pop().is_err());
+                    if reason == "fault" {
+                        p.fault();
+                    }
+                    // Settle a parked processor without an audio callback.
+                    assert!(p.recovery_prefix_step());
+                    (reason == "detach").then_some(BLOCK as u64)
+                }
+                _ => {
+                    p.process(&mut pcm, 2);
+                    (reason == "mismatch").then_some(0)
+                }
+            };
+            assert!(!p.graph.has_pending_main_fade(), "{reason}");
+            assert!(p.graph.transition_ticket().is_none(), "{reason}");
+            let Ok(Trash::Mix(receipt)) = trash.pop() else {
+                panic!("{reason}")
+            };
+            assert_eq!(receipt.installed_at, expected, "{reason}");
+            assert!(receipt.transition_ticket() == ticket, "{reason}");
+        }
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn compensated_duck_waits_for_a_held_kernel_and_renders_serially() {
+        use crate::mixer::live;
+        static GATE: WorkerGate = WorkerGate::new();
+        let (old, new) = compensated_duck_pair();
+        let (mut p, mut commands, mut trash) = processor();
+        let (mut pool, runner) =
+            live::LiveWorkerPool::start_for_test(SR, None, |job, slot| GATE.job(job, slot))
+                .unwrap();
+        let _release = ReleaseWorker(&GATE);
+        let memory = Default::default();
+        p.graph.set_initial_mix(
+            live::prepare_with_workers(&old, SR, std::iter::empty(), &memory, Some(&mut pool))
+                .unwrap(),
+            1,
+        );
+        p.graph.start_workers(runner);
+        let install = compensated_install(&old, &new, &memory, Some(&mut pool));
+        assert!(install.transition_ticket().is_some());
+        let mut pcm = [0.0; 2 * BLOCK];
+        GATE.arm();
+        p.process(&mut pcm, 2);
+        assert!(GATE.claimed());
+        assert!(p.graph.worker_holds_mix());
+        assert!(commands.push(Msg::SetMix(install)).is_ok());
+        p.process(&mut pcm, 2);
+        assert!(!p.graph.has_pending_main_fade());
+        assert!(trash.pop().is_err());
+        GATE.release();
+        wait_for_worker(|| {
+            p.recover_mixer();
+            !p.graph.worker_holds_mix()
+        });
+        // A new worker claim here would park the kernel again. The queued fade needs
+        // the canonical serial gather while the installed transition is still absent.
+        GATE.arm();
+        p.process(&mut pcm, 2);
+        assert!(p.graph.has_pending_main_fade());
+        assert!(!GATE.claimed());
+        assert!(!p.graph.worker_holds_mix());
+        assert!(p.graph.transition_ticket().is_none());
+        assert_eq!(p.graph.mix_revision(), 1);
+        assert!(trash.pop().is_err());
     }
 
     /// The retired envelope: whether it installed, and whether it carries a mix.

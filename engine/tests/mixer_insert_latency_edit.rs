@@ -22,6 +22,7 @@ const EDITED: MixerTrackId = MixerTrackId(1);
 const PARALLEL: MixerTrackId = MixerTrackId(2);
 const INSERT: InsertId = InsertId(10);
 const MASTER_DELAY: InsertId = InsertId(11);
+const MASTER_BYPASSED_LIMITER: InsertId = InsertId(16);
 const TRACK_DELAY: InsertId = InsertId(14);
 const SECOND_SURVIVOR: InsertId = InsertId(15);
 const LIMITER: [f32; 3] = [0.0, -0.3, 60.0];
@@ -40,6 +41,7 @@ enum SecondSurvivor {
 #[derive(Clone, Copy, Default)]
 struct Scene {
     master_delay: bool,
+    master_bypassed_limiter: bool,
     track_delay: bool,
     track_delay_bypassed: bool,
     second_survivor: Option<SecondSurvivor>,
@@ -147,6 +149,13 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             "limiter",
             LIMITER.as_slice(),
         ),
+        (
+            scene.master_bypassed_limiter,
+            0,
+            MASTER_BYPASSED_LIMITER,
+            "limiter",
+            LIMITER.as_slice(),
+        ),
     ] {
         if enabled {
             let mut slot = describe_builtin_insert(insert, kind).unwrap();
@@ -160,7 +169,8 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             });
             controls.bypass.push(InsertBypass {
                 insert,
-                bypassed: insert == TRACK_DELAY && scene.track_delay_bypassed,
+                bypassed: insert == MASTER_BYPASSED_LIMITER
+                    || (insert == TRACK_DELAY && scene.track_delay_bypassed),
             });
         }
     }
@@ -240,6 +250,19 @@ fn render(
     scene: Scene,
     partition: &[usize],
 ) -> Vec<Stereo> {
+    let (pcm, installed) =
+        render_with_install(signal, initial_wet, edit.then_some(EDIT), scene, partition);
+    assert_eq!(installed, edit.then_some(EDIT));
+    pcm
+}
+
+fn render_with_install(
+    signal: Signal,
+    initial_wet: bool,
+    announce: Option<usize>,
+    scene: Scene,
+    partition: &[usize],
+) -> (Vec<Stereo>, Option<usize>) {
     let (mut controller, mut processor) = engine_with(
         EngineConfig { sample_rate: RATE },
         state(signal, setup(initial_wet, scene)),
@@ -269,11 +292,12 @@ fn render(
         assert_eq!((live.guard_hits, live.faults), (0, 0));
     };
 
-    if edit {
-        pull(&mut pcm, EDIT - QUEUED);
-        assert_transport(&controller, EDIT, true);
+    let mut install = None;
+    if let Some(announce) = announce {
+        pull(&mut pcm, announce - QUEUED);
+        assert_transport(&controller, announce, true);
         let before = controller.mixer_meter(&watched).unwrap();
-        assert_eq!((before.mix_revision, before.frames), (0, EDIT as u64));
+        assert_eq!((before.mix_revision, before.frames), (0, announce as u64));
         let state = controller.state();
         let timeline = TimelineUpdate {
             pattern: Box::new(state.pattern.clone()),
@@ -294,19 +318,33 @@ fn render(
         assert_eq!((revision, controller.mix_revision()), (1, 1));
         assert!(controller.mixer_meter(&watched).is_none());
 
-        pull(&mut pcm, EDIT);
-        assert_transport(&controller, EDIT, true);
+        pull(&mut pcm, announce);
+        assert_transport(&controller, announce, true);
         assert!(controller.mixer_meter(&watched).is_none());
-        pull(&mut pcm, EDIT + 1);
-        assert_transport(&controller, EDIT + BLOCK, true);
-        let installed = controller.mixer_meter(&watched).unwrap();
-        assert_eq!((installed.mix_revision, installed.frames), (1, 2112));
-        assert_eq!(installed.tracks[0].track, PARALLEL);
-        let source_peak = (EDIT..EDIT + BLOCK)
-            .flat_map(|frame| signal(PARALLEL, frame))
-            .map(f32::abs)
-            .fold(0.0, f32::max);
-        assert_eq!(installed.tracks[0].peak, [source_peak; 2]);
+        for block_start in (announce..scene.stop.unwrap_or(FRAMES)).step_by(BLOCK) {
+            pull(&mut pcm, block_start + 1);
+            let block_end = block_start + BLOCK;
+            assert_transport(&controller, block_end, true);
+            // The controller filters out captures from the still-running old revision.
+            if let Some(applied) = controller.mixer_meter(&watched) {
+                assert_eq!(
+                    (applied.mix_revision, applied.frames),
+                    (1, block_end as u64)
+                );
+                assert_eq!(applied.tracks[0].track, PARALLEL);
+                let source_peak = (block_start..block_end)
+                    .flat_map(|frame| signal(PARALLEL, frame))
+                    .map(f32::abs)
+                    .fold(0.0, f32::max);
+                assert_eq!(applied.tracks[0].peak, [source_peak; 2]);
+                install = Some(block_start);
+                break;
+            }
+        }
+        assert!(
+            install.is_some(),
+            "revision 1 never published after frame {announce}"
+        );
     }
     if let Some(stop) = scene.stop {
         pull(&mut pcm, stop);
@@ -317,7 +355,7 @@ fn render(
     pull(&mut pcm, FRAMES);
     assert_transport(&controller, FRAMES, scene.stop.is_none());
     assert!(controller.check_health().is_empty());
-    pcm
+    (pcm, install)
 }
 
 fn edited_pcm(signal: Signal, removing: bool, scene: Scene) -> Vec<Stereo> {
@@ -790,10 +828,14 @@ fn effect_frame(device: &mut impl Device, [left, right]: Stereo) -> Stereo {
 }
 
 fn suffix_input(start: Option<usize>) -> Vec<Stereo> {
+    suffix_input_through(start, SUFFIX_STOP)
+}
+
+fn suffix_input_through(start: Option<usize>, stop: usize) -> Vec<Stereo> {
     let mut limiter = configured_limiter();
     (0..FRAMES)
         .map(|f| {
-            let dry = source(suffix_signal, EDITED, f, Some(SUFFIX_STOP));
+            let dry = source(suffix_signal, EDITED, f, Some(stop));
             match start {
                 Some(start) if f >= start => effect_frame(&mut limiter, dry),
                 Some(_) => [0.0; 2],
@@ -1102,45 +1144,335 @@ fn assert_consecutive_mix_edits(initial: MixSetup, mut next: MixSetup) {
     assert_eq!(controller.mixer_meter(&[EDITED]).unwrap().mix_revision, 2);
 }
 
-#[test]
-fn surviving_delay_with_compensated_main_does_not_overlap() {
-    let scene = Scene {
+mod compensated_main {
+    use super::*;
+
+    const ARRIVAL: usize = 2 * LOOKAHEAD;
+    const STOP_AFTER_RECOVERY: usize = EDIT + 13 * BLOCK;
+    const SILENT: MixerTrackId = MixerTrackId(3);
+    const SCENE: Scene = Scene {
         track_delay: true,
         longer_alignment: true,
-        stop: Some(SUFFIX_STOP),
-        ..Scene::default()
+        stop: Some(STOP_AFTER_RECOVERY),
+        master_delay: false,
+        master_bypassed_limiter: false,
+        track_delay_bypassed: false,
+        second_survivor: None,
+        send: None,
     };
-    let dry = suffix_input(None);
-    let hot = suffix_input(Some(0));
-    let cold = suffix_input(Some(EDIT));
-    for (removing, old, new) in [(false, &dry, &cold), (true, &hot, &dry)] {
-        let pcm = edited_pcm(suffix_signal, removing, scene);
-        let program = render_delay(&[&old[..EDIT], &new[EDIT..]].concat());
-        // The silent track sets the Master arrival at 142 in both graphs.
-        // Ordinary adoption retains the parallel FIFO and starts a fresh edited FIFO.
-        let old_delay = if removing { LOOKAHEAD } else { 2 * LOOKAHEAD };
-        let new_delay = 3 * LOOKAHEAD - old_delay;
-        let expected = (0..FRAMES)
-            .map(|f| {
-                let edited = if f < EDIT {
-                    f.checked_sub(old_delay)
+
+    fn assert_pdc(wet: bool) {
+        let MixSetup::Controlled { mix, .. } = setup(wet, SCENE) else {
+            unreachable!();
+        };
+        let actual = mix
+            .devices
+            .iter()
+            .map(|device| ActualLatency {
+                insert: device.insert,
+                frames: if device.insert == TRACK_DELAY {
+                    configured_delay(DELAY).latency_frames()
                 } else {
-                    f.checked_sub(new_delay).filter(|&t| t >= EDIT)
-                }
-                .map_or([0.0; 2], |t| program[t]);
-                let parallel = f
-                    .checked_sub(2 * LOOKAHEAD)
-                    .map_or([0.0; 2], |t| source(suffix_signal, PARALLEL, t, scene.stop));
-                sum(edited, parallel)
+                    configured_limiter().latency_frames()
+                },
             })
             .collect::<Vec<_>>();
-        assert_pcm(
-            "ordinary install with compensated edited Main",
-            0,
-            &pcm,
-            &expected,
+        let plan = plan_latency(
+            &compile(&mix.mixer, Budget::default()).unwrap(),
+            &actual,
+            PdcBudget {
+                descriptors: 64,
+                ring_samples: 2048,
+                memory_bytes: 8192,
+            },
+        )
+        .unwrap();
+        let master = ARRIVAL as u64;
+        let edited = if wet { LOOKAHEAD as u64 } else { 0 };
+        assert_eq!(plan.master_frames, master);
+        for (track, gather, tap) in [
+            (EDITED, 0, edited),
+            (PARALLEL, 0, 0),
+            (SILENT, 0, master),
+            (MASTER, master, master),
+        ] {
+            assert!(plan.tracks.contains(&TrackArrival { track, gather, tap }));
+        }
+        for (track, frames) in [(EDITED, master - edited), (PARALLEL, master), (SILENT, 0)] {
+            assert!(plan.delays.contains(&PdcDelay {
+                at: PdcPoint::Audible {
+                    track: MASTER,
+                    input: InputId::Main(track),
+                },
+                frames,
+            }));
+        }
+        assert!(plan.delays.iter().all(|delay| match delay.at {
+            PdcPoint::Stage { .. } => delay.frames == 0,
+            PdcPoint::Detector { .. } => false,
+            PdcPoint::Audible { .. } => true,
+        }));
+    }
+
+    fn main_delay(wet: bool) -> usize {
+        if wet { LOOKAHEAD } else { ARRIVAL }
+    }
+
+    fn parallel_only(track: MixerTrackId, frame: usize) -> Stereo {
+        if track == PARALLEL {
+            suffix_signal(track, frame)
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    fn parallel() -> Vec<Stereo> {
+        (0..FRAMES)
+            .map(|f| {
+                f.checked_sub(ARRIVAL)
+                    .map_or([0.0; 2], |n| source(suffix_signal, PARALLEL, n, SCENE.stop))
+            })
+            .collect()
+    }
+
+    fn shift(tap: &[Stereo], frames: usize, first_write: usize) -> Vec<Stereo> {
+        (0..FRAMES)
+            .map(|f| {
+                f.checked_sub(frames)
+                    .filter(|&n| n >= first_write)
+                    .map_or([0.0; 2], |n| tap[n])
+            })
+            .collect()
+    }
+
+    // One Delay advances at every render frame. The old Limiter stops at install;
+    // an arriving Limiter starts cold. Only the edited compensation queue restarts.
+    fn program(removing: bool, install: usize) -> (Vec<Stereo>, Vec<Stereo>) {
+        let old = suffix_input_through(removing.then_some(0), STOP_AFTER_RECOVERY);
+        let incoming = suffix_input_through((!removing).then_some(install), STOP_AFTER_RECOVERY);
+        let retained = render_delay(&[&old[..install], &incoming[install..]].concat());
+        (
+            shift(&render_delay(&old), main_delay(removing), 0),
+            shift(&retained, main_delay(!removing), install),
+        )
+    }
+
+    #[test]
+    fn retained_delay_oracle_matches_ordinary_install() {
+        assert_pdc(false);
+        assert_pdc(true);
+        let parallel = parallel();
+        let announce = EDIT + OVERLAP.div_ceil(BLOCK) * BLOCK;
+        // A second consumer of the edited tap keeps this graph on ordinary adoption.
+        let ordinary = Scene {
+            send: Some(Tap::PostFader),
+            ..SCENE
+        };
+        for removing in [false, true] {
+            let (old, new) = program(removing, announce);
+            let steady = render(suffix_signal, removing, false, SCENE, REGULAR);
+            assert_pcm("no edit", 0, &steady, &add_parallel(&old, &parallel));
+
+            let (pcm, installed) =
+                render_with_install(suffix_signal, removing, Some(announce), ordinary, REGULAR);
+            assert_eq!(installed, Some(announce));
+            let expected = add_parallel(&[&old[..announce], &new[announce..]].concat(), &parallel);
+            assert_pcm("ordinary install with retained Delay", 0, &pcm, &expected);
+            assert_consecutive_mix_edits(setup(removing, ordinary), setup(!removing, ordinary));
+
+            let quiet = STOP_AFTER_RECOVERY + ARRIVAL..FRAMES;
+            let incoming =
+                suffix_input_through((!removing).then_some(announce), STOP_AFTER_RECOVERY);
+            let reset = render_delay(&incoming[announce..]);
+            let offset = announce + main_delay(!removing);
+            assert!(
+                quiet
+                    .clone()
+                    .any(|f| (new[f][0] - reset[f - offset][0]).abs() > 0.001),
+                "quiet tail must distinguish retained and reset Delay state"
+            );
+            if !removing {
+                assert!(
+                    new[announce + LOOKAHEAD..announce + ARRIVAL]
+                        .iter()
+                        .any(|sample| sample[0].abs() > 0.001),
+                    "the 71-frame FIFO can emit retained echoes before the first new source"
+                );
+            }
+        }
+    }
+
+    fn scaled(sample: Stereo, numerator: usize) -> Stereo {
+        let gain = numerator as f64 / OVERLAP as f64;
+        sample.map(|x| (f64::from(x) * gain) as f32)
+    }
+
+    fn mono([l, r]: Stereo) -> f32 {
+        (l + r) * 0.5
+    }
+
+    fn assert_edge_step(pcm: &[Stereo], lane: &[Stereo], f: usize) {
+        let (before, after) = (mono(lane[f - 1]), mono(lane[f]));
+        let natural = (after - before).abs();
+        let allowance = before.abs().max(after.abs()) / OVERLAP as f32;
+        let actual = (mono(pcm[f]) - mono(pcm[f - 1])).abs();
+        assert!(
+            actual <= natural + allowance + ROUNDING,
+            "mono step at {f}: {actual} exceeds natural step {natural} plus fade step {allowance}"
         );
-        assert_consecutive_mix_edits(setup(removing, scene), setup(!removing, scene));
+    }
+
+    fn check_duck(removing: bool) {
+        let (pcm, install) =
+            render_with_install(suffix_signal, removing, Some(EDIT), SCENE, REGULAR);
+        let (irregular, irregular_install) =
+            render_with_install(suffix_signal, removing, Some(EDIT), SCENE, IRREGULAR);
+        assert_eq!(irregular_install, install);
+        assert_pcm("callback partition parity", 0, &irregular, &pcm);
+
+        let steady = render(suffix_signal, removing, false, SCENE, REGULAR);
+        assert_pcm(
+            "17 already-buffered old frames",
+            EDIT - QUEUED,
+            &pcm[EDIT - QUEUED..EDIT],
+            &steady[EDIT - QUEUED..EDIT],
+        );
+        let install = install.unwrap();
+        let earliest = EDIT + OVERLAP;
+        let alignment = (BLOCK - OVERLAP % BLOCK) % BLOCK;
+        assert!(
+            (earliest..=earliest + alignment).contains(&install),
+            "revision 1 installed at {install}, before the old feed can finish its fade or too late; mono step at install {}",
+            (mono(pcm[install]) - mono(pcm[install - 1])).abs()
+        );
+        let first_shaped = install - OVERLAP;
+        let first_new = install + ARRIVAL;
+        let full_gain = first_new + OVERLAP - 1;
+        let (old, new) = program(removing, install);
+        let parallel = parallel();
+        let (marker_only, marker_install) =
+            render_with_install(parallel_only, removing, Some(EDIT), SCENE, IRREGULAR);
+        assert_eq!(marker_install, Some(install));
+        assert_pcm("isolated parallel feed", 0, &marker_only, &parallel);
+
+        assert_pcm(
+            "unchanged old graph until the first shaped frame",
+            0,
+            &pcm[..first_shaped],
+            &steady[..first_shaped],
+        );
+        let fade_out = (first_shaped..install - 1)
+            .map(|f| sum(scaled(old[f], install - f - 1), parallel[f]))
+            .collect::<Vec<_>>();
+        let fade_in = (first_new..full_gain)
+            .map(|f| sum(scaled(new[f], f - first_new + 1), parallel[f]))
+            .collect::<Vec<_>>();
+        assert_near(
+            "linear fade of the compensated old feed",
+            first_shaped,
+            &pcm[first_shaped..install - 1],
+            &fade_out,
+        );
+        assert_pcm(
+            "zero at the old endpoint and until the full new path arrives",
+            install - 1,
+            &pcm[install - 1..first_new],
+            &parallel[install - 1..first_new],
+        );
+        assert_near(
+            "linear fade from the first new source",
+            first_new,
+            &pcm[first_new..full_gain],
+            &fade_in,
+        );
+        let incoming = add_parallel(&new, &parallel);
+        assert_pcm(
+            "unity at the new endpoint and ordinary retained state through Stop",
+            full_gain,
+            &pcm[full_gain..],
+            &incoming[full_gain..],
+        );
+
+        assert_ne!(pcm[first_new], parallel[first_new]);
+        let measured_start = pcm.iter().zip(&steady).position(|(a, b)| a != b).unwrap();
+        let measured_full = first_new
+            + pcm[first_new..]
+                .iter()
+                .zip(&incoming[first_new..])
+                .rposition(|(a, b)| a != b)
+                .unwrap()
+            + 1;
+        assert_eq!((measured_start, measured_full), (first_shaped, full_gain));
+        assert!(measured_full - measured_start < ARRIVAL + 2 * OVERLAP);
+        for f in first_shaped..install {
+            assert_edge_step(&pcm, &old, f);
+        }
+        for f in first_new..=full_gain + 1 {
+            assert_edge_step(&pcm, &new, f);
+        }
+    }
+
+    #[test]
+    fn adding_limiter_ducks_only_the_compensated_main_feed() {
+        check_duck(false);
+    }
+
+    #[test]
+    fn removing_limiter_ducks_only_the_compensated_main_feed() {
+        check_duck(true);
+    }
+
+    #[test]
+    fn bypassed_master_limiter_keeps_the_parallel_marker_across_install() {
+        let scene = Scene {
+            master_bypassed_limiter: true,
+            ..SCENE
+        };
+        let latency = configured_limiter().latency_frames() as usize;
+        assert_eq!(latency, LOOKAHEAD);
+        let expected = shift(&parallel(), latency, 0);
+        let boundary = EDIT + OVERLAP.div_ceil(BLOCK) * BLOCK;
+        assert!(
+            expected[boundary..boundary + latency]
+                .iter()
+                .all(|&[left, right]| left > 0.0 && right == -left)
+        );
+
+        for removing in [false, true] {
+            let steady = render(parallel_only, removing, false, scene, REGULAR);
+            assert_pcm("no-edit Master bypass reference", 0, &steady, &expected);
+            let (edited, installed) =
+                render_with_install(parallel_only, removing, Some(EDIT), scene, IRREGULAR);
+            assert_eq!(installed, Some(boundary));
+            assert_pcm(
+                "Master bypass retains the parallel marker",
+                0,
+                &edited,
+                &expected,
+            );
+        }
+    }
+
+    #[test]
+    fn master_delay_processes_the_shaped_sum_once() {
+        let scene = Scene {
+            master_delay: true,
+            ..SCENE
+        };
+        for removing in [false, true] {
+            let (gather, dry_install) =
+                render_with_install(suffix_signal, removing, Some(EDIT), SCENE, REGULAR);
+            let (pcm, delayed_install) =
+                render_with_install(suffix_signal, removing, Some(EDIT), scene, IRREGULAR);
+            assert_eq!(dry_install, Some(EDIT + OVERLAP.div_ceil(BLOCK) * BLOCK));
+            assert_eq!(delayed_install, dry_install);
+            assert_pcm(
+                "Master Delay runs on one canonical shaped sum through Stop",
+                0,
+                &pcm,
+                &render_delay(&gather),
+            );
+        }
     }
 }
 
