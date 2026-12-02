@@ -1645,6 +1645,10 @@ mod tests {
         ));
         assert_eq!(control.live().faults, 3);
         assert!(control.check_health().is_empty());
+
+        processor.stop_after_failed_rebuild();
+        assert_eq!(control.live().faults, 4);
+        assert_eq!(processor.live.recovery(), (1, 0));
     }
 
     #[cfg(not(loom))]
@@ -1956,36 +1960,36 @@ mod tests {
                 continue;
             }
 
-            let mut mix = live::MixInstall {
-                generation: 0,
-                base: 1,
-                revision: 2,
-                changes: live::plan(&old, &new, SR, &memory).unwrap(),
-                live: live::prepare_with_workers(
-                    &new,
-                    SR,
-                    std::iter::empty(),
-                    &memory,
-                    Some(&mut pool),
-                )
-                .unwrap(),
-                transition: None,
-                installed_at: None,
+            let install = |workers: Option<&mut live::LiveWorkerPool>| {
+                let mut mix = live::MixInstall {
+                    generation: 0,
+                    base: 1,
+                    revision: 2,
+                    changes: live::plan(&old, &new, SR, &memory).unwrap(),
+                    live: live::prepare_with_workers(
+                        &new,
+                        SR,
+                        std::iter::empty(),
+                        &memory,
+                        workers,
+                    )
+                    .unwrap(),
+                    transition: None,
+                    installed_at: None,
+                };
+                if compound {
+                    // A source or timeline edit cannot qualify for a single-route transition.
+                    let mut transaction = sources(0, 1, vec![], vec![17]);
+                    transaction.mix = mix;
+                    Msg::Sources(transaction)
+                } else {
+                    mix.prepare_transition(&old, &new, SR, &memory, || true)
+                        .unwrap();
+                    assert!(mix.transition_ticket().is_some());
+                    Msg::SetMix(Box::new(mix))
+                }
             };
-            // A real source or timeline edit cannot qualify for a single-route transition.
-            if !compound {
-                mix.prepare_transition(&old, &new, SR, &memory, || true)
-                    .unwrap();
-                assert!(mix.transition_ticket().is_some());
-            }
-            let installed = if compound {
-                let mut transaction = sources(0, 1, vec![], vec![17]);
-                transaction.mix = mix;
-                Msg::Sources(transaction)
-            } else {
-                Msg::SetMix(Box::new(mix))
-            };
-            assert!(commands.push(installed).is_ok());
+            assert!(commands.push(install(Some(&mut pool))).is_ok());
             assert!(commands.push(cmd(Command::Play)).is_ok());
 
             p.process(&mut audio, 2);
@@ -2012,7 +2016,27 @@ mod tests {
                 !p.graph.worker_holds_mix()
             });
             let at = p.clock;
+            let (mut reference, mut reference_commands, _reference_trash) = processor();
+            reference.graph.set_initial_mix(
+                live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
+                1,
+            );
+            reference.graph.set_tone(true, 370.0, -6.0);
+            let mut expected = [0.0; BLOCK * 2];
+            for _ in 0..at / BLOCK as u64 {
+                reference.process(&mut expected, 2);
+            }
+            assert!(reference_commands.push(install(None)).is_ok());
+            assert!(reference_commands.push(cmd(Command::Play)).is_ok());
+            reference.process(&mut expected, 2);
+            assert_ne!(expected[0], 0.0, "the install must have unfaded audio");
+            for (frame, stereo) in expected.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let gain = frame as f32 / (BLOCK - 1) as f32;
+                *stereo = stereo.map(|sample| sample * gain);
+            }
+
             p.process(&mut audio, 2);
+            assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
             assert_eq!(commands.slots(), QUEUE_CAPACITY);
             assert_eq!(p.graph.mix_revision(), 2);
             assert!(p.transport.playing());
