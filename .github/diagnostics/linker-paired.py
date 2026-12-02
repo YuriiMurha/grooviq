@@ -14,7 +14,7 @@ import time
 from pathlib import Path, PureWindowsPath
 from xml.etree import ElementTree as ET
 
-from windows_linker_proof import codeview, linked_by
+from windows_linker_proof import linked_by
 
 
 NEXT = ["cargo", "nextest", "run", "--workspace", "--all-features", "--profile", "ci",
@@ -83,7 +83,7 @@ def arm_provenance(pair, number):
     require(number in (1, 2), f"Unexpected arm number {number}")
     variant = pair_order(pair["platform"], pair["slot"])[number - 1]
     require(pair["order"][number - 1] == variant, "Unexpected pair order")
-    return {**pair, "position": number, "variant": variant, "nominal_codegen_units": 16}
+    return {**pair, "position": number, "variant": variant}
 
 
 def save(path, data):
@@ -110,6 +110,7 @@ def logged_run(directory, name, command, *, env=None, cargo_events=None):
     size = 0
     cargo_event_count = 0
     with path.open("xb") as log:
+        started_epoch_ns = time.time_ns()
         start = time.perf_counter()
         with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             for raw in proc.stdout:
@@ -131,8 +132,12 @@ def logged_run(directory, name, command, *, env=None, cargo_events=None):
                     lines.append(ANSI.sub("", raw.decode("utf-8", "replace")).strip())
             status = proc.wait()
         finished = time.perf_counter()
+        finished_epoch_ns = time.time_ns()
     elapsed = finished - start
-    save(directory / f"{name}.json", {"command": command, "wall_seconds": elapsed, "exit": status})
+    save(directory / f"{name}.json", {
+        "command": command, "wall_seconds": elapsed, "exit": status,
+        "started_epoch_ns": started_epoch_ns, "finished_epoch_ns": finished_epoch_ns,
+    })
     require(size <= 4 * 1024 * 1024 and cargo_event_count <= 4096, f"{name} exceeded the evidence log limit")
     return status, elapsed, lines, finished
 
@@ -329,20 +334,18 @@ def line_witness(work, variant, candidate):
         output(["rustc", "--edition", "2024", "-C", f"debuginfo={debug}", *flags, str(source), "-o", str(binary)])
         child = subprocess.run([str(binary)], env={**os.environ, "RUST_BACKTRACE": "1"}, capture_output=True, timeout=20)
         results[debug] = panic_trace(child.stdout + child.stderr, child.returncode, line_info=debug == CASE_DEBUG)
-        if debug == CASE_DEBUG:
-            proof = linked_by(binary, pdb_root=group)
-            if variant == "A":
-                path = Path(proof["path"]).resolve()
-                require(re.search(r"/VC/Tools/MSVC/[^/]+/bin/Host(?:x64|x86)/x64/link\.exe$",
-                                  path.as_posix(), re.IGNORECASE), "Default linker is outside the MSVC toolset")
-                banner = subprocess.run([str(path), "/?"], capture_output=True, timeout=20)
-                version = re.search(rb"Microsoft .*? Linker Version (\d+(?:\.\d+)+)", banner.stdout + banner.stderr)
-                require(version, "Could not read the default MSVC linker version")
-                tool = {"path": str(path), "sha256": sha256(path), "version": version[1].decode("ascii")}
-            require_linker(proof, variant, tool["path"])
-            results[debug]["pdb"] = proof
-        else:
-            require(codeview(binary) is None, "Debug-disabled witness unexpectedly has CodeView")
+        # MSVC targets may emit a PDB even without line tables for our source.
+        proof = linked_by(binary, pdb_root=group)
+        if variant == "A" and debug == CASE_DEBUG:
+            path = Path(proof["path"]).resolve()
+            require(re.search(r"/VC/Tools/MSVC/[^/]+/bin/Host(?:x64|x86)/x64/link\.exe$",
+                              path.as_posix(), re.IGNORECASE), "Default linker is outside the MSVC toolset")
+            banner = subprocess.run([str(path), "/?"], capture_output=True, timeout=20)
+            version = re.search(rb"Microsoft .*? Linker Version (\d+(?:\.\d+)+)", banner.stdout + banner.stderr)
+            require(version, "Could not read the default MSVC linker version")
+            tool = {"path": str(path), "sha256": sha256(path), "version": version[1].decode("ascii")}
+        require_linker(proof, variant, tool["path"])
+        results[debug]["pdb"] = proof
     return {"tool": tool, "witness": results}
 
 
