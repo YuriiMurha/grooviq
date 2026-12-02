@@ -1660,6 +1660,102 @@ mod tests {
     }
 
     #[cfg(not(loom))]
+    #[test]
+    fn completed_but_busy_worker_only_faults_when_fixture_requires_a_claim() {
+        use crate::{EngineConfig, EngineState, engine_with, mixer::live};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        static CLAIMS: AtomicUsize = AtomicUsize::new(0);
+        static INLINE: AtomicUsize = AtomicUsize::new(0);
+        static FORCE_WAIT: AtomicBool = AtomicBool::new(false);
+
+        fn worker_context(poll: &mut dyn FnMut() -> bool) -> bool {
+            crate::rt_workers::set_after_result_for_test(|| GATE.job(1, 1));
+            poll()
+        }
+
+        fn job(job: usize, slot: usize) {
+            if slot != 0 {
+                CLAIMS.fetch_add(1, Ordering::Release);
+                return;
+            }
+            INLINE.fetch_add(1, Ordering::Relaxed);
+            GATE.job(job, slot);
+            if job == 0 && FORCE_WAIT.load(Ordering::Acquire) {
+                let before = CLAIMS.load(Ordering::Acquire);
+                let start = Instant::now();
+                while CLAIMS.load(Ordering::Acquire) == before {
+                    assert!(
+                        start.elapsed() < Duration::from_millis(20),
+                        "worker rendezvous with the previous claim still held"
+                    );
+                    std::hint::spin_loop();
+                }
+            }
+        }
+
+        for force_wait in [false, true] {
+            CLAIMS.store(0, Ordering::Relaxed);
+            INLINE.store(0, Ordering::Relaxed);
+            FORCE_WAIT.store(false, Ordering::Release);
+            let config = EngineConfig { sample_rate: SR };
+            let state = EngineState {
+                mix: worker_reroute_pair().0,
+                ..EngineState::default()
+            };
+            let (mut serial, mut reference) = engine_with(config, state.clone());
+            let (pool, runner) =
+                live::LiveWorkerPool::start_for_test(SR, Some(worker_context), job).unwrap();
+            let (mut control, mut processor) =
+                crate::build_engine(config, state, Some(pool), Some(runner)).unwrap();
+            let _release = ReleaseWorker(&GATE);
+            let tone = Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -12.0,
+            };
+            serial.send(tone).unwrap();
+            control.send(tone).unwrap();
+
+            let mut expected = [0.0; BLOCK * 2];
+            let mut actual = [0.0; BLOCK * 2];
+            GATE.arm();
+            reference.process(&mut expected, 2);
+            processor.process(&mut actual, 2);
+            assert!(
+                GATE.claimed(),
+                "worker published its result before releasing the mailbox"
+            );
+            assert_eq!(CLAIMS.load(Ordering::Acquire), 1);
+            assert!(
+                !processor.graph.worker_holds_mix(),
+                "callback collected the completed result"
+            );
+            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            assert_eq!(control.live().faults, 0);
+
+            // The one worker retains the previous mailbox claim throughout the next block.
+            let inline_before = INLINE.load(Ordering::Relaxed);
+            FORCE_WAIT.store(force_wait, Ordering::Release);
+            reference.process(&mut expected, 2);
+            processor.process(&mut actual, 2);
+            assert!(GATE.claimed());
+            assert_eq!(CLAIMS.load(Ordering::Acquire), 1);
+            assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+            if force_wait {
+                assert_eq!(actual, [0.0; BLOCK * 2]);
+                assert_eq!(control.live().faults, 1);
+            } else {
+                assert_eq!(INLINE.load(Ordering::Relaxed) - inline_before, 4);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+                assert_eq!(control.live().faults, 0);
+            }
+        }
+    }
+
+    #[cfg(not(loom))]
     fn late_pool_fixture(
         rate: f32,
         mix: crate::mixer::MixSetup,

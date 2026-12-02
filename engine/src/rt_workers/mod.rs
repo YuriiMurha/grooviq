@@ -17,6 +17,8 @@ mod sync;
 #[cfg(feature = "profiling")]
 mod trace;
 mod worker;
+#[cfg(all(test, not(loom)))]
+pub(crate) use worker::set_after_result_for_test;
 
 pub use schedule::{Schedule, ScheduleError};
 
