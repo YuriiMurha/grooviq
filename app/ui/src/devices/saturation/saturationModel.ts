@@ -56,3 +56,18 @@ export function saturationPreview(bank: readonly number[], active: boolean) {
   const transfer = active ? nominal : saturationTransfer(bank, false);
   return { limit, points: inputs.map(input => [input, transfer(input)] as const) };
 }
+
+export const SATURATION_PEAK_FLOOR_DBFS = -60;
+
+/** Uses the louder channel of a checked stereo peak. The readout retains over-range values. */
+export function saturationPeak([left, right]: readonly [number, number]) {
+  const peak = Math.max(left, right);
+  const actual = 20 * Math.log10(peak);
+  const floor = SATURATION_PEAK_FLOOR_DBFS;
+  const db = Math.max(floor, Math.min(0, actual));
+  return {
+    db,
+    fill: (db - floor) / -floor,
+    text: peak === 0 ? "−∞" : actual < floor ? "≤−60" : (Math.round(actual * 10) / 10).toFixed(1),
+  };
+}

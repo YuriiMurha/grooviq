@@ -4,6 +4,7 @@ import { Knob } from "../controls/Knob";
 import { Segmented } from "../controls/Segmented";
 import { InsertEditorSection, InsertEditorShell } from "../insert-editor/InsertEditorShell";
 import { useInsertBank } from "../insert-editor/useInsertBank";
+import { SaturationMeters } from "./SaturationMeters";
 import { SaturationTransferPreview } from "./SaturationTransferPreview";
 import { formatSaturationValue, isSaturationInit, readSaturationBank, SATURATION_INIT, SATURATION_MODELS, SATURATION_PARAMS } from "./saturationParams";
 import "./saturation.css";
@@ -63,7 +64,12 @@ export function MountedSaturation({ editor, trackName }: Readonly<{
             <button type="button" className="btn" aria-disabled={bank.locked || undefined} onClick={reset}>Reset</button>
           </>
         )}
-        display={<SaturationTransferPreview bank={values} active={detail.active} />}>
+        display={(
+          <>
+            <SaturationTransferPreview bank={values} active={detail.active} />
+            <SaturationMeters target={bank.locked ? null : detail} />
+          </>
+        )}>
         {values && (
           <>
             <InsertEditorSection title="Character" className="saturation-character">
