@@ -50,20 +50,16 @@ def wait_for_socket(server, endpoint, interrupted):
 
 
 def stop_checks(check):
-    for signum in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(check.pid, signum)
-        except ProcessLookupError:
-            break
-        deadline = time.monotonic() + STOP_TIMEOUT
-        while time.monotonic() < deadline:
-            check.poll()
-            try:
-                os.killpg(check.pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-    check.wait(timeout=STOP_TIMEOUT)
+    if check.poll() is not None:
+        return
+    # check-changed forwards termination to its active step. Never signal the
+    # caller's group here, which can include Make and the calling shell.
+    check.terminate()
+    try:
+        check.wait(timeout=STOP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        check.kill()
+        check.wait(timeout=STOP_TIMEOUT)
 
 
 def stop_cache(server, binary, env):
@@ -113,7 +109,7 @@ def run(binary, command, env, lock_fd, interrupted):
         daemon_env = env | {
             "SCCACHE_START_SERVER": "1",
             "SCCACHE_NO_DAEMON": "1",
-            # Allow the lock to expire after an unexpected loss of the launcher.
+            # Bound retention after launcher loss, with room for non-Rust check steps.
             "SCCACHE_IDLE_TIMEOUT": "600",
         }
         server = subprocess.Popen([binary], env=daemon_env, pass_fds=(lock_fd,),
@@ -126,7 +122,8 @@ def run(binary, command, env, lock_fd, interrupted):
             # An sccache client can auto-start a daemon on a dead socket. Deny rebinding
             # while checks run so that only this tracked foreground process can use the cache.
             sockets.chmod(0o500)
-            check = subprocess.Popen(command, env=check_env, start_new_session=True)
+            # A caller's process-group timeout must reach the checks and their children.
+            check = subprocess.Popen(command, env=check_env)
             try:
                 while not interrupted():
                     if server.poll() is not None:

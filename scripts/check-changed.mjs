@@ -187,6 +187,9 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/reclaim_caches.py", "scripts/test_reclaim_caches.py"].includes(path)))
   step("cache reclaim safety tests", "make", ["test-reclaim-caches"]);
+if (process.platform !== "win32" && (workspace || changed.some((path) =>
+    ["Makefile", "scripts/check-changed.mjs", "scripts/local-sccache.py", "scripts/test_local_sccache.py"].includes(path))))
+  step("local compiler cache isolation tests", "make", ["test-local-sccache"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/optional-rust-checks.cjs", "scripts/optional-rust-checks.test.cjs",
     ".github/workflows/perf.yml", ".github/workflows/rtsan.yml"].includes(path)))

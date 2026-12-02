@@ -104,6 +104,10 @@ else
 	node scripts/check-changed.mjs $(ARGS)
 endif
 
+.PHONY: test-local-sccache
+test-local-sccache:
+	python3 -B scripts/test_local_sccache.py -v
+
 .PHONY: ipc-contract-update ipc-contract-check ipc-contract-ui
 ipc-contract-ui:
 	@test -f $(UI)/dist/index.html || $(MAKE) ui-install

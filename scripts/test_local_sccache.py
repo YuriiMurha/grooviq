@@ -21,7 +21,7 @@ if (process.env.HOLD_CHECK) {
   process.on("SIGTERM", () => {});
 }
 appendFileSync(process.env.RECEIPT, JSON.stringify({
-  kind: "check", args: process.argv.slice(2), env: process.env, child: child?.pid
+  kind: "check", args: process.argv.slice(2), env: process.env, pid: process.pid, child: child?.pid
 }) + '\\n');
 if (process.env.CARGO_CONFIG_INJECT) {
   const result = spawnSync(process.env.RUSTC_WRAPPER, ["rustc", "src/lib.rs"], {
@@ -209,6 +209,8 @@ class LocalSccacheTests(unittest.TestCase):
         )
         self.addCleanup(self.terminate, process)
         self.wait_for_check(process)
+        endpoint = Path(self.records()[0]["env"]["SCCACHE_SERVER_UDS"])
+        self.assertEqual(endpoint.parent.stat().st_mode & 0o777, 0o500)
         other = self.make_checkout("second")
         result = self.make("LOCAL_SCCACHE=1", checkout=other)
         self.assertNotEqual(result.returncode, 0)
@@ -227,6 +229,49 @@ class LocalSccacheTests(unittest.TestCase):
         self.assert_released(daemon)
         with open(Path(daemon["env"]["SCCACHE_DIR"]).parent / "session.lock", "rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_killing_make_group_stops_check_and_child_while_daemon_holds_lock(self):
+        process = subprocess.Popen(
+            ["make", "check-changed", "LOCAL_SCCACHE=1"], cwd=self.checkout,
+            env=self.env | {"HOLD_CHECK": "1"}, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(self.terminate, process)
+        self.wait_for_check(process)
+        daemon, check = self.records()
+        endpoint = Path(daemon["env"]["SCCACHE_SERVER_UDS"])
+        check_group = os.getpgid(check["pid"])
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+            self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+            self.assertEqual(check_group, process.pid, "checks escaped Make's process group")
+            for pid in (check["pid"], check["child"]):
+                self.assert_stopped(pid)
+            with open(Path(daemon["env"]["SCCACHE_DIR"]).parent / "session.lock", "rb") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            if check_group == check["pid"]:
+                # The old launcher made the owned fake check a separate group.
+                try:
+                    os.killpg(check_group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            subprocess.run([str(self.bin / "sccache"), "--stop-server"], env=daemon["env"],
+                           check=True, timeout=5)
+            self.assert_stopped(daemon["pid"])
+            endpoint.parent.chmod(0o700)
+            shutil.rmtree(endpoint.parent.parent)
+
+    def assert_stopped(self, pid):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                    capture_output=True, text=True, timeout=2)
+            if not result.stdout.strip() or result.stdout.lstrip().startswith("Z"):
+                return
+            time.sleep(0.05)
+        self.fail(f"owned fake process {pid} is still running")
 
     def test_failed_daemon_start_cleans_up_without_running_checks(self):
         result = self.make("LOCAL_SCCACHE=1", env={"FAIL_START": "1"})
