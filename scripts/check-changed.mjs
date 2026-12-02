@@ -163,6 +163,10 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     "scripts/verify_nextest_replays.py", "scripts/test_verify_nextest_replays.py"].includes(path)))
   step("native replay report verifier tests", "make", ["test-verify-nextest-replays"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
+    "scripts/windows_python_policy.rb", "scripts/test_windows_python_policy.rb",
+    "scripts/test_windows_python_utf8.py"].includes(path)))
+  step("Windows Python UTF-8 policy tests", "make", ["test-windows-python-policy"]);
+if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/refresh_install.py", "scripts/test_refresh_install.py",
     "scripts/refresh_agent.py", "scripts/test_refresh_agent.py"].includes(path)))
   step("local refresh safety tests", "make", ["test-refresh-app"]);

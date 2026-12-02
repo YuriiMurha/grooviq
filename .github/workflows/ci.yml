@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: '1'
+
 concurrency:
   # Main pushes share one group without cancel-in-progress: a started run always finishes (rust-cache
   # saves only on main), and each newly queued run replaces the pending one in queue-arrival order, so
@@ -63,6 +66,9 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps: &rust_steps
       - uses: actions/checkout@v5
+      - name: Windows Python UTF-8 workflow policy
+        if: runner.os == 'macOS'
+        run: make test-windows-python-policy
       # rust-cache keys on Cargo.toml dependency sections only, so a [profile] change would reuse
       # dependencies built with the old profile and rebuild them on every PR. Key it on the root manifest.
       - name: Key the Rust cache on the root manifest
@@ -89,6 +95,9 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
+      - name: Verify Windows Python UTF-8 stdout and stderr
+        if: runner.os == 'Windows'
+        run: python scripts/test_windows_python_utf8.py
       - name: Test the replay report verifier
         run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
       - name: Run workspace tests

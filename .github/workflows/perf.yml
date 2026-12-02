@@ -30,6 +30,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: '1'
+
 concurrency:
   group: >-
     perf-${{ ((inputs.capture_only || inputs.rt_workers_probe) && github.run_id) ||
