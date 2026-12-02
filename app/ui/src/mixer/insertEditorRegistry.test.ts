@@ -26,6 +26,10 @@ const editor: MixerPanelInsertEditor = {
   close: () => {},
 };
 const context = { trackName: "Kick", bpm: 120, sampleRate: 48_000 };
+const registration = {
+  effectId: "lofi_colour",
+  render: () => { throw new Error("Registry construction must not render an editor"); },
+} satisfies InsertEditorRegistration;
 
 test("continues to discover the editors migrated from the built-in dispatcher", () => {
   expect([...builtinInsertEditors.keys()]).toEqual(expect.arrayContaining([
@@ -40,15 +44,13 @@ test("all discovered editors register an ID from the native effect contract", ()
 
 test("reports the module path and named export when a registration is missing", () => {
   const path = "../devices/broken/registerInsertEditor.tsx";
-  expect(() => createInsertEditorRegistry({ [path]: undefined }))
-    .toThrow(/insertEditorRegistration.*\.\.\/devices\/broken\/registerInsertEditor\.tsx/);
+  expect(() => createInsertEditorRegistry({
+    [path]: undefined,
+    "../devices/a/registerInsertEditor.tsx": registration,
+  })).toThrow(/insertEditorRegistration.*\.\.\/devices\/broken\/registerInsertEditor\.tsx/);
 });
 
 test("rejects duplicate registrations and reports both paths in sorted order", () => {
-  const registration = {
-    effectId: "lofi_colour",
-    render: () => { throw new Error("Registry construction must not render an editor"); },
-  } satisfies InsertEditorRegistration;
   expect(() => createInsertEditorRegistry({ "z.tsx": registration, "a.tsx": registration }))
     .toThrow('Duplicate insert editor "lofi_colour": a.tsx and z.tsx');
 });
