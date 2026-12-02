@@ -8,8 +8,12 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 from collections import Counter
 from xml.etree import ElementTree
+
+# Hosted Windows may redirect stdout through a legacy code page.
+sys.stdout.reconfigure(encoding="utf-8")
 
 BINARY = "grooviq-engine::mixer_workers"
 CASE = "live_pool_matches_serial_across_partitions_and_reroutes"
