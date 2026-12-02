@@ -276,19 +276,18 @@ for (const fallback of [false, true]) {
     test("external and ordinary play wake the roll, stop clears it, and unmount cancels work", async ({ app, mock }) => {
       await ready(app);
       const getDraws = () => app.evaluate(() => ({ ...window.rollProbe.draws }));
+      const getPlayhead = () => app.evaluate(() => window.rollProbe.playhead);
       const play = app.getByRole("button", { name: "Play", exact: true });
       const stop = app.getByRole("button", { name: "Stop", exact: true });
       const before = await getDraws();
       await mock.eval("(m) => { m.pauseLive(true); return m.injectLive(true); }");
       await expect(play).toHaveAttribute("aria-pressed", "true");
       await expect.poll(async () => (await getDraws()).roll).toBeGreaterThan(before.roll + 2);
-      const first = await app.evaluate(() => window.rollProbe.playhead);
-      expect(first).not.toBeNull();
-      await expect.poll(() => app.evaluate(() => window.rollProbe.playhead)).not.toBe(first);
+      expect(await getPlayhead()).not.toBeNull();
       await mock.eval("(m) => { m.injectLive(false); m.pauseLive(false); }");
       await expect(play).toHaveAttribute("aria-pressed", "false");
       await nextFrame(app);
-      expect(await app.evaluate(() => window.rollProbe.playhead)).toBeNull();
+      expect(await getPlayhead()).toBeNull();
       const stopped = await getDraws();
       const quiet = await app.evaluate(() => window.rollProbe.sample(170));
       expect(quiet.silent).toBe(true);
@@ -297,6 +296,13 @@ for (const fallback of [false, true]) {
 
       await play.click();
       await expect.poll(async () => (await getDraws()).roll).toBeGreaterThan(stopped.roll + 2);
+      // Motion needs fresh packets once the single-frame extrapolation limit is reached.
+      const first = await getPlayhead();
+      expect(first).not.toBeNull();
+      await expect.poll(async () => {
+        const next = await getPlayhead();
+        return next !== null && next !== first;
+      }).toBe(true);
       expect((await getDraws()).lane).toBe(stopped.lane);
       await app.keyboard.press("F7");
       await expect(canvas(app)).toBeHidden();
