@@ -78,6 +78,6 @@ test("the idle WebGL roll and step grid retain their pixels through recompositio
   await app.setViewportSize({ width: 1120, height: 760 });
   await settled(app);
   const resized = await draws(app);
-  expect(resized.roll, "the viewport resize redraws the roll").toBeGreaterThan(initial.roll);
+  expect(resized.roll, "the viewport resize redraws the roll").toBeGreaterThan(afterSettings.roll);
   await checkPixels("idle after resize", resized);
 });
