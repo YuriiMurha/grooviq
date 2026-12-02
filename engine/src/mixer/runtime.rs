@@ -17,7 +17,9 @@
 use super::controls::{FeedGate, GATE_TABLE_BYTES, GatePlan, ROLE_BYTES};
 use super::delay::{DelayBank, DelayIndex, DelaySpan, Ring};
 use super::insert::{BypassState, InsertSlot, ParamError, PreparedInsert, find};
-use super::live::{MixTransition, RemovalSite, TransitionKind};
+#[cfg(all(test, not(loom)))]
+use super::live::MixTransition;
+use super::live::{RemovalSite, RenderTransition, TransitionKind};
 use super::{
     ActualLatency, CompiledMixer, Input, InputId, InsertId, LatencyError, MASTER, MixerControls,
     MixerTrackId, PdcBudget, PdcDelay, PdcPoint, SourceId, Tap, TrackArrival, plan_latency,
@@ -27,7 +29,7 @@ use crate::insert_meter::{InsertCapture, InsertMeterTarget, InsertPeaks, stereo_
 use grooviq_dsp::{HostTransport, MAX_BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
-use terminal_latency::{TerminalNode, TerminalRender};
+use terminal_latency::{MainFeedFade, TerminalNode, TerminalRender};
 
 /// Target linear coefficients from the pre-fader to the post-fader tap. A track without an
 /// entry has unity targets. No pan law, mute or solo is implied.
@@ -1245,7 +1247,7 @@ impl PreparedMixer {
                 old_feeds[route.departing_offset].delay.is_none()
                     && self.audible[route.arriving_feed].delay.is_none()
             }
-            TransitionKind::TerminalLatency(_) => false,
+            TransitionKind::TerminalLatency(_) | TransitionKind::CompensatedMain(_) => false,
         };
         // The admitted edit preserves the signal history up to the ramp boundary.
         // For a latent dry FIFO, also require the same actual source set and storage
@@ -1469,17 +1471,37 @@ impl PreparedMixer {
         out_r: &mut [f32],
         capture: Option<&mut InsertCapture>,
     ) -> Result<RenderReport, RenderError> {
-        self.render_pulled_with_transition(transport, sources, out_l, out_r, capture, None)
+        self.render_pulled_with_live_transition(transport, sources, out_l, out_r, capture, None)
     }
 
-    pub(crate) fn render_pulled_with_transition(
+    #[cfg(all(test, not(loom)))]
+    fn render_pulled_with_transition(
+        &mut self,
+        transport: &HostTransport,
+        sources: &SourceBuffers,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        capture: Option<&mut InsertCapture>,
+        transition: Option<&mut MixTransition>,
+    ) -> Result<RenderReport, RenderError> {
+        self.render_pulled_with_live_transition(
+            transport,
+            sources,
+            out_l,
+            out_r,
+            capture,
+            transition.map(RenderTransition::Installed),
+        )
+    }
+
+    pub(crate) fn render_pulled_with_live_transition(
         &mut self,
         transport: &HostTransport,
         sources: &SourceBuffers,
         out_l: &mut [f32],
         out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
-        transition: Option<&mut MixTransition>,
+        transition: Option<RenderTransition<'_>>,
     ) -> Result<RenderReport, RenderError> {
         if let Some(capture) = &mut capture {
             capture.peaks = None;
@@ -1549,7 +1571,7 @@ impl PreparedMixer {
         out_l: &mut [f32],
         out_r: &mut [f32],
         mut capture: Option<&mut InsertCapture>,
-        mut transition: Option<&mut MixTransition>,
+        transition: Option<RenderTransition<'_>>,
     ) -> RenderReport {
         let selected = capture
             .as_ref()
@@ -1560,7 +1582,12 @@ impl PreparedMixer {
         let mut removal = None;
         let mut route_gather = None;
         let mut terminal = None;
-        if let Some(owner) = transition.as_deref_mut().filter(|owner| !owner.done()) {
+        let (mut installed, mut main_fade) = match transition {
+            Some(RenderTransition::Installed(owner)) => (Some(owner), None),
+            Some(RenderTransition::BeforeInstall(fade)) => (None, Some(fade)),
+            None => (None, None),
+        };
+        if let Some(owner) = installed.as_deref_mut().filter(|owner| !owner.done()) {
             match &mut owner.kind {
                 TransitionKind::RemoveInsert { site, dry } => {
                     if let (Some(track), Some(old)) =
@@ -1590,6 +1617,12 @@ impl PreparedMixer {
                 TransitionKind::TerminalLatency(fade) => {
                     if let Some(old) = &mut owner.outgoing {
                         terminal = fade.render(&mut old.kernel, n);
+                    }
+                }
+                TransitionKind::CompensatedMain(fade) => {
+                    main_fade = fade.incoming;
+                    if main_fade.is_some_and(|gain| gain.finished(transport.frame + n as u64)) {
+                        fade.incoming = None;
                     }
                 }
             }
@@ -1673,6 +1706,7 @@ impl PreparedMixer {
                 scratch,
                 render,
                 latency_node,
+                main_fade.filter(|_| k == node_count - 1),
             );
             terminal_fault |= terminal.is_some() && faults != 0;
             faults
@@ -1687,7 +1721,7 @@ impl PreparedMixer {
                 silenced += render_node(node);
             }
         }
-        if terminal_fault && let Some(owner) = transition {
+        if terminal_fault && let Some(owner) = installed {
             owner.stop();
         }
         self.write_master(n, out_l, out_r);
@@ -1726,7 +1760,7 @@ impl PreparedMixer {
         scratch: &mut [f32],
         render: DestinationRender<'_, '_>,
     ) -> u32 {
-        Self::render_destination_with_latency(destination, taps, mf, scratch, render, None)
+        Self::render_destination_with_latency(destination, taps, mf, scratch, render, None, None)
     }
 
     fn render_destination_with_latency(
@@ -1736,6 +1770,7 @@ impl PreparedMixer {
         scratch: &mut [f32],
         mut render: DestinationRender<'_, '_>,
         mut terminal: Option<(TerminalNode, &mut TerminalRender<'_>)>,
+        main_fade: Option<MainFeedFade>,
     ) -> u32 {
         let transport = render.transport;
         let n = transport.frames as usize;
@@ -1795,14 +1830,25 @@ impl PreparedMixer {
                     );
                     continue;
                 }
-                target.feed(
-                    &mut destination.delays,
-                    feed.delay,
-                    gate,
-                    (l, r),
-                    gain,
-                    duration,
-                );
+                if let Some(fade) = main_fade.filter(|fade| fade.feed == offset) {
+                    target.faded_feed(
+                        destination.delays.ring(feed.delay),
+                        gate,
+                        (l, r),
+                        gain,
+                        duration,
+                        (fade, transport.frame),
+                    );
+                } else {
+                    target.feed(
+                        &mut destination.delays,
+                        feed.delay,
+                        gate,
+                        (l, r),
+                        gain,
+                        duration,
+                    );
+                }
             }
             if let Some(route) = render.departure
                 && route.departing_offset == feeds.len()
@@ -2423,6 +2469,40 @@ struct StereoSum<'a> {
 }
 
 impl StereoSum<'_> {
+    fn faded_feed(
+        &mut self,
+        mut ring: Option<&mut Ring>,
+        mut gate: Option<&mut FaderGain>,
+        (left, right): (&[f32], &[f32]),
+        gain: f32,
+        duration: u32,
+        (fade, first): (MainFeedFade, u64),
+    ) {
+        gate = gate.filter(|gate| !gate.is_unity());
+        for i in 0..left.len() {
+            let [l, r] = ring
+                .as_deref_mut()
+                .map_or([left[i], right[i]], |ring| ring.exchange(left[i], right[i]));
+            let gain = if let Some(gate) = gate.as_deref_mut() {
+                let amount = gate.next(duration);
+                if amount == 0.0 {
+                    continue;
+                }
+                gain * amount
+            } else {
+                gain
+            };
+            let weight = fade.gain(first + i as u64);
+            if weight == 1.0 {
+                self.left[i] += l * gain;
+                self.right[i] += r * gain;
+            } else if weight != 0.0 {
+                self.left[i] += (f64::from(l * gain) * weight) as f32;
+                self.right[i] += (f64::from(r * gain) * weight) as f32;
+            }
+        }
+    }
+
     fn weighted(
         &mut self,
         weights: &[f32],

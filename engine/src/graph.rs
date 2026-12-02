@@ -14,7 +14,8 @@ use crate::BLOCK;
 use crate::channel::ChannelNode;
 use crate::insert_meter::InsertCapture;
 use crate::mixer::live::{
-    LiveWorkerRunner, MixInstall, MixTransition, TransitionTicket, WorkerRender,
+    LiveWorkerRunner, MainFeedFade, MixInstall, MixTransition, RenderTransition, TransitionTicket,
+    WorkerRender,
 };
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
@@ -69,12 +70,29 @@ pub(crate) struct Graph {
     /// buffer and the prepared mixer renders the master.
     mix: Option<Box<crate::mixer::live::LiveMix>>,
     mix_transition: Option<Box<MixTransition>>,
+    pending_main_fade: Option<PendingMainFade>,
     worker: Option<LiveWorkerRunner>,
     pub(crate) worker_panicked: bool,
     /// The controller's revision of the mix this graph runs.
     mix_revision: u64,
     /// Which controller build made this graph; fade routes recorded before it retire with it.
     epoch: u64,
+}
+
+struct PendingMainFade {
+    ticket: TransitionTicket,
+    base: u64,
+    install_at: u64,
+    gain: MainFeedFade,
+}
+
+impl PendingMainFade {
+    fn matches(&self, install: &MixInstall) -> bool {
+        install.generation == self.ticket.generation
+            && install.base == self.base
+            && install.revision == self.ticket.revision
+            && install.transition_ticket() == Some(self.ticket)
+    }
 }
 
 /// Samples in a de-click ramp at `sample_rate`.
@@ -110,6 +128,7 @@ impl Graph {
             node_r: [0.0; BLOCK],
             mix: None,
             mix_transition: None,
+            pending_main_fade: None,
             worker: None,
             worker_panicked: false,
             mix_revision: 0,
@@ -207,12 +226,71 @@ impl Graph {
             && self.accepts_worker_mix(install.live.as_deref())
     }
 
+    /// Called only on the owning FIFO head, after ordinary backpressure checks.
+    pub(crate) fn wait_for_main_fade(&mut self, install: &MixInstall, at: u64) -> bool {
+        if !self.mix_installable(install)
+            || install.base.checked_add(1) != Some(install.revision)
+            || self.mix_transition.is_some()
+        {
+            self.cancel_pending_main_fade();
+            return false;
+        }
+        if let Some(fade) = &self.pending_main_fade {
+            if fade.matches(install) {
+                return at < fade.install_at;
+            }
+            self.cancel_pending_main_fade();
+        }
+        let Some((gain, install_at)) = self
+            .mix
+            .as_ref()
+            .and_then(|old| install.compensated_fade(old, at))
+        else {
+            return false;
+        };
+        let Some(ticket) = install.transition_ticket() else {
+            return false;
+        };
+        if ticket.generation != install.generation || ticket.revision != install.revision {
+            return false;
+        }
+        self.pending_main_fade = Some(PendingMainFade {
+            ticket,
+            base: install.base,
+            install_at,
+            gain,
+        });
+        true
+    }
+
+    pub(crate) fn has_pending_main_fade(&self) -> bool {
+        self.pending_main_fade.is_some()
+    }
+
+    pub(crate) fn cancel_pending_main_fade(&mut self) {
+        self.pending_main_fade = None;
+    }
+
     fn apply_mix(&mut self, install: &mut crate::mixer::live::MixInstall, at: u64) {
+        let fade = self
+            .pending_main_fade
+            .take()
+            .and_then(|fade| (fade.matches(install) && fade.install_at == at).then_some(fade.gain));
+        let compensated = install.begin_compensated_fade(fade, at);
         if let (Some(new), Some(old)) = (install.live.as_mut(), self.mix.as_mut()) {
-            new.adopt(old, &install.changes, install.transition.as_deref_mut());
-            if let Some(owner) = &mut install.transition {
+            let overlap = if compensated {
+                None
+            } else {
+                install.transition.as_deref_mut()
+            };
+            new.adopt(old, &install.changes, overlap);
+            if let Some(owner) = &mut install.transition
+                && (!compensated || fade.is_some())
+            {
                 debug_assert!(self.mix_transition.is_none());
-                std::mem::swap(&mut owner.outgoing, &mut self.mix);
+                if !compensated {
+                    std::mem::swap(&mut owner.outgoing, &mut self.mix);
+                }
                 std::mem::swap(&mut self.mix_transition, &mut install.transition);
             }
         }
@@ -235,6 +313,7 @@ impl Graph {
     }
 
     pub(crate) fn stop_mix_transition(&mut self) {
+        self.cancel_pending_main_fade();
         if let Some(owner) = &mut self.mix_transition {
             owner.stop();
         }
@@ -770,6 +849,7 @@ impl Graph {
             host,
             mix,
             mix_transition,
+            pending_main_fade,
             worker,
             worker_panicked,
             ..
@@ -836,6 +916,7 @@ impl Graph {
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
         if insert.is_none()
             && mix_transition.is_none()
+            && pending_main_fade.is_none()
             && let Some(worker) = worker.as_mut().filter(|worker| worker.active())
         {
             return match worker.render(mix, &transport, l, r) {
@@ -848,13 +929,21 @@ impl Graph {
                 }
             };
         }
-        match mix.kernel.render_pulled_with_transition(
+        let transition = mix_transition
+            .as_deref_mut()
+            .map(RenderTransition::Installed)
+            .or_else(|| {
+                pending_main_fade
+                    .as_ref()
+                    .map(|fade| RenderTransition::BeforeInstall(fade.gain))
+            });
+        match mix.kernel.render_pulled_with_live_transition(
             &transport,
             &mix.sources,
             l,
             r,
             insert,
-            mix_transition.as_deref_mut(),
+            transition,
         ) {
             Ok(report) => (silenced + report.silenced, report.frames as usize == BLOCK),
             Err(_) => {
