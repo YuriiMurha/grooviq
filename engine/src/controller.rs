@@ -202,6 +202,7 @@ pub struct Controller {
     /// Which channel each id is now, see [`Self::channel_instance`].
     instances: BTreeMap<ChannelId, u64>,
     next_instance: u64,
+    last_seek_id: u64,
     /// Removed channel instances that may still be fading through a routed mix, on the
     /// track each had: every prepared mix carries a route for them until they retire.
     fades: Vec<Fade>,
@@ -266,6 +267,7 @@ impl Controller {
             state,
             instances: BTreeMap::new(),
             next_instance: 0,
+            last_seek_id: 0,
             generation: 0,
             mix_revision: 0,
             master_ramp: None,
@@ -323,6 +325,16 @@ impl Controller {
     /// API.
     #[doc(hidden)]
     pub fn send_at(&mut self, due: u64, cmd: Command) -> Result<(), ControlError> {
+        self.admit_at(due, cmd).map(|_| ())
+    }
+
+    /// Queues a Song seek and returns its identity. Only the processor publishes application.
+    pub fn seek_song(&mut self, tick: u64) -> Result<NonZeroU64, ControlError> {
+        self.admit_at(0, Command::Seek { tick })?
+            .ok_or(ControlError::Rejected)
+    }
+
+    fn admit_at(&mut self, due: u64, cmd: Command) -> Result<Option<NonZeroU64>, ControlError> {
         self.flush_recovery_stop();
         if self.stop_owed {
             return Err(ControlError::Full);
@@ -387,15 +399,29 @@ impl Controller {
         // contain the final mode, but queued stop/disarm effects still belong in order.
         let mode_changed =
             matches!(cmd, Command::SetPlaybackMode { mode } if mode != self.state.playback_mode);
+        let seek_id = if matches!(cmd, Command::Seek { .. }) {
+            Some(
+                self.last_seek_id
+                    .checked_add(1)
+                    .and_then(NonZeroU64::new)
+                    .ok_or(ControlError::Rejected)?,
+            )
+        } else {
+            None
+        };
         self.commands
             .push(Msg::Command {
                 due,
                 cmd,
                 mode_changed,
+                seek_id,
             })
             .map_err(|_| ControlError::Full)?;
+        if let Some(id) = seek_id {
+            self.last_seek_id = id.get();
+        }
         self.mirror(cmd);
-        Ok(())
+        Ok(seek_id)
     }
 
     /// The state the queued commands and changes lead to.
@@ -963,6 +989,7 @@ impl Controller {
             due: 0,
             cmd,
             mode_changed: false,
+            seek_id: None,
         };
         let tempo = Command::SetTempo {
             bpm: self.state.bpm,
@@ -1188,6 +1215,7 @@ impl Controller {
                 due: 0,
                 cmd,
                 mode_changed: false,
+                seek_id: None,
             });
             debug_assert!(queued.is_ok());
         }
@@ -1784,6 +1812,63 @@ mod tests {
             }
             assert_eq!(set_test_mix(&mut c, old, !sources), Ok(3));
         }
+    }
+
+    #[test]
+    fn seek_receipts_follow_applied_fifo_across_reconfigure() {
+        let (mut c, mut p) = controller();
+        let mut out = [0.0; crate::BLOCK * 2];
+        assert_eq!(c.seek_song(0), Err(ControlError::Rejected));
+        c.send(Command::SetPlaybackMode {
+            mode: crate::PlaybackMode::Song,
+        })
+        .unwrap();
+        c.set_song(crate::SongData {
+            end_tick: 960,
+            ..Default::default()
+        })
+        .unwrap();
+        c.send(Command::SetSongLoop {
+            region: Some(crate::SongLoop {
+                start_tick: 200,
+                end_tick: 700,
+            }),
+        })
+        .unwrap();
+        p.process(&mut out, 2);
+        let first = c.seek_song(400).unwrap().get();
+        assert_eq!(first, 1);
+        assert_eq!(c.live().applied_seek_id, 0);
+        let second = c.seek_song(999).unwrap().get();
+        assert_eq!(second, first + 1);
+        assert!(c.reconfigure(
+            &mut p,
+            EngineConfig {
+                sample_rate: 96_000.0
+            }
+        ));
+        assert_eq!(c.live().applied_seek_id, 0);
+        p.process(&mut out, 2);
+        let applied = c.live();
+        assert_eq!(
+            (applied.applied_seek_id, applied.position_ticks),
+            (second, 699)
+        );
+
+        while c.commands.slots() > 0 {
+            c.send(Command::SetMetronome { on: false }).unwrap();
+        }
+        assert_eq!(c.seek_song(400), Err(ControlError::Full));
+        assert_eq!(c.live().applied_seek_id, second);
+        p.process(&mut out, 2);
+        let third = c.seek_song(400).unwrap().get();
+        assert_eq!(third, second + 1);
+        assert!(p.recovery_prefix_step());
+        let applied = c.live();
+        assert_eq!(
+            (applied.applied_seek_id, applied.position_ticks),
+            (third, 400)
+        );
     }
 
     #[test]

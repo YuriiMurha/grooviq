@@ -1,5 +1,5 @@
 //! The live-state stream: a localhost WebSocket that pushes [`LiveShared`] to the UI at a fixed
-//! rate in the 40-byte [`encode_live`] format, guarded by a random per-launch token.
+//! rate in the [`encode_live`] format, guarded by a random per-launch token.
 //!
 //! Connect to `ws://127.0.0.1:{port}/live?token={token}`. The server binds loopback only,
 //! answers 404 for another path, 401 for a missing or wrong token (compared in constant time)
@@ -649,7 +649,7 @@ mod tests {
                 }
             };
             // Exercise the production frame write path without waiting minutes for
-            // 40-byte frames at 60 Hz to fill the OS buffers. The peer stays open.
+            // Frames at 60 Hz to fill the OS buffers. The peer stays open.
             let start = Instant::now();
             let mut sent = 0;
             while start.elapsed() < Duration::from_secs(4) && sent < 1_000_000 {

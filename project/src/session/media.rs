@@ -360,12 +360,19 @@ impl Session {
             self.media_peaks.get(&asset).cloned(),
         ))
     }
-    pub fn seek_song(&self, generation: u64, revision: u64, tick: u64) -> Result<(), String> {
+    pub fn seek_song(
+        &self,
+        generation: u64,
+        revision: u64,
+        tick: u64,
+    ) -> Result<std::num::NonZeroU64, String> {
         self.arrangement_stamp(generation, revision)?;
         if self.song_error.is_some() {
             return Err("Repair Song before seeking".into());
         }
-        self.send(Command::Seek { tick }).map_err(|e| e.to_string())
+        lock(&self.controller)
+            .seek_song(tick)
+            .map_err(|_| SessionError::Engine(ControlError::Rejected).to_string())
     }
 }
 

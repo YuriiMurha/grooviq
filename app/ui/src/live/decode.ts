@@ -1,4 +1,4 @@
-/** One frame of the engine's live state (wire format v2, see `grooviq_engine::encode_live`). */
+/** One frame of the engine's live state (wire format v3, see `grooviq_engine::encode_live`). */
 export interface LiveFrame {
   /** Master peak per channel, linear. */
   peak: [number, number];
@@ -9,23 +9,26 @@ export interface LiveFrame {
   faults: number;
   guardHits: number;
   outputLatencyFrames: number;
-  /** Whole ticks (960 a quarter note) since play started; 0 while stopped. A u64. */
+  /** Whole transport ticks (960 a quarter note). A u64. */
   positionTicks: bigint;
+  /** Most recent applied seek, or zero when absent (including v2 frames). */
+  appliedSeekId: bigint;
   /** When the frame arrived, on the clock of `performance.now` and animation frames (set by
    * `connectLive`): the piano roll's playhead runs on from it. */
   receivedAt?: number;
 }
 
-const LIVE_VERSION = 2;
-const LIVE_LEN = 40;
+const LIVE_VERSION = 3;
+const LIVE_LEN = 48;
 const FLAG_PLAYING = 1;
 const FLAG_TONE = 1 << 1;
 
-/** Decodes one 40-byte little-endian frame; `null` for a wrong length or an unknown version. */
+/** Decodes a little-endian v2 or v3 frame. */
 export function decodeLive(buf: ArrayBuffer): LiveFrame | null {
-  if (buf.byteLength !== LIVE_LEN) return null;
+  if (buf.byteLength !== 40 && buf.byteLength !== LIVE_LEN) return null;
   const v = new DataView(buf);
-  if (v.getUint8(0) !== LIVE_VERSION) return null;
+  const version = v.getUint8(0);
+  if (buf.byteLength === 40 ? version !== 2 : version !== LIVE_VERSION) return null;
   const flags = v.getUint8(1);
   return {
     peak: [v.getFloat32(4, true), v.getFloat32(8, true)],
@@ -36,5 +39,6 @@ export function decodeLive(buf: ArrayBuffer): LiveFrame | null {
     guardHits: v.getUint32(24, true),
     outputLatencyFrames: v.getUint32(28, true),
     positionTicks: v.getBigUint64(32, true),
+    appliedSeekId: version === LIVE_VERSION ? v.getBigUint64(40, true) : 0n,
   };
 }

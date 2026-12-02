@@ -18,6 +18,7 @@ export type AudioContent = Extract<ClipContent, { type: "audio" }>;
 export type AutomationContent = Extract<ClipContent, { type: "automation" }>;
 export type ArrangementOperation = ReadonlyArrays<ArrangementEdit>;
 export type ArrangementPage = ReadonlyArrays<CommandMap["arrangement_view"]["reply"]>;
+export type ArrangementSeekReply = CommandMap["arrangement_seek"]["reply"];
 export type ArrangementReply = ReadonlyArrays<CommandMap["arrangement_edit"]["reply"]>;
 
 const integer = (value: number) => Number.isSafeInteger(value) && value >= 0;

@@ -276,6 +276,7 @@ pub(crate) enum Msg {
         due: u64,
         cmd: Command,
         mode_changed: bool,
+        seek_id: Option<std::num::NonZeroU64>,
     },
     /// A fresh graph to swap in (after a panic, or for a new state); the old one goes back
     /// through the trash queue.
@@ -386,7 +387,7 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
     let mut cut: Vec<ChannelId> = Vec::new();
     let mut kept = Vec::with_capacity(queued.len());
     for msg in queued.into_iter().rev() {
-        let (due, cmd, mode_changed) = match msg {
+        let (due, cmd, mode_changed, seek_id) = match msg {
             Msg::ReplaceGraph(_) => {
                 all_cut = true;
                 continue;
@@ -442,7 +443,8 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
                 due,
                 cmd,
                 mode_changed,
-            } => (due, cmd, mode_changed),
+                seek_id,
+            } => (due, cmd, mode_changed, seek_id),
         };
         let cmd = match cmd {
             Command::TestTone { .. }
@@ -479,6 +481,7 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
             due,
             cmd,
             mode_changed,
+            seek_id,
         });
     }
     kept.reverse();

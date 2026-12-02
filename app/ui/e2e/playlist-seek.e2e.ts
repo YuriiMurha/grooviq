@@ -207,13 +207,18 @@ test("playlist seek uses the current arrangement revision after a playback mode 
     .toEqual([{ ...current, tick: 0 }]);
 });
 
-for (const outcome of ["success", "refusal"] as const) test(`seek preview stays snapped until native ${outcome}`, async ({ app, mock }) => {
-  const { ruler, box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
-  const targetX = box.x + 240;
-  const stamp = await seekStamp(mock);
-  await mock.eval("m => m.holdCommand('arrangement_seek')");
-  try {
-    if (outcome === "refusal") await mock.eval("m => m.refuseWorkspaceNext('generated seek refusal')");
+const admittedSeeks = (mock: Mock) => mock.eval<number>(
+  "m => m.workspaceTrace().filter(entry => entry.command === 'arrangement_seek' && entry.status === 'admitted').length",
+);
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 }]) {
+  test(`released drag waits for application at ${viewport.width}×${viewport.height}`, async ({ app, mock }, info) => {
+    await app.setViewportSize(viewport);
+    const { ruler, box, playheadX, pointerY } = await openSeekAtOldPosition(app, mock);
+    const targetX = box.x + 240;
+    const before = await mock.view();
+    const stamp = await seekStamp(mock);
+    await mock.eval("m => { m.holdCommand('arrangement_seek'); m.holdSeekApplication(); }");
     await app.mouse.move(box.x + 49, pointerY);
     await app.mouse.down();
     await app.mouse.move(targetX + 7, pointerY);
@@ -222,45 +227,109 @@ for (const outcome of ["success", "refusal"] as const) test(`seek preview stays 
     expect(await seekCalls(mock)).toEqual([]);
     await app.mouse.up();
     await expect.poll(() => seekCalls(mock)).toEqual([{ ...stamp, tick: 4800 }]);
-    // Sample after the post-pointerup lost-capture event and the playhead's next draw.
     await afterPlayheadDraw(app);
     expect(await playheadX()).toBeCloseTo(targetX, 0);
     expect(await mock.eval("m => m.ticks()")).toBe(1700);
-  } finally {
+
     await mock.eval("m => m.releaseCommand('arrangement_seek')");
-  }
-  if (outcome === "refusal") {
-    await expect(app.getByRole("region", { name: "Playlist", exact: true }).getByRole("alert")).toContainText("generated seek refusal");
-  } else {
-    await expect.poll(() => mock.eval("m => m.ticks()")).toBe(4800);
-  }
-  // No new frame has been injected, so settlement gives control back to the old live position.
-  await expect.poll(playheadX).toBeCloseTo(oldX, 0);
-  await expect(ruler).toBeFocused();
+    await expect.poll(() => admittedSeeks(mock)).toBe(1);
+    await afterPlayheadDraw(app);
+    expect(await playheadX()).toBeCloseTo(targetX, 0);
+    const held = info.outputPath(`seek-held-${viewport.width}x${viewport.height}.png`);
+    await app.screenshot({ scale: "css", path: held });
+    await info.attach("held after admission", { path: held, contentType: "image/png" });
+
+    // A matching position alone could come from ordinary playback. Returning to another
+    // unacknowledged tick makes premature retirement visible in the rendered ruler.
+    await mock.eval("m => { m.hold(4800); m.injectLive(true); }");
+    await afterPlayheadDraw(app);
+    await mock.eval("m => { m.hold(1700); m.injectLive(true); }");
+    await afterPlayheadDraw(app);
+    expect(await playheadX()).toBeCloseTo(targetX, 0);
+
+    expect(await mock.eval("m => { const id = m.applySeeks(); m.hold(5220); m.injectLive(true); return id; }")).toBe("1");
+    await expect.poll(playheadX).toBeCloseTo(box.x + 261, 0);
+    const applied = info.outputPath(`seek-applied-${viewport.width}x${viewport.height}.png`);
+    await app.screenshot({ scale: "css", path: applied });
+    await info.attach("applied and progressed", { path: applied, contentType: "image/png" });
+    await expect(ruler).toBeFocused();
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+    expect(await mock.view()).toMatchObject({ dirty: before.dirty, canUndo: before.canUndo, canRedo: before.canRedo });
+    expect(await seekStamp(mock)).toEqual(stamp);
+  });
+}
+
+test("same-tick seeks require the newer receipt even when a coalesced frame precedes the reply", async ({ app, mock }) => {
+  const { box, playheadX, pointerY } = await openSeekAtOldPosition(app, mock);
+  const targetX = box.x + 240;
+  const stamp = await seekStamp(mock);
+  await mock.eval("m => { m.holdSeekApplication(); m.holdReply('arrangement_seek'); }");
+  await app.mouse.click(targetX + 7, pointerY);
+  await expect.poll(() => admittedSeeks(mock)).toBe(1);
+  // Apply the first seek while withholding its live frame and IPC reply.
+  expect(await mock.eval("m => m.applySeeks()")).toBe("1");
+  await app.mouse.click(targetX + 7, pointerY);
+  await mock.eval("m => { m.releaseReply('arrangement_seek'); m.holdReply('arrangement_seek'); m.hold(1800); m.injectLive(true); }");
+  await expect.poll(() => admittedSeeks(mock)).toBe(2);
+  await afterPlayheadDraw(app);
+  expect(await playheadX()).toBeCloseTo(targetX, 0);
+
+  // Release the second reply with only the first receipt delivered. The different
+  // reported tick exposes stale handoff even though both seeks requested equal ticks.
+  await mock.eval("m => m.releaseReply('arrangement_seek')");
+  await afterPlayheadDraw(app);
+  expect(await playheadX()).toBeCloseTo(targetX, 0);
+
+  // A new local seek waits on its own IPC reply. One block applies it and another
+  // seek from outside the Playlist. A subsequent frame without a receipt can still
+  // report position before the renderer receives the held IPC reply.
+  await mock.eval("m => m.holdReply('arrangement_seek')");
+  await app.mouse.click(targetX + 7, pointerY);
+  await expect.poll(() => admittedSeeks(mock)).toBe(3);
+  await mock.eval(`m => { void window.__TAURI_INTERNALS__.invoke("arrangement_seek", ${JSON.stringify({ ...stamp, tick: 3300 })}); }`);
+  await expect.poll(() => admittedSeeks(mock)).toBe(4);
+  expect(await mock.eval("m => { const id = m.applySeeks(); m.injectLive(true); return id; }")).toBe("4");
+  await mock.eval("m => m.injectLive(true, '0')");
+  await afterPlayheadDraw(app);
+  expect(await playheadX()).toBeCloseTo(targetX, 0);
+  await mock.eval("m => m.releaseReply('arrangement_seek')");
+  await expect.poll(playheadX).toBeCloseTo(box.x + 165, 0);
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
 });
 
-test("an older seek settlement preserves a newer preview at the same tick", async ({ app, mock }) => {
-  const { box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
-  const targetX = box.x + 240;
-  const target = { ...await seekStamp(mock), tick: 4800 };
-  await mock.eval("m => m.holdCommand('arrangement_seek')");
-  try {
+for (const boundary of ["refusal", "timeout", "disconnect", "replacement", "Escape"] as const) {
+  test(`released seek retires on ${boundary}`, async ({ app, mock }) => {
+    const { ruler, box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);
+    const targetX = box.x + 240;
+    await mock.eval("m => { m.holdSeekApplication(); m.holdCommand('arrangement_seek'); }");
+    if (boundary === "refusal") await mock.eval("m => m.refuseWorkspaceNext('generated seek refusal')");
+    if (boundary === "disconnect") await mock.eval("m => m.holdReply('arrangement_seek')");
     await app.mouse.click(targetX + 7, pointerY);
-    await expect.poll(() => seekCalls(mock)).toEqual([target]);
     await expect.poll(playheadX).toBeCloseTo(targetX, 0);
-    await app.mouse.click(targetX + 7, pointerY);
-    // The second seek queues behind the first, then waits on its own native gate.
-    await mock.eval("m => { m.releaseCommand('arrangement_seek'); m.holdCommand('arrangement_seek'); }");
-    await expect.poll(() => seekCalls(mock)).toEqual([target, target]);
-    await afterPlayheadDraw(app);
-    expect(await playheadX()).toBeCloseTo(targetX, 0);
-  } finally {
     await mock.eval("m => m.releaseCommand('arrangement_seek')");
-  }
-  await expect.poll(playheadX).toBeCloseTo(oldX, 0);
-  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
-});
+    if (boundary === "refusal") {
+      await expect(app.getByRole("region", { name: "Playlist", exact: true }).getByRole("alert")).toContainText("generated seek refusal");
+    } else {
+      await expect.poll(() => admittedSeeks(mock)).toBe(1);
+      await afterPlayheadDraw(app);
+      expect(await playheadX()).toBeCloseTo(targetX, 0);
+      if (boundary === "disconnect") {
+        expect(await mock.eval("m => m.disconnectLive()")).toBe(1);
+        await expect.poll(playheadX).toBeCloseTo(box.x - 4, 0);
+        await expect.poll(() => mock.eval("m => m.injectLive(true)")).toBe(1);
+        await mock.eval("m => m.releaseReply('arrangement_seek')");
+        await afterPlayheadDraw(app);
+      } else if (boundary === "replacement") {
+        await app.keyboard.press("ControlOrMeta+n");
+        await expect(app).toHaveTitle("Untitled — Grooviq");
+      } else if (boundary === "Escape") {
+        await ruler.press("Escape");
+      }
+    }
+    await expect.poll(playheadX).toBeCloseTo(boundary === "replacement" ? box.x - 4 : oldX, 0);
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+  });
+}
 
 for (const reason of ["capture loss", "Escape", "modal", "replacement"] as const) test(`held click cancels on ${reason}`, async ({ app, mock }) => {
   const { ruler, box, playheadX, oldX, pointerY } = await openSeekAtOldPosition(app, mock);

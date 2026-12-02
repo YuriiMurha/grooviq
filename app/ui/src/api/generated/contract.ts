@@ -87,6 +87,20 @@ revision: number,
  */
 request: number | null, createdIds: Array<number>, changed: boolean, reload: boolean, message: string | null, warnings: Array<string>, };
 
+export type ArrangementSeekReply = { "status": "admitted",
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+revision: number,
+/**
+ * Nonzero u64 as a decimal string. Live state reports application separately.
+ */
+seekId: string, } | { "status": "refused", message: string, };
+
 export type ArrangementStatus = "applied" | "refused";
 
 export type AudioAsset = { id: number, sample: SampleRef, sourceRate: number,
@@ -558,7 +572,7 @@ export type CommandMap = {
   arrangement_history: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; undo: boolean }; reply: ProjectHistoryReply };
   arrangement_loop: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; region?: LoopRegion | null }; reply: ArrangementReply };
   arrangement_mode: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; mode: PlayMode }; reply: ArrangementReply };
-  arrangement_seek: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; /** JSON range: 0 through 2^53 - 1 for a JS seek; engine applies song bounds. */ tick: number }; reply: ArrangementReply };
+  arrangement_seek: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; /** JSON range: 0 through 2^53 - 1 arrangement changes. */ revision: number; /** JSON range: 0 through 2^53 - 1 for a JS seek; engine applies song bounds. */ tick: number }; reply: ArrangementSeekReply };
   arrangement_view: { args: { /** JSON range: 0 through 2^53 - 1 for a JS page offset. */ offset: number; /** JSON range: 1 through 1,024 clips per page. */ limit: number }; reply: ArrangementPage };
   audio_cancel: { args: { /** JSON range: 1 through 2^53 - 1 for an issued request. */ request: number }; reply: boolean };
   audio_cancel_ticket: { args: { /** JSON range: 1 through 2^53 - 1 for a valid media ticket. */ ticket: number }; reply: boolean };

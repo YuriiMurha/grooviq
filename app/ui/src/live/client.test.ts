@@ -22,12 +22,12 @@ class FakeSocket {
   }
 }
 
-/** A wire-format v2 frame (40 bytes) with only the left peak set. */
-function v2(peakL: number): ArrayBuffer {
-  const buf = new ArrayBuffer(40);
+function v3(peakL: number, appliedSeekId = 0n): ArrayBuffer {
+  const buf = new ArrayBuffer(48);
   const v = new DataView(buf);
-  v.setUint8(0, 2);
+  v.setUint8(0, 3);
   v.setFloat32(4, peakL, true);
+  v.setBigUint64(40, appliedSeekId, true);
   return buf;
 }
 
@@ -90,14 +90,14 @@ test("ignores frames with an unknown version", () => {
   connectLive(endpoint, (f) => frames.push(f), { WebSocketImpl, backoffMs: [100, 400] });
   const ws = FakeSocket.all[0];
   ws.onopen?.();
-  const bad = new Uint8Array(40).fill(3).buffer;
+  const bad = new Uint8Array(48).fill(4).buffer;
   ws.onmessage?.({ data: bad });
   // A v1 frame from an older engine.
   const old = new Uint8Array(32);
   old[0] = 1;
   ws.onmessage?.({ data: old.buffer });
   ws.onmessage?.({ data: "not binary" });
-  ws.onmessage?.({ data: v2(0.5) });
+  ws.onmessage?.({ data: v3(0.5) });
   expect(frames).toHaveLength(1);
   expect(frames[0].peak[0]).toBe(0.5);
 });
@@ -120,13 +120,14 @@ test("connection resets and ignores old or stopped socket deliveries", () => {
   const stop = connectLive(endpoint, f => frames.push(f), { WebSocketImpl, onConnectionChange: lifecycle });
   const old = FakeSocket.all[0];
   old.onopen?.(); old.drop();
-  old.onmessage?.({ data: v2(1) });
+  old.onmessage?.({ data: v3(1, 0xffff_ffff_ffff_ffffn) });
   vi.advanceTimersByTime(250);
   old.onopen?.();
   const fresh = FakeSocket.all[1];
-  fresh.onopen?.(); fresh.onmessage?.({ data: v2(0.2) });
+  fresh.onopen?.(); fresh.onmessage?.({ data: v3(0.2, 0x0102_0304_0506_0708n) });
   expect(frames).toHaveLength(1);
-  stop(); fresh.onmessage?.({ data: v2(1) });
+  expect(frames[0].appliedSeekId).toBe(0x0102_0304_0506_0708n);
+  stop(); fresh.onmessage?.({ data: v3(1) });
   expect(frames).toHaveLength(1);
   expect(lifecycle).toHaveBeenCalledTimes(4);
 });

@@ -39,6 +39,7 @@ test("decodes the shared v2 fixture", () => {
     guardHits: 3,
     outputLatencyFrames: 7680,
     positionTicks: 0x0102030405060708n,
+    appliedSeekId: 0n,
   });
   // An unknown version, and the same bytes marked v1, are refused.
   expect(decodeLive(new Uint8Array(40).fill(3).buffer)).toBeNull();
@@ -79,4 +80,18 @@ test("rejects a wrong length even when the version byte and content are valid", 
   expect(decodeLive(long.buffer)).toBeNull();
   // Control: the same bytes at the right length decode.
   expect(decodeLive(valid.slice().buffer)).not.toBeNull();
+});
+
+test("decodes a complete v3 seek receipt and position without losing precision", () => {
+  const max = (1n << 64n) - 1n;
+  const bytes = new Uint8Array(48);
+  bytes.set(new Uint8Array(frame({ positionTicks: max - 1n })));
+  bytes[0] = 3;
+  const view = new DataView(bytes.buffer);
+  expect(decodeLive(bytes.buffer)).toMatchObject({ positionTicks: max - 1n, appliedSeekId: 0n });
+  view.setBigUint64(40, max, true);
+  expect(decodeLive(bytes.buffer)).toMatchObject({ positionTicks: max - 1n, appliedSeekId: max });
+  expect(decodeLive(bytes.slice(0, 40).buffer)).toBeNull();
+  bytes[0] = 2;
+  expect(decodeLive(bytes.buffer)).toBeNull();
 });

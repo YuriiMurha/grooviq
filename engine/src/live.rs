@@ -1,10 +1,13 @@
 //! Live state shared from the audio thread with any reader (the UI stream, the controller):
 //! atomics only, so neither side ever waits on the other.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU32, AtomicU64,
+    Ordering::{Relaxed, SeqCst},
+};
 
-/// One reading of the live state. Fields come from the same block or neighbouring ones (each
-/// is atomic, the set is not), which is fine for meters and counters.
+/// One reading of the live state. Meters and counters may come from neighbouring blocks.
+/// A nonzero seek ID always belongs to the same observation as the position.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LiveSnapshot {
     /// Master peak meter per channel (linear): instant attack, about 300 ms exponential release.
@@ -21,8 +24,10 @@ pub struct LiveSnapshot {
     pub guard_hits: u32,
     /// Output latency in frames, as the output layer reports it.
     pub output_latency_frames: u32,
-    /// Whole ticks since play started, at the start of the latest block; 0 while stopped.
+    /// Whole transport ticks at the start of the latest block.
     pub position_ticks: u64,
+    /// Latest applied Song seek, or 0 when there is no coherent acknowledgement.
+    pub applied_seek_id: u64,
 }
 
 /// The atomics behind [`LiveSnapshot`]. The processor writes them once per block; the output
@@ -41,7 +46,9 @@ pub struct LiveShared {
     faults: AtomicU32,
     guard_hits: AtomicU32,
     output_latency_frames: AtomicU32,
+    transport_stamp: AtomicU64,
     position_ticks: AtomicU64,
+    applied_seek_id: AtomicU64,
     /// Recorded events the full recording queue dropped. Not in the snapshot or the wire
     /// format: [`crate::Controller::record_dropped`] reads it.
     record_dropped: AtomicU32,
@@ -71,6 +78,15 @@ impl LiveShared {
 
     /// Reads every field. Never blocks; safe from any thread at any rate.
     pub fn snapshot(&self) -> LiveSnapshot {
+        let stamp = self.transport_stamp.load(SeqCst);
+        let position_ticks = self.position_ticks.load(SeqCst);
+        let seek_id = self.applied_seek_id.load(SeqCst);
+        let applied_seek_id =
+            if stamp.is_multiple_of(2) && self.transport_stamp.load(SeqCst) == stamp {
+                seek_id
+            } else {
+                0
+            };
         LiveSnapshot {
             peak: [
                 f32::from_bits(self.peak_l.load(Relaxed)),
@@ -82,7 +98,8 @@ impl LiveShared {
             faults: self.faults.load(Relaxed),
             guard_hits: self.guard_hits.load(Relaxed),
             output_latency_frames: self.output_latency_frames.load(Relaxed),
-            position_ticks: self.position_ticks.load(Relaxed),
+            position_ticks,
+            applied_seek_id,
         }
     }
 
@@ -105,10 +122,20 @@ impl LiveShared {
         self.record_dropped.load(Relaxed)
     }
 
-    /// The transport's state, once per block. Real-time safe: plain atomic stores.
-    pub(crate) fn publish_transport(&self, playing: bool, position_ticks: u64) {
+    /// The processor is the single writer. A reader racing this update can still use
+    /// the tick but must skip its acknowledgement. Neither side retries.
+    pub(crate) fn publish_transport(
+        &self,
+        playing: bool,
+        position_ticks: u64,
+        applied_seek_id: u64,
+    ) {
         self.playing.store(playing, Relaxed);
-        self.position_ticks.store(position_ticks, Relaxed);
+        let odd = self.transport_stamp.load(SeqCst).wrapping_add(1);
+        self.transport_stamp.store(odd, SeqCst);
+        self.position_ticks.store(position_ticks, SeqCst);
+        self.applied_seek_id.store(applied_seek_id, SeqCst);
+        self.transport_stamp.store(odd.wrapping_add(1), SeqCst);
     }
 
     /// Everything else the processor owns, once per block. Real-time safe: plain atomic
@@ -131,17 +158,18 @@ impl LiveShared {
 }
 
 /// Version byte of the live-state wire format.
-pub const LIVE_VERSION: u8 = 2;
+pub const LIVE_VERSION: u8 = 3;
 /// Bytes in one encoded live-state frame.
-pub const LIVE_LEN: usize = 40;
+pub const LIVE_LEN: usize = 48;
 
 const FLAG_PLAYING: u8 = 1;
 const FLAG_TONE: u8 = 1 << 1;
 
-/// Encodes a snapshot as one 40-byte little-endian frame (the stream's wire format, v2):
+/// Encodes a snapshot as one 48-byte little-endian frame (the stream's wire format, v3):
 /// `[0]` version, `[1]` flags (bit 0 playing, bit 1 tone), `[2..4]` zero, `[4..8]` peak L f32,
 /// `[8..12]` peak R f32, `[12..20]` frames u64, `[20..24]` faults u32, `[24..28]` guard hits
-/// u32, `[28..32]` output latency frames u32, `[32..40]` position ticks u64.
+/// u32, `[28..32]` output latency frames u32, `[32..40]` position ticks u64,
+/// `[40..48]` applied seek ID u64 (0 when absent, omitted in v2).
 pub fn encode_live(s: &LiveSnapshot) -> [u8; LIVE_LEN] {
     let mut b = [0u8; LIVE_LEN];
     b[0] = LIVE_VERSION;
@@ -153,14 +181,15 @@ pub fn encode_live(s: &LiveSnapshot) -> [u8; LIVE_LEN] {
     b[24..28].copy_from_slice(&s.guard_hits.to_le_bytes());
     b[28..32].copy_from_slice(&s.output_latency_frames.to_le_bytes());
     b[32..40].copy_from_slice(&s.position_ticks.to_le_bytes());
+    b[40..48].copy_from_slice(&s.applied_seek_id.to_le_bytes());
     b
 }
 
 /// Decodes a frame; `None` for a wrong length or an unknown version.
 pub fn decode_live(b: &[u8]) -> Option<LiveSnapshot> {
-    let b: &[u8; LIVE_LEN] = b.try_into().ok()?;
-    if b[0] != LIVE_VERSION {
-        return None;
+    match (b.first().copied(), b.len()) {
+        (Some(2), 40) | (Some(LIVE_VERSION), LIVE_LEN) => {}
+        _ => return None,
     }
     let f32_at = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
     let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
@@ -174,5 +203,32 @@ pub fn decode_live(b: &[u8]) -> Option<LiveSnapshot> {
         guard_hits: u32_at(24),
         output_latency_frames: u32_at(28),
         position_ticks: u64_at(32),
+        applied_seek_id: if b[0] == LIVE_VERSION { u64_at(40) } else { 0 },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seek_receipt_requires_a_complete_transport_publication() {
+        let shared = LiveShared::default();
+        shared.publish_transport(false, u64::MAX - 1, 41);
+        assert_eq!(shared.snapshot().applied_seek_id, 41);
+        shared.transport_stamp.store(3, SeqCst);
+        shared.applied_seek_id.store(42, SeqCst);
+        let racing = shared.snapshot();
+        assert_eq!(
+            (racing.applied_seek_id, racing.position_ticks),
+            (0, u64::MAX - 1)
+        );
+        shared.position_ticks.store(u64::MAX, SeqCst);
+        shared.transport_stamp.store(4, SeqCst);
+        let complete = shared.snapshot();
+        assert_eq!(
+            (complete.applied_seek_id, complete.position_ticks),
+            (42, u64::MAX)
+        );
+    }
 }

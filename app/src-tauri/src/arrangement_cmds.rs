@@ -166,22 +166,45 @@ pub fn arrangement_loop(
         .map_err(|e| e.message);
     reply(&s, result, None)
 }
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ArrangementSeekReply {
+    Admitted {
+        /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        generation: u64,
+        /// JSON range: 0 through 2^53 - 1 arrangement changes.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+        revision: u64,
+        /// Nonzero u64 as a decimal string. Live state reports application separately.
+        seek_id: String,
+    },
+    Refused {
+        message: String,
+    },
+}
+
 #[tauri::command]
 pub fn arrangement_seek(
     audio: State<'_, Audio>,
     generation: u64,
     revision: u64,
     tick: u64,
-) -> Reply {
+) -> ArrangementSeekReply {
     let s = lock(&audio.session);
-    let result = s
-        .seek_song(generation, revision, tick)
-        .map(|_| ArrangementAck {
-            state: s.arrangement_view(),
-            created_ids: vec![],
-            changed: false,
-        });
-    reply(&s, result, None)
+    match s.seek_song(generation, revision, tick) {
+        Ok(id) => ArrangementSeekReply::Admitted {
+            generation,
+            revision,
+            seek_id: id.to_string(),
+        },
+        Err(message) => ArrangementSeekReply::Refused { message },
+    }
 }
 
 #[cfg(test)]

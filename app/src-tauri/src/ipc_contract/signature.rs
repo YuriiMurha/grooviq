@@ -494,6 +494,9 @@ fn ts_type(
         ("grooviq_project::session::sampler_trim::TrimView", []) => {
             Ok(declarations.reference::<grooviq_project::session::sampler_trim::TrimView>())
         }
+        ("crate::arrangement_cmds::ArrangementSeekReply", []) => {
+            Ok(declarations.reference::<crate::arrangement_cmds::ArrangementSeekReply>())
+        }
         ("crate::arrangement_core::Reply", []) => {
             Ok(declarations.reference::<crate::arrangement_core::Reply>())
         }

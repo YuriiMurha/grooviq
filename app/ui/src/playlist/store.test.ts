@@ -68,7 +68,7 @@ function rig() {
   const effects: string[] = [];
   let projectOrigin = origin;
   let readQueue: PlaylistAdapter["enqueueRead"] = command => queue.enqueue(command, false);
-  let seekNative: PlaylistAdapter["seek"] = async () => { effects.push("native-seek"); return { status: "applied", generation: 2, revision: 9, changed: false, request: null, createdIds: [], reload: false, message: null, warnings: [] }; };
+  let seekNative: PlaylistAdapter["seek"] = async () => { effects.push("native-seek"); return { status: "admitted", generation: 2, revision: 9, seekId: "18446744073709551615" }; };
   let current = true, blocked = false, seekBlocked = false, snapshot = page();
   const views: PlaylistState[] = [];
   let invoke: (ops: readonly ArrangementOperation[], stamp: ArrangementStamp) => Promise<ArrangementReply> = async () => {
@@ -391,7 +391,7 @@ it("continues arranging reads while a modal blocks seek", async () => {
 
 it("seeks without mutation, history, project reads or unsaved settlement", async () => {
   const r = rig(); await r.controller.reload(); r.effects.length = 0;
-  await r.controller.seek(page(), 960);
+  expect(await r.controller.seek(page(), 960)).toBe(0xffff_ffff_ffff_ffffn);
   expect(r.effects).toEqual(["native-seek", "publish-controller"]);
   expect(r.controller.unsettled()).toBe(false);
   expect(await r.controller.settle()).toBe(true);
@@ -414,7 +414,7 @@ for (const stale of ["replacement", "retirement", "modal"] as const) it(`drops q
 });
 it("reports native refusal and failed IPC without unsaved work", async () => {
   const r = rig(); await r.controller.reload();
-  r.seekNative(async () => ({ status: "refused", generation: 2, revision: 9, changed: false, request: null, createdIds: [], reload: true, message: "Pattern mode", warnings: [] }));
+  r.seekNative(async () => ({ status: "refused", message: "Pattern mode" }));
   await r.controller.seek(page(), 960);
   expect(r.controller.state.message).toBe("Pattern mode");
   expect(r.controller.unsettled()).toBe(false);
