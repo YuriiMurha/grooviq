@@ -47,6 +47,8 @@ def measure():
         raise ValueError("Unexpected rustc or Nextest version")
     if any(os.environ.get(key) for key in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP")):
         raise ValueError("Expected the ordinary stable compiler environment")
+    if any(key in os.environ for key in ("GOLDEN_UPDATE", "SONG_M3_UPDATE")):
+        raise ValueError("Expected golden comparison without reference updates")
 
     wrapper = ROOT / ("workspace-rustc.exe" if os.name == "nt" else "workspace-rustc")
     subprocess.run(["rustc", "--edition=2024", "-Dwarnings",
@@ -56,9 +58,6 @@ def measure():
         "RUSTC_WRAPPER": str(wrapper),
         "G984_PHASE_DIR": str(PHASES),
     }
-    # Keep test-only safeguards out of the Rust cache key and out of Clippy.
-    env.pop("GOLDEN_UPDATE", None)
-    env.pop("SONG_M3_UPDATE", None)
     result = {
         "command": COMMAND,
         "rustc": rust,
@@ -86,9 +85,9 @@ def measure():
     start = time.perf_counter()
     with subprocess.Popen(COMMAND, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace")
-            print(line, end="", flush=True)
-            plain = ANSI.sub("", line).strip()
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+            plain = ANSI.sub("", raw.decode("utf-8", "replace")).strip()
             if re.match(r"Finished .+ profile .+ in ", plain):
                 result["cargo_finished"] = plain
             elif re.match(r"Summary\s+\[", plain):
@@ -136,30 +135,34 @@ def inventory():
     if root.tag != "testsuites" or root.get("name") != "nextest-run":
         raise ValueError("Expected the workspace nextest-run report")
     counts = Counter()
+    suites = Counter()
     witnesses = {binary: [] for binary in GOLDENS}
     for suite in root.findall("testsuite"):
         binary = suite.attrib["name"]
+        suites[binary] += 1
         for case in suite.findall("testcase"):
             if case.get("classname") != binary:
                 raise ValueError(f"Unexpected Nextest classname for {binary}")
             counts[binary] += 1
             if case.get("name") == GOLDENS.get(binary):
                 valid = (
-                    bool(case.get("timestamp")) and bool(case.get("time"))
-                    and all(child.tag in {"system-out", "system-err"} for child in case)
+                    set(case.attrib) == {"name", "classname", "timestamp", "time"}
+                    and bool(case.get("timestamp")) and bool(case.get("time"))
+                    and all(child.tag in {"system-out", "system-err"} and not len(child) for child in case)
                 )
                 witnesses[binary].append(valid)
+    passed = {binary: suites[binary] == 1 and rows == [True] for binary, rows in witnesses.items()}
     save("tests.json", {
         "nextest_seconds": root.get("time"),
         "summary": {key: root.get(key) for key in ("tests", "skipped", "failures", "errors")},
         "reported_binary_test_counts": dict(sorted(counts.items())),
         "native_replay_verification": os.environ["REPLAY_OUTCOME"],
         "goldens": [
-            {"binary": binary, "name": name, "pass": witnesses[binary] == [True]}
+            {"binary": binary, "name": name, "pass": passed[binary]}
             for binary, name in GOLDENS.items()
         ],
     })
-    if any(witness != [True] for witness in witnesses.values()):
+    if not all(passed.values()):
         raise ValueError("Expected exactly one successful result for every named golden witness")
 
 
@@ -173,8 +176,8 @@ def compiler_evidence():
         raise ValueError("Cargo timing report has no UNIT_DATA")
     units = json.loads(match[1])
     expected = Counter(
-        (unit["name"], unit["version"])
-        for unit in units if not unit["target"].endswith(" (run)")
+        (unit["name"], unit["version"], unit["target"].endswith(" (test)"))
+        for unit in units if unit["mode"] != "run-custom-build"
     )
     seen = Counter()
     missing = []
@@ -189,12 +192,13 @@ def compiler_evidence():
             else:
                 key, value = line.split("\t", 1)
                 fields[key] = value
-        seen[fields["package"], fields["version"]] += 1
+        is_test = {"yes": True, "no": False}[fields["test"]]
+        seen[fields["package"], fields["version"], is_test] += 1
         required = {"total", "expand_crate"}
         if "link" in fields.get("emit", "").split(","):
             required.update(("codegen_crate", "finish_ongoing_codegen"))
             crate_types = set(fields.get("crate_type", "").split(","))
-            if fields["test"] == "yes" or crate_types & {"bin", "cdylib", "dylib", "proc-macro"}:
+            if is_test or crate_types & {"bin", "cdylib", "dylib", "proc-macro"}:
                 required.update(("link_binary", "run_linker"))
         if fields.get("exit") != "0" or required - phases.keys():
             missing.append({
@@ -207,10 +211,10 @@ def compiler_evidence():
     save("phase-coverage.json", {
         "cargo_compiler_units": sum(expected.values()),
         "timed_compiler_processes": sum(seen.values()),
-        "cargo_units_without_a_record_by_package_version": [
+        "cargo_units_without_a_record_by_package_version_test_mode": [
             [*key, count] for key, count in (expected - seen).items()
         ],
-        "records_without_a_cargo_unit_by_package_version": [
+        "records_without_a_cargo_unit_by_package_version_test_mode": [
             [*key, count] for key, count in (seen - expected).items()
         ],
         "incomplete_phase_files": missing,
@@ -219,7 +223,7 @@ def compiler_evidence():
         ),
     })
     if not expected or seen != expected:
-        print(f"::error::Compiler process count mismatch: {sum(seen.values())} vs. {sum(expected.values())}")
+        print("::error::Compiler units do not match phase records by package, version and test mode")
     if not expected or seen != expected or missing:
         raise ValueError("Incomplete compiler phase capture")
 

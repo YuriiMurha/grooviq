@@ -6,27 +6,8 @@ use std::path::Path;
 use std::process::{self, Command, ExitStatus, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const PHASES: &[&str] = &[
-    "parse_crate",
-    "expand_crate",
-    "macro_expand_crate",
-    "configure_and_expand",
-    "type_check_crate",
-    "MIR_borrow_checking",
-    "analysis",
-    "collect_and_partition_mono_items",
-    "codegen_to_LLVM_IR",
-    "codegen_crate",
-    "finish_ongoing_codegen",
-    "run_linker",
-    "link_binary",
-    "link_crate",
-    "link",
-    "total",
-];
-
-fn option<'a>(args: &'a [&str], name: &str) -> Option<&'a str> {
-    args.iter().enumerate().find_map(|(i, arg)| {
+fn options<'a>(args: &'a [&str], name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    args.iter().enumerate().filter_map(move |(i, arg)| {
         let value = arg.strip_prefix(name)?;
         if value.is_empty() {
             args.get(i + 1).copied()
@@ -107,8 +88,8 @@ fn run() -> io::Result<i32> {
     // Cargo sets the unit metadata hash. Build scripts such as proc-macro2 and
     // thiserror also use RUSTC_WRAPPER for capability probes without that hash.
     // Bootstrapping those probes could select different dependency features.
-    let compile = option(&args, "--crate-name").filter(|_| {
-        option(&args, "--emit").is_some() && codegen(&args, "metadata").is_some() && !query
+    let compile = options(&args, "--crate-name").next().filter(|_| {
+        options(&args, "--emit").next().is_some() && codegen(&args, "metadata").is_some() && !query
     });
     let Some(crate_name) = compile else {
         return command.status().map(exit_code);
@@ -135,22 +116,17 @@ fn run() -> io::Result<i32> {
         "version",
         &env::var("CARGO_PKG_VERSION").unwrap_or_default(),
     )?;
-    record_value(
-        &mut out,
-        "test",
-        if args.contains(&"--test") {
-            "yes"
-        } else {
-            "no"
-        },
-    )?;
+    // Cargo sets --cfg test instead of --test for harness = false.
+    let is_test = args.contains(&"--test") || options(&args, "--cfg").any(|cfg| cfg == "test");
+    record_value(&mut out, "test", if is_test { "yes" } else { "no" })?;
     for (flag, label) in [
         ("--crate-type", "crate_type"),
         ("--target", "target"),
         ("--emit", "emit"),
     ] {
-        if let Some(value) = option(&args, flag) {
-            record_value(&mut out, label, value)?;
+        let values = options(&args, flag).collect::<Vec<_>>().join(",");
+        if !values.is_empty() {
+            record_value(&mut out, label, &values)?;
         }
     }
     for key in [
@@ -222,13 +198,8 @@ fn run() -> io::Result<i32> {
     let mut line = Vec::new();
     let mut capture = Ok(());
     while reader.read_until(b'\n', &mut line)? != 0 {
-        if let Some(phase) = line.strip_prefix(b"time: {\"pass\":\"") {
-            if PHASES.iter().any(|name| {
-                phase
-                    .strip_prefix(name.as_bytes())
-                    .is_some_and(|tail| tail.starts_with(b"\",\"time\":"))
-            }) && capture.is_ok()
-            {
+        if line.starts_with(b"time: {\"pass\":\"") {
+            if capture.is_ok() {
                 capture = out.write_all(&line);
             }
         } else {
