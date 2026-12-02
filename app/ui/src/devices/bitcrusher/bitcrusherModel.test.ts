@@ -98,17 +98,20 @@ describe("Bitcrusher schematic", () => {
       }
     }
     // The fractional 7.2–16.8-sample bounds straddle integer read positions.
-    expect(Math.min(...lengths)).toBeGreaterThanOrEqual(7);
-    expect(Math.min(...lengths)).toBeLessThan(12);
-    expect(Math.max(...lengths)).toBeGreaterThan(12);
-    expect(Math.max(...lengths)).toBeLessThanOrEqual(17);
+    const shortest = Math.min(...lengths);
+    const longest = Math.max(...lengths);
+    expect(shortest).toBeGreaterThanOrEqual(7);
+    expect(longest).toBeLessThanOrEqual(17);
+    // This fixed seed reaches both ends closely enough to catch reduced jitter depth.
+    expect(shortest).toBeLessThanOrEqual(8);
+    expect(longest).toBeGreaterThanOrEqual(16);
     expect(modelCrusher(ramp, bank, true)).toEqual(jittered);
   });
 
   it("clamps jittered periods to at least one sample before carrying the remainder", () => {
-    const ramp = [0.125, 0.25, 0.375, 0.5, 0.625];
-    expect(modelCrusher(ramp, [24, 1, 0, 0.45, 0, 1], true).map(({ held }) => held))
-      .toEqual([0.125, 0.25, 0.375, 0.375, 0.625]);
+    const ramp = Array.from({ length: 8 }, (_, index) => (index + 1) / 32);
+    expect(modelCrusher(ramp, [24, 1, 0, 0.45, 0, 1], true).map(({ held }) => held * 32))
+      .toEqual([1, 2, 3, 3, 5, 6, 7, 8]);
   });
 
   it("scales the triangular dither and gates it on exact silence", () => {
