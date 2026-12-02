@@ -6,15 +6,25 @@ import socket
 import uuid
 from pathlib import Path
 
+
+def roll_action(raw):
+    action = json.loads(raw)
+    if not isinstance(action, dict):
+        raise argparse.ArgumentTypeError("expected a QA Roll action object")
+    return action
+
+
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument('--home', required=True)
 operation = parser.add_mutually_exclusive_group()
 operation.add_argument('--script', type=Path)
+operation.add_argument('--roll', metavar='JSON', type=roll_action, help='Private QA Roll native action')
 operation.add_argument('--quit', action='store_true', help='Request normal Quit, including the unsaved-close guard')
 operation.add_argument("--shutdown", action="store_true", help='Force shutdown for cleanup without a dialog')
 args = parser.parse_args()
 script = args.script.read_text() if args.script else 'return {title:document.title,text:document.body.innerText};'
 request = (b'{"shutdown":true}' if args.shutdown else b'{"quit":true}' if args.quit
+           else json.dumps({'roll': args.roll}).encode() if args.roll is not None
            else json.dumps({'id': str(uuid.uuid4()), 'script': script}).encode())
 if len(request) > 65536:
     parser.error('request exceeds 64 KiB')

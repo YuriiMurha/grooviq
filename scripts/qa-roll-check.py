@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run #143 hidden work measurements or the owner's visible ProMotion hand check."""
+"""Run #143 hidden work measurements or the combined #143 and #126 ProMotion hand check."""
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -26,7 +26,8 @@ PHASES = ("move", "draw", "resize", "zoom", "scroll")
 EXPECTED_NOTES = 10000
 FEATURE_MARKER = b"QA requires a private canonical temporary HOME"
 HAND_ID = "io.github.yuriimurha.grooviq.qa-roll"
-PRESENT_ENV = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT")
+PLACEMENT_ENV = "GROOVIQ_QA_ROLL_PLACEMENT"
+PRESENT_ENV = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", PLACEMENT_ENV)
 
 
 def require(condition, message):
@@ -193,23 +194,76 @@ def saved_high_refresh(home):
     try:
         require(path.resolve(strict=True) == path and path.is_file() and path.stat().st_size <= 32768,
                 "Unexpected QA Roll settings path")
-        return json.loads(path.read_text()).get("highRefresh") is True
+        saved = json.loads(path.read_text()).get("highRefresh")
+        require(saved is None or type(saved) is bool, "Invalid saved refresh preference")
+        return saved
     except FileNotFoundError:
-        return False
+        return None
 
 
-DISPLAY_CHECK = """window.__qaRollDisplayCheck = {state:"running"};
-window.__TAURI_INTERNALS__.invoke("audio_log").then(entries => {
-  const messages = entries.map(e => e.message);
-  const refresh = entries.filter(e => e.message.startsWith("High refresh rate ")).at(-1);
-  window.__qaRollDisplayCheck = {
-    state:"done", visible:document.visibilityState === "visible", focused:document.hasFocus(),
-    silent:messages.some(m => m.startsWith("Silent QA mode (GROOVIQ_AUDIO=null)")),
-    refresh:refresh?.message ?? null, refreshEventId:refresh?.id ?? null,
-    screen:{width:screen.width,height:screen.height,dpr:devicePixelRatio}
-  };
-}, error => { window.__qaRollDisplayCheck = {state:"failed",reason:String(error)}; });
+CADENCE_PROBE = """
+const intervalsMs = [];
+const foreground = () => document.visibilityState === "visible" && document.hasFocus();
+let foregroundLost = !foreground();
+let last, frame;
+const settle = performance.now() + 200;
+const markLost = () => { foregroundLost = true; };
+const checkVisibility = () => { if (!foreground()) markLost(); };
+window.addEventListener("blur", markLost);
+document.addEventListener("visibilitychange", checkVisibility);
+window.__qaRollCadence = {state:"running"};
+const finish = () => {
+  clearTimeout(timer);
+  cancelAnimationFrame(frame);
+  window.removeEventListener("blur", markLost);
+  document.removeEventListener("visibilitychange", checkVisibility);
+  checkVisibility();
+  window.__qaRollCadence = {state:"done", intervalsMs, foregroundLost};
+};
+const tick = stamp => {
+  checkVisibility();
+  if (stamp >= settle) {
+    if (last !== undefined && stamp > last) intervalsMs.push(stamp - last);
+    last = stamp;
+  }
+  if (foregroundLost || intervalsMs.length === 60) finish();
+  else frame = requestAnimationFrame(tick);
+};
+const timer = setTimeout(finish, 2500);
+frame = requestAnimationFrame(tick);
 return {state:"armed"};"""
+
+
+def display_id(state):
+    return (state["placement"] or {}).get("displayId")
+
+
+def same_window(before, after):
+    if not (after["visible"] and after["focused"]):
+        raise HandUnqualified("The QA Roll window lost visibility or focus")
+    if display_id(after) != display_id(before) or after["pid"] != before["pid"]:
+        raise HandUnqualified("The QA Roll window changed display or process")
+    if after["windowEpoch"] != before["windowEpoch"]:
+        raise HandUnqualified("The QA Roll window moved, resized, or lost focus during the sample")
+    if any(after[key] != before[key] for key in ("checked", "configuredOn", "savedHighRefresh", "apply")):
+        raise HandUnqualified("The QA Roll refresh preference or apply event changed during the sample")
+
+
+def qualify_cadence(evidence, hz):
+    if evidence["foregroundLost"]:
+        raise HandUnqualified("The webview lost visibility or focus during rAF sampling")
+    intervals = evidence["intervalsMs"]
+    evidence["timing"] = summary(intervals, positive=True, limit=60)
+    if len(intervals) != 60:
+        raise HandUnqualified("The webview did not deliver 60 genuine rAF intervals")
+    nominal = 1000 / hz
+    observed = median(intervals)
+    evidence["observedHz"] = 1000 / observed
+    # Allow timestamp rounding on individual frames while rejecting a mixture of rates.
+    near = sum(0.875 * nominal <= interval <= 1.125 * nominal for interval in intervals)
+    evidence["intervalsNearTarget"] = near
+    if not 0.95 * nominal <= observed <= 1.05 * nominal or near < 54:
+        raise HandUnqualified(f"rAF cadence did not settle near {hz} Hz (median {1000 / observed:.1f} Hz)")
 
 
 class PrivateEndpoint:
@@ -217,10 +271,20 @@ class PrivateEndpoint:
         self.home = home
         self.path = home / ".qa-driver/control.sock"
         self.identity = None
+        self.home_identity = None
+        self.check_home()
+
+    def check_home(self):
+        meta = self.home.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.getuid()
+                and stat.S_IMODE(meta.st_mode) == 0o700, "Unsafe private QA home")
+        identity = (meta.st_dev, meta.st_ino)
+        require(self.home_identity in (None, identity), "Private QA home was replaced")
+        self.home_identity = identity
 
     def available(self):
+        self.check_home()
         for path, is_kind, mode in (
-            (self.home, stat.S_ISDIR, 0o700),
             (self.path.parent, stat.S_ISDIR, 0o700),
             (self.path, stat.S_ISSOCK, 0o600),
         ):
@@ -235,10 +299,12 @@ class PrivateEndpoint:
         self.identity = identity
         return True
 
-    def call(self, budget, *, script=None):
+    def call(self, budget, *, script=None, roll=None):
         require(self.available(), "Private QA socket disappeared")
         cmd = [sys.executable, "-I", str(SCRIPTS / "qa-driver.py"), "--home", str(self.home)]
-        if script is None:
+        if roll is not None:
+            cmd.extend(["--roll", json.dumps(roll)])
+        elif script is None:
             cmd.append("--shutdown")
         else:
             script_path = self.home / "roll-probe.js"
@@ -249,7 +315,7 @@ class PrivateEndpoint:
             raise RuntimeError(f"QA driver: {raw.stderr.strip()[:500] or raw.stdout.strip()[:500]}")
         reply = json.loads(raw.stdout, parse_constant=reject_nonfinite)
         require(reply.get("ok") is True, f"QA script failed: {reply.get('error', 'invalid reply')}")
-        return reply["value"] if script is not None else reply
+        return reply["value"] if script is not None or roll is not None else reply
 
 
 def reject_nonfinite(value):
@@ -257,15 +323,14 @@ def reject_nonfinite(value):
 
 
 def group_alive(child):
-    status = child.poll()
+    child.poll()
     try:
         os.killpg(child.pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        # The launcher waits for the app. If a group probe is refused, only a clean
-        # launcher exit is sufficient to conclude that the owned work has stopped.
-        return status != 0
+        # Even a clean launcher exit cannot prove that the entire group is gone.
+        return True
     return True
 
 
@@ -283,6 +348,7 @@ def stop(child, endpoint, grace):
     try:
         if group_alive(child) and endpoint.available():
             endpoint.call(min(3, grace))
+            result["shutdownRequested"] = True
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     if wait_group(child, grace):
@@ -311,13 +377,17 @@ def qa_environment(home):
     return env
 
 
-def launch_qa_app(app, home, *, owner=False):
+def launch_qa_app(app, home, *, owner=False, placement=None):
     env = qa_environment(home)
     with ExitStack() as resources:
         stderr = subprocess.DEVNULL
         if owner:
             env.update(QA_PRESENT="1", QA_ROLL_HAND_CHECK="1")
-            stderr = resources.enter_context((home / "launcher.stderr").open("xb"))
+            log_name = "launcher.stderr"
+            if placement is not None:
+                env[PLACEMENT_ENV] = json.dumps(placement, allow_nan=False)
+                log_name = "launcher-relaunch.stderr"
+            stderr = resources.enter_context((home / log_name).open("xb"))
         return subprocess.Popen(
             ["make", "--no-print-directory", "qa-app", f"APP={app}", f"QA_HOME={home}", "QA_AUTOMATION=1"],
             cwd=SCRIPTS.parent, env=env, start_new_session=True,
@@ -348,32 +418,36 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
               "physicalRefreshQualified": False,
               "frameBudget": {"status": "unqualified"} if owner else "pending-owner-visible",
               "startedAt": datetime.now(timezone.utc).isoformat(), "bundle": provenance, "status": "failed"}
+    refresh = {"status": "pending", "samples": {}}
+    if owner:
+        report["refreshRate"] = refresh
     child = None
     home = None
     cleanup = {"exited": True, "homeRemoved": False}
+    endpoint = None
     stage = "private-home"
-    end = time.monotonic() + timeout
+    end = time.monotonic() + timeout + (owner_wait if owner else 0)
 
-    def budget():
-        remaining = end - time.monotonic()
+    def budget(deadline=None):
+        remaining = min(end, deadline if deadline is not None else end) - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Timed out during {stage}")
         if child.poll() is not None:
             raise RuntimeError(f"QA launcher exited early ({child.returncode}) during {stage}")
         return min(12, remaining)
 
-    def call(script):
+    def call(script=None, *, roll=None, deadline=None):
         try:
-            return endpoint.call(budget(), script=script)
+            return endpoint.call(budget(deadline), script=script, roll=roll)
         except subprocess.TimeoutExpired as error:
             raise TimeoutError(f"Driver timed out during {stage}") from error
 
-    def poll(script, terminal, *, view_readiness=False):
+    def poll(script, terminal, *, view_readiness=False, deadline=None):
         nonlocal stage
         retry_until = min(end, time.monotonic() + 8)
         while True:
             try:
-                result = call(script)
+                result = call(script, deadline=deadline)
             except RuntimeError as error:
                 # The socket can listen before WebKit can deliver an evaluation callback.
                 if (not view_readiness or time.monotonic() >= retry_until
@@ -393,34 +467,110 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
             time.sleep(0.75 if owner and terminal == "done" and not view_readiness else 0.15)
 
     def display_check():
-        require(call(DISPLAY_CHECK)["state"] == "armed", "Display check did not arm")
-        result = poll("return window.__qaRollDisplayCheck;", "done")
+        result = call(roll={"action": "state"})
         result["savedHighRefresh"] = saved_high_refresh(home)
         require(result["silent"] is True, "App log did not confirm the null audio backend")
+        if result.get("placementError"):
+            raise HandUnqualified(result["placementError"])
+        apply = result["apply"]
+        if apply and apply["outcome"] == "unavailable":
+            refresh["unavailable"] = result
+            raise HandUnqualified(apply["message"])
         return result
 
-    def owner_ready():
-        print("Move Grooviq QA Roll to your ProMotion display, click its window, then turn on View > High Refresh Rate.",
-              flush=True)
-        print("Leave the QA window visible and focused. The check starts automatically and quits when finished.",
-              flush=True)
-        deadline = time.monotonic() + owner_wait
+    def wait_for_default(deadline):
+        previous = None
         while time.monotonic() < deadline:
-            result = display_check()
-            report["displayBefore"] = result
-            refresh = result["refresh"] or ""
-            if refresh.startswith("High refresh rate is not available:"):
-                raise HandUnqualified(refresh)
-            if display_ready(result):
-                return
+            state = display_check()
+            refresh["defaultReadback"] = state
+            if (state["checked"] or state["configuredOn"] or state["savedHighRefresh"] is True
+                    or state["apply"] is not None):
+                raise HandUnqualified("High Refresh Rate changed before the prompt to enable it")
+            # A focused window on an ordinary 60 Hz display cannot identify the intended screen.
+            if (state["visible"] and state["focused"] and display_id(state)
+                    and (state.get("displayMaxHz") or 0) >= 120):
+                if previous is not None and all(state[k] == previous[k] for k in ("windowEpoch", "placement", "pid")):
+                    return state
+                previous = state
+            else:
+                previous = None
             time.sleep(0.5)
-        raise HandUnqualified("The visible, focused QA window did not confirm High Refresh Rate on before the deadline")
+        raise HandUnqualified("No stable, visible, focused 120 Hz capable display before the deadline")
+
+    def wait_for_apply(on, previous, deadline, *, startup=False, prompted_at_ns=None):
+        previous_apply = previous["apply"] or {}
+        previous_id = previous_apply.get("id", 0)
+        ordinal = 1 if startup else previous_apply.get("ordinal", 0) + 1
+        source = "startup" if startup else "menu"
+        while time.monotonic() < deadline:
+            state = display_check()
+            refresh["lastTransitionReadback"] = state
+            if startup and state["pid"] == previous["pid"]:
+                raise HandUnqualified("Relaunch did not produce a new native process")
+            if not startup and (state["pid"] != previous["pid"] or display_id(state) != display_id(previous)):
+                raise HandUnqualified("The QA Roll window changed display or process during the refresh transition")
+            apply = state["apply"]
+            if apply and apply["id"] > (0 if startup else previous_id):
+                if prompted_at_ns is not None and (apply.get("requestedAtNs") or 0) <= prompted_at_ns:
+                    raise HandUnqualified("High Refresh Rate changed before the prompt to enable it")
+                if (apply["ordinal"] != ordinal or apply["source"] != source
+                        or apply["outcome"] != ("on" if on else "off")):
+                    raise HandUnqualified(f"Unexpected {source} refresh apply event")
+                if (state["checked"] is on and state["configuredOn"] is on and state["savedHighRefresh"] is on
+                        and state["visible"] and state["focused"] and display_id(state) == display_id(previous)):
+                    return state
+            time.sleep(0.25)
+        if startup:
+            raise HandUnqualified("Relaunch did not confirm a fresh startup apply, saved-on, and focus on the selected display")
+        raise HandUnqualified(f"No fresh applied-{'on' if on else 'off'} on the focused QA Roll window before the deadline")
+
+    def cadence(name, hz, before):
+        observation = {"targetHz": hz, "before": before, "status": "pending"}
+        refresh["samples"][name] = observation
+        deadline = time.monotonic() + 7
+        require(call(CADENCE_PROBE, deadline=deadline)["state"] == "armed", "Cadence probe did not arm")
+        evidence = poll("return window.__qaRollCadence;", "done", deadline=deadline)
+        observation.update(evidence)
+        after = display_check()
+        observation["after"] = after
+        try:
+            same_window(before, after)
+            qualify_cadence(observation, hz)
+        except HandUnqualified as error:
+            observation.update(status="unqualified", reason=str(error))
+            raise
+        observation["status"] = "pass"
+        return after
+
+    def measure_roll(seed, *, before=None):
+        config = json.dumps({"stage": "measure", "seed": seed, **({"owner": True} if owner else {})})
+        require(call(f"const config = {config};\n" + probe)["state"] == "armed", "Measurement did not arm")
+        evidence = poll('return window.__qaRoll?.snapshot("measure");', "done")
+        report["evidence"] = evidence
+        status = summarize(evidence, seed)
+        if not owner:
+            return status
+        require(evidence["mode"] != "timer-work", "Owner check received timer-driven evidence")
+        frame_budget = hand_budget(evidence, status)
+        after = display_check()
+        report["displayAfter"] = after
+        same_window(before, after)
+        report["frameBudget"] = frame_budget
+        return "measured" if frame_budget["status"] == "pass" else "unqualified"
+
+    def wait_for_view(*, already_listening=False):
+        deadline = time.monotonic() + 15 if owner else None
+        if not already_listening:
+            while not endpoint.available():
+                budget(deadline)
+                time.sleep(0.05)
+        poll(view_ready, "ready", view_readiness=True, deadline=deadline)
 
     try:
         if prepare is not None:
             stage = "bundle-build"
             prepare()
-            end = time.monotonic() + timeout
+            end = time.monotonic() + timeout + (owner_wait if owner else 0)
         home = Path(tempfile.mkdtemp(prefix="gqr.", dir=temp_root.resolve(strict=True)))
         home.chmod(0o700)
         endpoint = PrivateEndpoint(home)
@@ -428,14 +578,11 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
                 "New QA home has a stale or overlong socket path")
         stage = "launch"
         child = launch(home)
-        while not endpoint.available():
-            budget()
-            time.sleep(0.05)
         view_ready = ('return {state:!window.__qaRoll && document.readyState === "complete" '
                       '&& typeof window.__TAURI_INTERNALS__?.invoke === "function" '
                       '&& document.querySelector(".rack") ? "ready" : "running"};')
         stage = "webview-ready"
-        poll(view_ready, "ready", view_readiness=True)
+        wait_for_view()
         probe = (SCRIPTS / "qa-roll-probe.js").read_text()
         stage = "seed"
         require(call('const config = {"stage":"seed"};\n' + probe)["state"] == "armed",
@@ -446,35 +593,89 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
         stage = "reload"
         require(call('setTimeout(() => location.reload(), 100); return {state:"reloading"};')["state"] == "reloading",
                 "Reload did not arm")
-        poll(view_ready, "ready", view_readiness=True)
-        if owner:
-            stage = "owner-display-setup"
-            end = time.monotonic() + owner_wait + 12
-            owner_ready()
-            end = time.monotonic() + timeout
-        stage = "measure"
-        config = json.dumps({"stage": "measure", "seed": seed, **({"owner": True} if owner else {})})
-        require(call(f"const config = {config};\n" + probe)["state"] == "armed", "Measurement did not arm")
-        evidence = poll('return window.__qaRoll?.snapshot("measure");', "done")
-        report["evidence"] = evidence
-        report["status"] = summarize(evidence, seed)
-        if owner:
-            require(evidence["mode"] != "timer-work", "Owner check received timer-driven evidence")
-            stage = "owner-display-readback"
-            report["displayAfter"] = display_check()
-            frame_budget = hand_budget(evidence, report["status"])
-            before, after = report["displayBefore"], report["displayAfter"]
-            if not display_ready(after) or any(after[key] != before[key] for key in ("screen", "refreshEventId")):
-                frame_budget.update(status="unqualified", reason="The QA window or saved display preference changed")
-            report["frameBudget"] = frame_budget
-            report["status"] = "measured" if frame_budget["status"] == "pass" else "unqualified"
+        wait_for_view(already_listening=True)
+        if not owner:
+            stage = "measure"
+            report["status"] = measure_roll(seed)
+        else:
+            stage = "default-off"
+            owner_deadline = min(end, time.monotonic() + owner_wait)
+            print("Move Grooviq QA Roll to your ProMotion display and click its window. Leave High Refresh Rate off.",
+                  flush=True)
+            print("Keep the QA window visible and focused. It will quit automatically when finished.", flush=True)
+            default_off = wait_for_default(owner_deadline)
+            capped = cadence("defaultOff", 60, default_off)
+            stage = "owner-on"
+            print("Turn on View > High Refresh Rate. Keep the QA window visible and focused.", flush=True)
+            prompted_at_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            refresh["promptedAtNs"] = prompted_at_ns
+            on = wait_for_apply(True, capped, owner_deadline, prompted_at_ns=prompted_at_ns)
+            report["displayBefore"] = on
+            try:
+                cadence("ownerOn", 120, on)
+            except HandUnqualified as error:
+                refresh.update(status="unqualified", reason=str(error), stage=stage)
+
+            stage = "roll-workload"
+            try:
+                report["rollStatus"] = measure_roll(seed, before=on)
+            except (HandUnqualified, ValueError, RuntimeError, KeyError, TypeError) as error:
+                report["rollStatus"] = "unqualified"
+                report["frameBudget"].update(status="unqualified", reason=str(error))
+
+            stage = "restored-off"
+            call(roll={"action": "toggle", "on": False, "displayId": display_id(on),
+                       "afterApplyId": on["apply"]["id"]})
+            off = wait_for_apply(False, on, min(end, time.monotonic() + 6))
+            off = cadence("restoredOff", 60, off)
+
+            stage = "save-on"
+            call(roll={"action": "toggle", "on": True, "displayId": display_id(off),
+                       "afterApplyId": off["apply"]["id"]})
+            saved = wait_for_apply(True, off, min(end, time.monotonic() + 6))
+            refresh["savedOn"] = saved
+
+            stage = "shutdown-for-relaunch"
+            first_exit = stop(child, endpoint, shutdown_grace)
+            first_exit["endpointRetired"] = not os.path.lexists(endpoint.path.parent)
+            refresh["firstShutdown"] = first_exit
+            if first_exit["exited"]:
+                child = None
+            else:
+                raise RuntimeError("Could not confirm the first QA process group exited after shutdown")
+            if first_exit.get("error") or not first_exit.get("shutdownRequested"):
+                raise HandUnqualified("The first QA process did not complete a clean shutdown")
+            if not first_exit["endpointRetired"]:
+                raise HandUnqualified("The old private QA endpoint was not retired")
+            endpoint.check_home()
+            require(saved_high_refresh(home) is True, "The on preference did not survive shutdown")
+
+            stage = "relaunch"
+            if time.monotonic() >= end:
+                raise TimeoutError("No time remained to relaunch the QA Roll window")
+            endpoint.identity = None
+            child = launch(home, placement=saved["placement"])
+            wait_for_view()
+            stage = "startup-on"
+            startup = wait_for_apply(True, saved, min(end, time.monotonic() + 8), startup=True)
+            cadence("startupOn", 120, startup)
+            if refresh["status"] == "pending":
+                refresh["status"] = "pass"
+            report["status"] = ("measured" if report["rollStatus"] == "measured" and refresh["status"] == "pass"
+                                else "unqualified")
     except HandUnqualified as error:
         report["status"] = "unqualified"
-        report["frameBudget"] = {"status": "unqualified", "reason": str(error)}
+        refresh.setdefault("reason", str(error))
+        refresh.setdefault("stage", stage)
+        refresh["status"] = "unqualified"
+        if "rollStatus" not in report:
+            report["frameBudget"].setdefault("reason", str(error))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError,
             subprocess.SubprocessError, KeyboardInterrupt) as error:
         report["error"] = str(error) or "Interrupted"
         report["status"] = "failed"
+        if owner and refresh["status"] == "pending":
+            refresh.update(status="failed", stage=stage, reason=f"{stage}: {report['error']}")
     finally:
         if child is not None:
             try:
@@ -486,37 +687,36 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
             except OSError as error:
                 cleanup = {"exited": False, "homeRemoved": False, "error": str(error)}
         if owner and home is not None and (report["status"] == "failed" or cleanup.get("error")):
-            try:
-                with (home / "launcher.stderr").open("rb") as stderr:
-                    stderr.seek(max(0, os.fstat(stderr.fileno()).st_size - 4000))
-                    report["launcherStderr"] = stderr.read(4000).decode(errors="replace").strip()
-            except OSError:
-                pass
+            for log, field in (("launcher.stderr", "launcherStderr"), ("launcher-relaunch.stderr", "relaunchStderr")):
+                try:
+                    with (home / log).open("rb") as stderr:
+                        stderr.seek(max(0, os.fstat(stderr.fileno()).st_size - 4000))
+                        report[field] = stderr.read(4000).decode(errors="replace").strip()
+                except OSError:
+                    pass
         if home is not None and cleanup["exited"]:
             try:
+                if endpoint is not None:
+                    endpoint.check_home()
                 shutil.rmtree(home)
                 cleanup["homeRemoved"] = True
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 cleanup["error"] = str(error)
         if not cleanup["exited"]:
             cleanup["retainedHome"] = str(home)
         if cleanup.get("error"):
             report["status"] = "failed"
         if owner:
-            report["physicalRefreshQualified"] = report["status"] == "measured"
-            if report["status"] == "failed":
+            report.setdefault("rollStatus", "unqualified")
+            report["physicalRefreshQualified"] = report["rollStatus"] == "measured"
+            if not report["physicalRefreshQualified"]:
                 report["frameBudget"]["status"] = "unqualified"
+                report["frameBudget"].setdefault("reason", report.get("error", "Roll qualification did not complete"))
         report["cleanup"] = cleanup
         publish(report_path, report)
     if owner and report.get("error"):
         print(report["error"], file=sys.stderr, flush=True)
     return {"measured": 0, "failed": 1, "blocked": 2, "partial": 2, "unqualified": 2}[report["status"]]
-
-
-def display_ready(result):
-    return (result["visible"] is True and result["focused"] is True and result["savedHighRefresh"] is True
-            and type(result["refreshEventId"]) is int
-            and (result["refresh"] or "").startswith("High refresh rate on:"))
 
 
 def source_snapshot():
@@ -604,14 +804,14 @@ def owner_hand_check():
             app, digest = bundle_identity(candidate, owner=True)
             provenance.update(path=str(app), executableSha256=digest)
 
-        def launch(home):
+        def launch(home, *, placement=None):
             owner_preflight()
             app, digest = bundle_identity(Path(provenance["path"]), owner=True)
             require(digest == provenance["executableSha256"], "QA Roll bundle changed after build")
-            return launch_qa_app(app, home, owner=True)
+            return launch_qa_app(app, home, owner=True, placement=placement)
 
         try:
-            return run(report_path, provenance, launch, owner=True, prepare=prepare)
+            return run(report_path, provenance, launch, owner=True, prepare=prepare, timeout=115)
         finally:
             print(f"QA Roll report: {report_path}", flush=True)
 

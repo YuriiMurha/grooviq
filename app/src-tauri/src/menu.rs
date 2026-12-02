@@ -144,16 +144,27 @@ pub(crate) fn is_high_refresh(id: &str) -> bool {
     id == HIGH_REFRESH_ID
 }
 
+fn high_refresh_item<R: Runtime>(app: &AppHandle<R>) -> Option<CheckMenuItem<R>> {
+    app.menu()
+        .and_then(|menu| menu.get(VIEW_ID))
+        .and_then(|view| view.as_submenu().and_then(|view| view.get(HIGH_REFRESH_ID)))
+        .and_then(|item| item.as_check_menuitem().cloned())
+}
+
 /// Ticks or unticks View > High Refresh Rate (no menu on other platforms: nothing happens).
 pub(crate) fn set_high_refresh_checked<R: Runtime>(app: &AppHandle<R>, on: bool) {
-    let item = app
-        .menu()
-        .and_then(|menu| menu.get(VIEW_ID))
-        .and_then(|view| view.as_submenu().and_then(|view| view.get(HIGH_REFRESH_ID)));
-    if let Some(check) = item.as_ref().and_then(|item| item.as_check_menuitem()) {
+    if let Some(check) = high_refresh_item(app) {
         // Fails only while the app shuts down.
         let _ = check.set_checked(on);
     }
+}
+
+#[cfg(all(feature = "qa-driver", target_os = "macos"))]
+pub(crate) fn high_refresh_checked(app: &AppHandle) -> Result<bool, String> {
+    high_refresh_item(app)
+        .ok_or_else(|| "missing High Refresh Rate menu item".to_owned())?
+        .is_checked()
+        .map_err(|error| error.to_string())
 }
 
 /// Builds [`spec`] as the app's menu.

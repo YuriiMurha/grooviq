@@ -16,9 +16,29 @@ use webkit::Unavailable;
 #[cfg(target_os = "macos")]
 use webkit::set_high_refresh;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ApplySource {
+    Startup,
+    #[cfg(target_os = "macos")]
+    Menu {
+        #[cfg(feature = "qa-driver")]
+        requested_at_ns: Option<u64>,
+    },
+}
+
+impl ApplySource {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn menu() -> Self {
+        Self::Menu {
+            #[cfg(feature = "qa-driver")]
+            requested_at_ns: crate::qa_driver::monotonic_ns(),
+        }
+    }
+}
+
 /// Lifts or restores the cap on the main window's web view and logs the outcome. The change
 /// happens on the main thread. Takes the settings and log locks: call it without either held.
-pub(crate) fn apply<R: tauri::Runtime>(app: &tauri::AppHandle<R>, on: bool) {
+pub(crate) fn apply<R: tauri::Runtime>(app: &tauri::AppHandle<R>, on: bool, source: ApplySource) {
     use tauri::Manager;
 
     let Some(window) = app.get_webview_window("main") else {
@@ -35,7 +55,7 @@ pub(crate) fn apply<R: tauri::Runtime>(app: &tauri::AppHandle<R>, on: bool) {
             let _ = webview;
             Err(Unavailable::NotMacOs)
         };
-        report(&app, on, outcome);
+        report(&app, on, outcome, source);
     });
 }
 
@@ -45,6 +65,7 @@ fn report<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     on: bool,
     outcome: Result<(), Unavailable>,
+    _source: ApplySource,
 ) {
     use tauri::Manager;
 
@@ -70,6 +91,12 @@ fn report<R: tauri::Runtime>(
         }
     };
     if let Some(audio) = audio {
+        #[cfg(all(feature = "qa-driver", target_os = "macos"))]
+        if let Some(watch) = app.try_state::<crate::qa_driver::RollWatch>() {
+            let id = crate::lock(&audio.log).push(level, message.clone());
+            watch.applied(id, _source, on, outcome.is_ok(), message);
+            return;
+        }
         crate::lock(&audio.log).push(level, message);
     }
 }

@@ -436,11 +436,12 @@ fn toggle_high_refresh(app: &AppHandle) {
     let Some(audio) = app.try_state::<Audio>() else {
         return;
     };
+    let source = display::ApplySource::menu();
     let on = !lock(&audio.settings).high_refresh;
     commands::apply_and_save(&audio, || {}, |s| s.high_refresh = on);
     menu::set_high_refresh_checked(app, on);
     // After the settings lock is released: it logs.
-    display::apply(app, on);
+    display::apply(app, on, source);
 }
 
 fn qa_automation() -> bool {
@@ -488,9 +489,7 @@ pub fn run() {
                         meta.is_dir() && meta.permissions().mode() & 0o777 == 0o700
                     })
             });
-            if context.config().identifier != "io.github.yuriimurha.grooviq.qa-roll"
-                || !private_home
-            {
+            if context.config().identifier != qa_driver::ROLL_BUNDLE_ID || !private_home {
                 eprintln!(
                     "QA presentation requires the separate QA Roll bundle and private temporary home"
                 );
@@ -513,6 +512,14 @@ pub fn run() {
     } else {
         None
     };
+    #[cfg(all(feature = "qa-driver", target_os = "macos"))]
+    let qa_roll_placement = qa_driver::relaunch_placement(qa_present).unwrap_or_else(|error| {
+        eprintln!("QA Roll relaunch refused: {error}");
+        if let Some(dir) = &qa_dir {
+            let _ = std::fs::remove_dir(dir);
+        }
+        std::process::exit(2);
+    });
     let builder = tauri::Builder::default();
     // Cmd+Q through our own Quit item, so it asks about unsaved changes (see `menu`).
     #[cfg(target_os = "macos")]
@@ -531,14 +538,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
-            if let Some(dir) = qa_dir {
+            if qa_dir.is_some() {
                 if !qa_present {
                     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
                 }
                 for config in &app.config().app.windows {
                     tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
                 }
-                qa_driver::start(app.handle().clone(), dir)?;
             }
             let audio = start_audio(app.handle());
             let high_refresh = lock(&audio.settings).high_refresh;
@@ -547,9 +553,21 @@ pub fn run() {
             if let Err(reason) = macos_quit::install(app.handle()) {
                 lock(&app.state::<Audio>().log).push(Level::Warn, reason);
             }
+            #[cfg(all(feature = "qa-driver", target_os = "macos"))]
+            if let Some(dir) = qa_dir {
+                if app.config().identifier == qa_driver::ROLL_BUNDLE_ID {
+                    qa_driver::watch_roll(
+                        app.handle(),
+                        qa_present,
+                        qa_roll_placement,
+                        high_refresh,
+                    )?;
+                }
+                qa_driver::start(app.handle().clone(), dir)?;
+            }
             if high_refresh {
                 menu::set_high_refresh_checked(app.handle(), true);
-                display::apply(app.handle(), true);
+                display::apply(app.handle(), true, display::ApplySource::Startup);
             }
             Ok(())
         })

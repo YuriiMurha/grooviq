@@ -19,7 +19,7 @@ refuse_presentation() {
 	exit 2
 }
 case ${QA_PRESENT:-0} in
-0) ;;
+0) unset GROOVIQ_QA_ROLL_PLACEMENT ;;
 1)
 	[ -t 0 ] && [ "${QA_ROLL_HAND_CHECK:-0}" = 1 ] && [ "${QA_AUTOMATION:-0}" = 1 ] &&
 		[ "${GROOVIQ_AUDIO:-}" = null ] ||

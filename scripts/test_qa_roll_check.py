@@ -39,19 +39,43 @@ def workload_evidence():
                        "cssWidth": 640, "cssHeight": 360, "width": 1280, "height": 720,
                        "instances": 10000, "endTick": 61440}}
 
+
+def foreground_workload():
+    evidence = workload_evidence()
+    evidence.update(state="done", mode="raf", baseline={"windowMs": 167, "delivered": 21,
+                                                         "intervalsMs": [8.333] * 20},
+                    idle={"intervalsMs": [8.333] * 60, "drawMs": [], "forcedDraws": 0})
+    for phase in evidence["phases"].values():
+        phase.update(forcedDraws=0, intervalsMs=[8.333] * 20)
+    return evidence
+
+
 # The launched child owns the socket. It speaks the native driver's response envelope,
 # and can independently refuse shutdown or stop answering probe polls.
 FAKE = r"""
-import json, os, signal, socket, sys
+import json, os, signal, socket, sys, time
 from pathlib import Path
 home, mode, trace, measurement = sys.argv[1:]
 home = Path(home)
 measurement = json.loads(measurement)
-owner_on = mode in {"owner-on", "owner-display-changed", "owner-no-silence"}
-if owner_on or mode == "owner-unavailable":
-    settings = home / "Library/Application Support/io.github.yuriimurha.grooviq.qa-roll/settings.json"
-    settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps({"highRefresh": owner_on}))
+owner = mode.startswith("owner-")
+relaunched = Path(trace + ".shutdown").exists()
+settings = home / "Library/Application Support/io.github.yuriimurha.grooviq.qa-roll/settings.json"
+on = relaunched or mode == "owner-early"
+event_id = 1 if on else 0
+requested_at = 0
+source = "startup" if relaunched else "menu"
+def save():
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"highRefresh": on}))
+if owner and on and not relaunched:
+    save()
+placement = {"displayId": 123, "x": -1500.0, "y": 970.0}
+cadence_count = 0
+state_checks = 0
+reported_pid = os.getpid()
+if relaunched and mode == "owner-startup-old-pid":
+    reported_pid = json.loads(Path(trace).read_text())["pid"]
 with open(trace, "w") as f:
     json.dump({"pid": os.getpid(), "home": str(home)}, f)
 path = home / ".qa-driver"
@@ -66,7 +90,6 @@ with socket.socket(socket.AF_UNIX) as server:
     server.listen()
     seed = {"count": 10000, "revision": 4, "patternId": 0, "generation": 1, "channel": 1, "steps": 256}
     startup_disconnected = False
-    display_checks = 0
     while True:
         conn, _ = server.accept()
         with conn:
@@ -75,8 +98,63 @@ with socket.socket(socket.AF_UNIX) as server:
                 with open(trace + ".shutdown", "w") as f:
                     f.write("shutdown")
                 conn.sendall(b'{"ok":true}')
-                if mode != "hang":
+                if mode not in {"hang", "owner-live-shutdown"}:
+                    if mode != "owner-stale-endpoint":
+                        sock.unlink()
+                        path.rmdir()
+                    if mode == "owner-unclean-first-exit":
+                        sys.exit(1)
                     break
+                continue
+            if owner and "roll" in request:
+                control = request["roll"]
+                if control["action"] == "toggle":
+                    assert on != control["on"]
+                    on = control["on"]
+                    event_id += 1
+                    source = "menu"
+                    save()
+                    state = None
+                else:
+                    assert control["action"] == "state"
+                    state_checks += 1
+                    if Path(trace + ".prompt").exists() and event_id == 0:
+                        on = True
+                        event_id = 1
+                        requested_at = 1 if mode == "owner-before-prompt" else time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                        save()
+                    applied = {"id": 0 if mode == "owner-stale" else event_id,
+                               "ordinal": 3 if mode == "owner-extra-apply" else event_id,
+                               "source": source, "outcome": "on" if on else "off",
+                               "message": "applied", "requestedAtNs": requested_at} if event_id else None
+                    if mode == "owner-unavailable" and on:
+                        applied.update(outcome="unavailable", message="fake WebKit", level="warn")
+                    if mode == "owner-missing-startup" and relaunched:
+                        applied = None
+                    if relaunched and mode == "owner-startup-menu":
+                        applied["source"] = "menu"
+                    if relaunched and mode == "owner-startup-off":
+                        applied["outcome"] = "off"
+                    if mode == "owner-mid-sample-apply" and cadence_count > 0 and not event_id:
+                        applied = {"id": 1, "source": "menu", "outcome": "off"}
+                    epoch = 1
+                    if mode == "owner-unstable-baseline":
+                        epoch = state_checks
+                    if mode == "owner-mid-sample-epoch" and cadence_count > 0:
+                        epoch += 1
+                    if mode == "owner-workload-epoch" and Path(trace + ".measure").exists():
+                        epoch += 1
+                    state = {"pid": reported_pid, "visible": True,
+                             "focused": mode != "owner-lost-focus" or cadence_count == 0,
+                             "silent": mode != "owner-no-silence",
+                             "windowEpoch": epoch, "displayMaxHz": 60 if mode == "owner-60hz-display" else 120,
+                             "checked": on and not (relaunched and mode == "owner-startup-unticked"),
+                             "configuredOn": on, "apply": applied,
+                             "placementError": "Could not restore the QA display"
+                                 if relaunched and mode == "owner-placement-error" else None,
+                             "placement": {**placement, "displayId": 124}
+                                 if mode == "owner-other-display" and cadence_count > 0 else placement}
+                conn.sendall(json.dumps({"result": {"ok": True, "value": state}}).encode())
                 continue
             script = request["script"]
             if not startup_disconnected and (mode == "startup-disconnect" or
@@ -89,17 +167,19 @@ with socket.socket(socket.AF_UNIX) as server:
                 if configuration.get("stage") == "measure":
                     Path(trace + ".measure").write_text(json.dumps(configuration))
                 state = {"state": "armed"}
-            elif 'invoke("audio_log")' in script:
+            elif "return window.__qaRollCadence;" in script:
+                cadence_count += 1
+                hz = 120 if on else 60
+                if mode == "owner-wrong-default" and not on:
+                    hz = 120
+                if mode == "owner-wrong-restored" and cadence_count > 2 and not on:
+                    hz = 120
+                if mode == "owner-capped-on" and on and not relaunched:
+                    hz = 60
+                state = {"state": "done", "intervalsMs": [1000 / hz] * 60,
+                         "foregroundLost": mode == "owner-transient-blur"}
+            elif "window.__qaRollCadence =" in script:
                 state = {"state": "armed"}
-            elif "return window.__qaRollDisplayCheck;" in script:
-                display_checks += 1
-                refresh = "High refresh rate on: applied" if owner_on else None
-                if mode == "owner-unavailable":
-                    refresh = "High refresh rate is not available: fake WebKit"
-                refresh_id = 3 if mode == "owner-display-changed" and display_checks > 1 else 2
-                state = {"state": "done", "visible": True, "focused": True, "silent": mode != "owner-no-silence",
-                         "screen": {"width": 1512, "height": 982, "dpr": 2},
-                         "refresh": refresh, "refreshEventId": refresh_id if refresh else None}
             elif "location.reload()" in script:
                 state = {"state": "reloading"}
             elif "document.readyState" in script:
@@ -126,13 +206,25 @@ class RunnerTests(unittest.TestCase):
         self.report = self.root / "report.json"
         self.trace = self.root / "child.json"
 
-    def run_fake(self, mode, timeout=1.5, *, owner=False, owner_wait=0.25, measurement=None):
+    def run_fake(self, mode, timeout=5, *, owner=False, owner_wait=2, measurement=None):
+        for suffix in ("shutdown", "prompt", "measure", "relaunch"):
+            self.trace.with_suffix(f".json.{suffix}").unlink(missing_ok=True)
+
+        self.report.unlink(missing_ok=True)
+
         def finish_fake(child):
             if child.poll() is None:
                 child.kill()
             child.wait(timeout=2)
 
-        def launch(home):
+        def launch(home, *, placement=None):
+            if placement is not None:
+                previous = json.loads(self.trace.read_text())
+                self.assertEqual(str(home), previous["home"])
+                self.assertFalse((home / ".qa-driver").exists())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(previous["pid"], 0)
+                self.trace.with_suffix(".json.relaunch").write_text(json.dumps(placement))
             child = subprocess.Popen(
                 [sys.executable, "-c", FAKE, str(home), mode, str(self.trace), json.dumps(measurement)],
                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -140,8 +232,13 @@ class RunnerTests(unittest.TestCase):
             self.addCleanup(finish_fake, child)
             return child
 
-        result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
-                        timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
+        def owner_prompt(*args, **kwargs):
+            if str(args[0]).startswith("Turn on View"):
+                self.trace.with_suffix(".json.prompt").touch()
+
+        with patch.object(qa, "print", side_effect=owner_prompt, create=True):
+            result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
+                            timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
         return result, json.loads(self.report.read_text())
 
     def assert_clean(self):
@@ -162,7 +259,7 @@ class RunnerTests(unittest.TestCase):
         self.assert_clean()
 
     def test_timeout_keeps_last_stage_and_shuts_down(self):
-        result, report = self.run_fake("timeout", timeout=1.5)
+        result, report = self.run_fake("timeout", timeout=3)
         self.assertEqual(result, 1)
         self.assertIn("raf-baseline", report["error"])
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
@@ -214,7 +311,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.report.read_text(), "owner file")
 
     def test_owner_modes_in_ambient_environment_cannot_leak_into_hidden_launch(self):
-        names = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT")
+        names = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", "GROOVIQ_QA_ROLL_PLACEMENT")
         with patch.dict(os.environ, dict.fromkeys(names, "1")):
             env = qa.qa_environment(self.root)
         self.assertTrue(set(names).isdisjoint(env))
@@ -259,12 +356,12 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("fake build failed", report["error"])
         self.assertFalse(report["physicalRefreshQualified"])
 
-    def test_denied_group_probe_requires_a_clean_launcher_exit(self):
-        for returncode, alive in ((None, True), (1, True), (0, False)):
+    def test_clean_launcher_exit_does_not_override_a_denied_group_probe(self):
+        for returncode in (None, 1, 0):
             with self.subTest(returncode=returncode):
                 child = SimpleNamespace(pid=1234, returncode=returncode, poll=lambda: returncode)
                 with patch.object(qa.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")):
-                    self.assertEqual(qa.group_alive(child), alive)
+                    self.assertTrue(qa.group_alive(child))
 
     def test_owner_preflight_refuses_high_load_before_checking_processes(self):
         with (patch.object(qa.os, "getloadavg", return_value=(12.01, 5, 5)),
@@ -324,46 +421,228 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("macOS terminal", report["error"])
         self.assertIn("macOS terminal", error)
 
-    def test_owner_on_still_needs_genuine_frames_and_always_quits(self):
-        result, report = self.run_fake("owner-on", owner=True, owner_wait=2)
+    def test_cadence_can_pass_when_the_roll_does_not_deliver_frames(self):
+        result, report = self.run_fake("owner-on", owner=True)
         self.assertEqual(result, 2)
-        self.assertEqual(report["status"], "unqualified")
-        self.assertTrue(report["displayBefore"]["savedHighRefresh"])
-        self.assertTrue(json.loads(self.trace.with_suffix(".json.measure").read_text())["owner"])
+        self.assertEqual(report["refreshRate"]["status"], "pass")
         self.assertFalse(report["physicalRefreshQualified"])
+        self.assertTrue(json.loads(self.trace.with_suffix(".json.measure").read_text())["owner"])
         self.assert_clean()
 
-    def test_owner_waits_for_the_live_menu_and_exits_when_unavailable_or_timed_out(self):
-        for mode, reason in (("owner-unavailable", "fake WebKit"), ("owner-off", "before the deadline")):
+    def test_owner_rejects_early_toggle_before_prompt(self):
+        result, report = self.run_fake("owner-early", owner=True)
+        self.assertEqual(result, 2)
+        self.assertIn("before", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
+        self.assert_clean()
+
+    def test_apply_requested_before_prompt_cannot_count_if_it_completes_afterward(self):
+        result, report = self.run_fake("owner-before-prompt", timeout=5, owner=True, owner_wait=2)
+        self.assertEqual(result, 2)
+        self.assertIn("before the prompt", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.measure").exists())
+        self.assert_clean()
+
+    def test_requires_fresh_owner_apply(self):
+        result, report = self.run_fake("owner-stale", owner=True)
+        self.assertEqual(result, 2)
+        self.assertIn("fresh", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.measure").exists())
+        self.assert_clean()
+
+    def test_extra_apply_events_cannot_replace_the_single_owner_transition(self):
+        result, report = self.run_fake("owner-extra-apply", timeout=5, owner=True, owner_wait=2)
+        self.assertEqual(result, 2)
+        self.assertIn("Unexpected menu refresh apply event", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.measure").exists())
+        self.assert_clean()
+
+    def test_invalid_baseline_cannot_prompt_the_owner_or_qualify(self):
+        for mode, reason in (("owner-wrong-default", "60 Hz"), ("owner-lost-focus", "focus"),
+                             ("owner-other-display", "display"), ("owner-transient-blur", "focus"),
+                             ("owner-mid-sample-epoch", "window moved"),
+                             ("owner-mid-sample-apply", "apply event changed"),
+                             ("owner-60hz-display", "No stable"), ("owner-unstable-baseline", "No stable")):
             with self.subTest(mode=mode):
                 result, report = self.run_fake(mode, owner=True)
-                self.assertEqual(result, 2)
-                self.assertEqual(report["status"], "unqualified")
-                self.assertIn(reason, report["frameBudget"]["reason"])
-                self.assertFalse(self.trace.with_suffix(".json.measure").exists())
+                self.assertEqual(result, 2, report)
+                self.assertIn(reason, report["refreshRate"].get("reason", ""))
+                self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
                 self.assert_clean()
                 self.report.unlink()
 
-    def test_owner_rejects_a_changed_display_after_valid_timing(self):
-        evidence = workload_evidence()
-        evidence.update(state="done", mode="raf", baseline={"windowMs": 167, "delivered": 21,
-                                                               "intervalsMs": [8.333] * 20},
-                        idle={"intervalsMs": [8.333] * 60, "drawMs": [], "forcedDraws": 0})
-        for phase in evidence["phases"].values():
-            phase.update(forcedDraws=0, intervalsMs=[8.333] * 20)
-        for mode, qualified in (("owner-on", True), ("owner-display-changed", False)):
+    def test_warns_when_webkit_feature_is_unavailable(self):
+        result, report = self.run_fake("owner-unavailable", owner=True)
+        self.assertEqual(result, 2)
+        self.assertIn("fake WebKit", report["refreshRate"].get("reason", ""))
+        self.assert_clean()
+
+    def test_successful_owner_run_measures_every_cadence_and_preserves_roll_budget(self):
+        result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
+                                       measurement=foreground_workload())
+        self.assertEqual(result, 0)
+        self.assertEqual(report["frameBudget"]["status"], "pass")
+        self.assertEqual(report["refreshRate"]["status"], "pass")
+        stages = report["refreshRate"]["samples"]
+        self.assertEqual([round(s["observedHz"]) for s in stages.values()], [60, 120, 60, 120])
+        self.assertNotEqual(stages["ownerOn"]["before"]["pid"], stages["startupOn"]["before"]["pid"])
+        self.assertEqual(json.loads(self.trace.with_suffix(".json.relaunch").read_text())["displayId"], 123)
+        self.assert_clean()
+
+    def test_owner_on_cadence_failure_still_measures_roll_and_startup(self):
+        result, report = self.run_fake("owner-capped-on", timeout=8, owner=True, owner_wait=2,
+                                       measurement=foreground_workload())
+        self.assertEqual(result, 2)
+        self.assertEqual(report["rollStatus"], "measured")
+        self.assertEqual(report["frameBudget"]["status"], "pass")
+        self.assertEqual(report["refreshRate"]["status"], "unqualified")
+        samples = report["refreshRate"]["samples"]
+        self.assertEqual(samples["ownerOn"]["status"], "unqualified")
+        self.assertAlmostEqual(samples["ownerOn"]["observedHz"], 60)
+        self.assertEqual(samples["startupOn"]["status"], "pass")
+        self.assert_clean()
+
+    def test_window_epoch_change_during_roll_rejects_only_the_roll_budget(self):
+        result, report = self.run_fake("owner-workload-epoch", timeout=8, owner=True, owner_wait=2,
+                                       measurement=foreground_workload())
+        self.assertEqual(result, 2)
+        self.assertEqual(report["rollStatus"], "unqualified")
+        self.assertFalse(report["physicalRefreshQualified"])
+        self.assertIn("window moved", report["frameBudget"]["reason"])
+        self.assertEqual(report["refreshRate"]["status"], "pass")
+        self.assert_clean()
+
+    def test_interrupted_roll_continuity_read_cannot_publish_passing_budget(self):
+        call = qa.PrivateEndpoint.call
+        failures = (
+            (subprocess.TimeoutExpired("qa-driver.py", 0.1), "timed out during roll-workload"),
+            (KeyboardInterrupt(), "Interrupted"),
+        )
+        for failure, reason in failures:
+            with self.subTest(failure=type(failure).__name__):
+                def interrupted(endpoint, budget, *, script=None, roll=None):
+                    if roll == {"action": "state"} and self.trace.with_suffix(".json.measure").exists():
+                        raise failure
+                    return call(endpoint, budget, script=script, roll=roll)
+
+                with patch.object(qa.PrivateEndpoint, "call", interrupted):
+                    result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
+                                                   measurement=foreground_workload())
+                self.assertEqual(result, 1)
+                self.assertEqual(report["status"], "failed")
+                self.assertIn(reason, report["error"])
+                self.assertEqual(report["rollStatus"], "unqualified")
+                self.assertIn("evidence", report)
+                self.assertNotIn("displayAfter", report)
+                self.assertEqual(report["frameBudget"]["status"], "unqualified")
+                self.assertIn(reason, report["frameBudget"].get("reason", ""))
+                self.assertFalse(report["physicalRefreshQualified"])
+                self.assert_clean()
+
+    def test_later_refresh_failures_preserve_passing_roll_result(self):
+        for mode, reason in (("owner-wrong-restored", "60 Hz"), ("owner-missing-startup", "startup"),
+                             ("owner-stale-endpoint", "endpoint"), ("owner-placement-error", "restore")):
             with self.subTest(mode=mode):
-                result, report = self.run_fake(mode, owner=True, owner_wait=2, measurement=evidence)
-                self.assertEqual(result, 0 if qualified else 2)
-                self.assertIs(report["physicalRefreshQualified"], qualified)
-                self.assertEqual(report["status"], "measured" if qualified else "unqualified")
-                if not qualified:
-                    self.assertIn("changed", report["frameBudget"]["reason"])
+                result, report = self.run_fake(mode, timeout=13, owner=True, owner_wait=2,
+                                               measurement=foreground_workload())
+                self.assertEqual(result, 2)
+                self.assertEqual(report["frameBudget"]["status"], "pass")
+                self.assertNotIn("reason", report["frameBudget"])
+                self.assertTrue(report["physicalRefreshQualified"])
+                self.assertEqual(report["evidence"]["phases"]["move"]["commit"]["changed"], 1000)
+                self.assertIn(reason, report["refreshRate"].get("reason", ""))
                 self.assert_clean()
                 self.report.unlink()
+
+    def test_startup_requires_a_new_process_and_matching_native_apply_and_checkmark(self):
+        for mode, reason in (("owner-startup-old-pid", "new native process"),
+                             ("owner-startup-menu", "Unexpected startup refresh apply event"),
+                             ("owner-startup-off", "Unexpected startup refresh apply event"),
+                             ("owner-startup-unticked", "fresh startup apply")):
+            with self.subTest(mode=mode):
+                result, report = self.run_fake(mode, timeout=13, owner=True, owner_wait=2,
+                                               measurement=foreground_workload())
+                self.assertEqual(result, 2)
+                self.assertEqual(report["refreshRate"]["status"], "unqualified")
+                self.assertIn(reason, report["refreshRate"].get("reason", ""))
+                self.assertNotIn("startupOn", report["refreshRate"]["samples"])
+                self.assertEqual(report["frameBudget"]["status"], "pass")
+                self.assert_clean()
+
+    def test_unconfirmed_first_exit_neither_relaunches_nor_deletes_the_live_home(self):
+        stuck = {"exited": False, "homeRemoved": False, "error": "app is still running"}
+        with patch.object(qa, "stop", return_value=stuck):
+            result, report = self.run_fake("owner-live-shutdown", timeout=8, owner=True, owner_wait=2,
+                                           measurement=foreground_workload())
+        self.assertEqual(result, 1)
+        self.assertEqual(report["frameBudget"]["status"], "pass")
+        self.assertIn("shutdown", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
+        home = Path(report["cleanup"]["retainedHome"])
+        self.assertTrue(home.is_dir())
+        os.kill(json.loads(self.trace.read_text())["pid"], 0)
+
+    def test_unclean_first_exit_with_shutdown_acknowledged_prevents_relaunch(self):
+        result, report = self.run_fake("owner-unclean-first-exit", timeout=8, owner=True, owner_wait=2,
+                                       measurement=foreground_workload())
+        self.assertEqual(result, 2)
+        refresh = report["refreshRate"]
+        self.assertIn("clean shutdown", refresh.get("reason", ""))
+        first = refresh["firstShutdown"]
+        self.assertTrue(first["exited"])
+        self.assertTrue(first["shutdownRequested"])
+        self.assertTrue(first["endpointRetired"])
+        self.assertIn("status 1", first["error"])
+        self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
+        self.assert_clean()
+
+    def test_clean_first_exit_without_shutdown_acknowledgment_prevents_relaunch(self):
+        stop = qa.stop
+
+        def exit_without_ack(child, endpoint, grace):
+            result = stop(child, endpoint, grace)
+            self.assertTrue(result.pop("shutdownRequested", False))
+            return result
+
+        with patch.object(qa, "stop", side_effect=exit_without_ack):
+            result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
+                                           measurement=foreground_workload())
+        self.assertEqual(result, 2)
+        first = report["refreshRate"]["firstShutdown"]
+        self.assertTrue(first["exited"])
+        self.assertTrue(first["endpointRetired"])
+        self.assertNotIn("error", first)
+        self.assertIn("clean shutdown", report["refreshRate"].get("reason", ""))
+        self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
+        self.assert_clean()
+
+    def test_replaced_home_is_neither_relaunched_nor_removed(self):
+        stop = qa.stop
+
+        def replace_home(child, endpoint, grace):
+            result = stop(child, endpoint, grace)
+            self.assertTrue(result["exited"])
+            home = endpoint.home
+            home.rename(self.root / "original-home")
+            home.mkdir(mode=0o700)
+            settings = home / "Library/Application Support" / qa.HAND_ID / "settings.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text(json.dumps({"highRefresh": True}))
+            (home / "replacement").touch()
+            return result
+
+        with patch.object(qa, "stop", side_effect=replace_home):
+            result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
+                                           measurement=foreground_workload())
+        self.assertEqual(result, 1)
+        self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
+        self.assertIn("Private QA home was replaced", report.get("error", ""))
+        home = Path(json.loads(self.trace.read_text())["home"])
+        self.assertTrue((home / "replacement").is_file())
+        self.assertFalse(report["cleanup"]["homeRemoved"])
 
     def test_owner_requires_the_apps_null_audio_log(self):
-        result, report = self.run_fake("owner-no-silence", owner=True, owner_wait=2)
+        result, report = self.run_fake("owner-no-silence", owner=True)
         self.assertEqual(result, 1)
         self.assertIn("null audio", report["error"])
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
@@ -387,6 +666,19 @@ class RunnerTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_cadence_allows_rounded_timestamps_and_rejects_mixed_rates(self):
+        rounded_120 = {"foregroundLost": False, "intervalsMs": [8, 8, 9] * 20}
+        qa.qualify_cadence(rounded_120, 120)
+        self.assertEqual(rounded_120["observedHz"], 125)
+        mixed = {"foregroundLost": False, "intervalsMs": [1000 / 120] * 32 + [1000 / 60] * 28}
+        with self.assertRaisesRegex(qa.HandUnqualified, "near 120 Hz"):
+            qa.qualify_cadence(mixed, 120)
+
+    def test_cadence_cannot_pass_with_an_incomplete_sample_at_target_rate(self):
+        incomplete = {"foregroundLost": False, "intervalsMs": [1000 / 120] * 59}
+        with self.assertRaisesRegex(qa.HandUnqualified, "60 genuine"):
+            qa.qualify_cadence(incomplete, 120)
+
     def test_timer_draws_have_cpu_summary_without_frame_interval_budget(self):
         evidence = workload_evidence()
         self.assertEqual(qa.summarize(evidence, SEED), "measured")
@@ -456,6 +748,60 @@ class EvidenceTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_cadence_probe_uses_real_timestamps_and_latches_transient_blur(self):
+        harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+for (const mode of ["deliver", "no-frames", "blur"]) {
+  const timers = new Map(), frames = new Map(), events = new Map();
+  let next = 0, clock = 0;
+  const target = {
+    addEventListener(name, fn) { events.set(name, fn); },
+    removeEventListener(name, fn) {
+      assert.equal(events.get(name), fn);
+      events.delete(name);
+    },
+  };
+  const page = vm.createContext({
+    ...target,
+    document: { ...target, visibilityState: "visible", hasFocus: () => true },
+    performance: { now: () => clock },
+    requestAnimationFrame(fn) { frames.set(++next, fn); return next; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    setTimeout(fn) { timers.set(++next, fn); return next; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  page.window = page;
+  assert.equal(vm.runInContext("(function() {" + process.argv[1] + "})()", page).state, "armed");
+  if (mode === "no-frames") [...timers.values()][0]();
+  else {
+    while (frames.size) {
+      const [id, frame] = frames.entries().next().value;
+      frames.delete(id);
+      clock += mode === "deliver" && clock < 190 ? 10 : 16.666666;
+      if (mode === "blur" && clock > 250) events.get("blur")();
+      frame(clock);
+      assert.ok(clock < 2500);
+    }
+  }
+  const result = page.__qaRollCadence;
+  assert.equal(result.state, "done");
+  assert.equal(result.foregroundLost, mode === "blur");
+  if (mode === "deliver") {
+    assert.equal(result.intervalsMs.length, 60);
+    assert.ok(result.intervalsMs.every(ms => Math.abs(ms - 16.666666) < 0.000001));
+  } else if (mode === "no-frames") {
+    assert.equal(result.intervalsMs.length, 0);
+  } else {
+    assert.ok(result.intervalsMs.length < 60);
+  }
+  assert.equal(events.size + timers.size + frames.size, 0);
+}
+"""
+        result = subprocess.run(["node", "-e", harness, qa.CADENCE_PROBE], capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_timer_can_step_callbacks_but_no_webgl_draw_means_blocked(self):
         source = Path(__file__).with_name("qa-roll-probe.js")
         # A document with the native scene's wire bytes, no rAF deliveries and no drawing surface.
