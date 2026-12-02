@@ -218,7 +218,7 @@ for (const fallback of [false, true]) {
             const gl = el.getContext("webgl2");
             return gl ? { webgl2: gl.getContextAttributes()?.preserveDrawingBuffer } : { canvas2d: !!el.getContext("2d") };
           });
-          expect(kind).toEqual(fallback ? { canvas2d: true } : { webgl2: false });
+          expect(kind).toEqual(fallback ? { canvas2d: true } : { webgl2: true });
         }
 
         const draws = () => app.evaluate(() => [window.rollProbe.draws.roll, window.rollProbe.gridDraws]);
