@@ -1,12 +1,15 @@
 """Offline regression for a launcher that wedges without a control socket."""
 
+import errno
 import importlib.util
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock, call, patch
 
 spec = importlib.util.spec_from_file_location('smoke', Path(__file__).with_name('qa-driver-smoke.py'))
 smoke = importlib.util.module_from_spec(spec)
@@ -14,31 +17,94 @@ spec.loader.exec_module(smoke)
 
 
 class CleanupTests(unittest.TestCase):
+    def test_denied_probe_after_sigkill_waits_for_group_disappearance(self):
+        launcher = Mock(pid=12345, returncode=0)
+        denied = PermissionError(errno.EPERM, 'Operation not permitted')
+        gone = ProcessLookupError(errno.ESRCH, 'No such process')
+        for final_probe, expected in ((gone, True), (denied, False)):
+            with self.subTest(group_disappeared=expected):
+                with (
+                    patch.object(smoke.os, 'killpg', side_effect=[
+                        None, None, None, None, None, denied, final_probe,
+                    ]) as killpg,
+                    patch.object(smoke.time, 'monotonic', side_effect=[0, 2, 2, 2, 4]),
+                    patch.object(smoke.time, 'sleep'),
+                ):
+                    self.assertIs(smoke.reap_launcher(launcher), expected)
+                self.assertEqual(killpg.call_args_list, [
+                    call(launcher.pid, sig) for sig in (0, signal.SIGTERM, 0, 0, signal.SIGKILL, 0, 0)
+                ])
+
+    def test_permission_error_before_successful_sigkill_stops_cleanup(self):
+        launcher = Mock(pid=12345, returncode=0)
+        denied = PermissionError(errno.EPERM, 'Operation not permitted')
+        gone = ProcessLookupError(errno.ESRCH, 'No such process')
+        for stage, signals in (
+            ('initial probe', (0,)),
+            ('term wait', (0, signal.SIGTERM, 0)),
+            ('kill denied', (0, signal.SIGTERM, 0, 0, signal.SIGKILL)),
+        ):
+            with self.subTest(stage=stage):
+                responses = [None] * (len(signals) - 1) + [denied, gone]
+                with (
+                    patch.object(smoke.os, 'killpg', side_effect=responses) as killpg,
+                    patch.object(smoke.time, 'monotonic', side_effect=[0, 1 if stage == 'term wait' else 2]),
+                    patch.object(smoke.time, 'sleep'),
+                ):
+                    with self.assertRaises(PermissionError) as error:
+                        smoke.reap_launcher(launcher)
+                self.assertIs(error.exception, denied)
+                self.assertEqual(killpg.call_args_list, [call(launcher.pid, sig) for sig in signals])
+
     def test_wedged_child_is_killed_after_launcher_exits(self):
-        code = '''
+        code = r'''
 import os
 import signal
+import socket
+import sys
 
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if os.fork() == 0:
-    while True:
-        signal.pause()
+    signal.alarm(10)
+    with socket.socket(fileno=int(sys.argv[1])) as channel:
+        while channel.recv(1) == b'?':
+            identity = (os.getpid(), os.getpgid(0), os.getsid(0), os.getuid())
+            channel.sendall((' '.join(map(str, identity)) + '\n').encode())
+    os._exit(0)
 '''
-        with subprocess.Popen([sys.executable, '-c', code], start_new_session=True,
-                              stdout=subprocess.DEVNULL) as launcher:
-            try:
+        local, remote = socket.socketpair()
+        with local, remote, local.makefile('rb') as replies:
+            local.settimeout(1)
+            with subprocess.Popen([sys.executable, '-c', code, str(remote.fileno())],
+                                  start_new_session=True, pass_fds=(remote.fileno(),),
+                                  stdout=subprocess.DEVNULL) as launcher:
+                remote.close()
                 self.assertEqual(launcher.wait(timeout=3), 0)
+
+                def child_identity():
+                    local.sendall(b'?')
+                    return tuple(map(int, replies.readline().split()))
+
+                child = child_identity()
+                self.assertEqual(child[1:], (launcher.pid, launcher.pid, os.getuid()))
+                self.assertNotEqual(child[0], launcher.pid)
+                kill_group = os.killpg
+
+                def signal_owned_group(pgid, sig):
+                    self.assertEqual(pgid, launcher.pid)
+                    if sig:
+                        # The dedicated session has one surviving fork. Its private socket
+                        # proves it still owns the group before a signal can be sent.
+                        self.assertEqual(child_identity(), child)
+                    kill_group(pgid, sig)
+
                 os.killpg(launcher.pid, 0)
-                self.assertTrue(smoke.reap_launcher(launcher))
+                with patch.object(smoke.os, 'killpg', side_effect=signal_owned_group):
+                    self.assertTrue(smoke.reap_launcher(launcher))
                 with self.assertRaises(ProcessLookupError):
                     os.killpg(launcher.pid, 0)
-            finally:
-                try:
-                    os.killpg(launcher.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                else:
-                    launcher.wait(timeout=3)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child[0], 0)
 
 
 if __name__ == '__main__':
