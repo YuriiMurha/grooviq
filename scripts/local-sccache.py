@@ -50,16 +50,20 @@ def wait_for_socket(server, endpoint, interrupted):
 
 
 def stop_checks(check):
-    if check.poll() is not None:
-        return
-    # check-changed forwards termination to its active step. Never signal the
-    # caller's group here, which can include Make and the calling shell.
-    check.terminate()
-    try:
-        check.wait(timeout=STOP_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        check.kill()
-        check.wait(timeout=STOP_TIMEOUT)
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(check.pid, signum)
+        except ProcessLookupError:
+            break
+        deadline = time.monotonic() + STOP_TIMEOUT
+        while time.monotonic() < deadline:
+            check.poll()
+            try:
+                os.killpg(check.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+    check.wait(timeout=STOP_TIMEOUT)
 
 
 def stop_cache(server, binary, env):
@@ -117,13 +121,12 @@ def run(binary, command, env, lock_fd, interrupted):
         try:
             wait_for_socket(server, endpoint, interrupted)
             if interrupted():
-                return 128 + interrupted()
+                return 128 + signal.SIGTERM
 
             # An sccache client can auto-start a daemon on a dead socket. Deny rebinding
             # while checks run so that only this tracked foreground process can use the cache.
             sockets.chmod(0o500)
-            # A caller's process-group timeout must reach the checks and their children.
-            check = subprocess.Popen(command, env=check_env)
+            check = subprocess.Popen(command, env=check_env, start_new_session=True)
             try:
                 while not interrupted():
                     if server.poll() is not None:
@@ -132,7 +135,7 @@ def run(binary, command, env, lock_fd, interrupted):
                     if status is not None:
                         return status if status >= 0 else 128 - status
                     time.sleep(0.05)
-                return 128 + interrupted()
+                return 128 + signal.SIGTERM
             finally:
                 stop_checks(check)
         finally:
@@ -144,25 +147,15 @@ def run(binary, command, env, lock_fd, interrupted):
                 server.wait(timeout=STOP_TIMEOUT)
 
 
-def main(command):
-    if "--plan" in command or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
-        os.execvp(command[0], command)
-
+def run_cached(command, interrupted):
+    if interrupted():
+        return 128 + signal.SIGTERM
     env = {name: value for name, value in os.environ.items() if not name.startswith("SCCACHE_")}
     binary = shutil.which("sccache")
     if not binary or subprocess.check_output([binary, "--version"], env=env, text=True,
                                             timeout=5).strip() != VERSION:
         raise ValueError(f"{VERSION} is required on PATH for LOCAL_SCCACHE=1")
     binary = os.path.abspath(binary)
-
-    caught_signal = 0
-
-    def remember_signal(signum, _frame):
-        nonlocal caught_signal
-        caught_signal = signum
-
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, remember_signal)
 
     home = Path.home().resolve()
     cache_parts = ("Library", "Caches") if sys.platform == "darwin" else (".cache",)
@@ -192,10 +185,38 @@ def main(command):
             "SCCACHE_CACHE_SIZE": "2G",
             "SCCACHE_DIRECT": "false",
         }
-        if caught_signal:
-            return 128 + caught_signal
-        status = run(binary, command, env, lock.fileno(), lambda: caught_signal)
-        return 128 + caught_signal if caught_signal else status
+        if interrupted():
+            return 128 + signal.SIGTERM
+        return run(binary, command, env, lock.fileno(), interrupted)
+
+
+def main(command):
+    if command[:1] == ["--supervise"]:
+        with os.fdopen(int(command[1]), "rb", buffering=0) as caller:
+            os.set_blocking(caller.fileno(), False)
+            return run_cached(command[2:], lambda: caller.read(1) == b"")
+    if "--plan" in command or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        os.execvp(command[0], command)
+
+    # Only this launcher owns the write end. Signals and launcher death both
+    # close it, so the supervisor can stop the full check group before unlocking.
+    read_fd, write_fd = os.pipe()
+    caught_signal = 0
+    with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb") as writer:
+        def cancel(signum, _frame):
+            nonlocal caught_signal
+            caught_signal = signum
+            writer.close()
+
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, cancel)
+        worker = subprocess.Popen(
+            [sys.executable, "-B", __file__, "--supervise", str(read_fd), *command],
+            pass_fds=(read_fd,), start_new_session=True,
+        )
+        reader.close()
+        status = worker.wait()
+    return 128 + caught_signal if caught_signal else (status if status >= 0 else 128 - status)
 
 
 if __name__ == "__main__":
