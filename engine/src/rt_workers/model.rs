@@ -228,6 +228,7 @@ fn production_level_early_cancel_races_worker_claim() {
         assert_eq!(payload.slots[0].with(|value| unsafe { *value }), Some(0));
         let offered_slot = payload.slots[1].with(|value| unsafe { *value });
         let claimed = worker.join().unwrap();
+        assert_eq!(admitted.outstanding.load(Ordering::Acquire), 0);
         let expected_slot = usize::from(claimed);
         assert_eq!(offered_slot, Some(expected_slot));
         observed.fetch_or(1 << expected_slot, Ordering::Relaxed);
