@@ -1818,8 +1818,10 @@ mod tests {
             let mut serial = [[0.0; 2]; FRAMES];
             let mut actual = [[0.0; 2]; FRAMES];
             for (block, (expected, out)) in serial
-                .chunks_exact_mut(BLOCK)
-                .zip(actual.chunks_exact_mut(BLOCK))
+                .as_chunks_mut::<BLOCK>()
+                .0
+                .iter_mut()
+                .zip(actual.as_chunks_mut::<BLOCK>().0)
                 .enumerate()
             {
                 if block == LOST {
