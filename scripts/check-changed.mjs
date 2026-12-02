@@ -191,6 +191,9 @@ if (workspace || changed.some((path) => ["Makefile", ".github/workflows/ci.yml",
     "app/src-tauri/src/lib.rs", "app/src-tauri/src/qa_driver.rs", "scripts/qa-app.sh", "scripts/qa-driver.py",
     "scripts/qa-roll-check.py", "scripts/qa-roll-probe.js", "scripts/test_qa_roll_check.py"].includes(path)))
   step("QA roll runner tests", "make", ["test-qa-roll"]);
+if (process.platform !== "win32" && (workspace || changed.some((path) =>
+    ["Makefile", "scripts/check-changed.mjs", "scripts/local-sccache.py", "scripts/test_local_sccache.py"].includes(path))))
+  step("local compiler cache isolation tests", "make", ["test-local-sccache"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/optional-rust-checks.cjs", "scripts/optional-rust-checks.test.cjs",
     ".github/workflows/perf.yml", ".github/workflows/rtsan.yml"].includes(path)))
