@@ -1413,10 +1413,9 @@ impl Controller {
             debug_assert!(queued, "the queue was just emptied");
         }
 
-        // The fresh graph also recovers from every fault so far, so `check_health` must not
-        // restart it again; a fault it has not reported yet is still owed. (The processor
-        // publishes its count after every block, and its callback is stopped now.)
-        let faults = self.live.snapshot().faults;
+        // A fresh graph satisfies every restart request so far. The public counter also
+        // includes Pool blocks lost before the restart threshold.
+        let (faults, _) = self.live.recovery();
         if faults != self.seen_faults {
             self.seen_faults = faults;
             self.restart_owed = true;

@@ -18,7 +18,7 @@ pub struct LiveSnapshot {
     pub tone: bool,
     /// Frames the engine has rendered since it started (its sample clock, in 64-frame steps).
     pub frames: u64,
-    /// Panics caught in the graph since the engine started.
+    /// Graph faults and dropped mixer worker blocks since the engine started.
     pub faults: u32,
     /// Node blocks the NaN guard silenced since the engine started.
     pub guard_hits: u32,

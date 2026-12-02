@@ -109,6 +109,8 @@ pub struct AudioProcessor {
     metronome: Metronome,
     successful_blocks: u32,
     held_worker_frames: usize,
+    // Blocks muted before the recovery threshold still belong in the public fault count.
+    lost_worker_blocks: u32,
     faults: u32,
     guard_hits: u32,
     meter: [f32; 2],
@@ -159,6 +161,7 @@ impl AudioProcessor {
             metronome: Metronome::new(sample_rate, time_signature),
             successful_blocks: 0,
             held_worker_frames: 0,
+            lost_worker_blocks: 0,
             faults: 0,
             guard_hits: 0,
             meter: [0.0; 2],
@@ -300,6 +303,7 @@ impl AudioProcessor {
             .map(|_| Instant::now());
         let start = self.clock;
         let end = start + BLOCK as u64;
+        let resume_after_worker_loss = self.held_worker_frames != 0;
         self.retry_trash();
         if self.faulted {
             self.retire_faulted_mix();
@@ -388,8 +392,21 @@ impl AudioProcessor {
                             // The old generation still owns the kernel and its charge.
                             // The normal fault path retires it without touching those jobs.
                             self.fault();
+                        } else {
+                            self.lost_worker_blocks = self.lost_worker_blocks.wrapping_add(1);
                         }
                     } else {
+                        if resume_after_worker_loss {
+                            // Skipped destinations can retain pre-drop history. Fade in
+                            // the first available output to avoid a step from silence.
+                            for (frame, (l, r)) in
+                                self.block_l.iter_mut().zip(&mut self.block_r).enumerate()
+                            {
+                                let gain = frame as f32 / (BLOCK - 1) as f32;
+                                *l *= gain;
+                                *r *= gain;
+                            }
+                        }
                         self.held_worker_frames = 0;
                         self.successful_blocks = self.successful_blocks.saturating_add(1);
                     }
@@ -428,8 +445,7 @@ impl AudioProcessor {
         self.live
             .publish_recovery(self.faults, self.successful_blocks);
         let tone = !self.faulted && self.graph.tone_on();
-        self.live
-            .publish(self.meter, tone, self.clock, self.faults, self.guard_hits);
+        self.publish_live(tone);
         if let Some(kernel) = self.graph.mixer_kernel().filter(|_| routed_block) {
             self.mixer_meter.observe(
                 &self.live.mixer_meter,
@@ -980,9 +996,18 @@ impl AudioProcessor {
     pub(crate) fn stop_after_failed_rebuild(&mut self) {
         self.fault();
         self.live.publish_recovery(self.faults, 0);
-        self.live
-            .publish(self.meter, false, self.clock, self.faults, self.guard_hits);
+        self.publish_live(false);
         self.served = BLOCK;
+    }
+
+    fn publish_live(&self, tone: bool) {
+        self.live.publish(
+            self.meter,
+            tone,
+            self.clock,
+            self.faults.wrapping_add(self.lost_worker_blocks),
+            self.guard_hits,
+        );
     }
 
     fn recover_mixer(&mut self) {
@@ -1549,6 +1574,172 @@ mod tests {
     }
 
     #[cfg(not(loom))]
+    fn late_pool_fixture(
+        mix: crate::mixer::MixSetup,
+        job_hook: fn(usize, usize),
+    ) -> (
+        (crate::Controller, AudioProcessor),
+        (crate::Controller, AudioProcessor),
+    ) {
+        use crate::{EngineConfig, EngineState, engine_with, mixer::live};
+
+        let config = EngineConfig { sample_rate: SR };
+        let state = EngineState {
+            mix,
+            ..EngineState::default()
+        };
+        let (mut serial, reference) = engine_with(config, state.clone());
+        let (pool, runner) = live::LiveWorkerPool::start_for_test(SR, None, job_hook).unwrap();
+        let (mut control, processor) =
+            crate::build_engine(config, state, Some(pool), Some(runner)).unwrap();
+        let tone = Command::TestTone {
+            on: true,
+            hz: 370.0,
+            gain_db: -12.0,
+        };
+        serial.send(tone).unwrap();
+        control.send(tone).unwrap();
+        ((serial, reference), (control, processor))
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_blocks_report_each_lost_block() {
+        static GATE: WorkerGate = WorkerGate::new();
+        let ((_serial, mut reference), (mut control, mut processor)) =
+            late_pool_fixture(worker_reroute_pair().0, |job, slot| GATE.job(job, slot));
+        let _release = ReleaseWorker(&GATE);
+
+        let mut expected = [0.0; BLOCK * 2];
+        let mut actual = [0.0; BLOCK * 2];
+        for block in 0..8 {
+            if block == 2 {
+                GATE.arm();
+            } else if block == 5 {
+                GATE.release();
+                wait_for_worker(|| {
+                    processor.recover_mixer();
+                    !processor.graph.worker_holds_mix()
+                });
+            }
+            reference.process(&mut expected, 2);
+            assert!(expected.iter().any(|&sample| sample != 0.0));
+            let before = control.live().faults;
+            processor.process(&mut actual, 2);
+            if (2..5).contains(&block) {
+                assert!(GATE.claimed());
+                assert_eq!(actual, [0.0; BLOCK * 2]);
+                assert_eq!(control.live().faults - before, 1, "lost Pool block {block}");
+            } else {
+                if block == 5 {
+                    for (frame, pair) in expected.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let gain = frame as f32 / (BLOCK - 1) as f32;
+                        *pair = pair.map(|sample| sample * gain);
+                    }
+                }
+                assert_eq!(
+                    actual.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "block {block}"
+                );
+                assert_eq!(control.live().faults, before, "valid Pool block {block}");
+            }
+            assert_eq!(control.live().guard_hits, 0);
+            assert!(control.check_health().is_empty());
+        }
+        assert!(control.reconfigure(
+            &mut processor,
+            crate::EngineConfig {
+                sample_rate: 44_100.0
+            },
+        ));
+        assert_eq!(control.live().faults, 3);
+        assert!(control.check_health().is_empty());
+
+        processor.stop_after_failed_rebuild();
+        assert_eq!(control.live().faults, 4);
+        assert_eq!(processor.live.recovery(), (1, 0));
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_resumption_fades_once_with_retained_limiter_history() {
+        use crate::mixer::{InsertDevice, InsertId, MixSetup, describe_builtin_insert};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        const LATENCY: usize = 71;
+        const LOST: usize = 2;
+        const RESUMED: usize = LOST + 1;
+        let mut mix = worker_reroute_pair().0;
+        let MixSetup::Routed(routed) = &mut mix else {
+            unreachable!()
+        };
+        let insert = InsertId(10);
+        assert_eq!(
+            grooviq_dsp::create("limiter", SR).unwrap().latency_frames() as usize,
+            LATENCY
+        );
+        routed.mixer.tracks[0]
+            .inserts
+            .push(describe_builtin_insert(insert, "limiter").unwrap());
+        routed.devices.push(InsertDevice {
+            insert,
+            kind: "limiter".into(),
+            seed: 0,
+            params: vec![],
+        });
+        let ((_serial, mut reference), (_control, mut processor)) =
+            late_pool_fixture(mix, |job, slot| GATE.job(job, slot));
+        let _release = ReleaseWorker(&GATE);
+
+        let mut serial = [[0.0; BLOCK * 2]; 6];
+        for out in &mut serial {
+            reference.process(out, 2);
+        }
+        assert_ne!(serial[LOST], [0.0; BLOCK * 2]);
+        let mut actual = [0.0; BLOCK * 2];
+        for block in 0..serial.len() {
+            if block == LOST {
+                GATE.arm();
+            } else if block == RESUMED {
+                GATE.release();
+                wait_for_worker(|| {
+                    processor.recover_mixer();
+                    !processor.graph.worker_holds_mix()
+                });
+            }
+            processor.process(&mut actual, 2);
+            if block == LOST {
+                assert!(GATE.claimed());
+                assert_eq!(actual, [0.0; BLOCK * 2]);
+                continue;
+            }
+            for (frame, pair) in actual.as_chunks::<2>().0.iter().enumerate() {
+                let at = block * BLOCK + frame;
+                // Master did not run in the lost block. Until its FIFO drains, it reads
+                // the samples that would have left one block earlier in uninterrupted Serial.
+                let from = if (RESUMED * BLOCK..RESUMED * BLOCK + LATENCY).contains(&at) {
+                    at - BLOCK
+                } else {
+                    at
+                };
+                let expected = serial[from / BLOCK].as_chunks::<2>().0[from % BLOCK];
+                let expected = if block == RESUMED {
+                    let gain = frame as f32 / (BLOCK - 1) as f32;
+                    expected.map(|sample| sample * gain)
+                } else {
+                    expected
+                };
+                assert_eq!(
+                    pair.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "frame {at}"
+                );
+            }
+        }
+    }
+
+    #[cfg(not(loom))]
     #[test]
     fn held_live_worker_faults_once_and_recovery_replaces_the_graph_before_release() {
         use crate::{EngineConfig, EngineState, HealthEvent, mixer::live};
@@ -1583,10 +1774,11 @@ mod tests {
 
         // A completed block between two held claims starts a new timeout window.
         GATE.arm();
-        for _ in 0..3 {
+        for faults in 1..=3 {
             p.process(&mut audio, 2);
             assert!(audio.iter().all(|&sample| sample == 0.0));
             assert_eq!(p.successful_blocks, 0);
+            assert_eq!(controller.live().faults, faults);
         }
         GATE.release();
         wait_for_worker(|| {
@@ -1604,10 +1796,11 @@ mod tests {
         let revision = controller.set_mix(new).unwrap();
         controller.send(Command::Play).unwrap();
         // Including the first late block, exactly 75 blocks are 100 ms at 48 kHz.
-        for _ in 1..74 {
+        for lost in 2..75 {
             p.process(&mut audio, 2);
             assert!(audio.iter().all(|&sample| sample == 0.0));
-            assert_eq!(controller.live().faults, 0);
+            assert_eq!(controller.live().faults, 3 + lost);
+            assert!(!p.faulted);
         }
         assert!(
             matches!(p.commands.peek(), Ok(Msg::SetMix(install)) if install.installed_at.is_none())
@@ -1618,9 +1811,10 @@ mod tests {
         p.process(&mut audio, 2);
         assert_eq!(
             controller.live().faults,
-            1,
-            "100 ms of held blocks must fault"
+            78,
+            "the block at the restart threshold is counted once"
         );
+        assert!(p.faulted, "100 ms of held blocks must request a restart");
         assert_eq!(p.successful_blocks, 0);
         assert!(GATE.claimed());
         assert!(audio.iter().all(|&sample| sample == 0.0));
@@ -1631,7 +1825,7 @@ mod tests {
         for _ in 0..3 {
             p.process(&mut audio, 2);
             assert!(audio.iter().all(|&sample| sample == 0.0));
-            assert_eq!(controller.live().faults, 1);
+            assert_eq!(controller.live().faults, 78);
             assert_eq!(p.graph.mix_revision(), old_revision);
         }
         assert!(
@@ -1647,7 +1841,7 @@ mod tests {
         assert!(p.transport.playing());
         assert!(audio.iter().any(|&sample| sample != 0.0));
         assert_eq!(p.successful_blocks, 1);
-        assert_eq!(controller.live().faults, 1);
+        assert_eq!(controller.live().faults, 78);
         assert!(controller.check_health().is_empty());
 
         let pool = controller.workers.as_mut().unwrap();
@@ -1776,36 +1970,36 @@ mod tests {
                 continue;
             }
 
-            let mut mix = live::MixInstall {
-                generation: 0,
-                base: 1,
-                revision: 2,
-                changes: live::plan(&old, &new, SR, &memory).unwrap(),
-                live: live::prepare_with_workers(
-                    &new,
-                    SR,
-                    std::iter::empty(),
-                    &memory,
-                    Some(&mut pool),
-                )
-                .unwrap(),
-                transition: None,
-                installed_at: None,
+            let install = |workers: Option<&mut live::LiveWorkerPool>| {
+                let mut mix = live::MixInstall {
+                    generation: 0,
+                    base: 1,
+                    revision: 2,
+                    changes: live::plan(&old, &new, SR, &memory).unwrap(),
+                    live: live::prepare_with_workers(
+                        &new,
+                        SR,
+                        std::iter::empty(),
+                        &memory,
+                        workers,
+                    )
+                    .unwrap(),
+                    transition: None,
+                    installed_at: None,
+                };
+                if compound {
+                    // A source or timeline edit cannot qualify for a single-route transition.
+                    let mut transaction = sources(0, 1, vec![], vec![17]);
+                    transaction.mix = mix;
+                    Msg::Sources(transaction)
+                } else {
+                    mix.prepare_transition(&old, &new, SR, &memory, || true)
+                        .unwrap();
+                    assert!(mix.transition_ticket().is_some());
+                    Msg::SetMix(Box::new(mix))
+                }
             };
-            // A real source or timeline edit cannot qualify for a single-route transition.
-            if !compound {
-                mix.prepare_transition(&old, &new, SR, &memory, || true)
-                    .unwrap();
-                assert!(mix.transition_ticket().is_some());
-            }
-            let installed = if compound {
-                let mut transaction = sources(0, 1, vec![], vec![17]);
-                transaction.mix = mix;
-                Msg::Sources(transaction)
-            } else {
-                Msg::SetMix(Box::new(mix))
-            };
-            assert!(commands.push(installed).is_ok());
+            assert!(commands.push(install(Some(&mut pool))).is_ok());
             assert!(commands.push(cmd(Command::Play)).is_ok());
 
             p.process(&mut audio, 2);
@@ -1832,7 +2026,27 @@ mod tests {
                 !p.graph.worker_holds_mix()
             });
             let at = p.clock;
+            let (mut reference, mut reference_commands, _reference_trash) = processor();
+            reference.graph.set_initial_mix(
+                live::prepare(&old, SR, std::iter::empty(), &memory).unwrap(),
+                1,
+            );
+            reference.graph.set_tone(true, 370.0, -6.0);
+            let mut expected = [0.0; BLOCK * 2];
+            for _ in 0..at / BLOCK as u64 {
+                reference.process(&mut expected, 2);
+            }
+            assert!(reference_commands.push(install(None)).is_ok());
+            assert!(reference_commands.push(cmd(Command::Play)).is_ok());
+            reference.process(&mut expected, 2);
+            assert_ne!(expected[0], 0.0, "the install must have unfaded audio");
+            for (frame, stereo) in expected.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let gain = frame as f32 / (BLOCK - 1) as f32;
+                *stereo = stereo.map(|sample| sample * gain);
+            }
+
             p.process(&mut audio, 2);
+            assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
             assert_eq!(commands.slots(), QUEUE_CAPACITY);
             assert_eq!(p.graph.mix_revision(), 2);
             assert!(p.transport.playing());

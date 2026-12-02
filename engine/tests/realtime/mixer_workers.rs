@@ -7,12 +7,17 @@ use std::sync::atomic::AtomicUsize;
 fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
     static WORKER: AtomicUsize = AtomicUsize::new(0);
     static BEFORE: AtomicUsize = AtomicUsize::new(0);
+    static SETTLED: AtomicUsize = AtomicUsize::new(0);
     static REQUIRE_WORKER: AtomicBool = AtomicBool::new(true);
     static HOLD: AtomicBool = AtomicBool::new(false);
     static RELEASE: AtomicBool = AtomicBool::new(true);
 
     fn worker_guard(poll: &mut dyn FnMut() -> bool) -> bool {
-        realtime(poll)
+        let ran = realtime(poll);
+        if ran {
+            SETTLED.store(WORKER.load(Ordering::Acquire), Ordering::Release);
+        }
+        ran
     }
 
     fn wait_for(mut ready: impl FnMut() -> bool) {
@@ -125,6 +130,18 @@ fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
         assert!(controller.check_health().is_empty());
     }
 
+    // Resume a short loss under the same guards, including the first-block fade.
+    RELEASE.store(false, Ordering::Release);
+    HOLD.store(true, Ordering::Release);
+    assert_eq!(render(), (true, false));
+    assert_eq!(controller.live().faults, 1);
+    let held = WORKER.load(Ordering::Acquire);
+    RELEASE.store(true, Ordering::Release);
+    wait_for(|| SETTLED.load(Ordering::Acquire) == held);
+    assert_eq!(render(), (true, true));
+    assert_eq!(controller.live().faults, 1);
+    assert!(controller.check_health().is_empty());
+
     RELEASE.store(false, Ordering::Release);
     HOLD.store(true, Ordering::Release);
     assert_eq!(render(), (true, false));
@@ -133,7 +150,7 @@ fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
     for _ in 1..75 {
         assert_eq!(render(), (false, false));
     }
-    assert_eq!(controller.live().faults, 1);
+    assert_eq!(controller.live().faults, 76);
     assert_eq!(
         controller.check_health(),
         [grooviq_engine::HealthEvent::Restarted { faults: 1 }]
@@ -149,5 +166,5 @@ fn live_mixer_publishes_and_recovers_under_the_callback_and_worker_guards() {
         (meter.mix_revision, meter.frames),
         (revision, controller.live().frames)
     );
-    assert_eq!(controller.live().faults, 1);
+    assert_eq!(controller.live().faults, 76);
 }
