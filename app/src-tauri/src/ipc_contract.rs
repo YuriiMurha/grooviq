@@ -161,7 +161,6 @@ fn render(source: &Path) -> Result<String, String> {
     let (export_rate_min, export_rate_max) = crate::project_cmds::EXPORT_RATES;
     let max_steps = grooviq_project::MAX_STEPS;
     let export_loops_max = crate::project_cmds::MAX_EXPORT_LOOPS;
-    let export_tail_seconds = crate::project_cmds::EXPORT_TAIL_SECONDS;
     writeln!(
         output,
         "export const IPC_LIMITS = {{\n\
@@ -172,7 +171,6 @@ fn render(source: &Path) -> Result<String, String> {
          \x20 exportRateMin: {export_rate_min},\n\
          \x20 exportRateMax: {export_rate_max},\n\
          \x20 exportLoopsMax: {export_loops_max},\n\
-         \x20 exportTailSeconds: {export_tail_seconds},\n\
          }} as const;\n"
     )
     .unwrap();
