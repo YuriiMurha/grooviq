@@ -11,7 +11,11 @@ afterAll(() => rmSync(temp, { recursive: true, force: true }));
 const context = path.join(root, "src/project/context.ts");
 const relay = path.join(temp, "relay.ts");
 writeFileSync(relay, `export { useProject } from ${JSON.stringify(context)};`);
-const eslint = new ESLint({ cwd: root });
+// Full lint runs separately. Use the real config here, but run only the boundary rule under test.
+const eslint = new ESLint({
+  cwd: root,
+  ruleFilter: ({ ruleId }) => ruleId === "device-boundary/guarded-edits",
+});
 
 beforeAll(async () => {
   const [result] = await eslint.lintText("export {};", { filePath: "src/devices/BoundaryProbe.ts" });
