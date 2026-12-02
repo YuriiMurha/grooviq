@@ -424,6 +424,14 @@ it("reports native refusal and failed IPC without unsaved work", async () => {
   expect(r.controller.unsettled()).toBe(false);
 });
 
+it.each(["0", "01", "18446744073709551616"])("does not return an invalid native seek ID %s", async seekId => {
+  const r = rig(); await r.controller.reload();
+  r.seekNative(async () => ({ status: "admitted", generation: 2, revision: 9, seekId }));
+  expect(await r.controller.seek(page(), 960)).toBeUndefined();
+  expect(r.controller.state.message).toBe("Invalid native seek acknowledgement");
+  expect(r.controller.unsettled()).toBe(false);
+});
+
 it("refuses a stale revision before admitting a seek", async () => {
   const r = rig(); await r.controller.reload();
   await r.controller.seek({ generation: 2, revision: 8 }, 960);

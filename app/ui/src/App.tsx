@@ -3,6 +3,7 @@ import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
+import { latestAppliedSeekId } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
 import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
 import { invoke } from "@tauri-apps/api/core";
@@ -386,10 +387,8 @@ export function App() {
           latest.current = frame;
           if (!isProjectReplacementPending()) {
             rulerPosition.current = Number(frame.positionTicks);
-            // Keep proof received before the IPC reply, even if a later read raced publication.
-            if (frame.appliedSeekId > rulerLive.current.appliedSeekId) {
-              rulerLive.current.appliedSeekId = frame.appliedSeekId;
-            }
+            const live = rulerLive.current;
+            live.appliedSeekId = latestAppliedSeekId(live.appliedSeekId, frame.appliedSeekId);
           }
           if (before?.tone !== frame.tone) setTone(frame.tone);
           const believed = playGuard.current.believe(frame.playing);

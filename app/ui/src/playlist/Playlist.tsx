@@ -28,6 +28,7 @@ import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } fro
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
 import { visibleClipLabels } from "./visibleClipLabels";
 import { patternDropPosition } from "./patternDrop";
+import { seekReceiptSettled, type SeekReceipt } from "./seekReceipt";
 import "./playlist.css";
 
 type RulerLive = { readonly appliedSeekId: bigint };
@@ -35,7 +36,7 @@ type SeekPreview = {
   tick: number;
   stamp: ArrangementStamp;
   live: RulerLive;
-  receipt: { id: bigint; deadline: number } | null;
+  receipt: SeekReceipt | null;
 };
 type Props = Readonly<{ rulerPosition: { readonly current: number | null }; rulerLive: { readonly current: RulerLive }; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
 type Active = { gesture: PatternGesture | AudioEditGesture | AutomationEditGesture | ClipGroupGesture; start: Point; moved: boolean; clickId: number | null; pointerId: number; stamp: ArrangementStamp; kind: GestureInput["kind"] };
@@ -166,7 +167,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       const preview = seekPreview.current;
       if (preview && preview.live !== rulerLive.current) cancel();
       const receipt = seekPreview.current?.receipt;
-      if (receipt && (rulerLive.current.appliedSeekId >= receipt.id || performance.now() >= receipt.deadline)) {
+      if (receipt && seekReceiptSettled(receipt, rulerLive.current.appliedSeekId, performance.now())) {
         seekPreview.current = null;
       }
       const tick = seekPreview.current?.tick ?? rulerPosition.current;

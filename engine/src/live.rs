@@ -212,6 +212,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seek_receipts_match_transport_positions_during_publication() {
+        const LAST_ID: u64 = 100_000;
+        let shared = LiveShared::default();
+        let first = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                shared.publish_transport(false, 2, 1);
+                first.wait();
+                first.wait();
+                for id in 2..=LAST_ID {
+                    shared.publish_transport(false, id * 2, id);
+                }
+            });
+            first.wait();
+            let initial = shared.snapshot();
+            first.wait();
+            assert_eq!((initial.applied_seek_id, initial.position_ticks), (1, 2));
+            for _ in 0..LAST_ID {
+                let live = shared.snapshot();
+                if live.applied_seek_id != 0 {
+                    assert_eq!(live.position_ticks, live.applied_seek_id * 2);
+                }
+            }
+        });
+        let last = shared.snapshot();
+        assert_eq!(
+            (last.applied_seek_id, last.position_ticks),
+            (LAST_ID, LAST_ID * 2)
+        );
+    }
+
+    #[test]
     fn seek_receipt_requires_a_complete_transport_publication() {
         let shared = LiveShared::default();
         shared.publish_transport(false, u64::MAX - 1, 41);
