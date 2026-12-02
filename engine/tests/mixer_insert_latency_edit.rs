@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use grooviq_dsp::{Device, delay::Delay, limiter::Limiter};
+use grooviq_dsp::{Device, delay::Delay, drive::Drive, limiter::Limiter};
 use grooviq_engine::{mixer::*, *};
 
 #[global_allocator]
@@ -31,6 +31,7 @@ const ROUNDING: f32 = 2.0 * f32::EPSILON;
 #[derive(Clone, Copy, Default)]
 struct Scene {
     master_delay: bool,
+    longer_alignment: bool,
     send: Option<Tap>,
     stop: Option<usize>,
 }
@@ -85,11 +86,15 @@ fn audio(signal: Signal) -> AudioSchedule {
 }
 
 fn setup(wet: bool, scene: Scene) -> MixSetup {
-    let mut tracks = [MASTER, EDITED, PARALLEL].map(|id| Track {
-        id,
-        output: (id != MASTER).then_some(MASTER),
-        inserts: vec![],
-    });
+    let mut tracks: Vec<_> = [MASTER, EDITED, PARALLEL, MixerTrackId(3)]
+        .into_iter()
+        .take(if scene.longer_alignment { 4 } else { 3 })
+        .map(|id| Track {
+            id,
+            output: (id != MASTER).then_some(MASTER),
+            inserts: vec![],
+        })
+        .collect();
     let mut devices = Vec::new();
     let mut controls = MixerControls::default();
     for (enabled, track, insert, kind, params) in [
@@ -100,6 +105,20 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
             MASTER_DELAY,
             "delay",
             DELAY.as_slice(),
+        ),
+        (
+            scene.longer_alignment,
+            3,
+            InsertId(12),
+            "limiter",
+            LIMITER.as_slice(),
+        ),
+        (
+            scene.longer_alignment,
+            3,
+            InsertId(13),
+            "limiter",
+            LIMITER.as_slice(),
         ),
     ] {
         if enabled {
@@ -135,7 +154,7 @@ fn setup(wet: bool, scene: Scene) -> MixSetup {
     MixSetup::Controlled {
         mix: RoutedMix {
             mixer: Mixer {
-                tracks: tracks.into(),
+                tracks,
                 sources,
                 sends: scene
                     .send
@@ -442,6 +461,47 @@ fn removing_a_limiter_overlaps_immediately_for_240_frames() {
 }
 
 #[test]
+fn inserting_a_limiter_preserves_the_shared_nonempty_master_ring() {
+    let scene = Scene {
+        longer_alignment: true,
+        ..Scene::default()
+    };
+    let pcm = edited_pcm(ramp, false, scene);
+    // Two Limiters on the silent branch keep Master at 142 frames in both lanes.
+    // The program gets another 71 frames after its new Limiter, while the
+    // sounding parallel feed keeps its warmed 142-frame ring on both sides.
+    let delayed = |frames, pcm: Vec<Stereo>| {
+        std::iter::repeat_n([0.0; 2], frames)
+            .chain(pcm)
+            .take(FRAMES)
+            .collect::<Vec<_>>()
+    };
+    let old = delayed(2 * LOOKAHEAD, dry(ramp, None));
+    let new = delayed(LOOKAHEAD, wet(ramp, EDIT, None));
+    let first_valid = EDIT + 2 * LOOKAHEAD;
+    let endpoint = first_valid + OVERLAP - 1;
+    assert_pcm(
+        "continued queued Master ring",
+        0,
+        &pcm[..first_valid],
+        &old[..first_valid],
+    );
+    let expected = transition(&old, &new, first_valid);
+    assert_near(
+        "overlap with shared Master ring",
+        first_valid,
+        &pcm[first_valid..endpoint],
+        &expected[first_valid..endpoint],
+    );
+    assert_pcm(
+        "exact new output with shared Master ring",
+        endpoint,
+        &pcm[endpoint..],
+        &new[endpoint..],
+    );
+}
+
+#[test]
 fn removing_a_limiter_drains_every_queued_parallel_marker() {
     fn markers(track: MixerTrackId, frame: usize) -> Stereo {
         if track == PARALLEL && (EDIT - LOOKAHEAD..EDIT).contains(&frame) {
@@ -645,6 +705,43 @@ fn outgoing_send_from_the_edited_tap_retains_ordinary_adoption_even_at_zero_gain
             );
         }
     }
+}
+
+#[test]
+fn adding_drive_at_zero_actual_latency_keeps_consecutive_mixer_edits_admissible() {
+    let scene = Scene::default();
+    let mut with_drive = setup(true, scene);
+    let MixSetup::Controlled { mix, .. } = &mut with_drive else {
+        unreachable!();
+    };
+    let mut drive = describe_builtin_insert(INSERT, "drive").unwrap();
+    assert!(drive.latency_frames > 0);
+    drive.memory_bytes = 0;
+    mix.mixer.tracks[1].inserts[0] = drive;
+    mix.devices[0].kind = "drive".into();
+    mix.devices[0].params = vec![1.0, 6.0, 0.0, 1.0, 0.0, 0.0];
+    let mut installed = Drive::new(RATE);
+    for (index, &value) in mix.devices[0].params.iter().enumerate() {
+        installed.set_param(index as u32, value);
+    }
+    assert_eq!(installed.latency_frames(), 0);
+
+    let mut next = with_drive.clone();
+    let MixSetup::Controlled { mix, .. } = &mut next else {
+        unreachable!();
+    };
+    mix.gains[2].left = 0.5;
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig { sample_rate: RATE },
+        state(ramp, setup(false, scene)),
+    );
+    controller.send(Command::Play).unwrap();
+    process_realtime(&mut processor, &mut [0.0; EDIT * 2]);
+    assert_eq!(controller.set_mix(with_drive), Ok(1));
+    assert_eq!(controller.set_mix(next), Ok(2));
+    assert!(controller.mixer_meter(&[EDITED]).is_none());
+    process_realtime(&mut processor, &mut [0.0; BLOCK * 2]);
+    assert_eq!(controller.mixer_meter(&[EDITED]).unwrap().mix_revision, 2);
 }
 
 #[test]

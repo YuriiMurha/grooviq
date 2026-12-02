@@ -1368,6 +1368,11 @@ impl PreparedMixer {
         self.master_latency
     }
 
+    pub(super) fn insert_latency_frames(&self, insert: InsertId) -> Option<u32> {
+        let slot = find(&self.keys, insert).ok()?;
+        Some(self.inserts[slot].latency)
+    }
+
     pub fn max_frames(&self) -> usize {
         self.max_frames
     }

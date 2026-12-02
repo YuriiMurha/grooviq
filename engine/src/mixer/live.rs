@@ -474,6 +474,16 @@ impl MixInstall {
             };
             (TransitionKind::Reroute(route), charge)
         } else if let Some((site, adding)) = terminal {
+            if adding
+                && self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.kernel.insert_latency_frames(site.insert))
+                    .unwrap_or(0)
+                    == 0
+            {
+                return Ok(());
+            }
             let charge = reserve_transition(
                 memory,
                 rate,
