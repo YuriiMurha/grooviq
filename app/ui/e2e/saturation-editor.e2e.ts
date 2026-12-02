@@ -10,10 +10,12 @@ const presets = (JSON.parse(readFileSync(
 )) as typeof effectPresets).saturation;
 const fractional = [1.49, 5.125, -0.1625, 2.75, 43.125, 15752.75, 0.375, 0.6325, -0.625].map(Math.fround);
 
+type MeterMode = "live" | "empty" | "frozen" | "stale";
+
 type FixtureWindow = Window & {
   __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
   __grooviqMock: { calls: { cmd: string; args: Record<string, unknown>; at: number }[] };
-  saturationFixture: { holdRefusal: () => void; releaseRefusal: () => void };
+  saturationFixture: { holdRefusal: () => void; releaseRefusal: () => void; setMeter: (mode: MeterMode) => void };
 };
 
 async function installMixerFixture(page: Page, generation: number) {
@@ -39,11 +41,14 @@ async function installMixerFixture(page: Page, generation: number) {
     const invoke = shell.invoke.bind(shell);
     let revision = snapshot.revision;
     let inserts = snapshot.mixer.tracks[0].inserts;
+    let frames = 0;
+    let meterMode: MeterMode = "live";
     let refusal: Promise<void> | undefined;
     let release: (() => void) | undefined;
     fixture.saturationFixture = {
       holdRefusal: () => { refusal = new Promise<void>(resolve => { release = resolve; }); },
       releaseRefusal: () => { release?.(); },
+      setMeter: mode => { meterMode = mode; },
     };
     const state = () => ({
       ...snapshot, revision,
@@ -54,6 +59,19 @@ async function installMixerFixture(page: Page, generation: number) {
       fixture.__grooviqMock.calls.push({ cmd: command, args: structuredClone(args), at: performance.now() });
       if (command === "mixer_view") return state();
       if (command === "mixer_meter") return null;
+      if (command === "mixer_insert_meter") {
+        const { generation, revision: requestedRevision, track, insert, lease, active } = args;
+        const slot = inserts.find(({ id }) => id === insert);
+        if (!active || meterMode === "empty" || !slot || track !== 0
+          || generation !== snapshot.generation || requestedRevision !== revision) return null;
+        if (meterMode !== "frozen") frames += 2400;
+        const before = insert === 1 ? [0.01, 0.1] : [0.2, 0.01];
+        return {
+          generation, track, insert, lease, revision: meterMode === "stale" ? revision + 1 : revision,
+          mixRevision: String(revision), frames: String(frames), before,
+          after: slot.bypass ? before : [0.5, 0.125],
+        };
+      }
       if (command === "mixer_insert_detail") {
         const slot = inserts.find(({ id }) => id === args.insert);
         if (!slot || args.track !== 0 || args.generation !== snapshot.generation || args.revision !== revision) {
@@ -134,6 +152,8 @@ test("Saturation edits a checked bank and restores it after a cancelled or refus
   await expect(drive).toHaveAttribute("aria-valuenow", "5.125");
   await expect(autoGain).toHaveAttribute("aria-valuenow", "0.375");
   await expect(slider("Mix")).toHaveAttribute("aria-valuenow", "0.6325");
+  await expect(editor.getByRole("meter", { name: "Input peak" })).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  await expect(editor.getByRole("meter", { name: "Effective output peak" })).toHaveAttribute("aria-valuetext", "-6.0 dBFS");
   await captureMixer(app, editor, info.outputPath("desktop-1440x900"));
 
   const tapeCurve = (await curve.getAttribute("points"))!;
@@ -174,11 +194,13 @@ test("Saturation edits a checked bank and restores it after a cancelled or refus
   await autoGain.press("Home");
   await expect(autoGain).toHaveAttribute("aria-valuenow", "0");
   await expect(autoGain).toHaveAttribute("aria-disabled", "true");
+  await expect(editor.getByRole("img", { name: "Input peak unavailable" })).toBeVisible();
   await expect(curve).not.toHaveAttribute("points", committedCurve);
   await drive.press("End");
   expect(await writes()).toHaveLength(3);
   await app.evaluate(() => (window as unknown as FixtureWindow).saturationFixture.releaseRefusal());
   await expect(inspector.getByText("Fixture refused the insert change.")).toBeVisible();
+  await expect(editor.getByRole("meter", { name: "Input peak" })).toBeVisible();
   await expect(autoGain).toHaveAttribute("aria-valuenow", "0.375");
   await expect(curve).toHaveAttribute("points", committedCurve);
 
@@ -216,6 +238,10 @@ test("Saturation fits at the minimum window width and shows a unity preview on b
   const reference = preview.locator(".saturation-preview-unity");
   const bypass = inspector.getByRole("listitem", { name: "Saturation", exact: true }).first()
     .getByRole("switch", { name: "On", exact: true });
+  const input = editor.getByRole("meter", { name: "Input peak" });
+  const output = editor.getByRole("meter", { name: "Effective output peak" });
+  await expect(input).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  await expect(output).toHaveAttribute("aria-valuetext", "-6.0 dBFS");
   await expectCompactFit(app, editor);
   await captureMixer(app, editor, info.outputPath("narrow-900x720"));
 
@@ -224,18 +250,69 @@ test("Saturation fits at the minimum window width and shows a unity preview on b
   await expect(bypass).not.toBeChecked();
   await expect(preview.locator(".saturation-preview-bypass")).toHaveAttribute("points", (await reference.getAttribute("points"))!);
   await expect(editor.getByRole("slider", { name: "Drive" })).toHaveAttribute("aria-valuenow", "5.125");
+  await expect(input).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  await expect(output).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  await expect.poll(async () => (await mock.calls("mixer_insert_meter")).some(({ args }) =>
+    args.active === true && args.revision === 1 && args.track === 0 && args.insert === 1)).toBe(true);
   expect((await mock.calls("mixer_edit")).map(({ args }) => JSON.parse(String(args.requestJson)).edit))
     .toEqual([{ kind: "setInsertBypass", track: 0, insert: 1, bypass: true }]);
   await bypass.click();
   await expect(bypass).toBeChecked();
   await expect(preview.locator(".saturation-preview-curve")).toHaveAttribute("points", active);
-  expect(await mock.calls("mixer_insert_meter")).toEqual([]);
+  await expect(output).toHaveAttribute("aria-valuetext", "-6.0 dBFS");
+});
+
+test("Saturation retires the checked peak lease when hidden, switched, or replaced", async ({ app, mock }) => {
+  const { generation } = await mock.view();
+  const { editor, open } = await openMixer(app, generation);
+  const requests = async () => (await mock.calls("mixer_insert_meter")).map(({ args }) => args);
+  const latest = async () => (await requests()).filter(({ active }) => active === true).at(-1);
+  const lease = async () => String((await latest())?.lease);
+  const released = async (lease: string) => {
+    await expect.poll(async () => (await requests()).filter((args) => args.lease === lease && args.active === false)).toHaveLength(1);
+  };
+  const setMeter = (mode: MeterMode) => app.evaluate(mode =>
+    (window as unknown as FixtureWindow).saturationFixture.setMeter(mode), mode);
+  const setHidden = (hidden: boolean) => app.evaluate(hidden => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const input = editor.getByRole("meter", { name: "Input peak" });
+  const unavailable = editor.getByRole("img", { name: "Input peak unavailable" });
+
+  await expect.poll(latest).toMatchObject({ generation, revision: 0, track: 0, insert: 1 });
+  await expect(input).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  for (const mode of ["empty", "stale", "frozen"] as const) {
+    await setMeter(mode);
+    await expect(unavailable).toBeVisible();
+    await setMeter("live");
+    await expect(input).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  }
+
+  const visibleLease = await lease();
+  await setHidden(true);
+  await expect(unavailable).toBeVisible();
+  await released(visibleLease);
+  await setHidden(false);
+  await expect(input).toHaveAttribute("aria-valuetext", "-20.0 dBFS");
+  const resumedLease = await lease();
+  expect(BigInt(resumedLease)).toBeGreaterThan(BigInt(visibleLease));
+
+  await open.nth(1).press("Enter");
+  await released(resumedLease);
+  await expect.poll(latest).toMatchObject({ generation, revision: 0, track: 0, insert: 2 });
+  await expect(input).toHaveAttribute("aria-valuetext", "-14.0 dBFS");
+
+  const switchedLease = await lease();
+  await app.keyboard.press("ControlOrMeta+n");
+  await released(switchedLease);
+  await expect(editor).toHaveCount(0);
 });
 
 async function expectCompactFit(page: Page, editor: Locator) {
   await page.evaluate(async () => { await document.fonts.ready; });
   const clipped = await editor.evaluate(root => {
-    return [root, ...root.querySelectorAll(".insert-editor-display, .insert-editor-section, [role='radiogroup'], [role='radio'], [role='slider']")]
+    return [root, ...root.querySelectorAll(".insert-editor-display, .insert-editor-section, .saturation-peaks, [role='radiogroup'], [role='radio'], [role='slider']")]
       .filter(element => element.scrollWidth > element.clientWidth + 1)
       .map(element => element.getAttribute("aria-label") ?? element.className);
   });

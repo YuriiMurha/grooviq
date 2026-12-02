@@ -17,9 +17,7 @@
 use super::controls::{FeedGate, GATE_TABLE_BYTES, GatePlan, ROLE_BYTES};
 use super::delay::{DelayBank, DelayIndex, DelaySpan, Ring};
 use super::insert::{BypassState, InsertSlot, ParamError, PreparedInsert, find};
-#[cfg(all(test, not(loom)))]
-use super::live::MixTransition;
-use super::live::{RemovalSite, RenderTransition, TransitionKind};
+use super::live::{MixTransition, RemovalSite, RenderTransition, TransitionKind};
 use super::{
     ActualLatency, CompiledMixer, Input, InputId, InsertId, LatencyError, MASTER, MixerControls,
     MixerTrackId, PdcBudget, PdcDelay, PdcPoint, SourceId, Tap, TrackArrival, plan_latency,
@@ -1092,7 +1090,9 @@ impl PreparedMixer {
             let latency = inserts[bypass.slot].latency;
             if latency != 0 {
                 let frames = usize::try_from(latency).map_err(|_| PrepareError::Overflow)?;
-                let ring = Ring::allocate(frames)?;
+                let mut ring = Ring::allocate(frames)?;
+                // Zero padding is valid PCM, but is not captured dry input.
+                ring.clear();
                 audio_bytes = audio_bytes
                     .checked_add(ring.bytes()?)
                     .ok_or(PrepareError::Overflow)?;
@@ -1478,7 +1478,7 @@ impl PreparedMixer {
         self.render_pulled_with_live_transition(transport, sources, out_l, out_r, capture, None)
     }
 
-    #[cfg(all(test, not(loom)))]
+    #[cfg(test)]
     fn render_pulled_with_transition(
         &mut self,
         transport: &HostTransport,
@@ -1553,7 +1553,11 @@ impl PreparedMixer {
         ))
     }
 
-    fn insert_meter_slot(&self, target: InsertMeterTarget) -> Option<(usize, usize)> {
+    fn insert_meter_slot(
+        &self,
+        target: InsertMeterTarget,
+        transition: Option<&MixTransition>,
+    ) -> Option<(usize, usize)> {
         // Only the compensated kernel measures insert processing latency.
         self.master_latency?;
         let index = self
@@ -1563,8 +1567,9 @@ impl PreparedMixer {
         let node = self.track_nodes[index].1 as usize;
         let slot = find(&self.keys, target.insert).ok()?;
         let (start, end) = self.nodes[node].inserts;
-        ((start as usize..end as usize).contains(&slot) && self.inserts[slot].latency == 0)
-            .then_some((node, slot))
+        ((start as usize..end as usize).contains(&slot)
+            && (self.inserts[slot].latency == 0 || transition.is_none_or(MixTransition::done)))
+        .then_some((node, slot))
     }
 
     /// The validated render core shared by both source forms.
@@ -1577,9 +1582,6 @@ impl PreparedMixer {
         mut capture: Option<&mut InsertCapture>,
         transition: Option<RenderTransition<'_>>,
     ) -> RenderReport {
-        let selected = capture
-            .as_ref()
-            .and_then(|capture| self.insert_meter_slot(capture.target));
         let n = transport.frames as usize;
         let mut weights = [0.0; MAX_BLOCK];
         let mut order = None;
@@ -1591,6 +1593,11 @@ impl PreparedMixer {
             Some(RenderTransition::BeforeInstall(fade)) => (None, Some(fade)),
             None => (None, None),
         };
+        // BeforeInstall still renders the old insert path. An installed transition may
+        // finish below, but this entire block belongs to it for meter selection.
+        let selected = capture
+            .as_ref()
+            .and_then(|capture| self.insert_meter_slot(capture.target, installed.as_deref()));
         if let Some(owner) = installed.as_deref_mut().filter(|owner| !owner.done()) {
             match &mut owner.kind {
                 TransitionKind::RemoveInsert { site, dry } => {
@@ -1883,11 +1890,11 @@ impl PreparedMixer {
                 hidden_wet_fault |= removed.render(transport, wl, wr, (dl, dr));
             }
             destination.delays.apply(slot.delay, wl, wr);
-            let before = if render
+            let measure = render
                 .capture
                 .as_ref()
-                .is_some_and(|(slot, _)| *slot == index)
-            {
+                .is_some_and(|(slot, _)| *slot == index);
+            let mut before = if measure && slot.latency == 0 {
                 stereo_peaks(wl, wr)
             } else {
                 None
@@ -1927,7 +1934,14 @@ impl PreparedMixer {
             if let Some(bypass) = bypass.next_if(|state| state.slot == index) {
                 let (dry_l, dry_r) = dry.split_at_mut(mf);
                 let (dry_l, dry_r) = (&mut dry_l[..n], &mut dry_r[..n]);
+                // Check before advancing the ring: every returned sample must have history.
+                let measure_dry = measure
+                    && slot.latency != 0
+                    && bypass.history.as_ref().is_some_and(Ring::is_primed);
                 bypass.capture(wl, wr, dry_l, dry_r);
+                if measure_dry {
+                    before = stereo_peaks(dry_l, dry_r);
+                }
                 slot.device.process(wl, wr, sidechain, &[]);
                 hidden_wet_fault |= bypass.mix(duration, wl, wr, dry_l, dry_r);
             } else {

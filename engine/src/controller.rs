@@ -1147,8 +1147,9 @@ impl Controller {
     /// tokens across editor lifetimes and keep the target fixed for each token. Canceled and
     /// superseded tokens cannot renew. Call off the audio thread.
     ///
-    /// Only zero-processing-latency slots can produce a pair. Pending, retired or faulted
-    /// renders can return `None`. Displays must also expire a frame stamp if callbacks stall.
+    /// Latency-bearing slots need aligned dry history and skip active topology transitions.
+    /// Pending, retired or faulted renders can return `None`. Displays must also expire a
+    /// frame stamp if callbacks stall.
     pub fn insert_meter(
         &mut self,
         target: InsertMeterTarget,

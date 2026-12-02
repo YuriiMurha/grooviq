@@ -1689,6 +1689,102 @@ mod tests {
     }
 
     #[cfg(not(loom))]
+    #[test]
+    fn completed_but_busy_worker_only_faults_when_fixture_requires_a_claim() {
+        use crate::{EngineConfig, EngineState, engine_with, mixer::live};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        static GATE: WorkerGate = WorkerGate::new();
+        static CLAIMS: AtomicUsize = AtomicUsize::new(0);
+        static INLINE: AtomicUsize = AtomicUsize::new(0);
+        static FORCE_WAIT: AtomicBool = AtomicBool::new(false);
+
+        fn worker_context(poll: &mut dyn FnMut() -> bool) -> bool {
+            crate::rt_workers::set_after_result_for_test(|| GATE.job(1, 1));
+            poll()
+        }
+
+        fn job(job: usize, slot: usize) {
+            if slot != 0 {
+                CLAIMS.fetch_add(1, Ordering::Release);
+                return;
+            }
+            INLINE.fetch_add(1, Ordering::Relaxed);
+            GATE.job(job, slot);
+            if job == 0 && FORCE_WAIT.load(Ordering::Acquire) {
+                let before = CLAIMS.load(Ordering::Acquire);
+                let start = Instant::now();
+                while CLAIMS.load(Ordering::Acquire) == before {
+                    assert!(
+                        start.elapsed() < Duration::from_millis(20),
+                        "worker rendezvous with the previous claim still held"
+                    );
+                    std::hint::spin_loop();
+                }
+            }
+        }
+
+        for force_wait in [false, true] {
+            CLAIMS.store(0, Ordering::Relaxed);
+            INLINE.store(0, Ordering::Relaxed);
+            FORCE_WAIT.store(false, Ordering::Release);
+            let config = EngineConfig { sample_rate: SR };
+            let state = EngineState {
+                mix: worker_reroute_pair().0,
+                ..EngineState::default()
+            };
+            let (mut serial, mut reference) = engine_with(config, state.clone());
+            let (pool, runner) =
+                live::LiveWorkerPool::start_for_test(SR, Some(worker_context), job).unwrap();
+            let (mut control, mut processor) =
+                crate::build_engine(config, state, Some(pool), Some(runner)).unwrap();
+            let _release = ReleaseWorker(&GATE);
+            let tone = Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -12.0,
+            };
+            serial.send(tone).unwrap();
+            control.send(tone).unwrap();
+
+            let mut expected = [0.0; BLOCK * 2];
+            let mut actual = [0.0; BLOCK * 2];
+            GATE.arm();
+            reference.process(&mut expected, 2);
+            processor.process(&mut actual, 2);
+            assert!(
+                GATE.claimed(),
+                "worker published its result before releasing the mailbox"
+            );
+            assert_eq!(CLAIMS.load(Ordering::Acquire), 1);
+            assert!(
+                !processor.graph.worker_holds_mix(),
+                "callback collected the completed result"
+            );
+            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            assert_eq!(control.live().faults, 0);
+
+            // The one worker retains the previous mailbox claim throughout the next block.
+            let inline_before = INLINE.load(Ordering::Relaxed);
+            FORCE_WAIT.store(force_wait, Ordering::Release);
+            reference.process(&mut expected, 2);
+            processor.process(&mut actual, 2);
+            assert!(GATE.claimed());
+            assert_eq!(CLAIMS.load(Ordering::Acquire), 1);
+            assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+            if force_wait {
+                assert_eq!(actual, [0.0; BLOCK * 2]);
+                assert_eq!(control.live().faults, 1);
+            } else {
+                assert_eq!(INLINE.load(Ordering::Relaxed) - inline_before, 4);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+                assert_eq!(control.live().faults, 0);
+            }
+        }
+    }
+
+    #[cfg(not(loom))]
     fn late_pool_fixture(
         rate: f32,
         mix: crate::mixer::MixSetup,
@@ -2675,6 +2771,85 @@ mod tests {
             .prepare_transition(old, new, SR, memory, || true)
             .unwrap();
         install
+    }
+
+    #[test]
+    fn compensated_duck_before_install_keeps_the_old_aligned_meter() {
+        use crate::InsertMeterTarget;
+        use crate::insert_meter::SAMPLE_READS;
+        use crate::mixer::live::{self, RenderTransition};
+        use crate::mixer::{InsertBypass, MixSetup, MixerControls};
+
+        let (MixSetup::Routed(dry), MixSetup::Routed(wet)) = compensated_duck_pair() else {
+            unreachable!()
+        };
+        let track = &wet.mixer.tracks[0];
+        let target = InsertMeterTarget {
+            track: track.id,
+            insert: track.inserts[0].id,
+        };
+        let old = MixSetup::Controlled {
+            mix: wet,
+            controls: MixerControls {
+                bypass: vec![InsertBypass {
+                    insert: target.insert,
+                    bypassed: true,
+                }],
+                ..MixerControls::default()
+            },
+        };
+        let next = MixSetup::Controlled {
+            mix: dry,
+            controls: MixerControls::default(),
+        };
+        let memory = Default::default();
+        let mut previous = live::prepare(&old, SR, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let install = compensated_install(&old, &next, &memory, None);
+        let (left, right) = previous.sources.block_mut(0);
+        left.fill(0.25);
+        right.fill(-0.125);
+        let clock = TransportClock::new(SR, 120.0);
+        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for frame in [0, BLOCK as u64] {
+            previous
+                .kernel
+                .render_pulled(
+                    &clock.host(frame, 0, 0, false, None),
+                    &previous.sources,
+                    &mut left,
+                    &mut right,
+                )
+                .unwrap();
+        }
+
+        let frame = 2 * BLOCK as u64;
+        let (fade, install_at) = install.compensated_fade(&previous, frame).unwrap();
+        assert_eq!(
+            install_at - frame,
+            (ramp_len(SR) as u64).div_ceil(BLOCK as u64) * BLOCK as u64,
+        );
+        let mut capture = InsertCapture {
+            target,
+            peaks: None,
+        };
+        SAMPLE_READS.set(0);
+        previous
+            .kernel
+            .render_pulled_with_live_transition(
+                &clock.host(frame, 0, 0, false, None),
+                &previous.sources,
+                &mut left,
+                &mut right,
+                Some(&mut capture),
+                Some(RenderTransition::BeforeInstall(fade)),
+            )
+            .unwrap();
+        let peaks = capture.peaks.expect("the warm old path is still meterable");
+        assert_eq!(peaks.before, [0.25, 0.125]);
+        assert_eq!(peaks.after, peaks.before);
+        assert_eq!(SAMPLE_READS.get(), 4 * BLOCK);
     }
 
     #[test]

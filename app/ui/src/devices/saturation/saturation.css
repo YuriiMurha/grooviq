@@ -112,3 +112,69 @@
   stroke: var(--ink-4);
   stroke-width: 1.75;
 }
+
+.saturation-peaks {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) 7ch;
+  align-items: center;
+  gap: 3px 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-m);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.saturation-peaks-heading {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.saturation-peaks-heading strong {
+  color: var(--text);
+}
+
+.saturation-peak-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line-soft);
+}
+
+.saturation-peak-track > span {
+  display: block;
+  height: 100%;
+  background: var(--ink-4);
+  transform: scaleX(var(--peak-fill));
+  transform-origin: left center;
+  transition: transform 50ms linear;
+}
+
+.saturation-peak-output > span {
+  background: var(--ink-3);
+}
+
+.saturation-peak-value {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.saturation-peak-scale {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+}
+
+.saturation-peak-scale > :last-child {
+  text-align: right;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .saturation-peak-track > span {
+    transition: none;
+  }
+}

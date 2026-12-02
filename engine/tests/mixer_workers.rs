@@ -62,12 +62,16 @@ fn mix(to: MixerTrackId, compensated: bool) -> MixSetup {
 
 #[cfg(feature = "test-hooks")]
 mod witness {
+    use std::fmt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    pub const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub struct Witness {
         before_chunk: AtomicUsize,
         claims: AtomicUsize,
+        settled: AtomicUsize,
     }
 
     impl Witness {
@@ -75,6 +79,7 @@ mod witness {
             Self {
                 before_chunk: AtomicUsize::new(0),
                 claims: AtomicUsize::new(0),
+                settled: AtomicUsize::new(0),
             }
         }
 
@@ -82,8 +87,27 @@ mod witness {
             self.claims.load(Ordering::Acquire)
         }
 
-        pub fn before_chunk(&self) {
-            self.before_chunk.store(self.claims(), Ordering::Release);
+        pub fn poll(&self, poll: &mut dyn FnMut() -> bool) -> bool {
+            let worked = poll();
+            if worked {
+                // A successful poll returns after publishing IDLE, which can lag
+                // the job result the callback collected in the previous block.
+                self.settled.store(self.claims(), Ordering::Release);
+            }
+            worked
+        }
+
+        pub fn before_chunk(&self, case: fmt::Arguments<'_>, timeout: Duration) {
+            let entry = self.claims();
+            let start = Instant::now();
+            while self.settled.load(Ordering::Acquire) < entry {
+                assert!(
+                    start.elapsed() < timeout,
+                    "worker readiness before {case}: previous entry {entry} has not settled"
+                );
+                std::thread::yield_now();
+            }
+            self.before_chunk.store(entry, Ordering::Release);
         }
 
         pub fn job(&self, job: usize, slot: usize) {
@@ -94,13 +118,23 @@ mod witness {
                 let start = Instant::now();
                 while self.claims() == before {
                     assert!(
-                        start.elapsed() < Duration::from_secs(5),
-                        "worker rendezvous"
+                        start.elapsed() < RENDEZVOUS_TIMEOUT,
+                        "worker rendezvous: no new entry after the mailbox settled entry {before}"
                     );
                     std::hint::spin_loop();
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "worker readiness before forced busy block: previous entry 1 has not settled"
+    )]
+    fn rendezvous_checks_previous_worker_settlement_before_callback() {
+        let witness = Witness::new();
+        witness.job(1, 1);
+        witness.before_chunk(format_args!("forced busy block"), Duration::ZERO);
     }
 }
 
@@ -124,7 +158,7 @@ fn live_pool_matches_serial_across_partitions_and_reroutes() {
             let (mut pool, mut b) = grooviq_engine::try_engine_with_mixer_pool_for_test(
                 config,
                 state,
-                None,
+                Some(|poll| WITNESS.poll(poll)),
                 |job, slot| WITNESS.job(job, slot),
             )
             .unwrap();
@@ -135,12 +169,15 @@ fn live_pool_matches_serial_across_partitions_and_reroutes() {
             };
             serial.send(tone).unwrap();
             pool.send(tone).unwrap();
-            for edit in [
+            for (edit_index, edit) in [
                 None,
                 Some(mix(NEW, compensated)),
                 Some(MixSetup::LegacyDirect),
                 Some(mix(OLD, compensated)),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 #[cfg(feature = "test-hooks")]
                 let (claims_before, routed) = (
                     WITNESS.claims(),
@@ -153,10 +190,18 @@ fn live_pool_matches_serial_across_partitions_and_reroutes() {
                 let mut expected = [0.0f32; BLOCK * 56];
                 let mut actual = [0.0f32; BLOCK * 56];
                 a.process(&mut expected, 2);
-                for chunk in actual.chunks_mut(46) {
+                for (chunk_index, chunk) in actual.chunks_mut(46).enumerate() {
                     #[cfg(feature = "test-hooks")]
-                    WITNESS.before_chunk();
+                    WITNESS.before_chunk(
+                        format_args!("{rate} Hz, compensated={compensated}, edit {edit_index}, chunk {chunk_index}"),
+                        witness::RENDEZVOUS_TIMEOUT,
+                    );
                     b.process(chunk, 2);
+                    assert_eq!(
+                        pool.live().faults,
+                        0,
+                        "{rate} Hz, compensated={compensated}, edit {edit_index}, chunk {chunk_index}"
+                    );
                 }
                 #[cfg(feature = "test-hooks")]
                 assert_eq!(WITNESS.claims() > claims_before, routed);
@@ -167,7 +212,6 @@ fn live_pool_matches_serial_across_partitions_and_reroutes() {
                         .zip(expected)
                         .all(|(&x, y)| x.to_bits() == y.to_bits())
                 );
-                assert_eq!(pool.live().faults, 0);
                 assert!(pool.check_health().is_empty());
                 let _ = serial.check_health();
             }
@@ -189,7 +233,7 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
 
     fn worker_context(poll: &mut dyn FnMut() -> bool) -> bool {
         IN_CONTEXT.set(true);
-        let worked = poll();
+        let worked = WITNESS.poll(poll);
         IN_CONTEXT.set(false);
         worked
     }
@@ -229,8 +273,16 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
                 gain_db: -12.0,
             })
             .unwrap();
-        for block in expected.as_chunks_mut::<{ BLOCK * 2 }>().0 {
-            WITNESS.before_chunk();
+        for (index, block) in expected
+            .as_chunks_mut::<{ BLOCK * 2 }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            WITNESS.before_chunk(
+                format_args!("before rate change, block {index}"),
+                witness::RENDEZVOUS_TIMEOUT,
+            );
             processor.process(block, 2);
         }
         controller.set_mix(mix(NEW, true)).unwrap();
@@ -245,9 +297,18 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
         "the initial pool ran jobs inside the worker context"
     );
     a.process(&mut expected, 2);
-    for block in actual.as_chunks_mut::<{ BLOCK * 2 }>().0 {
-        WITNESS.before_chunk();
+    for (index, block) in actual
+        .as_chunks_mut::<{ BLOCK * 2 }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        WITNESS.before_chunk(
+            format_args!("after rate change, block {index}"),
+            witness::RENDEZVOUS_TIMEOUT,
+        );
         b.process(block, 2);
+        assert_eq!(pool.live().faults, 0, "after rate change, block {index}");
     }
     assert!(
         CONTEXT_CLAIMS.load(Ordering::Acquire) > before,
@@ -262,5 +323,4 @@ fn live_pool_reconfigures_with_queued_mixer_and_transport_edits() {
             .all(|(&x, y)| x.to_bits() == y.to_bits())
     );
     assert_eq!(serial.live().frames, pool.live().frames);
-    assert_eq!(pool.live().faults, 0);
 }
