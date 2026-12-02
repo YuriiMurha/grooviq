@@ -57,6 +57,19 @@ class DriverTests(unittest.TestCase):
     def test_forced_shutdown_remains_available(self):
         self.assertEqual(self.exchange("--shutdown"), [{"shutdown": True}])
 
+    def test_roll_action_has_its_own_request_envelope(self):
+        action = {"action": "toggle", "on": False, "displayId": 123, "afterApplyId": 5}
+        self.assertEqual(self.exchange("--roll", json.dumps(action)), [{"roll": action}])
+
+    def test_a_null_roll_action_does_not_run_the_default_script(self):
+        result = subprocess.run(
+            [sys.executable, str(DRIVER), "--home", str(self.home), "--roll", "null"],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected a QA Roll action object", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_conflicting_operations_fail_before_connecting(self):
         result = subprocess.run(
             [sys.executable, str(DRIVER), "--home", str(self.home), "--quit", "--shutdown"],

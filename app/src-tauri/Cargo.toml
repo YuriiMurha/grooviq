@@ -10,7 +10,7 @@ description = "The Grooviq desktop app: the Tauri shell around the engine"
 [features]
 ipc-contract = ["dep:heck", "dep:syn", "dep:tempfile", "dep:ts-rs", "grooviq-project/ipc-contract"]
 profiling = ["grooviq-engine/profiling"]
-qa-driver = []
+qa-driver = ["dep:objc2-foundation", "objc2-app-kit/NSGraphics", "objc2-app-kit/NSScreen", "objc2-app-kit/NSWindow"]
 
 [lib]
 name = "grooviq_app"
@@ -43,6 +43,7 @@ midir = "0.11"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDictionary", "NSGeometry", "NSString", "NSValue"], optional = true }
 libc = "0.2"
 
 [dev-dependencies]

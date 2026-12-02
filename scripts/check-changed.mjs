@@ -188,7 +188,8 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     "scripts/reclaim_caches.py", "scripts/test_reclaim_caches.py"].includes(path)))
   step("cache reclaim safety tests", "make", ["test-reclaim-caches"]);
 if (workspace || changed.some((path) => ["Makefile", ".github/workflows/ci.yml", "scripts/check-changed.mjs",
-    "app/src-tauri/src/lib.rs", "app/src-tauri/src/qa_driver.rs", "scripts/qa-app.sh", "scripts/qa-driver.py",
+    "app/src-tauri/src/lib.rs", "app/src-tauri/src/qa_driver.rs", "app/src-tauri/src/qa_driver/roll.rs",
+    "app/src-tauri/src/display.rs", "app/src-tauri/src/menu.rs", "scripts/qa-app.sh", "scripts/qa-driver.py",
     "scripts/qa-roll-check.py", "scripts/qa-roll-probe.js", "scripts/test_qa_roll_check.py"].includes(path)))
   step("QA roll runner tests", "make", ["test-qa-roll"]);
 if (process.platform !== "win32" && (workspace || changed.some((path) =>

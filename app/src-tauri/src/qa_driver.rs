@@ -10,6 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Manager;
+
+mod roll;
+pub(crate) use roll::{RollWatch, monotonic_ns, relaunch_placement, watch_roll};
+pub(crate) const ROLL_BUNDLE_ID: &str = roll::ROLL_BUNDLE_ID;
 const LIMIT: usize = 65536;
 static FORCED_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -227,6 +231,13 @@ pub fn start(app: tauri::AppHandle, dir: PathBuf) -> Result<(), Box<dyn std::err
                 }
                 let req: serde_json::Value =
                     serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if req.get("roll").is_some() {
+                    let request: roll::RollRequest =
+                        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                    return request
+                        .dispatch(&app)
+                        .map(|value| serde_json::json!({"ok": true, "value": value}).to_string());
+                }
                 let script = req["script"].as_str().ok_or("missing script")?;
                 let window = app.get_webview_window("main").ok_or("missing window")?;
                 let (tx, rx) = mpsc::sync_channel(1);
