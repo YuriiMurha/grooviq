@@ -165,6 +165,81 @@ fn production_level_barrier_acquires_worker_results() {
 }
 
 #[test]
+fn production_level_early_cancel_races_worker_claim() {
+    struct Level {
+        runs: [AtomicUsize; 2],
+        slots: [UnsafeCell<Option<WorkerSlot>>; 2],
+    }
+
+    // SAFETY: Each job's first entry writes only its own slot result. The callback
+    // reads those results after run_level completes the level.
+    unsafe impl Sync for Level {}
+    unsafe impl Jobs for Level {
+        fn run(&self, job: JobId, slot: WorkerSlot) {
+            let job = job as usize;
+            assert_eq!(
+                self.runs[job].fetch_add(1, Ordering::Relaxed),
+                0,
+                "job {job} ran more than once",
+            );
+            self.slots[job].with_mut(|value| unsafe { *value = Some(slot) });
+        }
+    }
+
+    // Coverage spans model executions. This counter is outside Loom and is updated
+    // only after the per-execution checks and join, so it cannot order job results.
+    let outcomes = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let observed = Arc::clone(&outcomes);
+    model(move || {
+        let config = PoolConfig {
+            workers: 1,
+            max_jobs: 2,
+            ..PoolConfig::default()
+        };
+        let mut pool = WorkerPool::prepare(config.clone()).unwrap();
+        let id = pool
+            .admit(
+                Schedule::build(2, &[], &config).unwrap(),
+                Level {
+                    runs: std::array::from_fn(|_| AtomicUsize::new(0)),
+                    slots: std::array::from_fn(|_| UnsafeCell::new(None)),
+                },
+            )
+            .unwrap();
+        let shared = Arc::clone(&pool.shared);
+        // A poll can claim the offer, miss it, or lose the CAS to early cancellation.
+        let worker = thread::spawn(move || poll_worker(&shared.workers[0]));
+
+        let pin = CallbackPin::new(&pool.shared, id).unwrap();
+        let admitted = pin.state();
+        // SAFETY: The sole callback owns the pin and is the only block-state accessor.
+        let block = unsafe { &mut *admitted.block.get() };
+        assert!(run_level(
+            &pool.shared,
+            &mut [None],
+            admitted,
+            block,
+            &[0, 1],
+            Instant::now(),
+            Duration::MAX,
+        ));
+        // Collect both results before joining, which would mask a weakened acquire.
+        let payload = unsafe { &*admitted.jobs.get() };
+        assert_eq!(payload.slots[0].with(|value| unsafe { *value }), Some(0));
+        let offered_slot = payload.slots[1].with(|value| unsafe { *value });
+        let claimed = worker.join().unwrap();
+        let expected_slot = usize::from(claimed);
+        assert_eq!(offered_slot, Some(expected_slot));
+        observed.fetch_or(1 << expected_slot, Ordering::Relaxed);
+    });
+    assert_eq!(
+        outcomes.load(Ordering::Relaxed),
+        0b11,
+        "both owners must run"
+    );
+}
+
+#[test]
 fn production_idle_acquire_protects_mailbox_reuse_after_swap() {
     model(|| {
         let config = PoolConfig {
