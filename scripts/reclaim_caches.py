@@ -400,18 +400,13 @@ def disk_check(repo, minimum):
     print(f"{free:.2f} GiB free on the volume holding {repo}")
     if free < minimum:
         print(f"Warning: free space is below {minimum:g} GiB")
+        print("Run make reclaim-caches to preview idle cache cleanup. "
+              "After freeing space, rerun make disk-check with the same MIN_GIB.")
         return 1
     return 0
 
 
 def main():
-    if sys.version_info < (3, 11):
-        print(
-            "Grooviq cache maintenance requires Python 3.11 or newer. "
-            "Put a supported python3 on PATH.",
-            file=sys.stderr,
-        )
-        return 1
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     disk = commands.add_parser("disk-check")
@@ -422,6 +417,13 @@ def main():
     args = parser.parse_args()
     if args.command == "disk-check":
         return disk_check(Path.cwd(), args.min_gib)
+    if sys.version_info < (3, 11):
+        print(
+            "Grooviq cache maintenance requires Python 3.11 or newer. "
+            "Put a supported python3 on PATH.",
+            file=sys.stderr,
+        )
+        return 1
     return reclaim_caches(Path.cwd(), apply=args.apply == "1", recent_minutes=args.recent_minutes)
 
 
