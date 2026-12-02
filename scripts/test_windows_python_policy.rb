@@ -1,0 +1,107 @@
+require 'minitest/autorun'
+require_relative 'windows_python_policy'
+
+class WindowsPythonPolicyTest < Minitest::Test
+  WORKFLOWS = File.expand_path('../.github/workflows/*.{yml,yaml}', __dir__)
+
+  def test_repository_workflows
+    files = Dir.glob(WORKFLOWS)
+    refute_empty files
+    violations = files.flat_map do |path|
+      WindowsPythonPolicy.violations(File.read(path)).map { |message| "#{File.basename(path)}: #{message}" }
+    end
+    assert_empty violations, violations.join("\n")
+  end
+
+  def test_new_workflow_requires_workflow_env_for_windows_even_with_job_env
+    workflow = <<~YAML
+      jobs:
+        diagnostic:
+          runs-on: windows-latest
+          env: { PYTHONUTF8: '1' }
+          steps:
+            - run: python report.py
+    YAML
+    assert_match(/diagnostic.*workflow.*PYTHONUTF8/, WindowsPythonPolicy.violations(workflow).join)
+    assert_empty WindowsPythonPolicy.violations("env: { PYTHONUTF8: '1' }\n" + workflow)
+  end
+
+  def test_matrix_include_and_reused_steps
+    workflow = <<~YAML
+      jobs:
+        linux:
+          runs-on: ubuntu-latest
+          steps: &steps
+            - run: python3.12 report.py
+        native:
+          strategy:
+            matrix:
+              include:
+                - os: macos-latest
+                - os: windows-latest
+          runs-on: ${{ matrix.os }}
+          steps: *steps
+    YAML
+    violations = WindowsPythonPolicy.violations(workflow)
+    assert_equal 1, violations.size
+    assert_match(/native.*PYTHONUTF8/, violations.first)
+    assert_empty WindowsPythonPolicy.violations(workflow.sub('steps: *steps', 'steps: [{run: echo python}]'))
+  end
+
+  def test_environment_ignoring_flags_require_explicit_interpreter_utf8
+    ['python -I', 'python3 -BE', '& py -3.12 -EI', 'python.exe -E'].each do |command|
+      assert_match(/explicit.*-X utf8/, violations_for("#{command} report.py").join)
+      assert_match(/explicit.*-X utf8/, violations_for("#{command} report.py -X utf8").join)
+      assert_match(/explicit.*-X utf8/, violations_for("#{command} - -X utf8").join)
+      assert_match(/explicit.*-X utf8/, violations_for("#{command} -X utf8=0 -X utf8 report.py").join)
+      assert_empty violations_for("#{command} -X utf8 report.py")
+    end
+    assert_empty violations_for('python -Xutf8 -I report.py -E')
+    assert_empty violations_for('python -X utf8=1 -E report.py')
+    assert_empty violations_for(%q(python -I -X "utf8" report.py))
+    assert_empty violations_for('python report.py -I')
+    assert_empty violations_for('python -c "print(\x27-I\x27)"')
+  end
+
+  def test_checks_every_invocation_in_a_step
+    assert_match(/explicit.*-X utf8/, violations_for('python first.py && python -I second.py').join)
+  end
+
+  def test_explicit_interpreter_disable_can_defeat_workflow_env
+    assert_match(/explicit.*-X utf8/, violations_for('python -X utf8=0 report.py').join)
+  end
+
+  def test_python_step_shell
+    workflow = <<~YAML
+      jobs:
+        diagnostic:
+          runs-on: windows-latest
+          defaults:
+            run:
+              shell: python
+          steps:
+            - run: print(42)
+    YAML
+    assert_match(/diagnostic.*PYTHONUTF8/, WindowsPythonPolicy.violations(workflow).join)
+    assert_empty WindowsPythonPolicy.violations("env: { PYTHONUTF8: '1' }\n" + workflow)
+    isolated = workflow.sub('shell: python', 'shell: python -I {0}')
+    assert_match(/explicit.*-X utf8/, WindowsPythonPolicy.violations(isolated).join)
+  end
+
+  private
+
+  def violations_for(command)
+    WindowsPythonPolicy.violations(<<~YAML)
+      env: { PYTHONUTF8: '1' }
+      jobs:
+        diagnostic:
+          runs-on: ${{ matrix.os }}
+          strategy:
+            matrix:
+              os: [macos-latest, windows-latest]
+          steps:
+            - run: |
+                #{command}
+    YAML
+  end
+end
