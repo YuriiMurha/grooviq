@@ -1662,9 +1662,7 @@ mod tests {
         };
         let insert = InsertId(10);
         assert_eq!(
-            grooviq_dsp::create_insert("limiter", SR, 0, &[])
-                .unwrap()
-                .latency_frames() as usize,
+            grooviq_dsp::create("limiter", SR).unwrap().latency_frames() as usize,
             LATENCY
         );
         routed.mixer.tracks[0]
