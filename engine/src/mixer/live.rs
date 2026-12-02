@@ -477,8 +477,7 @@ impl MixInstall {
             && let Some(live) = &self.live
         {
             if (adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0)
-                || suffix
-                    .is_some_and(|suffix| !live.kernel.supports_incoming_suffix(site.track, suffix))
+                || (!suffix.is_empty() && !live.kernel.supports_incoming_suffix(site.track, suffix))
             {
                 return Ok(());
             }
@@ -518,11 +517,11 @@ fn reserve_transition(
     })
 }
 
-fn insert_latency_site(
-    old: &MixSetup,
-    new: &MixSetup,
+fn insert_latency_site<'a>(
+    old: &'a MixSetup,
+    new: &'a MixSetup,
     changes: &MixChanges,
-) -> Option<(RemovalSite, bool, Option<InsertId>)> {
+) -> Option<(RemovalSite, bool, &'a [super::Insert])> {
     let adding = new.routed()?.devices.len() > old.routed()?.devices.len();
     let (wet, dry) = if adding { (new, old) } else { (old, new) };
     let (a, b, controls) = match (wet, dry) {
@@ -581,7 +580,7 @@ fn insert_latency_site(
         if site.is_some()
             || a.output != Some(MASTER)
             || a.inserts.len() != b.inserts.len() + 1
-            || b.inserts.len() - offset > 1
+            || b.inserts.len() - offset > 2
             || a.inserts[offset + 1..] != b.inserts[offset..]
             || a.inserts[offset].latency_frames == 0
         {
@@ -593,7 +592,7 @@ fn insert_latency_site(
                 insert: a.inserts[offset].id,
                 offset,
             },
-            b.inserts.get(offset).map(|insert| insert.id),
+            &b.inserts[offset..],
         ));
     }
     let (site, suffix) = site?;

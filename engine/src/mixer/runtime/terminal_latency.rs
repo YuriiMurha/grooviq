@@ -90,7 +90,7 @@ impl TerminalFade {
         let changed_slot = wet_chain.0 as usize + self.site.offset;
         let dry_suffix = dry_chain.0 as usize + self.site.offset;
         let suffix_len = (dry_chain.1 as usize).checked_sub(dry_suffix)?;
-        if suffix_len > 1
+        if suffix_len > 2
             || wet_chain.1 as usize != changed_slot + 1 + suffix_len
             || dry.inserts.len() != survivors.len()
             || wet.inserts.len() != survivors.len() + 1
@@ -101,9 +101,11 @@ impl TerminalFade {
         if changed.id != self.site.insert || changed.latency == 0 {
             return None;
         }
-        let shared_suffix = suffix_len == 1;
-        if shared_suffix
-            && (wet.inserts[changed_slot + 1].latency != 0 || dry.inserts[dry_suffix].latency != 0)
+        let shared_suffix = suffix_len != 0;
+        if wet.inserts[changed_slot + 1..wet_chain.1 as usize]
+            .iter()
+            .chain(&dry.inserts[dry_suffix..dry_chain.1 as usize])
+            .any(|slot| slot.latency != 0)
         {
             return None;
         }
@@ -304,9 +306,12 @@ impl PreparedMixer {
     pub(in crate::mixer) fn supports_incoming_suffix(
         &self,
         edited_track: MixerTrackId,
-        suffix: InsertId,
+        suffix: &[crate::mixer::Insert],
     ) -> bool {
-        if self.insert_latency_frames(suffix) != Some(0) {
+        if suffix
+            .iter()
+            .any(|slot| self.insert_latency_frames(slot.id) != Some(0))
+        {
             return false;
         }
         let Some(edited) = self.track_index(edited_track) else {
