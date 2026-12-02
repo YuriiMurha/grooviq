@@ -48,6 +48,7 @@ pub fn param_spec(id: &str) -> Option<&'static [(f32, f32, f32)]> {
         "sampler" => &sampler::SPEC,
         "eq" => &eq::SPEC,
         "fattener" => &fattener::SPEC,
+        "half_time" => &half_time::SPEC,
         "comp" => &comp::SPEC,
         "limiter" => &limiter::SPEC,
         "drive" => &drive::SPEC,
@@ -74,6 +75,7 @@ pub fn create(id: &str, sample_rate: f32) -> Option<Box<dyn Device>> {
         "sampler" => Box::new(sampler::Sampler::new(sample_rate)),
         "eq" => Box::new(eq::Eq::new(sample_rate)),
         "fattener" => Box::new(fattener::Fattener::new(sample_rate)),
+        "half_time" => Box::new(half_time::HalfTime::new(sample_rate)),
         "comp" => Box::new(comp::Comp::new(sample_rate)),
         "limiter" => Box::new(limiter::Limiter::new(sample_rate)),
         "drive" => Box::new(drive::Drive::new(sample_rate)),
@@ -91,7 +93,7 @@ pub fn create(id: &str, sample_rate: f32) -> Option<Box<dyn Device>> {
 }
 
 /// Built-in effects supported as mixer inserts, sorted by id.
-pub const EFFECTS: [&str; 16] = [
+pub const EFFECTS: [&str; 17] = [
     "algorithmic_reverb",
     "bitcrusher",
     "character_delay",
@@ -101,6 +103,7 @@ pub const EFFECTS: [&str; 16] = [
     "drum_shaper",
     "eq",
     "fattener",
+    "half_time",
     "limiter",
     "lofi_colour",
     "ott",
@@ -146,6 +149,7 @@ fn insert_spec(id: &str) -> Option<InsertSpec> {
         "drum_shaper" => (&drum_shaper::PARAM_IDS, continuous, zero_latency),
         "eq" => (&eq::PARAM_IDS, eq::is_stepped, zero_latency),
         "fattener" => (&fattener::PARAM_IDS, continuous, zero_latency),
+        "half_time" => (&half_time::PARAM_IDS, half_time::is_stepped, zero_latency),
         "limiter" => (&limiter::PARAM_IDS, continuous, limiter::max_latency_frames),
         "lofi_colour" => (&lofi_colour::PARAM_IDS, continuous, zero_latency),
         "ott" => (&ott::PARAM_IDS, continuous, zero_latency),
@@ -187,6 +191,7 @@ fn preset_bank(id: &str) -> Option<(&'static [&'static str], PresetLookup)> {
         "character_delay" => (&character_delay::PRESETS, character_delay::preset),
         "drum_shaper" => (drum_shaper::PRESETS, drum_shaper::preset),
         "fattener" => (&fattener::PRESETS, fattener::preset),
+        "half_time" => (&half_time::PRESETS, half_time::preset),
         "lofi_colour" => (&lofi_colour::PRESETS, lofi_colour::preset),
         "ott" => (&ott::PRESETS, ott::preset),
         "saturation" => (&saturation::PRESETS, saturation::preset),

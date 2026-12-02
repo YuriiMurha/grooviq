@@ -74,6 +74,7 @@ fn assert_payload_bound(id: &str, rate: f32) {
                 | "character_delay"
                 | "delay"
                 | "drive"
+                | "half_time"
                 | "lofi_colour"
                 | "reverb"
                 | "saturation"

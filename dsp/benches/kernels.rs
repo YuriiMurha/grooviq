@@ -230,6 +230,50 @@ fn character_delay<const N: usize>(bencher: Bencher, name: &str) {
     bencher.bench_local(render);
 }
 
+#[divan::bench(consts = [64, 128])]
+fn half_time_block<const N: usize>(bencher: Bencher) {
+    use grooviq_dsp::{HostDomain, HostTransport, half_time::SPEC};
+
+    let mut params = SPEC.map(|s| s.2);
+    params[1] = 0.0; // Quarter-note windows exercise capture and regular seams.
+    let mut device = grooviq_dsp::create_insert("half_time", SR, 0, &params).unwrap();
+    let mut host = HostTransport {
+        domain: HostDomain::Song,
+        frame: 0,
+        frames: N as u32,
+        sample_rate: SR,
+        bpm: 400.0,
+        playing: true,
+        anchor_frame: 0,
+        anchor_tick: 0.0,
+        shift: 0,
+        loop_start: 0,
+        loop_end: 0,
+        stream_generation: 1,
+        discontinuity: 0,
+        changed: false,
+    };
+    let mut input_frame = 0;
+    let mut input = || {
+        let l: [f32; N] =
+            std::array::from_fn(|i| (((input_frame + i) % 97) as f32 / 97.0 - 0.5) * 0.5);
+        let r: [f32; N] =
+            std::array::from_fn(|i| (((input_frame + i) % 73) as f32 / 73.0 - 0.5) * 0.4);
+        input_frame = (input_frame + N) % (97 * 73);
+        (l, r)
+    };
+    let mut render = |(l, r): &mut ([f32; N], [f32; N])| {
+        device.set_transport(&host);
+        device.set_tempo(host.bpm);
+        device.process(black_box(l), black_box(r), None, &[]);
+        host.frame += N as u64;
+    };
+    for _ in 0..(2 * 7200_usize).div_ceil(N) {
+        render(&mut input());
+    }
+    bencher.with_inputs(input).bench_local_refs(render);
+}
+
 // Keep the device continuous, but replace the in-place output with fresh stereo input on
 // every timed call. Input synthesis, setup, preset allocation and warmup are not timed.
 #[divan::bench(args = grooviq_dsp::ott::PRESETS, consts = [64, 128])]
