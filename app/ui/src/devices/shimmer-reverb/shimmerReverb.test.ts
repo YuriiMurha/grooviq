@@ -44,23 +44,24 @@ describe("Shimmer Reverb bank", () => {
 });
 
 describe("Shimmer Reverb model", () => {
-  it("maps the four native routes in order and blends only adjacent routes", () => {
-    expect([0, 1, 2, 3].map(pitch => pitchMode(pitch).routes)).toEqual([
-      [{ label: "Octave up", weight: 1 }],
-      [{ label: "Fifth up", weight: 1 }],
-      [{ label: "Octave down", weight: 1 }],
-      [{ label: "Fifth down", weight: 1 }],
+  it("summarizes the native pitch routes in order with complementary adjacent shares", () => {
+    expect([0, 1, 2, 3].map(pitch => pitchMode(pitch).summary)).toEqual([
+      ["Octave up"],
+      ["Fifth up"],
+      ["Octave down"],
+      ["Fifth down"],
     ]);
     const blended = pitchMode(2.25);
+    expect(blended.options).toEqual(["Octave up", "Fifth up", "Octave down", "Blend", "Fifth down"]);
     expect(blended.values).toEqual([0, 1, 2, null, 3]);
     expect(blended.values[blended.selected]).toBeNull();
-    expect(blended.routes).toEqual([
-      { label: "Octave down", weight: 0.75 },
-      { label: "Fifth down", weight: 0.25 },
-    ]);
-    expect(pitchMode(1.5).routes.map(({ weight }) => weight)).toEqual([0.5, 0.5]);
+    expect(blended.summary).toEqual(["Octave down 75%", "Fifth down 25%"]);
+    expect(pitchMode(1.5).summary).toEqual(["Fifth up 50%", "Octave down 50%"]);
     expect(pitchMode(2.125).summary).toEqual(["Octave down 87.5%", "Fifth down 12.5%"]);
+    // The native f32 lands below the rounding tie.
+    expect(pitchMode(0.0025).summary).toEqual(["Octave up 99.8%", "Fifth up 0.2%"]);
     expect(pitchMode(0.0001).summary).toEqual(["Octave up >99.9%", "Fifth up <0.1%"]);
+    expect(pitchMode(0.9999).summary).toEqual(["Octave up <0.1%", "Fifth up >99.9%"]);
   });
 
   it("models native loop gain at 120 ms and fractional nominal times", () => {

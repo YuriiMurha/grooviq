@@ -13,6 +13,43 @@
 set -eu
 
 app=${APP:-target/release/bundle/macos/Grooviq.app}
+unset GROOVIQ_QA_PRESENT
+refuse_presentation() {
+	echo "QA presentation refused: $1" >&2
+	exit 2
+}
+case ${QA_PRESENT:-0} in
+0) ;;
+1)
+	[ -t 0 ] && [ "${QA_ROLL_HAND_CHECK:-0}" = 1 ] && [ "${QA_AUTOMATION:-0}" = 1 ] &&
+		[ "${GROOVIQ_AUDIO:-}" = null ] ||
+		refuse_presentation 'run make qa-roll-hand-check in a terminal'
+	[ -n "${QA_HOME:-}" ] && [ -d "$QA_HOME" ] ||
+		refuse_presentation 'a private temporary QA_HOME is required'
+	temp_root=$(cd /tmp && pwd -P)
+	[ "$(cd "${TMPDIR:-/tmp}" && pwd -P)" = "$temp_root" ] ||
+		refuse_presentation 'the hand check uses the system temporary directory'
+	case "$QA_HOME" in
+	"$temp_root"/*) ;;
+	*) refuse_presentation 'QA_HOME must be inside the canonical temporary directory' ;;
+	esac
+	[ "$(cd "$QA_HOME" && pwd -P)" = "$QA_HOME" ] &&
+		[ "$(/usr/bin/stat -f '%u %Lp' "$QA_HOME")" = "$(id -u) 700" ] ||
+		refuse_presentation 'QA_HOME must be canonical, owned, and mode 0700'
+	[ -d "$app" ] || refuse_presentation 'the separate QA Roll bundle is missing'
+	app=$(cd "$app" && pwd -P)
+	case "$app/" in
+	*/Applications/*) refuse_presentation 'use a disposable bundle outside Applications' ;;
+	esac
+	identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") ||
+		refuse_presentation 'bundle identifier could not be read'
+	[ "$identifier" = io.github.yuriimurha.grooviq.qa-roll ] ||
+		refuse_presentation 'use the separate QA Roll bundle'
+	export GROOVIQ_QA_PRESENT=1
+	;;
+*) refuse_presentation 'QA_PRESENT must be 0 or 1' ;;
+esac
+
 if [ ! -d "$app" ]; then
 	echo "No $app. Run make build-app first." >&2
 	exit 1
