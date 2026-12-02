@@ -1,5 +1,6 @@
 use super::runtime::{bytes, reserved};
-use super::{InsertId, LatencyPlan, MixerTrackId, PdcDelay, PdcPoint, PrepareError, Tap};
+use super::{InsertId, LatencyPlan, MASTER, MixerTrackId, PdcDelay, PdcPoint, PrepareError, Tap};
+use std::cmp::Ordering;
 use std::num::NonZeroU32;
 
 pub(super) type DelayIndex = Option<NonZeroU32>;
@@ -34,6 +35,14 @@ impl Ring {
 
     pub(super) fn bytes(&self) -> Result<u64, PrepareError> {
         bytes(&self.audio)
+    }
+
+    pub(super) fn frames(&self) -> usize {
+        self.audio.len()
+    }
+
+    pub(super) fn same_storage(&self, old: &Self) -> bool {
+        self.frames() == old.frames() && self.audio.capacity() == old.audio.capacity()
     }
 
     pub(super) fn swap_compatible(&mut self, old: &mut Self) -> bool {
@@ -169,6 +178,50 @@ impl DelayBank {
                     key == prior
                         && self.rings[index].audio.capacity() == old.rings[other].audio.capacity()
                 })
+    }
+
+    /// Only audible Master rings may appear, disappear or change length. Equal lengths
+    /// must keep the entire interval and allocation so their exchange can be shared.
+    pub(super) fn terminal_histories(&self, old: &Self, new_end: u64, old_end: u64) -> bool {
+        let master_audible = |key: Key, end| {
+            matches!(key.point, PdcPoint::Audible { track: MASTER, .. })
+                && key.start + key.frames as u64 == end
+        };
+        let mut next = self.keys.iter().peekable();
+        let mut prior = old.keys.iter().peekable();
+        loop {
+            match (next.peek(), prior.peek()) {
+                (Some(&&(key, index)), Some(&&(before, previous))) => {
+                    match key.point.cmp(&before.point) {
+                        Ordering::Less if master_audible(key, new_end) => {
+                            next.next();
+                        }
+                        Ordering::Greater if master_audible(before, old_end) => {
+                            prior.next();
+                        }
+                        Ordering::Equal => {
+                            let compatible = if key.frames == before.frames {
+                                key == before
+                                    && self.rings[index].same_storage(&old.rings[previous])
+                            } else {
+                                master_audible(key, new_end)
+                                    && master_audible(before, old_end)
+                                    && key.from == before.from
+                            };
+                            if !compatible {
+                                return false;
+                            }
+                            next.next();
+                            prior.next();
+                        }
+                        _ => return false,
+                    }
+                }
+                (Some(_), None) => return next.all(|&(key, _)| master_audible(key, new_end)),
+                (None, Some(_)) => return prior.all(|&(key, _)| master_audible(key, old_end)),
+                (None, None) => return true,
+            }
+        }
     }
 
     pub(super) fn transfer_from(&mut self, old: &mut Self) {
