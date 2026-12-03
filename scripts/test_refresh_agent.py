@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from refresh_install import place
 
 MODULE = Path(__file__).with_name('refresh_agent.py')
@@ -313,8 +313,8 @@ class AgentTests(unittest.TestCase):
         return result, receipt
 
     @staticmethod
-    def disconnected_fetch(args):
-        raise subprocess.CalledProcessError(128, args, stderr=(
+    def disconnected_fetch(args, returncode=128):
+        raise subprocess.CalledProcessError(returncode, args, stderr=(
             "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
             'Could not resolve host: github.com\n'))
 
@@ -340,6 +340,61 @@ class AgentTests(unittest.TestCase):
                 f"but expected {self.installed}\n"))
 
         self.assert_installer_fetch_allows_next_tick(lock, 'ref lock')
+
+    def assert_installer_fetch_classification(self, diagnostic, reason):
+        failure = subprocess.CalledProcessError(128, ('git', 'fetch'), stderr=diagnostic)
+        git = Mock(side_effect=failure)
+        with self.assertRaises((m.InstallerFetchDeferred, subprocess.CalledProcessError)) as caught:
+            m.fetch_main(git, before_install=True)
+        git.assert_called_once()
+        self.assertEqual(git.call_args.args[0], 'fetch')
+        if reason:
+            self.assertIsInstance(caught.exception, m.InstallerFetchDeferred)
+            self.assertIn(reason, str(caught.exception))
+        else:
+            self.assertIs(caught.exception, failure)
+
+    def test_installer_fetch_classifier_accepts_confirmed_diagnostics(self):
+        https = "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
+        lock = "error: cannot lock ref 'refs/remotes/origin/main': "
+        for label, diagnostic, reason in (
+            ('HTTPS DNS', https + 'Could not resolve host: github.com', 'transport'),
+            ('HTTPS connect', https + 'Failed to connect to github.com port 443: Could not connect to server',
+             'transport'),
+            ('HTTPS 5xx', https + 'The requested URL returned error: 503', 'transport'),
+            ('SSH timeout', 'ssh: connect to host github.com port 22: Connection timed out', 'transport'),
+            ('SSH refused', 'ssh: connect to host github.com port 22: Connection refused', 'transport'),
+            ('SSH no route', 'ssh: connect to host github.com port 22: No route to host\r\n', 'transport'),
+            ('SSH DNS', 'ssh: Could not resolve hostname github.com: Name or service not known', 'transport'),
+            ('ref advanced', lock + f'is at {self.latest} but expected {self.installed}', 'ref lock'),
+            ('lock exists', lock + "Unable to create '/fixture/.git/refs/remotes/origin/main.lock': File exists.",
+             'ref lock'),
+        ):
+            with self.subTest(label=label):
+                self.assert_installer_fetch_classification(diagnostic, reason)
+
+    def test_installer_fetch_classifier_rejects_lookalikes(self):
+        https = "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
+        lock = "error: cannot lock ref 'refs/remotes/origin/main': "
+        for label, diagnostic in (
+            ('TLS certificate', https + 'SSL certificate problem: unable to get local issuer certificate'),
+            ('HTTP 4xx', https + 'The requested URL returned error: 403'),
+            ('wrong URL', https.replace('YuriiMurha', 'other') + 'Could not resolve host: github.com'),
+            ('remote output', 'remote: ' + https + 'Could not resolve host: github.com'),
+            ('wrong ref', lock.replace('/main', '/other') + f'is at {self.latest} but expected {self.installed}'),
+            ('ref permission',
+             lock + "Unable to create '/fixture/.git/refs/remotes/origin/main.lock': Permission denied."),
+            ('SSH permission', 'git@github.com: Permission denied (publickey).'),
+        ):
+            with self.subTest(label=label):
+                self.assert_installer_fetch_classification(diagnostic, None)
+
+    def test_signalled_installer_fetch_preserves_protection(self):
+        self.expect_second_fetch_fault(lambda args: self.disconnected_fetch(args, -9), 'failed protected')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+        self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertEqual(self.installer_fetch_timeouts, [30])
 
     def test_installer_fetch_timeout_preserves_protection(self):
         def timeout(args):
