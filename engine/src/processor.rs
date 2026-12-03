@@ -86,6 +86,26 @@ struct WorkerMute {
     route: (u64, u64, u64),
 }
 
+/// The recording clock of the FIFO tail held behind an actual pre-install fade.
+struct FadeRecordingHold {
+    floor: u64,
+    resumes_at: Option<u64>,
+}
+
+impl FadeRecordingHold {
+    fn note_at(&mut self, posted: u64, due: u64, played: u64) -> u64 {
+        // Keep the normal timestamps for notes posted on or after the release block.
+        if self.resumes_at.is_some_and(|at| posted < at) {
+            // The ordinary queue cannot play a note before it is due or before an
+            // earlier note. Keep that ordering even when playback bunches the notes.
+            self.floor = self.floor.max(posted).max(due).min(played);
+            self.floor
+        } else {
+            played
+        }
+    }
+}
+
 /// Renders audio on the audio thread. Created by [`crate::engine`].
 pub struct AudioProcessor {
     commands: Consumer<Msg>,
@@ -115,6 +135,7 @@ pub struct AudioProcessor {
     transport: TransportClock,
     applied_seek_id: u64,
     recorder: Recorder,
+    fade_recording_hold: Option<FadeRecordingHold>,
     metronome: Metronome,
     successful_blocks: u32,
     held_worker_frames: usize,
@@ -170,6 +191,7 @@ impl AudioProcessor {
             transport,
             applied_seek_id: 0,
             recorder: Recorder::new(recorded),
+            fade_recording_hold: None,
             metronome: Metronome::new(sample_rate, time_signature),
             successful_blocks: 0,
             held_worker_frames: 0,
@@ -303,6 +325,7 @@ impl AudioProcessor {
     /// Allocates, and the caller requeues or frees the messages on its thread.
     pub(crate) fn take_queued(&mut self) -> Vec<Msg> {
         self.graph.cancel_pending_main_fade();
+        self.fade_recording_hold = None;
         let mut queued = Vec::with_capacity(self.commands.slots());
         while let Ok(msg) = self.commands.pop() {
             queued.push(msg);
@@ -529,6 +552,7 @@ impl AudioProcessor {
     fn drain_commands(&mut self, start: u64, end: u64, detached: bool) -> usize {
         if detached {
             self.graph.cancel_pending_main_fade();
+            self.fade_recording_hold = None;
         }
         // First: no event recorded in this block may go ahead of a waiting barrier.
         self.recorder.flush_mark();
@@ -537,6 +561,7 @@ impl AudioProcessor {
         // Bounded: a producer that keeps pushing cannot hold the audio thread here.
         for _ in 0..if detached { 1 } else { QUEUE_CAPACITY } {
             let Ok(next) = self.commands.peek() else {
+                self.fade_recording_hold = None;
                 break;
             };
             let wait = match next {
@@ -588,6 +613,16 @@ impl AudioProcessor {
                 };
                 if let Some(install) = mix {
                     if self.graph.wait_for_main_fade(install, start) {
+                        if self
+                            .fade_recording_hold
+                            .as_ref()
+                            .is_none_or(|hold| hold.resumes_at.is_some())
+                        {
+                            self.fade_recording_hold = Some(FadeRecordingHold {
+                                floor: start + u64::from(last_offset),
+                                resumes_at: None,
+                            });
+                        }
                         break;
                     }
                 } else {
@@ -597,6 +632,13 @@ impl AudioProcessor {
             let Ok(msg) = self.commands.pop() else {
                 break;
             };
+            if let Some(hold) = &mut self.fade_recording_hold {
+                hold.resumes_at.get_or_insert(start);
+                if let Msg::Command { due, .. } = &msg {
+                    // A timed command also keeps later notes out of earlier blocks.
+                    hold.floor = hold.floor.max(*due / BLOCK as u64 * BLOCK as u64);
+                }
+            }
             // Exhaustion supersedes starts accepted before its transaction. A later
             // explicit start stays queued because settlement stops at RecoveryStop.
             if detached
@@ -764,6 +806,7 @@ impl AudioProcessor {
                 }
                 Msg::Command {
                     due,
+                    posted,
                     cmd,
                     mode_changed,
                     seek_id,
@@ -775,8 +818,12 @@ impl AudioProcessor {
                         id,
                     } => {
                         if !self.faulted && !detached {
+                            let offset = offset(due);
+                            if let Some(hold) = &mut self.fade_recording_hold {
+                                hold.note_at(posted, due, start + u64::from(offset));
+                            }
                             self.events[count] = NoteEvent {
-                                offset: offset(due),
+                                offset,
                                 key,
                                 velocity,
                                 on,
@@ -804,8 +851,12 @@ impl AudioProcessor {
                             };
                             // A note-on a full channel drops is never heard, and its note-off,
                             // naming a note the instrument never started, ends nothing.
+                            let played = start + u64::from(event.offset);
+                            let at = self
+                                .fade_recording_hold
+                                .as_mut()
+                                .map_or(played, |hold| hold.note_at(posted, due, played));
                             if self.graph.channel_note(channel, event) {
-                                let at = start + u64::from(event.offset);
                                 let note = (channel, key, velocity, on, id);
                                 if self.graph.playback_mode == crate::PlaybackMode::Pattern {
                                     self.recorder.note(&self.transport, at, &self.live, note);
@@ -1142,6 +1193,7 @@ impl AudioProcessor {
     }
 
     fn fault(&mut self) {
+        self.fade_recording_hold = None;
         if let Some(mute) = &mut self.worker_mute {
             if mute
                 .fade_at
@@ -1386,6 +1438,7 @@ mod tests {
     fn cmd(cmd: Command) -> Msg {
         Msg::Command {
             due: 0,
+            posted: 0,
             cmd,
             mode_changed: matches!(cmd, Command::SetPlaybackMode { .. }),
             seek_id: None,
@@ -2973,6 +3026,260 @@ mod tests {
         (MixSetup::Routed(dry), MixSetup::Routed(wet))
     }
 
+    fn record_during_compensated_edit(
+        fades: bool,
+        (on_after_edit, off_after_edit): (u64, u64),
+        on_offset: u64,
+        (initial_bpm, queued_bpm): (f32, Option<f32>),
+    ) -> Vec<crate::RecordEvent> {
+        use crate::mixer::{MixSetup, MixerTrackId, Source, SourceId, TrackGain};
+        use crate::{
+            ChannelId, ChannelMix, ChannelSetup, EngineConfig, EngineState, NoteId, SampleBuf,
+            engine_with,
+        };
+        use grooviq_dsp::sampler::{PARAM_IDS, SPEC};
+
+        const EDIT: u64 = 3200;
+        const FADE_INSTALL: u64 = 256;
+        const TEMPO_POST: u64 = 64;
+        const MASTER_LATENCY: u64 = 142;
+        let note = |on| Command::ChannelNote {
+            channel: ChannelId(1),
+            key: 60,
+            velocity: 1.0,
+            on,
+            id: NoteId(42),
+        };
+        let (MixSetup::Routed(mut old), MixSetup::Routed(mut new)) = compensated_duck_pair() else {
+            unreachable!();
+        };
+        for mix in [&mut old, &mut new] {
+            // The note follows the parallel path fixing Master arrival, not the ducked feed.
+            mix.mixer.sources.push(Source {
+                id: SourceId::Channel(1),
+                destination: MixerTrackId(2),
+            });
+        }
+        if !fades {
+            // Explicit unity on the silent edited feed makes this an ordinary install,
+            // while keeping the same device graph, note routing and Master arrival.
+            new.gains.push(TrackGain {
+                track: MixerTrackId(1),
+                left: 1.0,
+                right: 1.0,
+            });
+        }
+        let mut params: Vec<_> = SPEC.iter().map(|(_, _, default)| *default).collect();
+        for (id, value) in [("one_shot", 0.0), ("declick", 0.0), ("release", 1.0)] {
+            params[PARAM_IDS.iter().position(|name| *name == id).unwrap()] = value;
+        }
+        let sample = std::sync::Arc::new(SampleBuf {
+            rate: SR,
+            l: vec![0.125; 4096],
+            r: vec![0.125; 4096],
+        });
+        let (mut control, mut processor) = engine_with(
+            EngineConfig { sample_rate: SR },
+            EngineState {
+                bpm: initial_bpm,
+                channels: vec![ChannelSetup::sampler(
+                    ChannelId(1),
+                    Some(sample),
+                    params,
+                    ChannelMix::default(),
+                )],
+                mix: MixSetup::Routed(old),
+                ..EngineState::default()
+            },
+        );
+        assert_eq!(processor.graph.mix_revision(), 0);
+        assert_eq!(processor.live.output_latency_frames(), 0);
+        let master_latency = |processor: &AudioProcessor| {
+            processor
+                .graph
+                .mixer_kernel()
+                .and_then(|kernel| kernel.master_latency_frames())
+        };
+        assert_eq!(master_latency(&processor), Some(MASTER_LATENCY));
+        control.send(Command::SetRecording { on: true }).unwrap();
+        control.send(Command::Play).unwrap();
+        let expected_install = if fades { FADE_INSTALL } else { 0 };
+        let expected_on = on_after_edit.max(expected_install);
+        let expected_off = off_after_edit.max(expected_install);
+        let mut recorded = Vec::new();
+        let mut install = None;
+        let mut tempo_installed = None;
+        let mut on_processed_at = None;
+        let mut off_processed_at = None;
+        let mut first_pcm = None;
+        let mut revision = None;
+        for block in (0..EDIT + 512).step_by(BLOCK) {
+            assert_eq!(processor.clock, block);
+            if block == EDIT {
+                revision = Some(control.set_mix(MixSetup::Routed(new.clone())).unwrap());
+            }
+            if block == EDIT + TEMPO_POST
+                && let Some(bpm) = queued_bpm
+            {
+                control.send(Command::SetTempo { bpm }).unwrap();
+            }
+            if block == EDIT + on_after_edit {
+                assert_eq!(processor.graph.has_pending_main_fade(), fades);
+                if on_offset == 0 {
+                    control.send(note(true)).unwrap();
+                } else {
+                    control.send_at(block + on_offset, note(true)).unwrap();
+                }
+            }
+            if block == EDIT + off_after_edit {
+                assert_eq!(
+                    processor.graph.has_pending_main_fade(),
+                    fades && off_after_edit <= FADE_INSTALL,
+                );
+                control.send(note(false)).unwrap();
+            }
+            let mut audio = [0.0; BLOCK * 2];
+            rtsan_standalone::realtime_enter();
+            processor.process(&mut audio, 2);
+            rtsan_standalone::realtime_exit();
+            if install.is_none() && revision == Some(processor.graph.mix_revision()) {
+                install = Some(block - EDIT);
+            }
+            if tempo_installed.is_none() && queued_bpm == Some(processor.transport.bpm()) {
+                tempo_installed = Some(block - EDIT);
+            }
+            control.free_trash();
+            let previous = recorded.len();
+            control.take_recorded(&mut recorded);
+            for event in &recorded[previous..] {
+                match event {
+                    crate::RecordEvent::Note { on: true, .. } => {
+                        assert!(on_processed_at.replace(block - EDIT).is_none());
+                    }
+                    crate::RecordEvent::Note { on: false, .. } => {
+                        assert!(off_processed_at.replace(block - EDIT).is_none());
+                    }
+                    _ => panic!("unexpected event {event:?}"),
+                }
+            }
+            if first_pcm.is_none() {
+                first_pcm = audio
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .position(|pair| pair.iter().any(|sample| sample.abs() > 0.00001))
+                    .map(|offset| block + offset as u64 - EDIT);
+            }
+        }
+        assert_eq!(install, Some(expected_install));
+        assert_eq!(
+            tempo_installed,
+            queued_bpm.map(|_| TEMPO_POST.max(expected_install)),
+        );
+        assert_eq!(on_processed_at, Some(expected_on));
+        assert_eq!(off_processed_at, Some(expected_off));
+        let audible_on = expected_on.max(on_after_edit + on_offset);
+        assert_eq!(first_pcm, Some(audible_on + MASTER_LATENCY));
+        assert_eq!(master_latency(&processor), Some(MASTER_LATENCY));
+        assert_eq!(control.live().faults, 0);
+        assert_eq!(control.record_dropped(), 0);
+        recorded
+    }
+
+    fn assert_recorded_pair(recorded: &[crate::RecordEvent], (on_tick, off_tick): (u64, u64)) {
+        use crate::{ChannelId, NoteId, RecordEvent};
+
+        let [
+            RecordEvent::Note { tick: on, .. },
+            RecordEvent::Note { tick: off, .. },
+        ] = recorded
+        else {
+            panic!("expected two recorded note edges, got {recorded:?}");
+        };
+        assert!(
+            on <= off,
+            "recorded tick {off} precedes the note-on tick {on}",
+        );
+        assert!(
+            on < off || on_tick == off_tick,
+            "tap collapsed from expected ticks {on_tick}/{off_tick} to {on}/{off}",
+        );
+        let event = |on, tick| RecordEvent::Note {
+            channel: ChannelId(1),
+            key: 60,
+            velocity: 1.0,
+            on,
+            tick,
+            position: tick as u32,
+            take: 1,
+            id: NoteId(42),
+        };
+        assert_eq!(recorded, [event(true, on_tick), event(false, off_tick)]);
+    }
+
+    fn assert_fade_records_ordinary_ticks(posted: (u64, u64), ticks: (u64, u64), on_offset: u64) {
+        let ordinary = record_during_compensated_edit(false, posted, on_offset, (120.0, None));
+        let faded = record_during_compensated_edit(true, posted, on_offset, (120.0, None));
+        assert_recorded_pair(&ordinary, ticks);
+        assert_recorded_pair(&faded, ticks);
+        assert_eq!(faded, ordinary);
+    }
+
+    #[test]
+    fn fade_records_held_ons_and_offs_posted_after_install() {
+        for (on, tick) in [(64, 130), (128, 133), (192, 135)] {
+            assert_fade_records_ordinary_ticks((on, 384), (tick, 143), 0);
+        }
+    }
+
+    #[test]
+    fn fade_records_both_edges_of_a_held_tap() {
+        assert_fade_records_ordinary_ticks((64, 128), (130, 133), 0);
+    }
+
+    #[test]
+    fn fade_records_tap_crossing_install_boundary() {
+        assert_fade_records_ordinary_ticks((192, 256), (135, 138), 0);
+    }
+
+    #[test]
+    fn fade_records_with_ordinary_due_frame_and_fifo_clamps() {
+        // The untimed off reaches the FIFO behind an on scheduled 36 frames into
+        // the block. The ordinary callback clamps both edges to that later offset.
+        assert_fade_records_ordinary_ticks((64, 64), (132, 132), 36);
+    }
+
+    #[test]
+    fn fade_records_through_the_tempo_that_actually_played() {
+        for (next_bpm, posted, ordinary, faded) in [
+            // Both edges were posted before the delayed tempo change took effect.
+            (60.0, (128, 192), (131, 133), (133, 135)),
+            // The off arrives after install. Applying the hypothetical early tempo
+            // to just the held on would put it at 147, after the actual off at 146.
+            (400.0, (192, 320), (147, 164), (135, 146)),
+        ] {
+            let tempo = (120.0, Some(next_bpm));
+            assert_recorded_pair(
+                &record_during_compensated_edit(false, posted, 0, tempo),
+                ordinary,
+            );
+            assert_recorded_pair(
+                &record_during_compensated_edit(true, posted, 0, tempo),
+                faded,
+            );
+        }
+    }
+
+    #[test]
+    fn fade_records_equal_ticks_when_distinct_frames_share_a_tick() {
+        // At 20 BPM one tick spans 150 frames. Both frame 3328 and frame 3392
+        // are in tick 22 even though the edges were posted a block apart.
+        for fades in [false, true] {
+            let events = record_during_compensated_edit(fades, (128, 192), 0, (20.0, None));
+            assert_recorded_pair(&events, (22, 22));
+        }
+    }
+
     fn compensated_install(
         old: &crate::mixer::MixSetup,
         new: &crate::mixer::MixSetup,
@@ -3534,6 +3841,7 @@ mod tests {
         let t = sources(0, 0, vec![ChannelId(5)], vec![6]);
         let note = |channel| Msg::Command {
             due: 0,
+            posted: 0,
             cmd: Command::ChannelNote {
                 channel: ChannelId(channel),
                 key: 60,
@@ -3579,6 +3887,7 @@ mod tests {
                 commands
                     .push(Msg::Command {
                         due: 0,
+                        posted: 0,
                         cmd: Command::Seek { tick: 100 },
                         mode_changed: false,
                         seek_id: std::num::NonZeroU64::new(1),
