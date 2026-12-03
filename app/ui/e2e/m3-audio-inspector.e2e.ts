@@ -62,6 +62,72 @@ async function openInspector(app: Page) {
 
 const slider = (inspector: Locator, name: string) => inspector.getByRole("slider", { name, exact: true });
 
+test("keeps the desktop Playlist steady during a cancellable import with the audio inspector open", async ({ app, mock }, info) => {
+  await app.setViewportSize({ width: 1280, height: 800 });
+  const { playlist, canvas, inspector } = await openInspector(app);
+  const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const selectedClip = "Selected playlist clip: Break · Track 1 · 960 ticks";
+  const footer = playlist.locator(".playlist-status");
+  const status = footer.getByRole("status");
+  const cancel = footer.getByRole("button", { name: "Cancel audio import" });
+  const gain = slider(inspector, "Gain");
+  await expect(inspector).toHaveAttribute("aria-disabled", "false");
+  await expect(canvas).toBeInViewport({ ratio: 0.99 });
+  await expect.poll(async () => (await mock.calls("plugin:event|listen")).filter(({ args }) =>
+    args.event === "tauri://drag-leave").length).toBe(2);
+  await app.evaluate(async () => { await document.fonts.ready; });
+  const point = await canvas.boundingBox();
+  if (!point) throw new Error("Missing Playlist canvas");
+  const capture = async (phase: string) => {
+    const geometry = await app.evaluate(async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return Object.fromEntries([
+        ".playlist-status", ".playlist", ".playlist-scroll", ".playlist-selection", ".playlist-audio-inspector",
+        ".workspace-viewport", ".rack",
+      ].map(selector => {
+        const element = document.querySelector(selector);
+        if (!element) throw new Error(`Missing layout element: ${selector}`);
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return [selector, { x, y, width, height }];
+      }));
+    });
+    await info.attach(`${phase} geometry`, { body: JSON.stringify(geometry), contentType: "application/json" });
+    await app.screenshot({ path: info.outputPath(`${phase}.png`), scale: "css" });
+    return geometry;
+  };
+  const ready = await capture("ready");
+  const before = await arrangement(app);
+  const incoming = "/qa/audio/Generated silence.wav";
+  const bytes = generatedWav({ rate: 8000, samples: Array<number>(800).fill(0) });
+  await mock.holdAudio(incoming);
+  try {
+    await mock.dropAudio(incoming, { x: point.x + 150, y: point.y + 32 }, bytes);
+    await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+    await expect(playlist).toHaveAttribute("aria-busy", "true");
+    await expect(inspector).toBeInViewport({ ratio: 0.99 });
+    await expect(inspector).toHaveAttribute("aria-disabled", "true");
+    await expect(selection).toHaveAccessibleName(selectedClip);
+    await expect(gain).toBeInViewport({ ratio: 0.99 });
+    await expect(status).toBeInViewport({ ratio: 0.99 });
+    await expect(cancel).toBeInViewport({ ratio: 0.99 });
+    const held = await capture("held");
+    expect.soft(held, "the inspector and workspace stay in place while Cancel is visible").toEqual(ready);
+    await cancel.click();
+    await expect(cancel).toBeDisabled();
+  } finally {
+    await mock.releaseAudio(incoming);
+  }
+  await expect(playlist).toHaveAttribute("aria-busy", "false");
+  await expect(cancel).toHaveCount(0);
+  await expect(playlist.getByRole("alert")).toHaveCount(0);
+  await expect(inspector).toHaveAttribute("aria-disabled", "false");
+  await expect(selection).toHaveAccessibleName(selectedClip);
+  await expect(selection).toBeEnabled();
+  await inspector.getByRole("button", { name: "Reverse", exact: true }).click({ trial: true });
+  expect(await arrangement(app)).toEqual(before);
+  expect(await capture("cancelled")).toEqual(ready);
+});
+
 test.describe("audio inspector with 128 tracks", () => {
   const tracks = Array.from({ length: 128 }, (_, row) => ({
     id: row + 100, name: `Track ${row + 1}`, color: 1, mute: false,
