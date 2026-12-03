@@ -1046,6 +1046,7 @@ impl PreparedMixer {
                     detector: (d0, to_u32(detector.len())?),
                     delay,
                     latency,
+                    missed_input: 0,
                     stage_arrival,
                     clock_index: 0,
                     stage_clock: Default::default(),
@@ -2228,6 +2229,7 @@ impl PreparedMixer {
                 let slot = &mut self.inserts[a];
                 let prior = &mut old.inserts[b];
                 std::mem::swap(&mut slot.device, &mut prior.device);
+                std::mem::swap(&mut slot.missed_input, &mut prior.missed_input);
                 // Zero-age survivors keep the source clock, including any pending
                 // reset from an earlier edit. The exact overlap binds also prove age.
                 if slot.stage_arrival == prior.stage_arrival
@@ -2247,7 +2249,10 @@ impl PreparedMixer {
                 if let Some((a, _)) = slots
                     && id == target
                 {
-                    self.inserts[a].device.set_param(index, value);
+                    let slot = &mut self.inserts[a];
+                    // Finish any omitted input using the parameter bank from before this edit.
+                    slot.advance_missed_input();
+                    slot.device.set_param(index, value);
                 }
             }
         }

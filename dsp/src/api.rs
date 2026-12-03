@@ -187,6 +187,10 @@ pub trait Device: Send {
     /// Facts for the immediately following actual process span; default preserves old kernels.
     fn set_transport(&mut self, _transport: &HostTransport) {}
 
+    /// Advances a history through input omitted by the live mixer before the next span.
+    /// Called only by its current render owner. Devices without gap recovery keep their state.
+    fn advance_input_gap(&mut self, _frames: u64) {}
+
     /// Sets a parameter by its `index` in the device's `SPEC` table, in real units (min..max).
     fn set_param(&mut self, index: u32, value: f32);
 

@@ -67,5 +67,9 @@ required-features = ["test-hooks"]
 name = "note_identity"
 required-features = ["test-hooks"]
 
+[[test]]
+name = "pool_delay_dropout"
+required-features = ["test-hooks"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }

@@ -191,13 +191,13 @@ impl Graph {
         self.worker.as_ref().map(|worker| worker.workgroup_status())
     }
 
-    pub(crate) fn recover_workers(&mut self) {
+    pub(crate) fn recover_workers(&mut self, resume_frame: u64) {
         if self.worker_holds_mix() {
             self.worker_panicked = self
                 .worker
                 .as_mut()
                 .unwrap()
-                .recover(self.mix.as_mut().unwrap());
+                .recover(self.mix.as_mut().unwrap(), resume_frame);
         }
     }
 

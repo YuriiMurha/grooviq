@@ -32,3 +32,21 @@ fn legacy_delay_controls_and_processing_are_realtime_safe() {
     });
     assert!(finite);
 }
+
+#[test]
+fn delay_input_gap_advance_and_clear_are_realtime_safe() {
+    let mut delay = Delay::new(8_000.0);
+    delay.set_param(0, 0.0);
+    delay.set_param(2, 8.0);
+    delay.set_param(3, 0.35);
+    let mut left = [0.25; MAX_BLOCK];
+    let mut right = [-0.125; MAX_BLOCK];
+    super::realtime(|| {
+        delay.process(&mut left, &mut right, None, &[]);
+        delay.advance_input_gap(64);
+        delay.process(&mut left, &mut right, None, &[]);
+        delay.advance_input_gap(u64::MAX);
+        delay.process(&mut left, &mut right, None, &[]);
+    });
+    assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+}

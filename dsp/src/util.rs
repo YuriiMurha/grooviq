@@ -342,6 +342,20 @@ impl DelayLine {
     pub fn max_delay(&self) -> usize {
         self.buf.len() - Self::INTERPOLATION_MARGIN
     }
+
+    pub(crate) fn retained_frames(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub(crate) fn taper_recent_to_zero(&mut self, frames: usize, valid: usize) {
+        let frames = frames.min(self.buf.len());
+        let ramp = frames.saturating_sub(1).max(1) as f32;
+        for offset in 0..frames.min(valid) {
+            let index = self.read_index(offset);
+            self.buf[index] = flush(self.buf[index] * (offset as f32 / ramp));
+        }
+    }
+
     #[inline(always)]
     pub fn push(&mut self, x: f32) {
         self.pos += 1;
@@ -388,17 +402,40 @@ impl DelayLine {
     /// requested frame. Uses Hermite at offsets of one frame or more and linear below that.
     #[inline(always)]
     pub fn read_frac(&self, d: f32) -> f32 {
+        self.interpolate(d, |offset| self.read_int(offset))
+    }
+
+    #[inline]
+    pub(crate) fn read_frac_valid(&self, d: f32, valid: usize) -> f32 {
+        if Self::oldest_frac_offset(d) < valid {
+            return self.read_frac(d);
+        }
+        self.interpolate(d, |offset| {
+            if offset < valid {
+                self.read_int(offset)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    pub(crate) fn oldest_frac_offset(d: f32) -> usize {
+        if d < 1.0 { 1 } else { d as usize + 2 }
+    }
+
+    #[inline(always)]
+    fn interpolate(&self, d: f32, read: impl Fn(usize) -> f32) -> f32 {
         let max = self.max_delay() as f32 - 1.0;
         debug_assert!(d <= max, "fractional delay {d} exceeds {max}");
         let d = d.clamp(0.0, max);
         let i = d as usize;
         let t = d - i as f32;
-        let x0 = self.read_int(i);
-        let x1 = self.read_int(i + 1);
+        let x0 = read(i);
+        let x1 = read(i + 1);
         if i == 0 {
             return x0 + (x1 - x0) * t;
         }
-        hermite(self.read_int(i - 1), x0, x1, self.read_int(i + 2), t)
+        hermite(read(i - 1), x0, x1, read(i + 2), t)
     }
     pub fn clear(&mut self) {
         self.buf.fill(0.0);

@@ -1452,8 +1452,8 @@ mod tests {
         };
         let (peak, payload, _) = preparation_bound(&mix, 48_000.0, 0).unwrap();
         let (higher, higher_payload, _) = preparation_bound(&mix, 96_000.0, 0).unwrap();
-        assert_eq!(payload, 2_304_424);
-        assert_eq!(higher_payload, 4_608_424);
+        assert_eq!(payload, 2_304_456);
+        assert_eq!(higher_payload, 4_608_456);
         assert_eq!(higher - peak, 2_304_000);
 
         let mut memory = MixerMemory::default();

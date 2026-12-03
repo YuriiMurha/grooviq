@@ -736,7 +736,7 @@ fn a_held_claim_owns_its_epoch_and_recovery_waits_for_real_input() {
     history.record(recovered);
     HOLD.store(false, Ordering::Release);
     wait_until(|| {
-        assert!(!runner.recover(&mut mix));
+        assert!(!runner.recover(&mut mix, recovered.frame));
         mix.kernel.available()
     });
     let pre_recovery = heard.lock().unwrap().clone();
