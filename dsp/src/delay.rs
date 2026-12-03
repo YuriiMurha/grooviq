@@ -308,6 +308,12 @@ impl Delay {
         self.st_hi = [Biquad::default(); 2];
     }
 
+    fn invalidate_for_wet_refill(&mut self) {
+        self.invalidate_history();
+        // Feedback and later tap changes can read this edge after the wet fade-in.
+        self.gap_fade_remaining = self.gap_fade_frames;
+    }
+
     fn begin_wet_recovery(&mut self) {
         self.gap_fade_remaining = 0;
         self.gap_feedback_remaining = 0;
@@ -318,7 +324,7 @@ impl Delay {
             }
             WetRecovery::FadeOut { .. } => return,
             WetRecovery::Filling => {
-                self.invalidate_history();
+                self.invalidate_for_wet_refill();
                 return;
             }
         };
@@ -438,7 +444,8 @@ impl Delay {
             let fl = self.st_hi[0].run(&self.c_hi, self.st_lo[0].run(&self.c_lo, dl as f64)) as f32;
             let fr = self.st_hi[1].run(&self.c_hi, self.st_lo[1].run(&self.c_lo, dr as f64)) as f32;
             let mut fb = self.fb.next();
-            let (input_l, input_r) = if TAPER {
+            // A refill can start inside a span that entered with no taper.
+            let (input_l, input_r) = if TAPER || (RECOVER && self.gap_fade_remaining != 0) {
                 let gain = gap_gain(self.gap_fade_frames, &mut self.gap_fade_remaining);
                 fb *= gap_gain(self.gap_fade_frames, &mut self.gap_feedback_remaining);
                 (xl * gain, xr * gain)
@@ -454,7 +461,7 @@ impl Delay {
             self.buf[1].push(flush(soft_limit(wr)));
             if RECOVER {
                 if invalidate {
-                    self.invalidate_history();
+                    self.invalidate_for_wet_refill();
                 } else {
                     self.valid_history =
                         (self.valid_history + 1).min(self.buf[0].retained_frames());
@@ -546,6 +553,7 @@ mod tests {
         let mut recovered = create();
         let mut normal = create();
         let mut fresh = create();
+        fresh.set_param(7, 1.0);
         let old = [[0.35; 128], [-0.25; 128]];
         render(&mut normal, old);
         render(&mut recovered, old);
@@ -567,17 +575,50 @@ mod tests {
         assert_eq!(recovered.buf[0].read_int(80), 0.35);
         assert_eq!(recovered.buf[1].read_int(80), -0.25);
         let after = render(&mut recovered, input.map(|sample| [sample; 128]));
-        let fresh = render(&mut fresh, input.map(|sample| [sample; 128]));
+        let fresh = render(
+            &mut fresh,
+            input.map(|sample| std::array::from_fn(|i| sample * (i.min(39) as f32 / 39.0))),
+        );
+        let wet_mix = libm::sinf(std::f32::consts::FRAC_PI_4);
         let ready = 66; // 64 delayed frames and two older interpolation neighbors.
         for (i, output) in after.into_iter().enumerate() {
             let gain = i.saturating_sub(ready).min(39) as f32 / 39.0;
             for (ch, sample) in output.into_iter().enumerate() {
-                let expected = dry[ch] + (fresh[i][ch] - dry[ch]) * gain;
+                let expected = dry[ch] + fresh[i][ch] * (wet_mix * gain);
                 assert!(
                     (sample - expected).abs() < 1e-6,
                     "refill/fade-in frame {i}, channel {ch}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_longer_tap_reads_the_tapered_start_of_refilled_history() {
+        let mut delay = Delay::new(8_000.0);
+        for (index, value) in [(0, 0.0), (2, 8.0), (3, 0.0), (4, 0.0), (5, 20.0), (7, 1.0)] {
+            delay.set_param(index, value);
+        }
+        delay.process(&mut [0.25; 128], &mut [-0.125; 128], None, &[]);
+        delay.advance_input_gap(MAX_GAP_ADVANCE + 1);
+        // The 40-frame fade ends inside this span. The next 160 frames refill the short tap.
+        delay.process(&mut [0.25; 200], &mut [-0.125; 200], None, &[]);
+        delay.set_param(2, 100.0);
+        let (mut left, mut right) = ([0.25; 704], [-0.125; 704]);
+        delay.process(&mut left, &mut right, None, &[]);
+
+        // The crossfade has finished before the 800-frame tap reaches the new history.
+        let onset = 800 - 160;
+        for pcm in [&left, &right] {
+            assert!(
+                pcm[onset + 40].abs() > 0.05,
+                "refilled history must be audible"
+            );
+            let step = pcm[onset - 4..onset + 40]
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(step < 0.01, "refill onset step: {step} FS");
         }
     }
 

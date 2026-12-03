@@ -412,6 +412,10 @@ fn a_gap_over_the_cap_refills_the_wet_path_with_the_dry_path_intact() {
         (ready + fade..ready + fade + BLOCK).any(|at| difference(pcm[at], dry(at)) > 0.001),
         "fresh wet output returns after the refill and fade"
     );
+    let repeat = invalidated + 2 * DELAY;
+    let splice = peak_step(&pcm[repeat - 16..repeat + 16]);
+    println!("long-gap feedback splice frame {repeat}, recovered {splice:.8}");
+    assert!(splice <= 0.0045, "long-gap feedback splice: {splice} FS");
 }
 
 #[test]
