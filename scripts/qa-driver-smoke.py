@@ -141,20 +141,28 @@ def driver(home, script=None, timeout=CLIENT_SECONDS):
         raise ClientError(f'Invalid QA client JSON: {error}') from error
 
 
-def group_exists(launcher):
+def signal_group(pgid, sig, operation):
+    try:
+        os.killpg(pgid, sig)
+    except OSError as error:
+        error.qa_group_operation = f'{operation} killpg({sig.name if sig else 0})'
+        raise
+
+
+def group_exists(launcher, *, operation='group probe'):
     launcher.poll()  # Reap the group leader before checking for surviving children.
     try:
-        os.killpg(launcher.pid, 0)
+        signal_group(launcher.pid, 0, operation)
     except ProcessLookupError:
         return False
     return True
 
 
-def wait_for_exit(launcher, seconds, *, after_sigkill=False):
+def wait_for_exit(launcher, seconds, *, after_sigkill=False, operation='exit wait'):
     deadline = time.monotonic() + seconds
     while True:
         try:
-            if not group_exists(launcher):
+            if not group_exists(launcher, operation=operation):
                 return True
         except PermissionError as error:
             # macOS can briefly return EPERM after SIGKILL. Keep polling for ESRCH.
@@ -170,12 +178,12 @@ def reap_launcher(launcher):
     for sig in (signal.SIGTERM, signal.SIGKILL):
         sigkill_sent = False
         try:
-            if group_exists(launcher):
-                os.killpg(launcher.pid, sig)
+            if group_exists(launcher, operation=f'before {sig.name}'):
+                signal_group(launcher.pid, sig, 'send')
                 sigkill_sent = sig == signal.SIGKILL
         except ProcessLookupError:
             pass
-        if wait_for_exit(launcher, 2, after_sigkill=sigkill_sent):
+        if wait_for_exit(launcher, 2, after_sigkill=sigkill_sent, operation=f'{sig.name} wait'):
             return True
     return False
 
@@ -296,9 +304,17 @@ def exercise(launcher, home, exe, interrupted):
 def shutdown(launcher, home):
     require(launcher.poll() is None, f'Launcher exited before shutdown ({launcher.returncode})')
     require(driver(home) == {'ok': True}, 'Driver did not acknowledge shutdown')
-    require(wait_for_exit(launcher, 4), 'Launcher or a child did not exit after shutdown')
+    require(wait_for_exit(launcher, 4, operation='graceful exit probe'),
+            'Launcher or a child did not exit after shutdown')
     require(launcher.returncode == 0, f'Launcher exited {launcher.returncode} after shutdown')
     require(not (home / ENDPOINT).exists(), 'QA socket remained after shutdown')
+
+
+def describe_group_failure(phase, launcher, error):
+    # start_new_session=True gives the launcher a process group with its PID.
+    operation = getattr(error, 'qa_group_operation', None)
+    detail = f'{operation}: {error}' if operation else str(error)
+    return f'{phase} (launcher PID/PGID {launcher.pid}): {detail}'
 
 
 def main():
@@ -339,11 +355,11 @@ def main():
                     shutdown(launcher, home)
                     exit_confirmed = True
                 except (SmokeError, OSError, ValueError) as error:
-                    issues.append(f'Shutdown: {error}')
+                    issues.append(describe_group_failure('Shutdown', launcher, error))
                     try:
                         exit_confirmed = reap_launcher(launcher)
                     except OSError as cleanup_error:
-                        issues.append(f'Cleanup: {cleanup_error}')
+                        issues.append(describe_group_failure('Cleanup', launcher, cleanup_error))
             if launcher is None or exit_confirmed:
                 shutil.rmtree(home)
             else:
