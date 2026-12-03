@@ -24,6 +24,9 @@ from refresh_install import LockBusy, atomic_json, atomic_text, locked, safe_pat
 
 LABEL = "io.github.yuriimurha.grooviq.merge-train"
 INTERVAL = 180
+# 21 observations span 20 scheduled gaps (about an hour), allowing the
+# automatic macOS runner retry. Missed ticks do not count as observations.
+HOLD_OBSERVATIONS = 21
 TICK_TIMEOUT = 600
 TICK_GRACE = 120
 LOG_LINES = 2000
@@ -50,7 +53,12 @@ TESTED_BATCH = re.compile(r"Tested batch ([a-f0-9]{40})")
 MERGED = re.compile(r"Merged #([1-9][0-9]*) at ([a-f0-9]{40})")
 SQUASH_ATTEMPT = re.compile(r"Squash attempt #([1-9][0-9]*) ([a-f0-9]{40}) after ([a-f0-9]{40})")
 REMOVED = re.compile(r"Removed #[1-9][0-9]* from the train\b")
+BUSY_SKIP = "skipped: busy"
 STOP_SKIP = "skipped: STOP file"
+NO_APPROVED_HEAD = re.compile(r"Held #[1-9][0-9]*: no approved head\.")
+WAITING_BATCH = re.compile(r"Waiting for batch ([a-f0-9]{40}) \(#[1-9][0-9]*(?: #[1-9][0-9]*)*\)\.")
+# The child prints a check name when the check has no URL.
+RERUN_BATCH = re.compile(r"Held batch ([a-f0-9]{40}): re-run \S.*\.")
 STOP_INSTRUCTIONS = "\n".join((
     "touch ~/.grooviq-train/STOP",
     "make merge-train-agent-disable",
@@ -183,6 +191,30 @@ def read_text(path):
         return safe_path(path).read_bytes().decode("utf-8")
     except FileNotFoundError:
         return None
+
+
+def last_observation(lines):
+    for distance, line in enumerate(reversed(lines), 1):
+        row = json.loads(line)
+        if row["status"] != BUSY_SKIP:
+            return distance, row
+    return 0, None
+
+
+def ordinary_batch_hold(record):
+    if record["status"] != "completed" or record.get("stderr"):
+        return None
+    tips = record.get("after")
+    if not tips or tips != record.get("before") or not tips.get("main") or not tips.get("batch"):
+        return None
+    # The child can list enrolled PRs without an approved head before the batch hold.
+    # Any other output makes this an ambiguous observation.
+    lines = [line for line in record["stdout"] if line]
+    if lines:
+        hold = WAITING_BATCH.fullmatch(lines[-1]) or RERUN_BATCH.fullmatch(lines[-1])
+        if hold and hold[1] == tips["batch"] and all(NO_APPROVED_HEAD.fullmatch(line) for line in lines[:-1]):
+            return lines[-1]
+    return None
 
 
 def read_tick_output(root):
@@ -351,7 +383,7 @@ class Agent:
         registration = json.loads(read_text(self.registration) or "{}")
         python = registration.get("python")
         ticks = (read_text(self.ticks) or "").splitlines()
-        last_tick = json.loads(ticks[-1]) if ticks else None
+        _, last_tick = last_observation(ticks)
         age = None
         if last_tick:
             recorded = datetime.datetime.fromisoformat(last_tick["recorded_utc"])
@@ -531,22 +563,45 @@ class Agent:
         # An interrupted write may be visible even if the directory sync did not complete.
         atomic_text(path, "".join(lines))
 
-    def append_tick(self, record):
+    def append_tick(self, record, *, only_if_held=False, nonblocking=False):
         path = safe_path(self.ticks)
-        # STOP skips the tick lock. Serialize journal updates independently without a lock file.
+        # STOP and busy skips do not own the tick lock.
         directory = os.open(self.state, os.O_RDONLY)
         try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+            fcntl.flock(directory, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
             lines = deque(maxlen=TICK_HISTORY)
             if path.exists():
                 with path.open(encoding="utf-8") as stream:
                     lines.extend(stream)
-            if record["status"] == STOP_SKIP and lines and json.loads(lines[-1])["status"] == STOP_SKIP:
-                return
+            distance, previous = last_observation(lines)
+            prior_streak = previous.get("hold_streak", 0) if previous else 0
+            if only_if_held and not prior_streak:
+                return None
+            if record["status"] == STOP_SKIP and previous and previous["status"] == STOP_SKIP:
+                return None
+            if record["status"] == BUSY_SKIP and len(lines) == TICK_HISTORY:
+                # Busy skips must not erase the freshness or retry observation.
+                retry_distance = next((offset for offset, line in enumerate(reversed(lines), 1)
+                                       if "network_streak" in json.loads(line)), 0)
+                for offset in range(len(lines), 0, -1):
+                    if offset not in (distance, retry_distance):
+                        del lines[-offset]
+                        break
+            alert = None
+            hold = ordinary_batch_hold(record)
+            if hold and not os.path.lexists(self.kill_switch):
+                if not prior_streak or record["after"] != previous["after"]:
+                    prior_streak = 0
+                record = {**record, "hold_streak": min(prior_streak + 1, HOLD_OBSERVATIONS)}
+                if record["hold_streak"] == HOLD_OBSERVATIONS:
+                    record.update(status="held-stuck", reason=[hold])
+                    if prior_streak < HOLD_OBSERVATIONS:
+                        alert = (f"HELD-STUCK after {HOLD_OBSERVATIONS} confirmed observations. {hold} "
+                                 "Inspect required CI checks for this batch.")
             line = json.dumps(record) + "\n"
             if len(line.encode("utf-8")) > TICK_LINE_BYTES:
                 bounded = {key: record[key] for key in ("recorded_utc", "status", "exit_code",
-                           "network_streak", "order_sha256", "timed_out", "recovered_pending",
+                           "network_streak", "hold_streak", "order_sha256", "timed_out", "recovered_pending",
                            "before", "after") if key in record}
                 if "reason" in record:
                     bounded["reason"] = [line[:384] for line in record["reason"][:20]]
@@ -559,6 +614,7 @@ class Agent:
                     line = json.dumps(bounded) + "\n"
             lines.append(line)
             atomic_text(path, "".join(lines))
+            return alert
         finally:
             os.close(directory)
 
@@ -601,13 +657,15 @@ class Agent:
                 record = {}
                 try:
                     outcome = self._tick(record, show_output, lock.fileno())
-                    if record:
-                        self.append_tick(record)
+                    alert = self.append_tick(
+                        record or {"recorded_utc": stamp(), **outcome}, only_if_held=not record,
+                    )
                     if outcome["status"] == "stopped":
                         outcome["reason"] = [line[:384] for line in record["reason"][:20]]
-                    if outcome["status"] in ("completed", "skipped: busy", "retry: network",
-                                              STOP_SKIP):
+                    if outcome["status"] in ("completed", BUSY_SKIP, "retry: network", STOP_SKIP):
                         safe_path(self.stopped).unlink(missing_ok=True)
+                    if alert:
+                        outcome["alert"] = alert
                     return outcome
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     detail = getattr(error, "stderr", None)
@@ -626,7 +684,13 @@ class Agent:
                     self.append_tick(record)
                     return {"status": "error", "error": str(error)}
         except LockBusy:
-            return {"status": "busy"}
+            outcome = {"status": "busy"}
+            try:
+                self.append_tick({"recorded_utc": stamp(), "exit_code": os.EX_TEMPFAIL, "status": BUSY_SKIP},
+                                 nonblocking=True)
+            except (OSError, RuntimeError, ValueError) as error:
+                outcome["warning"] = f"Could not journal busy tick: {str(error)[:256]}"
+            return outcome
 
     def _tick(self, record, show_output, lock_fd):
         stop = read_text(self.stopped)
@@ -707,7 +771,7 @@ class Agent:
     def record_result(self, record, source, code, stdout, stderr, *, network=False, timed_out=False):
         stdout_lines, stderr_lines = stdout.splitlines(), stderr.splitlines()
         streak = self.network_streak() if network else 0
-        status = {0: "completed", os.EX_TEMPFAIL: "skipped: busy"}.get(code, "stopped")
+        status = {0: "completed", os.EX_TEMPFAIL: BUSY_SKIP}.get(code, "stopped")
         reason = (stderr_lines or stdout_lines)[-20:]
         if code == 0:
             anomalies = [line for line in stdout_lines + stderr_lines if "BYPASS" in line]
@@ -884,7 +948,8 @@ def main():
         for row in value:
             print(row)
         return 0
-    if args.command != "tick" or not args.quiet or value["status"] in ("stopped", "error"):
+    if (args.command != "tick" or not args.quiet or value.get("alert") or value.get("warning")
+            or value["status"] in ("stopped", "error")):
         print(json.dumps(value, indent=2)[:4096] if args.command == "tick" and args.quiet
               else json.dumps(value, indent=2))
     return int(value.get("status") in ("stopped", "error"))
