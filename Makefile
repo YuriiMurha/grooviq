@@ -170,6 +170,10 @@ bench: ## Render speed, block times and determinism of the reference scenes, the
 bench-song: ## Five warmed production exports of the M3 golden song (run on a quiet host)
 	$(CARGO) bench -p grooviq-golden --bench song_export
 
+.PHONY: bench-live-mixer
+bench-live-mixer: ## Silent live mixer diagnostic (ARGS=--parity or ARGS="--paced --artifacts <new-dir>")
+	@$(CARGO) bench -p grooviq-golden --bench live_mixer -- $(ARGS)
+
 bench-roll-operations: ## The six piano-roll timing budgets, without work counters (run on a quiet host)
 	@set --; \
 	if [ -n "$$ROLL_TIMING_REPORT" ]; then \

@@ -15,6 +15,7 @@ use crate::{SAMPLE_RATE, compare_exact, decode_samples, drums_4ch_project, kit_d
 
 pub mod compensated;
 pub mod export_budget;
+pub mod live_mixer;
 pub mod report;
 
 pub const RENDER_BLOCKS: [usize; 3] = [64, 128, 256];
