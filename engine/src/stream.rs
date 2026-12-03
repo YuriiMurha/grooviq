@@ -518,6 +518,7 @@ fn drain_incoming<S: Read + Write, C: WriteClock>(
                     retry,
                 } = &mut io.read_budget
                 {
+                    // A control message can complete this read between data fragments.
                     *partial = false;
                     *retry = PartialReadRetry::Unused;
                     if deadline.is_some_and(|deadline| io.clock.now() >= deadline) {
@@ -941,11 +942,24 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut ws = scripted_control(
             &stop,
-            [(&[0x89, 0x81][..], 0), (&[0, 0, 0, 0, 0x5a][..], 0)],
+            [
+                (&[0x89, 0x81][..], 0),
+                (&[0, 0, 0, 0, 0x5a][..], 0),
+                (&[][..], 0),
+                (&[0x89, 0x81][..], 0),
+                (&[0, 0, 0, 0, 0x6b][..], 0),
+            ],
         );
         pause_mid_control_message(&mut ws);
         assert!(drain_incoming(&mut ws));
         assert_eq!(ws.get_ref().inner.outgoing, [0x8a, 1, 0x5a]);
+
+        ws.get_mut().clock.pause(Duration::from_millis(51));
+        assert!(
+            drain_incoming(&mut ws),
+            "the old retry must not expire the next Ping"
+        );
+        assert_eq!(ws.get_ref().inner.outgoing, [0x8a, 1, 0x5a, 0x8a, 1, 0x6b]);
     }
 
     #[test]
