@@ -310,8 +310,9 @@ class RunnerTests(unittest.TestCase):
             qa.run(self.report, {}, lambda _: self.fail("launched with existing report"), temp_root=self.root)
         self.assertEqual(self.report.read_text(), "owner file")
 
-    def test_owner_modes_in_ambient_environment_cannot_leak_into_hidden_launch(self):
-        names = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", "GROOVIQ_QA_ROLL_PLACEMENT")
+    def test_ambient_qa_modes_cannot_change_the_roll_runner(self):
+        names = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", "GROOVIQ_QA_ROLL_PLACEMENT",
+                 "QA_STEP_FRAMES", "GROOVIQ_QA_STEP_FRAMES")
         with patch.dict(os.environ, dict.fromkeys(names, "1")):
             env = qa.qa_environment(self.root)
         self.assertTrue(set(names).isdisjoint(env))

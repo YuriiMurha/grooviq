@@ -27,7 +27,10 @@ EXPECTED_NOTES = 10000
 FEATURE_MARKER = b"QA requires a private canonical temporary HOME"
 HAND_ID = "io.github.yuriimurha.grooviq.qa-roll"
 PLACEMENT_ENV = "GROOVIQ_QA_ROLL_PLACEMENT"
-PRESENT_ENV = ("QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", PLACEMENT_ENV)
+QA_MODE_ENV = (
+    "QA_PRESENT", "QA_ROLL_HAND_CHECK", "GROOVIQ_QA_PRESENT", PLACEMENT_ENV,
+    "QA_STEP_FRAMES", "GROOVIQ_QA_STEP_FRAMES",
+)
 
 
 def require(condition, message):
@@ -370,7 +373,7 @@ def stop(child, endpoint, grace):
 
 def qa_environment(home):
     env = os.environ.copy()
-    for name in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", *PRESENT_ENV):
+    for name in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", *QA_MODE_ENV):
         env.pop(name, None)
     # Match the native driver's canonical temporary root even if inherited TMPDIR is long.
     env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home.parent), GROOVIQ_AUDIO="null")
@@ -735,7 +738,7 @@ def source_snapshot():
 def build_hand_bundle(cache, log):
     env = os.environ.copy()
     for name in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES",
-                 "TAURI_CONFIG", "CARGO_BUILD_TARGET", *PRESENT_ENV):
+                 "TAURI_CONFIG", "CARGO_BUILD_TARGET", *QA_MODE_ENV):
         env.pop(name, None)
     env.update(CARGO_TARGET_DIR=str(cache), CARGO_BUILD_JOBS="2")
     print(f"Preparing the silent QA bundle. Build log: {log}", flush=True)
