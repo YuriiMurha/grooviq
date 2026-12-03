@@ -101,12 +101,17 @@
 }
 
 @media (max-width: 960px) {
-  /* A pending edit must not add a status row and resize the workspace beneath the dock. */
+  /* Reserve the Cancel slot so media and arrangement updates keep the dock in place. */
   .playlist:has(.automation-dock) .playlist-status {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content 16ch;
+    grid-template-columns: minmax(0, 1fr) max-content 18ch 5em;
+    align-items: center;
+    min-height: 28px;
+    padding-block: 0;
   }
   .playlist:has(.automation-dock) .playlist-status [role="status"] { text-align: end; }
+  /* Offset the taller status row so the dock starts at the same position. */
+  .playlist:has(.automation-dock) .playlist-status + .playlist-selection { padding-bottom: 2px; }
 }
 
 .automation-create { width: min(280px, calc(100vw - 16px)); }
