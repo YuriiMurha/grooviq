@@ -12,11 +12,12 @@ use rtrb::Producer;
 pub const RECORD_CAPACITY: usize = 1024;
 
 /// What the audio thread recorded, corrected for output latency. Notes held by a mixer
-/// pre-install fade use the frame they would have reached without that hold. `tick` is the whole tick played since Play, at the tempo of each moment: a looped
-/// pattern keeps counting up and a pattern of a new length does not move it, so `off.tick -
-/// on.tick` is a held note's length. `position` is the tick within the pattern that was
-/// playing at that moment (exactly what the sequencer played there, after any resize kept
-/// the place in the loop): where a recorded note goes.
+/// pre-install fade use their posted frame with the usual queue clamps, mapped through the
+/// transport that actually played there.
+///
+/// `tick` counts whole ticks since Play at the tempo of each moment. It keeps counting
+/// across loops and a change of pattern length, so `off.tick - on.tick` is the length of a
+/// held note. `position` is the tick within the pattern that played at that moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RecordEvent {
     /// A channel note that landed on its channel.

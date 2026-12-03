@@ -3030,6 +3030,7 @@ mod tests {
         fades: bool,
         (on_after_edit, off_after_edit): (u64, u64),
         on_offset: u64,
+        (initial_bpm, queued_bpm): (f32, Option<f32>),
     ) -> Vec<crate::RecordEvent> {
         use crate::mixer::{MixSetup, MixerTrackId, Source, SourceId, TrackGain};
         use crate::{
@@ -3040,6 +3041,7 @@ mod tests {
 
         const EDIT: u64 = 3200;
         const FADE_INSTALL: u64 = 256;
+        const TEMPO_POST: u64 = 64;
         const MASTER_LATENCY: u64 = 142;
         let note = |on| Command::ChannelNote {
             channel: ChannelId(1),
@@ -3079,7 +3081,7 @@ mod tests {
         let (mut control, mut processor) = engine_with(
             EngineConfig { sample_rate: SR },
             EngineState {
-                bpm: 120.0,
+                bpm: initial_bpm,
                 channels: vec![ChannelSetup::sampler(
                     ChannelId(1),
                     Some(sample),
@@ -3106,6 +3108,7 @@ mod tests {
         let expected_off = off_after_edit.max(expected_install);
         let mut recorded = Vec::new();
         let mut install = None;
+        let mut tempo_installed = None;
         let mut on_processed_at = None;
         let mut off_processed_at = None;
         let mut first_pcm = None;
@@ -3114,6 +3117,11 @@ mod tests {
             assert_eq!(processor.clock, block);
             if block == EDIT {
                 revision = Some(control.set_mix(MixSetup::Routed(new.clone())).unwrap());
+            }
+            if block == EDIT + TEMPO_POST
+                && let Some(bpm) = queued_bpm
+            {
+                control.send(Command::SetTempo { bpm }).unwrap();
             }
             if block == EDIT + on_after_edit {
                 assert_eq!(processor.graph.has_pending_main_fade(), fades);
@@ -3136,6 +3144,9 @@ mod tests {
             rtsan_standalone::realtime_exit();
             if install.is_none() && revision == Some(processor.graph.mix_revision()) {
                 install = Some(block - EDIT);
+            }
+            if tempo_installed.is_none() && queued_bpm == Some(processor.transport.bpm()) {
+                tempo_installed = Some(block - EDIT);
             }
             control.free_trash();
             let previous = recorded.len();
@@ -3161,6 +3172,10 @@ mod tests {
             }
         }
         assert_eq!(install, Some(expected_install));
+        assert_eq!(
+            tempo_installed,
+            queued_bpm.map(|_| TEMPO_POST.max(expected_install)),
+        );
         assert_eq!(on_processed_at, Some(expected_on));
         assert_eq!(off_processed_at, Some(expected_off));
         let audible_on = expected_on.max(on_after_edit + on_offset);
@@ -3171,13 +3186,24 @@ mod tests {
         recorded
     }
 
-    fn assert_fade_records_ordinary_ticks(
-        posted: (u64, u64),
-        (on_tick, off_tick): (u64, u64),
-        on_offset: u64,
-    ) {
+    fn assert_recorded_pair(recorded: &[crate::RecordEvent], (on_tick, off_tick): (u64, u64)) {
         use crate::{ChannelId, NoteId, RecordEvent};
 
+        let [
+            RecordEvent::Note { tick: on, .. },
+            RecordEvent::Note { tick: off, .. },
+        ] = recorded
+        else {
+            panic!("expected two recorded note edges, got {recorded:?}");
+        };
+        assert!(
+            on <= off,
+            "recorded tick {off} precedes the note-on tick {on}",
+        );
+        assert!(
+            on < off || on_tick == off_tick,
+            "tap collapsed from expected ticks {on_tick}/{off_tick} to {on}/{off}",
+        );
         let event = |on, tick| RecordEvent::Note {
             channel: ChannelId(1),
             key: 60,
@@ -3188,12 +3214,15 @@ mod tests {
             take: 1,
             id: NoteId(42),
         };
-        let ordinary = record_during_compensated_edit(false, posted, on_offset);
-        assert_eq!(ordinary, [event(true, on_tick), event(false, off_tick)]);
-        assert_eq!(
-            record_during_compensated_edit(true, posted, on_offset),
-            ordinary
-        );
+        assert_eq!(recorded, [event(true, on_tick), event(false, off_tick)]);
+    }
+
+    fn assert_fade_records_ordinary_ticks(posted: (u64, u64), ticks: (u64, u64), on_offset: u64) {
+        let ordinary = record_during_compensated_edit(false, posted, on_offset, (120.0, None));
+        let faded = record_during_compensated_edit(true, posted, on_offset, (120.0, None));
+        assert_recorded_pair(&ordinary, ticks);
+        assert_recorded_pair(&faded, ticks);
+        assert_eq!(faded, ordinary);
     }
 
     #[test]
@@ -3218,6 +3247,37 @@ mod tests {
         // The untimed off reaches the FIFO behind an on scheduled 36 frames into
         // the block. The ordinary callback clamps both edges to that later offset.
         assert_fade_records_ordinary_ticks((64, 64), (132, 132), 36);
+    }
+
+    #[test]
+    fn fade_records_through_the_tempo_that_actually_played() {
+        for (next_bpm, posted, ordinary, faded) in [
+            // Both edges were posted before the delayed tempo change took effect.
+            (60.0, (128, 192), (131, 133), (133, 135)),
+            // The off arrives after install. Applying the hypothetical early tempo
+            // to just the held on would put it at 147, after the actual off at 146.
+            (400.0, (192, 320), (147, 164), (135, 146)),
+        ] {
+            let tempo = (120.0, Some(next_bpm));
+            assert_recorded_pair(
+                &record_during_compensated_edit(false, posted, 0, tempo),
+                ordinary,
+            );
+            assert_recorded_pair(
+                &record_during_compensated_edit(true, posted, 0, tempo),
+                faded,
+            );
+        }
+    }
+
+    #[test]
+    fn fade_records_equal_ticks_when_distinct_frames_share_a_tick() {
+        // At 20 BPM one tick spans 150 frames. Both frame 3328 and frame 3392
+        // are in tick 22 even though the edges were posted a block apart.
+        for fades in [false, true] {
+            let events = record_during_compensated_edit(fades, (128, 192), 0, (20.0, None));
+            assert_recorded_pair(&events, (22, 22));
+        }
     }
 
     fn compensated_install(
