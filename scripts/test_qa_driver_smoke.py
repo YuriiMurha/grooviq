@@ -20,11 +20,23 @@ spec.loader.exec_module(smoke)
 
 
 class CleanupTests(unittest.TestCase):
-    def test_smoke_reports_failures_and_preserved_home_when_cleanup_probe_is_denied(self):
-        launcher = Mock(pid=12345)
+    def test_smoke_reports_launcher_identity_and_denied_operations(self):
+        for signals, cleanup_operation in (
+            ((0, 0), 'before SIGTERM killpg(0)'),
+            ((0, 0, signal.SIGTERM), 'send killpg(SIGTERM)'),
+            ((0, 0, signal.SIGTERM, 0), 'SIGTERM wait killpg(0)'),
+            ((0, 0, signal.SIGTERM, 0, 0, signal.SIGKILL), 'send killpg(SIGKILL)'),
+        ):
+            with self.subTest(cleanup_operation=cleanup_operation):
+                self.check_denied_group_operation(signals, cleanup_operation)
+
+    def check_denied_group_operation(self, signals, cleanup_operation):
+        launcher = Mock(pid=12345, returncode=None)
+        launcher.poll.return_value = None
         bundle = Path('/fake/Grooviq.app')
         exe = bundle / 'Contents/MacOS/grooviq'
-        denied = PermissionError(errno.EPERM, 'Operation not permitted')
+        shutdown_denied = PermissionError(errno.EPERM, 'Operation not permitted')
+        cleanup_denied = PermissionError(errno.EPERM, 'Operation not permitted')
         early_marker = b'Log marker outside the tail\n'
         final_marker = b'Final launcher log marker\n'
         tail = b'x' * (4096 - len(final_marker) - 1) + b'\n' + final_marker
@@ -45,8 +57,12 @@ class CleanupTests(unittest.TestCase):
                 patch.object(smoke.signal, 'signal'),
                 patch.object(smoke.subprocess, 'Popen', side_effect=launch),
                 patch.object(smoke, 'exercise', side_effect=smoke.SmokeError('Exercise failed')),
-                patch.object(smoke, 'shutdown', side_effect=smoke.SmokeError('Graceful shutdown failed')),
-                patch.object(smoke.os, 'killpg', side_effect=denied) as killpg,
+                patch.object(smoke, 'driver', return_value={'ok': True}),
+                patch.object(smoke.os, 'killpg', side_effect=[
+                    shutdown_denied, *([None] * (len(signals) - 2)), cleanup_denied,
+                ]) as killpg,
+                # The last case exhausts the SIGTERM wait before attempting SIGKILL.
+                patch.object(smoke.time, 'monotonic', side_effect=[0, 0, 5]),
                 redirect_stderr(stderr),
             ):
                 try:
@@ -59,15 +75,18 @@ class CleanupTests(unittest.TestCase):
             output = stderr.getvalue()
             issues = [
                 'Exercise failed',
-                'Shutdown: Graceful shutdown failed',
-                f'Cleanup: {denied}',
+                f'Shutdown (launcher PID/PGID 12345): graceful exit probe killpg(0): {shutdown_denied}',
+                f'Cleanup (launcher PID/PGID 12345): {cleanup_operation}: {cleanup_denied}',
                 f'Could not confirm QA process group exit; preserving its home at {home}',
             ]
             self.assertNotIn(early_marker.decode(), output)
             lines = output.split('\n', len(issues))
-            self.assertCountEqual(lines[:-1], issues)
+            self.assertEqual(len(lines), len(issues) + 1)
+            for actual, expected in zip(lines[:-1], issues):
+                with self.subTest(diagnostic=expected):
+                    self.assertEqual(actual, expected)
             self.assertEqual(lines[-1], tail.decode())
-            killpg.assert_called_once_with(launcher.pid, 0)
+            self.assertEqual(killpg.call_args_list, [call(launcher.pid, sig) for sig in signals])
 
     def test_denied_probe_after_sigkill_waits_for_group_disappearance(self):
         launcher = Mock(pid=12345, returncode=0)
