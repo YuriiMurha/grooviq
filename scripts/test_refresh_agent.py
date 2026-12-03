@@ -51,8 +51,11 @@ class AgentTests(unittest.TestCase):
                 owner.calls.append(tuple(args))
                 if args[0] == 'ditto':
                     m.shutil.copytree(args[1], args[2])
-                stdout = '123 grooviq\n' if args[0] == 'ps' and owner.running else ''
-                return m.subprocess.CompletedProcess(args, 0, stdout=stdout)
+                return m.subprocess.CompletedProcess(args, 0, stdout='')
+
+            def running_executables(self):
+                if owner.running:
+                    yield self.app / 'Contents/MacOS/grooviq'
 
             def build(self, revision, log):
                 owner.calls.append(('build', revision))
