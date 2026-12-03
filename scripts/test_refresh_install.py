@@ -2,6 +2,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('refresh', pathlib.Path(__file__).with_name('refresh_install.py'))
@@ -433,11 +434,36 @@ class TransactionTests(unittest.TestCase):
             self.refresh.refresh()
         self.old_preserved()
 
+    def idle_with_process(self, executable):
+        def ps(args, **kwargs):
+            output = '123\n' if args[-1] == 'pid=' else f'123 {executable}\n'
+            return m.subprocess.CompletedProcess(args, 0, stdout=output)
+
+        def proc_pidpath(pid, buffer, length):
+            self.assertEqual(pid, 123)
+            buffer.value = m.os.fsencode(executable)
+            return len(buffer.value)
+
+        with patch.object(self.refresh, 'run', side_effect=ps), \
+                patch('ctypes.CDLL', return_value=SimpleNamespace(proc_pidpath=proc_pidpath)):
+            self.refresh.idle()
+
     def test_actual_process_probe_refuses_running_app(self):
-        with patch.object(self.refresh, 'run', return_value=type('Result', (), {
-                'stdout': '123 /Applications/Grooviq.app/Contents/MacOS/grooviq\n'})()):
-            with self.assertRaisesRegex(RuntimeError, 'running'):
-                self.refresh.idle()
+        with self.assertRaisesRegex(m.AppRunning, 'running'):
+            self.idle_with_process(self.app / 'Contents/MacOS/grooviq')
+
+    def test_actual_process_probe_allows_private_qa_bundle(self):
+        self.idle_with_process('/private/tmp/gq-song.fixture/Grooviq QA Song.app/Contents/MacOS/grooviq')
+
+    def test_actual_process_probe_distinguishes_bundle_name_prefix(self):
+        peer = self.app.with_name(self.app.name + '.copy')
+        self.idle_with_process(peer / 'Contents/MacOS/grooviq')
+
+    def test_actual_process_probe_resolves_alias_to_installed_executable(self):
+        alias = self.fixture.parent / 'local-launcher'
+        alias.symlink_to(self.app / 'Contents/MacOS/grooviq')
+        with self.assertRaisesRegex(m.AppRunning, 'running'):
+            self.idle_with_process(alias)
 
     def test_no_relevant_change_coalesces_without_advancing_receipt(self):
         git = self.refresh.git

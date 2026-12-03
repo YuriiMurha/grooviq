@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Quality coordinator's one-shot refresh. No checkout content enters the build."""
 import contextlib
+import ctypes
 import datetime
 import fcntl
 import hashlib
@@ -182,10 +183,22 @@ class Refresh:
                         text=True, timeout=FETCH_TIMEOUT if args[0] == 'fetch' else None).stdout.strip()
 
     def idle(self):
-        output = self.run(['ps', '-axo', 'pid=,comm='], capture_output=True, text=True).stdout
-        if any('/Contents/MacOS/grooviq' in line or line.split()[-1:] == ['grooviq']
-               for line in output.splitlines()):
+        installed = self.app.resolve()
+        if any(executable.resolve().is_relative_to(installed) for executable in self.running_executables()):
             raise AppRunning('Grooviq is running; refresh deferred')
+
+    def running_executables(self):
+        pids = self.run(['ps', '-ax', '-o', 'pid='], capture_output=True, text=True).stdout.split()
+        if not pids:
+            return
+        # proc_pidpath resolves the executable itself. ps command fields can contain argv[0].
+        proc_pidpath = ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath
+        proc_pidpath.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+        proc_pidpath.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+        for pid in pids:
+            if proc_pidpath(int(pid), buffer, len(buffer)) > 0:
+                yield Path(os.fsdecode(buffer.value))
 
     def verify(self, bundle):
         safe_tree(bundle)
