@@ -1,13 +1,16 @@
 """Offline regression for a launcher that wedges without a control socket."""
 
+from contextlib import redirect_stderr
 import errno
 import importlib.util
+import io
 import os
 from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -17,6 +20,55 @@ spec.loader.exec_module(smoke)
 
 
 class CleanupTests(unittest.TestCase):
+    def test_smoke_reports_failures_and_preserved_home_when_cleanup_probe_is_denied(self):
+        launcher = Mock(pid=12345)
+        bundle = Path('/fake/Grooviq.app')
+        exe = bundle / 'Contents/MacOS/grooviq'
+        denied = PermissionError(errno.EPERM, 'Operation not permitted')
+        early_marker = b'Log marker outside the tail\n'
+        final_marker = b'Final launcher log marker\n'
+        tail = b'x' * (4096 - len(final_marker) - 1) + b'\n' + final_marker
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory(dir=Path('/tmp').resolve()) as temp:
+            home = Path(tempfile.mkdtemp(prefix='gq.', dir=temp))
+
+            def launch(*args, stdout, **kwargs):
+                receipt = f'Silent QA run: {bundle} (GROOVIQ_AUDIO=null), home {home}\n'
+                stdout.write(os.fsencode(receipt))
+                stdout.write(early_marker + tail)
+                return launcher
+
+            with (
+                patch.object(smoke.sys, 'platform', 'darwin'),
+                patch.object(smoke, 'local_bundle', return_value=(bundle, exe)),
+                patch.object(smoke.tempfile, 'mkdtemp', return_value=str(home)),
+                patch.object(smoke.signal, 'signal'),
+                patch.object(smoke.subprocess, 'Popen', side_effect=launch),
+                patch.object(smoke, 'exercise', side_effect=smoke.SmokeError('Exercise failed')),
+                patch.object(smoke, 'shutdown', side_effect=smoke.SmokeError('Graceful shutdown failed')),
+                patch.object(smoke.os, 'killpg', side_effect=denied) as killpg,
+                redirect_stderr(stderr),
+            ):
+                try:
+                    status = smoke.main()
+                except OSError as error:
+                    self.fail(f'main() must return a failure status and report diagnostics; raised {error}')
+
+            self.assertEqual(status, 1)
+            self.assertTrue(home.is_dir())
+            output = stderr.getvalue()
+            issues = [
+                'Exercise failed',
+                'Shutdown: Graceful shutdown failed',
+                f'Cleanup: {denied}',
+                f'Could not confirm QA process group exit; preserving its home at {home}',
+            ]
+            self.assertNotIn(early_marker.decode(), output)
+            lines = output.split('\n', len(issues))
+            self.assertCountEqual(lines[:-1], issues)
+            self.assertEqual(lines[-1], tail.decode())
+            killpg.assert_called_once_with(launcher.pid, 0)
+
     def test_denied_probe_after_sigkill_waits_for_group_disappearance(self):
         launcher = Mock(pid=12345, returncode=0)
         denied = PermissionError(errno.EPERM, 'Operation not permitted')
