@@ -211,7 +211,7 @@ test("slices only inside, preserves linked fragments, and saves and reopens them
 test("detaches a reopened automation copy through the existing Make unique and global history actions", async ({ app, mock }) => {
   const { playlist, canvas } = await setup(app);
   await chooseAutomation(app, canvas, playlist);
-  const makeUnique = playlist.getByRole("button", { name: "Make selected clip unique" });
+  const makeUnique = playlist.getByRole("button", { name: "Make unique", exact: true });
   await expect(makeUnique).toBeDisabled();
   await playlist.getByRole("button", { name: "Duplicate clip", exact: true }).click();
   await expect(makeUnique).toBeEnabled();

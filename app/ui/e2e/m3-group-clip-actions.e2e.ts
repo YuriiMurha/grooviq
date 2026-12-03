@@ -111,7 +111,7 @@ test("the clip picker distinguishes a group from an empty selection and can clea
   await playlist.getByRole("button", { name: "Select", exact: true }).click();
   await canvas.click({ position: { x: 140, y: 40 } });
   await expectSelection(1, "Kick in · Track 1 · 960 ticks");
-  const makeUnique = playlist.getByRole("button", { name: "Make selected clip unique" });
+  const makeUnique = playlist.getByRole("button", { name: "Make unique", exact: true });
   await expect(makeUnique).toBeEnabled();
 
   await canvas.click({ position: { x: 380, y: 40 }, modifiers: ["Shift"] });

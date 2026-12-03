@@ -31,7 +31,7 @@ function ipc<Result>(app: Page, command: string, args: Record<string, unknown> =
 const state = (app: Page) => ipc<ArrangementPage>(app, "arrangement_view", { offset: 0, limit: 256 });
 const view = (app: Page) => ipc<ProjectView>(app, "project_view");
 const list = (app: Page) => ipc<PatternsView>(app, "pattern_list");
-const unique = (panel: Locator) => panel.getByRole("button", { name: "Make selected clip unique", exact: true });
+const unique = (panel: Locator) => panel.getByRole("button", { name: "Make unique", exact: true });
 const clonedClips = (before: ArrangementPage) => [
   { ...before.clips[0], content: { type: "pattern", pattern: 6, offsetTick: 480, lengthTicks: 3840 } }, before.clips[1],
 ];
