@@ -867,7 +867,7 @@ mod tests {
         drop(processor);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(loom)))]
     #[test]
     fn output_workgroup_handoffs_preserve_pcm_and_report_join_failure() {
         use crate::mixer::live::LiveWorkerPool;
