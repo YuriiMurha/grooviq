@@ -149,7 +149,24 @@ function evaluate(expression, context) {
   return runInNewContext(js, context);
 }
 
-test("daily canary runs only canonical main Mac, while dispatch, push and PR retain native CI", () => {
+const trainChecks = ["changes", "rust (macos-latest)", "rust (windows-latest)", "ui", "e2e"];
+
+function expand(expression, context) {
+  return expression.replace(/\$\{\{(.*?)\}\}/g, (_, part) => evaluate(part, context));
+}
+
+test("canary and dispatch check names cannot collide with train checks, even for skipped jobs", () => {
+  const { jobs } = readWorkflow();
+  for (const event of ["push", "pull_request", "schedule", "workflow_dispatch"]) {
+    const context = { github: { event_name: event } };
+    const reported = Object.entries(jobs).map(([id, job]) => expand(job.name ?? id, context));
+    const shared = reported.filter(name => trainChecks.includes(name));
+    const trainEvent = event === "push" || event === "pull_request";
+    assert.deepEqual(shared, trainEvent ? trainChecks : [], event);
+  }
+});
+
+test("daily canary runs only canonical main Mac, while canonical dispatch, push and PR retain native CI", () => {
   const workflow = readWorkflow();
   const triggers = workflow.on ?? workflow.true; // Psych's YAML 1.1 resolver reads unquoted on as true.
   assert.deepEqual(triggers.schedule, [{ cron: "17 4 * * *" }]);
@@ -165,13 +182,15 @@ test("daily canary runs only canonical main Mac, while dispatch, push and PR ret
     ["workflow_dispatch", "main", repo, true, Object.keys(workflow.jobs)],
     ["workflow_dispatch", "main", repo, undefined, Object.keys(workflow.jobs)],
     ["workflow_dispatch", "main", 555, true, []],
+    ["workflow_dispatch", "merge-train/batch", repo, true, []],
+    ["workflow_dispatch", "dev", repo, true, []],
+    ["workflow_dispatch", "main", repo, true, [], "true", "refs/tags/main"],
     ["push", "main", repo, undefined, Object.keys(workflow.jobs)],
     ["push", "merge-train/batch", repo, undefined, Object.keys(workflow.jobs)],
     ["pull_request", "dev", repo, undefined, Object.keys(workflow.jobs)],
     ["pull_request", "docs", repo, undefined, ["changes", "ui"], "false"],
   ];
-  for (const [event, branch, repository, forceFull, expected, pathSelection = "true"] of cases) {
-    const ref = `refs/heads/${branch}`;
+  for (const [event, branch, repository, forceFull, expected, pathSelection = "true", ref = `refs/heads/${branch}`] of cases) {
     const github = { event_name: event, ref, repository_id: String(repository), workflow: "ci",
       event: { pull_request: event === "pull_request" ? { number: 42 } : {} } };
     const needs = {};
@@ -187,8 +206,7 @@ test("daily canary runs only canonical main Mac, while dispatch, push and PR ret
         Object.fromEntries(["rust", "wasm", "e2e"].map(key => [key, run ? pathSelection : ""]));
     }
     assert.deepEqual(selected, expected, `${event}/${branch}/${repository}`);
-    const group = workflow.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
-      (_, expression) => evaluate(expression, context));
+    const group = expand(workflow.concurrency.group, context);
     const lane = event === "schedule" || event === "workflow_dispatch" ? `${event}-` : "";
     assert.equal(group, `ci-ci-${lane}${event === "pull_request" ? 42 : ref}`);
     assert.equal(evaluate(workflow.concurrency["cancel-in-progress"], context),
