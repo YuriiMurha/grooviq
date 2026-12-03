@@ -273,6 +273,7 @@ class LocalSccacheTests(unittest.TestCase):
                     send(process.pid, signum)
                     self.assertNotEqual(process.wait(timeout=12), 0)
                     self.assert_unlocked_after_exit(daemon, owned)
+                    self.assert_released(daemon)
                 finally:
                     self.cleanup_fake_processes(daemon, owned)
 
@@ -288,18 +289,52 @@ class LocalSccacheTests(unittest.TestCase):
                     time.sleep(0.05)
             for pid in owned:
                 self.assertFalse(self.running(pid), f"cache unlocked with fake process {pid} running")
-            self.assert_released(daemon)
 
-    def test_daemon_holds_lock_if_its_supervisor_dies(self):
+    def test_supervisor_loss_stops_checks_while_daemon_holds_lock(self):
         process, daemon, owned = self.held_check()
         self.addCleanup(self.cleanup_fake_processes, daemon, owned)
         owner = daemon["owner"]
         self.assertNotEqual(owner, process.pid)
+        check = self.records()[1]
+        supervisor_children = self.children_of(owner)
         os.kill(owner, signal.SIGKILL)
         self.assertNotEqual(process.wait(timeout=10), 0)
+        for pid in (check["child"], check["step"], check["pid"]):
+            self.assert_stopped(pid)
+        # The daemon must retain the lock on its own after the cleanup watcher exits.
+        for pid in supervisor_children - {daemon["pid"], check["pid"]}:
+            self.assert_stopped(pid)
         with open(Path(daemon["env"]["SCCACHE_DIR"]).parent / "session.lock", "rb") as lock:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_watcher_holds_lock_through_supervisor_and_daemon_loss(self):
+        process, daemon, owned = self.held_check()
+        self.addCleanup(self.cleanup_fake_processes, daemon, owned)
+        check = self.records()[1]
+        owner = daemon["owner"]
+        watcher, = self.children_of(owner) - {daemon["pid"], check["pid"]}
+        self.addCleanup(self.assert_stopped, watcher)
+        lock_path = Path(daemon["env"]["SCCACHE_DIR"]).parent / "session.lock"
+        with open(lock_path, "rb") as lock:
+            # Keep the compiler alive until the lock assertion, independent of cleanup timing.
+            os.kill(watcher, signal.SIGSTOP)
+            try:
+                os.kill(owner, signal.SIGKILL)
+                self.assertNotEqual(process.wait(timeout=10), 0)
+                os.kill(daemon["pid"], signal.SIGKILL)
+                self.assert_stopped(daemon["pid"])
+                self.assertTrue(self.running(check["child"]))
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.kill(watcher, signal.SIGCONT)
+        self.assert_unlocked_after_exit(daemon, owned)
+
+    @staticmethod
+    def children_of(pid):
+        table = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid="], text=True, timeout=2)
+        return {int(child) for child, parent in map(str.split, table.splitlines()) if int(parent) == pid}
 
     @staticmethod
     def running(pid):
