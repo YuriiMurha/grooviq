@@ -85,8 +85,9 @@ pub enum OutputEvent {
     Lost { fallback: Option<OutputInfo> },
     /// There is no device to play on. Reported again once there has been one.
     NoDevice,
-    /// [`AudioOutput`] could not open `output`, so nothing plays. It keeps trying the same
-    /// device (after 0.5 s, then doubling up to 8 s) and never falls back to another one.
+    /// [`AudioOutput`] could not open `output`. A mixer refusal can leave the previous
+    /// device playing. Retries back off from 0.5 s up to 8 s, and a mixer memory refusal
+    /// waits for a relevant change while the restored stream plays.
     /// Reported once until the output opens, the target changes, or the choice changes.
     OpenFailed { output: OutputInfo, error: String },
 }
