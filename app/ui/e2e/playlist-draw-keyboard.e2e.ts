@@ -167,6 +167,9 @@ test("restored focus preserves the pointer-selected clip as the Backspace target
     await expect(canvas).toBeFocused();
     await expect(selection).toHaveAccessibleName(`Selected playlist clip: Pattern 1 · Track 1 · ${second.startTick} ticks`);
     if (close === "cancel-import") {
+      // Tab leaves the grid before cancellation restores focus programmatically.
+      await app.keyboard.press("Tab");
+      await expect(selection).toBeFocused();
       const audio = "/qa/audio/cancelled.wav";
       await mock.holdAudioRead(audio);
       await mock.dropAudio(audio, { x: box.x + 60, y: box.y + 32 });
@@ -182,9 +185,9 @@ test("restored focus preserves the pointer-selected clip as the Backspace target
       else await app.keyboard.press("Escape");
     }
     await expect(canvas).toBeFocused();
+    await expect(cursor).toHaveCount(0);
     await app.keyboard.press("Backspace");
     await expect.poll(async () => (await arrangement(app)).clips).toEqual([first]);
-    await expect(cursor).toHaveCount(0);
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
     await app.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await arrangement(app)).clips).toEqual([first, second]);
