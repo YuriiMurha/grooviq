@@ -238,6 +238,12 @@ pub struct Controller {
 }
 
 impl Controller {
+    pub(crate) fn prepare_stage_clock(
+        &mut self,
+    ) -> Result<crate::mixer::clock::LiveClock, ControlError> {
+        crate::mixer::clock::LiveClock::prepare(&mut self.mixer_memory)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mixer_memory_limit(&mut self, limit: u64) {
         self.mixer_memory.set_limit(limit);

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mixer::CompiledTrack;
+use crate::mixer::clock::Projection;
 use crate::mixer::compile::ROUTING_BYTES_PER_ITEM;
 use crate::mixer::live::LiveMix;
 use crate::mixer::memory::{MixerMemory, Reservation};
@@ -430,16 +431,26 @@ impl LiveWorkerPool {
                 other => other,
             })
         };
-        let bound = metadata + (extra * size_of::<f32>() + source_size) as u64;
+        let projection = Projection::estimate(kernel.clock_arrivals.len(), 2)
+            .map_err(|_| ControlError::BuildFailed)?;
+        let bound = (metadata + (extra * size_of::<f32>() + source_size) as u64)
+            .checked_add(projection)
+            .ok_or(ControlError::BuildFailed)?;
         let charge = reserve(bound)?;
         let mut jobs =
-            MixerJobs::allocate(kernel, slots, extra).map_err(|_| ControlError::BuildFailed)?;
-        let actual = metadata
+            MixerJobs::allocate(kernel, slots, extra, 2).map_err(|_| ControlError::BuildFailed)?;
+        let actual = (metadata
             + bytes(&jobs.extra_scratch).map_err(|_| ControlError::BuildFailed)?
             + jobs
                 .sources
                 .storage_bytes()
-                .map_err(|_| ControlError::BuildFailed)?;
+                .map_err(|_| ControlError::BuildFailed)?)
+        .checked_add(
+            jobs.projection
+                .bytes()
+                .map_err(|_| ControlError::BuildFailed)?,
+        )
+        .ok_or(ControlError::BuildFailed)?;
         jobs.storage_charge = Some(if actual > bound {
             drop(charge);
             reserve(actual)?
@@ -514,6 +525,7 @@ impl LiveWorkerRunner {
         &mut self,
         mix: &mut LiveMix,
         transport: &HostTransport,
+        history: Option<&ClockHistory>,
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) -> WorkerRender {
@@ -527,7 +539,7 @@ impl LiveWorkerRunner {
         *jobs.kernel.0.get_mut() = mix.kernel.0.take();
         jobs.live_charge = mix.charge.take();
         std::mem::swap(&mut mix.sources, &mut jobs.sources);
-        jobs.bind(transport);
+        jobs.bind(transport, history);
         if !matches!(pin.run_block(Mode::Pool, self.wait), BlockOutcome::Complete) {
             return WorkerRender::Late;
         }
@@ -616,6 +628,7 @@ struct MixerJobs {
     kernel: JobKernel,
     sources: SourceBuffers,
     transport: Option<HostTransport>,
+    projection: Projection,
     views: Option<BlockViews>,
     extra_scratch: Vec<f32>,
     slots: usize,
@@ -647,8 +660,8 @@ impl MixerJobs {
             .audio_bytes
             .checked_add(kernel.resources.table_bytes)
             .ok_or(PrepareError::Overflow)?;
-        let check = |scratch, sources, results| {
-            let required = [scratch, sources, results]
+        let check = |scratch, sources, results, projection| {
+            let required = [scratch, sources, results, projection]
                 .into_iter()
                 .try_fold(base, u64::checked_add)
                 .ok_or(PrepareError::Overflow)?;
@@ -666,18 +679,25 @@ impl MixerJobs {
             (kernel.nodes.len() as u64)
                 .checked_mul(size_of::<JobResult>() as u64)
                 .ok_or(PrepareError::Overflow)?,
+            Projection::estimate(kernel.clock_arrivals.len(), kernel.max_frames)?,
         )?;
-        let mut jobs = Self::allocate(&kernel, slots, extra)?;
+        let mut jobs = Self::allocate(&kernel, slots, extra, kernel.max_frames)?;
         check(
             bytes(&jobs.extra_scratch)?,
             jobs.sources.storage_bytes()?,
             bytes(&jobs.results)?,
+            jobs.projection.bytes()?,
         )?;
         *jobs.kernel.0.get_mut() = Some(kernel);
         Ok(jobs)
     }
 
-    fn allocate(kernel: &PreparedMixer, slots: usize, extra: usize) -> Result<Self, PrepareError> {
+    fn allocate(
+        kernel: &PreparedMixer,
+        slots: usize,
+        extra: usize,
+        projection_stride: usize,
+    ) -> Result<Self, PrepareError> {
         let mut extra_scratch = reserved(extra)?;
         let sources = kernel.source_buffers()?;
         let mut results = reserved(kernel.nodes.len())?;
@@ -692,6 +712,7 @@ impl MixerJobs {
             kernel: JobKernel(UnsafeCell::new(None)),
             sources,
             transport: None,
+            projection: Projection::reserve(kernel.clock_arrivals.len(), projection_stride)?,
             views: None,
             extra_scratch,
             slots,
@@ -714,11 +735,21 @@ impl MixerJobs {
     #[cfg(all(test, not(loom)))]
     fn start(&mut self, transport: &HostTransport, sources: &[SourceBlock<'_>]) {
         copy_sources(&mut self.sources, sources);
-        self.bind(transport);
+        self.bind(transport, None);
     }
 
-    fn bind(&mut self, transport: &HostTransport) {
+    fn bind(&mut self, transport: &HostTransport, history: Option<&ClockHistory>) {
         self.transport = Some(*transport);
+        let kernel = self.kernel.get_mut();
+        let history = match history {
+            Some(history) => history,
+            None => {
+                kernel.local_clock.push(*transport);
+                &kernel.local_clock
+            }
+        };
+        self.projection
+            .bind(history, &kernel.clock_arrivals, transport);
         for result in &mut self.results {
             *result.status.get_mut() = PENDING;
             #[cfg(all(test, not(loom)))]
@@ -726,10 +757,7 @@ impl MixerJobs {
                 *result.slot.get_mut() = 0;
             }
         }
-        self.views = Some(BlockViews::bind(
-            self.kernel.get_mut(),
-            self.extra_scratch.as_mut_ptr(),
-        ));
+        self.views = Some(BlockViews::bind(kernel, self.extra_scratch.as_mut_ptr()));
     }
 
     fn return_kernel(&mut self, mix: &mut LiveMix) {
@@ -931,6 +959,7 @@ impl BlockViews {
         let transport = jobs.transport.as_ref().unwrap();
         let render = DestinationRender {
             transport,
+            stage_sources: StageSources::Projected(&jobs.projection),
             sources: &Pulled(&jobs.sources, transport.frames as usize),
             fader_samples: self.duration,
             capture: None,

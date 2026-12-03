@@ -12,6 +12,7 @@ use crate::graph::Graph;
 use crate::insert_meter::InsertCapture;
 use crate::live::LiveShared;
 use crate::metronome::Metronome;
+use crate::mixer::clock::LiveClock;
 use crate::mixer_meter::{MeterGraph, MixerMeterObserver};
 #[cfg(feature = "profiling")]
 use crate::profiling::Profile;
@@ -108,6 +109,7 @@ pub struct AudioProcessor {
     stream_generation: u64,
     host_revision: u64,
     host_last: Option<HostSignature>,
+    stage_clock: LiveClock,
     /// Play state and tempo. Owned here, not by the graph, so it survives graph swaps, as do
     /// the recording tap and the metronome.
     transport: TransportClock,
@@ -143,6 +145,7 @@ impl AudioProcessor {
         graph: Box<Graph>,
         (commands, trash, recorded): (Consumer<Msg>, Producer<Trash>, Producer<RecordEvent>),
         live: Arc<LiveShared>,
+        stage_clock: LiveClock,
     ) -> Self {
         let mut transport = TransportClock::new(sample_rate, bpm);
         let length = graph.pattern_length();
@@ -163,6 +166,7 @@ impl AudioProcessor {
             stream_generation: 0,
             host_revision: 0,
             host_last: None,
+            stage_clock,
             transport,
             applied_seek_id: 0,
             recorder: Recorder::new(recorded),
@@ -347,13 +351,15 @@ impl AudioProcessor {
         } else {
             None
         };
-        self.graph.set_host(self.transport.host(
+        let host = self.transport.host(
             start,
             self.stream_generation,
             self.host_revision,
             changed,
             region,
-        ));
+        );
+        self.stage_clock.record(host);
+        self.graph.set_host(host);
         let mut routed_block = false;
         if !self.faulted {
             let selection = self.live.insert_meter.selected(
@@ -373,12 +379,19 @@ impl AudioProcessor {
                 block_r,
                 events,
                 transport,
+                stage_clock,
                 ..
             } = self;
             match catch_unwind(AssertUnwindSafe(|| {
                 graph.automate(transport, start);
                 graph.sequence(transport, start);
-                graph.render(block_l, block_r, &events[..count], insert.as_mut())
+                graph.render_with_clock(
+                    block_l,
+                    block_r,
+                    &events[..count],
+                    insert.as_mut(),
+                    Some(stage_clock.history()),
+                )
             })) {
                 Ok(_) if self.graph.worker_panicked => self.fault(),
                 Ok((silenced, routed)) => {
@@ -1278,7 +1291,8 @@ mod tests {
         let live = Arc::new(LiveShared::default());
         let (recorded, _) = rtrb::RingBuffer::new(1);
         let queues = (commands_rx, trash_tx, recorded);
-        let p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live);
+        let clock = LiveClock::prepare(&mut Default::default()).unwrap();
+        let p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live, clock);
         (p, commands, trash)
     }
 
@@ -1444,7 +1458,8 @@ mod tests {
         let graph = Box::new(Graph::new(SR, 0));
         let (recorded, _) = rtrb::RingBuffer::new(1);
         let queues = (commands_rx, trash_tx, recorded);
-        let mut p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live);
+        let clock = LiveClock::prepare(&mut Default::default()).unwrap();
+        let mut p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live, clock);
         let held = sample();
         let mut buf = [0.0; BLOCK * 2];
         let mut back = |p: &mut AudioProcessor, msg: Msg| {

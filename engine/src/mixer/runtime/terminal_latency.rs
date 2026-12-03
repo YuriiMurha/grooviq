@@ -137,6 +137,13 @@ impl TerminalFade {
 
         let new_master = new.master_gather()?;
         let old_master = old.master_gather()?;
+        if dry.inserts[dry_suffix..dry_chain.1 as usize]
+            .iter()
+            .any(|slot| slot.stage_arrival.is_some())
+            || (new_master != old_master && new.master_follows_stage_transport())
+        {
+            return None;
+        }
         if !new
             .delays
             .terminal_histories(&old.delays, new_master, old_master)
@@ -303,7 +310,8 @@ fn matching_bypass(new: &PreparedMixer, a: usize, old: &PreparedMixer, b: usize)
 
 #[derive(Clone, Copy)]
 pub(crate) struct MainFeedFade {
-    pub(super) feed: usize,
+    /// None selects every Master feed, as they all move when the gather age moves.
+    feed: Option<usize>,
     first: u64,
     duration: u64,
     gather: u64,
@@ -311,6 +319,14 @@ pub(crate) struct MainFeedFade {
 }
 
 impl MainFeedFade {
+    pub(super) fn affects(self, offset: usize) -> bool {
+        self.feed.is_none_or(|feed| feed == offset)
+    }
+
+    pub(super) fn carries_master_interval(self) -> bool {
+        self.feed.is_some()
+    }
+
     pub(crate) fn after_install(self, at: u64) -> Self {
         Self {
             first: at.saturating_add(self.gather),
@@ -341,7 +357,7 @@ impl MainFeedFade {
 pub(in crate::mixer) struct CompensatedFade {
     site: RemovalSite,
     adding: bool,
-    survivor: InsertId,
+    fixed_master_survivor: Option<InsertId>,
     duration: u64,
     pub(in crate::mixer) incoming: Option<MainFeedFade>,
 }
@@ -350,13 +366,13 @@ impl CompensatedFade {
     pub(in crate::mixer) fn new(
         site: RemovalSite,
         adding: bool,
-        survivor: InsertId,
+        fixed_master_survivor: Option<InsertId>,
         rate: f32,
     ) -> Self {
         Self {
             site,
             adding,
-            survivor,
+            fixed_master_survivor,
             duration: u64::from(ramp_len(rate)),
             incoming: None,
         }
@@ -369,11 +385,14 @@ impl CompensatedFade {
         survivors: &[InsertId],
         at: u64,
     ) -> Option<(MainFeedFade, u64)> {
-        let next = new.compensated_main(self.site, self.adding, self.survivor)?;
-        let prior = old.compensated_main(self.site, !self.adding, self.survivor)?;
+        let next = new.compensated_main(self.site, self.adding, self.fixed_master_survivor)?;
+        let prior = old.compensated_main(self.site, !self.adding, self.fixed_master_survivor)?;
+        let gather_moves = next.gather != prior.gather;
         if next.feed != prior.feed
-            || next.gather != prior.gather
-            || next.fifo.checked_add(next.latency)? != prior.fifo.checked_add(prior.latency)?
+            || (gather_moves && self.fixed_master_survivor.is_some())
+            || (self.fixed_master_survivor.is_none()
+                && !new.edit_suffix_follows_stage_transport(self.site, self.adding)
+                && !(gather_moves && new.master_follows_stage_transport()))
             || new.track_nodes != old.track_nodes
             || new.sources != old.sources
             || new.gates.is_some() != old.gates.is_some()
@@ -452,10 +471,29 @@ impl CompensatedFade {
                     ) => a == b && gain.to_bits() == before.to_bits(),
                     _ => false,
                 };
-                if !same_input
-                    || ((i != master || offset != next.feed)
-                        && new.delays.frames(a.delay) != old.delays.frames(b.delay))
-                {
+                if !same_input {
+                    return None;
+                }
+                let next_depth = new.delays.frames(a.delay) as u64;
+                let prior_depth = old.delays.frames(b.delay) as u64;
+                if i == master {
+                    // Same canonical source and tap. Only the edited producer can change
+                    // its age, and every feed changes its output interval if gather moves.
+                    let edited = offset == next.feed;
+                    let next_added = if edited { next.latency } else { 0 };
+                    let prior_added = if edited { prior.latency } else { 0 };
+                    if next
+                        .gather
+                        .checked_sub(next_depth)?
+                        .checked_sub(next_added)?
+                        != prior
+                            .gather
+                            .checked_sub(prior_depth)?
+                            .checked_sub(prior_added)?
+                    {
+                        return None;
+                    }
+                } else if next_depth != prior_depth {
                     return None;
                 }
             }
@@ -464,7 +502,7 @@ impl CompensatedFade {
             at.saturating_add(self.duration.div_ceil(crate::BLOCK as u64) * crate::BLOCK as u64);
         Some((
             MainFeedFade {
-                feed: next.feed,
+                feed: (!gather_moves).then_some(next.feed),
                 first: install - self.duration,
                 duration: self.duration,
                 gather: next.gather,
@@ -479,7 +517,7 @@ struct CompensatedMain {
     feed: usize,
     gather: u64,
     fifo: usize,
-    latency: usize,
+    latency: u64,
 }
 
 impl PreparedMixer {
@@ -489,7 +527,7 @@ impl PreparedMixer {
         adding: bool,
         survivor: InsertId,
     ) -> bool {
-        self.compensated_main(site, adding, survivor)
+        self.compensated_main(site, adding, Some(survivor))
             .is_some_and(|binding| {
                 // Limiter latency is fixed by sample rate, independent of parameters.
                 adding
@@ -498,13 +536,52 @@ impl PreparedMixer {
             })
     }
 
-    /// The unedited Master feed at zero compensation fixes the gather maximum.
-    /// This check works on the incoming kernel alone before optional memory is charged.
+    pub(in crate::mixer) fn needs_stage_transport_fade(
+        &self,
+        site: RemovalSite,
+        adding: bool,
+    ) -> bool {
+        let suffix = self.edit_suffix_follows_stage_transport(site, adding);
+        if !suffix && !self.master_follows_stage_transport() {
+            return false;
+        }
+        let Some(binding) = self.compensated_main(site, adding, None) else {
+            return false;
+        };
+        if suffix {
+            return true;
+        }
+        if !adding {
+            // The outgoing device's actual latency is only available to the exact bind.
+            return true;
+        }
+        // If another canonical feed already fixes this arrival, Master will hear
+        // the same age on both sides. The existing overlap still applies there.
+        !span(&self.audible, self.nodes.last().unwrap().audible)
+            .iter()
+            .enumerate()
+            .any(|(i, feed)| i != binding.feed && feed.delay.is_none())
+    }
+
+    fn edit_suffix_follows_stage_transport(&self, site: RemovalSite, adding: bool) -> bool {
+        self.track_index(site.track).is_some_and(|edited| {
+            span(&self.inserts, self.nodes[edited as usize].inserts)
+                .get(site.offset + usize::from(adding)..)
+                .is_some_and(|suffix| suffix.iter().any(|slot| slot.stage_arrival.is_some()))
+        })
+    }
+
+    fn master_follows_stage_transport(&self) -> bool {
+        span(&self.inserts, self.nodes.last().unwrap().inserts)
+            .iter()
+            .any(|slot| slot.stage_arrival.is_some())
+    }
+
     fn compensated_main(
         &self,
         site: RemovalSite,
         wet: bool,
-        survivor: InsertId,
+        fixed_master_survivor: Option<InsertId>,
     ) -> Option<CompensatedMain> {
         if self.max_frames != crate::BLOCK
             || !self.detector.is_empty()
@@ -523,26 +600,25 @@ impl PreparedMixer {
                 .get(slot.identity.kind as usize)
                 .copied()
         };
-        let latency = match (wet, chain.get(site.offset..)?) {
-            (true, [limiter, retained])
-                if limiter.id == site.insert
-                    && kind(limiter) == Some("limiter")
-                    && limiter.latency != 0
-                    && retained.id == survivor
-                    && retained.latency == 0
-                    && kind(retained) == Some("delay") =>
-            {
-                limiter.latency as usize
+        let suffix = chain.get(site.offset..)?;
+        let (latency, retained) = if wet {
+            let (changed, retained) = suffix.split_first()?;
+            if changed.id != site.insert || changed.latency == 0 {
+                return None;
             }
-            (false, [retained])
-                if retained.id == survivor
-                    && retained.latency == 0
-                    && kind(retained) == Some("delay") =>
-            {
-                0
+            if fixed_master_survivor.is_some() && kind(changed) != Some("limiter") {
+                return None;
             }
-            _ => return None,
+            (u64::from(changed.latency), retained)
+        } else {
+            (0, suffix)
         };
+        if let Some(survivor) = fixed_master_survivor {
+            let [slot] = retained else { return None };
+            if slot.id != survivor || slot.latency != 0 || kind(slot) != Some("delay") {
+                return None;
+            }
+        }
         let pre = (4 * edited * self.max_frames) as u32;
         let post = pre + (2 * self.max_frames) as u32;
         let mut feed = None;
@@ -569,7 +645,7 @@ impl PreparedMixer {
             }
         }
         let (feed, fifo) = feed?;
-        if !fixed || (!wet && fifo == 0) {
+        if fixed_master_survivor.is_some() && (!fixed || (!wet && fifo == 0)) {
             return None;
         }
         Some(CompensatedMain {
@@ -683,6 +759,7 @@ impl TerminalRender<'_> {
     pub(super) fn render_removed(
         &mut self,
         transport: &HostTransport,
+        stage_sources: StageSources<'_>,
         l: &[f32],
         r: &[f32],
     ) -> bool {
@@ -699,12 +776,12 @@ impl TerminalRender<'_> {
         if let Some(state) = bypass.as_mut() {
             state.capture(wet_l, wet_r, dry_l, dry_r);
         }
-        slot.device.set_transport(&HostTransport {
+        let transport = HostTransport {
             frames: n as u32,
             ..*transport
-        });
-        slot.device.set_tempo(transport.bpm);
-        slot.device.process(wet_l, wet_r, None, &[]);
+        };
+        slot.set_block_clock(&transport);
+        slot.process_stage(&transport, stage_sources, (wet_l, wet_r), None);
         let wet_fault = wet_l.iter().chain(wet_r.iter()).any(|x| !x.is_finite());
         if let Some(state) = bypass {
             state.mix(self.span.duration as u32, wet_l, wet_r, dry_l, dry_r);

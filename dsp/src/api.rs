@@ -172,6 +172,11 @@ impl HostTransport {
 }
 
 pub trait Device: Send {
+    /// Whether a compensated mixer should align host transport with this insert's input.
+    fn follows_stage_transport(&self) -> bool {
+        false
+    }
+
     /// Compensable processing latency in frames at the device's sample rate.
     /// Excludes intentional musical delay, predelay and reflection timing. This query
     /// must not allocate, lock or perform I/O; parameter changes may change its result.
