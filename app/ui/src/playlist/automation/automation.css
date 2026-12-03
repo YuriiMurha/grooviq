@@ -100,17 +100,20 @@
   }
 }
 
+/* Reserve the Cancel slot so media and arrangement updates keep the dock in place. */
+.playlist:has(.automation-dock) .playlist-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content 18ch 5em;
+  align-items: center;
+  min-height: 28px;
+  padding-block: 0;
+  line-height: 14px;
+}
+.playlist:has(.automation-dock) .playlist-status [role="status"] { text-align: end; }
+/* Offset the taller status row so the dock starts at the same position. */
+.playlist:has(.automation-dock) .playlist-status + .playlist-selection { padding-bottom: 3px; }
+
 @media (max-width: 960px) {
-  /* Reserve the Cancel slot so media and arrangement updates keep the dock in place. */
-  .playlist:has(.automation-dock) .playlist-status {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content 18ch 5em;
-    align-items: center;
-    min-height: 28px;
-    padding-block: 0;
-  }
-  .playlist:has(.automation-dock) .playlist-status [role="status"] { text-align: end; }
-  /* Offset the taller status row so the dock starts at the same position. */
   .playlist:has(.automation-dock) .playlist-status + .playlist-selection { padding-bottom: 2px; }
 }
 
