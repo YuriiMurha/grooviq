@@ -1,4 +1,5 @@
 """Run an opt-in local check with checkout-local Cargo output and an owned sccache."""
+from contextlib import suppress
 import fcntl
 import os
 from pathlib import Path
@@ -49,21 +50,67 @@ def wait_for_socket(server, endpoint, interrupted):
             time.sleep(0.05)
 
 
-def stop_checks(check):
+def stop_check_group(group, check=None):
     for signum in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(check.pid, signum)
+            os.killpg(group, signum)
         except ProcessLookupError:
             break
         deadline = time.monotonic() + STOP_TIMEOUT
         while time.monotonic() < deadline:
-            check.poll()
+            if check is not None:
+                check.poll()
             try:
-                os.killpg(check.pid, 0)
+                os.killpg(group, 0)
             except ProcessLookupError:
                 return
             time.sleep(0.05)
-    check.wait(timeout=STOP_TIMEOUT)
+    if check is not None:
+        check.wait(timeout=STOP_TIMEOUT)
+
+
+def watch_checks(fd):
+    with os.fdopen(fd, "rb") as lifetime:
+        group = lifetime.readline().strip()
+        if group and not lifetime.read():
+            stop_check_group(int(group))
+    return 0
+
+
+def run_checks(command, env, lock_fd, server, interrupted):
+    # The check reports its own group before exec. The launcher and supervisor
+    # can die during spawn without leaving an unregistered command running.
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb", buffering=0) as writer:
+        watcher = subprocess.Popen(
+            [sys.executable, "-B", __file__, "--watch-checks", str(read_fd)],
+            pass_fds=(read_fd, lock_fd), start_new_session=True,
+        )
+        reader.close()
+        try:
+            check = subprocess.Popen(
+                [sys.executable, "-B", __file__, "--exec-check", str(write_fd), *command],
+                env=env, pass_fds=(write_fd,), start_new_session=True,
+            )
+            try:
+                while not interrupted():
+                    if server.poll() is not None:
+                        raise ValueError("private sccache exited while checks were running")
+                    if watcher.poll() is not None:
+                        raise ValueError("the check cleanup watcher exited while checks were running")
+                    status = check.poll()
+                    if status is not None:
+                        return status if status >= 0 else 128 - status
+                    time.sleep(0.05)
+                return 128 + signal.SIGTERM
+            finally:
+                stop_check_group(check.pid, check)
+                # A blank line records normal cleanup, even if exec never started.
+                with suppress(BrokenPipeError):
+                    writer.write(b"\n")
+        finally:
+            writer.close()
+            watcher.wait(timeout=2 * STOP_TIMEOUT + 1)
 
 
 def stop_cache(server, binary, env):
@@ -126,18 +173,7 @@ def run(binary, command, env, lock_fd, interrupted):
             # An sccache client can auto-start a daemon on a dead socket. Deny rebinding
             # while checks run so that only this tracked foreground process can use the cache.
             sockets.chmod(0o500)
-            check = subprocess.Popen(command, env=check_env, start_new_session=True)
-            try:
-                while not interrupted():
-                    if server.poll() is not None:
-                        raise ValueError("private sccache exited while checks were running")
-                    status = check.poll()
-                    if status is not None:
-                        return status if status >= 0 else 128 - status
-                    time.sleep(0.05)
-                return 128 + signal.SIGTERM
-            finally:
-                stop_checks(check)
+            return run_checks(command, check_env, lock_fd, server, interrupted)
         finally:
             sockets.chmod(0o700)
             if endpoint.exists():
@@ -191,6 +227,12 @@ def run_cached(command, interrupted):
 
 
 def main(command):
+    if command[:1] == ["--watch-checks"]:
+        return watch_checks(int(command[1]))
+    if command[:1] == ["--exec-check"]:
+        with os.fdopen(int(command[1]), "wb") as lifetime:
+            lifetime.write(f"{os.getpgrp()}\n".encode())
+        os.execvp(command[2], command[2:])
     if command[:1] == ["--supervise"]:
         with os.fdopen(int(command[1]), "rb", buffering=0) as caller:
             os.set_blocking(caller.fileno(), False)

@@ -290,13 +290,22 @@ class LocalSccacheTests(unittest.TestCase):
                 self.assertFalse(self.running(pid), f"cache unlocked with fake process {pid} running")
             self.assert_released(daemon)
 
-    def test_daemon_holds_lock_if_its_supervisor_dies(self):
+    def test_supervisor_loss_stops_checks_while_daemon_holds_lock(self):
         process, daemon, owned = self.held_check()
         self.addCleanup(self.cleanup_fake_processes, daemon, owned)
         owner = daemon["owner"]
         self.assertNotEqual(owner, process.pid)
+        check = self.records()[1]
+        process_table = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid="], text=True, timeout=2)
+        supervisor_children = {int(pid) for pid, parent in map(str.split, process_table.splitlines())
+                               if int(parent) == owner}
         os.kill(owner, signal.SIGKILL)
         self.assertNotEqual(process.wait(timeout=10), 0)
+        for pid in (check["child"], check["step"], check["pid"]):
+            self.assert_stopped(pid)
+        # The daemon must retain the lock on its own after the cleanup watcher exits.
+        for pid in supervisor_children - {daemon["pid"], check["pid"]}:
+            self.assert_stopped(pid)
         with open(Path(daemon["env"]["SCCACHE_DIR"]).parent / "session.lock", "rb") as lock:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
