@@ -313,14 +313,24 @@ struct ClockCalls {
     first: AtomicU64,
     end: AtomicU64,
     gap: AtomicBool,
+    change: AtomicU64,
+    tempo: AtomicU32,
 }
 
 struct ClockProbe {
     calls: std::sync::Arc<ClockCalls>,
     host: Option<HostTransport>,
+    tempo: Option<f32>,
+    limiter: Option<Box<dyn Device>>,
 }
 
 impl Device for ClockProbe {
+    fn latency_frames(&self) -> u32 {
+        self.limiter
+            .as_ref()
+            .map_or(0, |device| device.latency_frames())
+    }
+
     fn follows_stage_transport(&self) -> bool {
         true
     }
@@ -329,16 +339,21 @@ impl Device for ClockProbe {
         self.host = Some(*host);
     }
 
+    fn set_tempo(&mut self, bpm: f32) {
+        self.tempo = Some(bpm);
+    }
+
     fn set_param(&mut self, _: u32, _: f32) {}
 
     fn process(
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
-        _: Option<(&[f32], &[f32])>,
-        _: &[grooviq_dsp::NoteEvent],
+        detector: Option<(&[f32], &[f32])>,
+        events: &[grooviq_dsp::NoteEvent],
     ) {
         let host = self.host.take().expect("clock for the rendered span");
+        let tempo = self.tempo.take().expect("tempo for the rendered span");
         let frames = left.len() as u64;
         let last = self.calls.end.swap(host.frame + frames, Relaxed);
         if last == 0 {
@@ -347,13 +362,24 @@ impl Device for ClockProbe {
         if (last != 0 && last != host.frame)
             || frames != u64::from(host.frames)
             || left.len() != right.len()
+            || tempo.to_bits() != host.bpm.to_bits()
         {
             self.calls.gap.store(true, Relaxed);
+        }
+        self.calls.tempo.store(tempo.to_bits(), Relaxed);
+        if host.changed && host.discontinuity != 0 {
+            self.calls.change.store(host.frame, Relaxed);
+        }
+        if let Some(limiter) = &mut self.limiter {
+            limiter.process(left, right, detector, events);
         }
     }
 
     fn reset(&mut self) {
         self.calls.resets.fetch_add(1, Relaxed);
+        if let Some(limiter) = &mut self.limiter {
+            limiter.reset();
+        }
     }
 }
 
@@ -370,6 +396,8 @@ fn ordinary_installs_keep_contiguous_clock_spans_or_wait_and_restart_once() {
         let probe = ClockProbe {
             calls: calls.clone(),
             host: None,
+            tempo: None,
+            limiter: None,
         };
         let mut old = bind_with_clock(&prior, false, Box::new(probe));
         let arrival = u64::from(old.kernel.insert_latency_frames(LATENT).unwrap());
@@ -412,7 +440,19 @@ fn render_lane(
     start: u64,
     end: u64,
     signal: SourceId,
+    transition: Option<RenderTransition<'_>>,
+) -> Vec<[f32; 2]> {
+    render_lane_with_tempo_change(live, clock, start, end, signal, transition, None)
+}
+
+fn render_lane_with_tempo_change(
+    live: &mut LiveMix,
+    clock: &mut LiveClock,
+    start: u64,
+    end: u64,
+    signal: SourceId,
     mut transition: Option<RenderTransition<'_>>,
+    tempo_change: Option<u64>,
 ) -> Vec<[f32; 2]> {
     let order = live
         .sources
@@ -422,21 +462,23 @@ fn render_lane(
         .unwrap();
     let mut pcm = Vec::new();
     for frame in (start..end).step_by(BLOCK) {
+        let epoch = tempo_change.filter(|&at| frame >= at);
         let host = HostTransport {
             domain: HostDomain::Song,
             frame,
             frames: BLOCK as u32,
             sample_rate: FADER_RATE,
-            bpm: 120.0,
+            bpm: if epoch.is_some() { 96.0 } else { 120.0 },
             playing: true,
-            anchor_frame: 0,
-            anchor_tick: 0.0,
+            anchor_frame: epoch.unwrap_or(0),
+            // Before the change, 48 kHz at 120 BPM and 960 PPQ gives 25 frames per tick.
+            anchor_tick: epoch.map_or(0.0, |at| at as f64 / 25.0),
             shift: 0,
             loop_start: 0,
             loop_end: 0,
             stream_generation: 1,
-            discontinuity: 0,
-            changed: frame == 0,
+            discontinuity: u64::from(epoch.is_some()),
+            changed: frame == 0 || epoch == Some(frame),
         };
         clock.record(host);
         let (left, right) = live.sources.block_mut(order);
@@ -464,6 +506,107 @@ fn render_lane(
         pcm.extend(left.into_iter().zip(right).map(|(l, r)| [l, r]));
     }
     pcm
+}
+
+#[test]
+fn retired_zero_latency_slot_follows_its_outgoing_clock_through_the_fade() {
+    check_outgoing_clock(false, 240);
+}
+
+#[test]
+fn terminal_latency_removal_follows_its_outgoing_clock_up_to_the_dry_endpoint() {
+    check_outgoing_clock(true, 239);
+}
+
+fn check_outgoing_clock(terminal: bool, active: u64) {
+    let memory = MixerMemory::default();
+    let mut clock = LiveClock::prepare(&mut MixerMemory::default()).unwrap();
+    let calls = std::sync::Arc::new(ClockCalls::default());
+    let source = SourceId::System(SystemSource::Tone);
+    let MixSetup::Routed(mut prior) = setup(true, EDITED) else {
+        unreachable!();
+    };
+    prior.mixer.tracks.retain(|node| node.id != PARALLEL);
+    prior.mixer.sources.retain(|input| input.id == source);
+    let mut after = prior.clone();
+    after.mixer.tracks[1].inserts.pop().unwrap();
+    after.devices.retain(|device| device.insert != CLOCK);
+    let limiter = terminal.then(|| {
+        prior.mixer.tracks[1].inserts[1] = describe_builtin_insert(CLOCK, "limiter").unwrap();
+        let device = prior
+            .devices
+            .iter_mut()
+            .find(|device| device.insert == CLOCK)
+            .unwrap();
+        device.kind = "limiter".into();
+        Box::new(grooviq_dsp::limiter::Limiter::new(FADER_RATE)) as Box<dyn Device>
+    });
+    let prior = MixSetup::Routed(prior);
+    let after = MixSetup::Routed(after);
+    let probe = ClockProbe {
+        calls: calls.clone(),
+        host: None,
+        tempo: None,
+        limiter,
+    };
+    let mut old = bind_with_clock(&prior, false, Box::new(probe));
+    let arrival = u64::from(old.kernel.insert_latency_frames(LATENT).unwrap());
+    assert_eq!(arrival, 71);
+    render_lane(&mut old, &mut clock, 0, EDIT, source, None);
+    assert_eq!(calls.end.swap(0, Relaxed), EDIT - arrival);
+    let mut install = prepare_install(&memory, &prior, &after);
+    let incoming = install.live.as_mut().unwrap();
+    let owner = install
+        .transition
+        .as_deref_mut()
+        .expect("outgoing transition reserved");
+    if terminal {
+        assert!(matches!(owner.kind, TransitionKind::TerminalLatency(_)));
+    } else {
+        assert!(matches!(owner.kind, TransitionKind::RemoveInsert { .. }));
+    }
+    realtime(|| incoming.adopt(&mut old, &install.changes, Some(owner)));
+    assert!(!owner.done(), "exact outgoing binding");
+    owner.outgoing = Some(old);
+
+    let boundary = EDIT + BLOCK as u64;
+    render_lane_with_tempo_change(
+        incoming,
+        &mut clock,
+        EDIT,
+        boundary,
+        source,
+        Some(RenderTransition::Installed(owner)),
+        Some(EDIT),
+    );
+    assert_eq!(calls.first.load(Relaxed), EDIT - arrival);
+    assert_eq!(calls.end.load(Relaxed), boundary - arrival);
+    assert_eq!(calls.change.load(Relaxed), 0);
+    assert_eq!(calls.tempo.load(Relaxed), 120.0_f32.to_bits());
+
+    render_lane_with_tempo_change(
+        incoming,
+        &mut clock,
+        boundary,
+        EDIT + (5 * BLOCK) as u64,
+        source,
+        Some(RenderTransition::Installed(owner)),
+        Some(EDIT),
+    );
+    assert_eq!(calls.change.load(Relaxed), EDIT);
+    assert_eq!(calls.tempo.load(Relaxed), 96.0_f32.to_bits());
+    assert_eq!(
+        calls.end.load(Relaxed) + arrival,
+        EDIT + active,
+        "last outgoing frame"
+    );
+    assert_eq!(
+        calls.resets.load(Relaxed),
+        0,
+        "warmed slot stays continuous"
+    );
+    assert!(!calls.gap.load(Relaxed));
+    assert!(owner.done());
 }
 
 #[test]
