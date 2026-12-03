@@ -415,9 +415,14 @@ impl Controller {
         } else {
             None
         };
+        let posted = match cmd {
+            Command::Note { .. } | Command::ChannelNote { .. } => self.live.frame_clock(),
+            _ => 0,
+        };
         self.commands
             .push(Msg::Command {
                 due,
+                posted,
                 cmd,
                 mode_changed,
                 seek_id,
@@ -993,6 +998,7 @@ impl Controller {
         // Only this thread pushes, and the queue had room for all five.
         let command = |cmd| Msg::Command {
             due: 0,
+            posted: 0,
             cmd,
             mode_changed: false,
             seek_id: None,
@@ -1255,6 +1261,7 @@ impl Controller {
         for cmd in [Command::Stop, Command::SetRecording { on: false }] {
             let queued = self.commands.push(Msg::Command {
                 due: 0,
+                posted: 0,
                 cmd,
                 mode_changed: false,
                 seek_id: None,

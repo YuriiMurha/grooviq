@@ -274,6 +274,8 @@ pub(crate) enum Msg {
     /// A clamped command for the block that contains frame `due` (0: the next block).
     Command {
         due: u64,
+        /// The published engine frame at admission, used only for notes held by a fade.
+        posted: u64,
         cmd: Command,
         mode_changed: bool,
         seek_id: Option<std::num::NonZeroU64>,
@@ -387,7 +389,7 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
     let mut cut: Vec<ChannelId> = Vec::new();
     let mut kept = Vec::with_capacity(queued.len());
     for msg in queued.into_iter().rev() {
-        let (due, cmd, mode_changed, seek_id) = match msg {
+        let (due, posted, cmd, mode_changed, seek_id) = match msg {
             Msg::ReplaceGraph(_) => {
                 all_cut = true;
                 continue;
@@ -441,10 +443,11 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
             }
             Msg::Command {
                 due,
+                posted,
                 cmd,
                 mode_changed,
                 seek_id,
-            } => (due, cmd, mode_changed, seek_id),
+            } => (due, posted, cmd, mode_changed, seek_id),
         };
         let cmd = match cmd {
             Command::TestTone { .. }
@@ -479,6 +482,7 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
         };
         kept.push(Msg::Command {
             due,
+            posted,
             cmd,
             mode_changed,
             seek_id,

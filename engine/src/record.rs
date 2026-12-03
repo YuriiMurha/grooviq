@@ -1,5 +1,5 @@
 //! The recording tap: the audio thread queues every live channel note that lands while
-//! recording and playing, with the pattern tick it was heard at, for the controller to drain.
+//! recording and playing, with its pattern tick, for the controller to drain.
 
 use crate::command::NoteId;
 use crate::live::LiveShared;
@@ -11,8 +11,8 @@ use rtrb::Producer;
 /// ([`crate::Controller::record_dropped`]).
 pub const RECORD_CAPACITY: usize = 1024;
 
-/// What the audio thread recorded, corrected for the output latency (placed where it was
-/// heard). `tick` is the whole tick played since Play, at the tempo of each moment: a looped
+/// What the audio thread recorded, corrected for output latency. Notes held by a mixer
+/// pre-install fade use the frame they would have reached without that hold. `tick` is the whole tick played since Play, at the tempo of each moment: a looped
 /// pattern keeps counting up and a pattern of a new length does not move it, so `off.tick -
 /// on.tick` is a held note's length. `position` is the tick within the pattern that was
 /// playing at that moment (exactly what the sequencer played there, after any resize kept
