@@ -209,7 +209,7 @@ fn render_with_delay(
     };
     let resume = LOSS + lost * BLOCK;
     let mut pcm = vec![[0.0; 2]; TOTAL];
-    for (i, dst) in pcm.chunks_exact_mut(BLOCK).enumerate() {
+    for (i, dst) in pcm.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
         let at = i * BLOCK;
         let before = MASTER_CALLS.load(Relaxed);
         if lost != 0 && at == LOSS {
