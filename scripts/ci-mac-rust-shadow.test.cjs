@@ -1,7 +1,10 @@
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
+const { runInNewContext } = require("node:vm");
 const { decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
   require("./ci-mac-rust-shadow.cjs");
 
@@ -119,11 +122,15 @@ const receipt = (attempt, jobId, executionAttempt = attempt) => ({
   decision: "would-skip", runId: 12, attempt, jobId, executionAttempt, tree,
 });
 
-test("the receipt's ordered step names agree with ci.yml", () => {
-  const workflow = join(__dirname, "../.github/workflows/ci.yml");
-  const steps = JSON.parse(execFileSync("ruby", ["-rjson", "-rpsych", "-e",
-    "puts JSON.generate(Psych.safe_load(File.read(ARGV[0]), aliases: true).fetch('jobs').fetch('rust-macos').fetch('steps'))",
+function readWorkflow(file = "ci.yml") {
+  const workflow = join(__dirname, "../.github/workflows", file);
+  return JSON.parse(execFileSync("ruby", ["-rjson", "-rpsych", "-e",
+    "puts JSON.generate(Psych.safe_load(File.read(ARGV[0]), aliases: true))",
     workflow], { encoding: "utf8", timeout: 5000 }));
+}
+
+test("the receipt's ordered step names agree with ci.yml", () => {
+  const steps = readWorkflow().jobs["rust-macos"].steps;
   const names = ["Set up job", ...steps.map(step => step.name ?? `Run ${step.uses ?? step.run.split("\n")[0]}`),
     "Complete job"];
   let previous = -1;
@@ -131,6 +138,338 @@ test("the receipt's ordered step names agree with ci.yml", () => {
     const index = names.indexOf(step);
     assert.ok(index > previous && names.lastIndexOf(step) === index, `Missing, duplicate or reordered CI step: ${step}`);
     previous = index;
+  }
+});
+
+// Evaluate the workflow's simple boolean expression subset against GitHub context values.
+// Status checks and absent outputs are provided by the fixtures below.
+function evaluate(expression, context) {
+  const js = expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replace(/\bneeds\.([\w-]+-[\w-]+)\b/g, 'needs["$1"]');
+  return runInNewContext(js, context);
+}
+
+const trainChecks = ["changes", "rust (macos-latest)", "rust (windows-latest)", "ui", "e2e"];
+
+function expand(expression, context) {
+  return expression.replace(/\$\{\{(.*?)\}\}/g, (_, part) => evaluate(part, context));
+}
+
+test("push and PR check names are literal, including the path-skipped Rust jobs", () => {
+  const workflow = readWorkflow();
+  const triggers = workflow.on ?? workflow.true; // Psych's YAML 1.1 resolver reads unquoted on as true.
+  assert.deepEqual(Object.keys(triggers).sort(), ["pull_request", "push"]);
+  assert.deepEqual(triggers.push.branches, ["main", "merge-train/batch"]);
+  const trainJobs = ["changes", "rust-macos", "rust-windows", "ui", "e2e"];
+  assert.deepEqual(trainJobs.map(id => workflow.jobs[id].name ?? id), trainChecks);
+
+  const all = Object.keys(workflow.jobs);
+  for (const [event, ref, expected, pathSelection = "true"] of [
+    ["push", "refs/heads/main", all],
+    ["push", "refs/heads/merge-train/batch", all],
+    ["pull_request", "refs/pull/42/merge", all],
+    ["pull_request", "refs/pull/42/merge", ["changes", "ui"], "false"],
+  ]) {
+    const github = { event_name: event, ref, repository_id: String(repo), workflow: "ci",
+      event: { pull_request: event === "pull_request" ? { number: 42 } : {} } };
+    const needs = {};
+    const context = { github, needs, cancelled: () => false, always: () => true };
+    const selected = [];
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      const run = !job.if || evaluate(job.if, context);
+      if (run) selected.push(id);
+      needs[id] = { result: run ? "success" : "skipped" };
+      if (id === "changes") needs.changes.outputs =
+        Object.fromEntries(["rust", "wasm", "e2e"].map(key => [key, run ? pathSelection : ""]));
+    }
+    assert.deepEqual(selected, expected, `${event}/${ref}/${pathSelection}`);
+    assert.equal(expand(workflow.concurrency.group, context), `ci-ci-${event === "pull_request" ? 42 : ref}`);
+    assert.equal(evaluate(workflow.concurrency["cancel-in-progress"], context),
+      event === "pull_request" || ref === "refs/heads/merge-train/batch");
+  }
+});
+
+test("canary and force-full dispatch use a distinct check and only run on canonical main", () => {
+  const workflow = readWorkflow("ci-mac-full.yml");
+  const triggers = workflow.on ?? workflow.true;
+  assert.deepEqual(Object.keys(triggers).sort(), ["schedule", "workflow_dispatch"]);
+  assert.deepEqual(triggers.schedule, [{ cron: "17 4 * * *" }]);
+  assert.equal(triggers.workflow_dispatch.inputs.force_full.type, "boolean");
+  assert.equal(triggers.workflow_dispatch.inputs.force_full.default, false);
+  const jobs = Object.values(workflow.jobs);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  assert.equal(job.name, "rust (macos-latest) (full verification)");
+  assert.ok(!trainChecks.includes(job.name));
+  assert.equal(job.needs, undefined);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.equal(job.permissions, undefined);
+
+  for (const [event, ref, repository, forceFull, expected] of [
+    ["schedule", "refs/heads/main", repo, undefined, true],
+    ["schedule", "refs/heads/dev", repo, undefined, false],
+    ["schedule", "refs/heads/main", 555, undefined, false],
+    ["workflow_dispatch", "refs/heads/main", repo, true, true],
+    ["workflow_dispatch", "refs/heads/main", repo, false, true],
+    ["workflow_dispatch", "refs/heads/main", repo, undefined, true],
+    ["workflow_dispatch", "refs/heads/main", 555, true, false],
+    ["workflow_dispatch", "refs/heads/merge-train/batch", repo, true, false],
+    ["workflow_dispatch", "refs/heads/dev", repo, true, false],
+    ["workflow_dispatch", "refs/tags/main", repo, true, false],
+  ]) {
+    const github = { event_name: event, ref, repository_id: String(repository) };
+    const context = { github, inputs: { force_full: forceFull } };
+    assert.equal(evaluate(job.if, context), expected, `${event}/${ref}/${repository}/${forceFull}`);
+    assert.equal(expand(workflow.concurrency.group, context), `ci-mac-full-${event}-${ref}`);
+  }
+  assert.equal(workflow.concurrency["cancel-in-progress"], false);
+});
+
+test("the full Mac job matches every native CI step, command and build setting", () => {
+  const ci = readWorkflow();
+  const full = readWorkflow("ci-mac-full.yml");
+  const mainJob = ci.jobs["rust-macos"];
+  const [fullJob] = Object.values(full.jobs);
+  assert.deepEqual(full.env, ci.env);
+  for (const key of ["env", "runs-on", "timeout-minutes"]) assert.deepEqual(fullJob[key], mainJob[key], key);
+  const macBodyConditions = new Set([
+    "runner.os == 'macOS'",
+    "${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}",
+    "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
+  ]);
+  const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && ![
+    "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
+  ].includes(step.name)).map(step => {
+    const { if: condition, ...unconditional } = step;
+    if (step.uses === "actions/checkout@v5") {
+      return { ...step, with: { ...step.with, ref: "${{ github.sha }}", "persist-credentials": false } };
+    }
+    if (step.id === "rust_cache") return { ...step, with: { ...step.with, "save-if": false } };
+    return macBodyConditions.has(condition) ? unconditional : step;
+  });
+  assert.equal(fullJob.steps[1].name, "Record full macOS Rust source");
+  assert.deepEqual([fullJob.steps[0], ...fullJob.steps.slice(2)], expected);
+});
+
+test("the full verification summary binds the checkout to the event commit and its tree", t => {
+  const [job] = Object.values(readWorkflow("ci-mac-full.yml").jobs);
+  const step = job.steps[1];
+  assert.equal(step.if, undefined);
+  assert.equal(step.shell, "bash");
+  const cwd = mkdtempSync(join(tmpdir(), "grooviq-full-receipt-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("-c", "user.name=CI fixture", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  const sourceTree = git("rev-parse", "HEAD^{tree}");
+  const summary = join(cwd, "summary");
+  const record = (event, expectedSha) => {
+    writeFileSync(summary, "");
+    const env = { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_SHA: expectedSha, GITHUB_STEP_SUMMARY: summary };
+    return spawnSync("bash", ["-e", "-o", "pipefail", "-c", step.run], { cwd, env, encoding: "utf8" });
+  };
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const result = record(event, sha);
+    assert.equal(result.status, 0, result.stderr);
+    const content = readFileSync(summary, "utf8");
+    assert.match(content, new RegExp(`Commit: .*${sha}`));
+    assert.match(content, new RegExp(`Tree: .*${sourceTree}`));
+    assert.notEqual(record(event, otherTree).status, 0);
+    assert.equal(readFileSync(summary, "utf8"), "", "unexpected checkout cannot publish a source receipt");
+  }
+});
+
+test("only successful observer approval skips the Mac body and Windows keeps the shared steps", () => {
+  const { jobs } = readWorkflow();
+  const steps = jobs["rust-macos"].steps;
+  assert.deepEqual(jobs["rust-windows"].steps, steps);
+  const index = steps.findIndex(step => step.id === "mac_receipt");
+  assert.ok(index > 0, "missing receipt producer");
+  const observer = steps[index];
+  assert.equal(observer.env.GROOVIQ_MAC_RUST_RECEIPT_REUSE, "${{ vars.GROOVIQ_MAC_RUST_RECEIPT_REUSE }}");
+  assert.equal(evaluate(observer.env.RECEIPT_REUSE_READY, { job: { status: "success" } }), true);
+  assert.equal(evaluate(observer.env.RECEIPT_REUSE_READY, { job: { status: "failure" } }), false);
+  assert.equal(observer["continue-on-error"], true);
+  const body = steps.slice(steps.findIndex(step => step.run === "npm ci"));
+  const junit = body.find(step => step.name === "Upload failed Rust test results");
+  const windowsProbe = body.find(step => step.name === "Verify Windows Python UTF-8 stdout and stderr");
+  const macOnly = body.filter(step => step.name?.startsWith("Default-feature"));
+  const common = body.filter(step => step !== junit && step !== windowsProbe && !macOnly.includes(step));
+
+  const context = {
+    runner: { os: "macOS" }, github: { event_name: "push", ref: "refs/heads/main", repository_id: String(repo) },
+    cancelled: () => false, failure: () => true,
+    steps: { mac_receipt: { outputs: {} }, nextest: {}, default_no_alloc: {}, nextest_replays: {} },
+  };
+  for (const [event, branch, repository, os, expected] of [
+    ["push", "main", repo, "macOS", true],
+    ["push", "main", 555, "macOS", false],
+    ["workflow_dispatch", "main", repo, "macOS", false],
+    ["schedule", "main", repo, "macOS", false],
+    ["pull_request", "main", repo, "macOS", false],
+    ["push", "merge-train/batch", repo, "macOS", false],
+    ["push", "main", repo, "Windows", false],
+  ]) {
+    context.runner.os = os;
+    Object.assign(context.github, { event_name: event, ref: `refs/heads/${branch}`, repository_id: String(repository) });
+    assert.equal(evaluate(observer.if, context), expected);
+  }
+  for (const [os, outcome, reuse, full] of [
+    ["macOS", "success", "1", false],
+    ["macOS", "success", "false", true],
+    ["macOS", "success", "true", true],
+    ["macOS", "success", undefined, true],
+    ["macOS", "failure", "1", true], // continue-on-error yields a success conclusion.
+    ["macOS", "cancelled", "1", true],
+    ["macOS", "skipped", undefined, true],
+    ["Windows", "skipped", undefined, true],
+  ]) {
+    context.runner.os = os;
+    context.steps.mac_receipt = { outcome, conclusion: "success", outputs: { reuse } };
+    for (const step of common) assert.equal(step.if ? evaluate(step.if, context) : true, full, step.name ?? step.run);
+    for (const step of macOnly) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
+    assert.equal(evaluate(windowsProbe.if, context), os === "Windows");
+    const audit = steps.find(step => step.name === "Report macOS Rust body mode");
+    const auditEnv = Object.fromEntries(Object.entries(audit.env)
+      .map(([key, expression]) => [key, String(evaluate(expression, context))]));
+    const auditLine = execFileSync("bash", ["-e", "-c", audit.run],
+      { encoding: "utf8", env: { ...process.env, ...auditEnv } });
+    assert.deepEqual(JSON.parse(auditLine.slice("Mac Rust body: ".length)),
+      { appliedMode: full ? "full" : "reused", observerOutcome: outcome });
+    context.steps.nextest.outcome = "failure";
+    assert.equal(evaluate(junit.if, context), true, "failed Nextest still uploads JUnit");
+  }
+});
+
+function runObserver(t, { env: overrides = {}, summary = "file", output = "file", network = "ok" } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "grooviq-receipt-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = fixture();
+  withRerun(f, true);
+  const payload = join(dir, "event.json");
+  const summaryPath = join(dir, "summary");
+  const outputPath = join(dir, "output");
+  const preload = join(dir, "preload.cjs");
+  const listPath = "actions/workflows/ci.yml/runs?branch=merge-train%2Fbatch&event=push&";
+  const range = "created=2026-12-02T06%3A31%3A03Z..2026-12-02T12%3A31%3A03Z";
+  const routes = {
+    ...Object.fromEntries(f.routes),
+    [`${listPath}per_page=48&${range}`]: f.runs,
+    [`${listPath}per_page=2&head_sha=${batch}`]: f.runs,
+    "actions/runs/12/attempts/1": f.attempts[1],
+    "actions/runs/12/attempts/2": f.attempts[2],
+    "actions/runs/12/attempts/1/jobs?per_page=30": f.jobs[1],
+    "actions/runs/12/attempts/2/jobs?per_page=30": f.jobs[2],
+    "actions/runs/12/jobs?filter=latest&per_page=30": f.currentJobs,
+  };
+  writeFileSync(payload, JSON.stringify({
+    repository: { id: repo }, before: first, after: main, created: false, deleted: false, forced: false,
+  }));
+  writeFileSync(preload, `
+    const assert = require("node:assert/strict");
+    const checkout = { "HEAD^{commit}": ${JSON.stringify(main)}, "HEAD^{tree}": ${JSON.stringify(tree)} };
+    require("node:child_process").execFileSync = (command, args) => {
+      assert.equal(command, "git");
+      assert.ok(Object.hasOwn(checkout, args[2]));
+      return checkout[args[2]];
+    };
+    const routes = ${JSON.stringify(routes)};
+    const network = ${JSON.stringify(network)};
+    global.fetch = async (url, { signal }) => {
+      if (network === "error") return new Response(null, { status: 503 });
+      if (network === "timeout") return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("abort did not arrive")), 1000);
+        const aborted = () => { clearTimeout(timer); reject(signal.reason); };
+        if (signal.aborted) aborted();
+        else signal.addEventListener("abort", aborted, { once: true });
+      });
+      assert.ok(url.startsWith("https://api.github.com/repos/YuriiMurha/grooviq/"));
+      const route = url.split("/YuriiMurha/grooviq/")[1];
+      assert.ok(Object.hasOwn(routes, route), route);
+      return Response.json(routes[route]);
+    };
+    if (network === "timeout") {
+      const timeout = AbortSignal.timeout;
+      AbortSignal.timeout = ms => { assert.equal(ms, 20000); return timeout(5); };
+    }
+  `);
+  function prepare(path, mode) {
+    if (mode === "file") writeFileSync(path, "");
+    if (mode === "directory") mkdirSync(path);
+    return mode === "missing" ? undefined : path;
+  }
+  const env = {
+    ...process.env, GITHUB_TOKEN: "fixture-token", GITHUB_EVENT_PATH: payload, GITHUB_EVENT_NAME: "push",
+    GITHUB_REF: "refs/heads/main", GITHUB_SHA: main, GITHUB_RUN_ID: "11", GITHUB_RUN_ATTEMPT: "1",
+    RUNNER_OS: "macOS", RUST_CACHE_HIT: "true", NPM_CACHE_HIT: "true", RECEIPT_REUSE_READY: "true",
+    GROOVIQ_MAC_RUST_RECEIPT_REUSE: "true",
+    GITHUB_STEP_SUMMARY: prepare(summaryPath, summary), GITHUB_OUTPUT: prepare(outputPath, output),
+    ...overrides,
+  };
+  for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  const result = spawnSync(process.execPath, ["--require", preload, join(__dirname, "ci-mac-rust-shadow.cjs")],
+    { env, encoding: "utf8", timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  const decision = result.stdout.split("\n").find(line => line.startsWith("Mac Rust shadow: "));
+  assert.ok(decision, result.stderr);
+  return {
+    status: result.status, decision: JSON.parse(decision.slice("Mac Rust shadow: ".length)),
+    summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
+    output: output === "file" ? readFileSync(outputPath, "utf8") : "",
+  };
+}
+
+test("CLI publishes approval and the linked effective receipt when the runtime switch is exactly true", t => {
+  const result = runObserver(t);
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.decision, receipt(2, 32, 1));
+  assert.equal(result.output, "reuse=1\n");
+  assert.match(result.summary, new RegExp(tree));
+  assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
+  assert.match(result.summary, /\/actions\/runs\/12\/job\/32\)/);
+});
+
+test("CLI withholds approval when the switch is missing, false, differently cased or padded", t => {
+  for (const value of [undefined, "", "false", "True", "true ", "1"]) {
+    const result = runObserver(t, { env: { GROOVIQ_MAC_RUST_RECEIPT_REUSE: value } });
+    assert.deepEqual(result.decision, receipt(2, 32, 1));
+    assert.equal(result.output, "", JSON.stringify(value));
+  }
+});
+
+test("CLI keeps the shadow decision but withholds approval when the job has already failed", t => {
+  const result = runObserver(t, { env: { RECEIPT_REUSE_READY: "false" } });
+  assert.deepEqual(result.decision, receipt(2, 32, 1));
+  assert.equal(result.output, "");
+});
+
+test("CLI keeps the original fallback reason on event, cache and API failures", t => {
+  for (const [options, reason] of [
+    [{ env: { GITHUB_EVENT_NAME: "schedule" } }, "outside-main-macos-push"],
+    [{ env: { GITHUB_EVENT_NAME: "workflow_dispatch" } }, "outside-main-macos-push"],
+    [{ env: { RUST_CACHE_HIT: "false" } }, "rust-cache-not-exact"],
+    [{ env: { NPM_CACHE_HIT: undefined } }, "npm-cache-status-missing"],
+    [{ env: { GITHUB_TOKEN: undefined } }, "evidence-unavailable"],
+    [{ network: "error" }, "evidence-unavailable"],
+    [{ network: "timeout" }, "evidence-unavailable"],
+  ]) {
+    const result = runObserver(t, options);
+    assert.deepEqual(result.decision, wouldRun(reason));
+    assert.equal(result.output, "");
+  }
+});
+
+test("CLI fails closed when summary or output cannot be written", t => {
+  for (const options of [{ summary: "missing" }, { summary: "directory" },
+    { summary: "nonexistent" }, { output: "missing" }, { output: "directory" }, { output: "nonexistent" }]) {
+    const result = runObserver(t, options);
+    assert.deepEqual(result.decision, receipt(2, 32, 1));
+    assert.equal(result.status, 1);
+    assert.equal(result.output, "");
+    if (options.output) assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
   }
 });
 

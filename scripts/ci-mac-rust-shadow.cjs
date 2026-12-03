@@ -1,5 +1,5 @@
 const { execFileSync } = require("node:child_process");
-const { appendFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, constants, readFileSync } = require("node:fs");
 const { isDeepStrictEqual } = require("node:util");
 
 const REPO = "YuriiMurha/grooviq";
@@ -290,11 +290,18 @@ async function observe() {
   }
   const { line, summary } = formatShadowReport(result);
   process.stdout.write(`${line}\n`);
-  if (env.GITHUB_STEP_SUMMARY) {
-    try {
-      appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
-    } catch {
-      // The workflow log is still available if the summary cannot be written.
+  const reuse = result.decision === "would-skip" && env.GROOVIQ_MAC_RUST_RECEIPT_REUSE === "true" &&
+    env.RECEIPT_REUSE_READY === "true";
+  if (!env.GITHUB_STEP_SUMMARY && !reuse) return;
+  // The runner creates both files. Never authorize reuse without its visible receipt.
+  const options = { flag: constants.O_WRONLY | constants.O_APPEND };
+  try {
+    appendFileSync(env.GITHUB_STEP_SUMMARY, summary, options);
+    if (reuse) appendFileSync(env.GITHUB_OUTPUT, "reuse=1\n", options);
+  } catch {
+    if (reuse) {
+      process.stderr.write("Failed to publish macOS Rust reuse approval. Running the full body.\n");
+      process.exitCode = 1;
     }
   }
 }

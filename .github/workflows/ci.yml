@@ -92,6 +92,7 @@ jobs:
         if: runner.os == 'macOS'
         run: make ci-mac-rust-shadow-test
       - name: Observe macOS Rust batch receipt
+        id: mac_receipt
         if: >-
           ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && github.repository_id == '1459356589' }}
@@ -99,30 +100,51 @@ jobs:
         timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GROOVIQ_MAC_RUST_RECEIPT_REUSE: ${{ vars.GROOVIQ_MAC_RUST_RECEIPT_REUSE }}
+          RECEIPT_REUSE_READY: ${{ job.status == 'success' }}
           RUST_CACHE_HIT: >-
             ${{ steps.rust_cache.outcome != 'success' && steps.rust_cache.outcome || steps.rust_cache.outputs.cache-hit }}
           NPM_CACHE_HIT: >-
             ${{ steps.ui_node.outcome != 'success' && steps.ui_node.outcome || steps.ui_node.outputs.npm-cache-hit }}
         run: node scripts/ci-mac-rust-shadow.cjs
+      # Use the raw outcome because continue-on-error can rewrite the conclusion.
+      - name: Report macOS Rust body mode
+        if: ${{ !cancelled() && steps.mac_receipt.outcome != '' && steps.mac_receipt.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          FULL_RUST_BODY: &full_rust_body ${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}
+          OBSERVER_OUTCOME: ${{ steps.mac_receipt.outcome }}
+        run: |
+          mode=full
+          if [ "$FULL_RUST_BODY" = false ]; then mode=reused; fi
+          printf 'Mac Rust body: {"appliedMode":"%s","observerOutcome":"%s"}\n' "$mode" "$OBSERVER_OUTCOME"
       - run: npm ci
+        if: *full_rust_body
         working-directory: app/ui
       - run: npm run build
+        if: *full_rust_body
         working-directory: app/ui
       - run: cargo fmt --all --check
+        if: *full_rust_body
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        if: *full_rust_body
       - name: Install cargo-nextest
+        if: *full_rust_body
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        if: *full_rust_body
         with:
           python-version: '3.12'
       - name: Verify Windows Python UTF-8 stdout and stderr
         if: runner.os == 'Windows'
         run: python scripts/test_windows_python_utf8.py
       - name: Test the replay report verifier
+        if: *full_rust_body
         run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
       - name: Run workspace tests
+        if: *full_rust_body
         id: nextest
         shell: bash
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
@@ -131,15 +153,18 @@ jobs:
       # assertions, which do not test feature absence.
       # Verify here before the default-feature no_alloc run replaces the workspace JUnit report.
       - name: Verify native semantic replays in the workspace Nextest report
+        if: *full_rust_body
         id: nextest_replays
         run: python scripts/verify_nextest_replays.py target/nextest/ci/junit.xml
       # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
       # Add a separate -p lint for any crate that gains a test-only feature.
       - name: Default-feature engine test lint
-        if: runner.os == 'macOS'
+        if: &full_mac_rust_body >-
+          ${{ runner.os == 'macOS' &&
+          (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}
         run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
       - name: Default-feature no_alloc run
-        if: runner.os == 'macOS'
+        if: *full_mac_rust_body
         id: default_no_alloc
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
       - name: Upload failed Rust test results
@@ -152,13 +177,17 @@ jobs:
           path: target/nextest/ci/junit.xml
           retention-days: 7
       - name: Run workspace doctests
+        if: *full_rust_body
         run: cargo test --workspace --all-features --doc
       - name: Note-edit budget runner tests
+        if: *full_rust_body
         run: node --test scripts/notes-edit-budget.test.mjs
       - name: Optimized 10,000-note edit budget
+        if: *full_rust_body
         run: node scripts/notes-edit-budget.mjs
 
       - name: Optimized 8-second export budget
+        if: *full_rust_body
         run: node scripts/export-budget.mjs
 
   rust-windows:
