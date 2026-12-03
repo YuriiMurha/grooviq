@@ -22,6 +22,7 @@
 .playlist-labels span { position: absolute; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--text); }
 .playlist-labels .playlist-track-name { color: var(--muted); max-width: 150px; }
 .playlist-slice-guide { position: absolute; width: 2px; background: var(--select); }
+.playlist-draw-cursor { position: absolute; box-sizing: border-box; border: 2px solid var(--select); box-shadow: inset 0 0 0 1px var(--bg); background: color-mix(in srgb, var(--select) 12%, transparent); }
 .playlist-status { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; color: var(--muted); font-size: 11px; }
 .playlist-selection { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 8px 6px; color: var(--muted); }
 .playlist-selection .list-picker { min-height: 28px; max-width: 320px; flex: 1; }
