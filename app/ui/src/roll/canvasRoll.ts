@@ -124,9 +124,9 @@ export function createCanvasRoll(canvas: HTMLCanvasElement): RollRenderer | null
         ctx.lineWidth = 1;
         ctx.strokeRect(x + 0.5, top + 0.5, w - 1, h - 1);
       }
-      if (s.focusedNote) {
+      if (s.focusBounds) {
         ctx.fillStyle = css(p.focus);
-        drawNoteFocus(v, s.focusedNote, (x, y, w, h) => ctx.fillRect(x, y, w, h));
+        drawNoteFocus(v, s.focusBounds, (x, y, w, h) => ctx.fillRect(x, y, w, h));
       }
     },
     dispose() {},
