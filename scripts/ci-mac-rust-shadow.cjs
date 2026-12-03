@@ -291,7 +291,7 @@ async function observe() {
   const { line, summary } = formatShadowReport(result);
   process.stdout.write(`${line}\n`);
   const reuse = result.decision === "would-skip" && env.GROOVIQ_MAC_RUST_RECEIPT_REUSE === "true" &&
-    env.RECEIPT_REUSE_READY === "true" && env.FORCE_FULL === "false";
+    env.RECEIPT_REUSE_READY === "true";
   if (!env.GITHUB_STEP_SUMMARY && !reuse) return;
   // The runner creates both files. Never authorize reuse without its visible receipt.
   const options = { flag: constants.O_WRONLY | constants.O_APPEND };

@@ -4,14 +4,6 @@ on:
   push:
     branches: [main, merge-train/batch]
   pull_request:
-  schedule:
-    - cron: '17 4 * * *'
-  workflow_dispatch:
-    inputs:
-      force_full:
-        description: Request full main verification (all dispatches run the full body)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -20,27 +12,20 @@ env:
   PYTHONUTF8: '1'
 
 concurrency:
-  # Main pushes share one group without cancel-in-progress: a started run always finishes, including
-  # cache post steps. Each newly queued run replaces the pending one in queue-arrival order, so
+  # Main pushes share one group without cancel-in-progress: a started run always finishes (rust-cache
+  # saves only on main), and each newly queued run replaces the pending one in queue-arrival order, so
   # at most one runs and one waits (#693). A batch tip, even main's latest tree, may get no main run
   # until a later push. That is not a gap: its tested record is the merge-train/batch run on the same
   # tree plus the train's tree-equality check. PRs and merge-train/batch: per ref, cancel older.
   group: >-
-    ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule-' ||
-    github.event_name == 'workflow_dispatch' && 'workflow_dispatch-' || '' }}${{ github.event.pull_request.number ||
+    ci-${{ github.workflow }}-${{ github.event.pull_request.number ||
     github.ref }}
   cancel-in-progress: >-
     ${{ github.event_name == 'pull_request' ||
     (github.event_name == 'push' && github.ref == 'refs/heads/merge-train/batch') }}
 
 jobs:
-  # Even skipped jobs can publish checks. Isolate each name the train reads on full verification runs.
   changes:
-    name: changes${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' (full verification)' || '' }}
-    if: &regular_ci >-
-      ${{ github.event_name != 'schedule' &&
-      (github.event_name != 'workflow_dispatch' ||
-      github.repository_id == '1459356589' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -71,12 +56,9 @@ jobs:
 
   # Explicit job names keep the required check contexts stable when skipped.
   rust-macos:
-    name: rust (macos-latest)${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' (full verification)' || '' }}
+    name: rust (macos-latest)
     needs: changes
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'schedule' &&
-      github.ref == 'refs/heads/main' && github.repository_id == '1459356589' ||
-      github.event_name != 'schedule' && needs.changes.result != 'skipped' && needs.changes.outputs.rust != 'false') }}
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -119,7 +101,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GROOVIQ_MAC_RUST_RECEIPT_REUSE: ${{ vars.GROOVIQ_MAC_RUST_RECEIPT_REUSE }}
-          FORCE_FULL: ${{ inputs.force_full == true }}
           RECEIPT_REUSE_READY: ${{ job.status == 'success' }}
           RUST_CACHE_HIT: >-
             ${{ steps.rust_cache.outcome != 'success' && steps.rust_cache.outcome || steps.rust_cache.outputs.cache-hit }}
@@ -210,11 +191,9 @@ jobs:
         run: node scripts/export-budget.mjs
 
   rust-windows:
-    name: rust (windows-latest)${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' (full verification)' || '' }}
+    name: rust (windows-latest)
     needs: changes
-    if: >-
-      ${{ !cancelled() && github.event_name != 'schedule' &&
-      needs.changes.result != 'skipped' && needs.changes.outputs.rust != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 30
     env: *rust_env
@@ -224,9 +203,7 @@ jobs:
   # Not a required check: it only has to stay green, and the `rust` jobs gate merging.
   dsp-wasm32:
     needs: changes
-    if: >-
-      ${{ !cancelled() && github.event_name != 'schedule' &&
-      needs.changes.result != 'skipped' && needs.changes.outputs.wasm != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.wasm != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -239,8 +216,6 @@ jobs:
       - run: cargo build -p grooviq-dsp --target wasm32-unknown-unknown
 
   ui:
-    name: ui${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' (full verification)' || '' }}
-    if: *regular_ci
     # Keep the host make binary compatible with the container's Ubuntu release.
     runs-on: ubuntu-24.04
     container:
@@ -308,9 +283,7 @@ jobs:
   # (app/ui/e2e). WebKit stands in for the macOS app, Chromium for Windows' WebView2.
   e2e-browser:
     needs: changes
-    if: >-
-      ${{ !cancelled() && github.event_name != 'schedule' &&
-      needs.changes.result != 'skipped' && needs.changes.outputs.e2e != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -375,10 +348,7 @@ jobs:
   # Eight workers across four hosts, plus setup and aggregation cost.
   # A runner hard kill can prevent artifact delivery; absence must fail this gate.
   e2e:
-    name: e2e${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' (full verification)' || '' }}
-    if: >-
-      ${{ always() && github.event_name != 'schedule' && needs.changes.result != 'skipped' &&
-      !(needs.changes.outputs.e2e == 'false' && needs.e2e-browser.result == 'skipped') }}
+    if: ${{ always() && !(needs.changes.outputs.e2e == 'false' && needs.e2e-browser.result == 'skipped') }}
     needs: [changes, e2e-browser]
     runs-on: ubuntu-latest
     timeout-minutes: 8

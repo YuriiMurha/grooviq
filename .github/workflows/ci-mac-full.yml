@@ -1,0 +1,117 @@
+name: Full macOS Rust verification
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: Request full main verification (all dispatches run the full body)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+concurrency:
+  group: ci-mac-full-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The policy test compares this full body with ci.yml's ordinary macOS Rust job.
+  rust-macos-full:
+    name: rust (macos-latest) (full verification)
+    if: github.repository_id == '1459356589' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record full macOS Rust source
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          tree=$(git rev-parse --verify 'HEAD^{tree}')
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo '::error::Checkout does not match the workflow event commit.'
+            exit 1
+          fi
+          printf '### Full macOS Rust verification\n\n- Commit: %s\n- Tree: %s\n' "$sha" "$tree" >> "$GITHUB_STEP_SUMMARY"
+      - name: Windows Python UTF-8 workflow policy
+        run: make test-windows-python-policy
+      # rust-cache keys on Cargo.toml dependency sections only, so a [profile] change would reuse
+      # dependencies built with the old profile and rebuild them on every PR. Key it on the root manifest.
+      - name: Key the Rust cache on the root manifest
+        shell: bash
+        run: echo "RUST_CACHE_ROOT_MANIFEST=${{ hashFiles('Cargo.toml') }}" >> "$GITHUB_ENV"
+      - run: rustup toolchain install
+      # The ordinary main-push workflow owns cache writes.
+      - uses: Swatinem/rust-cache@v2
+        id: rust_cache
+        with:
+          shared-key: rust
+          save-if: false
+      # `tauri-build` needs the built UI (`frontendDist`) to compile the app crate.
+      - uses: ./.github/actions/setup-ui-node
+        id: ui_node
+      - name: macOS Rust batch receipt policy tests
+        run: make ci-mac-rust-shadow-test
+      - run: npm ci
+        working-directory: app/ui
+      - run: npm run build
+        working-directory: app/ui
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Test the replay report verifier
+        run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
+      - name: Run workspace tests
+        id: nextest
+        shell: bash
+        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
+      # Unlike the package-scoped local replay command, the workspace unifies features across
+      # members, enabling engine profiling for the project replay. Both run the same transcript
+      # assertions, which do not test feature absence.
+      # Verify here before the default-feature no_alloc run replaces the workspace JUnit report.
+      - name: Verify native semantic replays in the workspace Nextest report
+        id: nextest_replays
+        run: python scripts/verify_nextest_replays.py target/nextest/ci/junit.xml
+      # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
+      # Add a separate -p lint for any crate that gains a test-only feature.
+      - name: Default-feature engine test lint
+        run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
+      - name: Default-feature no_alloc run
+        id: default_no_alloc
+        run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
+      - name: Upload failed Rust test results
+        if: >-
+          failure() && (steps.default_no_alloc.outcome == 'failure' ||
+          steps.nextest.outcome == 'failure' || steps.nextest_replays.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-junit-${{ runner.os }}-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 7
+      - name: Run workspace doctests
+        run: cargo test --workspace --all-features --doc
+      - name: Note-edit budget runner tests
+        run: node --test scripts/notes-edit-budget.test.mjs
+      - name: Optimized 10,000-note edit budget
+        run: node scripts/notes-edit-budget.mjs
+
+      - name: Optimized 8-second export budget
+        run: node scripts/export-budget.mjs
