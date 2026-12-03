@@ -1205,6 +1205,10 @@ impl Controller {
         self.sample_rate
     }
 
+    pub(crate) fn mixer_memory_headroom(&self) -> u64 {
+        self.mixer_memory.headroom()
+    }
+
     /// The output has parked the processor before calling this.
     #[cfg(target_os = "macos")]
     pub(crate) fn set_output_workgroup(

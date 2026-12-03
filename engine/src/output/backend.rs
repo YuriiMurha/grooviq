@@ -14,7 +14,7 @@
 
 use super::{OutputChoice, OutputEvent, OutputInfo, OutputMonitor, lock};
 use crate::controller::ReconfigureError;
-use crate::{AudioProcessor, BLOCK, Command, Controller, EngineConfig, LiveShared};
+use crate::{AudioProcessor, BLOCK, Command, ControlError, Controller, EngineConfig, LiveShared};
 use std::cell::UnsafeCell;
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -231,7 +231,31 @@ struct Open {
 #[derive(Debug)]
 enum OpenError {
     Output(String),
-    Reconfigure(ReconfigureError),
+    Reconfigure {
+        error: ReconfigureError,
+        memory_refusal: Option<MemoryRefusal>,
+    },
+}
+
+#[derive(Debug)]
+struct MemoryRefusal {
+    advertised_rate: u32,
+    negotiated_rate: u32,
+    current_rate: f32,
+    mix_revision: u64,
+    // A mix that exceeds its own allowance will still fail after reclamation.
+    headroom: Option<u64>,
+}
+
+impl MemoryRefusal {
+    fn still_applies(&self, target: &OutputInfo, controller: &Controller) -> bool {
+        self.advertised_rate == target.sample_rate
+            && self.current_rate == controller.sample_rate()
+            && self.mix_revision == controller.mix_revision()
+            && self
+                .headroom
+                .is_none_or(|headroom| controller.mixer_memory_headroom() <= headroom)
+    }
 }
 
 /// When the target may be tried again.
@@ -242,6 +266,8 @@ struct Retry {
     not_before: Option<Instant>,
     /// Its stream failed recently: a further failure waits instead of reopening at once.
     streak: bool,
+    /// An admitted stream was restored after the target's mixer memory refusal.
+    memory_refusal: Option<MemoryRefusal>,
 }
 
 impl Retry {
@@ -492,7 +518,9 @@ impl State {
                 target.sample_rate = open.info.sample_rate;
                 open.info = target;
             }
-            Some(target) if self.retry.due(now) => self.try_open(&target, slot, &mut events),
+            Some(target) if self.retry_due(now, &target, &devices) => {
+                self.try_open(&target, slot, &mut events)
+            }
             Some(_) => {}
         }
         if let Some(processor) = self.processor.as_mut() {
@@ -504,6 +532,23 @@ impl State {
         seen.devices = devices;
         seen.current = self.open.as_ref().map(|open| open.info.clone());
         events
+    }
+
+    fn retry_due(&mut self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
+        if let Some(refusal) = &mut self.retry.memory_refusal
+            && target.sample_rate == refusal.negotiated_rate
+        {
+            // Opening can teach the backend which rate this device actually uses.
+            // Once it lists that rate, a return to the original listing can retry.
+            refusal.advertised_rate = target.sample_rate;
+        }
+        self.retry.due(now)
+            && !self.retry.memory_refusal.as_ref().is_some_and(|refusal| {
+                self.open
+                    .as_ref()
+                    .is_some_and(|open| devices.iter().any(|device| device.id == open.info.id))
+                    && refusal.still_applies(target, &lock(&self.controller))
+            })
     }
 
     /// The open stream died (its device went away or changed its rate). A first failure is
@@ -532,6 +577,7 @@ impl State {
         slot: &Arc<AudioSlot>,
         events: &mut Vec<OutputEvent>,
     ) {
+        self.retry.memory_refusal = None;
         let previous = self.open.take();
         self.close(slot);
         let opened = self.open_stream(target, slot, None);
@@ -569,14 +615,25 @@ impl State {
             }
             Err(error) => {
                 self.close(slot);
-                let restore = matches!(
-                    error,
-                    OpenError::Reconfigure(ReconfigureError::MixRefused(_))
-                );
-                let error = match error {
-                    OpenError::Output(message) => message,
-                    OpenError::Reconfigure(error) => error.to_string(),
+                let (restore, memory_refusal, mut error) = match error {
+                    OpenError::Output(message) => (false, None, message),
+                    OpenError::Reconfigure {
+                        error,
+                        memory_refusal,
+                    } => (
+                        matches!(error, ReconfigureError::MixRefused(_)),
+                        memory_refusal,
+                        error.to_string(),
+                    ),
                 };
+                if memory_refusal
+                    .as_ref()
+                    .is_some_and(|r| r.headroom.is_some())
+                {
+                    error.push_str(
+                        ". The current mixer and its replacement need to fit in the shared memory limit at the same time, along with any mixer data awaiting cleanup",
+                    );
+                }
                 // Nothing plays there: hold back the claim until it does.
                 let claimed = events.len();
                 events.retain(|e| {
@@ -599,7 +656,8 @@ impl State {
                             self.open = Some(Open {
                                 info,
                                 since: old.since,
-                            })
+                            });
+                            self.retry.memory_refusal = memory_refusal;
                         }
                         Err(_) => self.close(slot),
                     }
@@ -648,7 +706,28 @@ impl State {
                 && let Err(error) = controller.try_reconfigure(&mut processor, config)
             {
                 self.processor = Some(processor);
-                return Err(OpenError::Reconfigure(error));
+                // Capture the refusing revision before restoring the stream, which
+                // releases this lock and can overlap an accepted mix edit.
+                let memory_refusal = match error {
+                    ReconfigureError::MixRefused(
+                        ControlError::MixerMemoryBusy { .. } | ControlError::MixerBudget { .. },
+                    ) => Some(MemoryRefusal {
+                        advertised_rate: target.sample_rate,
+                        negotiated_rate: rate,
+                        current_rate: controller.sample_rate(),
+                        mix_revision: controller.mix_revision(),
+                        headroom: matches!(
+                            error,
+                            ReconfigureError::MixRefused(ControlError::MixerMemoryBusy { .. })
+                        )
+                        .then(|| controller.mixer_memory_headroom()),
+                    }),
+                    _ => None,
+                };
+                return Err(OpenError::Reconfigure {
+                    error,
+                    memory_refusal,
+                });
             }
             #[cfg(target_os = "macos")]
             controller.set_output_workgroup(|| self.backend.output_workgroup(target));
@@ -1260,146 +1339,272 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct DeviceCalls {
+        opens: Vec<String>,
+        closes: usize,
+    }
+
+    struct MemoryRetryFixture {
+        shared: Shared,
+        controller: Arc<Mutex<Controller>>,
+        calls: Arc<Mutex<DeviceCalls>>,
+        old: OutputInfo,
+        new: OutputInfo,
+        alternate: OutputInfo,
+        new_rates: Arc<Mutex<(u32, u32)>>,
+    }
+
+    impl MemoryRetryFixture {
+        fn new(limit: u64) -> Self {
+            struct FakeOutputs {
+                devices: Vec<OutputInfo>,
+                calls: Arc<Mutex<DeviceCalls>>,
+                new_rates: Arc<Mutex<(u32, u32)>>,
+            }
+            impl OutputBackend for FakeOutputs {
+                fn outputs(&self) -> Vec<OutputInfo> {
+                    let mut devices = self.devices.clone();
+                    let new = devices.iter_mut().find(|info| info.id == "new").unwrap();
+                    new.sample_rate = lock(&self.new_rates).0;
+                    devices
+                }
+
+                fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
+                    lock(&self.calls).opens.push(info.id.clone());
+                    Ok(if info.id == "new" {
+                        lock(&self.new_rates).1
+                    } else {
+                        info.sample_rate
+                    })
+                }
+
+                fn close(&mut self) {
+                    lock(&self.calls).closes += 1;
+                }
+            }
+
+            let device = |id: &str, sample_rate| OutputInfo {
+                id: id.into(),
+                name: id.into(),
+                kind: super::super::OutputKind::Headphones,
+                is_default: id == "old",
+                sample_rate,
+            };
+            let (old, new) = (device("old", 48_000), device("new", 96_000));
+            let alternate = device("alternate", 48_000);
+            let new_rates = Arc::new(Mutex::new((new.sample_rate, 384_000)));
+            let mut mix = crate::controller::restricted_rate_test_mix();
+            let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
+                unreachable!()
+            };
+            routed.devices[0].kind = "delay".into();
+            routed.devices[0].params.clear();
+            routed.mixer.tracks[0].inserts[0].memory_bytes = 0;
+            let (mut c, p) = crate::engine_with(
+                EngineConfig {
+                    sample_rate: 48_000.0,
+                },
+                crate::EngineState {
+                    mix,
+                    ..crate::EngineState::default()
+                },
+            );
+            c.set_mixer_memory_limit(limit);
+            c.send(Command::TestTone {
+                on: true,
+                hz: 440.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+            let slot = Arc::new(AudioSlot::new(c.live_shared()));
+            let controller = Arc::new(Mutex::new(c));
+            let calls = Arc::new(Mutex::new(DeviceCalls::default()));
+            let shared = Shared {
+                state: Mutex::new(State {
+                    backend: Box::new(FakeOutputs {
+                        devices: vec![old.clone(), new.clone(), alternate.clone()],
+                        calls: Arc::clone(&calls),
+                        new_rates: Arc::clone(&new_rates),
+                    }),
+                    controller: Arc::clone(&controller),
+                    monitor: OutputMonitor::new(OutputChoice::SystemDefault, true),
+                    processor: Some(p),
+                    open: None,
+                    target: None,
+                    retry: Retry::default(),
+                    owed: false,
+                    reported: HashSet::new(),
+                }),
+                seen: Mutex::default(),
+                requested: Mutex::new(None),
+                guard: AtomicBool::new(true),
+                pending: Mutex::default(),
+                on_event: Mutex::new(Box::new(|_| {})),
+                delivering: Mutex::default(),
+                slot,
+                quit: AtomicBool::new(false),
+            };
+            Self {
+                shared,
+                controller,
+                calls,
+                old,
+                new,
+                alternate,
+                new_rates,
+            }
+        }
+
+        fn poll(&self) -> Vec<OutputEvent> {
+            lock(&self.shared.state).look(&self.shared)
+        }
+
+        fn retry_due(&self) -> Vec<OutputEvent> {
+            let mut state = lock(&self.shared.state);
+            state.retry.not_before = None;
+            state.look(&self.shared)
+        }
+
+        fn select(&self, info: &OutputInfo) -> Vec<OutputEvent> {
+            *lock(&self.shared.requested) = Some(OutputChoice::Device(info.id.clone()));
+            self.poll()
+        }
+
+        fn assert_calls(&self, opens: &[&str], closes: usize) {
+            let calls = lock(&self.calls);
+            assert_eq!(calls.opens, opens, "device opens");
+            assert_eq!(calls.closes, closes, "device closes");
+        }
+
+        fn assert_refused_and_restored(&self, events: &[OutputEvent]) {
+            assert!(
+                matches!(events, [OutputEvent::OpenFailed { output, error }]
+                    if output == &self.new && error.contains("memory is busy")
+                        && error.contains("delay") && error.contains("384000")),
+                "{events:?}"
+            );
+            assert_eq!(lock(&self.shared.seen).current.as_ref(), Some(&self.old));
+            assert_eq!(lock(&self.controller).sample_rate(), 48_000.0);
+        }
+
+        fn assert_switch(&self, events: Vec<OutputEvent>) {
+            let actual = OutputInfo {
+                sample_rate: 384_000,
+                ..self.new.clone()
+            };
+            assert_eq!(
+                events,
+                [OutputEvent::Switched {
+                    from: self.old.clone(),
+                    to: actual.clone()
+                }]
+            );
+            assert_eq!(lock(&self.shared.seen).current.as_ref(), Some(&actual));
+            assert_eq!(lock(&self.controller).sample_rate(), 384_000.0);
+        }
+    }
+
     #[test]
-    fn mixer_memory_refusal_keeps_the_previous_output_until_retry() {
-        struct FakeOutputs(Vec<OutputInfo>);
-        impl OutputBackend for FakeOutputs {
-            fn outputs(&self) -> Vec<OutputInfo> {
-                self.0.clone()
-            }
-
-            fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
-                Ok(if info.id == "new" {
-                    384_000
-                } else {
-                    info.sample_rate
-                })
-            }
-
-            fn close(&mut self) {}
-        }
-
-        let device = |id: &str, sample_rate| OutputInfo {
-            id: id.into(),
-            name: id.into(),
-            kind: super::super::OutputKind::Headphones,
-            is_default: id == "old",
-            sample_rate,
-        };
-        let (old, new) = (device("old", 48_000), device("new", 96_000));
-        let alternate = device("alternate", 48_000);
-        let mut mix = crate::controller::restricted_rate_test_mix();
-        let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
-            unreachable!()
-        };
-        routed.devices[0].kind = "delay".into();
-        routed.devices[0].params.clear();
-        routed.mixer.tracks[0].inserts[0].memory_bytes = 0;
-        let (mut c, p) = crate::engine_with(
-            EngineConfig {
-                sample_rate: 48_000.0,
-            },
-            crate::EngineState {
-                mix,
-                ..crate::EngineState::default()
-            },
-        );
-        c.set_mixer_memory_limit(20_000_000);
-        c.send(Command::TestTone {
-            on: true,
-            hz: 440.0,
-            gain_db: -12.0,
-        })
-        .unwrap();
-        let original_mix = c.state().mix.clone();
-        let slot = Arc::new(AudioSlot::new(c.live_shared()));
-        let controller = Arc::new(Mutex::new(c));
-        let shared = Shared {
-            state: Mutex::new(State {
-                backend: Box::new(FakeOutputs(vec![
-                    old.clone(),
-                    new.clone(),
-                    alternate.clone(),
-                ])),
-                controller: Arc::clone(&controller),
-                monitor: OutputMonitor::new(OutputChoice::SystemDefault, true),
-                processor: Some(p),
-                open: None,
-                target: None,
-                retry: Retry::default(),
-                owed: false,
-                reported: HashSet::new(),
-            }),
-            seen: Mutex::default(),
-            requested: Mutex::new(None),
-            guard: AtomicBool::new(true),
-            pending: Mutex::default(),
-            on_event: Mutex::new(Box::new(|_| {})),
-            delivering: Mutex::new(None),
-            slot,
-            quit: AtomicBool::new(false),
-        };
-        let mut state = lock(&shared.state);
-        assert_eq!(state.look(&shared), [OutputEvent::Opened(old.clone())]);
-        *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
-        assert!(
-            matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, error }]
-                if output == &new && error.contains("memory is busy")
-                    && error.contains("delay") && error.contains("384000"))
-        );
-        assert_eq!(lock(&shared.seen).current.as_ref(), Some(&old));
+    fn stable_mixer_memory_refusal_does_not_interrupt_the_restored_output() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let original_mix = lock(&f.controller).state().mix.clone();
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.assert_calls(&["old", "new", "old"], 3);
         {
-            let controller = lock(&controller);
-            assert_eq!(controller.sample_rate(), 48_000.0);
-            assert_eq!(controller.mix_revision(), 0);
-            assert_eq!(controller.state().mix, original_mix);
+            let c = lock(&f.controller);
+            assert_eq!(c.mix_revision(), 0);
+            assert_eq!(c.state().mix, original_mix);
         }
-        let before = lock(&controller).live().frames;
+        let before = lock(&f.controller).live().frames;
         let mut pcm = [0.0; BLOCK * 2];
-        shared.slot.process(&mut pcm, 2);
+        f.shared.slot.process(&mut pcm, 2);
         assert!(pcm.iter().any(|&sample| sample != 0.0));
-        assert!(lock(&controller).live().frames > before);
-        assert!(state.look(&shared).is_empty() && state.open.is_some());
+        assert!(lock(&f.controller).live().frames > before);
+        for _ in 0..3 {
+            assert!(f.retry_due().is_empty());
+            f.assert_calls(&["old", "new", "old"], 3);
+            assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        }
 
-        *lock(&shared.requested) = Some(OutputChoice::Device(old.id.clone()));
-        let events = state.look(&shared);
-        assert!(
-            events.is_empty(),
-            "reselecting the restored output emitted {events:?}"
-        );
-        assert_eq!(lock(&shared.seen).current.as_ref(), Some(&old));
+        assert!(f.select(&f.old).is_empty());
+        f.assert_calls(&["old", "new", "old"], 3);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.assert_calls(&["old", "new", "old", "new", "old"], 5);
 
-        *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
-        assert!(
-            matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, .. }] if output == &new)
-        );
-        *lock(&shared.requested) = Some(OutputChoice::Device(alternate.id.clone()));
         assert_eq!(
-            state.look(&shared),
+            lock(&f.controller).set_mix(crate::mixer::MixSetup::LegacyDirect),
+            Ok(1)
+        );
+        f.assert_switch(f.retry_due());
+        f.assert_calls(&["old", "new", "old", "new", "old", "new"], 6);
+    }
+
+    #[test]
+    fn listing_the_refused_negotiated_rate_keeps_the_restored_stream_open() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.assert_calls(&["old", "new", "old"], 3);
+
+        *lock(&f.new_rates) = (384_000, 384_000);
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old"], 3);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+
+        // The device has since really changed rate, even though its new listing
+        // matches what it originally advertised before negotiation.
+        *lock(&f.new_rates) = (96_000, 96_000);
+        assert_eq!(
+            f.retry_due(),
             [OutputEvent::Switched {
-                from: old,
-                to: alternate.clone()
+                from: f.old.clone(),
+                to: f.new.clone(),
             }]
         );
-        *lock(&shared.requested) = Some(OutputChoice::Device(new.id.clone()));
-        assert!(
-            matches!(&state.look(&shared)[..], [OutputEvent::OpenFailed { output, .. }] if output == &new)
-        );
-        lock(&controller).set_mixer_memory_limit(crate::mixer::Budget::default().memory_bytes);
-        state.retry.not_before = None;
-        let actual = OutputInfo {
-            sample_rate: 384_000,
-            ..new
-        };
+        f.assert_calls(&["old", "new", "old", "new"], 4);
+        assert_eq!(lock(&f.controller).sample_rate(), 96_000.0);
+    }
+
+    #[test]
+    fn switching_away_from_a_refused_target_reports_the_restored_output() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
         assert_eq!(
-            state.look(&shared),
+            f.select(&f.alternate),
             [OutputEvent::Switched {
-                from: alternate,
-                to: actual.clone()
+                from: f.old.clone(),
+                to: f.alternate.clone(),
             }]
         );
-        assert_eq!(lock(&shared.seen).current.as_ref(), Some(&actual));
-        assert_eq!(lock(&controller).sample_rate(), 384_000.0);
+        f.assert_calls(&["old", "new", "old", "alternate"], 4);
+    }
+
+    #[test]
+    fn reclaimed_mixer_memory_retries_at_the_same_revision() {
+        // At this limit the 384 kHz candidate fits with one 48 kHz Delay, but
+        // does not fit while a queued graph also owns a 48 kHz Delay.
+        let f = MemoryRetryFixture::new(22_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        lock(&f.controller).queue_restarts(1);
+        let revision = lock(&f.controller).mix_revision();
+        f.assert_refused_and_restored(&f.select(&f.new));
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old"], 3);
+
+        f.shared.slot.process(&mut [0.0; BLOCK * 2], 2);
+        assert!(f.retry_due().is_empty(), "retired memory is still charged");
+        f.assert_calls(&["old", "new", "old"], 3);
+        {
+            let mut c = lock(&f.controller);
+            c.free_trash();
+            assert_eq!(c.mix_revision(), revision);
+        }
+        f.assert_switch(f.retry_due());
+        f.assert_calls(&["old", "new", "old", "new"], 4);
+        assert_eq!(lock(&f.controller).mix_revision(), revision);
     }
 
     #[test]

@@ -27,6 +27,10 @@ impl Default for MixerMemory {
 }
 
 impl MixerMemory {
+    pub(crate) fn headroom(&self) -> u64 {
+        self.limit.saturating_sub(self.used.load(Ordering::Relaxed))
+    }
+
     pub(super) fn reserve(&self, bytes: u64) -> Result<Reservation, ControlError> {
         if bytes > self.limit {
             return Err(ControlError::Rejected);
