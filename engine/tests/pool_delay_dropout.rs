@@ -366,13 +366,16 @@ fn a_completed_leaf_advances_only_the_two_blocks_it_missed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let drop = Mode::Drop { blocks: 3 };
-    let recovered = render_with_delay(0.35, &[], drop, PROGRAM);
-    let marked = render_with_delay(0.35, &[BEFORE], drop, PROGRAM);
     let echo = BEFORE + DELAY;
-    assert_eq!(
-        first_echo(&marked, &recovered, echo - 3 * BLOCK),
-        Some(echo)
-    );
+    for track in [MixerTrackId(1), PROGRAM] {
+        let recovered = render_with_delay(0.35, &[], drop, track);
+        let marked = render_with_delay(0.35, &[BEFORE], drop, track);
+        assert_eq!(
+            first_echo(&marked, &recovered, echo - 3 * BLOCK),
+            Some(echo),
+            "completed Delay at {track:?}",
+        );
+    }
 }
 
 #[test]
