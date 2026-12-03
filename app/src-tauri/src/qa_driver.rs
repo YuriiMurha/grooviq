@@ -547,6 +547,28 @@ mod tests {
     }
 
     #[test]
+    fn a_claimed_home_protects_its_stale_socket_until_the_lock_is_released() {
+        let (_temp, root, home, socket) = endpoint_fixture();
+        let startup_lock = File::open(&home).unwrap();
+        startup_lock.try_lock().unwrap();
+        drop(UnixListener::bind(&socket).unwrap());
+        let before = file_identity(&socket.symlink_metadata().unwrap());
+
+        let error = validate_home(&home, &home, &root)
+            .expect_err("reclaimed a stale socket in a home held by another startup");
+        assert!(error.contains("QA driver already running"), "{error}");
+        assert_eq!(file_identity(&socket.symlink_metadata().unwrap()), before);
+        assert_eq!(
+            UnixStream::connect(&socket).unwrap_err().kind(),
+            ErrorKind::ConnectionRefused
+        );
+
+        drop(startup_lock);
+        let _claim = validate_home(&home, &home, &root).unwrap();
+        assert!(UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
     fn live_listener_is_refused_and_keeps_its_socket() {
         let (_temp, root, home, socket) = endpoint_fixture();
         let listener = UnixListener::bind(&socket).unwrap();
