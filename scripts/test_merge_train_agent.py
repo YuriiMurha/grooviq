@@ -161,6 +161,20 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(output.endswith("😀end"))
         self.assertTrue(all(char == "😀" for char in output[:-3]))
 
+    def test_tick_caps_each_persisted_stop_reason_line_by_characters(self):
+        self.agent.set_order(ORDER)
+        ascii_prefix = "ascii: " + "a" * 4089
+        unicode_prefix = "unicode: " + "😀" * 4087
+        boundary = "b" * 4096
+        stderr = "\n".join(("start", ascii_prefix + "discard", boundary, unicode_prefix + "discard", "end"))
+        self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", stderr)
+
+        self.assertEqual(self.agent.tick()["status"], "stopped")
+        saved = json.loads(self.agent.stopped.read_text())
+        self.assertFalse(saved["pending"])
+        self.assertEqual([len(line) for line in saved["reason"]], [5, 4096, 4096, 4096, 3])
+        self.assertEqual(saved["reason"], ["start", ascii_prefix, boundary, unicode_prefix, "end"])
+
     def test_exit_zero_outcomes_keep_running(self):
         self.agent.set_order(ORDER)
         for outcome in ("waiting", "pushed batch", "merged", "held"):

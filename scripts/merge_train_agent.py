@@ -27,6 +27,7 @@ INTERVAL = 180
 TICK_TIMEOUT = 600
 TICK_GRACE = 120
 LOG_LINES = 2000
+DIAGNOSTIC_LINE_CHARS = 4096
 TICK_HISTORY = 2000
 TICK_LINE_BYTES = 65_536
 LAUNCHD_LOG_BYTES = 65_536
@@ -386,7 +387,7 @@ class Agent:
             with log.open(encoding="utf-8") as stream:
                 lines.extend(line.rstrip("\n") for line in stream)
         lines.append(f"{stamp()} {message}")
-        lines.extend(line[:4096] for line in output.splitlines())
+        lines.extend(line[:DIAGNOSTIC_LINE_CHARS] for line in output.splitlines())
         atomic_text(log, "\n".join(lines) + "\n")
 
     def remote_tips(self):
@@ -571,7 +572,8 @@ class Agent:
     def latch(self, record, output, reason, *, pending=False, scratch=None):
         tail = "".join(output.splitlines(keepends=True)[-200:]).encode("utf-8")[-65_536:]
         stop = {"recorded_utc": stamp(), "output": tail.decode("utf-8", errors="ignore"),
-                "order_sha256": record.get("order_sha256"), "reason": reason, "pending": pending}
+                "order_sha256": record.get("order_sha256"),
+                "reason": [line[:DIAGNOSTIC_LINE_CHARS] for line in reason], "pending": pending}
         if scratch is not None:
             stop["scratch"] = scratch
         atomic_json(safe_path(self.stopped), stop)
