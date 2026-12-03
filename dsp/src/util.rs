@@ -342,6 +342,20 @@ impl DelayLine {
     pub fn max_delay(&self) -> usize {
         self.buf.len() - Self::INTERPOLATION_MARGIN
     }
+
+    pub(crate) fn retained_frames(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub(crate) fn taper_recent_to_zero(&mut self, frames: usize) {
+        let frames = frames.min(self.buf.len());
+        let ramp = frames.saturating_sub(1).max(1) as f32;
+        for offset in 0..frames {
+            let index = self.read_index(offset);
+            self.buf[index] = flush(self.buf[index] * (offset as f32 / ramp));
+        }
+    }
+
     #[inline(always)]
     pub fn push(&mut self, x: f32) {
         self.pos += 1;

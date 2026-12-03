@@ -11,7 +11,7 @@
 //! Scalar meter 3 reports the active wet-path high cut in Hz, including log2 smoothing and the
 //! sample-rate cap from [`crate::effective_high_cut`].
 
-use crate::api::{Device, NoteEvent};
+use crate::api::{Device, MAX_BLOCK, NoteEvent};
 use crate::util::*;
 
 /// `(min, max, default)` per parameter, `SPEC` index order.
@@ -83,6 +83,9 @@ pub struct Delay {
     wet_g: Smooth,
     ctr: u32,
     fresh: bool,
+    gap_fade_frames: u32,
+    gap_fade_remaining: u32,
+    gap_feedback_remaining: u32,
     in_m: PeakMeter,
     out_m: PeakMeter,
 }
@@ -129,6 +132,9 @@ impl Delay {
             wet_g: Smooth::new(0.0, 15.0, sr),
             ctr: 0,
             fresh: true,
+            gap_fade_frames: (sr * 0.005).round() as u32,
+            gap_fade_remaining: 0,
+            gap_feedback_remaining: 0,
             in_m: PeakMeter::default(),
             out_m: PeakMeter::default(),
         };
@@ -208,6 +214,36 @@ impl Device for Delay {
         self.set_param(8, bpm);
     }
 
+    fn advance_input_gap(&mut self, frames: u64) {
+        if frames == 0 {
+            return;
+        }
+        if frames > self.buf[0].retained_frames() as u64 {
+            self.reset();
+        } else {
+            for line in &mut self.buf {
+                line.taper_recent_to_zero(self.gap_fade_frames as usize);
+            }
+            // The first feedback write meets the tapered end of the old history.
+            self.gap_feedback_remaining = self.gap_fade_frames;
+            self.gap_fade_remaining = 0;
+            // Advance the read heads, filters and feedback with zero external input.
+            // The missed interval's output has already been replaced by mixer recovery.
+            let mut left = [0.0; MAX_BLOCK];
+            let mut right = [0.0; MAX_BLOCK];
+            let mut remaining = frames as usize;
+            self.fresh = false;
+            while remaining != 0 {
+                let count = remaining.min(MAX_BLOCK);
+                left[..count].fill(0.0);
+                right[..count].fill(0.0);
+                self.process_gap_span(&mut left[..count], &mut right[..count]);
+                remaining -= count;
+            }
+        }
+        self.gap_fade_remaining = self.gap_fade_frames;
+    }
+
     fn process(
         &mut self,
         l: &mut [f32],
@@ -217,8 +253,58 @@ impl Device for Delay {
     ) {
         let n = l.len().min(r.len());
         self.fresh = false;
+        let pin = self.process_gap_span(&mut l[..n], &mut r[..n]);
+        self.in_m.update(pin, n, self.sr);
+        self.out_m
+            .update(peak_of(&l[..n]).max(peak_of(&r[..n])), n, self.sr);
+    }
+
+    fn reset(&mut self) {
+        for b in self.buf.iter_mut() {
+            b.clear();
+        }
+        self.st_lo = [Biquad::default(); 2];
+        self.st_hi = [Biquad::default(); 2];
+        self.ta = self.target;
+        self.tb = self.target;
+        self.xfading = false;
+        self.ctr = 0;
+        self.gap_fade_remaining = 0;
+        self.gap_feedback_remaining = 0;
+        self.snap_all();
+        self.in_m = PeakMeter::default();
+        self.out_m = PeakMeter::default();
+        self.fresh = true;
+    }
+
+    /// 0–1: input/output peaks in dB. 2: effective delay time in ms.
+    /// 3: active wet-path high cut in Hz.
+    fn meter(&self, index: u32) -> f32 {
+        match index {
+            0 => self.in_m.db(),
+            1 => self.out_m.db(),
+            2 => self.effective_ms(),
+            3 => self.high_cut_hz,
+            _ => 0.0,
+        }
+    }
+}
+
+impl Delay {
+    fn process_gap_span(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
+        let taper = l
+            .len()
+            .min(self.gap_fade_remaining.max(self.gap_feedback_remaining) as usize);
+        if taper == 0 {
+            return self.process_samples::<false>(l, r);
+        }
+        let fading_peak = self.process_samples::<true>(&mut l[..taper], &mut r[..taper]);
+        fading_peak.max(self.process_samples::<false>(&mut l[taper..], &mut r[taper..]))
+    }
+
+    fn process_samples<const TAPER: bool>(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
         let mut pin = 0.0f32;
-        for i in 0..n {
+        for i in 0..l.len() {
             if self.ctr == 0 && (!self.lo.settled() || !self.hi.settled()) {
                 self.update_filters();
             }
@@ -252,11 +338,18 @@ impl Device for Delay {
             }
             let fl = self.st_hi[0].run(&self.c_hi, self.st_lo[0].run(&self.c_lo, dl as f64)) as f32;
             let fr = self.st_hi[1].run(&self.c_hi, self.st_lo[1].run(&self.c_lo, dr as f64)) as f32;
-            let fb = self.fb.next();
-            let (wl, wr) = if self.pingpong {
-                (mid(xl, xr) + fb * fr, fb * fl)
+            let mut fb = self.fb.next();
+            let (input_l, input_r) = if TAPER {
+                let gain = gap_gain(self.gap_fade_frames, &mut self.gap_fade_remaining);
+                fb *= gap_gain(self.gap_fade_frames, &mut self.gap_feedback_remaining);
+                (xl * gain, xr * gain)
             } else {
-                (xl + fb * fl, xr + fb * fr)
+                (xl, xr)
+            };
+            let (wl, wr) = if self.pingpong {
+                (mid(input_l, input_r) + fb * fr, fb * fl)
+            } else {
+                (input_l + fb * fl, input_r + fb * fr)
             };
             self.buf[0].push(flush(soft_limit(wl)));
             self.buf[1].push(flush(soft_limit(wr)));
@@ -266,43 +359,84 @@ impl Device for Delay {
             l[i] = flush_output_subnormal(xl * dg + fl * wg);
             r[i] = flush_output_subnormal(xr * dg + fr * wg);
         }
-        self.in_m.update(pin, n, self.sr);
-        self.out_m
-            .update(peak_of(&l[..n]).max(peak_of(&r[..n])), n, self.sr);
+        pin
     }
+}
 
-    fn reset(&mut self) {
-        for b in self.buf.iter_mut() {
-            b.clear();
-        }
-        self.st_lo = [Biquad::default(); 2];
-        self.st_hi = [Biquad::default(); 2];
-        self.ta = self.target;
-        self.tb = self.target;
-        self.xfading = false;
-        self.ctr = 0;
-        self.snap_all();
-        self.in_m = PeakMeter::default();
-        self.out_m = PeakMeter::default();
-        self.fresh = true;
+fn gap_gain(total: u32, remaining: &mut u32) -> f32 {
+    if *remaining == 0 {
+        return 1.0;
     }
-
-    /// 0–1: input/output peaks in dB. 2: effective delay time in ms.
-    /// 3: active wet-path high cut in Hz.
-    fn meter(&self, index: u32) -> f32 {
-        match index {
-            0 => self.in_m.db(),
-            1 => self.out_m.db(),
-            2 => self.effective_ms(),
-            3 => self.high_cut_hz,
-            _ => 0.0,
-        }
-    }
+    let gain = (total - *remaining) as f32 / (total - 1) as f32;
+    *remaining -= 1;
+    gain
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_gap_tapers_both_history_edges_across_wrap_without_changing_dry_pcm() {
+        let mut delay = Delay::new(8_000.0);
+        delay.set_param(3, 0.0);
+        delay.set_param(4, 0.0);
+        delay.set_param(7, 0.0);
+        let capacity = delay.buf[0].retained_frames();
+        let gap = 4;
+        let fade = 40;
+        let samples = [0.25, -0.5];
+        for (line, sample) in delay.buf.iter_mut().zip(samples) {
+            for _ in 0..capacity - 2 {
+                line.push(sample);
+            }
+        }
+        delay.advance_input_gap(0);
+        assert_eq!(delay.gap_fade_remaining, 0);
+        delay.advance_input_gap(gap as u64);
+        for (line, sample) in delay.buf.iter().zip(samples) {
+            assert!((0..gap).all(|offset| line.read_int(offset) == 0.0));
+            for i in 0..=fade {
+                let gain = i.min(fade - 1) as f32 / (fade - 1) as f32;
+                assert_eq!(line.read_int(gap + i), sample * gain);
+            }
+        }
+
+        let [mut left, mut right] = samples.map(|sample| [sample; 41]);
+        delay.process(&mut left[..13], &mut right[..13], None, &[]);
+        delay.process(&mut left[13..], &mut right[13..], None, &[]);
+        assert_eq!([left, right], samples.map(|sample| [sample; 41]));
+        for (line, sample) in delay.buf.iter().zip(samples) {
+            for written in 0..=fade {
+                let gain = written.min(fade - 1) as f32 / (fade - 1) as f32;
+                assert_eq!(line.read_int(fade - written), sample * gain);
+            }
+        }
+    }
+
+    #[test]
+    fn an_input_gap_at_capacity_keeps_feedback_and_a_larger_gap_clears_history() {
+        let mut delay = Delay::new(8_000.0);
+        delay.set_param(1, 8.0);
+        delay.set_param(3, 0.9);
+        delay.set_param(4, 0.0);
+        delay.set_tempo(20.0);
+        let mut left = [0.0; 64];
+        let mut right = [0.0; 64];
+        left[0] = 0.5;
+        right[0] = -0.25;
+        delay.process(&mut left, &mut right, None, &[]);
+        let capacity = delay.buf[0].retained_frames();
+        delay.advance_input_gap(capacity as u64);
+        for line in &delay.buf {
+            assert!((0..128).any(|offset| line.read_int(offset).abs() > 0.001));
+        }
+        delay.advance_input_gap(u64::MAX);
+        for line in &delay.buf {
+            assert!((0..capacity).all(|offset| line.read_int(offset) == 0.0));
+        }
+        assert_eq!(delay.gap_fade_remaining, delay.gap_fade_frames);
+    }
 
     #[test]
     fn longest_synced_delay_fits_at_native_rate_limits() {

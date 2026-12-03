@@ -46,6 +46,8 @@ pub(super) struct InsertSlot {
     pub(super) detector: (u32, u32),
     pub(super) delay: DelayIndex,
     pub(super) latency: u32,
+    /// Omitted input reported by the Pool once it has reattached this device.
+    pub(super) missed_input: u64,
     /// Actual aligned input arrival, before this insert's own processing latency.
     pub(super) stage_arrival: Option<u64>,
     pub(super) clock_index: usize,
@@ -85,6 +87,10 @@ impl InsertSlot {
     /// Keep the original calls (including their order around bypass capture) for
     /// devices that don't need a different source interval.
     pub(super) fn set_block_clock(&mut self, transport: &HostTransport) {
+        if self.missed_input != 0 {
+            self.device
+                .advance_input_gap(std::mem::take(&mut self.missed_input));
+        }
         if !matches!(self.stage_arrival, Some(1..)) {
             self.restart_if_needed();
             self.device.set_transport(transport);
@@ -176,6 +182,7 @@ impl InsertSlot {
     pub(super) fn reset(&mut self) {
         self.device.reset();
         self.stage_clock = StageClock::default();
+        self.missed_input = 0;
     }
 }
 

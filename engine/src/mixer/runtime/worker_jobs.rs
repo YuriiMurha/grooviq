@@ -511,12 +511,15 @@ impl LiveWorkerRunner {
 
     /// Returns true if a late job trapped a panic. Otherwise the mixer either
     /// stays unavailable or resumes at the next block with the histories it has.
-    pub(crate) fn recover(&mut self, mix: &mut LiveMix) -> bool {
+    pub(crate) fn recover(&mut self, mix: &mut LiveMix, resume_frame: u64) -> bool {
         let mut pin = self.runner.admitted(self.current.unwrap()).unwrap();
         let Some(jobs) = pin.recovered_jobs_mut() else {
             return false;
         };
         let panicked = jobs.panicked();
+        if !panicked {
+            jobs.record_missed_input(resume_frame);
+        }
         jobs.return_kernel(mix);
         panicked
     }
@@ -644,6 +647,29 @@ struct MixerJobs {
 }
 
 impl MixerJobs {
+    fn record_missed_input(&mut self, resume_frame: u64) {
+        let transport = self.transport.expect("dropped mixer block was bound");
+        let elapsed = resume_frame.saturating_sub(transport.frame);
+        let kernel = self.kernel.get_mut();
+        for (node, result) in kernel.nodes.iter().zip(&mut self.results) {
+            // A late job that eventually completed advanced its own effects. Dependent
+            // jobs that never ran missed that block as well as any later unavailable blocks.
+            let completed = matches!(*result.status.get_mut(), HEALTHY | SILENCED);
+            let rendered = if completed {
+                u64::from(transport.frames)
+            } else {
+                0
+            };
+            let missed = elapsed.saturating_sub(rendered);
+            if missed == 0 {
+                continue;
+            }
+            for slot in span_mut(&mut kernel.inserts, node.inserts) {
+                slot.missed_input = slot.missed_input.saturating_add(missed);
+            }
+        }
+    }
+
     #[cfg(all(test, not(loom)))]
     fn prepare(kernel: PreparedMixer, slots: usize, limit: u64) -> Result<Self, PrepareError> {
         let scratch = kernel.buffers.len() - kernel.nodes.len() * 4 * kernel.max_frames;

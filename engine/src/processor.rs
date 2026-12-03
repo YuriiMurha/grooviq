@@ -1134,7 +1134,7 @@ impl AudioProcessor {
 
     fn recover_mixer(&mut self) {
         if !self.faulted {
-            self.graph.recover_workers();
+            self.graph.recover_workers(self.clock);
             if self.graph.worker_panicked {
                 self.fault();
             }
