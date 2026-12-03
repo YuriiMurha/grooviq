@@ -2249,7 +2249,10 @@ impl PreparedMixer {
                 if let Some((a, _)) = slots
                     && id == target
                 {
-                    self.inserts[a].device.set_param(index, value);
+                    let slot = &mut self.inserts[a];
+                    // Finish any omitted input using the parameter bank from before this edit.
+                    slot.advance_missed_input();
+                    slot.device.set_param(index, value);
                 }
             }
         }

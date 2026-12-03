@@ -182,6 +182,7 @@ enum Mode {
     Serial,
     Pool,
     Drop { blocks: usize },
+    DropAndEnablePingPong,
 }
 
 fn render(feedback: f32, markers: &[usize], mode: Mode) -> Vec<Stereo> {
@@ -196,6 +197,7 @@ fn render_with_delay(
 ) -> Vec<Stereo> {
     let config = EngineConfig { sample_rate: RATE };
     let state = state(feedback, markers, delay_track);
+    let mut resume_edit = matches!(mode, Mode::DropAndEnablePingPong).then(|| state.mix.clone());
     let (mut control, mut processor) = if matches!(mode, Mode::Serial) {
         engine_with(config, state)
     } else {
@@ -205,6 +207,7 @@ fn render_with_delay(
     control.send(Command::Play).unwrap();
     let lost = match mode {
         Mode::Drop { blocks } => blocks,
+        Mode::DropAndEnablePingPong => 1,
         _ => 0,
     };
     let resume = LOSS + lost * BLOCK;
@@ -213,9 +216,15 @@ fn render_with_delay(
         let at = i * BLOCK;
         let before = MASTER_CALLS.load(Relaxed);
         if lost != 0 && at == LOSS {
+            let previous = CLAIMS.load(Acquire);
+            await_condition(|| SETTLED.load(Acquire) == previous);
             HELD_JOB.store(usize::MAX, Relaxed);
             GATE.store(ARMED, Release);
         } else if lost != 0 && at == resume {
+            if let Some(MixSetup::Routed(mut edit)) = resume_edit.take() {
+                edit.devices[0].params[4] = 1.0;
+                assert_eq!(control.set_mix(MixSetup::Routed(edit)), Ok(1));
+            }
             let held = CLAIMS.load(Acquire);
             GATE.store(RELEASED, Release);
             await_condition(|| SETTLED.load(Acquire) == held);
@@ -349,4 +358,81 @@ fn a_dependent_delay_advances_through_every_unrendered_block() {
         first_echo(&marked, &recovered, echo - BLOCK - 2),
         Some(echo)
     );
+}
+
+#[test]
+fn a_completed_leaf_advances_only_the_two_blocks_it_missed() {
+    let _fixture = POOL_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let drop = Mode::Drop { blocks: 3 };
+    let recovered = render_with_delay(0.35, &[], drop, PROGRAM);
+    let marked = render_with_delay(0.35, &[BEFORE], drop, PROGRAM);
+    let echo = BEFORE + DELAY;
+    assert_eq!(
+        first_echo(&marked, &recovered, echo - 3 * BLOCK),
+        Some(echo)
+    );
+}
+
+#[test]
+fn a_resume_edit_applies_after_advancing_silent_feedback_with_the_old_parameters() {
+    let _fixture = POOL_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let actual = render(0.35, &[FEEDBACK_MARKER], Mode::DropAndEnablePingPong);
+    let repeat = FEEDBACK_MARKER + 2 * DELAY;
+    let end = repeat.next_multiple_of(BLOCK) + BLOCK;
+    let standalone = |edit_during_gap: bool| {
+        let mut params = PARAMS;
+        params[3] = 0.35;
+        let mut delay = grooviq_dsp::create_insert("delay", RATE, 0, &params).unwrap();
+        let mut result = Vec::new();
+        for at in (0..end).step_by(BLOCK) {
+            if at == LOSS {
+                continue;
+            }
+            if at == RESUME {
+                if edit_during_gap {
+                    delay.set_param(4, 1.0);
+                }
+                delay.advance_input_gap(BLOCK as u64);
+                if !edit_during_gap {
+                    delay.set_param(4, 1.0);
+                }
+            }
+            let (mut left, mut right): (Vec<_>, Vec<_>) = (at..at + BLOCK)
+                .map(|frame| {
+                    let [l, r] = input(frame, &[FEEDBACK_MARKER]);
+                    (l, r)
+                })
+                .unzip();
+            delay.set_tempo(120.0);
+            delay.process(&mut left, &mut right, None, &[]);
+            if at + BLOCK > repeat {
+                let offset = repeat.saturating_sub(at);
+                result.extend(
+                    left[offset..]
+                        .iter()
+                        .zip(&right[offset..])
+                        .map(|(&l, &r)| [l, r]),
+                );
+            }
+        }
+        result
+    };
+    let expected = standalone(false);
+    let premature = standalone(true);
+    assert!(
+        difference(expected[0], premature[0]) > 0.001,
+        "feedback routing witness"
+    );
+    for (offset, (&a, &b)) in actual[repeat..end].iter().zip(&expected).enumerate() {
+        assert_eq!(
+            a.map(f32::to_bits),
+            b.map(f32::to_bits),
+            "repeat frame {}",
+            repeat + offset
+        );
+    }
 }

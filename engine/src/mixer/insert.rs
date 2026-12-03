@@ -84,13 +84,17 @@ impl InsertSlot {
         }
     }
 
-    /// Keep the original calls (including their order around bypass capture) for
-    /// devices that don't need a different source interval.
-    pub(super) fn set_block_clock(&mut self, transport: &HostTransport) {
+    pub(super) fn advance_missed_input(&mut self) {
         if self.missed_input != 0 {
             self.device
                 .advance_input_gap(std::mem::take(&mut self.missed_input));
         }
+    }
+
+    /// Keep the original calls (including their order around bypass capture) for
+    /// devices that don't need a different source interval.
+    pub(super) fn set_block_clock(&mut self, transport: &HostTransport) {
+        self.advance_missed_input();
         if !matches!(self.stage_arrival, Some(1..)) {
             self.restart_if_needed();
             self.device.set_transport(transport);
