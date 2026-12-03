@@ -1,5 +1,5 @@
 .bitcrusher-editor {
-  --crusher-output: var(--play);
+  --crusher-output: var(--dev-bitcrusher-output, var(--play));
   --crusher-hold: var(--warn);
   --kc: var(--crusher-output);
 }

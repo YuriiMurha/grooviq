@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import type { MixerEdit, MixerInsertDetail, MixerSnapshot } from "../src/api/mixer";
+import { parseColor } from "../src/rack/palette";
+import { contrastRatio } from "../src/theme/contrast";
+import { themes, THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import type effectPresets from "../../../tests/fixtures/effect-presets.json";
-import { expect, project, soundsFor, test } from "./fixture";
+import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 import { PROD_URL } from "./ports";
 
 const presets = JSON.parse(readFileSync(
@@ -135,6 +138,71 @@ async function startDrag(page: Page, knob: Locator, distance: number) {
 
 test.use({ baseURL: PROD_URL, seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) },
   viewport: { width: 900, height: 900 }, reducedMotion: "no-preference" });
+
+function opaqueRgb(value: string) {
+  const color = parseColor(value);
+  if (!color || color[3] !== 1) throw new Error(`Expected an opaque color, got ${value}`);
+  const [red, green, blue] = color;
+  return [red, green, blue] as const;
+}
+
+test("Bitcrusher output labels meet Slate System AA and retain Play colors in other themes", async ({ app }, info) => {
+  const labels = ["Stepped output", "Mixed output", "Reduction"];
+  await app.setViewportSize({ width: 1440, height: 900 });
+  await app.emulateMedia({ reducedMotion: "reduce" });
+  for (const { id } of themes) {
+    await test.step(id, async () => {
+      await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+      await app.reload();
+      await workspaceReady(app);
+      await expect(app.locator("html")).toHaveAttribute("data-theme", id);
+      await installMixer(app);
+      await app.getByRole("button", { name: "Mixer", exact: true }).click();
+      await app.getByRole("button", { name: "Resample", exact: true }).click();
+      const inspector = app.getByRole("complementary", { name: "Selected mixer track" });
+      await inspector.getByRole("button", { name: "Open Bitcrusher", exact: true }).click();
+      const editor = inspector.getByRole("region", { name: "Bitcrusher", exact: true });
+
+      const paint = await Promise.all(labels.map(async (name) => {
+        const label = editor.getByText(name, { exact: true });
+        await expect(label).toBeVisible();
+        return label.evaluate((element, name) => {
+          const style = getComputedStyle(element);
+          let background = "transparent";
+          for (let surface: Element | null = element; surface; surface = surface.parentElement) {
+            background = getComputedStyle(surface).backgroundColor;
+            if (background !== "rgba(0, 0, 0, 0)") break;
+          }
+          return { name, foreground: style.color, background, play: style.getPropertyValue("--play").trim() };
+        }, name);
+      }));
+      await info.attach(`${id}-labels`, { body: JSON.stringify(paint), contentType: "application/json" });
+      for (const { name, foreground, background, play } of paint) {
+        if (id === "slate-system") {
+          const ratio = contrastRatio(opaqueRgb(foreground), opaqueRgb(background));
+          expect.soft(ratio, `${name}: ${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
+        } else {
+          expect.soft(opaqueRgb(foreground), `${id} ${name} follows Play`).toEqual(opaqueRgb(play));
+        }
+      }
+      if (id === "slate-system") {
+        const toasts = app.getByRole("status", { name: "Messages" }).getByRole("button", { name: "Dismiss" });
+        for (const toast of (await toasts.all()).reverse()) await toast.click();
+        const capture = async (path: string, shown: string[], block: ScrollLogicalPosition) => {
+          await editor.getByText(shown[0], { exact: true }).evaluate((element, block) => element.scrollIntoView({ block }), block);
+          for (const name of shown) await expect(editor.getByText(name, { exact: true })).toBeInViewport({ ratio: 1 });
+          await app.screenshot({ path: info.outputPath(path), animations: "disabled", scale: "css" });
+        };
+        await capture("slate-desktop.png", labels, "start");
+        await app.setViewportSize({ width: 900, height: 560 });
+        await capture("slate-compact-stepped.png", ["Stepped output"], "center");
+        await capture("slate-compact-mixed.png", ["Mixed output"], "center");
+        await capture("slate-compact-reduction.png", ["Reduction"], "center");
+        await app.setViewportSize({ width: 1440, height: 900 });
+      }
+    });
+  }
+});
 
 test("Bitcrusher edits the checked bank while measured activity leaves the schematic still", async ({ app, mock }, info) => {
   await installMixer(app);
