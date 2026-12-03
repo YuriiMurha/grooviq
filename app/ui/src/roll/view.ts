@@ -53,7 +53,7 @@ export function zoomAt(v: RollView, factor: number, x: number): RollView {
 export const scrollBy = (v: RollView, dx: number, dy: number): RollView =>
   clampView({ ...v, scrollTick: v.scrollTick + dx / v.tickPx, topKey: v.topKey - dy / v.keyPx });
 
-type NoteBounds = Pick<WireNote, "tick" | "key" | "length">;
+export type NoteBounds = Pick<WireNote, "tick" | "key" | "length">;
 const FOCUS_GAP = 3;
 
 /** Scroll just enough to show the note. A note wider than the view shows from its start. */

@@ -81,11 +81,15 @@ export class NoteNavigation {
 
 export function describeFocusedNote(focus: FocusedNote, sig: TimeSignature): string {
   const { note, index, count, selected } = focus;
+  return `Note ${index + 1} of ${count}, ${describeNotePosition(note, sig)}, duration ${note.length} ticks, velocity ${Math.round(note.velocity * 100)}%, ${selected ? "selected" : "unselected"}.`;
+}
+
+export function describeNotePosition(note: Pick<WireNote, "tick" | "key">, sig: TimeSignature): string {
   const bar = barTicks(sig);
   const beat = Math.max(1, Math.round(bar / sig.beats));
   const withinBar = note.tick % bar;
   const offset = withinBar % beat;
   const pitch = NOTE_NAMES[note.key % 12].replace("#", " sharp");
   const position = `bar ${Math.floor(note.tick / bar) + 1}, beat ${Math.floor(withinBar / beat) + 1}`;
-  return `Note ${index + 1} of ${count}, ${pitch}${Math.floor(note.key / 12) - 1}, ${position}${offset ? ` plus ${offset} ticks` : ""}, duration ${note.length} ticks, velocity ${Math.round(note.velocity * 100)}%, ${selected ? "selected" : "unselected"}.`;
+  return `${pitch}${Math.floor(note.key / 12) - 1}, ${position}${offset ? ` plus ${offset} ticks` : ""}`;
 }

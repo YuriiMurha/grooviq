@@ -49,6 +49,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     }
     await app.setViewportSize(renderer === "canvas2d" ? { width: 900, height: 560 } : { width: 1280, height: 800 });
     await openRoll(app);
+    await tool(app, "Select").click();
     expect((await stats(app)).renderer).toBe(renderer);
     const keys = app.keyboard;
     const before = await sessionNotes(mock);
@@ -165,6 +166,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
 
 test("a lost WebGL context keeps the focused grid and its cursor through the 2D handoff", async ({ app }, info) => {
   await openRoll(app);
+  await tool(app, "Select").click();
   expect((await stats(app)).renderer).toBe("webgl2");
   await tool(app, "Humanize").focus();
   await app.keyboard.press("Tab");

@@ -130,6 +130,13 @@ function moveOf(from: Pointer, anchor: number, limits: ReturnType<typeof moveLim
 /** A row, moved to the nearest key of the scale when snapping to one. */
 const inKey = (ctx: ToolContext, key: number) => (ctx.scale ? snapKey(key, ctx.scale.root, ctx.scale.scale) : key);
 
+/** The current Draw setup, shared by a pointer stamp and a keyboard insert. */
+export function drawNotes(ctx: ToolContext, tick: number, key: number): WireNote[] {
+  const at = { channel: ctx.channel, tick, length: ctx.lastLength, key: inKey(ctx, key), velocity: DRAW_VELOCITY };
+  const added = ctx.chord ? stamp(at, ctx.chord.name, ctx.chord.inversion, ctx.scale ?? undefined) : [at];
+  return added.map((voice) => ({ ...voice, id: ctx.newId(), slide: ctx.slide ?? false }));
+}
+
 /** The cell `c`'s note for a paint stroke in `key`, unless a note of the channel sounds there. */
 function paintCell(ctx: ToolContext, key: number, c: number): WireNote | null {
   const tick = c * ctx.grid;
@@ -188,10 +195,7 @@ export function startGesture(ctx: ToolContext, p: Pointer): Step {
   }
   // Draw: a note (or a chord) under the pointer, selected, and held for a drag.
   const tick = snapTick(p.tick, ctx.grid, "floor");
-  const root = inKey(ctx, key);
-  const at = { channel: ctx.channel, tick, length: ctx.lastLength, key: root, velocity: DRAW_VELOCITY };
-  const added = ctx.chord ? stamp(at, ctx.chord.name, ctx.chord.inversion, ctx.scale ?? undefined) : [{ ...at, slide: false }];
-  const notes: WireNote[] = added.map((a) => ({ ...a, id: ctx.newId(), slide: ctx.slide ?? false }));
+  const notes = drawNotes(ctx, tick, key);
   if (!notes.length) return NONE;
   const lo = Math.min(...notes.map((n) => n.key));
   const hi = Math.max(...notes.map((n) => n.key));

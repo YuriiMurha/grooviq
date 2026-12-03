@@ -1,7 +1,6 @@
 import { INSTANCE_STRIDE } from "./noteStore";
 import { FALLBACK, parseColor, parseRadius, type Rgba } from "../rack/palette";
-import type { WireNote } from "../api/notes";
-import { drawNoteFocus, type RollView } from "./view";
+import { drawNoteFocus, type NoteBounds, type RollView } from "./view";
 
 // The piano roll on WebGL2, in three passes: the grid (rows, black-key rows, step, beat and bar
 // lines, the area past the pattern's end) as one full-screen triangle worked out per pixel; the
@@ -71,7 +70,7 @@ export interface RollScene {
   resize: number;
   minLength: number;
   playhead: number | null;
-  focusedNote: WireNote | null;
+  focusBounds: NoteBounds | null;
   /** The selection box, in CSS pixels. */
   box: { x0: number; y0: number; x1: number; y1: number } | null;
 }
@@ -381,7 +380,7 @@ export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | nu
         fill(x, y, 1, h, p.select);
         fill(x + w - 1, y, 1, h, p.select);
       }
-      if (s.focusedNote) drawNoteFocus(v, s.focusedNote, (x, y, w, h) => fill(x, y, w, h, p.focus));
+      if (s.focusBounds) drawNoteFocus(v, s.focusBounds, (x, y, w, h) => fill(x, y, w, h, p.focus));
       gl.bindVertexArray(null);
     },
     dispose() {

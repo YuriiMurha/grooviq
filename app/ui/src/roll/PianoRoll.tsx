@@ -15,7 +15,8 @@ import { CommitQueue, type NotesApi } from "./commitQueue";
 import { createRollRenderer, readRollPalette, type RollPalette, type RollRenderer } from "./glRoll";
 import { KeyColumn } from "./KeyColumn";
 import { copy, duplicate, paste, type Clip } from "./clipboard";
-import { describeFocusedNote, NoteNavigation, type FocusedNote } from "./noteNavigation";
+import { drawCursorEdit, drawCursorNote, moveDrawCursor, startDrawCursor, type DrawAction, type DrawCell } from "./drawCursor";
+import { describeFocusedNote, describeNotePosition, NoteNavigation, type FocusedNote } from "./noteNavigation";
 import { NoteStore, buildInstances } from "./noteStore";
 import { useTransformAmounts } from "./useTransformAmounts";
 import { RollToolbar } from "./RollToolbar";
@@ -26,7 +27,7 @@ import { rollStats } from "./stats";
 import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes, type Gesture, type Pointer, type Step, type Tool, type ToolContext } from "./tools";
 import { changed, humanize, quantize, strum } from "./transforms";
 import { VelocityLane } from "./VelocityLane";
-import { Playhead, clampView, revealNote, scrollBy, toWorld, zoomAt, type RollView } from "./view";
+import { Playhead, clampView, revealNote, scrollBy, toWorld, zoomAt, type NoteBounds, type RollView } from "./view";
 
 const API: NotesApi = { notesEdit, patternNotes };
 /** The counters (`stats.ts`) are kept outside production builds only: there this is a constant
@@ -66,6 +67,9 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   const keyboardHelp = useId();
   const [announcement, setAnnouncement] = useState("");
   const focusedNote = useRef<WireNote | null>(null);
+  const focusBounds = useRef<NoteBounds | null>(null);
+  const drawCell = useRef<DrawCell | null>(null);
+  const drawInput = useRef<"cursor" | "dismissed" | "pointer">("dismissed");
   // The project the roll edits now: every edit carries it, and the engine refuses one made for a
   // project that was replaced since.
   const generation = project?.generation ?? 0;
@@ -195,6 +199,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const previous = focusedNote.current;
     const note = focus?.note ?? null;
     focusedNote.current = note;
+    focusBounds.current = note;
     if (note && reveal !== "never" && (reveal === "always" || previous?.id !== note.id || previous.tick !== note.tick ||
       previous.key !== note.key || previous.length !== note.length)) {
       centred.current = note.channel;
@@ -205,13 +210,48 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     setAnnouncement(focus ? describeFocusedNote(focus, scene.current.sig) : queue.notesReady ? "No notes." : "Loading notes.");
   }, [invalidate, queue, setRollView]);
 
+  const showDrawFocus = useCallback((reveal: FocusReveal = "moved") => {
+    const { channel, grid, sig } = scene.current;
+    const currentView = view.current;
+    const previous = focusBounds.current;
+    focusedNote.current = null;
+    focusBounds.current = null;
+    invalidate();
+    if (drawInput.current !== "cursor") {
+      setAnnouncement("Draw cursor hidden. Use an arrow key to resume.");
+      return;
+    }
+    if (channel === null || !queue.notesReady || centred.current === undefined || currentView.width <= 0 || currentView.height <= 0) {
+      setAnnouncement(channel === null ? "No channel." : "Loading notes.");
+      return;
+    }
+    const cell = drawCell.current ? moveDrawCursor(drawCell.current, grid, 0, 0) : startDrawCursor(currentView, grid);
+    drawCell.current = cell;
+    const bounds = { ...cell, length: grid };
+    focusBounds.current = bounds;
+    if (reveal !== "never" && (reveal === "always" || previous?.tick !== cell.tick ||
+      previous.key !== cell.key || previous.length !== grid)) {
+      centred.current = channel;
+      centreKey.current = null;
+      setRollView(revealNote(currentView, bounds));
+    }
+    const note = drawCursorNote({ store, grid, channel }, cell);
+    const item = note ? `note, duration ${note.length} ticks, ${store.isSelected(note.id) ? "selected" : "unselected"}` : "empty";
+    setAnnouncement(`Draw cursor, ${describeNotePosition(cell, sig)}, ${item}.`);
+  }, [invalidate, queue, setRollView, store]);
+
   const refreshFocus = useCallback((reveal?: FocusReveal) => {
     if (document.activeElement === wrap.current && !gesture.current) {
-      showFocus(queue.notesReady ? navigation.current() : null, reveal);
+      if (scene.current.tool === "draw") showDrawFocus(reveal);
+      else showFocus(queue.notesReady ? navigation.current() : null, reveal);
     }
-  }, [navigation, queue, showFocus]);
+  }, [navigation, queue, showDrawFocus, showFocus]);
 
-  useEffect(() => navigation.reset(channel), [channel, generation, navigation, patternId]);
+  useEffect(() => {
+    navigation.reset(channel);
+    drawCell.current = null;
+    focusBounds.current = null;
+  }, [channel, generation, navigation, patternId]);
 
   // Load and replay can touch the store several times in a single queue turn.
   // Reconcile once, after the visible notes and selection agree.
@@ -230,7 +270,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const unsubscribe = store.subscribe(refresh);
     refresh();
     return () => { active = false; unsubscribe(); };
-  }, [channel, generation, invalidate, patternId, refreshFocus, sig.beats, sig.unit, store]);
+  }, [channel, generation, grid, invalidate, patternId, refreshFocus, sig.beats, sig.unit, store, tool]);
 
   // The notes: fetched when the engine's revision moves past the store's, and after a reload.
   const revision = project?.notesRevision;
@@ -249,9 +289,10 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const before = onProjectReplacing(() => {
       abandon(store, gesture.current);
       gesture.current = null;
+      drawCell.current = null;
       invalidate();
       queue.replacing();
-      if (document.activeElement === wrap.current) showFocus(null);
+      refreshFocus();
     });
     const after = onProjectReplaced(() => {
       navigation.reset(scene.current.channel);
@@ -263,7 +304,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       after();
       failed();
     };
-  }, [invalidate, store, queue, navigation, showFocus]);
+  }, [invalidate, store, queue, navigation, refreshFocus]);
 
   // Another channel: nothing stays selected, and the view centres on its notes once loaded.
   useEffect(() => {
@@ -327,14 +368,15 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     const ro = new ResizeObserver(() => {
       const v = { ...view.current, width: el.clientWidth, height: el.clientHeight };
       if (centreKey.current !== null) v.topKey = centreKey.current + v.height / v.keyPx / 2;
-      const note = focusedNote.current;
+      const bounds = focusBounds.current;
       const clamped = clampView(v);
-      setRollView(note ? revealNote(clamped, note) : clamped);
+      setRollView(bounds ? revealNote(clamped, bounds) : clamped);
+      if (!bounds && drawInput.current === "cursor" && scene.current.tool === "draw") refreshFocus();
       invalidate();
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [invalidate, setRollView]);
+  }, [invalidate, refreshFocus, setRollView]);
 
   // The draw loop. Motion comes from the animation frame's timestamp, never from a frame count,
   // so it runs the same at any refresh rate.
@@ -400,6 +442,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
           setRollView(clampView({ ...v, topKey: mid + v.height / v.keyPx / 2 }));
           centreKey.current = mid;
           centred.current = s.channel;
+          if (drawInput.current === "cursor" && s.tool === "draw") refreshFocus();
           v = view.current;
         }
       }
@@ -437,7 +480,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
           resize: g?.kind === "resize" ? g.dLength : 0,
           minLength: g?.kind === "resize" ? g.minLength : 1,
           playhead: at,
-          focusedNote: g ? null : focusedNote.current,
+          focusBounds: g ? null : focusBounds.current,
           box,
         },
         p,
@@ -467,7 +510,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       unsubscribePlayback?.();
       if (raf !== null) cancelAnimationFrame(raf);
     };
-  }, [invalidate, latest, setRollView, store]);
+  }, [invalidate, latest, refreshFocus, setRollView, store]);
 
   // Wheel: scroll; Shift scrolls time; Cmd/Ctrl (and a pinch) zooms time about the pointer.
   useEffect(() => {
@@ -478,14 +521,16 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       centreKey.current = null;
       const scale = e.deltaMode === 1 ? 16 : 1;
       const v = view.current;
+      let next: RollView;
       if (e.ctrlKey || e.metaKey) {
         const x = e.clientX - el.getBoundingClientRect().left;
-        setRollView(clampView(zoomAt(v, Math.exp(-e.deltaY * scale * 0.002), x)));
+        next = clampView(zoomAt(v, Math.exp(-e.deltaY * scale * 0.002), x));
       } else if (e.shiftKey) {
-        setRollView(scrollBy(v, (e.deltaY || e.deltaX) * scale, 0));
+        next = scrollBy(v, (e.deltaY || e.deltaX) * scale, 0);
       } else {
-        setRollView(scrollBy(v, e.deltaX * scale, e.deltaY * scale));
+        next = scrollBy(v, e.deltaX * scale, e.deltaY * scale);
       }
+      setRollView(next);
       invalidate();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -548,6 +593,10 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     // gesture begun now would end in the project that replaces it.
     if (!ctx || gesture.current || isProjectReplacing()) return;
     e.preventDefault();
+    if (drawInput.current !== "pointer") {
+      drawInput.current = "pointer";
+      if (ctx.tool === "draw") showDrawFocus("never");
+    }
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -653,7 +702,7 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
   // Edit chords follow printed letters; Option+Q deliberately follows its physical position.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modalIsOpen()) return;
+      if (e.defaultPrevented || modalIsOpen()) return;
       if ((e.target as Element | null)?.closest?.(".panel-rack")) return;
       const action = rollShortcutFor(e, navigator.platform);
       if (!action) return;
@@ -664,6 +713,37 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const onDrawGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const horizontal = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+    const vertical = e.key === "ArrowDown" ? -1 : e.key === "ArrowUp" ? 1 : 0;
+    const move = !e.shiftKey && (horizontal !== 0 || vertical !== 0);
+    let action: DrawAction | undefined;
+    if (e.shiftKey && horizontal) action = horizontal < 0 ? "shorten" : "lengthen";
+    else if (!e.shiftKey && e.key === "Enter") action = "enter";
+    else if (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) action = "remove";
+    if (!move && !action) return;
+    // Pointer selection uses the existing window-level delete shortcut.
+    if (action === "remove" && drawInput.current === "pointer") return;
+    e.preventDefault();
+    const ctx = context();
+    const origin = queue.stamp();
+    if (!ctx || ctx.channel !== channel || !queue.notesReady || origin.generation !== generation ||
+      origin.patternId !== patternId || centred.current === undefined || !queue.accepts(origin)) return;
+    if (move) {
+      const cell = drawCell.current ?? startDrawCursor(view.current, ctx.grid);
+      drawCell.current = moveDrawCursor(cell, ctx.grid, horizontal, vertical);
+      drawInput.current = "cursor";
+      showDrawFocus("always");
+    } else if (action && drawInput.current === "cursor" && drawCell.current && !e.repeat) {
+      const edit = drawCursorEdit(ctx, drawCell.current, action);
+      if (edit) {
+        take({ ...edit, gesture: { kind: "none" } });
+        if (edit.cursor) drawCell.current = edit.cursor;
+      }
+      showDrawFocus("always");
+    }
+  };
+
   const onGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing ||
       e.altKey || e.ctrlKey || e.metaKey || gesture.current || modalIsOpen() || isProjectReplacing()) return;
@@ -671,7 +751,17 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
       // Feel and Settings can still be open with focus outside their controls.
       if (document.querySelector(".roll-feel[open], [role='dialog']:not([data-device-window])")) return;
       e.preventDefault();
-      if (!e.repeat) store.setSelection([]);
+      if (e.repeat) return;
+      if (tool === "draw") {
+        drawInput.current = "dismissed";
+        showDrawFocus("never");
+      } else {
+        store.setSelection([]);
+      }
+      return;
+    }
+    if (tool === "draw") {
+      onDrawGridKeyDown(e);
       return;
     }
     if (e.key === "Enter") {
@@ -727,10 +817,21 @@ export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = fals
         <KeyColumn projectKey={project?.key ?? null} channel={channel} keyAt={keyAt} strip={strip} onError={reportKey} releaseKeys={releaseKeys} />
         <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"
           aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
-          onFocus={() => refreshFocus("always")}
-          onBlur={() => { focusedNote.current = null; invalidate(); setAnnouncement(""); }}>
+          onFocus={() => {
+            if (!gesture.current) drawInput.current = "cursor";
+            refreshFocus("always");
+          }}
+          onBlur={() => {
+            drawInput.current = "dismissed";
+            focusBounds.current = null;
+            focusedNote.current = null;
+            invalidate();
+            setAnnouncement("");
+          }}>
           <span id={keyboardHelp} className="visually-hidden">
-            Use Left and Right to move between notes, Home and End to jump. Enter selects one note, Shift+Enter toggles selection, and Escape clears it.
+            {tool === "draw"
+              ? "Draw. Use Left and Right to move by snap and Up and Down to change pitch. Enter adds or selects a note. Delete removes it. Shift with Left or Right changes its length. Escape hides the cursor. An arrow key brings it back. Switch to Select to move between existing notes."
+              : "Use Left and Right to move between notes, Home and End to jump. Enter selects one note, Shift+Enter toggles selection, and Escape clears it."}
           </span>
           <span className="visually-hidden" role="status" aria-label="Focused piano roll note" aria-live="polite" aria-atomic="true">
             {announcement}
