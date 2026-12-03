@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
 import type { MixerSnapshot } from "../src/api/mixer";
-import { expect, project, soundsFor, test } from "./fixture";
+import { contrastRatio } from "../src/theme/contrast";
+import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
+import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 
 test.use({ seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) } });
 
@@ -89,6 +91,64 @@ async function installMixerFixture(app: Page, snapshot: MixerSnapshot, meterTrac
     };
   }, { state: snapshot, meterTrack });
 }
+
+test("Master LR text meets AA contrast in Slate System and Console", async ({ app, mock }) => {
+  const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
+  for (const theme of ["slate-system", "console"]) {
+    await app.evaluate(({ key, theme }) => localStorage.setItem(key, theme), { key: THEME_PREFERENCE_KEY, theme });
+    await app.reload();
+    await workspaceReady(app);
+    await expect(app.locator("html")).toHaveAttribute("data-theme", theme);
+    await installMixerFixture(app, {
+      generation: (await mock.view()).generation, revision: 1,
+      routeInputs: [{ track: 0, from: [7] }, { track: 7, from: [] }],
+      mixer: {
+        mode: "routed", tracks: [master, { ...master, id: 7, name: "Drum bus", output: 0 }],
+        sends: [], sidechains: [], sources: [], nextTrackId: 8, nextInsertId: 1, nextSendId: 1,
+      },
+      sources: [], effects: [], unsupported: {},
+    });
+    await app.getByRole("button", { name: "Mixer", exact: true }).click();
+    const strip = app.getByRole("region", { name: "Master", exact: true });
+    const label = strip.getByText("LR", { exact: true });
+    await expect(label).toBeInViewport();
+
+    const { foreground, background } = await label.evaluate((element) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) throw new Error("Mixer text contrast needs a 2D canvas");
+      const paint = (value: string) => {
+        context.fillStyle = "transparent";
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+      };
+      const opaqueRgb = () => {
+        const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+        if (alpha !== 255) throw new Error("Expected opaque Mixer text and backing colors");
+        return [red / 255, green / 255, blue / 255] as const;
+      };
+
+      // The browser normalizes the strip's color-mix and composites the label's backing layers.
+      const backgrounds: string[] = [];
+      const strip = element.closest(".mx-strip");
+      if (!strip) throw new Error("Expected a Mixer strip behind the LR label");
+      for (let layer: Element | null = element; layer; layer = layer.parentElement) {
+        const style = getComputedStyle(layer);
+        if (style.backgroundImage !== "none") throw new Error("Expected solid Mixer text backing layers");
+        backgrounds.push(style.backgroundColor);
+        if (layer === strip) break;
+      }
+      for (const color of backgrounds.reverse()) paint(color);
+      const background = opaqueRgb();
+      context.clearRect(0, 0, 1, 1);
+      paint(getComputedStyle(element).color);
+      return { foreground: opaqueRgb(), background };
+    });
+    const ratio = contrastRatio(foreground, background);
+    expect.soft(ratio, `${theme} Master LR contrast (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5);
+  }
+});
 
 test("Workspace mixer disclosure and guarded F9 preserve focus and compact roll space", async ({ app, mock }) => {
   const snapshot: MixerSnapshot = {
