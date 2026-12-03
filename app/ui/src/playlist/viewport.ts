@@ -32,8 +32,8 @@ export function projectClips(page: ArrangementPage, bpm: number): RenderClip[] {
     return { id: clip.id, name: clip.name, kind: clip.content.type, trackIndex: track.index, startTick: clip.startTick, lengthTicks: Math.min(length, MAX_SONG_TICKS - clip.startTick), ink: track.ink, muted: clip.muted || track.mute };
   });
 }
-export function extent(clips: readonly RenderClip[], tracks: number, view: PlaylistView, barTicks: number): { width: number; height: number } {
-  const end = clips.reduce((max, clip) => Math.max(max, clip.startTick + clip.lengthTicks), 0);
+export function extent(clips: readonly RenderClip[], tracks: number, view: PlaylistView, barTicks: number, cursorTick = 0): { width: number; height: number } {
+  const end = clips.reduce((max, clip) => Math.max(max, clip.startTick + clip.lengthTicks), cursorTick);
   return { width: Math.max(view.width, Math.min(MAX_SONG_TICKS, end + 16 * barTicks) * view.tickWidth), height: Math.max(view.height, Math.min(256, tracks + 1) * view.rowHeight) };
 }
 export function hitClip(clips: readonly RenderClip[], x: number, y: number, view: PlaylistView): { clip: RenderClip; edge: "start" | "end" | null } | null {
