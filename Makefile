@@ -170,6 +170,10 @@ bench: ## Render speed, block times and determinism of the reference scenes, the
 bench-song: ## Five warmed production exports of the M3 golden song (run on a quiet host)
 	$(CARGO) bench -p grooviq-golden --bench song_export
 
+.PHONY: bench-song-resources
+bench-song-resources: ## Native open time and peak RSS for the M3 golden song (macOS, advisory)
+	$(CARGO) bench -p grooviq-golden --bench song_resources
+
 bench-roll-operations: ## The six piano-roll timing budgets, without work counters (run on a quiet host)
 	@set --; \
 	if [ -n "$$ROLL_TIMING_REPORT" ]; then \
