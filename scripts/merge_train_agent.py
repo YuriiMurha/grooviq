@@ -81,7 +81,16 @@ NETWORK_FAILURE = re.compile(
     r"failed to connect|error connecting|connection (?:error|refused|reset|timed out|closed|aborted)|"
     r"could not resolve host|network is unreachable|no such host|i/o timeout|TLS handshake timeout|"
     r"returned error: 5\d\d\b|operation timed out|ssl_error_syscall|ssl_connect|not closed cleanly|"
-    r"early eof|unexpected disconnect|no route to host|host is down",
+    r"early eof|unexpected disconnect|no route to host|host is down|"
+    # gh can return the Go error from Client.Do or directly from reading the body.
+    r'(?m:^(?:Merge train stopped: )?'
+    r'(?:(?:Get "https://api\.github\.com/[^"\r\n]+": )?'
+    r'(?:unexpected EOF|http: unexpected EOF reading trailer|'
+    r'http2: client (?:connection lost|conn could not be established)|'
+    r'http2: server sent GOAWAY and closed the connection; '
+    r'LastStreamID=\d+, ErrCode=[^,\r\n]+, debug="[^\r\n]*")|'
+    r'Get "https://api\.github\.com/[^"\r\n]+": '
+    r'(?:EOF|net/http: HTTP/1\.x transport connection broken: unexpected EOF))\r?$)',
     re.IGNORECASE,
 )
 
