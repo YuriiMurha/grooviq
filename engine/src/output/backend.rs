@@ -240,6 +240,7 @@ enum OpenError {
 #[derive(Debug)]
 struct MemoryRefusal {
     advertised_rate: u32,
+    negotiated_rate: u32,
     current_rate: f32,
     mix_revision: u64,
     // A mix that exceeds its own allowance will still fail after reclamation.
@@ -533,7 +534,14 @@ impl State {
         events
     }
 
-    fn retry_due(&self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
+    fn retry_due(&mut self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
+        if let Some(refusal) = &mut self.retry.memory_refusal
+            && target.sample_rate == refusal.negotiated_rate
+        {
+            // Opening can teach the backend which rate this device actually uses.
+            // Once it lists that rate, a return to the original listing can retry.
+            refusal.advertised_rate = target.sample_rate;
+        }
         self.retry.due(now)
             && !self.retry.memory_refusal.as_ref().is_some_and(|refusal| {
                 self.open
@@ -705,6 +713,7 @@ impl State {
                         ControlError::MixerMemoryBusy { .. } | ControlError::MixerBudget { .. },
                     ) => Some(MemoryRefusal {
                         advertised_rate: target.sample_rate,
+                        negotiated_rate: rate,
                         current_rate: controller.sample_rate(),
                         mix_revision: controller.mix_revision(),
                         headroom: matches!(
@@ -1342,6 +1351,8 @@ mod tests {
         calls: Arc<Mutex<DeviceCalls>>,
         old: OutputInfo,
         new: OutputInfo,
+        alternate: OutputInfo,
+        new_rates: Arc<Mutex<(u32, u32)>>,
     }
 
     impl MemoryRetryFixture {
@@ -1349,16 +1360,20 @@ mod tests {
             struct FakeOutputs {
                 devices: Vec<OutputInfo>,
                 calls: Arc<Mutex<DeviceCalls>>,
+                new_rates: Arc<Mutex<(u32, u32)>>,
             }
             impl OutputBackend for FakeOutputs {
                 fn outputs(&self) -> Vec<OutputInfo> {
-                    self.devices.clone()
+                    let mut devices = self.devices.clone();
+                    let new = devices.iter_mut().find(|info| info.id == "new").unwrap();
+                    new.sample_rate = lock(&self.new_rates).0;
+                    devices
                 }
 
                 fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
                     lock(&self.calls).opens.push(info.id.clone());
                     Ok(if info.id == "new" {
-                        384_000
+                        lock(&self.new_rates).1
                     } else {
                         info.sample_rate
                     })
@@ -1377,6 +1392,8 @@ mod tests {
                 sample_rate,
             };
             let (old, new) = (device("old", 48_000), device("new", 96_000));
+            let alternate = device("alternate", 48_000);
+            let new_rates = Arc::new(Mutex::new((new.sample_rate, 384_000)));
             let mut mix = crate::controller::restricted_rate_test_mix();
             let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
                 unreachable!()
@@ -1406,8 +1423,9 @@ mod tests {
             let shared = Shared {
                 state: Mutex::new(State {
                     backend: Box::new(FakeOutputs {
-                        devices: vec![old.clone(), new.clone()],
+                        devices: vec![old.clone(), new.clone(), alternate.clone()],
                         calls: Arc::clone(&calls),
+                        new_rates: Arc::clone(&new_rates),
                     }),
                     controller: Arc::clone(&controller),
                     monitor: OutputMonitor::new(OutputChoice::SystemDefault, true),
@@ -1433,6 +1451,8 @@ mod tests {
                 calls,
                 old,
                 new,
+                alternate,
+                new_rates,
             }
         }
 
@@ -1519,6 +1539,47 @@ mod tests {
         );
         f.assert_switch(f.retry_due());
         f.assert_calls(&["old", "new", "old", "new", "old", "new"], 6);
+    }
+
+    #[test]
+    fn listing_the_refused_negotiated_rate_keeps_the_restored_stream_open() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.assert_calls(&["old", "new", "old"], 3);
+
+        *lock(&f.new_rates) = (384_000, 384_000);
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old"], 3);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+
+        // The device has since really changed rate, even though its new listing
+        // matches what it originally advertised before negotiation.
+        *lock(&f.new_rates) = (96_000, 96_000);
+        assert_eq!(
+            f.retry_due(),
+            [OutputEvent::Switched {
+                from: f.old.clone(),
+                to: f.new.clone(),
+            }]
+        );
+        f.assert_calls(&["old", "new", "old", "new"], 4);
+        assert_eq!(lock(&f.controller).sample_rate(), 96_000.0);
+    }
+
+    #[test]
+    fn switching_away_from_a_refused_target_reports_the_restored_output() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        assert_eq!(
+            f.select(&f.alternate),
+            [OutputEvent::Switched {
+                from: f.old.clone(),
+                to: f.alternate.clone(),
+            }]
+        );
+        f.assert_calls(&["old", "new", "old", "alternate"], 4);
     }
 
     #[test]

@@ -202,7 +202,7 @@ pub fn from_output(event: &OutputEvent, current: Option<&OutputInfo>) -> (Level,
             Level::Warn,
             AudioEventKind::OpenFailed,
             Some(output),
-            format!("Could not open {}. {error}", output.name),
+            format!("Could not open {} ({error})", output.name),
         ),
     };
     let event = AudioNotice {
