@@ -320,6 +320,7 @@ struct ClockCalls {
 struct ClockProbe {
     calls: std::sync::Arc<ClockCalls>,
     host: Option<HostTransport>,
+    tempo: Option<f32>,
     limiter: Option<Box<dyn Device>>,
 }
 
@@ -338,6 +339,10 @@ impl Device for ClockProbe {
         self.host = Some(*host);
     }
 
+    fn set_tempo(&mut self, bpm: f32) {
+        self.tempo = Some(bpm);
+    }
+
     fn set_param(&mut self, _: u32, _: f32) {}
 
     fn process(
@@ -348,6 +353,7 @@ impl Device for ClockProbe {
         events: &[grooviq_dsp::NoteEvent],
     ) {
         let host = self.host.take().expect("clock for the rendered span");
+        let tempo = self.tempo.take().expect("tempo for the rendered span");
         let frames = left.len() as u64;
         let last = self.calls.end.swap(host.frame + frames, Relaxed);
         if last == 0 {
@@ -356,10 +362,11 @@ impl Device for ClockProbe {
         if (last != 0 && last != host.frame)
             || frames != u64::from(host.frames)
             || left.len() != right.len()
+            || tempo.to_bits() != host.bpm.to_bits()
         {
             self.calls.gap.store(true, Relaxed);
         }
-        self.calls.tempo.store(host.bpm.to_bits(), Relaxed);
+        self.calls.tempo.store(tempo.to_bits(), Relaxed);
         if host.changed && host.discontinuity != 0 {
             self.calls.change.store(host.frame, Relaxed);
         }
@@ -389,6 +396,7 @@ fn ordinary_installs_keep_contiguous_clock_spans_or_wait_and_restart_once() {
         let probe = ClockProbe {
             calls: calls.clone(),
             host: None,
+            tempo: None,
             limiter: None,
         };
         let mut old = bind_with_clock(&prior, false, Box::new(probe));
@@ -463,6 +471,7 @@ fn render_lane_with_tempo_change(
             bpm: if epoch.is_some() { 96.0 } else { 120.0 },
             playing: true,
             anchor_frame: epoch.unwrap_or(0),
+            // Before the change, 48 kHz at 120 BPM and 960 PPQ gives 25 frames per tick.
             anchor_tick: epoch.map_or(0.0, |at| at as f64 / 25.0),
             shift: 0,
             loop_start: 0,
@@ -537,6 +546,7 @@ fn check_outgoing_clock(terminal: bool, active: u64) {
     let probe = ClockProbe {
         calls: calls.clone(),
         host: None,
+        tempo: None,
         limiter,
     };
     let mut old = bind_with_clock(&prior, false, Box::new(probe));
