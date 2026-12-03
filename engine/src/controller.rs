@@ -1987,6 +1987,89 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_mixer_fade_suffix_leaves_next_edit_admissible() {
+        use crate::mixer::*;
+
+        let edited = MixerTrackId(1);
+        let mut wet = RoutedMix {
+            mixer: Mixer {
+                tracks: vec![
+                    Track {
+                        id: MASTER,
+                        output: None,
+                        inserts: vec![],
+                    },
+                    Track {
+                        id: edited,
+                        output: Some(MASTER),
+                        inserts: vec![],
+                    },
+                ],
+                sources: vec![Source {
+                    id: SourceId::System(SystemSource::Tone),
+                    destination: edited,
+                }],
+                ..Mixer::default()
+            },
+            gains: vec![],
+            devices: vec![],
+        };
+        let append_insert = |mix: &mut RoutedMix, id, kind: &str| {
+            let insert = InsertId(id);
+            mix.mixer.tracks[1]
+                .inserts
+                .push(describe_builtin_insert(insert, kind).unwrap());
+            mix.devices.push(InsertDevice {
+                insert,
+                kind: kind.into(),
+                seed: 0,
+                params: vec![],
+            });
+        };
+        append_insert(&mut wet, 1, "limiter");
+        for id in 2..=4 {
+            append_insert(&mut wet, id, "utility");
+        }
+        let mut dry = wet.clone();
+        dry.mixer.tracks[1].inserts.remove(0);
+        dry.devices.remove(0);
+        let mut follow = dry.clone();
+        append_insert(&mut follow, 5, "utility");
+
+        let (mut control, mut processor) = crate::engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                mix: MixSetup::Routed(wet),
+                ..EngineState::default()
+            },
+        );
+        let before = control.commands.slots();
+        assert_eq!(control.set_mix(MixSetup::Routed(dry)), Ok(1));
+        assert_eq!(
+            control.set_mix(MixSetup::Routed(follow)),
+            Ok(2),
+            "no fade ticket before either callback"
+        );
+        assert!(control.mix_transition.is_none());
+        assert_eq!(control.commands.slots(), before - 2);
+
+        processor.process(&mut [0.0; crate::BLOCK * 2], 2);
+        for revision in 1..=2 {
+            let Ok(Trash::Mix(receipt)) = control.trash.pop() else {
+                panic!("expected install receipt for revision {revision}");
+            };
+            assert_eq!(receipt.revision, revision);
+            assert_eq!(receipt.installed_at, Some(0));
+            assert!(receipt.transition_ticket().is_none());
+        }
+        assert!(control.commands_drained());
+        assert!(control.trash.pop().is_err());
+        assert_eq!(control.live().faults, 0);
+    }
+
+    #[test]
     fn mix_transition_preparation_and_queue_refusal_leave_no_ticket() {
         for (sources, (old, dry)) in transition_cases() {
             let (mut c, mut p) = controller();
