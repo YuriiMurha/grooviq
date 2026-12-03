@@ -94,7 +94,11 @@ test("Draw places the first clip from the single grid stop and edits the cursor 
   await app.keyboard.press("Escape");
   await expect(cursor).toHaveCount(0);
   await app.keyboard.press("Delete");
-  expect(await mock.calls("arrangement_edit")).toHaveLength(3);
+  await expect.poll(async () => (await arrangement(app)).clips).toEqual([second.clips[1]]);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await arrangement(app)).clips.map(clip => clip.id)).toEqual([first.id, second.clips[1].id]);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await app.keyboard.press("ArrowRight");
   await expect(cursor).toBeVisible();
   await app.keyboard.press("ArrowDown");
@@ -140,6 +144,57 @@ test("pointer Select to Draw preserves the selected clip Backspace handoff", asy
   await expect(canvas).toBeFocused();
   await expect(cursor).toHaveCount(0);
   expect(await mock.calls("arrangement_edit")).toHaveLength(4);
+});
+
+test("restored focus preserves the pointer-selected clip as the Backspace target", async ({ app, mock }) => {
+  const { playlist, canvas } = await openPlaylist(app);
+  const cursor = playlist.locator(".playlist-draw-cursor");
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("No Playlist canvas");
+  for (const [index, x] of [12, 305].entries()) {
+    await app.mouse.click(box.x + x, box.y + 40);
+    await expect.poll(async () => (await arrangement(app)).total).toBe(index + 1);
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  }
+  const [first, second] = (await arrangement(app)).clips;
+  expect(first.startTick).toBe(0);
+  expect(second.startTick).toBeGreaterThan(first.startTick);
+
+  const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const closeMethods = ["button", "escape", "cancel-import"] as const;
+  for (const close of closeMethods) {
+    await app.mouse.click(box.x + 320, box.y + 40);
+    await expect(canvas).toBeFocused();
+    await expect(selection).toHaveAccessibleName(`Selected playlist clip: Pattern 1 · Track 1 · ${second.startTick} ticks`);
+    if (close === "cancel-import") {
+      const audio = "/qa/audio/cancelled.wav";
+      await mock.holdAudioRead(audio);
+      await mock.dropAudio(audio, { x: box.x + 60, y: box.y + 32 });
+      await playlist.getByRole("button", { name: "Cancel audio import", exact: true }).press("Enter");
+      await expect.poll(async () => (await mock.calls("audio_cancel_ticket")).length).toBe(1);
+      await mock.releaseAudioRead(audio);
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    } else {
+      await app.keyboard.press("ControlOrMeta+r");
+      const dialog = app.getByRole("dialog", { name: "Export WAV", exact: true });
+      await expect(dialog).toBeVisible();
+      if (close === "button") await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      else await app.keyboard.press("Escape");
+    }
+    await expect(canvas).toBeFocused();
+    await app.keyboard.press("Backspace");
+    await expect.poll(async () => (await arrangement(app)).clips).toEqual([first]);
+    await expect(cursor).toHaveCount(0);
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await arrangement(app)).clips).toEqual([first, second]);
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  }
+  await app.mouse.click(box.x + 320, box.y + 40);
+  await playlist.getByRole("group", { name: "Playlist loop ruler" }).focus();
+  await app.keyboard.press("Tab");
+  await expect(canvas).toBeFocused();
+  await expect(cursor).toBeVisible();
 });
 
 test("keyboard Draw does not queue through an admitted edit or carry a cell into New", async ({ app, mock }) => {

@@ -57,6 +57,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const [tool, setTool] = useState<Tool>("draw");
   const [drawInput, setDrawInput] = useState<DrawInput>("dismissed");
   const pointerFocus = useRef(false);
+  const tabFocus = useRef(false);
   const drawButtonHandoff = useRef(false);
   const [selectedState, setSelected] = useState<{ generation: number; ids: number[] } | null>(null);
   const liveIds = useMemo(() => new Set(snapshot?.clips.map(clip => clip.id)), [snapshot]);
@@ -563,12 +564,21 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (deltaX) container.scrollLeft += deltaX;
     if (deltaY) container.scrollTop += deltaY;
   };
+  const trackTab = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) return;
+    tabFocus.current = true;
+    // Keep the flag through the browser's default focus move for this keypress.
+    setTimeout(() => { tabFocus.current = false; }, 0);
+  };
   const focusGrid = () => {
-    if (!pointerFocus.current && tool === "draw" && snapshot && !busy && !isProjectReplacing() && !modalIsOpen()) {
-      const cell = startDrawCell(view, trackCount, quantum);
-      setDrawInput({ cell, generation: snapshot.generation });
-      revealCell(cell);
-    }
+    const enteredByTab = tabFocus.current;
+    tabFocus.current = false;
+    if (pointerFocus.current || tool !== "draw" || !snapshot || busy || isProjectReplacing() || modalIsOpen()) return;
+    // Focus restoration after a dialog or cancelled import keeps the selection as the edit target.
+    if (!enteredByTab && (drawInput === "pointer" || selectedIds.length)) return;
+    const cell = startDrawCell(view, trackCount, quantum);
+    setDrawInput({ cell, generation: snapshot.generation });
+    revealCell(cell);
   };
   const key = (event: KeyboardEvent<HTMLCanvasElement>) => {
     const pressed = event.key;
@@ -598,7 +608,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       }
       if (event.repeat) return;
       if (!drawCell) {
-        if (remove && drawInput === "pointer") void selectedAction("delete");
+        if (remove) void selectedAction("delete");
         return;
       }
       revealCell(drawCell);
@@ -756,7 +766,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   else if (state.busy) status = "Updating playlist…";
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
-  return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null}>
+  return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
     <header className="playlist-tools"><h2>Playlist</h2>
       <div role="group" aria-label="Playlist tool">
         <button type="button" aria-pressed={tool === "draw"} onPointerDown={() => {
