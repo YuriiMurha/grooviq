@@ -174,6 +174,10 @@ bench-song: ## Five warmed production exports of the M3 golden song (run on a qu
 bench-song-resources: ## Native open time and peak RSS for the M3 golden song (macOS, advisory)
 	$(CARGO) bench -p grooviq-golden --bench song_resources
 
+.PHONY: bench-live-mixer
+bench-live-mixer: ## Silent live mixer diagnostic (ARGS=--parity or ARGS="--paced --artifacts <new-dir>")
+	@$(CARGO) bench -p grooviq-golden --bench live_mixer -- $(ARGS)
+
 bench-roll-operations: ## The six piano-roll timing budgets, without work counters (run on a quiet host)
 	@set --; \
 	if [ -n "$$ROLL_TIMING_REPORT" ]; then \
