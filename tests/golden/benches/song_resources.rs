@@ -120,16 +120,19 @@ fn main() {
     let build = host_value("/usr/bin/sw_vers", &["-buildVersion"]);
     println!("M3 native Song open and process memory (advisory)");
     println!("Host: {cpu}, macOS {os} ({build}), {}", env::consts::ARCH);
+    let archive = fs::read(&path).expect("read generated Song archive for fingerprint");
     println!(
-        "Archive: {} ({} bytes)",
+        "Archive: {} ({} bytes, SHA-256 {})",
         path.file_name().unwrap().to_string_lossy(),
-        fs::metadata(&path).unwrap().len()
+        archive.len(),
+        song::storage::hash(&archive)
     );
+    drop(archive);
     println!("{RUNS} fresh optimized children, 48 kHz offline engine, filesystem warm after save");
     println!("Open time: media budget, load_for_open, checked sample decode and Session::open");
-    println!("Open time excludes fixture save, startup, validation and desktop shell work");
+    println!("Open time excludes fixture save, startup, post-open checks and desktop shell work");
     println!(
-        "Peak RSS: macOS /usr/bin/time -l maximum resident set size, in bytes, for each entire child, including samples and validation"
+        "Peak RSS: macOS /usr/bin/time -l maximum resident set size, in bytes, for each entire child, including samples and post-open checks"
     );
 
     let mut times = [Duration::ZERO; RUNS];
