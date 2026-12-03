@@ -542,8 +542,16 @@ pub fn run() {
                 if !qa_present {
                     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
                 }
+                let step_frames =
+                    !qa_present && std::env::var("GROOVIQ_QA_STEP_FRAMES").as_deref() == Ok("1");
                 for config in &app.config().app.windows {
-                    tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+                    let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+                    let window = if step_frames && config.label == "main" {
+                        window.initialization_script(include_str!("qa_driver/frame_stepper.js"))
+                    } else {
+                        window
+                    };
+                    window.build()?;
                 }
             }
             let audio = start_audio(app.handle());

@@ -239,8 +239,13 @@ qa-driver-build: ui-install ## Build the optional macOS QA driver app
 qa-driver: ## Control QA_HOME's silent automation app; SCRIPT=<trusted JS file>
 	python3 scripts/qa-driver.py --home "$(QA_HOME)" $(if $(SCRIPT),--script "$(SCRIPT)",)
 
+.PHONY: qa-driver-step-frame
+qa-driver-step-frame: ## Step one pending frame in hidden QA launched with QA_STEP_FRAMES=1
+	python3 scripts/qa-driver.py --home "$(QA_HOME)" --step-frame
+
 .PHONY: qa-driver-stop qa-driver-quit test-qa-driver
-test-qa-driver: ## Test private QA commands and cleanup without launching the app
+test-qa-driver: ## Test private QA commands, frame stepping and cleanup without launching the app
+	node --test scripts/qa-driver-frame-stepper.test.cjs
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_qa_driver*.py' -v
 
 qa-driver-quit: ## Request normal Quit in QA_HOME, including the unsaved-close prompt

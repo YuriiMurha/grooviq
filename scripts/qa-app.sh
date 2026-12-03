@@ -7,13 +7,21 @@
 #
 #   QA_HOME=<dir>  reuse this folder (kept afterwards), e.g. to relaunch after a Force Quit.
 #   APP=<path>     the .app to run (default: the release build).
+#   QA_STEP_FRAMES=1  capture pending frames in hidden automation for qa-driver-step-frame.
 #
 # Runs in the foreground until the app quits; a folder it made itself is removed then. INT or
 # TERM to this script stops the app first.
 set -eu
 
 app=${APP:-target/release/bundle/macos/Grooviq.app}
-unset GROOVIQ_QA_PRESENT
+unset GROOVIQ_QA_PRESENT GROOVIQ_QA_STEP_FRAMES
+if [ "${QA_STEP_FRAMES:-0}" != 0 ]; then
+	if [ "$QA_STEP_FRAMES" != 1 ] || [ "${QA_AUTOMATION:-0}" != 1 ] || [ "${QA_PRESENT:-0}" != 0 ]; then
+		echo 'QA frame stepping requires hidden QA automation (QA_STEP_FRAMES=1 QA_AUTOMATION=1 QA_PRESENT=0).' >&2
+		exit 2
+	fi
+	export GROOVIQ_QA_STEP_FRAMES=1
+fi
 refuse_presentation() {
 	echo "QA presentation refused: $1" >&2
 	exit 2

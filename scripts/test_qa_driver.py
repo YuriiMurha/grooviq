@@ -1,6 +1,7 @@
 """Exercise the public QA CLI against a private disposable protocol peer."""
 from pathlib import Path
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -69,6 +70,18 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("expected a QA Roll action object", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_frame_stepping_refuses_regular_and_presented_launches(self):
+        launcher = DRIVER.with_name("qa-app.sh")
+        for automation, present in [("0", "0"), ("1", "1")]:
+            with self.subTest(automation=automation, present=present):
+                env = dict(os.environ, QA_STEP_FRAMES="1", QA_AUTOMATION=automation,
+                           QA_PRESENT=present, APP=str(self.home / "missing.app"))
+                result = subprocess.run(["sh", str(launcher)], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("requires hidden QA automation", result.stderr)
+                self.assertEqual(self.sentinel.read_text(), "keep")
 
     def test_conflicting_operations_fail_before_connecting(self):
         result = subprocess.run(
