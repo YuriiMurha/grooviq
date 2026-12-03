@@ -318,7 +318,7 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
     with tempfile.TemporaryFile() as log:
-        clean_exit = False
+        exit_confirmed = False
         try:
             require(stat.S_IMODE(home.stat().st_mode) == 0o700 and home.stat().st_uid == os.getuid(),
                     'Expected an owned 0700 QA home')
@@ -337,10 +337,14 @@ def main():
             if launcher is not None:
                 try:
                     shutdown(launcher, home)
-                    clean_exit = True
+                    exit_confirmed = True
                 except (SmokeError, OSError, ValueError) as error:
                     issues.append(f'Shutdown: {error}')
-            if launcher is None or clean_exit or reap_launcher(launcher):
+                    try:
+                        exit_confirmed = reap_launcher(launcher)
+                    except OSError as cleanup_error:
+                        issues.append(f'Cleanup: {cleanup_error}')
+            if launcher is None or exit_confirmed:
                 shutil.rmtree(home)
             else:
                 issues.append(f'Could not confirm QA process group exit; preserving its home at {home}')
