@@ -56,6 +56,15 @@ const CTRL: u32 = 16;
 const XFADE_MS: f32 = 50.0;
 /// Longest delay: a half note at 20 BPM. The constructor adds the interpolation margin.
 const MAX_MS: f32 = 6000.0;
+const MAX_GAP_ADVANCE: u64 = 512;
+
+#[derive(Clone, Copy)]
+enum WetRecovery {
+    Steady,
+    FadeOut { from: f32, remaining: u32 },
+    Filling,
+    FadeIn { remaining: u32 },
+}
 
 pub struct Delay {
     sr: f32,
@@ -86,6 +95,8 @@ pub struct Delay {
     gap_fade_frames: u32,
     gap_fade_remaining: u32,
     gap_feedback_remaining: u32,
+    valid_history: usize,
+    wet_recovery: WetRecovery,
     in_m: PeakMeter,
     out_m: PeakMeter,
 }
@@ -106,9 +117,11 @@ impl Delay {
         let sr = sample_rate.clamp(8000.0, 384_000.0);
         let max = buffer_delay(sr);
         let ctrl_rate = sr / CTRL as f32;
+        let buf = [DelayLine::new(max), DelayLine::new(max)];
         let mut d = Self {
             sr,
-            buf: [DelayLine::new(max), DelayLine::new(max)],
+            valid_history: buf[0].retained_frames(),
+            buf,
             sync: true,
             div: 4,
             time_ms: 250.0,
@@ -135,6 +148,7 @@ impl Delay {
             gap_fade_frames: (sr * 0.005).round() as u32,
             gap_fade_remaining: 0,
             gap_feedback_remaining: 0,
+            wet_recovery: WetRecovery::Steady,
             in_m: PeakMeter::default(),
             out_m: PeakMeter::default(),
         };
@@ -218,28 +232,28 @@ impl Device for Delay {
         if frames == 0 {
             return;
         }
-        if frames > self.buf[0].retained_frames() as u64 {
-            self.reset();
-        } else {
-            for line in &mut self.buf {
-                line.taper_recent_to_zero(self.gap_fade_frames as usize);
-            }
-            // The first feedback write meets the tapered end of the old history.
-            self.gap_feedback_remaining = self.gap_fade_frames;
-            self.gap_fade_remaining = 0;
-            // Advance the read heads, filters and feedback with zero external input.
-            // The missed interval's output has already been replaced by mixer recovery.
-            let mut left = [0.0; MAX_BLOCK];
-            let mut right = [0.0; MAX_BLOCK];
-            let mut remaining = frames as usize;
-            self.fresh = false;
-            while remaining != 0 {
-                let count = remaining.min(MAX_BLOCK);
-                left[..count].fill(0.0);
-                right[..count].fill(0.0);
-                self.process_gap_span(&mut left[..count], &mut right[..count]);
-                remaining -= count;
-            }
+        if frames > MAX_GAP_ADVANCE {
+            self.begin_wet_recovery();
+            return;
+        }
+        for line in &mut self.buf {
+            line.taper_recent_to_zero(self.gap_fade_frames as usize, self.valid_history);
+        }
+        // The first feedback write meets the tapered end of the old history.
+        self.gap_feedback_remaining = self.gap_fade_frames;
+        self.gap_fade_remaining = 0;
+        // Advance the read heads, filters and feedback with zero external input.
+        // The missed interval's output has already been replaced by mixer recovery.
+        let mut left = [0.0; MAX_BLOCK];
+        let mut right = [0.0; MAX_BLOCK];
+        let mut remaining = frames as usize;
+        self.fresh = false;
+        while remaining != 0 {
+            let count = remaining.min(MAX_BLOCK);
+            left[..count].fill(0.0);
+            right[..count].fill(0.0);
+            self.process_gap_span(&mut left[..count], &mut right[..count]);
+            remaining -= count;
         }
         self.gap_fade_remaining = self.gap_fade_frames;
     }
@@ -260,11 +274,8 @@ impl Device for Delay {
     }
 
     fn reset(&mut self) {
-        for b in self.buf.iter_mut() {
-            b.clear();
-        }
-        self.st_lo = [Biquad::default(); 2];
-        self.st_hi = [Biquad::default(); 2];
+        self.invalidate_history();
+        self.wet_recovery = WetRecovery::Steady;
         self.ta = self.target;
         self.tb = self.target;
         self.xfading = false;
@@ -291,18 +302,94 @@ impl Device for Delay {
 }
 
 impl Delay {
+    fn invalidate_history(&mut self) {
+        self.valid_history = 0;
+        self.st_lo = [Biquad::default(); 2];
+        self.st_hi = [Biquad::default(); 2];
+    }
+
+    fn begin_wet_recovery(&mut self) {
+        self.gap_fade_remaining = 0;
+        self.gap_feedback_remaining = 0;
+        let from = match self.wet_recovery {
+            WetRecovery::Steady => 1.0,
+            WetRecovery::FadeIn { remaining } => {
+                (self.gap_fade_frames - remaining) as f32 / (self.gap_fade_frames - 1) as f32
+            }
+            WetRecovery::FadeOut { .. } => return,
+            WetRecovery::Filling => {
+                self.invalidate_history();
+                return;
+            }
+        };
+        self.wet_recovery = WetRecovery::FadeOut {
+            from,
+            remaining: self.gap_fade_frames,
+        };
+    }
+
+    fn next_wet_gain(&mut self) -> (f32, bool) {
+        if matches!(self.wet_recovery, WetRecovery::Filling) {
+            let oldest = DelayLine::oldest_frac_offset(self.ta - 1.0);
+            let oldest = if self.xfading {
+                oldest.max(DelayLine::oldest_frac_offset(self.tb - 1.0))
+            } else {
+                oldest
+            };
+            if self.valid_history > oldest {
+                self.wet_recovery = WetRecovery::FadeIn {
+                    remaining: self.gap_fade_frames,
+                };
+            }
+        }
+        match &mut self.wet_recovery {
+            WetRecovery::Steady => (1.0, false),
+            WetRecovery::Filling => (0.0, false),
+            WetRecovery::FadeOut { from, remaining } => {
+                *remaining -= 1;
+                let gain = *from * (*remaining as f32 / (self.gap_fade_frames - 1) as f32);
+                let clear = *remaining == 0;
+                if clear {
+                    self.wet_recovery = WetRecovery::Filling;
+                }
+                (gain, clear)
+            }
+            WetRecovery::FadeIn { remaining } => {
+                let gain = gap_gain(self.gap_fade_frames, remaining);
+                if *remaining == 0 {
+                    self.wet_recovery = WetRecovery::Steady;
+                }
+                (gain, false)
+            }
+        }
+    }
+
     fn process_gap_span(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
+        if matches!(self.wet_recovery, WetRecovery::Steady)
+            && self.valid_history == self.buf[0].retained_frames()
+        {
+            self.process_taper_span::<false>(l, r)
+        } else {
+            self.process_taper_span::<true>(l, r)
+        }
+    }
+
+    fn process_taper_span<const RECOVER: bool>(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
         let taper = l
             .len()
             .min(self.gap_fade_remaining.max(self.gap_feedback_remaining) as usize);
         if taper == 0 {
-            return self.process_samples::<false>(l, r);
+            return self.process_samples::<false, RECOVER>(l, r);
         }
-        let fading_peak = self.process_samples::<true>(&mut l[..taper], &mut r[..taper]);
-        fading_peak.max(self.process_samples::<false>(&mut l[taper..], &mut r[taper..]))
+        let fading_peak = self.process_samples::<true, RECOVER>(&mut l[..taper], &mut r[..taper]);
+        fading_peak.max(self.process_samples::<false, RECOVER>(&mut l[taper..], &mut r[taper..]))
     }
 
-    fn process_samples<const TAPER: bool>(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
+    fn process_samples<const TAPER: bool, const RECOVER: bool>(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) -> f32 {
         let mut pin = 0.0f32;
         for i in 0..l.len() {
             if self.ctr == 0 && (!self.lo.settled() || !self.hi.settled()) {
@@ -319,16 +406,28 @@ impl Delay {
                 self.x = 0.0;
                 self.xfading = true;
             }
+            let (wet_level, invalidate) = if RECOVER {
+                self.next_wet_gain()
+            } else {
+                (1.0, false)
+            };
+            let read = |line: &DelayLine, d| {
+                if RECOVER {
+                    line.read_frac_valid(d, self.valid_history)
+                } else {
+                    line.read_frac(d)
+                }
+            };
             // the line is read before this sample is pushed, so "d - 1" gives a delay of d
             let (mut dl, mut dr) = (
-                self.buf[0].read_frac(self.ta - 1.0),
-                self.buf[1].read_frac(self.ta - 1.0),
+                read(&self.buf[0], self.ta - 1.0),
+                read(&self.buf[1], self.ta - 1.0),
             );
             if self.xfading {
                 self.x = (self.x + self.xf_step).min(1.0);
                 let (ga, gb) = (1.0 - self.x, self.x);
-                let bl = self.buf[0].read_frac(self.tb - 1.0);
-                let br = self.buf[1].read_frac(self.tb - 1.0);
+                let bl = read(&self.buf[0], self.tb - 1.0);
+                let br = read(&self.buf[1], self.tb - 1.0);
                 dl = dl * ga + bl * gb;
                 dr = dr * ga + br * gb;
                 if self.x >= 1.0 {
@@ -353,8 +452,19 @@ impl Delay {
             };
             self.buf[0].push(flush(soft_limit(wl)));
             self.buf[1].push(flush(soft_limit(wr)));
+            if RECOVER {
+                if invalidate {
+                    self.invalidate_history();
+                } else {
+                    self.valid_history =
+                        (self.valid_history + 1).min(self.buf[0].retained_frames());
+                }
+            }
             let dg = self.dry_g.next();
-            let wg = self.wet_g.next();
+            let mut wg = self.wet_g.next();
+            if RECOVER {
+                wg *= wet_level;
+            }
             // The f64 filter tail can narrow to subnormal f32, and the mix can create more.
             l[i] = flush_output_subnormal(xl * dg + fl * wg);
             r[i] = flush_output_subnormal(xr * dg + fr * wg);
@@ -415,27 +525,60 @@ mod tests {
     }
 
     #[test]
-    fn an_input_gap_at_capacity_keeps_feedback_and_a_larger_gap_clears_history() {
-        let mut delay = Delay::new(8_000.0);
-        delay.set_param(1, 8.0);
-        delay.set_param(3, 0.9);
-        delay.set_param(4, 0.0);
-        delay.set_tempo(20.0);
-        let mut left = [0.0; 64];
-        let mut right = [0.0; 64];
-        left[0] = 0.5;
-        right[0] = -0.25;
-        delay.process(&mut left, &mut right, None, &[]);
-        let capacity = delay.buf[0].retained_frames();
-        delay.advance_input_gap(capacity as u64);
-        for line in &delay.buf {
-            assert!((0..128).any(|offset| line.read_int(offset).abs() > 0.001));
+    fn a_long_gap_fades_wet_out_refills_fresh_history_and_keeps_dry_pcm() {
+        let create = || {
+            let mut delay = Delay::new(8_000.0);
+            delay.set_param(0, 0.0);
+            delay.set_param(2, 8.0);
+            delay.set_param(3, 0.0);
+            delay.set_param(4, 0.0);
+            delay.set_param(7, 0.5);
+            delay
+        };
+        let input = [-0.125, 0.25];
+        let dry = input.map(|sample| sample * libm::cosf(std::f32::consts::FRAC_PI_4));
+        let render = |delay: &mut Delay, values: StereoInput| {
+            let [mut left, mut right] = values;
+            delay.process(&mut left, &mut right, None, &[]);
+            std::array::from_fn::<_, 128, _>(|i| [left[i], right[i]])
+        };
+        type StereoInput = [[f32; 128]; 2];
+        let mut recovered = create();
+        let mut normal = create();
+        let mut fresh = create();
+        let old = [[0.35; 128], [-0.25; 128]];
+        render(&mut normal, old);
+        render(&mut recovered, old);
+        recovered.advance_input_gap(u64::MAX);
+        let clean = render(&mut normal, input.map(|sample| [sample; 128]));
+        let [mut left, mut right] = input.map(|sample| [sample; 40]);
+        recovered.process(&mut left, &mut right, None, &[]);
+        for (i, (l, r)) in left.into_iter().zip(right).enumerate() {
+            let gain = (39 - i) as f32 / 39.0;
+            for (channel, sample) in [l, r].into_iter().enumerate() {
+                let expected = dry[channel] + (clean[i][channel] - dry[channel]) * gain;
+                assert!(
+                    (sample - expected).abs() < 1e-6,
+                    "fade-out frame {i}, channel {channel}"
+                );
+            }
         }
-        delay.advance_input_gap(u64::MAX);
-        for line in &delay.buf {
-            assert!((0..capacity).all(|offset| line.read_int(offset) == 0.0));
+        // A logical clear leaves the old bytes in the circular allocation.
+        assert_eq!(recovered.buf[0].read_int(80), 0.35);
+        assert_eq!(recovered.buf[1].read_int(80), -0.25);
+        let after = render(&mut recovered, input.map(|sample| [sample; 128]));
+        let fresh = render(&mut fresh, input.map(|sample| [sample; 128]));
+        let ready = 66; // 64 delayed frames and two older interpolation neighbors.
+        for (i, output) in after.into_iter().enumerate() {
+            let gain = i.saturating_sub(ready).min(39) as f32 / 39.0;
+            for (ch, sample) in output.into_iter().enumerate() {
+                let expected = dry[ch] + (fresh[i][ch] - dry[ch]) * gain;
+                assert!(
+                    (sample - expected).abs() < 1e-6,
+                    "refill/fade-in frame {i}, channel {ch}"
+                );
+            }
         }
-        assert_eq!(delay.gap_fade_remaining, delay.gap_fade_frames);
     }
 
     #[test]

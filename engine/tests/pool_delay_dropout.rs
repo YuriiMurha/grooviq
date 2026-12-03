@@ -195,8 +195,11 @@ fn render_with_delay(
     mode: Mode,
     delay_track: MixerTrackId,
 ) -> Vec<Stereo> {
+    render_state(state(feedback, markers, delay_track), mode)
+}
+
+fn render_state(state: EngineState, mode: Mode) -> Vec<Stereo> {
     let config = EngineConfig { sample_rate: RATE };
-    let state = state(feedback, markers, delay_track);
     let mut resume_edit = matches!(mode, Mode::DropAndEnablePingPong).then(|| state.mix.clone());
     let (mut control, mut processor) = if matches!(mode, Mode::Serial) {
         engine_with(config, state)
@@ -357,6 +360,57 @@ fn a_dependent_delay_advances_through_every_unrendered_block() {
     assert_eq!(
         first_echo(&marked, &recovered, echo - BLOCK - 2),
         Some(echo)
+    );
+}
+
+#[test]
+fn a_gap_at_the_catch_up_cap_keeps_its_echo_on_time() {
+    let _fixture = POOL_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let drop = Mode::Drop { blocks: 8 };
+    let background = render(0.35, &[], drop);
+    let marked = render(0.35, &[BEFORE], drop);
+    let echo = BEFORE + DELAY;
+    assert_eq!(
+        first_echo(&marked, &background, echo - BLOCK - 2),
+        Some(echo)
+    );
+}
+
+#[test]
+fn a_gap_over_the_cap_refills_the_wet_path_with_the_dry_path_intact() {
+    let _fixture = POOL_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blocks = 9;
+    let pcm = render(0.35, &[BEFORE], Mode::Drop { blocks });
+    let fade = (RATE * 0.005).round() as usize;
+    let resumed = LOSS + blocks * BLOCK;
+    let invalidated = resumed + fade;
+    let ready = invalidated + DELAY + 2;
+    let mut dry_state = state(0.0, &[BEFORE], MASTER);
+    let MixSetup::Routed(dry_mix) = &mut dry_state.mix else {
+        unreachable!();
+    };
+    dry_mix.mixer.tracks[0].inserts.clear();
+    dry_mix.devices.clear();
+    let source = render_state(dry_state, Mode::Serial);
+    let dry_gain = libm::cosf(std::f32::consts::FRAC_PI_4);
+    let dry = |frame: usize| source[frame].map(|x| x * dry_gain);
+    let still_fading = resumed + BLOCK;
+    assert!(difference(pcm[still_fading], dry(still_fading)) > 0.001);
+    for (offset, &sample) in pcm[invalidated..=ready].iter().enumerate() {
+        let frame = invalidated + offset;
+        assert_eq!(
+            sample,
+            dry(frame),
+            "wet must stay silent until the active tap contains valid samples, frame {frame}",
+        );
+    }
+    assert!(
+        (ready + fade..ready + fade + BLOCK).any(|at| difference(pcm[at], dry(at)) > 0.001),
+        "fresh wet output returns after the refill and fade"
     );
 }
 
