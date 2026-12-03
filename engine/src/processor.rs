@@ -1807,6 +1807,7 @@ mod tests {
     fn late_pool_fixture(
         rate: f32,
         mix: crate::mixer::MixSetup,
+        worker_context: Option<crate::rt_workers::WorkerContext>,
         job_hook: fn(usize, usize),
     ) -> (
         (crate::Controller, AudioProcessor),
@@ -1820,7 +1821,8 @@ mod tests {
             ..EngineState::default()
         };
         let (mut serial, reference) = engine_with(config, state.clone());
-        let (pool, runner) = live::LiveWorkerPool::start_for_test(rate, None, job_hook).unwrap();
+        let (pool, runner) =
+            live::LiveWorkerPool::start_for_test(rate, worker_context, job_hook).unwrap();
         let (mut control, processor) =
             crate::build_engine(config, state, Some(pool), Some(runner)).unwrap();
         let tone = Command::TestTone {
@@ -1838,7 +1840,9 @@ mod tests {
     fn late_pool_blocks_report_each_lost_block() {
         static GATE: WorkerGate = WorkerGate::new();
         let ((_serial, mut reference), (mut control, mut processor)) =
-            late_pool_fixture(SR, worker_reroute_pair().0, |job, slot| GATE.job(job, slot));
+            late_pool_fixture(SR, worker_reroute_pair().0, None, |job, slot| {
+                GATE.job(job, slot)
+            });
         let _release = ReleaseWorker(&GATE);
 
         let mut expected = [0.0; BLOCK * 2];
@@ -1973,7 +1977,7 @@ mod tests {
             let latency = insert_delay * tracks.len();
             let removal = (edit == Edit::RemoveLimiter).then(|| pool_mix_with_limiters(&[0]));
             let ((mut serial_control, mut reference), (mut control, mut processor)) =
-                late_pool_fixture(rate, mix, |job, slot| GATE.job(job, slot));
+                late_pool_fixture(rate, mix, None, |job, slot| GATE.job(job, slot));
             let _release = ReleaseWorker(&GATE);
             assert_eq!(processor.graph.mixer_history_frames(), latency as u64);
             let mut serial = [[0.0; 2]; FRAMES];
@@ -2077,37 +2081,97 @@ mod tests {
     }
 
     #[cfg(not(loom))]
+    struct CompensatedPoolGate {
+        held: WorkerGate,
+        claims: std::sync::atomic::AtomicUsize,
+        settled: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(not(loom))]
+    impl CompensatedPoolGate {
+        const fn new() -> Self {
+            Self {
+                held: WorkerGate::new(),
+                claims: std::sync::atomic::AtomicUsize::new(0),
+                settled: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn job(&self, job: usize, slot: usize) {
+            if slot != 0 {
+                self.claims
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+            self.held.job(job, slot);
+        }
+
+        fn poll(&self, poll: &mut dyn FnMut() -> bool) -> bool {
+            use std::sync::atomic::Ordering;
+
+            let worked = poll();
+            if worked {
+                // This worker is IDLE after poll returns, possibly after the callback sees done.
+                self.settled
+                    .store(self.claims.load(Ordering::Acquire), Ordering::Release);
+            }
+            worked
+        }
+
+        fn arm(&self) {
+            use std::sync::atomic::Ordering;
+
+            let previous = self.claims.load(Ordering::Acquire);
+            wait_for_worker(|| self.settled.load(Ordering::Acquire) >= previous);
+            self.held.arm();
+        }
+    }
+
+    #[cfg(not(loom))]
+    fn lose_compensated_pool_block(
+        processor: &mut AudioProcessor,
+        gate: &CompensatedPoolGate,
+        audio: &mut [f32; BLOCK * 2],
+    ) -> u64 {
+        for _ in 0..6 {
+            processor.process(audio, 2);
+        }
+        assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+
+        gate.arm();
+        processor.process(audio, 2);
+        assert!(gate.held.claimed());
+        let silence_start = processor.clock - 1;
+        gate.held.release();
+        wait_for_worker(|| {
+            processor.recover_mixer();
+            !processor.graph.worker_holds_mix()
+        });
+        silence_start
+    }
+
+    #[cfg(not(loom))]
     #[test]
     fn late_pool_fault_during_drain_keeps_mute_open_through_rebuild() {
         use crate::{EngineConfig, HealthEvent, WorkerFault, engine, mixer::MixSetup};
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        static GATE: WorkerGate = WorkerGate::new();
+        static GATE: CompensatedPoolGate = CompensatedPoolGate::new();
         static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
         const RATE: f32 = 96_000.0;
-        let (_, (mut control, mut processor)) =
-            late_pool_fixture(RATE, pool_mix_with_limiters(&[0, 2]), |job, slot| {
+        let (_, (mut control, mut processor)) = late_pool_fixture(
+            RATE,
+            pool_mix_with_limiters(&[0, 2]),
+            Some(|poll| GATE.poll(poll)),
+            |job, slot| {
                 GATE.job(job, slot);
                 if job == 0 && slot == 0 && PANIC_NEXT.swap(false, Ordering::Relaxed) {
                     panic!("device fault during worker mute");
                 }
-            });
-        let _release = ReleaseWorker(&GATE);
+            },
+        );
+        let _release = ReleaseWorker(&GATE.held);
         let mut audio = [0.0; BLOCK * 2];
-        for _ in 0..6 {
-            processor.process(&mut audio, 2);
-        }
-        assert!(audio.iter().any(|sample| sample.abs() > 0.01));
-
-        GATE.arm();
-        processor.process(&mut audio, 2);
-        assert!(GATE.claimed());
-        let silence_start = processor.clock - 1;
-        GATE.release();
-        wait_for_worker(|| {
-            processor.recover_mixer();
-            !processor.graph.worker_holds_mix()
-        });
+        let silence_start = lose_compensated_pool_block(&mut processor, &GATE, &mut audio);
         processor.process(&mut audio, 2);
         assert_eq!(audio, [0.0; BLOCK * 2]);
         let original_fade = processor.worker_mute.as_ref().unwrap().fade_at.unwrap();
@@ -2153,6 +2217,145 @@ mod tests {
         }
         assert!(expected.iter().any(|sample| sample.abs() > 0.01));
         assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_fault_after_ramp_starts_preserves_completed_mute() {
+        use crate::{EngineConfig, HealthEvent, WorkerFault, engine, mixer::MixSetup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static GATE: CompensatedPoolGate = CompensatedPoolGate::new();
+        static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
+        const RATE: f32 = 96_000.0;
+        const FAULT_AT: u64 = 768;
+        let (_, (mut control, mut processor)) = late_pool_fixture(
+            RATE,
+            pool_mix_with_limiters(&[0, 2]),
+            Some(|poll| GATE.poll(poll)),
+            |job, slot| {
+                GATE.job(job, slot);
+                if job == 0 && slot == 0 && PANIC_NEXT.swap(false, Ordering::Relaxed) {
+                    panic!("device fault during worker fade-in");
+                }
+            },
+        );
+        let _release = ReleaseWorker(&GATE.held);
+        let mut audio = [0.0; BLOCK * 2];
+        assert_eq!(
+            lose_compensated_pool_block(&mut processor, &GATE, &mut audio),
+            447
+        );
+        for _ in 7..FAULT_AT / BLOCK as u64 {
+            processor.process(&mut audio, 2);
+        }
+        assert_eq!(processor.clock, FAULT_AT);
+        assert_eq!(
+            processor.worker_mute.as_ref().and_then(|mute| mute.fade_at),
+            Some(734)
+        );
+        assert!(
+            audio.iter().any(|sample| sample.abs() > 0.01),
+            "the fade-in must be audible"
+        );
+        let completed = Some(WorkerFault {
+            first_fault: 1,
+            muted_frames: 288,
+        });
+        assert_eq!(control.live_shared().last_worker_fault(), completed);
+
+        PANIC_NEXT.store(true, Ordering::Relaxed);
+        processor.process(&mut audio, 2);
+        assert!(processor.faulted);
+        assert_eq!(audio, [0.0; BLOCK * 2]);
+        assert_eq!(control.live().faults, 2);
+        assert_eq!(control.live_shared().last_worker_fault(), completed);
+
+        control.set_mix(MixSetup::LegacyDirect).unwrap();
+        assert_eq!(
+            control.check_health(),
+            [HealthEvent::Restarted { faults: 1 }]
+        );
+        processor.process(&mut audio, 2);
+        assert!(!processor.faulted);
+        assert_eq!(control.live_shared().last_worker_fault(), completed);
+
+        // An ordinary graph fault with no Pool mute supplies the rebuilt PCM oracle.
+        let (mut reference_control, mut reference) = engine(EngineConfig { sample_rate: RATE });
+        reference_control
+            .send(Command::TestTone {
+                on: true,
+                hz: 370.0,
+                gain_db: -12.0,
+            })
+            .unwrap();
+        let mut expected = [0.0; BLOCK * 2];
+        reference.process(&mut expected, 2);
+        reference.fault();
+        reference.process(&mut expected, 2);
+        assert_eq!(
+            reference_control.check_health(),
+            [HealthEvent::Restarted { faults: 1 }]
+        );
+        reference.process(&mut expected, 2);
+        assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(audio.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn late_pool_loss_during_drain_keeps_first_mute_fault() {
+        use crate::WorkerFault;
+
+        static GATE: CompensatedPoolGate = CompensatedPoolGate::new();
+        let (_, (control, mut processor)) = late_pool_fixture(
+            96_000.0,
+            pool_mix_with_limiters(&[0, 2]),
+            Some(|poll| GATE.poll(poll)),
+            |job, slot| {
+                GATE.job(job, slot);
+            },
+        );
+        let _release = ReleaseWorker(&GATE.held);
+        let mut audio = [0.0; BLOCK * 2];
+        assert_eq!(
+            lose_compensated_pool_block(&mut processor, &GATE, &mut audio),
+            447
+        );
+        processor.process(&mut audio, 2);
+        assert_eq!(processor.clock, 512);
+        assert_eq!(
+            processor.worker_mute.as_ref().and_then(|mute| mute.fade_at),
+            Some(734)
+        );
+        assert_eq!(audio, [0.0; BLOCK * 2]);
+        assert_eq!(control.live().faults, 1);
+        assert_eq!(
+            control.live_shared().last_worker_fault(),
+            Some(WorkerFault {
+                first_fault: 1,
+                muted_frames: 65,
+            })
+        );
+
+        GATE.arm();
+        processor.process(&mut audio, 2);
+        assert!(GATE.held.claimed());
+        assert!(!processor.faulted);
+        assert_eq!(audio, [0.0; BLOCK * 2]);
+        assert_eq!(control.live().faults, 2);
+        assert_eq!(
+            control.live_shared().last_worker_fault(),
+            Some(WorkerFault {
+                first_fault: 1,
+                muted_frames: 129,
+            })
+        );
+        GATE.held.release();
+        wait_for_worker(|| {
+            processor.recover_mixer();
+            !processor.graph.worker_holds_mix()
+        });
     }
 
     #[cfg(not(loom))]
