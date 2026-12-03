@@ -15,8 +15,9 @@ import subprocess
 import sys
 import uuid
 
-from refresh_install import (AppRunning, LockBusy, Refresh, SourceChanged, atomic_json, atomic_text,
-                             fetch_main, full_sha, git_environment, locked, safe_path)
+from refresh_install import (AppRunning, InstallerFetchDeferred, LockBusy, Refresh, SourceChanged,
+                             atomic_json, atomic_text, fetch_main, full_sha, git_environment,
+                             locked, safe_path)
 
 LABEL = 'io.github.yuriimurha.grooviq.refresh'
 SNAPSHOT_FILES = ('refresh_agent.py', 'refresh_install.py')
@@ -75,7 +76,10 @@ def read_evidence(path, *, jsonl=False):
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError('Qualification evidence must be a regular file')
         if not jsonl:
-            return json.load(stream, **parse)
+            row = json.load(stream, **parse)
+            if not isinstance(row, dict):
+                raise ValueError('Invalid exact-main qualification receipt')
+            return row
         rows = []
         for line in stream:
             if not line.endswith('\n'):
@@ -85,6 +89,22 @@ def read_evidence(path, *, jsonl=False):
                 raise ValueError('Invalid train ledger row')
             rows.append(row)
         return rows
+
+
+def qualification_status(path, qualifies, *, jsonl=False):
+    # Status is safe to persist: use fixed categories, never evidence or exception text.
+    try:
+        evidence = read_evidence(path, jsonl=jsonl)
+    except FileNotFoundError:
+        return 'missing'
+    except (ValueError, RuntimeError):
+        return 'malformed'
+    except OSError:
+        return 'unavailable'
+    try:
+        return None if qualifies(evidence) else 'mismatched'
+    except EVIDENCE_ERRORS:
+        return 'unavailable'
 
 
 def positive_int(value):
@@ -178,13 +198,12 @@ class Agent:
         ancestry = self.git('rev-list', '--first-parent', f'--max-count={len(prefix) + 1}', latest)
         return ancestry.splitlines() == [sha for _, sha in reversed(prefix)] + [base[1]]
 
-    def recovery_qualifies(self, latest, tree):
+    def recovery_qualifies(self, row, latest, tree):
         # After independently reviewing the exact main composition and required
         # CI evidence, Quality atomically publishes automation/exact-main-qualification.json.
         # Use the qualified EXACT_MAIN_RECOVERY record's source_sha, tree and
         # main_ci run identity below. Archived review evidence may accompany it.
-        row = read_evidence(self.state / RECOVERY_RECEIPT)
-        if (not isinstance(row, dict) or row.get('status') != 'qualified'
+        if (row.get('status') != 'qualified'
                 or row.get('kind') != 'EXACT_MAIN_RECOVERY'
                 or row.get('source_sha') != latest or row.get('tree') != tree):
             return False
@@ -195,21 +214,21 @@ class Agent:
                 and positive_int(ci.get('id')) and positive_int(ci.get('run_attempt'))
                 and ci.get('html_url') == RUN_URL + str(ci['id']))
 
-    def qualified(self, latest):
+    def qualification_deferrals(self, latest):
         try:
             tree = self.commit_tree(latest)
         except EVIDENCE_ERRORS:
-            return False
-        try:
-            rows = read_evidence(self.ops / 'merge-train/ledger.jsonl', jsonl=True)
-            if any(self.train_qualifies(row, latest, tree) for row in rows):
-                return True
-        except EVIDENCE_ERRORS:
-            pass
-        try:
-            return self.recovery_qualifies(latest, tree)
-        except EVIDENCE_ERRORS:
-            return False
+            return {'main_tree': 'unavailable'}
+        train = qualification_status(self.ops / 'merge-train/ledger.jsonl',
+                                     lambda rows: any(self.train_qualifies(row, latest, tree) for row in rows),
+                                     jsonl=True)
+        if train is None:
+            return {}
+        recovery = qualification_status(self.state / RECOVERY_RECEIPT,
+                                        lambda row: self.recovery_qualifies(row, latest, tree))
+        if recovery is None:
+            return {}
+        return {'train_ledger': train, 'exact_main_recovery': recovery}
 
     def leases(self):
         # A physical exclusive operation file is an owner obligation, even after
@@ -280,9 +299,9 @@ class Agent:
             reason = self.leases()
             if reason:
                 return self.record({'status': 'deferred', 'reason': 'active or unresolved lease: ' + reason})
-            if not self.qualified(latest):
+            if qualification := self.qualification_deferrals(latest):
                 return self.record({'status': 'deferred', 'reason': 'no valid qualification for exact origin/main',
-                                    'observed_main': latest})
+                                    'observed_main': latest, 'qualification': qualification})
             self.refresher().idle()
             self.toolchain()
             self.cache.mkdir(parents=True, exist_ok=True)
@@ -319,10 +338,11 @@ class Agent:
                             # no installer body/transaction has been entered.
                             lease_path.unlink()
                             return self.record({'status': 'deferred', 'reason': str(error)})
-                        if (isinstance(error, (AppRunning, SourceChanged))
+                        if (isinstance(error, (AppRunning, SourceChanged, InstallerFetchDeferred))
                                 and not os.path.lexists(self.ops / 'install-intent.json')):
-                            # Source movement is detected before reconciliation. An idle refusal
-                            # can follow staging, so preserve any unresolved journal or cleanup failure.
+                            # Source movement and recognized fetch failures precede reconciliation.
+                            # An idle refusal can follow staging, so preserve unresolved journals
+                            # and cleanup failures.
                             lease_path.unlink()
                             return self.record({'status': 'deferred', 'reason': str(error)})
                         value = self.read(lease_path)

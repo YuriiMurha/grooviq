@@ -17,6 +17,21 @@ import uuid
 
 MAIN_REF = 'refs/remotes/origin/main'
 FULL_SHA = re.compile(r'[0-9a-f]{40}')
+FETCH_TIMEOUT = 30
+FETCH_TRANSPORT = re.compile(
+    r"^fatal: unable to access 'https://github\.com/YuriiMurha/grooviq(?:\.git)?/?': "
+    r'(?:Could not resolve host: github\.com|Failed to connect to github\.com port \d+[^\r\n]*|'
+    r'The requested URL returned error: 5\d\d)\r?$|'
+    r'^ssh: connect to host github\.com port \d+: (?:Connection timed out|Connection refused|'
+    r'No route to host)\r?$|^ssh: Could not resolve hostname github\.com: [^\r\n]+\r?$',
+    re.MULTILINE,
+)
+FETCH_REF_LOCK = re.compile(
+    rf"^(?:error|fatal): cannot lock ref '{MAIN_REF}': "
+    r"(?:is at [0-9a-f]{40} but expected [0-9a-f]{40}|"
+    r"Unable to create '[^\r\n']+/refs/remotes/origin/main\.lock': File exists\.)\r?$",
+    re.MULTILINE,
+)
 
 
 def full_sha(value):
@@ -30,9 +45,18 @@ def git_environment(env):
     return {key: value for key, value in env.items() if key not in local}
 
 
-def fetch_main(git):
-    git('fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin',
-        '+refs/heads/main:' + MAIN_REF)
+def fetch_main(git, *, before_install=False):
+    try:
+        git('fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin',
+            '+refs/heads/main:' + MAIN_REF)
+    except subprocess.CalledProcessError as error:
+        if before_install and error.returncode > 0:
+            detail = os.fsdecode(error.stderr or '')
+            if FETCH_TRANSPORT.search(detail):
+                raise InstallerFetchDeferred('installer Git fetch transport failed before build') from error
+            if FETCH_REF_LOCK.search(detail):
+                raise InstallerFetchDeferred('installer Git fetch hit a ref lock before build') from error
+        raise
     revision = git('rev-parse', '--verify', MAIN_REF + '^{commit}')
     if not full_sha(revision):
         raise RuntimeError('invalid origin/main SHA')
@@ -82,6 +106,10 @@ class AppRunning(RuntimeError):
 
 class SourceChanged(RuntimeError):
     """The installer fetched a different main before entering the transaction."""
+
+
+class InstallerFetchDeferred(RuntimeError):
+    """The admitted installer fetch exited with a recognized pre-build failure."""
 
 
 @contextlib.contextmanager
@@ -151,7 +179,7 @@ class Refresh:
 
     def git(self, *args):
         return self.run(['git', '--no-replace-objects', '-C', str(self.repo), *args], capture_output=True,
-                        text=True).stdout.strip()
+                        text=True, timeout=FETCH_TIMEOUT if args[0] == 'fetch' else None).stdout.strip()
 
     def idle(self):
         output = self.run(['ps', '-axo', 'pid=,comm='], capture_output=True, text=True).stdout
@@ -307,7 +335,7 @@ class Refresh:
             self.idle()
             # The scheduled path must defer before even reconciling an install.
             # After the comparison, build and publish only the admitted commit.
-            if _admitted_source is not None and fetch_main(self.git) != _admitted_source:
+            if _admitted_source is not None and fetch_main(self.git, before_install=True) != _admitted_source:
                 raise SourceChanged('origin/main changed before build; retry qualification on the next tick')
             self.reconcile()
             revision = _admitted_source if _admitted_source is not None else fetch_main(self.git)

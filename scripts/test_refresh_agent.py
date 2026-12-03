@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from refresh_install import place
 
 MODULE = Path(__file__).with_name('refresh_agent.py')
@@ -36,18 +36,23 @@ class AgentTests(unittest.TestCase):
         self.paths = ['app/src-tauri/src/lib.rs']
         self.calls, self.fail_build, self.running = [], False, False
         self.start_app_during_build = False
+        self.installer_fetch_fault = None
+        self.installer_fetch_timeouts = []
         self.candidate = self.home / 'candidate.app'
 
         class Refresh(m.Refresh):
             def run(self, args, **kwargs):
+                if args[:4] == ['git', '--no-replace-objects', '-C', str(owner.repo)]:
+                    if args[4] == 'fetch':
+                        owner.installer_fetch_timeouts.append(kwargs.get('timeout'))
+                        if owner.installer_fetch_fault is not None:
+                            owner.installer_fetch_fault(args)
+                    return m.subprocess.CompletedProcess(args, 0, stdout=owner.agent.git(*args[4:]))
                 owner.calls.append(tuple(args))
                 if args[0] == 'ditto':
                     m.shutil.copytree(args[1], args[2])
                 stdout = '123 grooviq\n' if args[0] == 'ps' and owner.running else ''
                 return m.subprocess.CompletedProcess(args, 0, stdout=stdout)
-
-            def git(self, *args):
-                return owner.agent.git(*args)
 
             def build(self, revision, log):
                 owner.calls.append(('build', revision))
@@ -145,6 +150,33 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
         self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
         self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+        return result
+
+    def test_deferral_reports_missing_qualification_sources(self):
+        self.ledger.unlink()
+        result = self.assert_evidence_denied(self.prepared_bundles())
+        self.assertEqual(result.get('qualification'), {
+            'train_ledger': 'missing', 'exact_main_recovery': 'missing',
+        })
+
+    def test_deferral_reports_bad_qualification_without_recording_evidence_bytes(self):
+        self.ledger.write_text('{private fixture bytes')
+        self.recovery.parent.mkdir()
+        m.atomic_json(self.recovery, dict(self.recovery_row(), tree='f' * 40, private='private fixture bytes'))
+        result = self.assert_evidence_denied(self.prepared_bundles())
+        self.assertEqual(result.get('qualification'), {
+            'train_ledger': 'malformed', 'exact_main_recovery': 'mismatched',
+        })
+        self.assertNotIn('private fixture bytes', (self.agent.state / 'last-tick.json').read_text())
+
+    def test_deferral_reports_mismatched_train_and_malformed_recovery(self):
+        self.ledger.write_text(json.dumps(dict(self.train_row(), landed_tree='f' * 40)) + '\n')
+        self.recovery.parent.mkdir()
+        self.recovery.write_text('[]')
+        result = self.assert_evidence_denied(self.prepared_bundles())
+        self.assertEqual(result.get('qualification'), {
+            'train_ledger': 'mismatched', 'exact_main_recovery': 'malformed',
+        })
 
     def test_invalid_train_evidence_preserves_app_and_receipt(self):
         receipt = self.prepared_bundles()
@@ -264,6 +296,196 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], admitted)
             self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
         self.assert_evidence_denied(receipt)
+
+    def expect_second_fetch_fault(self, fault, status):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        self.installer_fetch_fault = fault
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(self.agent.refresh_type, 'reconcile', side_effect=AssertionError('entered reconciliation')):
+            result = self.agent.tick()
+        self.assertFalse(any(call[0] in ('build', 'ditto') for call in self.calls))
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual((self.agent.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
+        self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
+        self.assertEqual(result['status'], status, result)
+        self.assertEqual(self.installer_fetch_timeouts, [30])
+        return result, receipt
+
+    @staticmethod
+    def disconnected_fetch(args, returncode=128):
+        raise subprocess.CalledProcessError(returncode, args, stderr=(
+            "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
+            'Could not resolve host: github.com\n'))
+
+    def assert_installer_fetch_allows_next_tick(self, fault, reason):
+        lease = self.agent.ops / 'validation-lease.json'
+        result, receipt = self.expect_second_fetch_fault(fault, 'deferred')
+        self.assertIn(reason, result['reason'])
+        self.assertFalse(lease.exists())
+        self.installer_fetch_fault = None
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+        self.assertEqual(self.installer_fetch_timeouts, [30, 30])
+        self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', self.latest)])
+        self.assertEqual(json.loads(receipt.read_text())['source_sha'], self.latest)
+
+    def test_confirmed_installer_transport_failure_allows_next_tick(self):
+        self.assert_installer_fetch_allows_next_tick(self.disconnected_fetch, 'transport')
+
+    def test_confirmed_installer_ref_lock_failure_allows_next_tick(self):
+        def lock(args):
+            raise subprocess.CalledProcessError(1, args, stderr=(
+                f"error: cannot lock ref 'refs/remotes/origin/main': is at {self.latest} "
+                f"but expected {self.installed}\n"))
+
+        self.assert_installer_fetch_allows_next_tick(lock, 'ref lock')
+
+    def assert_installer_fetch_classification(self, diagnostic, reason):
+        failure = subprocess.CalledProcessError(128, ('git', 'fetch'), stderr=diagnostic)
+        git = Mock(side_effect=failure)
+        with self.assertRaises((m.InstallerFetchDeferred, subprocess.CalledProcessError)) as caught:
+            m.fetch_main(git, before_install=True)
+        git.assert_called_once()
+        self.assertEqual(git.call_args.args[0], 'fetch')
+        if reason:
+            self.assertIsInstance(caught.exception, m.InstallerFetchDeferred)
+            self.assertIn(reason, str(caught.exception))
+        else:
+            self.assertIs(caught.exception, failure)
+
+    def test_installer_fetch_classifier_accepts_confirmed_diagnostics(self):
+        https = "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
+        lock = "error: cannot lock ref 'refs/remotes/origin/main': "
+        for label, diagnostic, reason in (
+            ('HTTPS DNS', https + 'Could not resolve host: github.com', 'transport'),
+            ('HTTPS connect', https + 'Failed to connect to github.com port 443: Could not connect to server',
+             'transport'),
+            ('HTTPS 5xx', https + 'The requested URL returned error: 503', 'transport'),
+            ('SSH timeout', 'ssh: connect to host github.com port 22: Connection timed out', 'transport'),
+            ('SSH refused', 'ssh: connect to host github.com port 22: Connection refused', 'transport'),
+            ('SSH no route', 'ssh: connect to host github.com port 22: No route to host\r\n', 'transport'),
+            ('SSH DNS', 'ssh: Could not resolve hostname github.com: Name or service not known', 'transport'),
+            ('ref advanced', lock + f'is at {self.latest} but expected {self.installed}', 'ref lock'),
+            ('lock exists', lock + "Unable to create '/fixture/.git/refs/remotes/origin/main.lock': File exists.",
+             'ref lock'),
+        ):
+            with self.subTest(label=label):
+                self.assert_installer_fetch_classification(diagnostic, reason)
+
+    def test_installer_fetch_classifier_rejects_lookalikes(self):
+        https = "fatal: unable to access 'https://github.com/YuriiMurha/grooviq.git/': "
+        lock = "error: cannot lock ref 'refs/remotes/origin/main': "
+        for label, diagnostic in (
+            ('TLS certificate', https + 'SSL certificate problem: unable to get local issuer certificate'),
+            ('HTTP 4xx', https + 'The requested URL returned error: 403'),
+            ('wrong URL', https.replace('YuriiMurha', 'other') + 'Could not resolve host: github.com'),
+            ('remote output', 'remote: ' + https + 'Could not resolve host: github.com'),
+            ('wrong ref', lock.replace('/main', '/other') + f'is at {self.latest} but expected {self.installed}'),
+            ('ref permission',
+             lock + "Unable to create '/fixture/.git/refs/remotes/origin/main.lock': Permission denied."),
+            ('SSH permission', 'git@github.com: Permission denied (publickey).'),
+        ):
+            with self.subTest(label=label):
+                self.assert_installer_fetch_classification(diagnostic, None)
+
+    def test_signalled_installer_fetch_preserves_protection(self):
+        self.expect_second_fetch_fault(lambda args: self.disconnected_fetch(args, -9), 'failed protected')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+        self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertEqual(self.installer_fetch_timeouts, [30])
+
+    def test_installer_fetch_timeout_preserves_protection(self):
+        def timeout(args):
+            raise subprocess.TimeoutExpired(args, 30)
+
+        self.expect_second_fetch_fault(timeout, 'failed protected')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+        self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertEqual(self.installer_fetch_timeouts, [30])
+
+    def test_unconfirmed_installer_fetch_failure_preserves_protection(self):
+        def unknown(args):
+            raise subprocess.CalledProcessError(128, args, stderr=(
+                "fatal: Authentication failed for 'https://github.com/YuriiMurha/grooviq.git/'\n"
+                'remote: Could not resolve host: github.com\n'))
+
+        self.expect_second_fetch_fault(unknown, 'failed protected')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+
+    def test_installer_transport_failure_preserves_prior_intent(self):
+        intent = self.agent.ops / 'install-intent.json'
+        intent.write_bytes(b'prior unsettled fixture')
+        self.expect_second_fetch_fault(self.disconnected_fetch, 'failed protected')
+        self.assertEqual(intent.read_bytes(), b'prior unsettled fixture')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+
+    def test_installer_transport_failure_protects_dangling_intent_path(self):
+        intent = self.agent.ops / 'install-intent.json'
+        intent.symlink_to(self.home / 'missing-intent')
+        self.expect_second_fetch_fault(self.disconnected_fetch, 'failed protected')
+        self.assertTrue(intent.is_symlink())
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+
+    def test_installer_transport_failure_preserves_replacement_lease(self):
+        lease = self.agent.ops / 'validation-lease.json'
+        foreign = self.agent.ops / 'foreign-lease.json'
+        replacement = None
+
+        def replace_lease(args):
+            nonlocal replacement
+            # Keep the nonce so this exercises inode identity independently.
+            replacement = lease.read_bytes() + b'\n'
+            foreign.write_bytes(replacement)
+            foreign.replace(lease)
+            self.disconnected_fetch(args)
+
+        self.expect_second_fetch_fault(replace_lease, 'failed protected')
+        self.assertEqual(lease.read_bytes(), replacement)
+
+    def test_installer_transport_failure_preserves_changed_nonce_on_same_inode(self):
+        lease = self.agent.ops / 'validation-lease.json'
+
+        def change_nonce(args):
+            inode = lease.stat().st_ino
+            lease.write_bytes(b'{"nonce":"foreign"}')
+            self.assertEqual(lease.stat().st_ino, inode)
+            self.disconnected_fetch(args)
+
+        self.expect_second_fetch_fault(change_nonce, 'failed protected')
+        self.assertEqual(lease.read_bytes(), b'{"nonce":"foreign"}')
+
+    def test_installer_transport_failure_keeps_lease_if_release_fails(self):
+        lease = self.agent.ops / 'validation-lease.json'
+        unlink = Path.unlink
+
+        def fail_release(path, *args, **kwargs):
+            if path == lease:
+                raise OSError('fixture could not remove lease')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', fail_release):
+            self.expect_second_fetch_fault(self.disconnected_fetch, 'failed protected')
+        self.assertTrue(lease.is_file())
+        self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertEqual(self.installer_fetch_timeouts, [30])
+
+    def test_transport_lookalike_during_build_preserves_protection(self):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh), \
+                patch.object(self.agent.refresh_type, 'build', side_effect=lambda *args: self.disconnected_fetch(args)):
+            result = self.agent.tick()
+        self.assertEqual(result['status'], 'failed protected')
+        lease = self.agent.ops / 'validation-lease.json'
+        self.assertEqual(json.loads(lease.read_text())['status'], 'FAILED_PROTECTED_REFRESH')
+        self.assertEqual(receipt.read_bytes(), prior)
+        self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
 
     def test_main_advance_after_second_check_keeps_admitted_build_and_receipt(self):
         receipt = self.prepared_bundles()
