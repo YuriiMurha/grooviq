@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, AutomationContent, CurvePoint } from "../src/api/arrangement";
+import type { ProjectView } from "../src/api/project";
 import { expect, project, soundsFor, test } from "./fixture";
 
 const source: readonly CurvePoint[] = [
@@ -260,6 +261,80 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   expect(await readPoints(app, copy.createdIds[0])).toEqual(saved);
   await expect(graph.getByRole("button", { name: new RegExp(`^Point at tick ${added.tick},`) })).toBeVisible();
   expect(await edits()).toHaveLength(5);
+});
+
+test("keeps the compact Playlist steady during a cancellable import with automation selected", async ({ app, mock }, info) => {
+  await app.setViewportSize({ width: 900, height: 560 });
+  const { playlist, canvas, dock, graph, select } = await openDock(app);
+  const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const footer = playlist.locator(".playlist-status");
+  const status = footer.getByRole("status");
+  const help = footer.locator("#playlist-help");
+  const cancel = footer.getByRole("button", { name: "Cancel audio import" });
+  await select();
+  await expect(graph).toHaveAttribute("aria-disabled", "false");
+  await expect(canvas).toBeInViewport({ ratio: 0.99 });
+  await app.evaluate(async () => { await document.fonts.ready; });
+  const point = await centre(canvas);
+  const measure = () => playlist.evaluate(element => {
+    const bounds = (selector: string) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      if (!box) throw new Error(`Missing layout element: ${selector}`);
+      return { top: box.top, width: box.width, height: box.height };
+    };
+    return {
+      playlist: { top: element.getBoundingClientRect().top, height: element.getBoundingClientRect().height },
+      timeline: bounds(".playlist-scroll"),
+      footer: bounds(".playlist-status"),
+      dock: bounds(".automation-dock"),
+      workspace: bounds(".workspace-viewport"),
+    };
+  });
+  const ready = await measure();
+  expect(ready.workspace.height).toBeGreaterThanOrEqual(64);
+  const arrangementBefore = await readArrangement(app);
+  const projectBefore = await invoke<ProjectView>(app, "project_view", {});
+  const audio = "/qa/audio/Generated Break.wav";
+
+  await mock.holdAudio(audio);
+  try {
+    await mock.dropAudio(audio, { x: point.box.x + 60, y: point.box.y + 32 });
+    await expect.poll(async () => (await readArrangement(app)).pendingRequests.length).toBe(1);
+    await expect(status).toHaveText("Importing audio…");
+    await expect(dock).toBeVisible();
+    await expect(selection).toHaveAccessibleName("Selected playlist clip: Pan sweep · Track 1 · 0 ticks");
+    await expect(help).toBeInViewport({ ratio: 0.99 });
+    await expect(status).toBeInViewport({ ratio: 0.99 });
+    await expect(cancel).toBeInViewport({ ratio: 0.99 });
+
+    const held = await measure();
+    const target = await cancel.boundingBox();
+    const message = await status.boundingBox();
+    if (!target || !message) throw new Error("Missing audio import controls");
+    await info.attach("Playlist import geometry", {
+      body: JSON.stringify({ ready, held, cancel: target, message }, null, 2),
+      contentType: "application/json",
+    });
+    expect(target.height).toBeGreaterThanOrEqual(28);
+    expect(target.width).toBeGreaterThanOrEqual(28);
+    const messageCentre = message.y + message.height / 2;
+    expect.soft(Math.abs(target.y + target.height / 2 - messageCentre), "Cancel shares the status row")
+      .toBeLessThan(target.height / 2);
+    expect.soft(held, "the timeline, dock and workspace stay in place").toEqual(ready);
+    await cancel.click();
+    await expect(cancel).toBeDisabled();
+  } finally {
+    await mock.releaseAudio(audio);
+  }
+  await expect(status).toHaveText("Audio import cancelled");
+  await expect(status).toBeInViewport({ ratio: 0.99 });
+  await expect(cancel).toHaveCount(0);
+  await expect(selection).toBeEnabled();
+  await expect(selection).toHaveAccessibleName("Selected playlist clip: Pan sweep · Track 1 · 0 ticks");
+  await expect(graph).toHaveAttribute("aria-disabled", "false");
+  expect(await measure()).toEqual(ready);
+  expect(await readArrangement(app)).toEqual(arrangementBefore);
+  expect(await invoke<ProjectView>(app, "project_view", {})).toEqual(projectBefore);
 });
 
 test("drops a late successful curve read after project replacement reuses the clip ID", async ({ app, mock }) => {
