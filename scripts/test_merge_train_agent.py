@@ -30,6 +30,18 @@ TREE = "d" * 40
 NEXT = "e" * 40
 ORDER = f"12={HEAD}\n"
 CHECKOUT = Path(__file__).resolve().parent
+GO_GET = 'Get "https://api.github.com/repos/YuriiMurha/grooviq/pulls/1045": '
+GO_TRANSPORT_ERRORS = (
+    f"Merge train stopped: {GO_GET}unexpected EOF",
+    "Merge train stopped: unexpected EOF",
+    "Merge train stopped: http: unexpected EOF reading trailer",
+    f"Merge train stopped: {GO_GET}EOF",
+    f"Merge train stopped: {GO_GET}net/http: HTTP/1.x transport connection broken: unexpected EOF",
+    f"Merge train stopped: {GO_GET}http2: client connection lost",
+    f"Merge train stopped: {GO_GET}http2: client conn could not be established",
+    'Merge train stopped: http2: server sent GOAWAY and closed the connection; '
+    'LastStreamID=3, ErrCode=NO_ERROR, debug=""',
+)
 
 
 class AgentTests(unittest.TestCase):
@@ -605,6 +617,62 @@ class AgentTests(unittest.TestCase):
                 self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", message)
                 self.assertEqual(self.agent.tick()["status"], "retry: network")
                 self.agent.ticks.unlink()
+
+    def test_go_transport_failures_before_any_write_use_three_strike_budget(self):
+        self.agent.set_order(ORDER)
+        for error in GO_TRANSPORT_ERRORS:
+            with self.subTest(error=error):
+                self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", error + "\n")
+                for streak, status in enumerate(("retry: network", "retry: network", "stopped"), 1):
+                    outcome = self.agent.tick()
+                    self.assertEqual((outcome["status"], outcome["exit_code"]), (status, 1))
+                    row = json.loads(self.agent.ticks.read_text().splitlines()[-1])
+                    self.assertEqual(row["network_streak"], streak)
+                    self.assertEqual(self.agent.stopped.exists(), streak == 3)
+                self.assertIn(error, json.loads(self.agent.stopped.read_text())["reason"])
+                self.assertEqual(self.agent.tick()["status"], "latched")
+            self.agent.resume()
+
+    def test_go_transport_failures_after_merge_attempt_latch_immediately(self):
+        self.agent.set_order(ORDER)
+        attempt = f"Squash attempt #12 {HEAD} after {NEXT}\n"
+        put = "Attempting GitHub PUT pulls/12/merge\n"
+        unmerged = subprocess.CompletedProcess([], 0, '{"merged": false, "merge_commit_sha": null}')
+        with patch.object(agent_module.subprocess, "run", return_value=unmerged):
+            for error in GO_TRANSPORT_ERRORS:
+                for stdout, stderr_prefix in ((attempt, ""), ("", put)):
+                    with self.subTest(error=error, stdout=stdout, stderr_prefix=stderr_prefix):
+                        self.agent.ticks.unlink(missing_ok=True)
+                        self.agent.run_tick.return_value = subprocess.CompletedProcess(
+                            [], 1, stdout, stderr_prefix + error + "\n",
+                        )
+                        self.assertEqual(self.agent.tick()["status"], "stopped")
+                        row = json.loads(self.agent.ticks.read_text().splitlines()[-1])
+                        self.assertEqual(row["network_streak"], 0)
+                        self.assertIn(error, json.loads(self.agent.stopped.read_text())["reason"])
+                        self.assertEqual(self.agent.tick()["status"], "latched")
+                    self.agent.resume()
+
+    def test_go_transport_lookalikes_latch_without_retry(self):
+        self.agent.set_order(ORDER)
+        for error in (
+            "EOF",
+            "http2: server sent GOAWAY and closed the connection",
+            'Get "https://example.invalid/pulls/1045": EOF',
+            f"{GO_GET}EOF while parsing JSON",
+            "unexpected end of JSON input",
+            "invalid response JSON: unexpected EOF",
+            "HTTP 401: unexpected EOF",
+            f"{GO_GET}context canceled",
+            "local file read failed with http2: client connection lost",
+        ):
+            with self.subTest(error=error):
+                self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", f"Merge train stopped: {error}")
+                self.assertEqual(self.agent.tick()["status"], "stopped")
+                row = json.loads(self.agent.ticks.read_text().splitlines()[-1])
+                self.assertEqual(row["network_streak"], 0)
+                self.assertTrue(self.agent.stopped.exists())
+            self.agent.resume()
 
     def test_network_failure_after_write_latches_immediately(self):
         self.agent.set_order(ORDER)
