@@ -299,16 +299,41 @@ enum ReadBudget {
     Streaming {
         deadline: Option<Instant>,
         partial: bool,
+        retry: PartialReadRetry,
     },
+}
+
+enum PartialReadRetry {
+    Unused,
+    NextPoll,
+    Until(Instant),
 }
 
 impl<S, C: WriteClock> DeadlineIo<'_, S, C> {
     fn begin_streaming_io(&mut self) {
         self.deadline = self.clock.now() + WRITE_TIMEOUT;
-        self.read_budget = ReadBudget::Streaming {
-            deadline: None,
-            partial: false,
-        };
+        if matches!(self.read_budget, ReadBudget::Handshake) {
+            self.read_budget = ReadBudget::Streaming {
+                deadline: None,
+                partial: false,
+                retry: PartialReadRetry::Unused,
+            };
+        }
+    }
+
+    fn begin_control_poll(&mut self) {
+        self.begin_streaming_io();
+        if let ReadBudget::Streaming {
+            deadline, retry, ..
+        } = &mut self.read_budget
+        {
+            *deadline = None;
+            if matches!(retry, PartialReadRetry::NextPoll) {
+                // Give a descheduled reader one fresh window. Later polls and frame
+                // writes leave this deadline in place until the message completes.
+                *retry = PartialReadRetry::Until(self.deadline);
+            }
+        }
     }
 
     fn check_stop(&self) -> io::Result<()> {
@@ -346,19 +371,33 @@ impl<S, C: WriteClock> DeadlineIo<'_, S, C> {
 impl<S: Read, C: WriteClock> Read for DeadlineIo<'_, S, C> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.check_stop()?;
-        match self.read_budget {
+        match &mut self.read_budget {
             ReadBudget::Handshake => self.check_deadline(self.deadline)?,
             ReadBudget::Streaming {
-                deadline: Some(deadline),
+                deadline,
                 partial: true,
-            } => self.check_deadline(deadline)?,
+                retry,
+            } => {
+                if matches!(retry, PartialReadRetry::Until(until) if self.clock.now() >= *until) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                if deadline.is_some_and(|until| self.clock.now() >= until) {
+                    if matches!(retry, PartialReadRetry::Unused) {
+                        *retry = PartialReadRetry::NextPoll;
+                    }
+                    // Yield to the stream loop while tungstenite retains its partial frame.
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
             ReadBudget::Streaming { .. } => {}
         }
         let result = self.inner.read(bytes);
         // An idle poll can always return WouldBlock. After receiving bytes, bound
         // the time tungstenite can spend reading more fragments in this poll.
-        if let ReadBudget::Streaming { deadline, partial } = &mut self.read_budget
-            && !*partial
+        if let ReadBudget::Streaming {
+            deadline, partial, ..
+        } = &mut self.read_budget
+            && (!*partial || deadline.is_none())
             && matches!(result, Ok(n) if n > 0)
         {
             deadline.get_or_insert_with(|| self.clock.now() + WRITE_TIMEOUT);
@@ -456,12 +495,12 @@ impl Schedule {
 
 /// Reads what the client sent so tungstenite answers Ping and Close. `false` when the
 /// connection is over: the client sent Close (the reply is flushed first), the stream failed or
-/// closed, or a frame or message exceeded [`MAX_INCOMING`] (or was otherwise a protocol
-/// error). Text, Binary and Pong messages within that limit are read and ignored.
+/// closed, a partial read exhausted its retry budget, or the input was too large or invalid.
+/// Text, Binary and Pong messages within [`MAX_INCOMING`] are read and ignored.
 fn drain_incoming<S: Read + Write, C: WriteClock>(
     ws: &mut WebSocket<DeadlineIo<'_, S, C>>,
 ) -> bool {
-    ws.get_mut().begin_streaming_io();
+    ws.get_mut().begin_control_poll();
     for _ in 0..MAX_DRAIN {
         match ws.read() {
             Ok(Message::Close(_)) => {
@@ -473,8 +512,15 @@ fn drain_incoming<S: Read + Write, C: WriteClock>(
                 // A complete message can use up the poll budget. Leave remaining
                 // messages for the next poll instead of starting another read.
                 let io = ws.get_mut();
-                if let ReadBudget::Streaming { deadline, partial } = &mut io.read_budget {
+                if let ReadBudget::Streaming {
+                    deadline,
+                    partial,
+                    retry,
+                } = &mut io.read_budget
+                {
+                    // A control message can complete this read between data fragments.
                     *partial = false;
+                    *retry = PartialReadRetry::Unused;
                     if deadline.is_some_and(|deadline| io.clock.now() >= deadline) {
                         return !io.stop.load(SeqCst);
                     }
@@ -802,6 +848,172 @@ mod tests {
         }
     }
 
+    struct ScriptedTime {
+        now: std::cell::Cell<Instant>,
+        stall_after_sample: std::cell::Cell<Duration>,
+    }
+
+    impl WriteClock for std::rc::Rc<ScriptedTime> {
+        fn now(&self) -> Instant {
+            let now = self.now.get();
+            self.now.set(now + self.stall_after_sample.take());
+            now
+        }
+
+        fn pause(&mut self, duration: Duration) {
+            self.now.set(self.now.get() + duration);
+        }
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<(&'static [u8], u64)>,
+        clock: std::rc::Rc<ScriptedTime>,
+        first_read_stall: Duration,
+        reads: usize,
+        outgoing: Vec<u8>,
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let (mut input, elapsed_ms) = self.steps.pop_front().unwrap_or((&[], 0));
+            self.clock.pause(Duration::from_millis(elapsed_ms));
+            if self.reads == 1 {
+                self.clock.stall_after_sample.set(self.first_read_stall);
+            }
+            if input.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            assert!(bytes.len() >= input.len());
+            input.read(bytes)
+        }
+    }
+
+    impl Write for ScriptedReader {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.outgoing.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn scripted_control<'a>(
+        stop: &'a AtomicBool,
+        steps: impl IntoIterator<Item = (&'static [u8], u64)>,
+    ) -> WebSocket<DeadlineIo<'a, ScriptedReader, std::rc::Rc<ScriptedTime>>> {
+        let now = Instant::now();
+        let clock = std::rc::Rc::new(ScriptedTime {
+            now: std::cell::Cell::new(now),
+            stall_after_sample: std::cell::Cell::new(Duration::ZERO),
+        });
+        let io = DeadlineIo {
+            inner: ScriptedReader {
+                steps: steps.into_iter().collect(),
+                clock: clock.clone(),
+                first_read_stall: Duration::ZERO,
+                reads: 0,
+                outgoing: Vec::new(),
+            },
+            deadline: now,
+            clock,
+            read_budget: ReadBudget::Handshake,
+            stop,
+        };
+        WebSocket::from_raw_socket(io, tungstenite::protocol::Role::Server, None)
+    }
+
+    fn pause_mid_control_message(
+        ws: &mut WebSocket<DeadlineIo<'_, ScriptedReader, std::rc::Rc<ScriptedTime>>>,
+    ) {
+        // Deschedule just after the first fragment starts the read budget.
+        ws.get_mut().inner.first_read_stall = Duration::from_millis(51);
+        assert!(drain_incoming(ws));
+        assert_eq!(
+            ws.get_ref().inner.reads,
+            1,
+            "expiry should yield before another read"
+        );
+    }
+
+    #[test]
+    fn late_partial_control_read_yields_and_resumes() {
+        let stop = AtomicBool::new(false);
+        let mut ws = scripted_control(
+            &stop,
+            [
+                (&[0x89, 0x81][..], 0),
+                (&[0, 0, 0, 0, 0x5a][..], 0),
+                (&[][..], 0),
+                (&[0x89, 0x81][..], 0),
+                (&[0, 0, 0, 0, 0x6b][..], 0),
+            ],
+        );
+        pause_mid_control_message(&mut ws);
+        assert!(drain_incoming(&mut ws));
+        assert_eq!(ws.get_ref().inner.outgoing, [0x8a, 1, 0x5a]);
+
+        ws.get_mut().clock.pause(Duration::from_millis(51));
+        assert!(
+            drain_incoming(&mut ws),
+            "the old retry must not expire the next Ping"
+        );
+        assert_eq!(ws.get_ref().inner.outgoing, [0x8a, 1, 0x5a, 0x8a, 1, 0x6b]);
+    }
+
+    #[test]
+    fn stalled_control_read_expires_after_one_retry_budget() {
+        let stop = AtomicBool::new(false);
+        let mut ws = scripted_control(&stop, [(&[0x89, 0x81][..], 0)]);
+        pause_mid_control_message(&mut ws);
+        assert!(drain_incoming(&mut ws));
+        assert!(send_frame(&mut ws, vec![0x5a]));
+        ws.get_mut().clock.pause(Duration::from_millis(49));
+        assert!(drain_incoming(&mut ws));
+        ws.get_mut().clock.pause(Duration::from_millis(1));
+        assert!(
+            !drain_incoming(&mut ws),
+            "idle retry polls must not refill the budget"
+        );
+    }
+
+    #[test]
+    fn fragmented_control_messages_share_one_poll_budget() {
+        let stop = AtomicBool::new(false);
+        // Five fragments of one small masked binary message, all immediately readable.
+        let start = &[0x02, 0x81, 0, 0, 0, 0, b'a'][..];
+        let more = &[0x00, 0x81, 0, 0, 0, 0, b'b'][..];
+        let end = &[0x80, 0x81, 0, 0, 0, 0, b'c'][..];
+        let steps = [start, more, more, more, end]
+            .into_iter()
+            .cycle()
+            .take(15)
+            .map(|frame| (frame, 10));
+        let mut ws = scripted_control(&stop, steps);
+        let start = ws.get_ref().clock.now();
+        assert!(drain_incoming(&mut ws));
+        assert_eq!(ws.get_ref().inner.reads, 6);
+        assert_eq!(ws.get_ref().clock.now() - start, Duration::from_millis(60));
+    }
+
+    #[test]
+    fn late_complete_control_message_leaves_buffered_close_for_next_poll() {
+        let stop = AtomicBool::new(false);
+        // The last byte of a data frame and a whole Close arrive in the same read.
+        let steps = [
+            (&[0x82, 0x81][..], 0),
+            (&[0, 0, 0, 0, 0x5a, 0x88, 0x80, 0, 0, 0, 0][..], 51),
+        ];
+        let mut ws = scripted_control(&stop, steps);
+        assert!(
+            drain_incoming(&mut ws),
+            "the buffered Close belongs to the next poll"
+        );
+        assert_eq!(ws.get_ref().inner.reads, 2);
+        assert!(!drain_incoming(&mut ws));
+    }
+
     fn fragmented_message_obeys_budget(stop_after: Option<usize>, expected_reads: usize) {
         struct Fragments<'a> {
             clock: std::rc::Rc<std::cell::Cell<Instant>>,
@@ -856,6 +1068,10 @@ mod tests {
             .max_frame_size(Some(MAX_INCOMING));
         let mut ws =
             WebSocket::from_raw_socket(io, tungstenite::protocol::Role::Server, Some(config));
+        if stop_after.is_none() {
+            assert!(drain_incoming(&mut ws));
+            assert_eq!(ws.get_ref().inner.reads, 6, "first poll must yield");
+        }
         assert!(!drain_incoming(&mut ws));
         assert_eq!(ws.get_ref().inner.reads, expected_reads);
         assert_eq!(
@@ -866,7 +1082,7 @@ mod tests {
 
     #[test]
     fn fragmented_message_cannot_outlive_its_control_deadline() {
-        fragmented_message_obeys_budget(None, 6);
+        fragmented_message_obeys_budget(None, 11);
     }
 
     #[test]
