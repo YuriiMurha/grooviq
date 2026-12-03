@@ -1,5 +1,6 @@
 """Offline merge-train scheduler tests with temporary homes and repositories."""
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -221,6 +222,267 @@ class AgentTests(unittest.TestCase):
         self.assertIn("skipped: busy", self.agent.log.read_text())
         self.assertEqual(self.agent.tick()["status"], "stopped")
         self.assertTrue(self.agent.stopped.exists())
+
+    def tick_rows(self):
+        return [json.loads(line) for line in self.agent.ticks.read_text().splitlines()]
+
+    def hold_batch(self, *, main=HEAD, batch=TESTED, output=None):
+        self.agent.remote_tips.return_value = {"main": main, "batch": batch}
+        self.agent.run_tick.return_value = subprocess.CompletedProcess(
+            [], 0, output if output is not None else f"Waiting for batch {batch} (#12).\n", "",
+        )
+
+    def test_outer_busy_rows_keep_the_last_tick_stale_at_rotation(self):
+        self.agent.set_order(ORDER)
+        with patch.object(agent_module, "stamp", return_value="2000-01-01T00:00:00+00:00"):
+            self.agent.tick()
+        observed = self.tick_rows()[0]
+        self.agent.latch({}, "fixture", ["leave the latch alone"])
+        saved = self.agent.stopped.read_bytes()
+        log = self.agent.log.read_bytes()
+        for operation in (self.agent.prune_checkouts, self.agent.refresh_main, self.agent.remote_tips,
+                          self.agent.checkout, self.agent.run_tick):
+            operation.reset_mock()
+        with patch.object(agent_module, "TICK_HISTORY", 4), agent_module.locked(self.agent.tick_lock):
+            for count in (1, 2, 3, 3, 3):
+                self.assertEqual(self.agent.tick(), {"status": "busy"})
+                rows = self.tick_rows()
+                self.assertEqual(rows[0], observed)
+                self.assertEqual([row["status"] for row in rows[1:]], ["skipped: busy"] * count)
+        status = self.agent.status()
+        self.assertEqual(status["last_tick"], observed)
+        self.assertTrue(status["last_tick_stale"])
+        self.assertGreater(status["last_tick_age_seconds"], 360)
+        self.assertEqual(self.agent.stopped.read_bytes(), saved)
+        self.assertEqual(self.agent.log.read_bytes(), log)
+        for operation in (self.agent.prune_checkouts, self.agent.refresh_main, self.agent.remote_tips,
+                          self.agent.checkout, self.agent.run_tick):
+            operation.assert_not_called()
+        self.agent.resume()
+        self.agent.run_tick.return_value = subprocess.CompletedProcess([], 75, "", "")
+        self.assertEqual(self.agent.tick()["status"], "skipped: busy")
+        self.assertEqual(self.agent.status()["last_tick"], observed)
+
+    def test_outer_busy_tick_does_not_wait_for_the_journal_lock(self):
+        self.agent.set_order(ORDER)
+        self.agent.latch({}, "fixture", ["leave the latch alone"], pending=True)
+        stopped = self.agent.stopped.read_bytes()
+        directory = os.open(self.agent.state, os.O_RDONLY)
+        self.addCleanup(os.close, directory)
+        flock = agent_module.fcntl.flock
+        directory_inode = os.fstat(directory).st_ino
+
+        def guarded_flock(fd, operation):
+            if isinstance(fd, int) and os.fstat(fd).st_ino == directory_inode:
+                # Fail promptly even against the old blocking implementation.
+                self.assertTrue(operation & agent_module.fcntl.LOCK_NB)
+            return flock(fd, operation)
+
+        flock(directory, agent_module.fcntl.LOCK_EX | agent_module.fcntl.LOCK_NB)
+        with agent_module.locked(self.agent.tick_lock), \
+                patch.object(agent_module.fcntl, "flock", side_effect=guarded_flock):
+            outcome = self.agent.tick()
+        self.assertEqual(outcome["status"], "busy")
+        self.assertIn("Could not journal busy tick", outcome["warning"])
+        self.assertFalse(self.agent.ticks.exists())
+        self.assertEqual(self.agent.stopped.read_bytes(), stopped)
+        self.agent.refresh_main.assert_not_called()
+        self.agent.run_tick.assert_not_called()
+
+    def test_outer_busy_journal_write_failure_warns_in_quiet_mode(self):
+        self.agent.set_order(ORDER)
+        self.agent.latch({}, "fixture", ["leave the latch alone"], pending=True)
+        stopped = self.agent.stopped.read_bytes()
+        error = OSError(errno.ENOSPC, "fixture disk full " + "x" * 1000)
+        with agent_module.locked(self.agent.tick_lock), \
+                patch.object(agent_module, "atomic_text", side_effect=error), \
+                patch.object(sys, "argv", ["agent", "tick", "--quiet"]), \
+                patch.object(sys, "platform", "darwin"), \
+                patch.object(agent_module, "Agent", return_value=self.agent), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent_module.main(), 0)
+        outcome = json.loads(output.getvalue())
+        self.assertEqual(outcome["status"], "busy")
+        self.assertIn("fixture disk full", outcome["warning"])
+        self.assertLess(len(outcome["warning"]), 320)
+        self.assertFalse(self.agent.ticks.exists())
+        self.assertEqual(self.agent.stopped.read_bytes(), stopped)
+        self.agent.refresh_main.assert_not_called()
+        self.agent.run_tick.assert_not_called()
+
+    def test_busy_rotation_keeps_retry_row_behind_stop_observation(self):
+        self.agent.set_order(ORDER)
+        self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 503")
+        self.assertEqual(self.agent.tick()["status"], "retry: network")
+        retry = self.tick_rows()[-1]
+        self.agent.kill_switch.parent.mkdir()
+        self.agent.kill_switch.touch()
+        self.assertEqual(self.agent.tick()["status"], "skipped: STOP file")
+        stopped = self.tick_rows()[-1]
+        self.agent.kill_switch.unlink()
+
+        with patch.object(agent_module, "TICK_HISTORY", 4):
+            with agent_module.locked(self.agent.tick_lock):
+                for _ in range(5):
+                    self.assertEqual(self.agent.tick(), {"status": "busy"})
+            self.assertEqual(len(self.tick_rows()), 4)
+            self.assertEqual(self.tick_rows()[:2], [retry, stopped])
+            self.assertEqual(self.agent.status()["last_tick"], stopped)
+            self.assertEqual(self.agent.tick()["status"], "retry: network")
+            self.assertEqual(self.tick_rows()[-1]["network_streak"], 2)
+
+    def test_only_confirmed_observations_reach_held_stuck_and_alert_once(self):
+        self.agent.set_order(ORDER)
+        self.hold_batch(output=f"Held #13: no approved head.\nWaiting for batch {TESTED} (#12 #14).\n")
+        # Age and rotation alone cannot advance the count or erase the latest observation.
+        with patch.object(agent_module, "TICK_HISTORY", 4), \
+                patch.object(agent_module, "stamp", return_value="2000-01-01T00:00:00+00:00"):
+            for _ in range(19):
+                self.assertEqual(self.agent.tick()["status"], "completed")
+            for _ in range(5):
+                with agent_module.locked(self.agent.tick_lock):
+                    self.assertEqual(self.agent.tick(), {"status": "busy"})
+            self.agent.run_tick.return_value = subprocess.CompletedProcess(
+                [], 75, f"Waiting for batch {TESTED} (#12).\n", "",
+            )
+            self.assertEqual(self.agent.tick()["status"], "skipped: busy")
+        self.hold_batch(output=f"Held batch {TESTED}: re-run "
+                        f"https://github.com/{agent_module.REPO}/actions/runs/123.\n")
+        with patch.object(sys, "argv", ["agent", "tick", "--quiet"]), \
+                patch.object(sys, "platform", "darwin"), patch.object(agent_module, "Agent", return_value=self.agent):
+            for observation in (20, 21, 22):
+                with self.subTest(observation=observation), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(agent_module.main(), 0)
+                    row = self.tick_rows()[-1]
+                    self.assertEqual(row["status"], "held-stuck" if observation >= 21 else "completed")
+                    self.assertEqual(row.get("hold_streak"), min(observation, 21))
+                    self.assertFalse(self.agent.stopped.exists())
+                    if observation == 21:
+                        self.assertIn("HELD-STUCK", output.getvalue())
+                        self.assertIn(TESTED, output.getvalue())
+                        self.assertIn("/actions/runs/123", output.getvalue())
+                        self.assertIn("21", output.getvalue())
+                    else:
+                        self.assertEqual(output.getvalue(), "")
+        self.hold_batch(output="No eligible PRs in the merge train.\n")
+        self.assertEqual(self.agent.tick()["status"], "completed")
+        self.assertNotIn("hold_streak", self.tick_rows()[-1])
+
+    def test_hold_streak_restarts_after_a_new_main_or_batch(self):
+        self.agent.set_order(ORDER)
+        for main, batch, count in (
+            (HEAD, TESTED, 1), (HEAD, TESTED, 2), (NEXT, TESTED, 1),
+            (NEXT, TESTED, 2), (NEXT, LANDED, 1), (NEXT, LANDED, 2),
+        ):
+            self.hold_batch(main=main, batch=batch)
+            self.agent.tick()
+            self.assertEqual(self.tick_rows()[-1].get("hold_streak"), count)
+
+    def test_batch_rerun_hold_counts_when_the_required_check_has_no_link(self):
+        self.agent.set_order(ORDER)
+        checks = {name: ("success", "") for name in merge_train.REQUIRED}
+        macos = "rust (macos-latest)"
+        checks[macos] = "cancelled", ""
+        repo = Mock()
+        repo.checks.return_value = checks
+        failures, cancelled, pending = merge_train.check_status(repo, TESTED, scope="batch")
+        self.assertEqual((failures, cancelled, pending), ("", macos, False))
+        self.hold_batch(output=f"Held batch {TESTED}: re-run {cancelled}.\n")
+
+        self.assertEqual(self.agent.tick()["status"], "completed")
+        self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 1)
+
+    def test_unqualified_ticks_break_the_hold_streak(self):
+        self.agent.set_order(ORDER)
+        wait = f"Waiting for batch {TESTED} (#12)."
+        cases = (
+            ("before unavailable", 0, wait, "", RuntimeError("unavailable"), None),
+            ("after unavailable", 0, wait, "", None, RuntimeError("unavailable")),
+            ("empty batch", 0, wait, "", {"main": HEAD, "batch": None}, {"main": HEAD, "batch": None}),
+            ("batch moved", 0, wait, "", None, {"main": HEAD, "batch": NEXT}),
+            ("main moved", 0, wait, "", None, {"main": NEXT, "batch": TESTED}),
+            ("wrong child SHA", 0, f"Waiting for batch {NEXT} (#12).", "", None, None),
+            ("stderr lookalike", 0, "", wait, None, None),
+            ("error with hold", 0, wait, "unexpected error", None, None),
+            ("PR hold", 0, f"Held #12: waiting for required checks on {HEAD}.", "", None, None),
+            ("reported squashes", 0, f"Held batch {TESTED}: waiting for reported squashes to appear on main.",
+             "", None, None),
+            ("conflicting hold", 0, f"{wait}\nWaiting for batch {NEXT} (#12).", "", None, None),
+            ("push attempt", 0, wait, "Attempting Git push refs/heads/merge-train/batch", None, None),
+            ("merge attempt", 0, wait, "Attempting GitHub PUT repos/YuriiMurha/grooviq/pulls/12/merge", None, None),
+            ("progress", 0, f"Pushed batch {TESTED} (#12).\n{wait}", "", None, None),
+            ("bypass", 0, f"#12 BYPASS: member landed outside the recovered prefix.\n{wait}", "", None, None),
+            ("timeout", 124, wait, "", None, None),
+            ("failed child", 1, wait, "", None, None),
+            ("network retry", 1, wait, "HTTP 502", None, None),
+        )
+        for name, code, stdout, stderr, before, after in cases:
+            with self.subTest(name=name):
+                self.hold_batch()
+                self.agent.tick()
+                unchanged = self.agent.remote_tips.return_value
+                self.agent.run_tick.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                self.agent.remote_tips.side_effect = [before or unchanged, after or unchanged]
+                try:
+                    outcome = self.agent.tick()
+                finally:
+                    self.agent.remote_tips.side_effect = None
+                if outcome["status"] == "stopped":
+                    self.agent.resume()
+                self.assertNotIn("hold_streak", self.tick_rows()[-1])
+                self.hold_batch()
+                self.agent.tick()
+                self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 1)
+
+    def test_stop_and_empty_order_break_the_hold_streak(self):
+        self.agent.set_order(ORDER)
+        self.hold_batch()
+        self.agent.kill_switch.parent.mkdir()
+        for stop in (True, False):
+            with self.subTest(stop=stop):
+                self.agent.tick()
+                if stop:
+                    self.agent.kill_switch.touch()
+                    self.assertEqual(self.agent.tick()["status"], "skipped: STOP file")
+                    self.agent.kill_switch.unlink()
+                else:
+                    self.agent.set_order("")
+                    self.assertEqual(self.agent.tick()["status"], "no order")
+                    self.agent.set_order(ORDER)
+                self.agent.tick()
+                self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 1)
+
+    def test_operator_stop_during_child_breaks_the_hold_streak(self):
+        self.agent.set_order(ORDER)
+        self.hold_batch()
+        self.agent.tick()
+        self.agent.kill_switch.parent.mkdir()
+
+        def place_stop(*args, **kwargs):
+            self.agent.kill_switch.touch()
+            self.assertEqual(self.agent.tick()["status"], "skipped: STOP file")
+            return self.agent.run_tick.return_value
+
+        self.agent.run_tick.side_effect = place_stop
+        self.agent.tick()
+        self.assertNotIn("hold_streak", self.tick_rows()[-1])
+        self.assertFalse(self.agent.stopped.exists())
+        self.agent.kill_switch.unlink()
+        self.agent.run_tick.side_effect = None
+        self.agent.tick()
+        self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 1)
+
+    def test_oversized_hold_row_preserves_the_next_observation(self):
+        self.agent.set_order(ORDER)
+        notices = "".join(f"Held #{number}: no approved head.\n" for number in range(50, 100))
+        self.hold_batch(output=f"{notices}Waiting for batch {TESTED} (#12).\n")
+        with patch.object(agent_module, "TICK_LINE_BYTES", 1024):
+            self.agent.tick()
+        self.assertLessEqual(len(self.agent.ticks.read_bytes()), 1024)
+        self.assertTrue(self.tick_rows()[0]["output_truncated"])
+        self.hold_batch()
+        self.agent.tick()
+        self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 2)
 
     def test_log_keeps_approximately_two_thousand_recent_lines(self):
         self.agent.set_order(ORDER)
@@ -611,6 +873,9 @@ class AgentTests(unittest.TestCase):
             (81, "Command timed out after 45 seconds", "stopped"),
         ]
         for code, message, status in results:
+            if code == merge_train.INITIAL_REF_TIMEOUT_EXIT:
+                with agent_module.locked(self.agent.tick_lock):
+                    self.assertEqual(self.agent.tick(), {"status": "busy"})
             self.agent.run_tick.return_value = subprocess.CompletedProcess([], code, "", message)
             self.assertEqual(self.agent.tick()["status"], status)
             self.assertEqual(self.agent.stopped.exists(), status == "stopped")
