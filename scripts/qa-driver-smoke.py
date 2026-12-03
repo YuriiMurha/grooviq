@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manually smoke-test the hidden macOS app built by make qa-driver-build."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -149,24 +150,32 @@ def group_exists(launcher):
     return True
 
 
-def wait_for_exit(launcher, seconds):
+def wait_for_exit(launcher, seconds, *, after_sigkill=False):
     deadline = time.monotonic() + seconds
-    while group_exists(launcher):
+    while True:
+        try:
+            if not group_exists(launcher):
+                return True
+        except PermissionError as error:
+            # macOS can briefly return EPERM after SIGKILL. Keep polling for ESRCH.
+            if not after_sigkill or error.errno != errno.EPERM:
+                raise
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
-    return True
 
 
 def reap_launcher(launcher):
     # The group was created by this invocation. It includes make, the shell and its app child.
     for sig in (signal.SIGTERM, signal.SIGKILL):
+        sigkill_sent = False
         try:
             if group_exists(launcher):
                 os.killpg(launcher.pid, sig)
+                sigkill_sent = sig == signal.SIGKILL
         except ProcessLookupError:
             pass
-        if wait_for_exit(launcher, 2):
+        if wait_for_exit(launcher, 2, after_sigkill=sigkill_sent):
             return True
     return False
 
@@ -334,7 +343,7 @@ def main():
             if launcher is None or clean_exit or reap_launcher(launcher):
                 shutil.rmtree(home)
             else:
-                issues.append(f'QA process group survived cleanup; preserving its home at {home}')
+                issues.append(f'Could not confirm QA process group exit; preserving its home at {home}')
         if launcher is not None:
             receipt = f'Silent QA run: {bundle} (GROOVIQ_AUDIO=null), home {home}'
             log.seek(0)
