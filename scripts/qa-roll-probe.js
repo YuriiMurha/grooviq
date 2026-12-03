@@ -231,6 +231,9 @@ function observeFrames() {
   });
 
   function useTimer() {
+    // Hidden WKWebView can throttle timers. Sample work inside the callback and treat
+    // the wait between turns as harness delay. For stepped input-to-draw probes, yield
+    // UI tasks with MessageChannel to avoid the hidden timer wait.
     // Execute callbacks already registered with WebKit once, after cancelling their native
     // request. Their next real request stays pending when instrumentation is removed.
     const pump = () => {
