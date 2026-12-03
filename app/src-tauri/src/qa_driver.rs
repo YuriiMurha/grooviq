@@ -1,11 +1,12 @@
 //! Trusted local automation, deliberately absent from ordinary builds.
 use std::{
-    io::{Read, Write},
+    fs::{self, File, Metadata, OpenOptions, TryLockError},
+    io::{self, ErrorKind, Read, Write},
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::{UnixDatagram, UnixListener, UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -42,13 +43,38 @@ fn classify(bytes: &[u8]) -> Control {
     }
 }
 
-struct Endpoint(PathBuf);
+#[derive(Debug)]
+pub(crate) struct Endpoint {
+    dir: PathBuf,
+    identity: (u64, u64),
+    // The home directory survives cleanup and crash. Its kernel lock serializes claims
+    // and is released on process exit even if the socket file is left behind.
+    _home_lock: File,
+}
+
+impl Endpoint {
+    fn remove_socket(&self) {
+        let socket = self.dir.join("control.sock");
+        if socket
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_socket() && file_identity(&meta) == self.identity)
+        {
+            let _ = fs::remove_file(socket);
+            let _ = fs::remove_dir(&self.dir);
+        }
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        self.remove_socket();
+    }
+}
 
 /// Called on actual exit, including a guarded Quit confirmed by the person.
 pub(crate) fn cleanup(app: &tauri::AppHandle) {
     if let Some(endpoint) = app.try_state::<Endpoint>() {
-        let _ = std::fs::remove_file(endpoint.0.join("control.sock"));
-        let _ = std::fs::remove_dir(&endpoint.0);
+        endpoint.remove_socket();
     }
 }
 
@@ -60,7 +86,7 @@ fn safe_mode(opt: Option<&str>, audio: Option<&str>) -> bool {
     opt == Some("1") && audio == Some("null")
 }
 
-pub fn validate() -> Result<PathBuf, String> {
+pub fn validate() -> Result<(Endpoint, UnixListener), String> {
     if !safe_mode(
         std::env::var("GROOVIQ_QA_DRIVER").ok().as_deref(),
         std::env::var("GROOVIQ_AUDIO").ok().as_deref(),
@@ -76,10 +102,10 @@ pub fn validate() -> Result<PathBuf, String> {
 }
 
 fn validate_home(
-    home: &std::path::Path,
-    fixed: &std::path::Path,
-    temp: &std::path::Path,
-) -> Result<PathBuf, String> {
+    home: &Path,
+    fixed: &Path,
+    temp: &Path,
+) -> Result<(Endpoint, UnixListener), String> {
     let canonical = home.canonicalize().map_err(|e| e.to_string())?;
     let meta = std::fs::symlink_metadata(home).map_err(|e| e.to_string())?;
     // SAFETY: getuid has no preconditions.
@@ -94,18 +120,104 @@ fn validate_home(
     {
         return Err("QA requires a private canonical temporary HOME".into());
     }
-    // Create exclusively; never replace another endpoint.
-    let endpoint = home.join(".qa-driver");
+    let dir = home.join(".qa-driver");
     // Validate the platform's byte limit before claiming the home or entering native setup.
-    std::os::unix::net::SocketAddr::from_pathname(endpoint.join("control.sock"))
+    std::os::unix::net::SocketAddr::from_pathname(dir.join("control.sock"))
         .map_err(|_| "QA socket path is too long; use a shorter QA_HOME".to_string())?;
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&endpoint)
-        .map_err(|e| e.to_string())?;
-    Ok(endpoint)
+    claim_endpoint(home, &meta, dir).map_err(|error| error.to_string())
 }
-use std::os::unix::fs::DirBuilderExt;
+
+fn file_identity(meta: &Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn already_running() -> io::Error {
+    io::Error::new(ErrorKind::AddrInUse, "QA driver already running")
+}
+
+fn claim_endpoint(
+    home: &Path,
+    expected_home: &Metadata,
+    dir: PathBuf,
+) -> io::Result<(Endpoint, UnixListener)> {
+    let home_lock = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(home)?;
+    if file_identity(&home_lock.metadata()?) != file_identity(expected_home) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "QA home changed during startup",
+        ));
+    }
+    match home_lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(already_running()),
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != expected_home.uid() || meta.mode() & 0o777 != 0o700 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "QA endpoint directory must be owned and private",
+        ));
+    }
+
+    let socket = dir.join("control.sock");
+    match socket.symlink_metadata() {
+        Ok(meta) => {
+            if !meta.file_type().is_socket() || meta.uid() != expected_home.uid() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "QA endpoint path is not an owned socket",
+                ));
+            }
+            probe_stale_socket(&socket)?;
+            if file_identity(&socket.symlink_metadata()?) != file_identity(&meta) {
+                return Err(io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "QA socket changed during startup",
+                ));
+            }
+            fs::remove_file(&socket)?;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(&socket)?;
+    let endpoint = Endpoint {
+        dir,
+        identity: file_identity(&socket.symlink_metadata()?),
+        _home_lock: home_lock,
+    };
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    Ok((endpoint, listener))
+}
+
+fn probe_stale_socket(socket: &Path) -> io::Result<()> {
+    match UnixStream::connect(socket) {
+        Ok(_) => return Err(already_running()),
+        Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => {
+            return Err(already_running());
+        }
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+        Err(error) => return Err(error),
+    }
+    // macOS can also refuse a stream connection when a live listener's accept queue is
+    // full. Connecting as a datagram then returns EPROTOTYPE as long as it is bound.
+    match UnixDatagram::unbound()?.connect(socket) {
+        Ok(()) => Err(already_running()),
+        Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => Err(already_running()),
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => Ok(()),
+        Err(error) => Err(error),
+    }
+}
 
 fn wait_ready(
     stream: &UnixStream,
@@ -196,11 +308,8 @@ fn write_response_until(
     Ok(())
 }
 
-pub fn start(app: tauri::AppHandle, dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let socket = dir.join("control.sock");
-    let listener = UnixListener::bind(&socket)?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    app.manage(Endpoint(dir.clone()));
+pub fn start(app: tauri::AppHandle, endpoint: Endpoint, listener: UnixListener) {
+    app.manage(endpoint);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
@@ -260,10 +369,7 @@ pub fn start(app: tauri::AppHandle, dir: PathBuf) -> Result<(), Box<dyn std::err
                 Instant::now() + Duration::from_secs(3),
             );
         }
-        let _ = std::fs::remove_file(socket);
-        let _ = std::fs::remove_dir(dir);
     });
-    Ok(())
 }
 
 #[cfg(test)]
@@ -400,14 +506,121 @@ mod tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&home, &link).unwrap();
         assert!(validate_home(&link, &link, &root).is_err());
-        let endpoint = validate_home(&home, &home, &root).unwrap();
-        assert_eq!(std::fs::metadata(&endpoint).unwrap().mode() & 0o777, 0o700);
-        std::fs::write(endpoint.join("sentinel"), "keep").unwrap();
+        let (endpoint, _listener) = validate_home(&home, &home, &root).unwrap();
+        assert_eq!(
+            std::fs::metadata(&endpoint.dir).unwrap().mode() & 0o777,
+            0o700
+        );
+        std::fs::write(endpoint.dir.join("sentinel"), "keep").unwrap();
         assert!(validate_home(&home, &home, &root).is_err());
         assert_eq!(
-            std::fs::read_to_string(endpoint.join("sentinel")).unwrap(),
+            std::fs::read_to_string(endpoint.dir.join("sentinel")).unwrap(),
             "keep"
         );
+    }
+
+    fn endpoint_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let dir = home.join(".qa-driver");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&home)
+            .unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        (temp, root, home, dir.join("control.sock"))
+    }
+
+    #[test]
+    fn stale_socket_is_replaced_with_a_listening_private_endpoint() {
+        let (_temp, root, home, socket) = endpoint_fixture();
+        drop(UnixListener::bind(&socket).unwrap());
+        assert_eq!(
+            UnixStream::connect(&socket).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
+        let claim = validate_home(&home, &home, &root).unwrap();
+        assert!(UnixStream::connect(&socket).is_ok());
+        assert_eq!(socket.symlink_metadata().unwrap().mode() & 0o777, 0o600);
+        drop(claim);
+    }
+
+    #[test]
+    fn a_claimed_home_protects_its_stale_socket_until_the_lock_is_released() {
+        let (_temp, root, home, socket) = endpoint_fixture();
+        let startup_lock = File::open(&home).unwrap();
+        startup_lock.try_lock().unwrap();
+        drop(UnixListener::bind(&socket).unwrap());
+        let before = file_identity(&socket.symlink_metadata().unwrap());
+
+        let error = validate_home(&home, &home, &root)
+            .expect_err("reclaimed a stale socket in a home held by another startup");
+        assert!(error.contains("QA driver already running"), "{error}");
+        assert_eq!(file_identity(&socket.symlink_metadata().unwrap()), before);
+        assert_eq!(
+            UnixStream::connect(&socket).unwrap_err().kind(),
+            ErrorKind::ConnectionRefused
+        );
+
+        drop(startup_lock);
+        let _claim = validate_home(&home, &home, &root).unwrap();
+        assert!(UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn live_listener_is_refused_and_keeps_its_socket() {
+        let (_temp, root, home, socket) = endpoint_fixture();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let before = socket.symlink_metadata().unwrap().ino();
+        let error = validate_home(&home, &home, &root).expect_err("replaced a live listener");
+        assert!(error.contains("QA driver already running"), "{error}");
+        assert_eq!(socket.symlink_metadata().unwrap().ino(), before);
+        // Both the liveness probe and a later client can still reach the original listener.
+        listener.set_nonblocking(true).unwrap();
+        listener
+            .accept()
+            .expect("startup should probe the existing listener");
+        let _client = UnixStream::connect(&socket).unwrap();
+        listener.accept().unwrap();
+    }
+
+    #[test]
+    fn a_full_live_listen_queue_does_not_make_its_socket_stale() {
+        use std::os::fd::AsRawFd;
+
+        let (_temp, root, home, socket) = endpoint_fixture();
+        let listener = UnixListener::bind(&socket).unwrap();
+        // SAFETY: this descriptor is a live stream listener owned by the test.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        let mut queued = Vec::new();
+        let full = (0..16).any(|_| match UnixStream::connect(&socket) {
+            Ok(stream) => {
+                queued.push(stream);
+                false
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+                true
+            }
+        });
+        assert!(
+            full && !queued.is_empty(),
+            "could not fill the live listen queue"
+        );
+        let before = socket.symlink_metadata().unwrap().ino();
+        let error = validate_home(&home, &home, &root).expect_err("replaced a live listener");
+        assert!(error.contains("QA driver already running"), "{error}");
+        assert_eq!(socket.symlink_metadata().unwrap().ino(), before);
+    }
+
+    #[test]
+    fn non_socket_path_is_refused_without_removing_it() {
+        let (_temp, root, home, socket) = endpoint_fixture();
+        std::fs::write(&socket, b"keep me").unwrap();
+        let error = validate_home(&home, &home, &root).err().unwrap();
+        assert!(error.contains("not an owned socket"), "{error}");
+        assert_eq!(std::fs::read(&socket).unwrap(), b"keep me");
     }
 
     #[test]

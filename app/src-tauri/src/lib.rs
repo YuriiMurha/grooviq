@@ -475,7 +475,7 @@ pub fn run() {
     #[cfg(all(feature = "qa-driver", target_os = "macos"))]
     let qa_present = presentation.is_some();
     #[cfg(all(feature = "qa-driver", target_os = "macos"))]
-    let qa_dir = if qa_automation() {
+    let qa_endpoint = if qa_automation() {
         if qa_present {
             use std::os::unix::fs::PermissionsExt;
             use std::path::{Path, PathBuf};
@@ -496,7 +496,7 @@ pub fn run() {
                 std::process::exit(2);
             }
         }
-        let dir = qa_driver::validate().unwrap_or_else(|error| {
+        let endpoint = qa_driver::validate().unwrap_or_else(|error| {
             eprintln!("QA launch refused: {error}");
             std::process::exit(2);
         });
@@ -508,18 +508,19 @@ pub fn run() {
                 window.title = "Grooviq QA Roll".into();
             }
         }
-        Some(dir)
+        Some(endpoint)
     } else {
         None
     };
     #[cfg(all(feature = "qa-driver", target_os = "macos"))]
-    let qa_roll_placement = qa_driver::relaunch_placement(qa_present).unwrap_or_else(|error| {
-        eprintln!("QA Roll relaunch refused: {error}");
-        if let Some(dir) = &qa_dir {
-            let _ = std::fs::remove_dir(dir);
+    let (qa_endpoint, qa_roll_placement) = match qa_driver::relaunch_placement(qa_present) {
+        Ok(placement) => (qa_endpoint, placement),
+        Err(error) => {
+            eprintln!("QA Roll relaunch refused: {error}");
+            drop(qa_endpoint);
+            std::process::exit(2);
         }
-        std::process::exit(2);
-    });
+    };
     let builder = tauri::Builder::default();
     // Cmd+Q through our own Quit item, so it asks about unsaved changes (see `menu`).
     #[cfg(target_os = "macos")]
@@ -538,7 +539,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
-            if qa_dir.is_some() {
+            if qa_endpoint.is_some() {
                 if !qa_present {
                     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
                 }
@@ -562,7 +563,7 @@ pub fn run() {
                 lock(&app.state::<Audio>().log).push(Level::Warn, reason);
             }
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
-            if let Some(dir) = qa_dir {
+            if let Some((endpoint, listener)) = qa_endpoint {
                 if app.config().identifier == qa_driver::ROLL_BUNDLE_ID {
                     qa_driver::watch_roll(
                         app.handle(),
@@ -571,7 +572,7 @@ pub fn run() {
                         high_refresh,
                     )?;
                 }
-                qa_driver::start(app.handle().clone(), dir)?;
+                qa_driver::start(app.handle().clone(), endpoint, listener);
             }
             if high_refresh {
                 menu::set_high_refresh_checked(app.handle(), true);
