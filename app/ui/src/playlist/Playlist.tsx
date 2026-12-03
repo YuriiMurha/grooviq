@@ -811,11 +811,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
           maxWidth: Math.max(0, Math.min(clip.lengthTicks * view.tickWidth - 12, view.width)) }}>{clip.name}{clip.kind !== "pattern" ? ` · ${clip.kind}` : ""}</span>)}{sliceGuide && <div className="playlist-slice-guide" style={{ left: (sliceGuide.tick - view.scrollTick) * view.tickWidth, top: (sliceGuide.trackIndex - view.scrollTrack) * view.rowHeight + 18, height: Math.min(42, Math.max(1, view.rowHeight - 22)) }} />}</div>
       </div>
     </div></div>
+    <span className="visually-hidden" aria-live="polite" aria-atomic="true">{cursorStatus}</span>
     <div className="playlist-status">
       <span id="playlist-help">{tool === "draw"
         ? "Arrows move the cursor. Enter places or selects. Shift + Left/Right resizes. Delete removes. Esc exits."
         : "Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels."}</span>
-      <span className="visually-hidden" aria-live="polite" aria-atomic="true">{cursorStatus}</span>
       <span aria-live="polite">{selectedIds.length} selected</span>
       <span role="status">{status}</span>
       {state.media && <button type="button" disabled={state.cancelRequested} aria-label={state.media === "import" ? "Cancel audio import" : "Cancel audio relink"} onClick={event => {
