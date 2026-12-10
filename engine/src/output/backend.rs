@@ -616,7 +616,13 @@ impl State {
     }
 
     fn retry_due(&self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
-        self.retry.backoff.due(now)
+        let backoff = self
+            .retry
+            .failed_restore
+            .as_ref()
+            .and_then(|restore| restore.target_probe.as_ref())
+            .unwrap_or(&self.retry.backoff);
+        backoff.due(now)
             && !(self
                 .open
                 .as_ref()
@@ -671,32 +677,31 @@ impl State {
         let Some(mut failed) = self.retry.failed_restore.take() else {
             return false;
         };
-        let endpoint = devices.iter().find(|info| info.id == failed.info.id);
-        if endpoint.is_some() {
-            failed.target_probe = None;
-        }
+        let Some(endpoint) = devices.iter().find(|info| info.id == failed.info.id) else {
+            let refused = self.memory_refusal_applies(target);
+            if refused && self.reported.insert(failed.info.id.clone()) {
+                events.push(OutputEvent::OpenFailed {
+                    output: failed.info.clone(),
+                    error: "the restored output is unavailable".into(),
+                });
+            }
+            failed.target_probe.get_or_insert_with(|| {
+                let mut backoff = Backoff::default();
+                if refused {
+                    backoff.failed(now);
+                }
+                backoff
+            });
+            self.retry.failed_restore = Some(failed);
+            return false;
+        };
+        failed.target_probe = None;
         if !self.memory_refusal_applies(target) {
             // A changed target rate or mixer can make the requested device usable.
             // Retain the old route until that attempt resolves the new admission.
             self.retry.failed_restore = Some(failed);
             return false;
         }
-        let Some(endpoint) = endpoint else {
-            if self.reported.insert(failed.info.id.clone()) {
-                events.push(OutputEvent::OpenFailed {
-                    output: failed.info.clone(),
-                    error: "the restored output is unavailable".into(),
-                });
-            }
-            let probe = failed.target_probe.get_or_insert_with(|| {
-                let mut backoff = Backoff::default();
-                backoff.failed(now);
-                backoff
-            });
-            let waiting = !probe.due(now);
-            self.retry.failed_restore = Some(failed);
-            return waiting;
-        };
         if !self.retry.backoff.due(now) {
             self.retry.failed_restore = Some(failed);
             return true;
@@ -2012,8 +2017,10 @@ mod tests {
         assert!(
             matches!(&f.poll()[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.old)
         );
+        let held_restore = Instant::now() + STABLE;
         {
             let mut state = lock(&f.shared.state);
+            state.retry.backoff.not_before = Some(held_restore);
             let probe = state
                 .retry
                 .failed_restore
@@ -2028,6 +2035,7 @@ mod tests {
         f.assert_calls(&["old", "new", "old", "new"], 6);
         {
             let mut state = lock(&f.shared.state);
+            assert_eq!(state.retry.backoff.not_before, Some(held_restore));
             let probe = state
                 .retry
                 .failed_restore
