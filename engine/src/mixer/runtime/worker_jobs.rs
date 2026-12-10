@@ -664,6 +664,7 @@ impl MixerJobs {
             if missed == 0 {
                 continue;
             }
+            // Omitted blocks freeze effect state; no catch-up on the audio thread (#1090 ruling).
             for slot in span_mut(&mut kernel.inserts, node.inserts) {
                 slot.missed_input = slot.missed_input.saturating_add(missed);
             }
