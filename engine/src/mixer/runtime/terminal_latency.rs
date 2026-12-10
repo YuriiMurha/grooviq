@@ -354,11 +354,34 @@ impl MainFeedFade {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::mixer) struct KeyedLatency {
+    program: MixerTrackId,
+    comp: InsertId,
+    lookahead: u64,
+}
+
+impl KeyedLatency {
+    pub(in crate::mixer) fn new(program: MixerTrackId, comp: InsertId, rate: f32) -> Option<Self> {
+        let lookahead = u64::from(grooviq_dsp::max_latency_frames("limiter", rate)?);
+        (lookahead != 0).then_some(Self {
+            program,
+            comp,
+            lookahead,
+        })
+    }
+}
+
+enum CompensatedScope {
+    StageTransport,
+    FixedMaster { suffix_len: usize },
+    Keyed(KeyedLatency),
+}
+
 pub(in crate::mixer) struct CompensatedFade {
     site: RemovalSite,
     adding: bool,
-    // Zero selects the stage-transport fade. The exact bind compares the ordered slots.
-    fixed_master_suffix_len: usize,
+    scope: CompensatedScope,
     duration: u64,
     pub(in crate::mixer) incoming: Option<MainFeedFade>,
 }
@@ -370,10 +393,30 @@ impl CompensatedFade {
         fixed_master_suffix_len: usize,
         rate: f32,
     ) -> Self {
+        let scope = if fixed_master_suffix_len == 0 {
+            CompensatedScope::StageTransport
+        } else {
+            CompensatedScope::FixedMaster {
+                suffix_len: fixed_master_suffix_len,
+            }
+        };
+        Self::with_scope(site, adding, scope, rate)
+    }
+
+    pub(in crate::mixer) fn keyed(
+        site: RemovalSite,
+        adding: bool,
+        keyed: KeyedLatency,
+        rate: f32,
+    ) -> Self {
+        Self::with_scope(site, adding, CompensatedScope::Keyed(keyed), rate)
+    }
+
+    fn with_scope(site: RemovalSite, adding: bool, scope: CompensatedScope, rate: f32) -> Self {
         Self {
             site,
             adding,
-            fixed_master_suffix_len,
+            scope,
             duration: u64::from(ramp_len(rate)),
             incoming: None,
         }
@@ -386,31 +429,110 @@ impl CompensatedFade {
         survivors: &[InsertId],
         at: u64,
     ) -> Option<(MainFeedFade, u64)> {
-        let next = new.compensated_main(self.site, self.adding, self.fixed_master_suffix_len)?;
-        let prior = old.compensated_main(self.site, !self.adding, self.fixed_master_suffix_len)?;
-        let fixed_master = self.fixed_master_suffix_len != 0;
+        let (feed, gather) = match self.scope {
+            CompensatedScope::StageTransport => self.bind_unkeyed(new, old, survivors, 0)?,
+            CompensatedScope::FixedMaster { suffix_len } => {
+                self.bind_unkeyed(new, old, survivors, suffix_len)?
+            }
+            CompensatedScope::Keyed(keyed) => {
+                let next = new.keyed_main(self.site, self.adding, keyed)?;
+                let prior = old.keyed_main(self.site, !self.adding, keyed)?;
+                if next.feed != prior.feed
+                    || next.gather != prior.gather
+                    || !self.matching_topology(new, old, survivors, |_, _, _, _| true)
+                    || !new
+                        .delays
+                        .same_histories_except(&old.delays, next.delays(), prior.delays())
+                    || !old.delays.silent_history(prior.key_main)
+                {
+                    return None;
+                }
+                (Some(next.feed), next.gather)
+            }
+        };
+        let install =
+            at.saturating_add(self.duration.div_ceil(crate::BLOCK as u64) * crate::BLOCK as u64);
+        Some((
+            MainFeedFade {
+                feed,
+                first: install - self.duration,
+                duration: self.duration,
+                gather,
+                incoming: false,
+            },
+            install,
+        ))
+    }
+
+    fn bind_unkeyed(
+        &self,
+        new: &PreparedMixer,
+        old: &PreparedMixer,
+        survivors: &[InsertId],
+        suffix_len: usize,
+    ) -> Option<(Option<usize>, u64)> {
+        let next = new.compensated_main(self.site, self.adding, suffix_len)?;
+        let prior = old.compensated_main(self.site, !self.adding, suffix_len)?;
+        let fixed_master = suffix_len != 0;
         let gather_moves = next.gather != prior.gather;
         if next.feed != prior.feed
             || (gather_moves && fixed_master)
             || (!fixed_master
                 && !new.edit_suffix_follows_stage_transport(self.site, self.adding)
                 && !(gather_moves && new.master_follows_stage_transport()))
-            || new.track_nodes != old.track_nodes
-            || new.sources != old.sources
-            || new.gates.is_some() != old.gates.is_some()
-            || new.validate_transfer(old, survivors, true).is_err()
             || !new
                 .delays
                 .terminal_histories(&old.delays, next.gather, prior.gather)
+            || !self.matching_topology(new, old, survivors, |master, offset, a, b| {
+                let next_depth = new.delays.frames(a.delay) as u64;
+                let prior_depth = old.delays.frames(b.delay) as u64;
+                if !master {
+                    return next_depth == prior_depth;
+                }
+                // Compare the producer age before the added latency. A moving gather
+                // changes the end of every Master interval.
+                let edited = offset == next.feed;
+                let next_added = if edited { next.latency } else { 0 };
+                let prior_added = if edited { prior.latency } else { 0 };
+                next.gather
+                    .checked_sub(next_depth)
+                    .and_then(|age| age.checked_sub(next_added))
+                    .is_some_and(|age| {
+                        Some(age)
+                            == prior
+                                .gather
+                                .checked_sub(prior_depth)
+                                .and_then(|age| age.checked_sub(prior_added))
+                    })
+            })
         {
             return None;
         }
-        let edit = new.track_index(self.site.track)? as usize;
+        Some(((!gather_moves).then_some(next.feed), next.gather))
+    }
+
+    fn matching_topology(
+        &self,
+        new: &PreparedMixer,
+        old: &PreparedMixer,
+        survivors: &[InsertId],
+        feed_matches: impl Fn(bool, usize, &Feed, &Feed) -> bool,
+    ) -> bool {
+        if new.track_nodes != old.track_nodes
+            || new.sources != old.sources
+            || new.gates.is_some() != old.gates.is_some()
+            || new.validate_transfer(old, survivors, true).is_err()
+        {
+            return false;
+        }
+        let Some(edit) = new.track_index(self.site.track).map(|i| i as usize) else {
+            return false;
+        };
         let master = new.nodes.len() - 1;
         let (wet, dry) = if self.adding { (new, old) } else { (old, new) };
         let changed = wet.nodes[edit].inserts.0 as usize + self.site.offset;
         if dry.inserts.len() != survivors.len() || wet.inserts.len() != survivors.len() + 1 {
-            return None;
+            return false;
         }
         for (i, ((a, b), (w, d))) in new
             .nodes
@@ -433,7 +555,7 @@ impl CompensatedFade {
                     .zip(&b.fader)
                     .any(|(x, y)| x.target.to_bits() != y.target.to_bits())
             {
-                return None;
+                return false;
             }
             let feeds = span(&new.audible, a.audible);
             let previous = span(&old.audible, b.audible);
@@ -453,7 +575,7 @@ impl CompensatedFade {
                                 })
                     })
             {
-                return None;
+                return false;
             }
             for (offset, (a, b)) in feeds.iter().zip(previous).enumerate() {
                 let same_input = match (a.input, b.input) {
@@ -473,45 +595,12 @@ impl CompensatedFade {
                     ) => a == b && gain.to_bits() == before.to_bits(),
                     _ => false,
                 };
-                if !same_input {
-                    return None;
-                }
-                let next_depth = new.delays.frames(a.delay) as u64;
-                let prior_depth = old.delays.frames(b.delay) as u64;
-                if i == master {
-                    // Same canonical source and tap. Only the edited producer can change
-                    // its age, and every feed changes its output interval if gather moves.
-                    let edited = offset == next.feed;
-                    let next_added = if edited { next.latency } else { 0 };
-                    let prior_added = if edited { prior.latency } else { 0 };
-                    if next
-                        .gather
-                        .checked_sub(next_depth)?
-                        .checked_sub(next_added)?
-                        != prior
-                            .gather
-                            .checked_sub(prior_depth)?
-                            .checked_sub(prior_added)?
-                    {
-                        return None;
-                    }
-                } else if next_depth != prior_depth {
-                    return None;
+                if !same_input || !feed_matches(i == master, offset, a, b) {
+                    return false;
                 }
             }
         }
-        let install =
-            at.saturating_add(self.duration.div_ceil(crate::BLOCK as u64) * crate::BLOCK as u64);
-        Some((
-            MainFeedFade {
-                feed: (!gather_moves).then_some(next.feed),
-                first: install - self.duration,
-                duration: self.duration,
-                gather: next.gather,
-                incoming: false,
-            },
-            install,
-        ))
+        true
     }
 }
 
@@ -522,7 +611,172 @@ struct CompensatedMain {
     latency: u64,
 }
 
+struct KeyedMain {
+    gather: u64,
+    feed: usize,
+    key_main: DelayIndex,
+    program_main: DelayIndex,
+    stage: DelayIndex,
+}
+
+impl KeyedMain {
+    fn delays(&self) -> [DelayIndex; 3] {
+        [self.key_main, self.program_main, self.stage]
+    }
+}
+
+fn settled_zero(gain: &FaderGain) -> bool {
+    gain.remaining == 0 && gain.current == 0.0 && gain.target == 0.0
+}
+
 impl PreparedMixer {
+    pub(in crate::mixer) fn supports_keyed_latency(
+        &self,
+        site: RemovalSite,
+        wet: bool,
+        keyed: KeyedLatency,
+    ) -> bool {
+        self.keyed_main(site, wet, keyed).is_some()
+    }
+
+    fn keyed_main(&self, site: RemovalSite, wet: bool, keyed: KeyedLatency) -> Option<KeyedMain> {
+        if self.max_frames != crate::BLOCK || self.gates.as_ref().is_some_and(Gates::active) {
+            return None;
+        }
+        let key = self.track_index(site.track)? as usize;
+        let program = self.track_index(keyed.program)? as usize;
+        let master = self.nodes.len().checked_sub(1)?;
+        let gather = self.master_latency?;
+        // Bound both the hold and the one-time scan of the old key Main ring.
+        // The supported geometry has a fixed anchor no longer than two Limiters.
+        if key >= program
+            || program >= master
+            || site.offset != 0
+            || self.nodes[master].inserts.0 != self.nodes[master].inserts.1
+            || gather <= keyed.lookahead
+            || gather > 2 * keyed.lookahead
+        {
+            return None;
+        }
+
+        let key_node = self.nodes[key];
+        let program_node = self.nodes[program];
+        if !key_node.fader.iter().all(settled_zero)
+            || [key_node, program_node].iter().any(|node| {
+                span(&self.audible, node.audible).iter().any(|feed| {
+                    feed.delay.is_some() || !matches!(feed.input, FeedInput::Source { .. })
+                })
+            })
+        {
+            return None;
+        }
+        let stage_age = if wet {
+            let [limiter] = span(&self.inserts, key_node.inserts) else {
+                return None;
+            };
+            if !self.settled_wet_slot(key_node.inserts.0, limiter, site.insert, "limiter")
+                || limiter.delay.is_some()
+                || limiter.stage_arrival.is_some()
+                || u64::from(limiter.latency) != keyed.lookahead
+            {
+                return None;
+            }
+            u64::from(limiter.latency)
+        } else {
+            if key_node.inserts.0 != key_node.inserts.1 {
+                return None;
+            }
+            0
+        };
+        let [comp] = span(&self.inserts, program_node.inserts) else {
+            return None;
+        };
+        if !self.settled_wet_slot(program_node.inserts.0, comp, keyed.comp, "comp")
+            || comp.latency != 0
+            || comp.stage_arrival.is_some()
+            || !self.delays.matches_interval(
+                comp.delay,
+                PdcPoint::Stage {
+                    track: keyed.program,
+                    insert: keyed.comp,
+                },
+                None,
+                0,
+                stage_age,
+            )
+        {
+            return None;
+        }
+
+        let pre = |node| (4 * node * self.max_frames) as u32;
+        let post = |node| pre(node) + (2 * self.max_frames) as u32;
+        let [detector] = self.detector.as_slice() else {
+            return None;
+        };
+        if comp.detector != (0, 1)
+            || detector.delay.is_some()
+            || !matches!(detector.input, FeedInput::Tap { at, gain } if at == pre(key) && gain == 1.0)
+        {
+            return None;
+        }
+
+        let mut key_feed = None;
+        let mut program_feed = None;
+        let mut fixed = false;
+        for (destination, node) in self.nodes.iter().enumerate() {
+            for (offset, feed) in span(&self.audible, node.audible).iter().enumerate() {
+                let FeedInput::Tap { at, gain } = feed.input else {
+                    continue;
+                };
+                let (from, selected) = if at == post(key) {
+                    (site.track, &mut key_feed)
+                } else if at == post(program) {
+                    (keyed.program, &mut program_feed)
+                } else if at == pre(key) || at == pre(program) {
+                    return None;
+                } else {
+                    fixed |= destination == master && feed.delay.is_none();
+                    continue;
+                };
+                if destination != master
+                    || gain != 1.0
+                    || selected.replace((offset, feed.delay)).is_some()
+                    || !self.delays.matches_interval(
+                        feed.delay,
+                        PdcPoint::Audible {
+                            track: MASTER,
+                            input: InputId::Main(from),
+                        },
+                        Some((from, Tap::PostFader)),
+                        stage_age,
+                        gather,
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+        let (_, key_main) = key_feed?;
+        let (feed, program_main) = program_feed?;
+        fixed.then_some(KeyedMain {
+            gather,
+            feed,
+            key_main,
+            program_main,
+            stage: comp.delay,
+        })
+    }
+
+    fn settled_wet_slot(&self, index: u32, slot: &InsertSlot, id: InsertId, kind: &str) -> bool {
+        slot.id == id
+            && super::super::live::insert_kinds().get(slot.identity.kind as usize) == Some(&kind)
+            && self
+                .bypass
+                .binary_search_by_key(&(index as usize), |bypass| bypass.slot)
+                .ok()
+                .is_none_or(|i| settled_zero(&self.bypass[i].blend))
+    }
+
     pub(in crate::mixer) fn supports_fixed_master_fade(
         &self,
         site: RemovalSite,

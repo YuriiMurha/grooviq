@@ -11,7 +11,7 @@ use super::compile::{ROUTING_BYTES_PER_ITEM, admit};
 use super::controls::{GATE_TABLE_BYTES, ROLE_BYTES};
 use super::memory::{MixerMemory, Reservation};
 pub(crate) use super::runtime::terminal_latency::MainFeedFade;
-use super::runtime::terminal_latency::{CompensatedFade, TerminalFade};
+use super::runtime::terminal_latency::{CompensatedFade, KeyedLatency, TerminalFade};
 use super::runtime::worker_jobs::{KernelSlot, LiveStaged};
 pub(crate) use super::runtime::worker_jobs::{LiveWorkerPool, LiveWorkerRunner, WorkerRender};
 use super::runtime::{
@@ -505,14 +505,28 @@ impl MixInstall {
                 return Ok(());
             };
             (TransitionKind::Reroute(route), charge)
-        } else if let Some((site, adding, suffix)) = latency
+        } else if let Some((site, adding, suffix, keyed)) = latency
             && let Some(live) = &self.live
         {
             if adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0 {
                 return Ok(());
             }
             let suffix_len = suffix.len();
-            if !suffix.is_empty()
+            if let Some((program, comp)) = keyed {
+                let Some(keyed) = KeyedLatency::new(program, comp, rate) else {
+                    return Ok(());
+                };
+                if !live.kernel.supports_keyed_latency(site, adding, keyed) {
+                    return Ok(());
+                }
+                let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
+                (
+                    TransitionKind::CompensatedMain(CompensatedFade::keyed(
+                        site, adding, keyed, rate,
+                    )),
+                    charge,
+                )
+            } else if !suffix.is_empty()
                 && let Some(wet) = (if adding { new } else { old }).routed()
                 && wet.mixer.sends.is_empty()
                 && wet
@@ -579,11 +593,18 @@ fn reserve_transition(
     })
 }
 
+type LatencyEdit<'a> = (
+    RemovalSite,
+    bool,
+    &'a [super::Insert],
+    Option<(MixerTrackId, InsertId)>,
+);
+
 fn insert_latency_site<'a>(
     old: &'a MixSetup,
     new: &'a MixSetup,
     changes: &MixChanges,
-) -> Option<(RemovalSite, bool, &'a [super::Insert])> {
+) -> Option<LatencyEdit<'a>> {
     let adding = new.routed()?.devices.len() > old.routed()?.devices.len();
     let (wet, dry) = if adding { (new, old) } else { (old, new) };
     let (a, b, controls) = match (wet, dry) {
@@ -619,8 +640,7 @@ fn insert_latency_site<'a>(
             .iter()
             .zip(&b.mixer.sends)
             .any(|(a, b)| a.gain.to_bits() != b.gain.to_bits())
-        || !a.mixer.sidechains.is_empty()
-        || !b.mixer.sidechains.is_empty()
+        || a.mixer.sidechains != b.mixer.sidechains
         || a.mixer.tracks.len() != b.mixer.tracks.len()
     {
         return None;
@@ -668,7 +688,56 @@ fn insert_latency_site<'a>(
     {
         return None;
     }
-    Some((site, adding, suffix))
+    let keyed = if a.mixer.sidechains.is_empty() {
+        None
+    } else {
+        if controls.is_some_and(|(wet, _)| {
+            wet.bypass
+                .iter()
+                .any(|target| target.insert == site.insert && target.bypassed)
+        }) {
+            return None;
+        }
+        Some(keyed_latency_site(a, site, suffix)?)
+    };
+    Some((site, adding, suffix, keyed))
+}
+
+fn keyed_latency_site(
+    wet: &RoutedMix,
+    site: RemovalSite,
+    suffix: &[super::Insert],
+) -> Option<(MixerTrackId, InsertId)> {
+    let [sidechain] = wet.mixer.sidechains.as_slice() else {
+        return None;
+    };
+    if sidechain.from != site.track
+        || sidechain.tap != Tap::PreFader
+        || site.offset != 0
+        || !suffix.is_empty()
+        || !wet.mixer.sends.is_empty()
+        || !wet
+            .devices
+            .iter()
+            .any(|d| d.insert == site.insert && d.kind == "limiter")
+    {
+        return None;
+    }
+    let comp = sidechain.to;
+    let external = grooviq_dsp::comp::PARAM_IDS
+        .iter()
+        .position(|&id| id == "external_sidechain")?;
+    if !wet.devices.iter().any(|d| {
+        d.insert == comp && d.kind == "comp" && d.params.get(external).is_some_and(|&v| v >= 0.5)
+    }) {
+        return None;
+    }
+    let program = wet.mixer.tracks.iter().find(|t| {
+        t.id != site.track
+            && t.output == Some(MASTER)
+            && matches!(t.inserts.as_slice(), [slot] if slot.id == comp)
+    })?;
+    Some((program.id, comp))
 }
 
 fn removal_site(old: &MixSetup, new: &MixSetup, changes: &MixChanges) -> Option<RemovalSite> {
