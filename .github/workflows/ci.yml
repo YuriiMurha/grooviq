@@ -261,6 +261,9 @@ jobs:
       - name: QA roll runner tests
         working-directory: .
         run: make test-qa-roll
+      - name: Quiet-host guard fixture tests
+        working-directory: .
+        run: make test-quiet-host
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck

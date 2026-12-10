@@ -38,7 +38,8 @@ NODE_RUNNER = re.compile(
     r"(?P<vitest>vitest)/(?:vitest\.mjs|dist/cli\.js)|"
     r"(?P<cypress>cypress)/bin/cypress)(?=\s|$)"
 )
-PYTHON = re.compile(r"python(?:[0-9.]+)?$")
+# macOS framework Python reports its executable as "Python" in ps.
+PYTHON = re.compile(r"python(?:[0-9.]+)?$", re.I)
 PYTHON_BENCH = re.compile(
     rf"^(?:-[BEIsSu]+\s+)*{PATH_PREFIX}"
     r"(?:quiet_host|qa-roll-check|capture-instruction-profiles)\.py(?:\s|$)"

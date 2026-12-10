@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import quiet_host
 
@@ -37,15 +38,20 @@ class ProcessTests(unittest.TestCase):
   30   1 S node /work/elsewhere/scripts/grid-budget.mjs
   31   1 S python3 -B /work/elsewhere/scripts/qa-roll-check.py
   32   1 S /work/elsewhere/custom-cache/release/deps/future-bench-0123456789abcdef --bench
+  33   1 S /opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python -B /work/other lane/scripts/quiet_host.py --snapshot t -- x
+  34   1 S /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -B /work/elsewhere/scripts/qa-roll-check.py
+  35   1 S /opt/homebrew/bin/Python3 -B /work/other lane/scripts/capture-instruction-profiles.py
+  36   1 S /usr/bin/gungraun-runner
+  37   1 S /opt/homebrew/bin/hyperfine --warmup 3
 """, 100)
-        self.assertEqual([process.pid for process in found], list(range(10, 33)))
+        self.assertEqual([process.pid for process in found], list(range(10, 38)))
 
     def test_only_active_relevant_processes_outside_own_ancestry_count(self):
         found = quiet_host.relevant_processes("""
   10   2 S python3 -B scripts/quiet_host.py --snapshot trace -- custom-runner
    2   3 S make bench-song
    3   1 S cargo run -p unrelated-parent
-   4   1 Z [rustc] <defunct>
+   4   1 Z /usr/bin/cargo build
    5   1 S /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-pipe
    6   1 S /usr/lib/chromium/chromium https://playwright.dev/
    7   1 S node /work/elsewhere/editor.js README-playwright.md
@@ -218,6 +224,19 @@ exit 19
         self.assertEqual(result.returncode, 143, result.stderr)
         end = json.loads(snapshot.read_text().splitlines()[1])
         self.assertEqual(end["child_status"], 143)
+
+    def test_interrupted_child_still_gets_an_end_record(self):
+        snapshot = self.root / "host.jsonl"
+        with (
+            patch.object(quiet_host, "observe", side_effect=[
+                {"phase": "start", "load_1m": 3, "processes": []},
+                {"phase": "end", "load_1m": 5, "processes": []},
+            ]),
+            patch.object(quiet_host.subprocess, "run", side_effect=KeyboardInterrupt),
+        ):
+            self.assertEqual(quiet_host.run_guarded(["true"], snapshot, 4), 130)
+        start, end = [json.loads(line) for line in snapshot.read_text().splitlines()]
+        self.assertEqual((start["phase"], end["phase"], end["child_status"]), ("start", "end", 130))
 
     def test_all_bench_recipes_admit_once_and_store_expected_sidecars(self):
         report = self.root / "roll results/report.json"
