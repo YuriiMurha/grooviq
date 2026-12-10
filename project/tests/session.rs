@@ -2475,6 +2475,43 @@ fn redo_instrument_add_does_not_record_an_old_incarnations_queued_or_held_notes(
     channel_history_does_not_record_stale_presses(true);
 }
 
+#[test]
+fn instrument_add_splits_history_within_one_recording_take() {
+    use grooviq_project::arrangement_edit::HistoryEffect;
+
+    let (mut session, controller, mut processor) = rig();
+    let now = Instant::now();
+    let first = add_synth(&mut session, "Init");
+    session.set_recording(true).unwrap();
+    session.collect_recorded(&start_take(&controller, &mut processor), now);
+    let mut record = |session: &mut Session, channel, key| {
+        let press = session.live_note_on(channel, key, 0.7).unwrap();
+        render(&mut processor, 2);
+        session.live_note_off(channel, key, press).unwrap();
+        render(&mut processor, 2);
+        let mut events = Vec::new();
+        controller.lock().unwrap().take_recorded(&mut events);
+        assert!(session.collect_recorded(&events, now).revision.is_some());
+    };
+    record(&mut session, first, 60);
+    let added = add_synth(&mut session, "Init");
+    record(&mut session, added, 67);
+    let undo = |session: &mut Session| {
+        let stamp = session.arrangement_view();
+        session
+            .step_project_history(stamp.generation, stamp.revision, true, now)
+            .unwrap()
+            .effect
+    };
+    assert!(matches!(undo(&mut session), HistoryEffect::Notes { .. }));
+    assert_eq!(session.project().patterns[0].notes.len(), 1);
+    assert_eq!(session.project().patterns[0].notes[0].channel, first);
+    assert!(matches!(undo(&mut session), HistoryEffect::Arrangement));
+    assert_eq!(session.project().channels.len(), 1);
+    assert!(matches!(undo(&mut session), HistoryEffect::Notes { .. }));
+    assert!(session.project().patterns[0].notes.is_empty());
+}
+
 fn channel_history_does_not_record_stale_presses(undo_add: bool) {
     let (mut session, controller, mut processor) = rig();
     let synth = add_synth(&mut session, "Init");

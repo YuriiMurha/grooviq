@@ -604,6 +604,27 @@ impl Histories {
         self.arrangement.redo.clear();
         self.trim.redo.clear();
     }
+    fn discard_redo_from(&mut self, order: u64) -> Result<(), String> {
+        if self
+            .arrangement
+            .redo
+            .iter()
+            .map(|step| step.order)
+            .chain(self.trim.redo.iter().map(|step| step.order))
+            .any(|step| step >= order && self.protected.contains(&step))
+        {
+            return Err("A protected redo step depends on an evicted instrument addition".into());
+        }
+        self.current.discard_redo_from(order, &self.protected)?;
+        for history in self.patterns.values_mut() {
+            history.discard_redo_from(order, &self.protected)?;
+        }
+        self.arrangement.redo.retain(|step| step.order < order);
+        self.arrangement.redo.shrink_to_fit();
+        self.trim.redo.retain(|step| step.order < order);
+        self.trim.redo.shrink_to_fit();
+        Ok(())
+    }
     pub fn usage(&self) -> (usize, usize, usize) {
         Self::usage_of(
             &self.current,
@@ -712,6 +733,15 @@ impl Histories {
                 )
                 .min_by_key(|(o, _)| *o);
             match oldest {
+                Some((order, None))
+                    if self.arrangement.redo.iter().any(|step| {
+                        step.order == order
+                            && matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                    }) =>
+                {
+                    // Everything later on the redo branch was authored with this instrument live.
+                    self.discard_redo_from(order)?;
+                }
                 Some((order, None)) => {
                     self.trim.undo.retain(|c| c.order != order);
                     self.trim.redo.retain(|c| c.order != order);

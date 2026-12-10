@@ -439,14 +439,7 @@ fn history(session: &mut Session, undo: bool) -> grooviq_project::arrangement_ed
         .effect
 }
 
-fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
-    use grooviq_project::{arrangement_edit::HistoryEffect, session::Edit};
-
-    let (c, mut processor) = engine::engine(engine::EngineConfig {
-        sample_rate: 48_000.0,
-    });
-    let mut session = Session::new(Arc::new(Mutex::new(c)));
-    let now = Instant::now();
+fn project_at_channel_capacity() -> Project {
     let mut project = Project::new();
     let cap = engine::MAX_CHANNELS;
     for id in 1..=cap as u32 {
@@ -458,8 +451,20 @@ fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
         );
     }
     project.next_id = cap as u32 + 1;
+    project
+}
+
+fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
+    use grooviq_project::{arrangement_edit::HistoryEffect, session::Edit};
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let cap = engine::MAX_CHANNELS;
     let loaded = Loaded {
-        project,
+        project: project_at_channel_capacity(),
         samples: HashMap::new(),
         warnings: Vec::new(),
     };
@@ -580,6 +585,312 @@ fn sampler_add_at_channel_capacity_undoes_before_the_removal() {
 #[test]
 fn synth_add_at_channel_capacity_undoes_before_the_removal() {
     instrument_add_history_at_channel_capacity(false);
+}
+
+#[test]
+fn instrument_add_at_capacity_round_trips_automation_after_pattern_pruning() {
+    use grooviq_project::{
+        AutomationPoint, AutomationTarget, Pattern, SegmentMode, pattern_edit::PatternEdit,
+        session::Edit,
+    };
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let mut project = project_at_channel_capacity();
+    let spare = project.take_id().unwrap();
+    project.patterns.push(Pattern::new(spare, "Spare"));
+    let original = project.channels.clone();
+    session
+        .open(
+            "full.grooviq".as_ref(),
+            Loaded {
+                project,
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let mut drain = || processor.process(&mut [0.0; 1024], 2);
+    drain();
+
+    session
+        .apply(
+            Edit::RemoveChannel {
+                channel: original[19].id,
+            },
+            now,
+        )
+        .unwrap();
+    drain();
+    session.add_synth_channel("Init", now).unwrap();
+    drain();
+    let added = session.project().channels.last().unwrap().id;
+    let track = arrangement(
+        &mut session,
+        vec![ArrangementEdit::CreateTrack {
+            name: "Automation".into(),
+            color: 2,
+        }],
+    )
+    .created_ids[0];
+    let points = vec![AutomationPoint {
+        tick: 40,
+        value: -0.5,
+        mode: SegmentMode::Hold,
+    }]
+    .into();
+    arrangement(
+        &mut session,
+        vec![ArrangementEdit::CreateClip {
+            track,
+            name: "Moving pan".into(),
+            start_tick: 240,
+            muted: false,
+            content: ClipContent::Automation {
+                target: AutomationTarget::ChannelPan { channel: added },
+                priority: 0,
+                offset_tick: 20,
+                length_ticks: 240,
+                points,
+            },
+        }],
+    );
+    let pattern_clip = arrangement(
+        &mut session,
+        vec![ArrangementEdit::CreateClip {
+            track,
+            name: "Temporary pattern".into(),
+            start_tick: 0,
+            muted: false,
+            content: ClipContent::Pattern {
+                pattern: spare,
+                offset_tick: 0,
+                length_ticks: 960,
+            },
+        }],
+    )
+    .created_ids[0];
+    arrangement(
+        &mut session,
+        vec![ArrangementEdit::DeleteClip { clip: pattern_clip }],
+    );
+    let patterns = session.patterns();
+    session
+        .edit_patterns(
+            patterns.generation,
+            patterns.revision,
+            PatternEdit::Delete { pattern: spare },
+            now,
+        )
+        .unwrap();
+    drain();
+    let authored = session.project().clone();
+    assert_eq!(authored.arrangement.clips.len(), 1);
+    assert_eq!(session.history_usage().0, 2);
+    assert!(
+        session
+            .apply(Edit::RemoveChannel { channel: added }, now)
+            .is_err()
+    );
+
+    history(&mut session, true);
+    drain();
+    assert!(session.project().arrangement.clips.is_empty());
+    assert_eq!(
+        session.project().arrangement.tracks,
+        authored.arrangement.tracks
+    );
+    history(&mut session, true);
+    drain();
+    assert_eq!(session.project().channels, original);
+    history(&mut session, false);
+    drain();
+    history(&mut session, false);
+    assert_eq!(session.project(), &authored);
+    let points = |clip: &Clip| match &clip.content {
+        ClipContent::Automation { points, .. } => points.clone(),
+        _ => panic!("expected authored automation"),
+    };
+    assert!(
+        points(&session.project().arrangement.clips[0])
+            .shares_allocation(&points(&authored.arrangement.clips[0]))
+    );
+}
+
+#[test]
+fn evicting_undone_instrument_add_discards_dependent_inactive_note_redo() {
+    use grooviq_project::{
+        HistoryLimits, arrangement_edit::HistoryEffect, pattern_edit::PatternEdit, session::Edit,
+    };
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let mut project = Project::new();
+    let other = project.take_id().unwrap();
+    project
+        .patterns
+        .push(grooviq_project::Pattern::new(other, "Other"));
+    session
+        .open(
+            "patterns.grooviq".as_ref(),
+            Loaded {
+                project,
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let mut drain = || processor.process(&mut [0.0; 1024], 2);
+    drain();
+    let select = |session: &mut Session, pattern| {
+        let view = session.patterns();
+        session
+            .edit_patterns(
+                view.generation,
+                view.revision,
+                PatternEdit::Select { pattern },
+                now,
+            )
+            .unwrap();
+    };
+    session.add_synth_channel("Init", now).unwrap();
+    session.add_synth_channel("Reese", now).unwrap();
+    let channel = session.project().channels[1].id;
+    select(&mut session, other);
+    session
+        .apply(Edit::ToggleStep { channel, step: 0 }, now)
+        .unwrap();
+    select(&mut session, 0);
+    drain();
+
+    assert!(
+        matches!(history(&mut session, true), HistoryEffect::Notes { pattern } if pattern == other)
+    );
+    history(&mut session, true);
+    drain();
+    assert!(session.view().project_can_redo);
+    session.set_history_limits(HistoryLimits {
+        bytes: session.history_usage().2,
+        ..HistoryLimits::default()
+    });
+    history(&mut session, true);
+    drain();
+    assert!(session.project().channels.is_empty());
+    assert_eq!(session.history_usage().0, 1);
+    assert!(matches!(
+        history(&mut session, false),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().channels.len(), 1);
+    assert!(!session.view().project_can_redo);
+    assert!(matches!(history(&mut session, false), HistoryEffect::Empty));
+}
+
+#[test]
+fn step_edit_expires_trim_redo_for_an_undone_instrument_add() {
+    note_branch_expires_added_instrument_trim(false);
+}
+
+#[test]
+fn recording_expires_trim_redo_for_an_undone_instrument_add() {
+    note_branch_expires_added_instrument_trim(true);
+}
+
+fn note_branch_expires_added_instrument_trim(record: bool) {
+    use grooviq_project::{arrangement_edit::HistoryEffect, session::Edit};
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(c));
+    let mut session = Session::new(controller.clone());
+    let now = Instant::now();
+    session.add_synth_channel("Init", now).unwrap();
+    let kept = session.project().channels[0].id;
+    let fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&fixture);
+    session
+        .add_channel(
+            "generated.wav".as_ref(),
+            fixture.samples[&4].clone(),
+            decoded.samples[&4].clone(),
+            now,
+        )
+        .unwrap();
+    let sample = session.project().channels[1].id;
+    session
+        .apply(
+            Edit::SetSamplerParam {
+                channel: sample,
+                param: "start".into(),
+                value: 0.25,
+            },
+            now,
+        )
+        .unwrap();
+    let trim = session.sampler_trim_view(sample).unwrap();
+    assert!(
+        session
+            .sampler_trim_reset(sample, &trim.stamp, now)
+            .unwrap()
+            .changed
+    );
+    let mut drain = || processor.process(&mut [0.0; 1024], 2);
+    drain();
+    assert!(
+        matches!(history(&mut session, true), HistoryEffect::SamplerTrim { channel } if channel == sample)
+    );
+    history(&mut session, true);
+    drain();
+    assert_eq!(session.project().channels.len(), 1);
+    assert!(session.view().project_can_redo);
+
+    if record {
+        let mark = controller.lock().unwrap().record_mark();
+        let id = engine::NoteId::live();
+        let note = |on, tick: u32| engine::RecordEvent::Note {
+            channel: engine::ChannelId(kept),
+            key: 60,
+            velocity: 0.8,
+            on,
+            tick: u64::from(tick),
+            position: tick,
+            take: 1,
+            id,
+        };
+        let result = session.collect_recorded(
+            &[
+                engine::RecordEvent::Mark { id: mark },
+                note(true, 0),
+                note(false, 240),
+            ],
+            now,
+        );
+        assert!(result.revision.is_some());
+    } else {
+        session
+            .apply(
+                Edit::ToggleStep {
+                    channel: kept,
+                    step: 0,
+                },
+                now,
+            )
+            .unwrap();
+    }
+    assert_eq!(session.project().patterns[0].notes.len(), 1);
+    assert!(!session.view().project_can_redo);
+    let before = session.project().clone();
+    assert!(matches!(history(&mut session, false), HistoryEffect::Empty));
+    assert_eq!(session.project(), &before);
 }
 
 #[test]

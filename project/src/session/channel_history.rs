@@ -11,6 +11,7 @@ impl Session {
     ) -> Result<ProjectView, SessionError> {
         let order = crate::undo::next_order();
         let mut histories = self.staged_histories();
+        // Later notes in the same take need their own step after the instrument exists.
         histories.clear_redo();
         histories.protected.insert(order);
         histories.arrangement.undo.push(Change {
@@ -63,6 +64,21 @@ impl Session {
                 snapshot
                     .restore(&mut candidate)
                     .map_err(SessionError::InvalidValue)?;
+                if change.clips.iter().any(|delta| {
+                    delta.after.as_ref().is_some_and(|(_, clip)| {
+                        !candidate
+                            .arrangement
+                            .tracks
+                            .iter()
+                            .any(|track| track.id == clip.track)
+                    })
+                }) {
+                    return Err(SessionError::InvalidValue(
+                        "Restore the automation's Playlist track before restoring the channel."
+                            .into(),
+                    ));
+                }
+                change.apply(&mut candidate, false);
                 (candidate, change)
             }
             _ => unreachable!("channel history entry on the wrong stack"),
@@ -77,20 +93,43 @@ impl Session {
         undo_add: bool,
     ) -> Result<(Project, Change), SessionError> {
         let row = self.channel_index(channel)?;
-        // Persisted automation must remain valid even while Song mode is inactive.
-        if self.project.arrangement.clips.iter().any(|clip| {
+        let targets_channel = |clip: &crate::Clip| {
             matches!(&clip.content, crate::ClipContent::Automation { target, .. }
-                if match target {
-                    crate::AutomationTarget::ChannelVolume { channel: target }
-                    | crate::AutomationTarget::ChannelPan { channel: target }
-                    | crate::AutomationTarget::InstrumentParam { channel: target, .. } => *target == channel,
-                })
-        }) {
+            if match target {
+                crate::AutomationTarget::ChannelVolume { channel: target }
+                | crate::AutomationTarget::ChannelPan { channel: target }
+                | crate::AutomationTarget::InstrumentParam { channel: target, .. } => *target == channel,
+            })
+        };
+        // A regular removal still requires the user to clear the channel's automation.
+        if !undo_add && self.project.arrangement.clips.iter().any(targets_channel) {
             return Err(SessionError::InvalidValue(
                 "Remove this channel's automation clips before removing the channel.".into(),
             ));
         }
         let mut candidate = self.project.clone();
+        // Pattern pruning can leave an applied curve whose separate inverse was lost.
+        // Capture those clips with the added channel, retaining their immutable points.
+        let clips = if undo_add {
+            let clips = candidate
+                .arrangement
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| targets_channel(clip))
+                .map(|(row, clip)| crate::arrangement_history::Delta {
+                    before: None,
+                    after: Some((row, clip.clone())),
+                })
+                .collect();
+            candidate
+                .arrangement
+                .clips
+                .retain(|clip| !targets_channel(clip));
+            clips
+        } else {
+            Vec::new()
+        };
         let snapshot = Arc::new(
             ChannelSnapshot::take(&mut candidate, row).map_err(SessionError::InvalidValue)?,
         );
@@ -116,6 +155,7 @@ impl Session {
                 } else {
                     ChannelChange::Removed(snapshot)
                 }),
+                clips,
                 media,
                 order,
                 ..Change::default()
@@ -152,6 +192,7 @@ impl Session {
         if restoring && !undo {
             // Redo made the authored state live again. Capture it afresh on the next undo.
             change.channel = Some(ChannelChange::Added(channel));
+            change.clips = Vec::new();
             change.media = Vec::new();
         }
         histories.protected.insert(change.order);

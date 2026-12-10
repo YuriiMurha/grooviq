@@ -1250,7 +1250,16 @@ impl Session {
             };
             if let Some(id) = *target {
                 if id == self.project.current_pattern {
-                    self.step_history(undo, now).map_err(|e| e.to_string())?;
+                    if self
+                        .step_history(undo, now)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                    {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                 } else {
                     let h = self
                         .pattern_histories
@@ -1264,6 +1273,12 @@ impl Session {
                         .ok_or("Pattern removed")?;
                     let change =
                         if undo { h.next_undo() } else { h.next_redo() }.ok_or("History empty")?;
+                    if !self.history_note_channels_exist(change) {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                     change.apply(p, undo).map_err(|e| e.to_string())?;
                     p.steps = h.length_after(undo);
                     p.revision = p
@@ -2326,6 +2341,7 @@ impl Session {
         let new_steps = pattern.steps;
         let mut histories = self.staged_histories();
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
@@ -2472,18 +2488,25 @@ impl Session {
                 .iter()
                 .any(|step| matches!(step.channel, Some(ChannelChange::UndoneAdd(_))))
         {
-            let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
-            if !change.channels_exist(|channel| channels.contains(&channel)) {
-                return None;
-            }
+            return self.history_note_channels_exist(change).then_some(change);
         }
         Some(change)
+    }
+
+    fn history_note_channels_exist(&self, change: &NoteChange) -> bool {
+        let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
+        change.channels_exist(|channel| channels.contains(&channel))
     }
 
     fn step_history(&mut self, undo: bool, now: Instant) -> Result<Option<NotesAck>, SessionError> {
         let Some(change) = self.local_note_change(undo) else {
             return Ok(None);
         };
+        if !self.history_note_channels_exist(change) {
+            return Err(SessionError::InvalidValue(
+                "Restore the missing instrument before applying its note history.".into(),
+            ));
+        }
         let mut pattern = self.current().clone();
         change.apply(&mut pattern, undo)?;
         pattern.steps = self.history.length_after(undo);
@@ -3106,6 +3129,7 @@ impl Session {
         let mut histories = self.staged_histories();
         // A recording continuation preserves its open take; other domains' redo expires.
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }

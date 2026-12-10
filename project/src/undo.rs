@@ -228,8 +228,36 @@ impl NoteHistory {
         self.close();
     }
     pub(crate) fn clear_redo_preserving_takes(&mut self) {
-        self.notes -= self.redo.iter().map(|s| s.change.size()).sum::<usize>();
-        let gone: HashSet<_> = self.redo.drain(..).map(|s| s.id).collect();
+        self.retain_redo(|_| false);
+    }
+    pub(crate) fn discard_redo_from(
+        &mut self,
+        order: u64,
+        protected: &HashSet<u64>,
+    ) -> Result<(), String> {
+        if self
+            .redo
+            .iter()
+            .any(|step| step.order >= order && protected.contains(&step.order))
+        {
+            return Err("A protected redo step depends on an evicted instrument addition".into());
+        }
+        self.retain_redo(|step| step.order < order);
+        self.redo.shrink_to_fit();
+        self.log.shrink_to_fit();
+        Ok(())
+    }
+    fn retain_redo(&mut self, keep: impl Fn(&Step) -> bool) {
+        let mut gone = HashSet::new();
+        self.redo.retain(|step| {
+            if keep(step) {
+                true
+            } else {
+                self.notes -= step.change.size();
+                gone.insert(step.id);
+                false
+            }
+        });
         self.log
             .retain(|l| !matches!(l,Length::Grew{owner:Some(id),..} if gone.contains(id)));
         self.compact();
