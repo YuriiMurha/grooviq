@@ -234,6 +234,7 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
     let mix_revision = c.lock().unwrap().mix_revision();
     let start = session.mixer_view();
     let start_view = session.view();
+    let start_history = session.history_usage();
     let create = || {
         vec![
             Op::CreateTrack {
@@ -255,7 +256,7 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
             .is_err()
     );
     assert_eq!(session.mixer_view(), start);
-    assert_eq!(session.history_usage().0, 0);
+    assert_eq!(session.history_usage(), start_history);
     assert_eq!(session.view(), start_view);
     assert_eq!(c.lock().unwrap().mix_revision(), mix_revision);
     processor.process(&mut [0.0; 128], 2);

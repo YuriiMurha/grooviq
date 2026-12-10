@@ -2694,8 +2694,10 @@ fn time_signature_history_interleaves_with_notes_and_branches_over_project_redo(
     let (mut session, _, _) = rig();
     let now = Instant::now();
     let channel = add(&mut session, "kick", now);
+    let add_history = session.history_usage();
+    assert_eq!(add_history.0, 1);
     session.apply(Edit::SetTempo { bpm: 123.0 }, now).unwrap();
-    assert!(!session.view().project_can_undo);
+    assert_eq!(session.history_usage(), add_history);
     for edit in [
         Edit::ToggleStep { channel, step: 0 },
         Edit::SetTimeSignature { beats: 7, unit: 4 },
