@@ -3026,30 +3026,8 @@ mod tests {
         (MixSetup::Routed(dry), MixSetup::Routed(wet))
     }
 
-    fn record_during_compensated_edit(
-        fades: bool,
-        (on_after_edit, off_after_edit): (u64, u64),
-        on_offset: u64,
-        (initial_bpm, queued_bpm): (f32, Option<f32>),
-    ) -> Vec<crate::RecordEvent> {
-        use crate::mixer::{MixSetup, MixerTrackId, Source, SourceId, TrackGain};
-        use crate::{
-            ChannelId, ChannelMix, ChannelSetup, EngineConfig, EngineState, NoteId, SampleBuf,
-            engine_with,
-        };
-        use grooviq_dsp::sampler::{PARAM_IDS, SPEC};
-
-        const EDIT: u64 = 3200;
-        const FADE_INSTALL: u64 = 256;
-        const TEMPO_POST: u64 = 64;
-        const MASTER_LATENCY: u64 = 142;
-        let note = |on| Command::ChannelNote {
-            channel: ChannelId(1),
-            key: 60,
-            velocity: 1.0,
-            on,
-            id: NoteId(42),
-        };
+    fn recording_fade_mixes() -> (crate::mixer::RoutedMix, crate::mixer::RoutedMix) {
+        use crate::mixer::{MixSetup, MixerTrackId, Source, SourceId};
         let (MixSetup::Routed(mut old), MixSetup::Routed(mut new)) = compensated_duck_pair() else {
             unreachable!();
         };
@@ -3060,15 +3038,17 @@ mod tests {
                 destination: MixerTrackId(2),
             });
         }
-        if !fades {
-            // Explicit unity on the silent edited feed makes this an ordinary install,
-            // while keeping the same device graph, note routing and Master arrival.
-            new.gains.push(TrackGain {
-                track: MixerTrackId(1),
-                left: 1.0,
-                right: 1.0,
-            });
-        }
+        (old, new)
+    }
+
+    fn recording_fade_engine(
+        old: crate::mixer::RoutedMix,
+        bpm: f32,
+    ) -> (crate::Controller, AudioProcessor) {
+        use crate::mixer::MixSetup;
+        use crate::{EngineConfig, EngineState, engine_with};
+        use grooviq_dsp::sampler::{PARAM_IDS, SPEC};
+
         let mut params: Vec<_> = SPEC.iter().map(|(_, _, default)| *default).collect();
         for (id, value) in [("one_shot", 0.0), ("declick", 0.0), ("release", 1.0)] {
             params[PARAM_IDS.iter().position(|name| *name == id).unwrap()] = value;
@@ -3078,10 +3058,10 @@ mod tests {
             l: vec![0.125; 4096],
             r: vec![0.125; 4096],
         });
-        let (mut control, mut processor) = engine_with(
+        let (mut control, processor) = engine_with(
             EngineConfig { sample_rate: SR },
             EngineState {
-                bpm: initial_bpm,
+                bpm,
                 channels: vec![ChannelSetup::sampler(
                     ChannelId(1),
                     Some(sample),
@@ -3092,6 +3072,155 @@ mod tests {
                 ..EngineState::default()
             },
         );
+        control.send(Command::SetRecording { on: true }).unwrap();
+        control.send(Command::Play).unwrap();
+        (control, processor)
+    }
+
+    fn recording_fade_note(on: bool) -> Command {
+        Command::ChannelNote {
+            channel: ChannelId(1),
+            key: 60,
+            velocity: 1.0,
+            on,
+            id: NoteId(42),
+        }
+    }
+
+    fn render_recording_to(
+        processor: &mut AudioProcessor,
+        control: &mut crate::Controller,
+        frame: u64,
+    ) {
+        assert!(frame >= processor.clock && (frame - processor.clock).is_multiple_of(BLOCK as u64));
+        let mut audio = [0.0; BLOCK * 2];
+        while processor.clock < frame {
+            rtsan_standalone::realtime_enter();
+            processor.process(&mut audio, 2);
+            rtsan_standalone::realtime_exit();
+            control.free_trash();
+        }
+    }
+
+    #[test]
+    fn fade_records_late_off_at_playback_when_the_queue_stays_busy() {
+        use crate::mixer::MixSetup;
+
+        const EDIT: u64 = 3200;
+        let (old, new) = recording_fade_mixes();
+        let (mut control, mut processor) = recording_fade_engine(old, 120.0);
+        render_recording_to(&mut processor, &mut control, EDIT);
+        assert_eq!(control.set_mix(MixSetup::Routed(new)).unwrap(), 1);
+        render_recording_to(&mut processor, &mut control, EDIT + 128);
+        assert!(processor.graph.has_pending_main_fade());
+        control.send(recording_fade_note(true)).unwrap();
+        control
+            .send_at(EDIT + 384, Command::SetTempo { bpm: 120.0 })
+            .unwrap();
+        render_recording_to(&mut processor, &mut control, EDIT + 320);
+        assert_eq!(processor.graph.mix_revision(), 1);
+        assert!(!control.commands_drained());
+
+        control.send(recording_fade_note(false)).unwrap();
+        render_recording_to(&mut processor, &mut control, EDIT + 384);
+        // Keep the off waiting for a channel slot once the timed command is due.
+        for _ in 0..CHANNEL_EVENTS {
+            assert!(processor.graph.channel_note(
+                ChannelId(1),
+                NoteEvent {
+                    offset: 0,
+                    key: 60,
+                    velocity: 0.0,
+                    on: false,
+                    slide: false,
+                    id: 99,
+                }
+            ));
+        }
+        render_recording_to(&mut processor, &mut control, EDIT + 448);
+        let mut edges = Vec::new();
+        assert_eq!(control.take_recorded(&mut edges), 1);
+        assert!(!control.commands_drained());
+
+        render_recording_to(&mut processor, &mut control, EDIT + 512);
+        assert!(control.commands_drained());
+        assert_eq!(control.take_recorded(&mut edges), 1);
+        assert_recorded_pair(&edges, (133, 145));
+        assert_eq!(control.record_dropped(), 0);
+        assert_eq!(control.live().faults, 0);
+    }
+
+    #[test]
+    fn fade_records_with_a_fresh_hold_after_the_first_ticket_retires() {
+        use crate::mixer::MixSetup;
+
+        const EDIT: u64 = 3200;
+        const STEP: u64 = BLOCK as u64;
+        const SECOND_ARM: u64 = EDIT + 12 * STEP;
+        const SECOND_INSTALL: u64 = SECOND_ARM + 4 * STEP;
+        let (old, new) = recording_fade_mixes();
+        let (mut control, mut processor) = recording_fade_engine(old.clone(), 120.0);
+        render_recording_to(&mut processor, &mut control, EDIT);
+        assert_eq!(control.set_mix(MixSetup::Routed(new)).unwrap(), 1);
+        render_recording_to(&mut processor, &mut control, EDIT + 128);
+        assert!(processor.graph.has_pending_main_fade());
+        // Keep the FIFO occupied until after the first transition's ticket retires.
+        control
+            .send_at(SECOND_ARM, Command::SetTempo { bpm: 120.0 })
+            .unwrap();
+        render_recording_to(&mut processor, &mut control, SECOND_ARM - STEP);
+        assert_eq!(processor.graph.mix_revision(), 1);
+        assert!(processor.graph.transition_ticket().is_none());
+        assert!(!control.commands_drained());
+
+        assert_eq!(control.set_mix(MixSetup::Routed(old)).unwrap(), 2);
+        render_recording_to(&mut processor, &mut control, SECOND_ARM + STEP);
+        assert_eq!(processor.graph.mix_revision(), 1);
+        assert!(processor.graph.has_pending_main_fade());
+        control.send(recording_fade_note(true)).unwrap();
+        // Ordinary draining cannot reach the off before this timed command's block.
+        control
+            .send_at(SECOND_ARM + 3 * STEP, Command::SetTempo { bpm: 120.0 })
+            .unwrap();
+        render_recording_to(&mut processor, &mut control, SECOND_ARM + 2 * STEP);
+        control.send(recording_fade_note(false)).unwrap();
+        render_recording_to(&mut processor, &mut control, SECOND_INSTALL);
+        assert_eq!(processor.graph.mix_revision(), 1);
+        let mut edges = Vec::new();
+        assert_eq!(control.take_recorded(&mut edges), 0);
+
+        render_recording_to(&mut processor, &mut control, SECOND_INSTALL + STEP);
+        assert_eq!(processor.graph.mix_revision(), 2);
+        assert!(control.commands_drained());
+        assert_eq!(control.take_recorded(&mut edges), 2);
+        assert_recorded_pair(&edges, (161, 166));
+        assert_eq!(control.record_dropped(), 0);
+        assert_eq!(control.live().faults, 0);
+    }
+
+    fn record_during_compensated_edit(
+        fades: bool,
+        (on_after_edit, off_after_edit): (u64, u64),
+        on_offset: u64,
+        (initial_bpm, queued_bpm): (f32, Option<f32>),
+    ) -> Vec<crate::RecordEvent> {
+        use crate::mixer::{MixSetup, MixerTrackId, TrackGain};
+
+        const EDIT: u64 = 3200;
+        const FADE_INSTALL: u64 = 256;
+        const TEMPO_POST: u64 = 64;
+        const MASTER_LATENCY: u64 = 142;
+        let (old, mut new) = recording_fade_mixes();
+        if !fades {
+            // Explicit unity on the silent edited feed makes this an ordinary install,
+            // while keeping the same device graph, note routing and Master arrival.
+            new.gains.push(TrackGain {
+                track: MixerTrackId(1),
+                left: 1.0,
+                right: 1.0,
+            });
+        }
+        let (mut control, mut processor) = recording_fade_engine(old, initial_bpm);
         assert_eq!(processor.graph.mix_revision(), 0);
         assert_eq!(processor.live.output_latency_frames(), 0);
         let master_latency = |processor: &AudioProcessor| {
@@ -3101,8 +3230,6 @@ mod tests {
                 .and_then(|kernel| kernel.master_latency_frames())
         };
         assert_eq!(master_latency(&processor), Some(MASTER_LATENCY));
-        control.send(Command::SetRecording { on: true }).unwrap();
-        control.send(Command::Play).unwrap();
         let expected_install = if fades { FADE_INSTALL } else { 0 };
         let expected_on = on_after_edit.max(expected_install);
         let expected_off = off_after_edit.max(expected_install);
@@ -3126,9 +3253,11 @@ mod tests {
             if block == EDIT + on_after_edit {
                 assert_eq!(processor.graph.has_pending_main_fade(), fades);
                 if on_offset == 0 {
-                    control.send(note(true)).unwrap();
+                    control.send(recording_fade_note(true)).unwrap();
                 } else {
-                    control.send_at(block + on_offset, note(true)).unwrap();
+                    control
+                        .send_at(block + on_offset, recording_fade_note(true))
+                        .unwrap();
                 }
             }
             if block == EDIT + off_after_edit {
@@ -3136,7 +3265,7 @@ mod tests {
                     processor.graph.has_pending_main_fade(),
                     fades && off_after_edit <= FADE_INSTALL,
                 );
-                control.send(note(false)).unwrap();
+                control.send(recording_fade_note(false)).unwrap();
             }
             let mut audio = [0.0; BLOCK * 2];
             rtsan_standalone::realtime_enter();
