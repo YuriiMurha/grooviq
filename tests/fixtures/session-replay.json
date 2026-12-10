@@ -200,7 +200,7 @@
           },
           "patternRevision": 0,
           "projectCanRedo": false,
-          "projectCanUndo": false,
+          "projectCanUndo": true,
           "recording": false,
           "timeSignature": {
             "beats": 4,
@@ -310,7 +310,7 @@
         },
         "patternRevision": 0,
         "projectCanRedo": false,
-        "projectCanUndo": false,
+        "projectCanUndo": true,
         "recording": false,
         "timeSignature": {
           "beats": 4,
@@ -440,7 +440,7 @@
           },
           "patternRevision": 0,
           "projectCanRedo": false,
-          "projectCanUndo": false,
+          "projectCanUndo": true,
           "recording": false,
           "timeSignature": {
             "beats": 4,
@@ -550,7 +550,7 @@
         },
         "patternRevision": 0,
         "projectCanRedo": false,
-        "projectCanUndo": false,
+        "projectCanUndo": true,
         "recording": false,
         "timeSignature": {
           "beats": 4,
@@ -680,7 +680,7 @@
           },
           "patternRevision": 0,
           "projectCanRedo": false,
-          "projectCanUndo": false,
+          "projectCanUndo": true,
           "recording": false,
           "timeSignature": {
             "beats": 4,
@@ -790,7 +790,7 @@
         },
         "patternRevision": 0,
         "projectCanRedo": false,
-        "projectCanUndo": false,
+        "projectCanUndo": true,
         "recording": false,
         "timeSignature": {
           "beats": 4,
@@ -920,7 +920,7 @@
           },
           "patternRevision": 0,
           "projectCanRedo": false,
-          "projectCanUndo": false,
+          "projectCanUndo": true,
           "recording": false,
           "timeSignature": {
             "beats": 4,
@@ -1030,7 +1030,7 @@
         },
         "patternRevision": 0,
         "projectCanRedo": false,
-        "projectCanUndo": false,
+        "projectCanUndo": true,
         "recording": false,
         "timeSignature": {
           "beats": 4,
@@ -1145,7 +1145,7 @@
           },
           "patternRevision": 0,
           "projectCanRedo": false,
-          "projectCanUndo": false,
+          "projectCanUndo": true,
           "recording": false,
           "timeSignature": {
             "beats": 4,
@@ -1240,7 +1240,7 @@
         },
         "patternRevision": 0,
         "projectCanRedo": false,
-        "projectCanUndo": false,
+        "projectCanUndo": true,
         "recording": false,
         "timeSignature": {
           "beats": 4,

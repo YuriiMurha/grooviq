@@ -32,7 +32,7 @@ struct RemovedNotes {
 /// A removal owns one row and only the notes that left with it. Note indices
 /// preserve the authored order, including for projects loaded from disk.
 #[derive(Clone, Debug)]
-pub(crate) struct ChannelRemoval {
+pub(crate) struct ChannelSnapshot {
     row: usize,
     channel: Channel,
     sampler: Vec<(String, f32)>,
@@ -41,7 +41,7 @@ pub(crate) struct ChannelRemoval {
     route: Option<(usize, Assignment)>,
 }
 
-impl ChannelRemoval {
+impl ChannelSnapshot {
     pub fn take(project: &mut Project, row: usize) -> Result<Self, String> {
         let mut channel = project.channels.remove(row);
         let key = SourceKey::Channel(channel.id);
@@ -158,6 +158,22 @@ impl ChannelRemoval {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum ChannelChange {
+    Added(u32),
+    UndoneAdd(Arc<ChannelSnapshot>),
+    Removed(Arc<ChannelSnapshot>),
+}
+
+impl ChannelChange {
+    fn snapshot(&self) -> Option<&ChannelSnapshot> {
+        match self {
+            Self::Added(_) => None,
+            Self::UndoneAdd(snapshot) | Self::Removed(snapshot) => Some(snapshot),
+        }
+    }
+}
+
 fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
     pattern.revision = pattern
         .revision
@@ -168,7 +184,7 @@ fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
-    pub removal: Option<Arc<ChannelRemoval>>,
+    pub channel: Option<ChannelChange>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
     pub patterns: Vec<Delta<Pattern>>,
@@ -311,7 +327,7 @@ impl Change {
 
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
-            removal: None,
+            channel: None,
             assets: diff(
                 &a.arrangement.audio_assets,
                 &b.arrangement.audio_assets,
@@ -365,8 +381,8 @@ impl Change {
     }
 
     fn effects(&self) -> HistoryEffects {
-        if self.removal.is_some() {
-            // A removal owns channel-local notes, media and routing. It does not
+        if self.channel.is_some() {
+            // A channel snapshot owns channel-local notes, media and routing. It does not
             // replace any Playlist entity snapshots when it crosses history.
             return HistoryEffects::default();
         }
@@ -387,9 +403,10 @@ impl Change {
     }
 
     pub fn notes(&self) -> usize {
-        self.removal
-            .as_deref()
-            .map_or(0, ChannelRemoval::note_count)
+        self.channel
+            .as_ref()
+            .and_then(ChannelChange::snapshot)
+            .map_or(0, ChannelSnapshot::note_count)
             + self
                 .patterns
                 .iter()
@@ -401,7 +418,11 @@ impl Change {
     pub fn bytes(&self, curves: &mut HashMap<usize, usize>) -> usize {
         let mut n = std::mem::size_of::<Self>()
             + self.mixer.as_deref().map_or(0, MixerChange::bytes)
-            + self.removal.as_deref().map_or(0, ChannelRemoval::bytes)
+            + self
+                .channel
+                .as_ref()
+                .and_then(ChannelChange::snapshot)
+                .map_or(0, ChannelSnapshot::bytes)
             + self.assets.capacity() * std::mem::size_of::<Delta<AudioAsset>>()
             + self.media.capacity() * std::mem::size_of::<(MediaVersion, MediaVersion)>();
         for (_, a) in self
@@ -499,15 +520,16 @@ impl ArrangementHistory {
             let mut blocked = HistoryEffects::default();
             stack.reverse();
             stack.retain_mut(|step| {
-                // A removal retains only its own notes; deleting a pattern permanently
+                // A channel snapshot retains only its own notes; deleting a pattern permanently
                 // drops that portion of the inverse without discarding the channel.
-                if let Some(removal) = &mut step.removal
+                if let Some(ChannelChange::UndoneAdd(snapshot) | ChannelChange::Removed(snapshot)) =
+                    &mut step.channel
                     && deleted_index.is_some()
-                    && removal.notes.iter().any(|notes| notes.pattern == pattern)
+                    && snapshot.notes.iter().any(|notes| notes.pattern == pattern)
                 {
-                    let removal = Arc::make_mut(removal);
-                    removal.notes.retain(|notes| notes.pattern != pattern);
-                    removal.notes.shrink_to_fit();
+                    let snapshot = Arc::make_mut(snapshot);
+                    snapshot.notes.retain(|notes| notes.pattern != pattern);
+                    snapshot.notes.shrink_to_fit();
                 }
                 let effects = step.effects();
                 if step.touches_pattern(pattern, deleted_index) || blocked.overlaps(&effects) {
@@ -537,8 +559,8 @@ impl ArrangementHistory {
     }
 
     pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+        // Project replacement also retires the stack storage charged to the old project.
+        *self = Self::default();
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -581,6 +603,27 @@ impl Histories {
         }
         self.arrangement.redo.clear();
         self.trim.redo.clear();
+    }
+    fn discard_redo_from(&mut self, order: u64) -> Result<(), String> {
+        if self
+            .arrangement
+            .redo
+            .iter()
+            .map(|step| step.order)
+            .chain(self.trim.redo.iter().map(|step| step.order))
+            .any(|step| step >= order && self.protected.contains(&step))
+        {
+            return Err("A protected redo step depends on an evicted instrument addition".into());
+        }
+        self.current.discard_redo_from(order, &self.protected)?;
+        for history in self.patterns.values_mut() {
+            history.discard_redo_from(order, &self.protected)?;
+        }
+        self.arrangement.redo.retain(|step| step.order < order);
+        self.arrangement.redo.shrink_to_fit();
+        self.trim.redo.retain(|step| step.order < order);
+        self.trim.redo.shrink_to_fit();
+        Ok(())
     }
     pub fn usage(&self) -> (usize, usize, usize) {
         Self::usage_of(
@@ -690,6 +733,15 @@ impl Histories {
                 )
                 .min_by_key(|(o, _)| *o);
             match oldest {
+                Some((order, None))
+                    if self.arrangement.redo.iter().any(|step| {
+                        step.order == order
+                            && matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                    }) =>
+                {
+                    // Everything later on the redo branch was authored with this instrument live.
+                    self.discard_redo_from(order)?;
+                }
                 Some((order, None)) => {
                     self.trim.undo.retain(|c| c.order != order);
                     self.trim.redo.retain(|c| c.order != order);

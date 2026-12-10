@@ -1250,7 +1250,16 @@ impl Session {
             };
             if let Some(id) = *target {
                 if id == self.project.current_pattern {
-                    self.step_history(undo, now).map_err(|e| e.to_string())?;
+                    if self
+                        .step_history(undo, now)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                    {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                 } else {
                     let h = self
                         .pattern_histories
@@ -1264,6 +1273,12 @@ impl Session {
                         .ok_or("Pattern removed")?;
                     let change =
                         if undo { h.next_undo() } else { h.next_redo() }.ok_or("History empty")?;
+                    if !self.history_note_channels_exist(change) {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                     change.apply(p, undo).map_err(|e| e.to_string())?;
                     p.steps = h.length_after(undo);
                     p.revision = p
@@ -1302,16 +1317,8 @@ impl Session {
                     histories.arrangement.redo.pop()
                 }
                 .ok_or("History empty")?;
-                if let Some(removal) = &change.removal {
-                    let (candidate, change) = if undo {
-                        let mut candidate = self.project.clone();
-                        removal.restore(&mut candidate)?;
-                        (candidate, change)
-                    } else {
-                        self.stage_channel_removal(removal.channel(), change.order)
-                            .map_err(|e| e.to_string())?
-                    };
-                    self.publish_channel_history(candidate, change, histories, undo)
+                if change.channel.is_some() {
+                    self.step_channel_history(change, histories, undo)
                         .map_err(|e| e.to_string())?;
                     self.changed(true, now);
                     return Ok(HistoryEffect::Arrangement);
@@ -2334,6 +2341,7 @@ impl Session {
         let new_steps = pattern.steps;
         let mut histories = self.staged_histories();
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
@@ -2467,25 +2475,38 @@ impl Session {
             self.history.next_redo()
         }?;
         // A local step can bypass global history. Keep a multi-channel edit intact
-        // until its removed channel is restored by global Undo.
+        // until global history restores its absent channel.
+        use crate::arrangement_history::ChannelChange;
         if self
             .arrangement_history
             .undo
             .iter()
-            .any(|step| step.removal.is_some())
+            .any(|step| matches!(step.channel, Some(ChannelChange::Removed(_))))
+            || self
+                .arrangement_history
+                .redo
+                .iter()
+                .any(|step| matches!(step.channel, Some(ChannelChange::UndoneAdd(_))))
         {
-            let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
-            if !change.channels_exist(|channel| channels.contains(&channel)) {
-                return None;
-            }
+            return self.history_note_channels_exist(change).then_some(change);
         }
         Some(change)
+    }
+
+    fn history_note_channels_exist(&self, change: &NoteChange) -> bool {
+        let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
+        change.channels_exist(|channel| channels.contains(&channel))
     }
 
     fn step_history(&mut self, undo: bool, now: Instant) -> Result<Option<NotesAck>, SessionError> {
         let Some(change) = self.local_note_change(undo) else {
             return Ok(None);
         };
+        if !self.history_note_channels_exist(change) {
+            return Err(SessionError::InvalidValue(
+                "Restore the missing instrument before applying its note history.".into(),
+            ));
+        }
         let mut pattern = self.current().clone();
         change.apply(&mut pattern, undo)?;
         pattern.steps = self.history.length_after(undo);
@@ -2610,16 +2631,7 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        let mut files = self.files.clone();
-        let mut decoded = self.decoded.clone();
-        files.insert(id, file);
-        decoded.insert(id, sample);
-        self.publish_media_candidate(&candidate, &files, &decoded)?;
-        self.project = candidate;
-        self.files = files;
-        self.decoded = decoded;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(candidate, id, Some((file, sample)), now)
     }
 
     /// The ink after the last channel's.
@@ -2661,10 +2673,7 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        self.publish_candidate(&candidate)?;
-        self.project = candidate;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(candidate, id, None, now)
     }
 
     /// Applies a note edit to the current pattern (see [`NotesEdit`] and [`notes`]): all of it,
@@ -3120,6 +3129,7 @@ impl Session {
         let mut histories = self.staged_histories();
         // A recording continuation preserves its open take; other domains' redo expires.
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
