@@ -474,6 +474,7 @@ impl State {
         // Taken before anything that could panic, so the poll thread cannot spin on them.
         let failed = slot.failed.swap(false, Ordering::AcqRel);
         let choice = lock(&shared.requested).take();
+        let reselected = choice.is_some();
         let now = Instant::now();
         if failed && self.open.is_some() {
             self.stream_failed(slot, now);
@@ -482,13 +483,13 @@ impl State {
             self.monitor.set_choice(choice);
             // A device that failed may be tried, and reported, again.
             self.reported.clear();
-            self.retry = Retry {
-                // A reselect can race with the restored stream's failure. Keep
-                // its route and failure streak until the monitor resolves the target.
-                streak: self.retry.failed_restore.is_some(),
-                failed_restore: self.retry.failed_restore.take(),
-                ..Retry::default()
-            };
+            if self.retry.failed_restore.is_some() {
+                // Retry the selection now while preserving the restored route's
+                // backoff until the monitor resolves the target.
+                self.retry.memory_refusal = None;
+            } else {
+                self.retry = Retry::default();
+            }
         }
         self.monitor.set_guard(shared.guard.load(Ordering::Acquire));
         let devices = self.backend.outputs();
@@ -541,7 +542,7 @@ impl State {
             }
             Some(target) => {
                 if !self.try_reopen_restored(&target, &devices, slot, now, &mut events)
-                    && self.retry_due(now, &target, &devices)
+                    && (reselected || self.retry_due(now, &target, &devices))
                 {
                     self.try_open(&target, slot, &mut events);
                     if self.retry.failed_restore.is_some() {
@@ -772,7 +773,6 @@ impl State {
                 if self.retry.failed_restore.is_some() && memory_refusal.is_some() {
                     // This refusal belongs to the target, not to the restore's backoff.
                     self.retry.memory_refusal = memory_refusal;
-                    self.retry.not_before = None;
                     return;
                 }
                 self.retry.failed(now);
@@ -1765,9 +1765,40 @@ mod tests {
         );
         assert!(lock(&f.shared.seen).current.is_none());
         f.assert_calls(&["old", "new", "old", "new", "old"], 7);
+
+        // Keep the deadline in the future even if the test thread is descheduled.
+        let held_deadline = after + STABLE;
+        lock(&f.shared.state).retry.not_before = Some(held_deadline);
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.new),
+            "{notices:?}"
+        );
+        assert_eq!(lock(&f.shared.state).retry.not_before, Some(held_deadline));
+        assert!(lock(&f.shared.seen).current.is_none());
+        f.assert_calls(&["old", "new", "old", "new", "old", "new"], 9);
+
         assert!(f.retry_due().is_empty());
         assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
-        f.assert_calls(&["old", "new", "old", "new", "old", "old"], 7);
+        f.assert_calls(&["old", "new", "old", "new", "old", "new", "old"], 9);
+
+        let before = Instant::now();
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        let after = Instant::now();
+        let deadline = lock(&f.shared.state).retry.not_before.unwrap();
+        let wait = 2 * RETRY_FIRST;
+        assert!((before + wait..=after + wait).contains(&deadline));
+        lock(&f.shared.state).retry.not_before = Some(after + STABLE);
+
+        *lock(&f.new_rates) = (96_000, 96_000);
+        assert_eq!(f.select(&f.new), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        assert!(lock(&f.shared.state).retry.failed_restore.is_none());
+        f.assert_calls(
+            &["old", "new", "old", "new", "old", "new", "old", "new"],
+            11,
+        );
     }
 
     #[test]
