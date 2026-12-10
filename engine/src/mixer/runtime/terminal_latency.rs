@@ -357,7 +357,8 @@ impl MainFeedFade {
 pub(in crate::mixer) struct CompensatedFade {
     site: RemovalSite,
     adding: bool,
-    fixed_master_survivor: Option<InsertId>,
+    // Zero selects the stage-transport fade. The exact bind compares the ordered slots.
+    fixed_master_suffix_len: usize,
     duration: u64,
     pub(in crate::mixer) incoming: Option<MainFeedFade>,
 }
@@ -366,13 +367,13 @@ impl CompensatedFade {
     pub(in crate::mixer) fn new(
         site: RemovalSite,
         adding: bool,
-        fixed_master_survivor: Option<InsertId>,
+        fixed_master_suffix_len: usize,
         rate: f32,
     ) -> Self {
         Self {
             site,
             adding,
-            fixed_master_survivor,
+            fixed_master_suffix_len,
             duration: u64::from(ramp_len(rate)),
             incoming: None,
         }
@@ -385,12 +386,13 @@ impl CompensatedFade {
         survivors: &[InsertId],
         at: u64,
     ) -> Option<(MainFeedFade, u64)> {
-        let next = new.compensated_main(self.site, self.adding, self.fixed_master_survivor)?;
-        let prior = old.compensated_main(self.site, !self.adding, self.fixed_master_survivor)?;
+        let next = new.compensated_main(self.site, self.adding, self.fixed_master_suffix_len)?;
+        let prior = old.compensated_main(self.site, !self.adding, self.fixed_master_suffix_len)?;
+        let fixed_master = self.fixed_master_suffix_len != 0;
         let gather_moves = next.gather != prior.gather;
         if next.feed != prior.feed
-            || (gather_moves && self.fixed_master_survivor.is_some())
-            || (self.fixed_master_survivor.is_none()
+            || (gather_moves && fixed_master)
+            || (!fixed_master
                 && !new.edit_suffix_follows_stage_transport(self.site, self.adding)
                 && !(gather_moves && new.master_follows_stage_transport()))
             || new.track_nodes != old.track_nodes
@@ -521,19 +523,21 @@ struct CompensatedMain {
 }
 
 impl PreparedMixer {
-    pub(in crate::mixer) fn supports_compensated_main(
+    pub(in crate::mixer) fn supports_fixed_master_fade(
         &self,
         site: RemovalSite,
         adding: bool,
-        survivor: InsertId,
+        suffix_len: usize,
     ) -> bool {
-        self.compensated_main(site, adding, Some(survivor))
-            .is_some_and(|binding| {
-                // Limiter latency is fixed by sample rate, independent of parameters.
-                adding
-                    || grooviq_dsp::max_latency_frames("limiter", self.sample_rate)
-                        .is_some_and(|frames| frames != 0 && binding.fifo >= frames as usize)
-            })
+        (1..=2).contains(&suffix_len)
+            && self
+                .compensated_main(site, adding, suffix_len)
+                .is_some_and(|binding| {
+                    // Limiter latency is fixed by sample rate, independent of parameters.
+                    adding
+                        || grooviq_dsp::max_latency_frames("limiter", self.sample_rate)
+                            .is_some_and(|frames| frames != 0 && binding.fifo >= frames as usize)
+                })
     }
 
     pub(in crate::mixer) fn needs_stage_transport_fade(
@@ -545,7 +549,7 @@ impl PreparedMixer {
         if !suffix && !self.master_follows_stage_transport() {
             return false;
         }
-        let Some(binding) = self.compensated_main(site, adding, None) else {
+        let Some(binding) = self.compensated_main(site, adding, 0) else {
             return false;
         };
         if suffix {
@@ -581,7 +585,7 @@ impl PreparedMixer {
         &self,
         site: RemovalSite,
         wet: bool,
-        fixed_master_survivor: Option<InsertId>,
+        fixed_master_suffix_len: usize,
     ) -> Option<CompensatedMain> {
         if self.max_frames != crate::BLOCK
             || !self.detector.is_empty()
@@ -601,23 +605,26 @@ impl PreparedMixer {
                 .copied()
         };
         let suffix = chain.get(site.offset..)?;
+        let fixed_master = fixed_master_suffix_len != 0;
         let (latency, retained) = if wet {
             let (changed, retained) = suffix.split_first()?;
             if changed.id != site.insert || changed.latency == 0 {
                 return None;
             }
-            if fixed_master_survivor.is_some() && kind(changed) != Some("limiter") {
+            if fixed_master && kind(changed) != Some("limiter") {
                 return None;
             }
             (u64::from(changed.latency), retained)
         } else {
             (0, suffix)
         };
-        if let Some(survivor) = fixed_master_survivor {
-            let [slot] = retained else { return None };
-            if slot.id != survivor || slot.latency != 0 || kind(slot) != Some("delay") {
-                return None;
-            }
+        if fixed_master
+            && (retained.len() != fixed_master_suffix_len
+                || retained.iter().any(|slot| {
+                    slot.latency != 0 || slot.stage_arrival.is_some() || kind(slot) != Some("delay")
+                }))
+        {
+            return None;
         }
         let pre = (4 * edited * self.max_frames) as u32;
         let post = pre + (2 * self.max_frames) as u32;
@@ -645,7 +652,7 @@ impl PreparedMixer {
             }
         }
         let (feed, fifo) = feed?;
-        if fixed_master_survivor.is_some() && (!fixed || (!wet && fifo == 0)) {
+        if fixed_master && (!fixed || (!wet && fifo == 0)) {
             return None;
         }
         Some(CompensatedMain {

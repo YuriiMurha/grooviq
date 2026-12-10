@@ -511,36 +511,29 @@ impl MixInstall {
             if adding && live.kernel.insert_latency_frames(site.insert).unwrap_or(0) == 0 {
                 return Ok(());
             }
-            if let [survivor] = suffix
-                && let (Some(wet), Some(next)) =
-                    ((if adding { new } else { old }).routed(), new.routed())
+            let suffix_len = suffix.len();
+            if !suffix.is_empty()
+                && let Some(wet) = (if adding { new } else { old }).routed()
                 && wet.mixer.sends.is_empty()
                 && wet
                     .devices
                     .iter()
                     .any(|d| d.insert == site.insert && d.kind == "limiter")
-                && next
-                    .devices
-                    .iter()
-                    .any(|d| d.insert == survivor.id && d.kind == "delay")
                 && live
                     .kernel
-                    .supports_compensated_main(site, adding, survivor.id)
+                    .supports_fixed_master_fade(site, adding, suffix_len)
             {
                 let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
                 (
                     TransitionKind::CompensatedMain(CompensatedFade::new(
-                        site,
-                        adding,
-                        Some(survivor.id),
-                        rate,
+                        site, adding, suffix_len, rate,
                     )),
                     charge,
                 )
             } else if live.kernel.needs_stage_transport_fade(site, adding) {
                 let charge = reserve_transition(memory, rate, size_of::<MixTransition>() as u64)?;
                 (
-                    TransitionKind::CompensatedMain(CompensatedFade::new(site, adding, None, rate)),
+                    TransitionKind::CompensatedMain(CompensatedFade::new(site, adding, 0, rate)),
                     charge,
                 )
             } else {
