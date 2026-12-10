@@ -1,5 +1,7 @@
-use super::runtime::{bytes, reserved};
-use super::{InsertId, LatencyPlan, MASTER, MixerTrackId, PdcDelay, PdcPoint, PrepareError, Tap};
+use super::runtime::{RouteMove, bytes, reserved};
+use super::{
+    InputId, InsertId, LatencyPlan, MASTER, MixerTrackId, PdcDelay, PdcPoint, PrepareError, Tap,
+};
 use std::cmp::Ordering;
 use std::num::NonZeroU32;
 
@@ -184,6 +186,57 @@ impl DelayBank {
                 })
     }
 
+    /// A reroute keeps the old moved ring in its outgoing owner. Both moved
+    /// rings must cover the same producer and absolute interval, and every other
+    /// ring must retain its exact key and charged storage.
+    pub(super) fn reroute_histories(
+        &self,
+        old: &Self,
+        arriving: DelayIndex,
+        departing: DelayIndex,
+        site: RouteMove,
+    ) -> bool {
+        let (Some(arriving), Some(departing)) = (arriving, departing) else {
+            return arriving.is_none() && departing.is_none() && self.same_histories(old);
+        };
+        let arriving = arriving.get() as usize - 1;
+        let departing = departing.get() as usize - 1;
+        if self.keys.len() != old.keys.len() {
+            return false;
+        }
+        let Some(&(key, _)) = self.keys.iter().find(|(_, i)| *i == arriving) else {
+            return false;
+        };
+        let Some(&(prior, _)) = old.keys.iter().find(|(_, i)| *i == departing) else {
+            return false;
+        };
+        let point = |track| PdcPoint::Audible {
+            track,
+            input: InputId::Main(site.source),
+        };
+        key.point == point(site.to)
+            && key.from == Some((site.source, Tap::PostFader))
+            && key.predecessor.is_none()
+            && prior
+                == Key {
+                    point: point(site.from),
+                    ..key
+                }
+            && self.rings[arriving].same_storage(&old.rings[departing])
+            && self
+                .keys
+                .iter()
+                .filter(|(_, i)| *i != arriving)
+                .zip(old.keys.iter().filter(|(_, i)| *i != departing))
+                .all(|(&(key, index), &(prior, other))| {
+                    key == prior && self.rings[index].same_storage(&old.rings[other])
+                })
+    }
+
+    pub(super) fn ring(&mut self, index: DelayIndex) -> Option<&mut Ring> {
+        index.map(|index| &mut self.rings[index.get() as usize - 1])
+    }
+
     /// Only audible Master rings may appear, disappear or change length. Equal lengths
     /// must keep the entire interval and allocation so their exchange can be shared.
     pub(super) fn terminal_histories(&self, old: &Self, new_end: u64, old_end: u64) -> bool {
@@ -332,5 +385,76 @@ mod tests {
         assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.0; 2]);
         assert_eq!(retargeted.rings[changed].exchange(0.0, 0.0), [0.0; 2]);
         assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.5, -0.25]);
+    }
+
+    #[test]
+    fn reroute_matches_only_the_moved_main_interval_and_exact_other_histories() {
+        let site = RouteMove {
+            source: MixerTrackId(1),
+            from: MixerTrackId(2),
+            to: MixerTrackId(3),
+        };
+        let bank = |destination, reverse| {
+            let mut bank = two_rings(reverse, site.source, 2);
+            let (key, index) = &mut bank.keys[0];
+            key.point = PdcPoint::Audible {
+                track: destination,
+                input: InputId::Main(site.source),
+            };
+            let moved = NonZeroU32::new(*index as u32 + 1);
+            bank.keys.sort_unstable();
+            (bank, moved)
+        };
+        let (mut old, departing) = bank(site.from, false);
+        let (mut candidate, arriving) = bank(site.to, true);
+        assert!(candidate.reroute_histories(&old, arriving, departing, site));
+        assert!(!candidate.reroute_histories(&old, None, departing, site));
+        assert!(!candidate.reroute_histories(&old, arriving, None, site));
+        for change in 0..5 {
+            let (mut different, arriving) = bank(site.to, true);
+            match change {
+                0 => different.keys[1].0.start += 1,
+                1 => different.keys[1].0.from = Some((site.source, Tap::PreFader)),
+                2 => different.ring(arriving).unwrap().audio.reserve_exact(4),
+                3 => different.keys[0].0.from = Some((site.source, Tap::PostFader)),
+                _ => different.rings[different.keys[0].1].audio.reserve_exact(4),
+            };
+            assert!(
+                !different.reroute_histories(&old, arriving, departing, site),
+                "changed history {change}"
+            );
+        }
+        let mut only_moved = DelayBank::default();
+        let only = only_moved
+            .register(
+                PdcDelay {
+                    at: PdcPoint::Audible {
+                        track: site.from,
+                        input: InputId::Main(site.source),
+                    },
+                    frames: 2,
+                },
+                2,
+                Some((site.source, Tap::PostFader)),
+                None,
+            )
+            .unwrap();
+        only_moved.allocate().unwrap();
+        assert!(!candidate.reroute_histories(&only_moved, arriving, only, site));
+
+        old.ring(departing).unwrap().exchange(0.25, -0.5);
+        let stable = NonZeroU32::new(old.keys[0].1 as u32 + 1);
+        old.ring(stable).unwrap().exchange(0.5, -0.25);
+        candidate.transfer_from(&mut old);
+        let stable = NonZeroU32::new(candidate.keys[0].1 as u32 + 1);
+        let outgoing = old.ring(departing).unwrap();
+        let incoming = candidate.ring(arriving).unwrap();
+        assert_eq!(outgoing.exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(incoming.exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(outgoing.exchange(0.0, 0.0), [0.25, -0.5]);
+        assert_eq!(incoming.exchange(0.0, 0.0), [0.0; 2]);
+        let stable = candidate.ring(stable).unwrap();
+        assert_eq!(stable.exchange(0.0, 0.0), [0.0; 2]);
+        assert_eq!(stable.exchange(0.0, 0.0), [0.5, -0.25]);
     }
 }
