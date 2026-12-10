@@ -65,10 +65,12 @@ function workspaceCrates() {
   }));
 }
 
-const crates = workspaceCrates();
+// Tooling-only changes do not need Cargo metadata.
+let crates;
 
 /** The crate plus every workspace crate that depends on it, directly or not. */
 function withDependents(name) {
+  crates ??= workspaceCrates();
   const found = new Set([name]);
   let grew = true;
   while (grew) {
@@ -133,17 +135,17 @@ for (const path of changed) {
     reasons.push(`${path}: UI`);
     continue;
   }
-  const crate = crates
+  if (TOOLING.some((re) => re.test(path))) {
+    tooling = true;
+    reasons.push(`${path}: tooling syntax`);
+    continue;
+  }
+  const crate = (crates ??= workspaceCrates())
     .filter((c) => c.dir && under(path, c.dir))
     .sort((a, b) => b.dir.length - a.dir.length)[0];
   if (crate) {
     for (const c of withDependents(crate.name)) rustCrates.add(c);
     reasons.push(`${path}: ${crate.name} and its dependents`);
-    continue;
-  }
-  if (TOOLING.some((re) => re.test(path))) {
-    tooling = true;
-    reasons.push(`${path}: tooling syntax`);
     continue;
   }
   if (INERT.some((re) => re.test(path))) {
@@ -159,6 +161,9 @@ for (const path of changed) {
 const steps = [];
 const step = (name, cmd, args, cwd = root) => steps.push({ name, cmd, args, cwd });
 if (tooling || workspace) step("instruction capture safety tests", "make", ["test-instruction-profiles"]);
+if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
+    "scripts/quiet_host.py", "scripts/test_quiet_host.py"].includes(path)))
+  step("quiet-host guard tests", "make", ["test-quiet-host"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/verify_nextest_replays.py", "scripts/test_verify_nextest_replays.py"].includes(path)))
   step("native replay report verifier tests", "make", ["test-verify-nextest-replays"]);
