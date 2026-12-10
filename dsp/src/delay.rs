@@ -626,7 +626,15 @@ mod tests {
     fn a_second_long_gap_restarts_the_taper_and_discards_the_partial_refill() {
         let create = || {
             let mut delay = Delay::new(8_000.0);
-            for (index, value) in [(0, 0.0), (2, 20.0), (3, 0.35), (4, 0.0), (7, 0.5)] {
+            for (index, value) in [
+                (0, 0.0),
+                (2, 20.0),
+                (3, 0.35),
+                (4, 0.0),
+                (5, 200.0),
+                (6, 7000.0),
+                (7, 0.5),
+            ] {
                 delay.set_param(index, value);
             }
             delay
