@@ -501,6 +501,22 @@ impl State {
         self.monitor.set_guard(shared.guard.load(Ordering::Acquire));
         let devices = self.backend.outputs();
         let (mut events, explicit_choice) = self.monitor.tick_with_choice(&devices);
+        // A refused move can leave the monitor targeting a different device than the open stream.
+        if let Some(open) = &self.open {
+            events.retain_mut(|event| {
+                let (OutputEvent::Opened(to) | OutputEvent::Switched { to, .. }) = event else {
+                    return true;
+                };
+                if to.id == open.info.id {
+                    return false;
+                }
+                *event = OutputEvent::Switched {
+                    from: open.info.clone(),
+                    to: to.clone(),
+                };
+                true
+            });
+        }
         let target = self.monitor.current().cloned();
         let target_id = target.as_ref().map(|t| t.id.clone());
         if target_id != self.target {
@@ -533,23 +549,6 @@ impl State {
                 )
             })
         };
-        // A refused move can leave the monitor targeting a different device than the open stream.
-        if let Some(open) = &self.open {
-            let from = guard_on_restore.as_ref().unwrap_or(&open.info);
-            events.retain_mut(|event| {
-                let (OutputEvent::Opened(to) | OutputEvent::Switched { to, .. }) = event else {
-                    return true;
-                };
-                if to.id == from.id {
-                    return false;
-                }
-                *event = OutputEvent::Switched {
-                    from: from.clone(),
-                    to: to.clone(),
-                };
-                true
-            });
-        }
         if stop_for_target {
             self.stop_sound(slot);
         }
@@ -796,9 +795,14 @@ impl State {
                 let mut announced = false;
                 for event in events.iter_mut() {
                     match event {
-                        OutputEvent::Opened(to) | OutputEvent::Switched { to, .. }
-                            if to.id == info.id =>
-                        {
+                        OutputEvent::Opened(to) if to.id == info.id => {
+                            to.sample_rate = info.sample_rate;
+                            announced = true;
+                        }
+                        OutputEvent::Switched { from, to } if to.id == info.id => {
+                            if let Some(old) = &guard_on_restore {
+                                *from = old.clone();
+                            }
                             to.sample_rate = info.sample_rate;
                             announced = true;
                         }
