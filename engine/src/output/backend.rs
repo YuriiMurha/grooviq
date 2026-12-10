@@ -710,16 +710,21 @@ impl State {
             sample_rate: failed.info.sample_rate,
             ..endpoint.clone()
         };
-        if failed.info.kind == super::OutputKind::Headphones
-            && self.monitor.guard_stops(true, &endpoint)
-        {
+        let guarded = failed.info.kind == super::OutputKind::Headphones
+            && self.monitor.guard_stops(true, &endpoint);
+        if guarded {
             self.stop_sound(slot);
             failed.info.kind = endpoint.kind;
+        }
+        // A failed device may negotiate a different rate. Admit that rate before
+        // returning the processor to the stream.
+        let opened = self.open_stream(&endpoint, slot, None);
+        if guarded {
             events.push(OutputEvent::GuardStopped {
-                to: endpoint.clone(),
+                to: opened.as_ref().unwrap_or(&endpoint).clone(),
             });
         }
-        match self.open_stream(&endpoint, slot, Some(endpoint.sample_rate)) {
+        match opened {
             Ok(info) => {
                 let reported_failure = self.reported.remove(&info.id);
                 if failed.announce || reported_failure {
@@ -1551,6 +1556,7 @@ mod tests {
         new: OutputInfo,
         alternate: OutputInfo,
         old_endpoint: Arc<Mutex<(OutputInfo, bool)>>,
+        old_actual_rate: Arc<Mutex<Option<u32>>>,
         new_rates: Arc<Mutex<(u32, u32)>>,
     }
 
@@ -1560,6 +1566,7 @@ mod tests {
                 devices: Vec<OutputInfo>,
                 calls: Arc<Mutex<DeviceCalls>>,
                 old_endpoint: Arc<Mutex<(OutputInfo, bool)>>,
+                old_actual_rate: Arc<Mutex<Option<u32>>>,
                 new_rates: Arc<Mutex<(u32, u32)>>,
             }
             impl OutputBackend for FakeOutputs {
@@ -1571,10 +1578,19 @@ mod tests {
                     devices
                 }
 
-                fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
+                fn open(&mut self, info: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String> {
                     lock(&self.calls).opens.push(info.id.clone());
                     if info.id == "old" && lock(&self.old_endpoint).1 {
                         return Err("the restored endpoint is busy".into());
+                    }
+                    if info.id == "old"
+                        && let Some(rate) = *lock(&self.old_actual_rate)
+                    {
+                        assert!(
+                            slot.claim_control().processor().is_none(),
+                            "new-rate device must start with the processor parked"
+                        );
+                        return Ok(rate);
                     }
                     Ok(if info.id == "new" {
                         lock(&self.new_rates).1
@@ -1598,6 +1614,7 @@ mod tests {
             let (old, new) = (device("old", 48_000), device("new", 96_000));
             let alternate = device("alternate", 48_000);
             let old_endpoint = Arc::new(Mutex::new((old.clone(), false)));
+            let old_actual_rate = Arc::new(Mutex::new(None));
             let new_rates = Arc::new(Mutex::new((new.sample_rate, 384_000)));
             let mut mix = crate::controller::restricted_rate_test_mix();
             let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
@@ -1631,6 +1648,7 @@ mod tests {
                         devices: vec![new.clone(), alternate.clone()],
                         calls: Arc::clone(&calls),
                         old_endpoint: Arc::clone(&old_endpoint),
+                        old_actual_rate: Arc::clone(&old_actual_rate),
                         new_rates: Arc::clone(&new_rates),
                     }),
                     controller: Arc::clone(&controller),
@@ -1659,6 +1677,7 @@ mod tests {
                 new,
                 alternate,
                 old_endpoint,
+                old_actual_rate,
                 new_rates,
             }
         }
@@ -2155,6 +2174,115 @@ mod tests {
             f.assert_calls(&["old", "new", "old"], 3);
             assert_eq!(lock(&f.controller).sample_rate(), 48_000.0);
         }
+    }
+
+    #[test]
+    fn a_failed_restored_stream_is_admitted_at_its_new_negotiated_rate() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let original_mix = lock(&f.controller).state().mix.clone();
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        *lock(&f.old_actual_rate) = Some(44_100);
+        f.shared.slot.stream_failed();
+        let restored = OutputInfo {
+            sample_rate: 44_100,
+            ..f.old.clone()
+        };
+        assert_eq!(f.poll(), [OutputEvent::Opened(restored.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&restored));
+        {
+            let c = lock(&f.controller);
+            assert_eq!(c.sample_rate(), 44_100.0);
+            assert_eq!(c.mix_revision(), 0);
+            assert_eq!(c.state().mix, original_mix);
+        }
+        assert!(f.shared.slot.claim_control().processor().is_some());
+        f.assert_calls(&["old", "new", "old", "old"], 4);
+
+        lock(&f.new_rates).1 = 96_000;
+        assert_eq!(
+            f.retry_due(),
+            [OutputEvent::Switched {
+                from: restored,
+                to: f.new.clone(),
+            }]
+        );
+        assert_eq!(lock(&f.controller).sample_rate(), 96_000.0);
+    }
+
+    #[test]
+    fn a_refused_new_restore_rate_keeps_the_old_processor_parked() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let original_mix = lock(&f.controller).state().mix.clone();
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        *lock(&f.old_actual_rate) = Some(384_000);
+        f.shared.slot.stream_failed();
+        let notices = f.poll();
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, error }]
+                if output.id == f.old.id && error.contains("mixer memory is busy")),
+            "{notices:?}"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        assert!(f.shared.slot.claim_control().processor().is_none());
+        assert!(lock(&f.shared.state).processor.is_some());
+        {
+            let c = lock(&f.controller);
+            assert_eq!(c.sample_rate(), 48_000.0);
+            assert_eq!(c.mix_revision(), 0);
+            assert_eq!(c.state().mix, original_mix);
+        }
+        let mut pcm = [1.0; BLOCK * 2];
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().all(|&sample| sample == 0.0));
+        lock(&f.shared.state).retry.backoff.not_before = Some(Instant::now() + STABLE);
+        assert!(f.poll().is_empty());
+        f.assert_calls(&["old", "new", "old", "old"], 5);
+
+        *lock(&f.old_actual_rate) = Some(44_100);
+        let restored = OutputInfo {
+            sample_rate: 44_100,
+            ..f.old.clone()
+        };
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(restored.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&restored));
+        assert_eq!(lock(&f.controller).sample_rate(), 44_100.0);
+    }
+
+    #[test]
+    fn the_speaker_guard_reports_the_admitted_rate_after_a_restore_rate_change() {
+        use crate::output::OutputKind;
+
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        let mut pcm = [0.0; BLOCK * 2];
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().any(|&sample| sample != 0.0));
+
+        lock(&f.old_endpoint).0.kind = OutputKind::Speakers;
+        *lock(&f.old_actual_rate) = Some(44_100);
+        f.shared.slot.stream_failed();
+        let restored = OutputInfo {
+            kind: OutputKind::Speakers,
+            sample_rate: 44_100,
+            ..f.old.clone()
+        };
+        assert_eq!(
+            f.poll(),
+            [
+                OutputEvent::GuardStopped {
+                    to: restored.clone(),
+                },
+                OutputEvent::Opened(restored.clone()),
+            ]
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&restored));
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().all(|&sample| sample == 0.0));
     }
 
     #[test]
