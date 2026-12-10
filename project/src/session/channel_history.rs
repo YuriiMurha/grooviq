@@ -6,7 +6,7 @@ impl Session {
         &mut self,
         candidate: Project,
         channel: u32,
-        media: Option<(crate::SampleFile, Arc<SampleBuf>)>,
+        media: Option<MediaVersion>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
         let order = crate::undo::next_order();
@@ -20,14 +20,15 @@ impl Session {
             ..Change::default()
         });
         self.admit_histories(&mut histories)?;
-        if let Some((file, sample)) = media {
+        if let Some(media) = media {
             let mut files = self.files.clone();
             let mut decoded = self.decoded.clone();
-            files.insert(channel, file);
-            decoded.insert(channel, sample);
+            let mut peaks = self.media_peaks.clone();
+            media.install(&mut files, &mut decoded, &mut peaks);
             self.publish_media_candidate(&candidate, &files, &decoded)?;
             self.files = files;
             self.decoded = decoded;
+            self.media_peaks = peaks;
         } else {
             self.publish_candidate(&candidate)?;
         }
@@ -35,6 +36,59 @@ impl Session {
         self.install_histories(histories);
         self.changed(true, now);
         Ok(self.view())
+    }
+
+    /// Copies an instrument's saved settings and explicit mixer assignment into a fresh
+    /// channel. Patterns and automation still address their original channels. Returns
+    /// the allocated channel ID and the resulting project view.
+    pub fn duplicate_instrument(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        source: u32,
+        now: Instant,
+    ) -> Result<(u32, ProjectView), SessionError> {
+        use crate::mixer::SourceKey;
+
+        self.arrangement_stamp(generation, revision)
+            .map_err(SessionError::InvalidValue)?;
+        let row = self.channel_index(source)?;
+        if self.project.channels.len() >= MAX_CHANNELS {
+            return Err(SessionError::TooManyChannels);
+        }
+        let mut candidate = self.project.clone();
+        let id = candidate.take_id().ok_or(SessionError::Pattern(
+            crate::pattern_edit::PatternError::IdExhausted,
+        ))?;
+        let mut copy = self.project.channels[row].clone();
+        copy.id = id;
+        if copy.name.trim().is_empty() {
+            copy.name = "Instrument".into();
+        }
+        copy.name.push_str(" copy");
+        candidate.channels.push(copy);
+        if let Some(mut route) = self
+            .project
+            .mixer
+            .sources
+            .iter()
+            .find(|route| route.source == SourceKey::Channel(source))
+            .cloned()
+        {
+            route.source = SourceKey::Channel(id);
+            candidate.mixer.sources.push(route);
+        }
+
+        let media = MediaVersion {
+            id,
+            file: self.files.get(&source).cloned(),
+            decoded: self.decoded.get(&source).cloned(),
+            // The copy has its own editor and can build its own waveform cache on demand.
+            peaks: None,
+        };
+        let media = (media.file.is_some() || media.decoded.is_some()).then_some(media);
+        let view = self.publish_channel_addition(candidate, id, media, now)?;
+        Ok((id, view))
     }
 
     pub(super) fn remove_channel(&mut self, channel: u32) -> Result<(), SessionError> {
