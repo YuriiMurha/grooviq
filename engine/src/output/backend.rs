@@ -482,7 +482,12 @@ impl State {
             self.monitor.set_choice(choice);
             // A device that failed may be tried, and reported, again.
             self.reported.clear();
-            self.retry = Retry::default();
+            self.retry = Retry {
+                // A reselect can race with the restored stream's failure. Keep
+                // the route until the monitor resolves the target below.
+                failed_restore: self.retry.failed_restore.take(),
+                ..Retry::default()
+            };
         }
         self.monitor.set_guard(shared.guard.load(Ordering::Acquire));
         let devices = self.backend.outputs();
@@ -688,7 +693,9 @@ impl State {
         slot: &Arc<AudioSlot>,
         events: &mut Vec<OutputEvent>,
     ) {
-        let recovering_restored = self.retry.memory_refusal.take().is_some() && self.retry.streak;
+        let recovering_restored = self.retry.failed_restore.is_some()
+            || (self.retry.memory_refusal.is_some() && self.retry.streak);
+        self.retry.memory_refusal = None;
         let previous = self.open.take();
         self.close(slot);
         let opened = self.open_stream(target, slot, None);
@@ -1723,6 +1730,38 @@ mod tests {
         assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
         assert!(f.retry_due().is_empty());
         f.assert_calls(&["old", "new", "old", "new", "old"], 6);
+    }
+
+    #[test]
+    fn reselecting_a_refused_output_recovers_the_failed_restored_stream() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        f.shared.slot.stream_failed();
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }, OutputEvent::Opened(restored)]
+                if output == &f.new && restored == &f.old),
+            "{notices:?}"
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old", "new", "old"], 6);
+    }
+
+    #[test]
+    fn a_successful_reselect_discards_the_failed_restored_stream() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        *lock(&f.new_rates) = (96_000, 96_000);
+        f.shared.slot.stream_failed();
+        assert_eq!(f.select(&f.new), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        assert!(lock(&f.shared.state).retry.failed_restore.is_none());
+        f.assert_calls(&["old", "new", "old", "new"], 5);
     }
 
     #[test]
