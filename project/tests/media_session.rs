@@ -97,6 +97,41 @@ fn file(frames: u32) -> SampleFile {
 }
 
 #[test]
+fn sampler_removal_history_holds_media_until_shared_history_evicts_it() {
+    use grooviq_project::session::Edit;
+    use std::path::Path;
+
+    let (mut s, _, mut processor, c) = rig(1 << 20);
+    let budget = s.media_budget();
+    let file = file(4096);
+    let sample = e::decode_sample_budgeted(&file.bytes, Some("wav"), 600.0, &budget).unwrap();
+    let original = Arc::downgrade(&file.bytes);
+    let pcm = Arc::downgrade(&sample);
+    let now = Instant::now();
+    s.add_channel(Path::new("/generated/sample.wav"), file, sample, now)
+        .unwrap();
+    let channel = s.project().channels[0].id;
+    let used = budget.used();
+    let tick = |processor: &mut e::AudioProcessor| processor.process(&mut [0.0; 2048], 2);
+    tick(&mut processor);
+    s.apply(Edit::RemoveChannel { channel }, now).unwrap();
+    tick(&mut processor);
+    tick(&mut processor);
+    c.lock().unwrap().check_health();
+    assert_eq!(budget.used(), used);
+    assert!(original.upgrade().is_some() && pcm.upgrade().is_some());
+
+    s.set_history_limits(HistoryLimits {
+        steps: 1,
+        ..HistoryLimits::default()
+    });
+    s.apply(Edit::SetTimeSignature { beats: 3, unit: 4 }, now)
+        .unwrap();
+    assert!(original.upgrade().is_none() && pcm.upgrade().is_none());
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
 fn media_ticket_cancel_after_admission_prevents_publication() {
     let (mut s, assets, _, _) = rig(1 << 20);
     let track = s.project().arrangement.tracks[0].id;
