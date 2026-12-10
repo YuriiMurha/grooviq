@@ -59,6 +59,7 @@ class AgentTests(unittest.TestCase):
         self.agent.refresh_main = Mock(return_value=HEAD)
         self.agent.verify_sources = Mock()
         self.agent.remote_tips = Mock(return_value={"main": HEAD, "batch": None})
+        self.agent.probe_network = Mock(side_effect=OSError("fixture: no network"))
         self.agent.run_tick = Mock(return_value=subprocess.CompletedProcess([], 0, "waiting\n"))
         self.agent.commit_message = Mock(return_value=merge_train.Batch(HEAD, [(12, HEAD)], []).message())
         self.scratch = self.agent.state / "tick-fixture"
@@ -938,6 +939,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.agent.tick()["status"], "latched")
         self.assertTrue(self.agent.stopped.exists())
         self.assertEqual(self.tick_rows()[-1]["status"], "skipped: STOP file")
+        self.assertNotIn("resumed: network", [row["status"] for row in self.tick_rows()])
 
     def test_persistent_endpoint_failure_keeps_second_latch_manual(self):
         self.network_latch()
@@ -977,7 +979,7 @@ class AgentTests(unittest.TestCase):
     def test_recovery_continues_across_agent_processes(self):
         self.network_latch()
         fresh = agent_module.Agent(self.agent.repo, home=self.agent.home, launchctl=self.run_launchctl)
-        with patch.object(agent_module.Agent, "probe_network") as probe:
+        with patch.object(self.agent, "probe_network") as probe, patch.object(fresh, "probe_network", probe):
             self.assertEqual(self.agent.tick()["status"], "latched")
             self.assertEqual(fresh.tick()["status"], "resumed: network")
         self.assertEqual(probe.call_count, 2)
@@ -1001,12 +1003,31 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(self.agent.stopped.exists())
         self.assertEqual(self.tick_rows()[-1]["status"], "skipped: STOP file")
 
+    def test_journal_error_during_probe_replaces_network_stop_with_manual_latch(self):
+        self.network_latch()
+        append = self.agent.append_tick
+
+        def append_or_fail(record, **kwargs):
+            if record["status"] == "network probe passed":
+                raise OSError("journal unavailable")
+            return append(record, **kwargs)
+
+        with patch.object(self.agent, "probe_network") as probe, \
+                patch.object(self.agent, "append_tick", side_effect=append_or_fail):
+            self.assertEqual(self.agent.tick()["status"], "error")
+            stop = json.loads(self.agent.stopped.read_text())
+            self.assertNotIn("network_only", stop)
+            self.assertEqual(stop["reason"], ["journal unavailable"])
+            for _ in range(2):
+                self.assertEqual(self.agent.tick()["status"], "latched")
+        probe.assert_called_once()
+
     def test_network_probe_checks_canonical_git_and_github_main(self):
         git = Mock(return_value=b"https://github.com/YuriiMurha/grooviq.git\n")
         response = subprocess.CompletedProcess([], 0, stdout=(HEAD + "\n").encode())
         with patch.object(self.agent, "git", git), \
                 patch.object(agent_module.subprocess, "run", return_value=response) as run:
-            self.agent.probe_network()
+            agent_module.Agent.probe_network(self.agent)
             run.assert_called_once_with(
                 ["gh", "api", "--hostname", "github.com", "--method", "GET",
                  "repos/YuriiMurha/grooviq/git/ref/heads/main", "--jq", ".object.sha"],
@@ -1014,11 +1035,11 @@ class AgentTests(unittest.TestCase):
             )
             response.stdout = (NEXT + "\n").encode()
             with self.assertRaisesRegex(RuntimeError, "probes disagree"):
-                self.agent.probe_network()
+                agent_module.Agent.probe_network(self.agent)
             run.reset_mock()
             git.return_value = b"https://example.invalid/repo\n"
             with self.assertRaisesRegex(RuntimeError, "canonical Grooviq origin"):
-                self.agent.probe_network()
+                agent_module.Agent.probe_network(self.agent)
             run.assert_not_called()
 
     def test_network_recovery_never_probes_an_ambiguous_streak(self):
