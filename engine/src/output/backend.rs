@@ -484,7 +484,8 @@ impl State {
             self.reported.clear();
             self.retry = Retry {
                 // A reselect can race with the restored stream's failure. Keep
-                // the route until the monitor resolves the target below.
+                // its route and failure streak until the monitor resolves the target.
+                streak: self.retry.failed_restore.is_some(),
                 failed_restore: self.retry.failed_restore.take(),
                 ..Retry::default()
             };
@@ -768,12 +769,14 @@ impl State {
                         error,
                     });
                 }
-                self.retry.failed(now);
                 if self.retry.failed_restore.is_some() && memory_refusal.is_some() {
-                    // The updated admission also refused. The restore was already due.
+                    // This refusal belongs to the target, not to the restore's backoff.
                     self.retry.memory_refusal = memory_refusal;
                     self.retry.not_before = None;
-                } else if restore && let Some(old) = previous {
+                    return;
+                }
+                self.retry.failed(now);
+                if restore && let Some(old) = previous {
                     // Mixer admission leaves the processor at its previous rate. Keep
                     // the previous endpoint playing while the requested one waits.
                     match self.open_stream(&old.info, slot, Some(old.info.sample_rate)) {
@@ -1746,8 +1749,25 @@ mod tests {
             "{notices:?}"
         );
         assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
-        assert!(f.retry_due().is_empty());
         f.assert_calls(&["old", "new", "old", "new", "old"], 6);
+
+        let before = Instant::now();
+        f.shared.slot.stream_failed();
+        assert!(
+            f.poll().is_empty(),
+            "reselect must not restart the failure streak"
+        );
+        let after = Instant::now();
+        let deadline = lock(&f.shared.state).retry.not_before.unwrap();
+        assert!(
+            (before + RETRY_FIRST..=after + RETRY_FIRST).contains(&deadline),
+            "expected the restored stream's first backoff"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        f.assert_calls(&["old", "new", "old", "new", "old"], 7);
+        assert!(f.retry_due().is_empty());
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "new", "old", "old"], 7);
     }
 
     #[test]
