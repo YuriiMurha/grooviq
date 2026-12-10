@@ -166,20 +166,37 @@ bench: ## Render speed, block times and determinism of the reference scenes, the
 	$(CARGO) bench -p grooviq-golden --bench render
 	$(CARGO) bench -p grooviq-dsp --bench kernels
 
-.PHONY: bench-song
-bench-song: ## Five warmed production exports of the M3 golden song (run on a quiet host)
-	$(CARGO) bench -p grooviq-golden --bench song_export
+# Hosted performance jobs keep their existing runner policy.
+QUIET_HOST = python3 -B scripts/quiet_host.py --snapshot "$${QUIET_HOST_SNAPSHOT:-$(1)}" --
+LOCAL_BENCH = $(if $(filter true 1,$(CI) $(GITHUB_ACTIONS)),,$(call QUIET_HOST,$(1)))
+
+.PHONY: quiet-host test-quiet-host bench-song
+quiet-host: ## Run ARGS='command arg ...' once (QUIET_HOST_MAX_LOAD=4, QUIET_HOST_SNAPSHOT=target/quiet-host.jsonl)
+	$(call QUIET_HOST,target/quiet-host.jsonl) $(ARGS)
+
+check roll-timing-test: test-quiet-host
+
+test-quiet-host: ## Test quiet-host admission and snapshots with fake host inputs
+	python3 -B scripts/test_quiet_host.py
+
+bench-song: ## Five warmed production exports of the M3 golden song (local host snapshot in target/)
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-golden --bench song_export
 
 .PHONY: bench-song-resources
 bench-song-resources: ## Native open time and peak RSS for the M3 golden song (macOS, advisory)
 	$(CARGO) bench -p grooviq-golden --bench song_resources
 
-bench-roll-operations: ## The six piano-roll timing budgets, without work counters (run on a quiet host)
+bench-roll-operations: ## The six piano-roll timing budgets (local snapshot next to ROLL_TIMING_REPORT or in target/)
 	@set --; \
+	snapshot=target/$@; \
 	if [ -n "$$ROLL_TIMING_REPORT" ]; then \
 		set -- --reporter=default --reporter=json --outputFile.json="$$ROLL_TIMING_REPORT"; \
+		case "$$ROLL_TIMING_REPORT" in \
+			/*) snapshot=$$ROLL_TIMING_REPORT ;; \
+			*) snapshot=$(UI)/$$ROLL_TIMING_REPORT ;; \
+		esac; \
 	fi; \
-	GROOVIQ_ROLL_PERF=1 npm --prefix $(UI) test -- --run src/roll/budgets.test.ts --maxWorkers=1 --disableConsoleIntercept "$$@"
+	GROOVIQ_ROLL_PERF=1 $(call LOCAL_BENCH,$$snapshot.quiet-host.jsonl) npm --prefix $(UI) test -- --run src/roll/budgets.test.ts --maxWorkers=1 --disableConsoleIntercept "$$@"
 
 .PHONY: bench-playlist
 bench-playlist: ## Measure dense Playlist browser frames (advisory; GROOVIQ_PLAYLIST_GPU=1 for owner GPU)
@@ -367,8 +384,8 @@ bench-mixer: ## Static mixer kernel render timings at 64/128 frames (smoke only,
 	$(CARGO) bench -p grooviq-engine --bench mixer_kernels
 
 .PHONY: bench-rt-workers
-bench-rt-workers: ## Worker pool block timings, wake latency or idle CPU (ARGS=--wake-latency or --idle-cpu=2)
-	$(CARGO) bench -p grooviq-engine --bench rt_workers -- $(ARGS)
+bench-rt-workers: ## Worker pool timings (ARGS=--wake-latency or --idle-cpu=2, local host snapshot in target/)
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-engine --bench rt_workers -- $(ARGS)
 
 .PHONY: test-qa-driver-native
 test-qa-driver-native: ## Manual hidden macOS transport smoke (build with make qa-driver-build first)
