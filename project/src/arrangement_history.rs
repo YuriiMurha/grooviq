@@ -89,7 +89,15 @@ impl ChannelRemoval {
         project
             .channels
             .insert(self.row.min(project.channels.len()), channel);
-        if let Some((row, route)) = &self.route {
+        // Pattern deletion can prune the inverse of a later mixer edit. If
+        // that left the destination deleted, restore the channel to Master.
+        if let Some((row, route)) = &self.route
+            && project
+                .mixer
+                .tracks
+                .iter()
+                .any(|track| track.id == route.destination)
+        {
             let sources = &mut project.mixer.sources;
             sources.insert((*row).min(sources.len()), route.clone());
         }

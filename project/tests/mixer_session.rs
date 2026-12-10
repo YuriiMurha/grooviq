@@ -1608,6 +1608,128 @@ fn deleting_pattern_drops_redo_for_routes_to_a_discarded_playlist_track() {
 }
 
 #[test]
+fn undo_channel_removal_uses_master_when_pattern_pruning_drops_the_bus_inverse() {
+    use grooviq_project::{
+        arrangement_edit::HistoryEffect, mixer_edit::CreatedId, pattern_edit::PatternEdit,
+        session::Edit,
+    };
+
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(controller));
+    let mut session = Session::new(controller.clone());
+    let now = Instant::now();
+    session.add_synth_channel("Pluck", now).unwrap();
+    let removed = session.project().channels[0].clone();
+    let source = SourceKey::Channel(removed.id);
+    let pattern_edit = |session: &mut Session, edit| {
+        let stamp = session.patterns();
+        session
+            .edit_patterns(stamp.generation, stamp.revision, edit, now)
+            .unwrap()
+    };
+    let pattern = pattern_edit(
+        &mut session,
+        PatternEdit::Create {
+            name: "Spare".into(),
+        },
+    )
+    .patterns[1]
+        .id;
+    let [track, clip] = arrangement(
+        &mut session,
+        vec![
+            ArrangementEdit::CreateTrack {
+                name: "Spare track".into(),
+                color: 0,
+            },
+            ArrangementEdit::CreateClipOnCreatedTrack {
+                track_operation: 0,
+                name: "Spare clip".into(),
+                start_tick: 0,
+                muted: false,
+                content: ClipContent::Pattern {
+                    pattern,
+                    offset_tick: 0,
+                    length_ticks: 960,
+                },
+            },
+        ],
+    )
+    .created_ids[..] else {
+        panic!("expected a Playlist track and clip");
+    };
+    let [(0, CreatedId::Track(bus))] = mixer(
+        &mut session,
+        vec![
+            Op::CreateTrack {
+                name: "Retired bus".into(),
+                output: IdRef::Id(0),
+            },
+            Op::Assign {
+                source,
+                destination: IdRef::Created(0),
+            },
+        ],
+    )
+    .created_ids[..] else {
+        panic!("expected one new bus");
+    };
+    assert_eq!(session.project().mixer.destination(source), bus);
+    session
+        .apply(Edit::SetTimeSignature { beats: 3, unit: 4 }, now)
+        .unwrap();
+    processor.process(&mut [0.0; 128], 2);
+    session
+        .apply(
+            Edit::RemoveChannel {
+                channel: removed.id,
+            },
+            now,
+        )
+        .unwrap();
+    processor.process(&mut [0.0; 2048], 2);
+    controller.lock().unwrap().check_health();
+    mixer(
+        &mut session,
+        vec![Op::DeleteTrack {
+            track: IdRef::Id(bus),
+        }],
+    );
+    arrangement(
+        &mut session,
+        vec![
+            ArrangementEdit::DeleteClip { clip },
+            ArrangementEdit::DeleteTrack { track },
+        ],
+    );
+    pattern_edit(&mut session, PatternEdit::Delete { pattern });
+
+    assert!(session.project().channels.is_empty());
+    assert_eq!(session.project().mixer.tracks.len(), 1);
+    assert!(
+        !session
+            .project()
+            .patterns
+            .iter()
+            .any(|entry| entry.id == pattern)
+    );
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().channels, [removed]);
+    assert_eq!(session.project().mixer.destination(source), 0);
+    assert!(session.project().mixer.sources.is_empty());
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().time_signature.beats, 4);
+}
+
+#[test]
 fn mixer_controls_master_mute_and_solo_compile_and_save() {
     let (controller, _processor) = engine::engine(engine::EngineConfig {
         sample_rate: 48_000.0,

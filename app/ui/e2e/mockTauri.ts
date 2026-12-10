@@ -1514,7 +1514,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const mixer = candidate.mixer;
     if (mixer) {
       const sources = mixer.sources.filter(assignment => assignment.source.channel !== channel);
-      if (undo && change.route) sources.splice(change.route.row, 0, change.route.assignment);
+      const route = change.route;
+      if (undo && route && mixer.tracks.some(track => track.id === route.assignment.destination)) {
+        sources.splice(route.row, 0, route.assignment);
+      }
       const [master] = mixer.tracks;
       const neutral = mixer.tracks.length === 1 && master.id === 0 && master.output === null && !master.inserts.length
         && master.level !== "silence" && master.level.db === 0 && master.pan === 0 && !master.mute && !master.solo;
