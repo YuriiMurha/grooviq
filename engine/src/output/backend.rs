@@ -532,6 +532,8 @@ impl State {
             .any(|e| matches!(e, OutputEvent::GuardStopped { .. }))
         {
             self.stop_sound(slot);
+        } else if let Some(target) = &target {
+            self.refresh_restored_route(&target.id, &devices, slot, &mut events);
         }
         match target {
             None => self.close(slot),
@@ -567,6 +569,37 @@ impl State {
         seen.devices = devices;
         seen.current = self.open.as_ref().map(|open| open.info.clone());
         events
+    }
+
+    /// The monitor follows the target, so check the still-playing restored route separately.
+    fn refresh_restored_route(
+        &mut self,
+        target: &str,
+        devices: &[OutputInfo],
+        slot: &AudioSlot,
+        events: &mut Vec<OutputEvent>,
+    ) {
+        let Some(open) = self.open.as_mut().filter(|open| open.info.id != target) else {
+            return;
+        };
+        let Some(listed) = devices.iter().find(|info| info.id == open.info.id) else {
+            return;
+        };
+        let info = OutputInfo {
+            sample_rate: open.info.sample_rate,
+            ..listed.clone()
+        };
+        if open.info.kind == super::OutputKind::Headphones && self.monitor.guard_stops(true, &info)
+        {
+            // While the control thread drains the stop, the callback's claim fails
+            // and produces silence. Keep the stream and processor in place.
+            let mut claim = slot.claim_control();
+            if let Some(processor) = claim.processor().as_mut() {
+                silence(&mut lock(&self.controller), processor, false);
+                events.push(OutputEvent::GuardStopped { to: info.clone() });
+            }
+        }
+        open.info = info;
     }
 
     fn memory_refusal_applies(&self, target: &OutputInfo) -> bool {
@@ -895,9 +928,9 @@ impl State {
     }
 }
 
-/// Runs `processor`, with no stream open, until `AllSoundOff` has been applied and 10 ms more
-/// rendered, so not even its fade reaches the next device. `stopped`: `AllSoundOff` is queued
-/// already. The controller stays locked, so the queue only drains.
+/// Runs `processor` while no stream can borrow it, until `AllSoundOff` has been applied and
+/// 10 ms more rendered in silence. `stopped`: `AllSoundOff` is queued already. The controller
+/// stays locked, so the queue only drains.
 fn silence(controller: &mut Controller, processor: &mut AudioProcessor, mut stopped: bool) {
     // Plus a block: frames left over from the old stream's last block do not count.
     let needed =
@@ -1903,6 +1936,53 @@ mod tests {
             assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
             opens.push("old");
             f.assert_calls(&opens, closes);
+        }
+    }
+
+    #[test]
+    fn the_speaker_guard_checks_a_playing_restored_route() {
+        use crate::output::OutputKind;
+
+        for guard in [true, false] {
+            let f = MemoryRetryFixture::new(20_000_000);
+            f.shared.guard.store(guard, Ordering::Release);
+            assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+            f.assert_refused_and_restored(&f.select(&f.new));
+            let mut pcm = [0.0; BLOCK * 2];
+            f.shared.slot.process(&mut pcm, 2);
+            assert!(pcm.iter().any(|&sample| sample != 0.0));
+
+            let speakers = OutputInfo {
+                name: "Restored speakers".into(),
+                kind: OutputKind::Speakers,
+                ..f.old.clone()
+            };
+            lock(&f.old_endpoint).0 = OutputInfo {
+                sample_rate: 96_000,
+                ..speakers.clone()
+            };
+            let events = f.poll();
+            if guard {
+                assert_eq!(
+                    events,
+                    [OutputEvent::GuardStopped {
+                        to: speakers.clone(),
+                    }]
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+            assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&speakers));
+
+            f.shared.slot.process(&mut pcm, 2);
+            assert_eq!(
+                pcm.iter().any(|&sample| sample != 0.0),
+                !guard,
+                "guard enabled: {guard}"
+            );
+            assert!(f.retry_due().is_empty());
+            f.assert_calls(&["old", "new", "old"], 3);
+            assert_eq!(lock(&f.controller).sample_rate(), 48_000.0);
         }
     }
 
