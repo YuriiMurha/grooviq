@@ -4829,6 +4829,12 @@ fn duplicate_instrument_sampler_preserves_independent_missing_media_shapes() {
         processor.process(&mut [0.0; 128], 2);
         duplicate_history(&mut session, false);
         assert_eq!(session.sample(id).is_some(), source == 4);
+        let (_, files, _) = session.autosave_snapshot(Instant::now()).unwrap();
+        if source == 3 {
+            assert!(Arc::ptr_eq(&files[&id].bytes, &bytes));
+        } else {
+            assert!(!files.contains_key(&id));
+        }
         processor.process(&mut [0.0; 128], 2);
     }
 }
