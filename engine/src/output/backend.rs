@@ -1790,6 +1790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_flapping_restored_stream_reopens_quietly_with_growing_backoff() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let mut opens = vec!["old", "new", "old", "old"];
+
+        for (closes, wait) in [(5, RETRY_FIRST), (6, 2 * RETRY_FIRST)] {
+            let before = Instant::now();
+            f.shared.slot.stream_failed();
+            assert!(f.poll().is_empty());
+            let after = Instant::now();
+            let deadline = lock(&f.shared.state).retry.not_before.unwrap();
+            assert!(
+                (before + wait..=after + wait).contains(&deadline),
+                "expected a {wait:?} retry delay"
+            );
+            assert!(lock(&f.shared.seen).current.is_none());
+            f.assert_calls(&opens, closes);
+
+            assert!(f.retry_due().is_empty(), "repeated reopening must be quiet");
+            assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+            opens.push("old");
+            f.assert_calls(&opens, closes);
+        }
+    }
+
+    #[test]
     fn the_guard_silences_a_restored_headset_that_reopens_as_speakers() {
         use crate::output::OutputKind;
 
