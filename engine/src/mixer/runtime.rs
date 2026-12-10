@@ -1330,7 +1330,6 @@ impl PreparedMixer {
                 let departing = old_feeds[route.departing_offset].delay;
                 let arriving = self.audible[route.arriving_feed].delay;
                 self.master_latency == old.master_latency
-                    && self.delays.frames(arriving) == route.warm
                     && self
                         .delays
                         .reroute_histories(&old.delays, arriving, departing, route.site)
@@ -1998,7 +1997,7 @@ impl PreparedMixer {
                     );
                 }
             }
-            if let Some(route) = render.departure
+            if let Some(route) = &mut render.departure
                 && route.departing_offset == feeds.len()
             {
                 route.depart(taps, &mut target, duration);
@@ -2139,6 +2138,13 @@ impl PreparedMixer {
             post_l.fill(0.0);
             post_r.fill(0.0);
             destination.delays.clear();
+            // The moved Main ring belongs to the transition's outgoing kernel,
+            // but is also part of this destination's input history.
+            if let Some(route) = render.departure
+                && let Some(ring) = route.departing_ring.as_deref_mut()
+            {
+                ring.clear();
+            }
             for slot in destination.inserts {
                 slot.reset();
             }
@@ -2879,5 +2885,145 @@ mod removal_tests {
             assert_eq!((l, r), ([0.0; BLOCK], [0.0; BLOCK]));
         }
         assert!(graph.take_finished_transition().is_some());
+    }
+}
+
+#[cfg(test)]
+mod reroute_tests {
+    use super::*;
+    use crate::BLOCK;
+    use crate::graph::Graph;
+    use crate::mixer::live::{self, MixInstall};
+    use crate::mixer::{
+        InsertDevice, MixSetup, Mixer, RoutedMix, Send, SendId, Source, SystemSource, Track,
+        describe_builtin_insert,
+    };
+    use grooviq_dsp::{Device, NoteEvent};
+
+    #[derive(Default)]
+    struct FaultOnThirdBlock(usize);
+
+    impl Device for FaultOnThirdBlock {
+        fn set_param(&mut self, _: u32, _: f32) {}
+        fn reset(&mut self) {}
+        fn process(
+            &mut self,
+            left: &mut [f32],
+            _: &mut [f32],
+            _: Option<(&[f32], &[f32])>,
+            _: &[NoteEvent],
+        ) {
+            self.0 += 1;
+            if self.0 == 3 {
+                left[0] = f32::NAN;
+            }
+        }
+    }
+
+    #[test]
+    fn departing_destination_fault_discards_queued_main_history() {
+        const RATE: f32 = 48_000.0;
+        let [program, departing, arriving, anchor] = [1, 2, 3, 4].map(MixerTrackId);
+        let fault = InsertId(20);
+        let limiter = InsertId(40);
+        let mut old = RoutedMix {
+            mixer: Mixer {
+                tracks: [
+                    (MASTER, None),
+                    (program, Some(departing)),
+                    (departing, Some(MASTER)),
+                    (arriving, Some(MASTER)),
+                    (anchor, Some(MASTER)),
+                ]
+                .map(|(id, output)| Track {
+                    id,
+                    output,
+                    inserts: vec![],
+                })
+                .into(),
+                sources: vec![Source {
+                    id: SourceId::System(SystemSource::Tone),
+                    destination: program,
+                }],
+                sends: [departing, arriving]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, to)| Send {
+                        id: SendId(i as u64),
+                        from: anchor,
+                        to,
+                        tap: Tap::PostFader,
+                        gain: 1.0,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            gains: vec![],
+            devices: [(fault, "delay"), (limiter, "limiter")]
+                .map(|(insert, kind)| InsertDevice {
+                    insert,
+                    kind: kind.into(),
+                    seed: 0,
+                    params: vec![],
+                })
+                .into(),
+        };
+        old.mixer.tracks[2]
+            .inserts
+            .push(describe_builtin_insert(fault, "delay").unwrap());
+        old.mixer.tracks[4]
+            .inserts
+            .push(describe_builtin_insert(limiter, "limiter").unwrap());
+        let mut new = old.clone();
+        new.mixer.tracks[1].output = Some(arriving);
+        let (old, new) = (MixSetup::Routed(old), MixSetup::Routed(new));
+        let memory = Default::default();
+        let mut previous = live::prepare(&old, RATE, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let slot = find(&previous.kernel.keys, fault).unwrap();
+        previous.kernel.inserts[slot].device = Box::<FaultOnThirdBlock>::default();
+        let mut install = MixInstall {
+            base: 0,
+            generation: 0,
+            revision: 1,
+            live: live::prepare(&new, RATE, std::iter::empty(), &memory).unwrap(),
+            changes: live::plan(&old, &new, RATE, &memory).unwrap(),
+            transition: None,
+            installed_at: None,
+        };
+        install
+            .prepare_transition(&old, &new, RATE, &memory, || true)
+            .unwrap();
+        assert!(install.transition_ticket().is_some());
+        let mut graph = Graph::new(RATE, 0);
+        graph.set_initial_mix(Some(previous), 0);
+        graph.set_tone(true, 437.0, -12.0);
+        let [mut l, mut r] = [[0.0; BLOCK]; 2];
+        let render = |graph: &mut Graph, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]| {
+            rtsan_standalone::realtime_enter();
+            let report = graph.render(l, r, &[], None);
+            rtsan_standalone::realtime_exit();
+            report
+        };
+        for _ in 0..2 {
+            assert_eq!(render(&mut graph, &mut l, &mut r), (0, true));
+        }
+        assert!(l.iter().any(|sample| *sample != 0.0));
+        graph.install_mix(&mut install, (2 * BLOCK) as u64);
+        assert_eq!(render(&mut graph, &mut l, &mut r), (1, true));
+        assert_eq!((l, r), ([0.0; BLOCK], [0.0; BLOCK]));
+        assert_eq!(render(&mut graph, &mut l, &mut r), (0, true));
+        let warm = Device::latency_frames(&grooviq_dsp::limiter::Limiter::new(RATE)) as usize;
+        assert_eq!(warm, 71);
+        let pending = warm - BLOCK;
+        assert_eq!(
+            &l[..pending],
+            &[0.0; 7],
+            "discard the departing FIFO on destination fault"
+        );
+        assert_eq!(&r[..pending], &[0.0; 7]);
+        assert!(l[pending..].iter().any(|sample| *sample != 0.0));
+        assert!(graph.take_finished_transition().is_none());
     }
 }
