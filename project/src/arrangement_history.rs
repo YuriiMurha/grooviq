@@ -1,7 +1,7 @@
 //! Retained changed entities only; immutable curves share allocation ownership with live data.
 use crate::mixer::{Assignment, Mixer, Mode, Send, Sidechain, SourceKey, Track};
 use crate::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Delta<T> {
@@ -22,8 +22,169 @@ impl std::fmt::Debug for MediaVersion {
             .finish()
     }
 }
+
 #[derive(Clone, Debug)]
+struct RemovedNotes {
+    pattern: u32,
+    indexed: Vec<(usize, Note)>,
+}
+
+/// A removal owns one row and only the notes that left with it. Note indices
+/// preserve the authored order, including for projects loaded from disk.
+#[derive(Clone, Debug)]
+pub(crate) struct ChannelSnapshot {
+    row: usize,
+    channel: Channel,
+    sampler: Vec<(String, f32)>,
+    synth: Vec<(String, f32)>,
+    notes: Vec<RemovedNotes>,
+    route: Option<(usize, Assignment)>,
+}
+
+impl ChannelSnapshot {
+    pub fn take(project: &mut Project, row: usize) -> Result<Self, String> {
+        let mut channel = project.channels.remove(row);
+        let key = SourceKey::Channel(channel.id);
+        let sources = &mut project.mixer.sources;
+        let route = sources
+            .iter()
+            .position(|a| a.source == key)
+            .map(|i| (i, sources.remove(i)));
+        project.mixer.refresh_mode();
+        let mut notes = Vec::new();
+        for pattern in &mut project.patterns {
+            let removed: Vec<_> = pattern
+                .notes
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, note)| note.channel == channel.id)
+                .collect();
+            if !removed.is_empty() {
+                pattern.notes.retain(|note| note.channel != channel.id);
+                bump_pattern_revision(pattern)?;
+                notes.push(RemovedNotes {
+                    pattern: pattern.id,
+                    indexed: removed,
+                });
+            }
+        }
+        // Contiguous retained param entries give the byte budget their actual allocation sizes.
+        let sampler = std::mem::take(&mut channel.sampler).into_iter().collect();
+        let synth = std::mem::take(&mut channel.synth).into_iter().collect();
+        Ok(Self {
+            row,
+            channel,
+            sampler,
+            synth,
+            notes,
+            route,
+        })
+    }
+
+    pub fn restore(&self, project: &mut Project) -> Result<(), String> {
+        let mut channel = self.channel.clone();
+        channel.sampler.extend(self.sampler.iter().cloned());
+        channel.synth.extend(self.synth.iter().cloned());
+        project
+            .channels
+            .insert(self.row.min(project.channels.len()), channel);
+        // Pattern deletion can prune the inverse of a later mixer edit. If
+        // that left the destination deleted, restore the channel to Master.
+        if let Some((row, route)) = &self.route
+            && project
+                .mixer
+                .tracks
+                .iter()
+                .any(|track| track.id == route.destination)
+        {
+            let sources = &mut project.mixer.sources;
+            sources.insert((*row).min(sources.len()), route.clone());
+        }
+        project.mixer.refresh_mode();
+        for removed in &self.notes {
+            let Some(pattern) = project
+                .patterns
+                .iter_mut()
+                .find(|p| p.id == removed.pattern)
+            else {
+                continue;
+            };
+            let total = pattern.notes.len() + removed.indexed.len();
+            if total > MAX_NOTES_PER_PATTERN {
+                return Err(crate::session::SessionError::TooManyNotes.to_string());
+            }
+            let mut kept = std::mem::take(&mut pattern.notes).into_iter();
+            let mut notes = Vec::with_capacity(total);
+            for &(row, note) in &removed.indexed {
+                let preceding = row.saturating_sub(notes.len());
+                notes.extend(kept.by_ref().take(preceding));
+                notes.push(note);
+            }
+            notes.extend(kept);
+            pattern.notes = notes;
+            bump_pattern_revision(pattern)?;
+        }
+        Ok(())
+    }
+
+    pub fn channel(&self) -> u32 {
+        self.channel.id
+    }
+
+    fn note_count(&self) -> usize {
+        self.notes.iter().map(|notes| notes.indexed.len()).sum()
+    }
+
+    fn bytes(&self) -> usize {
+        let params = |pairs: &Vec<(String, f32)>| {
+            pairs.capacity() * std::mem::size_of::<(String, f32)>()
+                + pairs.iter().map(|(key, _)| key.capacity()).sum::<usize>()
+        };
+        std::mem::size_of::<Self>()
+            + self.channel.name.capacity()
+            + self.channel.preset.as_ref().map_or(0, String::capacity)
+            + self.channel.sample.as_ref().map_or(0, |sample| {
+                sample.path.capacity() + sample.file.as_ref().map_or(0, String::capacity)
+            })
+            + params(&self.sampler)
+            + params(&self.synth)
+            + self.notes.capacity() * std::mem::size_of::<RemovedNotes>()
+            + self
+                .notes
+                .iter()
+                .map(|notes| notes.indexed.capacity() * std::mem::size_of::<(usize, Note)>())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ChannelChange {
+    Added(u32),
+    UndoneAdd(Arc<ChannelSnapshot>),
+    Removed(Arc<ChannelSnapshot>),
+}
+
+impl ChannelChange {
+    fn snapshot(&self) -> Option<&ChannelSnapshot> {
+        match self {
+            Self::Added(_) => None,
+            Self::UndoneAdd(snapshot) | Self::Removed(snapshot) => Some(snapshot),
+        }
+    }
+}
+
+fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
+    pattern.revision = pattern
+        .revision
+        .checked_add(1)
+        .ok_or("Pattern revisions exhausted")?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
+    pub channel: Option<ChannelChange>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
     pub patterns: Vec<Delta<Pattern>>,
@@ -91,7 +252,6 @@ pub(crate) struct MixerChange {
     sidechains: Vec<Delta<Sidechain>>,
     sources: Vec<Delta<Assignment>>,
     mode: Option<(Mode, Mode)>,
-    recheck_mode: bool,
 }
 
 fn sidechain_id(s: &Sidechain) -> (u32, u32, bool) {
@@ -109,7 +269,6 @@ impl MixerChange {
             sidechains: diff(&before.sidechains, &after.sidechains, sidechain_id),
             sources: diff(&before.sources, &after.sources, |a| a.source),
             mode: (before.mode != after.mode).then_some((before.mode, after.mode)),
-            recheck_mode: false,
         };
         (!change.is_empty()).then(|| Box::new(change))
     }
@@ -127,26 +286,10 @@ impl MixerChange {
         apply(&mut mixer.sends, &self.sends, undo, |s| s.id);
         apply(&mut mixer.sidechains, &self.sidechains, undo, sidechain_id);
         apply(&mut mixer.sources, &self.sources, undo, |a| a.source);
-        if self.recheck_mode {
-            mixer.refresh_mode();
-        } else if let Some((before, after)) = self.mode {
+        if let Some((before, after)) = self.mode {
             mixer.mode = if undo { before } else { after };
         }
         // Allocation counters are taken from the current project and never part of an inverse.
-    }
-
-    fn forget_channel(&mut self, channel: u32) {
-        self.sources.retain(|d| {
-            d.before
-                .iter()
-                .chain(&d.after)
-                .all(|(_, a)| a.source != SourceKey::Channel(channel))
-        });
-        self.sources.shrink_to_fit();
-        // A removed assignment may have been the last difference from LegacyDirect
-        // in an older project. Recompute the resulting mode as history crosses it.
-        self.mode = None;
-        self.recheck_mode = true;
     }
 
     fn bytes(&self) -> usize {
@@ -176,20 +319,15 @@ impl MixerChange {
 impl Change {
     pub fn time_signature(before: TimeSignature, after: TimeSignature) -> Self {
         Self {
-            clips: Vec::new(),
-            tracks: Vec::new(),
-            patterns: Vec::new(),
-            assets: Vec::new(),
-            media: Vec::new(),
-            region: None,
-            mixer: None,
             time_signature: Some((before, after)),
             order: crate::undo::next_order(),
+            ..Self::default()
         }
     }
 
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
+            channel: None,
             assets: diff(
                 &a.arrangement.audio_assets,
                 &b.arrangement.audio_assets,
@@ -243,6 +381,11 @@ impl Change {
     }
 
     fn effects(&self) -> HistoryEffects {
+        if self.channel.is_some() {
+            // A channel snapshot owns channel-local notes, media and routing. It does not
+            // replace any Playlist entity snapshots when it crosses history.
+            return HistoryEffects::default();
+        }
         HistoryEffects {
             playlist: !self.clips.is_empty()
                 || !self.tracks.is_empty()
@@ -259,59 +402,27 @@ impl Change {
         }
     }
 
-    fn forget_channel(&mut self, channel: u32) -> bool {
-        for d in &mut self.clips {
-            for version in [&mut d.before, &mut d.after] {
-                if version.as_ref().is_some_and(|(_, clip)| {
-                    matches!(&clip.content, ClipContent::Automation { target, .. }
-                    if match target {
-                        AutomationTarget::ChannelVolume { channel: id }
-                        | AutomationTarget::ChannelPan { channel: id }
-                        | AutomationTarget::InstrumentParam { channel: id, .. } => *id == channel,
-                    })
-                }) {
-                    *version = None;
-                }
-            }
-        }
-        self.clips
-            .retain(|d| d.before.is_some() || d.after.is_some());
-        self.clips.shrink_to_fit();
-
-        for d in &mut self.patterns {
-            for (_, p) in [&mut d.before, &mut d.after].into_iter().flatten() {
-                p.notes.retain(|note| note.channel != channel);
-                p.notes.shrink_to_fit();
-            }
-        }
-
-        if let Some(mixer) = &mut self.mixer {
-            mixer.forget_channel(channel);
-            if mixer.is_empty() {
-                self.mixer = None;
-            }
-        }
-        !self.clips.is_empty()
-            || !self.tracks.is_empty()
-            || !self.patterns.is_empty()
-            || !self.assets.is_empty()
-            || !self.media.is_empty()
-            || self.region.is_some()
-            || self.mixer.is_some()
-            || self.time_signature.is_some()
-    }
-
     pub fn notes(&self) -> usize {
-        self.patterns
-            .iter()
-            .flat_map(|d| [&d.before, &d.after])
-            .flatten()
-            .map(|(_, p)| p.notes.len())
-            .sum()
+        self.channel
+            .as_ref()
+            .and_then(ChannelChange::snapshot)
+            .map_or(0, ChannelSnapshot::note_count)
+            + self
+                .patterns
+                .iter()
+                .flat_map(|d| [&d.before, &d.after])
+                .flatten()
+                .map(|(_, p)| p.notes.len())
+                .sum::<usize>()
     }
     pub fn bytes(&self, curves: &mut HashMap<usize, usize>) -> usize {
         let mut n = std::mem::size_of::<Self>()
             + self.mixer.as_deref().map_or(0, MixerChange::bytes)
+            + self
+                .channel
+                .as_ref()
+                .and_then(ChannelChange::snapshot)
+                .map_or(0, ChannelSnapshot::bytes)
             + self.assets.capacity() * std::mem::size_of::<Delta<AudioAsset>>()
             + self.media.capacity() * std::mem::size_of::<(MediaVersion, MediaVersion)>();
         for (_, a) in self
@@ -408,7 +519,18 @@ impl ArrangementHistory {
             // Whole-entity snapshots farther away can depend on that step.
             let mut blocked = HistoryEffects::default();
             stack.reverse();
-            stack.retain(|step| {
+            stack.retain_mut(|step| {
+                // A channel snapshot retains only its own notes; deleting a pattern permanently
+                // drops that portion of the inverse without discarding the channel.
+                if let Some(ChannelChange::UndoneAdd(snapshot) | ChannelChange::Removed(snapshot)) =
+                    &mut step.channel
+                    && deleted_index.is_some()
+                    && snapshot.notes.iter().any(|notes| notes.pattern == pattern)
+                {
+                    let snapshot = Arc::make_mut(snapshot);
+                    snapshot.notes.retain(|notes| notes.pattern != pattern);
+                    snapshot.notes.shrink_to_fit();
+                }
                 let effects = step.effects();
                 if step.touches_pattern(pattern, deleted_index) || blocked.overlaps(&effects) {
                     blocked.include(&effects);
@@ -437,8 +559,8 @@ impl ArrangementHistory {
     }
 
     pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+        // Project replacement also retires the stack storage charged to the old project.
+        *self = Self::default();
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -467,34 +589,6 @@ pub(crate) struct Histories {
     pub protected: std::collections::HashSet<u64>,
 }
 impl Histories {
-    pub fn forget_channel(&mut self, project: &Project, channel: u32) {
-        let notes = |pattern| {
-            project
-                .patterns
-                .iter()
-                .find(|p| p.id == pattern)
-                .map_or(&[][..], |p| p.notes.as_slice())
-        };
-        self.current
-            .forget_channel(channel, notes(project.current_pattern));
-        for (&id, history) in &mut self.patterns {
-            history.forget_channel(channel, notes(id));
-        }
-        self.patterns.retain(|_, h| h.can_undo() || h.can_redo());
-        self.arrangement
-            .undo
-            .retain_mut(|step| step.forget_channel(channel));
-        self.arrangement
-            .redo
-            .retain_mut(|step| step.forget_channel(channel));
-        self.arrangement.undo.shrink_to_fit();
-        self.arrangement.redo.shrink_to_fit();
-        self.trim.undo.retain(|step| step.channel != channel);
-        self.trim.redo.retain(|step| step.channel != channel);
-        self.trim.undo.shrink_to_fit();
-        self.trim.redo.shrink_to_fit();
-    }
-
     pub fn clear_redo(&mut self) {
         self.clear_redo_preserving_takes();
         self.current.close();
@@ -509,6 +603,27 @@ impl Histories {
         }
         self.arrangement.redo.clear();
         self.trim.redo.clear();
+    }
+    fn discard_redo_from(&mut self, order: u64) -> Result<(), String> {
+        if self
+            .arrangement
+            .redo
+            .iter()
+            .map(|step| step.order)
+            .chain(self.trim.redo.iter().map(|step| step.order))
+            .any(|step| step >= order && self.protected.contains(&step))
+        {
+            return Err("A protected redo step depends on an evicted instrument addition".into());
+        }
+        self.current.discard_redo_from(order, &self.protected)?;
+        for history in self.patterns.values_mut() {
+            history.discard_redo_from(order, &self.protected)?;
+        }
+        self.arrangement.redo.retain(|step| step.order < order);
+        self.arrangement.redo.shrink_to_fit();
+        self.trim.redo.retain(|step| step.order < order);
+        self.trim.redo.shrink_to_fit();
+        Ok(())
     }
     pub fn usage(&self) -> (usize, usize, usize) {
         Self::usage_of(
@@ -618,6 +733,15 @@ impl Histories {
                 )
                 .min_by_key(|(o, _)| *o);
             match oldest {
+                Some((order, None))
+                    if self.arrangement.redo.iter().any(|step| {
+                        step.order == order
+                            && matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                    }) =>
+                {
+                    // Everything later on the redo branch was authored with this instrument live.
+                    self.discard_redo_from(order)?;
+                }
                 Some((order, None)) => {
                     self.trim.undo.retain(|c| c.order != order);
                     self.trim.redo.retain(|c| c.order != order);

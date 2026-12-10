@@ -1,6 +1,7 @@
 use wide::{bytemuck::cast, f32x4, u32x4};
 
 use super::{SampleBuf, Voice};
+use crate::util::splat;
 
 include!(concat!(env!("OUT_DIR"), "/sampler-fir.rs"));
 
@@ -114,7 +115,7 @@ fn sinc(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
     let cutoff = nyquist - 0.025_f64.min(nyquist * 0.25);
     let band = cutoff * (2 * BANDS) as f64;
     let band_index = band as usize;
-    let band_mix = f32x4::splat((band - band_index as f64) as f32);
+    let band_mix = splat((band - band_index as f64) as f32);
     if band_index < JOIN_BAND {
         // The shared row is wide band 6, at step 8. Keep that row on the old path.
         if band < EXTREME_JOIN_BAND as f64 / EXTREME_SUBDIVISIONS as f64 {
@@ -151,8 +152,8 @@ fn centered_wide_window<'a>(
     // The high exponent bit marks |sample| >= 2, including all infinities and NaNs.
     // Retain the old zero-times-nonfinite result without classifying each group.
     let tails: u32x4 = cast(wide_tail_bits(l) | wide_tail_bits(r));
-    let high_exponent = u32x4::splat(0x4000_0000);
-    if (tails & high_exponent).simd_eq(high_exponent).any() {
+    // Move exponent bit 30 to the sign bit for the SIMD lane bitmask.
+    if (tails << 1u32).to_bitmask() != 0 {
         return None;
     }
 
@@ -173,7 +174,7 @@ fn wide_tail_bits(samples: &[f32; WIDE_TAPS]) -> f32x4 {
 fn sinc_extreme(sample: &SampleBuf, voice: &Voice, band: f64) -> (f32, f32) {
     let band = band * EXTREME_SUBDIVISIONS as f64;
     let index = band as usize;
-    let mix = f32x4::splat((band - index as f64) as f32);
+    let mix = splat((band - index as f64) as f32);
     convolve(sample, voice, &FIR_EXTREME, index, mix)
 }
 
@@ -194,7 +195,7 @@ fn phase_rows<const N: usize>(
 ) -> ([&[f32; N]; 4], f32x4) {
     let phase = fraction * PHASES as f64;
     let phase_index = phase as usize;
-    let phase_mix = f32x4::splat((phase - phase_index as f64) as f32);
+    let phase_mix = splat((phase - phase_index as f64) as f32);
     (
         [
             &fir[band_index][phase_index],
@@ -374,7 +375,7 @@ mod tests {
         let nyquist = 0.5 / voice.step.abs();
         let band = (nyquist - 0.025_f64.min(nyquist * 0.25)) * (2 * BANDS) as f64;
         let index = band as usize;
-        let mix = f32x4::splat((band - index as f64) as f32);
+        let mix = splat((band - index as f64) as f32);
         if band < 6.0 {
             sinc_extreme(sample, voice, band)
         } else if index < JOIN_BAND {

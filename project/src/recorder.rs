@@ -49,6 +49,10 @@ impl Recorder {
         Self::default()
     }
 
+    pub(crate) fn forget_channel(&mut self, channel: u32) {
+        self.held.retain(|(id, _), _| *id != channel);
+    }
+
     /// Notes held now (note-ons without their note-off yet).
     pub fn open(&self) -> usize {
         self.held.values().map(VecDeque::len).sum()
@@ -107,7 +111,10 @@ impl Recorder {
     }
 
     /// [`Self::feed`], each note with the take it was played in (its note-on's).
-    pub fn feed_takes(&mut self, events: &[RecordEvent]) -> Vec<(u32, NewNote)> {
+    pub fn feed_takes<'a>(
+        &mut self,
+        events: impl IntoIterator<Item = &'a RecordEvent>,
+    ) -> Vec<(u32, NewNote)> {
         let mut notes = Vec::new();
         for event in events {
             if let Some(wait) = self.awaiting {

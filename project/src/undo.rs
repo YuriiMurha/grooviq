@@ -129,6 +129,13 @@ impl NoteChange {
         Ok(())
     }
 
+    pub(crate) fn channels_exist(&self, mut exists: impl FnMut(u32) -> bool) -> bool {
+        self.before
+            .iter()
+            .chain(&self.after)
+            .all(|n| exists(n.channel))
+    }
+
     /// Notes held, for the history's budget.
     fn size(&self) -> usize {
         self.before.len() + self.after.len()
@@ -221,8 +228,36 @@ impl NoteHistory {
         self.close();
     }
     pub(crate) fn clear_redo_preserving_takes(&mut self) {
-        self.notes -= self.redo.iter().map(|s| s.change.size()).sum::<usize>();
-        let gone: HashSet<_> = self.redo.drain(..).map(|s| s.id).collect();
+        self.retain_redo(|_| false);
+    }
+    pub(crate) fn discard_redo_from(
+        &mut self,
+        order: u64,
+        protected: &HashSet<u64>,
+    ) -> Result<(), String> {
+        if self
+            .redo
+            .iter()
+            .any(|step| step.order >= order && protected.contains(&step.order))
+        {
+            return Err("A protected redo step depends on an evicted instrument addition".into());
+        }
+        self.retain_redo(|step| step.order < order);
+        self.redo.shrink_to_fit();
+        self.log.shrink_to_fit();
+        Ok(())
+    }
+    fn retain_redo(&mut self, keep: impl Fn(&Step) -> bool) {
+        let mut gone = HashSet::new();
+        self.redo.retain(|step| {
+            if keep(step) {
+                true
+            } else {
+                self.notes -= step.change.size();
+                gone.insert(step.id);
+                false
+            }
+        });
         self.log
             .retain(|l| !matches!(l,Length::Grew{owner:Some(id),..} if gone.contains(id)));
         self.compact();
@@ -309,55 +344,6 @@ impl NoteHistory {
         self.undo.shrink_to_fit();
         self.redo.shrink_to_fit();
         self.log.shrink_to_fit();
-    }
-
-    /// Removes both sides of a note's history if it belonged to the deleted channel.
-    /// A note moved between channels cannot otherwise be brought back under its old id.
-    pub(crate) fn forget_channel(&mut self, channel: u32, current: &[Note]) {
-        let removed: HashSet<_> = current
-            .iter()
-            .chain(
-                self.undo
-                    .iter()
-                    .chain(&self.redo)
-                    .flat_map(|step| step.change.before.iter().chain(&step.change.after)),
-            )
-            .filter(|note| note.channel == channel)
-            .map(|note| note.id)
-            .collect();
-        self.close();
-        if removed.is_empty() {
-            return;
-        }
-        let mut empty = Vec::new();
-        for step in self.undo.iter_mut().chain(&mut self.redo) {
-            if step
-                .change
-                .before
-                .iter()
-                .chain(&step.change.after)
-                .any(|n| removed.contains(&n.id))
-            {
-                let delta = std::sync::Arc::make_mut(&mut step.change);
-                delta.before.retain(|n| !removed.contains(&n.id));
-                delta.after.retain(|n| !removed.contains(&n.id));
-                delta.before.shrink_to_fit();
-                delta.after.shrink_to_fit();
-                if delta.size() == 0 {
-                    empty.push(step.order);
-                }
-            }
-        }
-        self.notes = self
-            .undo
-            .iter()
-            .chain(&self.redo)
-            .map(|step| step.change.size())
-            .sum();
-        for order in empty {
-            // As with normal eviction, growth from applied steps stays in the length log.
-            self.evict_order(order);
-        }
     }
 
     pub fn can_undo(&self) -> bool {

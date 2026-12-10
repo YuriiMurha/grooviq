@@ -24,6 +24,11 @@ SNAPSHOT_FILES = ('refresh_agent.py', 'refresh_install.py')
 TERMINAL = ('closed', 'withdrawn', 'expired_notrun', 'completed')
 RECOVERY_RECEIPT = 'exact-main-qualification.json'
 RUN_URL = 'https://github.com/YuriiMurha/grooviq/actions/runs/'
+REPO = 'YuriiMurha/grooviq'
+PERF_WORKFLOW = '.github/workflows/perf.yml'
+# Keep these exact job and step names in sync with perf.yml's determinism job.
+DETERMINISM_JOB = 'determinism (macOS vs Windows)'
+DETERMINISM_STEP = 'Compare the render hashes'
 EVIDENCE_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
@@ -111,6 +116,27 @@ def positive_int(value):
     return type(value) is int and value > 0
 
 
+def action_rows(response, key):
+    rows = response.get(key) if isinstance(response, dict) else None
+    if (not isinstance(rows, list) or type(response.get('total_count')) is not int
+            or response['total_count'] != len(rows) or any(not isinstance(row, dict) for row in rows)):
+        raise ValueError('Incomplete Actions response')
+    return rows
+
+
+def successful_action(row):
+    return row.get('status') == 'completed' and row.get('conclusion') == 'success'
+
+
+def exact_main_perf_run(run, source):
+    return (isinstance(run, dict) and run.get('head_sha') == source
+            and run.get('head_branch') == 'main' and run.get('event') == 'push'
+            and run.get('path') == PERF_WORKFLOW and positive_int(run.get('id'))
+            and positive_int(run.get('run_attempt'))
+            and all(isinstance(run.get(key), dict) and run[key].get('full_name') == REPO
+                    for key in ('repository', 'head_repository')))
+
+
 class Agent:
     def __init__(self, repo, home=None, refresh_type=Refresh):
         self.repo = safe_path(repo)
@@ -129,6 +155,12 @@ class Agent:
         result = subprocess.run(['git', '--no-replace-objects', '-C', str(self.repo), *args], env=self.env,
                                 check=True, capture_output=True, timeout=30)
         return result.stdout if args[0] == 'show' else result.stdout.decode().strip()
+
+    def github_api(self, path):
+        result = subprocess.run(['gh', 'api', '--hostname', 'github.com', '--method', 'GET',
+                                 f'repos/{REPO}/{path}'], cwd=self.repo, env=self.env,
+                                check=True, capture_output=True, timeout=30)
+        return json.loads(result.stdout, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
     def refresher(self):
         refresh = self.refresh_type(self.repo, self.cache, self.ops, self.app)
@@ -230,6 +262,44 @@ class Agent:
             return {}
         return {'train_ledger': train, 'exact_main_recovery': recovery}
 
+    def perf_deferral(self, latest):
+        try:
+            runs = action_rows(self.github_api('actions/workflows/perf.yml/runs?branch=main&event=push'
+                                               f'&head_sha={latest}&per_page=2'), 'workflow_runs')
+            if len(runs) != 1 or not exact_main_perf_run(runs[0], latest):
+                return 'no unique exact-main perf run'
+            run = runs[0]
+            if run.get('status') != 'completed':
+                return 'exact-main perf pending'
+            if not successful_action(run):
+                return 'exact-main perf unsuccessful'
+            run_path = f"actions/runs/{run['id']}"
+            jobs = action_rows(self.github_api(run_path + '/jobs?filter=latest&per_page=100'), 'jobs')
+            comparison = [job for job in jobs if job.get('name') == DETERMINISM_JOB]
+            if len(comparison) != 1:
+                return 'no unique determinism job'
+            job = comparison[0]
+            if (not successful_action(job) or not positive_int(job.get('id'))
+                    or job.get('run_id') != run['id'] or job.get('head_sha') != latest
+                    or not positive_int(job.get('run_attempt')) or job['run_attempt'] > run['run_attempt']):
+                return 'determinism unsuccessful or mismatched'
+            steps = job.get('steps')
+            if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+                return 'determinism steps unavailable'
+            renders = [step for step in steps if step.get('name') == DETERMINISM_STEP]
+            if len(renders) != 1 or not successful_action(renders[0]):
+                return 'render comparison did not succeed'
+            # A rerun may have started while reading the effective job list.
+            current = self.github_api(run_path)
+            if (not exact_main_perf_run(current, latest) or not successful_action(current)
+                    or current['id'] != run['id'] or current['run_attempt'] != run['run_attempt']):
+                return 'exact-main perf changed during verification'
+        except FileNotFoundError:
+            return 'GitHub CLI (gh) unavailable for exact-main perf qualification'
+        except EVIDENCE_ERRORS:
+            return 'exact-main perf evidence unavailable'
+        return None
+
     def leases(self):
         # A physical exclusive operation file is an owner obligation, even after
         # a deadline. This agent never deletes or expires another actor's lease.
@@ -302,6 +372,8 @@ class Agent:
             if qualification := self.qualification_deferrals(latest):
                 return self.record({'status': 'deferred', 'reason': 'no valid qualification for exact origin/main',
                                     'observed_main': latest, 'qualification': qualification})
+            if perf := self.perf_deferral(latest):
+                return self.record({'status': 'deferred', 'reason': perf, 'observed_main': latest})
             self.refresher().idle()
             self.toolchain()
             self.cache.mkdir(parents=True, exist_ok=True)

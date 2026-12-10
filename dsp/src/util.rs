@@ -4,6 +4,21 @@
 
 use crate::api::gain_to_db;
 use std::f64::consts::PI as PI64;
+use wide::{f32x4, f64x4};
+
+// Spell out the lanes so LLVM can broadcast a runtime value without lowering
+// wide's repeated-array initialization to a memset_pattern16 call on macOS.
+#[inline(always)]
+#[allow(clippy::disallowed_methods, reason = "shared SIMD broadcast boundary")]
+pub(crate) fn splat(x: f32) -> f32x4 {
+    f32x4::new([x, x, x, x])
+}
+
+#[inline(always)]
+#[allow(clippy::disallowed_methods, reason = "shared SIMD broadcast boundary")]
+pub(crate) fn splat64(x: f64) -> f64x4 {
+    f64x4::new([x, x, x, x])
+}
 
 /// Flushes denormals (anything below ~1e-25) to zero. Branch-free; used on every feedback path.
 #[inline(always)]
@@ -538,6 +553,25 @@ pub fn hadamard8(x: &mut [f32; 8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_simd_broadcasts_preserve_runtime_lane_bits() {
+        for bits in [0, 0x8000_0000, 1, 0x3e81_2345, 0x7f80_0000, 0x7fc1_2345] {
+            let x = std::hint::black_box(f32::from_bits(bits));
+            assert_eq!(splat(x).to_array().map(f32::to_bits), [bits; 4]);
+        }
+        for bits in [
+            0,
+            0x8000_0000_0000_0000,
+            1,
+            0x3fe1_2345_6789_abcd,
+            0x7ff0_0000_0000_0000,
+            0x7ff8_1234_5678_9abc,
+        ] {
+            let x = std::hint::black_box(f64::from_bits(bits));
+            assert_eq!(splat64(x).to_array().map(f64::to_bits), [bits; 4]);
+        }
+    }
 
     #[test]
     fn delay_line_capacity_is_requested_delay_plus_margin() {

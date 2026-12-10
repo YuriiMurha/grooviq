@@ -478,6 +478,35 @@ for (const target of ["Snare", "Master"]) {
   });
 }
 
+test("route drag refuses a cycle closed by a zero-gain send", async ({ fixture }) => {
+  const page = await fixture("?still=1");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const room = strip(page, "Room");
+  const echo = strip(page, "Echo");
+
+  await dragRoute(page, "Echo", "Room");
+  await expect(room).toHaveAttribute("data-route-target", "ready");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+
+  await dragRoute(page, "Room", "Echo");
+  await expect(echo).toHaveAttribute("data-route-target", "ready");
+  await page.mouse.up();
+  await expect(sendKnob(page, "Room", "Echo")).toHaveAttribute("aria-valuetext", "0%");
+  const forward = { type: "addSend", nodeId: "n-air", destinationId: "n-echo", pre: false, amount: 0 };
+  expect(await log(page)).toEqual([forward]);
+
+  // The new 0% send is the only edge that makes this reverse route unavailable.
+  await dragRoute(page, "Echo", "Room");
+  await expect(room).toHaveAttribute("data-route-target", "bad");
+  await expect(routeNote(page)).toContainText("Room isn't available");
+  expect(await log(page)).toEqual([forward]);
+  await page.mouse.up();
+  await expect(routeStatus(page)).toContainText("Route refused:");
+  expect(await log(page)).toEqual([forward]);
+  await expect(sendKnob(page, "Echo", "Room")).toHaveCount(0);
+});
+
 for (const cause of ["Escape", "blur", "pending", "pointercancel", "lostpointercapture"] as const) {
   test(`route drag ${cause} discards the admitted target and never commits on release`, async ({ fixture }) => {
     const page = await fixture();

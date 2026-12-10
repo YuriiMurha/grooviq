@@ -5,6 +5,8 @@ const { rerunNoRunner } = require('./rerun-no-runner.cjs');
 // Relevant fields from run 45638721042 attempt 1 and job 139291115499.
 const run = {
   id: 45638721042,
+  name: 'ci',
+  path: '.github/workflows/ci.yml',
   event: 'pull_request',
   run_attempt: 1,
   head_sha: '9981e0949e7d70b408cd3e9c7909d7a7c9ba15d6',
@@ -29,13 +31,41 @@ const capacityNotice = {
 };
 const repo = { owner: 'YuriiMurha', repo: 'grooviq' };
 
+// Relevant fields from the Dec 9 scheduled canary and its unassigned job.
+const fullRun = {
+  id: 48367557822,
+  workflow_id: 440145410,
+  path: '.github/workflows/ci-mac-full.yml',
+  name: 'Full macOS Rust verification',
+  event: 'schedule',
+  status: 'completed',
+  conclusion: 'failure',
+  run_attempt: 1,
+  head_branch: 'main',
+  head_sha: 'e3a7f18e2d3f27848189398fc9e0e132f0f6ce03',
+  repository: { id: 1459356589 },
+  head_repository: { id: 1459356589 },
+};
+const fullJob = {
+  id: 148530537280,
+  run_id: 48367557822,
+  run_attempt: 1,
+  head_sha: 'e3a7f18e2d3f27848189398fc9e0e132f0f6ce03',
+  name: 'rust (macos-latest) (full verification)',
+  status: 'completed',
+  conclusion: 'cancelled',
+  runner_id: 0,
+  steps: [],
+  check_run_url: 'https://api.github.com/repos/YuriiMurha/grooviq/check-runs/148530537280',
+};
+
 function scenario({
   event = run,
   jobs = [macJob],
   annotations = [runnerFailure, capacityNotice],
-  currentSha = run.head_sha,
+  currentSha = event.head_sha,
   currentRepoId = run.head_repository.id,
-  latestAttempt = 1,
+  latest = {},
   apiError,
 } = {}) {
   const calls = [];
@@ -53,7 +83,7 @@ function scenario({
   const rest = {
     actions: {
       listJobsForWorkflowRunAttempt: api('jobs', { jobs }),
-      getWorkflowRun: api('run', { run_attempt: latestAttempt, status: 'completed' }),
+      getWorkflowRun: api('run', { ...event, status: 'completed', ...latest }),
       reRunJobForWorkflowRun: api('rerun'),
     },
     checks: { listAnnotations: api('annotations', annotations) },
@@ -136,7 +166,7 @@ test('ignores attempt 2 and a delayed event after a rerun was already requested'
   const second = scenario({ event: { ...run, run_attempt: 2 } });
   await second.execute();
   assert.deepEqual(second.calls, []);
-  const delayed = scenario({ latestAttempt: 2 });
+  const delayed = scenario({ latest: { run_attempt: 2 } });
   await delayed.execute();
   assert.deepEqual(delayed.reruns(), []);
 });
@@ -189,4 +219,130 @@ test('logs API errors and stops without retrying the request', async () => {
     assert.equal(reruns().length, apiError === 'rerun' ? 1 : 0, apiError);
     assert.ok(logs.some(message => message.includes('rate limited')), apiError);
   }
+});
+
+function fullScenario(settings = {}) {
+  return scenario({ event: fullRun, jobs: [fullJob], ...settings });
+}
+
+test('only reruns the full Mac job on a current scheduled or manually dispatched canary', async () => {
+  for (const trigger of ['schedule', 'workflow_dispatch']) {
+    const { execute, calls } = fullScenario({
+      event: { ...fullRun, event: trigger },
+      jobs: [macJob, fullJob],
+    });
+    await execute();
+    assert.deepEqual(calls, [
+      ['jobs', { ...repo, run_id: 48367557822, attempt_number: 1, per_page: 100 }],
+      ['annotations', { ...repo, check_run_id: 148530537280, per_page: 100 }],
+      ['run', { ...repo, run_id: 48367557822 }],
+      ['ref', { ...repo, ref: 'heads/main' }],
+      ['rerun', { ...repo, job_id: 148530537280 }],
+    ], trigger);
+  }
+});
+
+test('also accepts GitHub’s documented null runner ID for an unassigned canary job', async () => {
+  const { execute, reruns } = fullScenario({ jobs: [{ ...fullJob, runner_id: null }] });
+  await execute();
+  assert.deepEqual(reruns(), [{ ...repo, job_id: 148530537280 }]);
+});
+
+test('rejects full canary events outside the canonical completed first attempt on main', async () => {
+  for (const mismatch of [
+    { id: 0 },
+    { workflow_id: 123 },
+    { path: '.github/workflows/other.yml' },
+    { name: 'ci' },
+    { repository: { id: 42 }, head_repository: { id: 42 } },
+    { head_repository: { id: 42 } },
+    { repository: undefined },
+    { head_branch: 'feature/x' },
+    { head_sha: undefined },
+    { head_sha: 'not-a-commit-sha' },
+    { event: 'pull_request' },
+    { event: 'push' },
+    { event: 'push', name: 'ci' },
+    { status: 'in_progress' },
+    { conclusion: 'success' },
+    { run_attempt: 2 },
+  ]) {
+    const { execute, calls } = fullScenario({ event: { ...fullRun, ...mismatch }, jobs: [macJob, fullJob] });
+    await execute();
+    assert.deepEqual(calls, [], JSON.stringify(mismatch));
+  }
+});
+
+test('rejects full canary jobs that differ from the unassigned, zero-step cancellation', async () => {
+  for (const mismatch of [
+    { id: 0 },
+    { name: macJob.name },
+    { runner_id: 100 },
+    { runner_id: undefined },
+    { steps: [{ name: 'Set up job' }] },
+    { steps: undefined },
+    { conclusion: 'failure' },
+    { status: 'in_progress' },
+    { run_id: 42 },
+    { run_attempt: 2 },
+    { head_sha: 'other-sha' },
+    { check_run_url: undefined },
+  ]) {
+    const { execute, calls } = fullScenario({ jobs: [{ ...fullJob, ...mismatch }] });
+    await execute();
+    assert.deepEqual(calls.map(([name]) => name), ['jobs'], JSON.stringify(mismatch));
+  }
+});
+
+test('requires a hosted acquisition failure annotation on the full canary', async () => {
+  for (const annotations of [
+    [capacityNotice],
+    [{ ...runnerFailure, annotation_level: 'notice' }],
+    [{ ...runnerFailure, message: runnerFailure.message.replace('hosted', 'self-hosted') }],
+    [{ ...runnerFailure, message: `Example: ${runnerFailure.message}` }],
+    [runnerFailure, { message: 'Canceling since a higher priority waiting request exists' }],
+  ]) {
+    const { execute, calls } = fullScenario({ annotations });
+    await execute();
+    assert.deepEqual(calls.map(([name]) => name), ['jobs', 'annotations'], JSON.stringify(annotations));
+  }
+});
+
+test('refuses a canary attempt with multiple matches for the full Mac job', async () => {
+  const { execute, reruns } = fullScenario({ jobs: [fullJob, { ...fullJob, id: fullJob.id + 1 }] });
+  await execute();
+  assert.deepEqual(reruns(), []);
+});
+
+test('rechecks the canary run identity and rejects a stale or replayed attempt', async () => {
+  for (const latest of [
+    { run_attempt: 2 },
+    { status: 'queued' },
+    { conclusion: 'success' },
+    { id: 42 },
+    { workflow_id: 42 },
+    { path: '.github/workflows/other.yml' },
+    { name: 'ci' },
+    { event: 'workflow_dispatch' },
+    { head_branch: 'other-branch' },
+    { head_sha: run.head_sha },
+    { repository: { id: 42 } },
+    { head_repository: { id: 42 } },
+  ]) {
+    const { execute, calls } = fullScenario({ latest });
+    await execute();
+    assert.deepEqual(calls.map(([name]) => name), ['jobs', 'annotations', 'run'], JSON.stringify(latest));
+  }
+
+  const { execute, calls } = fullScenario({ currentSha: run.head_sha });
+  await execute();
+  assert.deepEqual(calls.map(([name]) => name), ['jobs', 'annotations', 'run', 'ref']);
+});
+
+test('preserves retries on a current fork PR with an empty associated PR list', async () => {
+  const event = { ...run, head_repository: { id: 42, owner: { login: 'contributor' } } };
+  const { execute, calls, reruns } = scenario({ event, currentRepoId: 42 });
+  await execute();
+  assert.equal(calls.find(([name]) => name === 'pulls')?.[1].head, 'contributor:perf/cache-reverb-decay');
+  assert.deepEqual(reruns(), [{ ...repo, job_id: 139291115499 }]);
 });

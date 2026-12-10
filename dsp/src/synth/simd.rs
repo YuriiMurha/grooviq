@@ -18,18 +18,6 @@ use wide::{f32x4, f64x4};
 /// Lanes per vector.
 pub(super) const LANES: usize = 4;
 
-// `wide`'s own `splat` repeats the value through an array loop, which LLVM turns into a
-// `memset_pattern16` library call on macOS: build the lanes in straight line instead.
-#[inline(always)]
-fn splat(x: f32) -> f32x4 {
-    f32x4::new([x, x, x, x])
-}
-
-#[inline(always)]
-fn splat64(x: f64) -> f64x4 {
-    f64x4::new([x, x, x, x])
-}
-
 /// Four voices' per-sample values between `Voice::prepare` and the filter stage: lane `j` of
 /// sample `i` is voice `j` of the group.
 pub(super) struct Group {

@@ -1,10 +1,10 @@
 use grooviq_dsp::sampler::SampleBuf;
 use grooviq_engine::{AudioProcessor, Controller, EngineConfig, engine};
 use grooviq_project::{
-    ClipContent, SampleFile,
+    Channel, ClipContent, Loaded, Project, SampleFile, SampleRef,
     arrangement_edit::{ArrangementEdit, HistoryEffect},
     pattern_edit::PatternEdit,
-    session::{Edit, Session},
+    session::{DecodedSamples, Edit, Session},
 };
 use std::{
     path::Path,
@@ -21,40 +21,64 @@ fn rig(
     });
     let c = Arc::new(Mutex::new(c));
     let mut s = Session::new(c.clone());
-    let id = s
-        .add_channel(
-            Path::new("tiny.wav"),
-            SampleFile {
-                name: "tiny.wav".into(),
-                bytes: Arc::new(vec![]),
-            },
-            Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.5; frames],
-                r: vec![0.5; frames],
-            }),
-            Instant::now(),
-        )
-        .unwrap()
-        .channels[0]
-        .id;
-    for (param, value) in [
-        ("start", start),
-        ("end", end),
-        ("reverse", 1.0),
-        ("loop", 1.0),
-        ("loop_start", 0.37),
-    ] {
-        s.apply(
-            Edit::SetInstrumentParam {
-                channel: id,
-                param: param.into(),
-                value,
-            },
-            Instant::now(),
-        )
-        .unwrap();
-    }
+    // Load the authored trim pair so these history budgets measure trim edits alone.
+    let mut project = Project::new();
+    let id = project.take_id().unwrap();
+    let path = Path::new("tiny.wav");
+    project.channels.push(Channel {
+        id,
+        name: "tiny".into(),
+        color: 0,
+        sample: Some(SampleRef {
+            path: path.into(),
+            file: None,
+        }),
+        instrument: grooviq_engine::InstrumentKind::Sampler,
+        sampler: [
+            ("start", start),
+            ("end", end),
+            ("reverse", 1.0),
+            ("loop", 1.0),
+            ("loop_start", 0.37),
+        ]
+        .map(|(key, value)| (key.to_owned(), value))
+        .into(),
+        synth: Default::default(),
+        preset: None,
+        volume: 1.0,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+        choke: 0,
+    });
+    s.open(
+        path,
+        Loaded {
+            project,
+            samples: [(
+                id,
+                SampleFile {
+                    name: "tiny.wav".into(),
+                    bytes: Arc::new(vec![]),
+                },
+            )]
+            .into(),
+            warnings: Vec::new(),
+        },
+        DecodedSamples {
+            samples: [(
+                id,
+                Arc::new(SampleBuf {
+                    rate: 48_000.0,
+                    l: vec![0.5; frames],
+                    r: vec![0.5; frames],
+                }),
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     (s, c, p, id)
 }
 #[test]

@@ -3,6 +3,26 @@ use super::*;
 use crate::{arrangement_history::MediaVersion, audio_assets::PreparedAudio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+impl MediaVersion {
+    pub(super) fn install(
+        &self,
+        files: &mut SampleFiles,
+        decoded: &mut HashMap<u32, Arc<SampleBuf>>,
+        peaks: &mut HashMap<u32, Arc<grooviq_engine::waveform::PeakPyramid>>,
+    ) {
+        fn set<T: Clone>(map: &mut HashMap<u32, T>, id: u32, value: &Option<T>) {
+            if let Some(value) = value {
+                map.insert(id, value.clone());
+            } else {
+                map.remove(&id);
+            }
+        }
+        set(files, self.id, &self.file);
+        set(decoded, self.id, &self.decoded);
+        set(peaks, self.id, &self.peaks);
+    }
+}
+
 const MAX_MEDIA_TICKET: u64 = (1 << 53) - 1;
 const CANCELLED_MEDIA_TICKET_LIMIT: usize = 64;
 
