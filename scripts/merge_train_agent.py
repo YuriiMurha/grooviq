@@ -55,6 +55,8 @@ SQUASH_ATTEMPT = re.compile(r"Squash attempt #([1-9][0-9]*) ([a-f0-9]{40}) after
 REMOVED = re.compile(r"Removed #[1-9][0-9]* from the train\b")
 BUSY_SKIP = "skipped: busy"
 STOP_SKIP = "skipped: STOP file"
+NETWORK_PROBE_PASSED = "network probe passed"
+NETWORK_RESUMED = "resumed: network"
 NO_APPROVED_HEAD = re.compile(r"Held #[1-9][0-9]*: no approved head\.")
 WAITING_BATCH = re.compile(r"Waiting for batch ([a-f0-9]{40}) \(#[1-9][0-9]*(?: #[1-9][0-9]*)*\)\.")
 # The child prints a check name when the check has no URL.
@@ -284,11 +286,14 @@ class Agent:
         command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-C", str(self.repo)]
         return subprocess.run([*command, *args], env=self.env, check=True, capture_output=True, timeout=90).stdout
 
-    def refresh_main(self):
+    def verify_origin(self):
         fetch = self.git("remote", "get-url", "origin").decode().strip()
         push = self.git("remote", "get-url", "--push", "--all", "origin").decode().splitlines()
         if fetch not in self.origins or not push or any(url not in self.origins for url in push):
             raise RuntimeError("Automatic merge train requires the canonical Grooviq origin.")
+
+    def refresh_main(self):
+        self.verify_origin()
         try:
             self.git(*FETCH, "origin", f"+{MAIN_REF}:{MAIN}")
         except (OSError, subprocess.SubprocessError) as error:
@@ -601,7 +606,8 @@ class Agent:
             line = json.dumps(record) + "\n"
             if len(line.encode("utf-8")) > TICK_LINE_BYTES:
                 bounded = {key: record[key] for key in ("recorded_utc", "status", "exit_code",
-                           "network_streak", "hold_streak", "order_sha256", "timed_out", "recovered_pending",
+                           "network_streak", "network_only", "hold_streak", "order_sha256",
+                           "timed_out", "recovered_pending",
                            "before", "after") if key in record}
                 if "reason" in record:
                     bounded["reason"] = [line[:384] for line in record["reason"][:20]]
@@ -618,21 +624,56 @@ class Agent:
         finally:
             os.close(directory)
 
-    def network_streak(self):
+    def last_network_tick(self):
         for line in reversed((read_text(self.ticks) or "").splitlines()):
             previous = json.loads(line)
             if "network_streak" in previous:
-                return 1 if previous["status"] == "stopped" else previous["network_streak"] + 1
-        return 1
+                return previous if previous["status"] != "stopped" else {}
+        return {}
 
-    def latch(self, record, output, reason, *, pending=False, scratch=None):
+    def latch(self, record, output, reason, *, pending=False, scratch=None, network_only=False):
         tail = "".join(output.splitlines(keepends=True)[-200:]).encode("utf-8")[-65_536:]
         stop = {"recorded_utc": stamp(), "output": tail.decode("utf-8", errors="ignore"),
                 "order_sha256": record.get("order_sha256"),
                 "reason": [line[:DIAGNOSTIC_LINE_CHARS] for line in reason], "pending": pending}
         if scratch is not None:
             stop["scratch"] = scratch
+        if network_only:
+            stop["network_only"] = True
         atomic_json(safe_path(self.stopped), stop)
+
+    def probe_network(self):
+        self.verify_origin()
+        main = self.remote_tips()["main"]
+        result = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET",
+             f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha"],
+            cwd=self.repo, env=self.env, check=True, capture_output=True, timeout=30,
+        )
+        if result.stdout.decode().strip() != main:
+            raise RuntimeError("Git and GitHub API probes disagree on main.")
+
+    def recover_network(self, record, stopped_at):
+        latched = {"status": "latched"}
+        if os.path.lexists(self.disabled):
+            return latched
+        _, previous = last_observation((read_text(self.ticks) or "").splitlines())
+        record.update(recorded_utc=stamp(), network_probe_for=stopped_at, exit_code=0)
+        try:
+            self.probe_network()
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            record.update(status="network probe failed", reason=[str(error)[:384]])
+            return latched
+        if os.path.lexists(self.kill_switch) or os.path.lexists(self.disabled):
+            record["status"] = STOP_SKIP if os.path.lexists(self.kill_switch) else "disabled"
+            return latched
+        if (previous and previous["status"] == NETWORK_PROBE_PASSED
+                and previous.get("network_probe_for") == stopped_at):
+            record.update(status=NETWORK_RESUMED, network_streak=0)
+            return {"status": NETWORK_RESUMED, "exit_code": 0,
+                    "alert": "Git and GitHub API recovered on two consecutive ticks. Network stop cleared."}
+        record["status"] = NETWORK_PROBE_PASSED
+        return latched
 
     def ledger(self):
         rows = []
@@ -664,6 +705,10 @@ class Agent:
                         outcome["reason"] = [line[:384] for line in record["reason"][:20]]
                     if outcome["status"] in ("completed", BUSY_SKIP, "retry: network", STOP_SKIP):
                         safe_path(self.stopped).unlink(missing_ok=True)
+                    if outcome["status"] == NETWORK_RESUMED:
+                        if os.path.lexists(self.kill_switch) or os.path.lexists(self.disabled):
+                            return {"status": "latched"}
+                        safe_path(self.stopped).unlink()
                     if alert:
                         outcome["alert"] = alert
                     return outcome
@@ -672,9 +717,10 @@ class Agent:
                     if isinstance(detail, bytes):
                         detail = detail.decode("utf-8", "replace")
                     reason = (detail or str(error)).splitlines()[-20:]
-                    saved = read_text(self.stopped)
-                    if saved is None or (json.loads(saved).get("pending")
-                                         and not isinstance(error, LandingLedgerFailed)):
+                    stop = read_text(self.stopped)
+                    saved = json.loads(stop) if stop is not None else {}
+                    if (stop is None or saved.get("network_only") is True
+                            or (saved.get("pending") and not isinstance(error, LandingLedgerFailed))):
                         self.latch(record, detail or str(error), reason)
                     record.setdefault("recorded_utc", stamp())
                     record.setdefault("exit_code", getattr(error, "returncode", 1))
@@ -709,6 +755,9 @@ class Agent:
                 self.record_landing(record)
                 self.latch(saved, saved["output"] + stdout + stderr, reason)
                 self.log_output("orphaned tick output", stdout + stderr)
+            elif (saved.get("pending") is False and saved.get("network_only") is True
+                  and isinstance(saved.get("recorded_utc"), str)):
+                return self.recover_network(record, saved["recorded_utc"])
             self.prune_checkouts()
             return {"status": "latched"}
         self.prune_checkouts()
@@ -726,7 +775,9 @@ class Agent:
             detail = os.fsdecode(getattr(cause, "stderr", "") or str(error))
             # This fetch has made no train writes. Bound retries for unknown transport errors too.
             network = not AUTH_FAILURE.search(detail)
-            status = self.record_result(record, "pre-train fetch", 1, "", detail, network=network)
+            confirmed = isinstance(cause, subprocess.TimeoutExpired) or NETWORK_FAILURE.search(detail)
+            status = self.record_result(record, "pre-train fetch", 1, "", detail,
+                                        network=network, recoverable=bool(confirmed))
             return {"status": status, "exit_code": 1, "log": str(self.log)}
         try:
             self.verify_sources(revision)
@@ -763,14 +814,23 @@ class Agent:
             # Keep the pending scratch recoverable until the landing is in the ledger.
             record["stdout"] = stdout_lines
             self.record_landing(record)
+            confirmed = (not AUTH_FAILURE.search(output)
+                         and (code in (INITIAL_REF_TIMEOUT_EXIT, GITHUB_READ_TIMEOUT_EXIT)
+                              or NETWORK_FAILURE.search(stderr)))
             status = self.record_result(record, f"source {revision}", code, stdout, stderr,
-                                        network=network, timed_out=code == 124)
+                                        network=network, recoverable=bool(confirmed), timed_out=code == 124)
             self.record_tips(record, "after")
         return {"status": status, "exit_code": record["exit_code"], "log": str(self.log)}
 
-    def record_result(self, record, source, code, stdout, stderr, *, network=False, timed_out=False):
+    def record_result(self, record, source, code, stdout, stderr, *,
+                      network=False, recoverable=False, timed_out=False):
         stdout_lines, stderr_lines = stdout.splitlines(), stderr.splitlines()
-        streak = self.network_streak() if network else 0
+        previous = self.last_network_tick() if network else {}
+        prior_streak = previous.get("network_streak", 0)
+        streak = prior_streak + 1 if network else 0
+        network_only = network and recoverable and (prior_streak == 0 or previous.get("network_only") is True)
+        if network_only:
+            record["network_only"] = True
         status = {0: "completed", os.EX_TEMPFAIL: BUSY_SKIP}.get(code, "stopped")
         reason = (stderr_lines or stdout_lines)[-20:]
         if code == 0:
@@ -786,7 +846,7 @@ class Agent:
             reason.insert(0, "Three consecutive ticks reported a network or HTTP 5xx failure.")
         if status == "stopped":
             reason = reason or [f"Train exited {code}."]
-            self.latch(record, stdout + stderr, reason)
+            self.latch(record, stdout + stderr, reason, network_only=network_only)
             record["reason"] = reason
         record.update(exit_code=code, status=status, timed_out=timed_out, stdout=stdout_lines, stderr=stderr_lines)
         if code != os.EX_TEMPFAIL:
