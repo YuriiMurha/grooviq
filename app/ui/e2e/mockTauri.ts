@@ -12,6 +12,7 @@ import type {
   PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
+import type { MixerSnapshot } from "../src/api/mixer";
 import type { AudioContent, AutomationContent, CurvePoint, PatternContent } from "../src/api/arrangement";
 
 type AutomationSummary = Extract<ClipSummary["content"], { type: "automation" }>;
@@ -35,6 +36,7 @@ export interface MockProject {
   bpm: number;
   timeSignature: { beats: number; unit: number };
   channels: MockChannel[];
+  mixer?: MixerSnapshot["mixer"];
   /** `nextNoteId`: the id the next note gets (model.rs `Pattern::next_note_id`); never lower than
    * one past the largest id. */
   pattern: { id: number; name: string; steps: number; swing: number; notes: MockNote[]; nextNoteId?: number };
@@ -304,7 +306,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   let patternsRevision = 0;
   let historyOrder = 0;
   let arrangementRevision = 0;
-  type TrimChange = { channel: number; order: number; stamp: string;
+  type TrimChange = { channel: number; order: number; stamp: string | null;
     before: [number | undefined, number | undefined]; after: [number | undefined, number | undefined] };
   let trimUndo: TrimChange[] = [];
   let trimRedo: TrimChange[] = [];
@@ -328,6 +330,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   type AudioSource = { bytes: number[]; data: DataView; rate: number; frames: number; channels: number; fromWorker: boolean };
   type ClipChange = { order: number; before: Arrangement; after: Arrangement; addedPatterns: AddedPattern[];
     media?: { asset: number; before: AudioSource | undefined; after: AudioSource } };
+  type ChannelRemoval = {
+    order: number;
+    channel: MockChannel;
+    row: number;
+    notes: Map<number, { row: number; note: MockNote }[]>;
+    route?: { row: number; assignment: NonNullable<Project["mixer"]>["sources"][number] };
+  };
   const audioSources = new Map<number, AudioSource>();
   type MediaIntent = { request: number; cancelled: boolean };
   const pendingMedia = new Map<number, MediaIntent>();
@@ -376,7 +385,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     holds.get(key)?.release(decode);
     holds.delete(key);
   };
-  let clipUndo: ClipChange[] = [], clipRedo: ClipChange[] = [];
+  let arrangementUndo: (ClipChange | ChannelRemoval)[] = [], arrangementRedo: (ClipChange | ChannelRemoval)[] = [];
   let workspaceRefusal: string | null = null;
   const workspaceTrace: { command: string; generation: number; revision: number; status: string; effect?: unknown }[] = [];
 
@@ -482,10 +491,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       key: p.key ?? null,
       notesRevision: s.notesRevision,
       recording: s.recording,
-      canUndo: s.history.undo.length > 0,
-      canRedo: s.history.redo.length > 0,
-      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || clipUndo.length > 0 || signatureUndo.length > 0,
-      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || clipRedo.length > 0 || signatureRedo.length > 0,
+      canUndo: localNoteChange(s.history, true) !== undefined,
+      canRedo: localNoteChange(s.history, false) !== undefined,
+      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || arrangementUndo.length > 0 || signatureUndo.length > 0,
+      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || arrangementRedo.length > 0 || signatureRedo.length > 0,
       generation: s.generation,
       patternRevision: patternsRevision,
     };
@@ -632,17 +641,17 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const pruneWorkspaceHistory = () => {
     const histories = noteHistories();
     while (histories.reduce((count, history) => count + history.undo.length + history.redo.length, 0)
-      + trimUndo.length + trimRedo.length + clipUndo.length + clipRedo.length + signatureUndo.length + signatureRedo.length > MAX_UNDO) {
+      + trimUndo.length + trimRedo.length + arrangementUndo.length + arrangementRedo.length + signatureUndo.length + signatureRedo.length > MAX_UNDO) {
       const note = histories.flatMap((history) => [...history.undo,...history.redo].map((step) => ({ history, step })))
         .sort((a,b) => (a.step.order ?? 0)-(b.step.order ?? 0))[0];
       const trim = [...trimUndo,...trimRedo].sort((a,b) => a.order-b.order)[0];
-      const clip = [...clipUndo,...clipRedo].sort((a,b) => a.order-b.order)[0];
+      const clip = [...arrangementUndo,...arrangementRedo].sort((a,b) => a.order-b.order)[0];
       const signature = [...signatureUndo, ...signatureRedo].sort((a, b) => a.order - b.order)[0];
       if (signature && signature.order < Math.min(note?.step.order ?? Infinity, trim?.order ?? Infinity, clip?.order ?? Infinity)) {
         signatureUndo = signatureUndo.filter(entry => entry !== signature);
         signatureRedo = signatureRedo.filter(entry => entry !== signature);
       } else if (clip && (!note || clip.order < (note.step.order ?? 0)) && (!trim || clip.order < trim.order)) {
-        clipUndo = clipUndo.filter(entry => entry !== clip); clipRedo = clipRedo.filter(entry => entry !== clip);
+        arrangementUndo = arrangementUndo.filter(entry => entry !== clip); arrangementRedo = arrangementRedo.filter(entry => entry !== clip);
       } else if (trim && (!note || trim.order < (note.step.order ?? 0))) {
         trimUndo = trimUndo.filter((entry) => entry !== trim); trimRedo = trimRedo.filter((entry) => entry !== trim);
       } else if (note) {
@@ -665,13 +674,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   const clearOtherNoteRedo = () => {
     for (const h of noteHistories()) if (h !== s.history) clearRedo(h);
-    clipRedo = [];
+    arrangementRedo = [];
     signatureRedo = [];
   };
   const clearWorkspaceRedo = () => {
     for (const h of noteHistories()) clearRedo(h);
     trimRedo = [];
-    clipRedo = [];
+    arrangementRedo = [];
     signatureRedo = [];
   };
   /** undo.rs `NoteHistory::add`: a note change clears redo (and its growth leaves the log); the
@@ -738,6 +747,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     else if (h.redo.length) live.add(h.redo[h.redo.length - 1].id!);
     return playLength(h.base, h.log, (id) => live.has(id));
   };
+  const localNoteChange = (history: History, undo: boolean) => {
+    const change = (undo ? history.undo : history.redo).at(-1);
+    if (!change) return undefined;
+    const channels = new Set(s.project.channels.map(({ id }) => id));
+    return [...change.before, ...change.after].every(note => channels.has(note.channel)) ? change : undefined;
+  };
   /** Undo or redo (session.rs `undo_notes`): the notes go back by id, the length is the log
    * played with the steps in effect; the project is changed and the UI fetches the notes. */
   const stepPatternHistory = (pattern: number, undo: boolean) => {
@@ -745,9 +760,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const entry = patternBank.get(pattern);
     if (!entry) throw "Pattern removed";
     const h = entry.history;
-    if (!(undo ? h.undo : h.redo).length) return false;
+    const change = localNoteChange(h, undo);
+    if (!change) return false;
     const steps = lengthAfter(undo, h);
-    const change = (undo ? h.undo : h.redo).pop()!;
+    (undo ? h.undo : h.redo).pop();
     const pat = entry.pattern;
     const [out, put] = undo ? [change.after, change.before] : [change.before, change.after];
     const ids = new Set([...out, ...put].map((note) => note.id));
@@ -899,24 +915,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const p = s.project;
     switch (e.kind) {
       case "removeChannel": {
-        const i = channelIndex(e.channel);
-        editPattern((pat) => {
-          pat.notes = pat.notes.filter((n) => n.channel !== e.channel);
-        });
-        invalidateTrim(Number(e.channel));
-        trimIdentities.delete(Number(e.channel));
-        p.channels.splice(i, 1);
-        clearHistory();
-        // The engine drops the channel's live notes with it (Task 5).
-        const prefix = `${String(e.channel)}:`;
-        for (const key of s.live.keys()) if (key.startsWith(prefix)) s.live.delete(key);
-        for (const [press, key] of s.presses) {
-          if (!key.startsWith(prefix)) continue;
-          s.presses.delete(press);
-          s.previewPresses.delete(press);
-          s.recordOpen.delete(press);
-        }
-        if (s.selected === e.channel) midiDiscardKeys();
+        const removal = channelRemoval(e.channel, historyOrder);
+        moveChannelHistory(removal, false, true);
+        historyOrder++;
         return true;
       }
       case "setInstrumentParam": {
@@ -1110,7 +1111,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.previewPresses.clear();
     midiDiscardKeys();
     s.generation += 1;
-    trimIdentities.clear(); trimUndo = []; trimRedo = []; clipUndo = []; clipRedo = []; arrangementRevision = 0; workspaceRefusal = null;
+    trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; workspaceRefusal = null;
     signatureUndo = []; signatureRedo = [];
     s.project = normalise(clone(p));
     for (const intent of pendingMedia.values()) intent.cancelled = true;
@@ -1440,6 +1441,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const current = patternBank.get(selected)!;
     s.project.pattern = current.pattern; s.notesRevision = current.revision; s.history = current.history;
     s.project.nextId = nextId; s.project.patternClips = clips;
+    if (edit.kind === "delete") {
+      for (const change of [...arrangementUndo, ...arrangementRedo]) {
+        if ("channel" in change) change.notes.delete(edit.pattern);
+      }
+    }
     if (edit.kind === "delete" || edit.kind === "makeUnique") { trimUndo = []; trimRedo = []; }
     patternsRevision++; changed();
     return { status: "applied", state: patternsView(), settlement };
@@ -1466,6 +1472,89 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const workspaceAdmit = (candidate: Project, scoped = true, patterns = allPatterns()) => {
     if (scoped && workspaceRefusal !== null) { const error = workspaceRefusal; workspaceRefusal = null; throw error; }
     if (new TextEncoder().encode(JSON.stringify({ ...candidate, patterns })).length > 64 * 1024 * 1024) throw "The project is too big to save.";
+  };
+  const channelRemoval = (channel: number, order: number): ChannelRemoval => {
+    const row = channelIndex(channel);
+    if (s.project.arrangement?.clips.some(({ content }) => content.type === "automation" && content.target.channel === channel)) {
+      throw "Remove this channel's automation clips before removing the channel.";
+    }
+    saveActivePattern();
+    const notes = new Map<number, { row: number; note: MockNote }[]>();
+    for (const [id, entry] of patternBank) {
+      const removed = entry.pattern.notes.flatMap((note, row) => note.channel === channel ? [{ row, note: clone(note) }] : []);
+      if (removed.length) notes.set(id, removed);
+    }
+    const sources = s.project.mixer?.sources ?? [];
+    const sourceRow = sources.findIndex(assignment => assignment.source.channel === channel);
+    const route = sourceRow >= 0 ? { row: sourceRow, assignment: sources[sourceRow] } : undefined;
+    return { order, channel: clone(s.project.channels[row]), row, notes, route };
+  };
+  const moveChannelHistory = (change: ChannelRemoval, undo: boolean, newEdit: boolean) => {
+    const channel = change.channel.id;
+    const channels = [...s.project.channels];
+    if (undo) {
+      if (channels.length >= MAX_CHANNELS) throw "Too many channels";
+      channels.splice(change.row, 0, clone(change.channel));
+    } else channels.splice(change.row, 1);
+    const bank = new Map(patternBank);
+    let notesChangedInAnyPattern = false;
+    for (const [id, removed] of change.notes) {
+      const entry = bank.get(id);
+      if (!entry) continue;
+      const notes = entry.pattern.notes.filter(note => note.channel !== channel);
+      if (undo) {
+        if (notes.length + removed.length > MAX_NOTES) throw "Too many notes";
+        for (const { row, note } of removed) notes.splice(row, 0, clone(note));
+      }
+      bank.set(id, { ...entry, revision: entry.revision + 1, pattern: { ...entry.pattern, notes } });
+      notesChangedInAnyPattern = true;
+    }
+    const current = bank.get(s.project.pattern.id)!;
+    const candidate: Project = { ...s.project, channels, pattern: current.pattern };
+    const mixer = candidate.mixer;
+    if (mixer) {
+      const sources = mixer.sources.filter(assignment => assignment.source.channel !== channel);
+      if (undo && change.route) sources.splice(change.route.row, 0, change.route.assignment);
+      const [master] = mixer.tracks;
+      const neutral = mixer.tracks.length === 1 && master.id === 0 && master.output === null && !master.inserts.length
+        && master.level !== "silence" && master.level.db === 0 && master.pan === 0 && !master.mute && !master.solo;
+      candidate.mixer = { ...mixer, sources, mode: neutral && !sources.length && !mixer.sends.length && !mixer.sidechains.length ? "legacyDirect" : "routed" };
+    }
+    workspaceAdmit(candidate, true, [...bank.values()].map(entry => entry.pattern));
+    if (newEdit) clearWorkspaceRedo();
+    for (const history of noteHistories()) closeTakes(history);
+    if (!undo) {
+      const stamp = change.channel.kind === "synth" ? null : trimView(channel).stamp;
+      const suspend = (entries: TrimChange[]) => entries.flatMap(entry => {
+        if (entry.channel !== channel) return [entry];
+        return stamp !== null && entry.stamp === stamp ? [{ ...entry, stamp: null }] : [];
+      });
+      trimUndo = suspend(trimUndo);
+      trimRedo = suspend(trimRedo);
+      trimIdentities.delete(channel);
+      // The old engine incarnation's presses and pending capture cannot come back.
+      const prefix = `${channel}:`;
+      for (const key of s.live.keys()) if (key.startsWith(prefix)) s.live.delete(key);
+      for (const [press, key] of s.presses) {
+        if (!key.startsWith(prefix)) continue;
+        s.presses.delete(press);
+        s.previewPresses.delete(press);
+        s.recordOpen.delete(press);
+      }
+      if (s.selected === channel) midiDiscardKeys();
+    }
+    s.project = candidate;
+    for (const [id, entry] of bank) patternBank.set(id, entry);
+    if (current.revision !== s.notesRevision) notesChanged();
+    if (notesChangedInAnyPattern) patternsRevision++;
+    if (undo && change.channel.kind !== "synth") {
+      const stamp = trimView(channel).stamp;
+      for (const entry of [...trimUndo, ...trimRedo]) if (entry.channel === channel) entry.stamp = stamp;
+    }
+    if (newEdit) {
+      arrangementUndo.push(change);
+      pruneWorkspaceHistory();
+    }
   };
   const admitTrimInverse = (entry: TrimChange, undo: boolean, scoped = true) => {
     if (trimView(entry.channel).stamp !== entry.stamp) throw "Sample or trim changed; reload trim";
@@ -1529,7 +1618,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }).sort((a,b) => (a.change.order ?? 0)-(b.change.order ?? 0));
       const note = undo ? notes.at(-1) : notes[0];
       const trim = (undo ? trimUndo : trimRedo).at(-1);
-      const clip = (undo ? clipUndo : clipRedo).at(-1);
+      const [arrangementSource, arrangementDestination] = undo ? [arrangementUndo, arrangementRedo] : [arrangementRedo, arrangementUndo];
+      const clip = arrangementSource.at(-1);
       const [signatureSource, signatureDestination] = undo ? [signatureUndo, signatureRedo] : [signatureRedo, signatureUndo];
       const signature = signatureSource.at(-1);
       const earlier = (a: number, b: number) => undo ? a > b : a < b;
@@ -1545,6 +1635,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         changed();
         effect = { kind: "arrangement" };
       } else if (clip && (!note || earlier(clip.order, note.change.order ?? 0)) && (!trim || earlier(clip.order, trim.order))) {
+        if ("channel" in clip) {
+          const change = undo ? clip : channelRemoval(clip.channel.id, clip.order);
+          moveChannelHistory(change, undo, false);
+          arrangementSource.pop();
+          arrangementDestination.push(change);
+          changed();
+          return { status: "applied", generation: s.generation, revision: arrangementRevision, effect: { kind: "arrangement" } };
+        }
         const candidate: Project = { ...s.project, arrangement: cloneArrangement(undo ? clip.before : clip.after) };
         const bank = new Map(patternBank);
         for (const added of clip.addedPatterns) {
@@ -1580,8 +1678,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           if (source) audioSources.set(clip.media.asset, source);
           else audioSources.delete(clip.media.asset);
         }
-        if (undo) { clipUndo = clipUndo.filter(entry => entry !== clip); clipRedo.push(clip); }
-        else { clipRedo = clipRedo.filter(entry => entry !== clip); clipUndo.push(clip); }
+        arrangementSource.pop();
+        arrangementDestination.push(clip);
         changed(); effect = { kind: "arrangement" };
       } else if (trim && (!note || earlier(trim.order, note.change.order ?? 0))) {
         admitTrimInverse(trim, undo); moveTrimHistory(trim, undo); effect = { kind: "samplerTrim", channel: trim.channel };
@@ -2087,7 +2185,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       candidate.nextId = next;
       workspaceAdmit(candidate, true, [...allPatterns(), ...Array.from(addedPatterns.values(), entry => entry.pattern)]);
       clearWorkspaceRedo();
-      clipUndo.push({ order: historyOrder++, before, after: arrangement, addedPatterns: Array.from(addedPatterns.values(), entry => ({ initial: clone(entry.pattern) })) });
+      arrangementUndo.push({ order: historyOrder++, before, after: arrangement, addedPatterns: Array.from(addedPatterns.values(), entry => ({ initial: clone(entry.pattern) })) });
       for (const [id, entry] of addedPatterns) patternBank.set(id, entry);
       if (addedPatterns.size) patternsRevision++;
       s.project.arrangement = arrangement; s.project.nextId = next; pruneWorkspaceHistory(); changed();
@@ -2115,7 +2213,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
   const retainedAudioSource = (bytes: number[]) => {
     const retained = [...audioSources.values()];
-    for (const change of [...clipUndo, ...clipRedo]) {
+    for (const change of [...arrangementUndo, ...arrangementRedo]) {
+      if ("channel" in change) continue;
       if (change.media?.before) retained.push(change.media.before);
       if (change.media) retained.push(change.media.after);
     }
@@ -2220,7 +2319,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       workspaceAdmit(candidate);
       const source = retainedAudioSource(prepared.bytes) ?? prepared;
       clearWorkspaceRedo();
-      clipUndo.push({ order: historyOrder++, before, after: arrangement, addedPatterns: [],
+      arrangementUndo.push({ order: historyOrder++, before, after: arrangement, addedPatterns: [],
         media: { asset, before: audioSources.get(asset), after: source } });
       s.project.arrangement = arrangement;
       s.project.nextId = candidate.nextId;
