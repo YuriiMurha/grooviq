@@ -186,6 +186,59 @@ impl DelayBank {
                 })
     }
 
+    pub(super) fn same_histories_except(
+        &self,
+        old: &Self,
+        next: [DelayIndex; 3],
+        prior: [DelayIndex; 3],
+    ) -> bool {
+        let next = next.map(|i| i.map(|i| i.get() as usize - 1));
+        let prior = prior.map(|i| i.map(|i| i.get() as usize - 1));
+        self.keys
+            .iter()
+            .filter(|(_, i)| !next.contains(&Some(*i)))
+            .map(|(key, i)| (key, self.rings[*i].audio.capacity()))
+            .eq(old
+                .keys
+                .iter()
+                .filter(|(_, i)| !prior.contains(&Some(*i)))
+                .map(|(key, i)| (key, old.rings[*i].audio.capacity())))
+    }
+
+    pub(super) fn matches_interval(
+        &self,
+        index: DelayIndex,
+        point: PdcPoint,
+        from: Option<(MixerTrackId, Tap)>,
+        start: u64,
+        end: u64,
+    ) -> bool {
+        let Some(index) = index else {
+            return start == end;
+        };
+        let Ok(at) = self.keys.binary_search_by_key(&point, |(key, _)| key.point) else {
+            return false;
+        };
+        let (key, slot) = self.keys[at];
+        slot == index.get() as usize - 1
+            && key.from == from
+            && key.predecessor.is_none()
+            && key.start == start
+            && start + key.frames as u64 == end
+    }
+
+    /// The caller bounds the ring length and proves future writes are silent.
+    pub(super) fn silent_history(&self, index: DelayIndex) -> bool {
+        index.is_none_or(|index| {
+            let ring = &self.rings[index.get() as usize - 1];
+            let (tail, head) = ring.audio.split_at(ring.cursor);
+            head.iter()
+                .chain(tail)
+                .skip(ring.unfilled)
+                .all(|&[left, right]| left == 0.0 && right == 0.0)
+        })
+    }
+
     /// A reroute keeps the old moved ring in its outgoing owner. Both moved
     /// rings must cover the same producer and absolute interval, and every other
     /// ring must retain its exact key and charged storage.
@@ -385,6 +438,36 @@ mod tests {
         assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.0; 2]);
         assert_eq!(retargeted.rings[changed].exchange(0.0, 0.0), [0.0; 2]);
         assert_eq!(retargeted.rings[stable].exchange(0.0, 0.0), [0.5, -0.25]);
+    }
+
+    #[test]
+    fn keyed_exclusions_keep_other_ring_provenance_and_cardinality() {
+        let old = two_rings(false, MixerTrackId(1), 2);
+        let stable = two_rings(true, MixerTrackId(1), 2);
+        let changed_source = two_rings(true, MixerTrackId(2), 2);
+        let changed_age = two_rings(true, MixerTrackId(1), 3);
+        let new_scope = [NonZeroU32::new(1), None, None];
+        let old_scope = [NonZeroU32::new(2), None, None];
+        assert!(stable.same_histories_except(&old, new_scope, old_scope));
+        assert!(!changed_source.same_histories_except(&old, new_scope, old_scope));
+        assert!(!changed_age.same_histories_except(&old, new_scope, old_scope));
+        assert!(!stable.same_histories_except(&old, new_scope, [None; 3]));
+    }
+
+    #[test]
+    fn key_history_silence_uses_valid_samples_in_ring_order() {
+        let mut bank = two_rings(false, MixerTrackId(1), 2);
+        let index = NonZeroU32::new(1);
+        assert!(bank.silent_history(index));
+        bank.ring(index).unwrap().exchange(0.0, 0.5);
+        assert!(!bank.silent_history(index));
+        bank.clear(index);
+        assert!(bank.silent_history(index));
+        bank.ring(index).unwrap().exchange(0.5, 0.0);
+        assert!(!bank.silent_history(index));
+        bank.ring(index).unwrap().exchange(0.0, 0.0);
+        bank.ring(index).unwrap().exchange(-0.0, 0.0);
+        assert!(bank.silent_history(index));
     }
 
     #[test]
