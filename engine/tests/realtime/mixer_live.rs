@@ -354,8 +354,17 @@ fn active_fader_install_render_and_retirement_are_realtime_safe() {
 
 #[test]
 fn track_reroute_install_render_and_retirement_are_realtime_safe() {
+    reroute_install_render_and_retirement(false);
+}
+
+#[test]
+fn delayed_main_reroute_warmup_and_retirement_are_realtime_safe() {
+    reroute_install_render_and_retirement(true);
+}
+
+fn reroute_install_render_and_retirement(delayed_main: bool) {
     let program = MixerTrackId(1);
-    let old = RoutedMix {
+    let mut old = RoutedMix {
         mixer: Mixer {
             tracks: vec![
                 track(0, None, &[]),
@@ -377,6 +386,20 @@ fn track_reroute_install_render_and_retirement_are_realtime_safe() {
             device(30, "delay", vec![]),
             device(50, "limiter", vec![]),
         ],
+    };
+    let warm = if delayed_main {
+        for to in [2, 3] {
+            old.mixer.sends.push(Send {
+                id: SendId(to),
+                from: MixerTrackId(5),
+                to: MixerTrackId(to),
+                tap: Tap::PostFader,
+                gain: 1.0,
+            });
+        }
+        grooviq_dsp::Device::latency_frames(&grooviq_dsp::limiter::Limiter::new(48_000.0)) as usize
+    } else {
+        0
     };
     let mut new = old.clone();
     new.mixer.tracks[1].output = Some(MixerTrackId(3));
@@ -420,22 +443,38 @@ fn track_reroute_install_render_and_retirement_are_realtime_safe() {
     for _ in 0..8 {
         realtime_process(&mut p, &mut out);
     }
-    c.set_mix(setup(new)).unwrap();
-    for _ in 0..3 {
+    c.set_mix(setup(new.clone())).unwrap();
+    // The ticket covers the full FIFO warm-up and 5 ms overlap.
+    let blocks = (warm + 240).div_ceil(BLOCK);
+    for _ in 1..blocks {
         realtime_process(&mut p, &mut out);
         assert_eq!(c.set_mix(setup(old.clone())), Err(ControlError::Busy));
     }
     realtime_process(&mut p, &mut out);
     c.set_mix(setup(old)).unwrap();
+    if delayed_main {
+        realtime_process(&mut p, &mut out);
+        assert_eq!(c.set_mix(setup(new.clone())), Err(ControlError::Busy));
+    }
     c.send(Command::AllSoundOff).unwrap();
     realtime_process(&mut p, &mut out);
     assert!(c.check_health().is_empty());
+    c.set_mix(setup(new)).unwrap();
 }
 
 #[test]
 fn retired_instance_history_demotes_compound_reroute_and_returns_its_ticket() {
+    retired_instance_reroute(false);
+}
+
+#[test]
+fn retired_instance_history_demotes_delayed_main_reroute() {
+    retired_instance_reroute(true);
+}
+
+fn retired_instance_reroute(delayed_main: bool) {
     let channel = ChannelId(1);
-    let old = RoutedMix {
+    let mut old = RoutedMix {
         mixer: Mixer {
             tracks: vec![
                 track(0, None, &[]),
@@ -463,6 +502,17 @@ fn retired_instance_history_demotes_compound_reroute_and_returns_its_ticket() {
         }],
         devices: vec![device(40, "limiter", vec![])],
     };
+    if delayed_main {
+        for to in [2, 3] {
+            old.mixer.sends.push(Send {
+                id: SendId(to),
+                from: MixerTrackId(4),
+                to: MixerTrackId(to),
+                tap: Tap::PostFader,
+                gain: 1.0,
+            });
+        }
+    }
     let mut new = old.clone();
     new.mixer.tracks[1].output = Some(MixerTrackId(3));
     let mut ordinary = new.clone();
