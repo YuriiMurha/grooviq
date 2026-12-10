@@ -152,8 +152,8 @@ fn centered_wide_window<'a>(
     // The high exponent bit marks |sample| >= 2, including all infinities and NaNs.
     // Retain the old zero-times-nonfinite result without classifying each group.
     let tails: u32x4 = cast(wide_tail_bits(l) | wide_tail_bits(r));
-    let high_exponent = u32x4::splat(0x4000_0000);
-    if (tails & high_exponent).simd_eq(high_exponent).any() {
+    // Move exponent bit 30 to the sign bit for the SIMD lane bitmask.
+    if (tails << 1u32).to_bitmask() != 0 {
         return None;
     }
 
