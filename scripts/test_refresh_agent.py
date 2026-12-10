@@ -35,6 +35,10 @@ class AgentTests(unittest.TestCase):
         self.first_parents = {self.latest: self.installed}
         self.paths = ['app/src-tauri/src/lib.rs']
         self.calls, self.fail_build, self.running = [], False, False
+        self.perf_status = 'completed'
+        self.perf_conclusion = 'success'
+        self.comparison_status = 'completed'
+        self.comparison_conclusion = 'success'
         self.start_app_during_build = False
         self.installer_fetch_fault = None
         self.installer_fetch_timeouts = []
@@ -72,6 +76,26 @@ class AgentTests(unittest.TestCase):
         class Fake(m.Agent):
             def toolchain(self):
                 pass  # Fixture never discovers or invokes the host toolchain.
+
+            def github_api(self, path):
+                run = dict(id=789, run_attempt=1, status=owner.perf_status,
+                           conclusion=owner.perf_conclusion, head_sha=owner.latest,
+                           event='push', head_branch='main', path='.github/workflows/perf.yml',
+                           repository={'full_name': 'YuriiMurha/grooviq'},
+                           head_repository={'full_name': 'YuriiMurha/grooviq'})
+                if path == ('actions/workflows/perf.yml/runs?branch=main&event=push'
+                            f'&head_sha={owner.latest}&per_page=2'):
+                    return dict(total_count=1, workflow_runs=[run])
+                if path == 'actions/runs/789/jobs?filter=latest&per_page=100':
+                    job = dict(id=100, run_id=789, run_attempt=1, head_sha=owner.latest,
+                               name='determinism (macOS vs Windows)', status=owner.comparison_status,
+                               conclusion=owner.comparison_conclusion,
+                               steps=[dict(name='Compare the render hashes', status='completed',
+                                           conclusion='success')])
+                    return dict(total_count=1, jobs=[job])
+                if path == 'actions/runs/789':
+                    return run
+                raise AssertionError(f'Unexpected GitHub request: {path}')
 
             def git(self, *args):
                 owner.calls.append(('git', args))
@@ -138,6 +162,89 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.tick()['status'], 'unchanged')
         self.assertEqual([c for c in self.calls if c[0] == 'build'], [('build', self.latest)])
         self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+
+    def test_completed_train_defers_before_lease_until_exact_main_perf_and_comparison_pass(self):
+        receipt = self.prepared_bundles()
+        prior = receipt.read_bytes()
+        lease = self.agent.ops / 'validation-lease.json'
+        with patch.object(self.agent.refresh_type, 'refresh', m.Refresh.refresh):
+            self.perf_status, self.perf_conclusion = 'in_progress', None
+            self.assertEqual(self.agent.tick()['status'], 'deferred')
+            self.perf_status, self.perf_conclusion = 'completed', 'success'
+            self.comparison_conclusion = 'skipped'
+            self.assertEqual(self.agent.tick()['status'], 'deferred')
+            self.assertFalse(lease.exists())
+            self.assertEqual(receipt.read_bytes(), prior)
+            self.assertEqual(json.loads(self.agent.queue.read_text())['source_sha'], self.latest)
+            self.assertFalse(any(call[0] in ('build', 'ditto') for call in self.calls))
+            self.comparison_conclusion = 'success'
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+        self.assertEqual([call for call in self.calls if call[0] == 'build'], [('build', self.latest)])
+
+    def test_exact_main_perf_rejects_malformed_or_mismatched_action_evidence(self):
+        read = self.agent.github_api
+        runs = ('actions/workflows/perf.yml/runs?branch=main&event=push'
+                f'&head_sha={self.latest}&per_page=2')
+        jobs = 'actions/runs/789/jobs?filter=latest&per_page=100'
+        current = 'actions/runs/789'
+        cases = (
+            (runs, lambda row: row['workflow_runs'][0].update(head_sha=self.installed)),
+            (runs, lambda row: row['workflow_runs'][0].update(event='workflow_dispatch')),
+            (runs, lambda row: row['workflow_runs'][0].update(path='.github/workflows/ci.yml')),
+            (runs, lambda row: row['workflow_runs'][0].update(head_repository={'full_name': 'fork/grooviq'})),
+            (runs, lambda row: row['workflow_runs'][0].update(conclusion='failure')),
+            (runs, lambda row: row.update(total_count=2)),
+            (jobs, lambda row: row['jobs'][0].update(head_sha=self.installed)),
+            (jobs, lambda row: row['jobs'][0].update(run_id=780)),
+            (jobs, lambda row: row['jobs'][0].update(run_attempt=2)),
+            (jobs, lambda row: row['jobs'][0].update(steps=[])),
+            (jobs, lambda row: row['jobs'][0]['steps'][0].update(conclusion='skipped')),
+            (current, lambda row: row.update(run_attempt=2)),
+        )
+        for path, alter in cases:
+            with self.subTest(path=path, alter=alter):
+                def read_changed(request):
+                    result = read(request)
+                    if request == path:
+                        alter(result)
+                    return result
+
+                with patch.object(self.agent, 'github_api', side_effect=read_changed):
+                    self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertFalse(any(call[0] == 'refresh' for call in self.calls))
+
+    def test_perf_outage_defers_a_qualified_exact_main_recovery(self):
+        self.ledger.unlink()
+        self.recovery.parent.mkdir(parents=True, exist_ok=True)
+        m.atomic_json(self.recovery, self.recovery_row())
+        with patch.object(self.agent, 'github_api', side_effect=subprocess.TimeoutExpired(['gh'], 30)):
+            tick = self.agent.tick()
+        self.assertEqual((tick['status'], tick['reason']), ('deferred', 'exact-main perf evidence unavailable'))
+        self.assertFalse((self.agent.ops / 'validation-lease.json').exists())
+        self.assertFalse(any(call[0] == 'refresh' for call in self.calls))
+
+    def test_successful_rerun_can_retain_an_earlier_effective_comparison(self):
+        read = self.agent.github_api
+
+        def reattempt(path):
+            result = read(path)
+            if '/workflows/' in path:
+                result['workflow_runs'][0]['run_attempt'] = 2
+            elif path == 'actions/runs/789':
+                result['run_attempt'] = 2
+            return result
+
+        with patch.object(self.agent, 'github_api', side_effect=reattempt):
+            self.assertEqual(self.agent.tick()['status'], 'installed')
+
+    def test_perf_evidence_uses_only_bounded_canonical_github_reads(self):
+        path = 'actions/runs/789'
+        args = ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', 'repos/YuriiMurha/grooviq/' + path]
+        response = subprocess.CompletedProcess(args, 0, stdout=b'{"id":789}')
+        with patch.object(m.subprocess, 'run', return_value=response) as run:
+            self.assertEqual(m.Agent.github_api(self.agent, path), {'id': 789})
+        run.assert_called_once_with(args, cwd=self.agent.repo, env=self.agent.env,
+                                    check=True, capture_output=True, timeout=30)
 
     def test_unqualified_product_main_preserves_app_and_receipt(self):
         self.ledger.unlink()
