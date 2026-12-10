@@ -1474,6 +1474,264 @@ mod compensated_main {
             );
         }
     }
+
+    const TWO_SURVIVORS: Scene = Scene {
+        second_survivor: Some(SecondSurvivor::Delay),
+        ..SCENE
+    };
+
+    fn assert_two_survivor_path(wet: bool) {
+        let MixSetup::Controlled { mix, .. } = setup(wet, TWO_SURVIVORS) else {
+            unreachable!();
+        };
+        assert!(mix.mixer.sends.is_empty() && mix.mixer.sidechains.is_empty());
+        let compiled = compile(&mix.mixer, Budget::default()).unwrap();
+        let consumers = compiled.tracks.iter().flat_map(|node| {
+            node.inputs
+                .iter()
+                .filter(|input| input.from == Some(EDITED))
+                .map(|input| (node.track.id, input.id))
+        });
+        assert!(consumers.eq([(MASTER, InputId::Main(EDITED))]));
+        let limiter = configured_limiter().latency_frames();
+        assert_eq!(limiter as usize, LOOKAHEAD);
+        let actual: Vec<_> = mix
+            .devices
+            .iter()
+            .map(|device| ActualLatency {
+                insert: device.insert,
+                frames: match device.insert {
+                    TRACK_DELAY => configured_delay(DELAY).latency_frames(),
+                    SECOND_SURVIVOR => configured_delay(SECOND_DELAY).latency_frames(),
+                    _ => limiter,
+                },
+            })
+            .collect();
+        let plan = plan_latency(
+            &compiled,
+            &actual,
+            PdcBudget {
+                descriptors: 64,
+                ring_samples: 2048,
+                memory_bytes: 8192,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.master_frames, ARRIVAL as u64);
+        let tap = if wet { u64::from(limiter) } else { 0 };
+        for (track, gather, tap) in [
+            (EDITED, 0, tap),
+            (PARALLEL, 0, 0),
+            (SILENT, 0, ARRIVAL as u64),
+            (MASTER, ARRIVAL as u64, ARRIVAL as u64),
+        ] {
+            assert!(plan.tracks.contains(&TrackArrival { track, gather, tap }));
+        }
+        for (track, frames) in [(EDITED, main_delay(wet)), (PARALLEL, ARRIVAL), (SILENT, 0)] {
+            assert!(plan.delays.contains(&PdcDelay {
+                at: PdcPoint::Audible {
+                    track: MASTER,
+                    input: InputId::Main(track),
+                },
+                frames: frames as u64,
+            }));
+        }
+        assert!(plan.delays.iter().all(|delay| match delay.at {
+            PdcPoint::Audible { .. } => true,
+            PdcPoint::Stage { .. } => delay.frames == 0,
+            PdcPoint::Detector { .. } => false,
+        }));
+    }
+
+    fn two_survivor_cascade(input: &[Stereo]) -> Vec<Stereo> {
+        render_delay_with(SECOND_DELAY, &render_delay(input))
+    }
+
+    fn two_survivor_signal(track: MixerTrackId, frame: usize) -> Stereo {
+        // Drive the dry cascade past its linear feedback range after recovery.
+        // Both echoes outlast Stop, so the quiet tail distinguishes their order.
+        let burst = STOP_AFTER_RECOVERY - 160..STOP_AFTER_RECOVERY - 96;
+        if track == EDITED && burst.contains(&frame) {
+            [3.5, -2.25]
+        } else {
+            suffix_signal(track, frame)
+        }
+    }
+
+    fn two_survivor_input(limiter_start: Option<usize>) -> Vec<Stereo> {
+        let mut limiter = configured_limiter();
+        (0..FRAMES)
+            .map(|frame| {
+                let dry = source(two_survivor_signal, EDITED, frame, TWO_SURVIVORS.stop);
+                match limiter_start {
+                    Some(start) if frame >= start => effect_frame(&mut limiter, dry),
+                    Some(_) => [0.0; 2],
+                    None => dry,
+                }
+            })
+            .collect()
+    }
+
+    fn two_survivor_switch(old: &[Stereo], removing: bool, install: usize) -> Vec<Stereo> {
+        let new = two_survivor_input((!removing).then_some(install));
+        [&old[..install], &new[install..]].concat()
+    }
+
+    fn assert_distinct_two_survivor_tail(input: &[Stereo], retained: &[Stereo], install: usize) {
+        let first = render_delay(input);
+        let first_reset = [&first[..install], &render_delay(&input[install..])].concat();
+        let reset_first = render_delay_with(SECOND_DELAY, &first_reset);
+        let reset_second = render_delay_with(SECOND_DELAY, &first[install..]);
+        let reverse = render_delay(&render_delay_with(SECOND_DELAY, input));
+        let tail = STOP_AFTER_RECOVERY + LOOKAHEAD..FRAMES;
+        assert!(input[tail.clone()].iter().all(|&sample| sample == [0.0; 2]));
+        for (label, alternative) in [
+            ("first Delay reset", &reset_first[tail.clone()]),
+            (
+                "second Delay reset",
+                &reset_second[tail.start - install..tail.end - install],
+            ),
+            ("swapped Delay order", &reverse[tail.clone()]),
+        ] {
+            let peak_difference = retained[tail.clone()]
+                .iter()
+                .zip(alternative)
+                .flat_map(|(held, other)| [(held[0] - other[0]).abs(), (held[1] - other[1]).abs()])
+                .fold(0.0_f32, f32::max);
+            assert!(
+                peak_difference > 0.001,
+                "settled tail must detect {label}: peak difference {peak_difference}"
+            );
+        }
+    }
+
+    fn check_two_survivor_duck(removing: bool) {
+        assert_two_survivor_path(false);
+        assert_two_survivor_path(true);
+        let parallel = parallel();
+        let old_input = two_survivor_input(removing.then_some(0));
+        let old = shift(&two_survivor_cascade(&old_input), main_delay(removing), 0);
+        let steady = add_parallel(&old, &parallel);
+        let fixed = render(two_survivor_signal, removing, false, TWO_SURVIVORS, REGULAR);
+        assert_pcm("fixed wet/dry path at 142-frame age", 0, &fixed, &steady);
+
+        let (pcm, installed) = render_with_install(
+            two_survivor_signal,
+            removing,
+            Some(EDIT),
+            TWO_SURVIVORS,
+            REGULAR,
+        );
+        let (irregular, irregular_install) = render_with_install(
+            two_survivor_signal,
+            removing,
+            Some(EDIT),
+            TWO_SURVIVORS,
+            IRREGULAR,
+        );
+        assert_eq!(irregular_install, installed);
+        assert_pcm("callback partition parity", 0, &irregular, &pcm);
+        assert_pcm(
+            "17 already-buffered old frames",
+            EDIT - QUEUED,
+            &pcm[EDIT - QUEUED..EDIT],
+            &steady[EDIT - QUEUED..EDIT],
+        );
+
+        let (marker, marker_install) = render_with_install(
+            parallel_only,
+            removing,
+            Some(EDIT),
+            TWO_SURVIVORS,
+            IRREGULAR,
+        );
+        assert_eq!(marker_install, installed);
+        assert_pcm("parallel marker at 142-frame age", 0, &marker, &parallel);
+
+        let install = EDIT + OVERLAP.div_ceil(BLOCK) * BLOCK;
+        let first_shaped = install - OVERLAP;
+        let first_new = install + ARRIVAL;
+        let full_gain = first_new + OVERLAP - 1;
+        let fifo = main_delay(!removing);
+        let switched = two_survivor_switch(&old_input, removing, install);
+        let retained = two_survivor_cascade(&switched);
+        assert_distinct_two_survivor_tail(&switched, &retained, install);
+        let incoming = shift(&retained, fifo, install);
+        if !removing {
+            assert!(
+                incoming[install + LOOKAHEAD..first_new]
+                    .iter()
+                    .any(|sample| sample[0].abs() > 0.001),
+                "retained echoes must distinguish FIFO fill from full arrival"
+            );
+        }
+
+        // Confirm the landed fallback before reporting the admission regression.
+        if installed == Some(EDIT) {
+            let ordinary = two_survivor_switch(&old_input, removing, EDIT);
+            let ordinary = shift(&two_survivor_cascade(&ordinary), fifo, EDIT);
+            let expected = add_parallel(&[&old[..EDIT], &ordinary[EDIT..]].concat(), &parallel);
+            assert_pcm(
+                "ordinary install with both retained Delays",
+                0,
+                &pcm,
+                &expected,
+            );
+        }
+        assert_eq!(
+            installed,
+            Some(install),
+            "two surviving Delays: revision 1 must install after the old compensated Main reaches zero"
+        );
+        assert_pcm(
+            "old path before fade",
+            0,
+            &pcm[..first_shaped],
+            &steady[..first_shaped],
+        );
+        let fade_out = (first_shaped..install - 1)
+            .map(|f| sum(scaled(old[f], install - f - 1), parallel[f]))
+            .collect::<Vec<_>>();
+        assert_near(
+            "post-FIFO fade down",
+            first_shaped,
+            &pcm[first_shaped..install - 1],
+            &fade_out,
+        );
+        assert_pcm(
+            "edited Main remains silent until full arrival",
+            install - 1,
+            &pcm[install - 1..first_new],
+            &parallel[install - 1..first_new],
+        );
+        let fade_in = (first_new..full_gain)
+            .map(|f| sum(scaled(incoming[f], f - first_new + 1), parallel[f]))
+            .collect::<Vec<_>>();
+        assert_ne!(fade_in[0], parallel[first_new]);
+        assert_near(
+            "post-FIFO fade up",
+            first_new,
+            &pcm[first_new..full_gain],
+            &fade_in,
+        );
+        let expected = add_parallel(&incoming, &parallel);
+        assert_pcm(
+            "exact unity and both Delay tails",
+            full_gain,
+            &pcm[full_gain..],
+            &expected[full_gain..],
+        );
+    }
+
+    #[test]
+    fn two_surviving_delays_duck_compensated_main_on_add() {
+        check_two_survivor_duck(false);
+    }
+
+    #[test]
+    fn two_surviving_delays_duck_compensated_main_on_remove() {
+        check_two_survivor_duck(true);
+    }
 }
 
 #[test]
