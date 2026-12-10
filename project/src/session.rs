@@ -2631,7 +2631,17 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        self.publish_channel_addition(candidate, id, Some((file, sample)), now)
+        self.publish_channel_addition(
+            candidate,
+            id,
+            Some(crate::arrangement_history::MediaVersion {
+                id,
+                file: Some(file),
+                decoded: Some(sample),
+                peaks: None,
+            }),
+            now,
+        )
     }
 
     /// The ink after the last channel's.
