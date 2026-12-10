@@ -189,17 +189,28 @@ class AgentTests(unittest.TestCase):
         current = 'actions/runs/789'
         cases = (
             (runs, lambda row: row['workflow_runs'][0].update(head_sha=self.installed)),
+            (runs, lambda row: row['workflow_runs'][0].update(head_branch='not-main')),
             (runs, lambda row: row['workflow_runs'][0].update(event='workflow_dispatch')),
             (runs, lambda row: row['workflow_runs'][0].update(path='.github/workflows/ci.yml')),
+            (runs, lambda row: row['workflow_runs'][0].update(repository={'full_name': 'fork/grooviq'})),
             (runs, lambda row: row['workflow_runs'][0].update(head_repository={'full_name': 'fork/grooviq'})),
+            (runs, lambda row: row['workflow_runs'][0].update(run_attempt=True)),
             (runs, lambda row: row['workflow_runs'][0].update(conclusion='failure')),
+            (runs, lambda row: row.update(total_count=2, workflow_runs=row['workflow_runs'] * 2)),
             (runs, lambda row: row.update(total_count=2)),
+            (jobs, lambda row: row.update(total_count=2, jobs=row['jobs'] * 2)),
+            (jobs, lambda row: row.update(jobs=['unexpected evidence'])),
             (jobs, lambda row: row['jobs'][0].update(head_sha=self.installed)),
+            (jobs, lambda row: row['jobs'][0].update(id=0)),
             (jobs, lambda row: row['jobs'][0].update(run_id=780)),
             (jobs, lambda row: row['jobs'][0].update(run_attempt=2)),
             (jobs, lambda row: row['jobs'][0].update(steps=[])),
+            (jobs, lambda row: row['jobs'][0].update(steps='unexpected evidence')),
+            (jobs, lambda row: row['jobs'][0]['steps'].extend(row['jobs'][0]['steps'][:])),
             (jobs, lambda row: row['jobs'][0]['steps'][0].update(conclusion='skipped')),
             (current, lambda row: row.update(run_attempt=2)),
+            (current, lambda row: row.update(head_sha=self.installed)),
+            (current, lambda row: row.update(status='queued', conclusion=None)),
         )
         for path, alter in cases:
             with self.subTest(path=path, alter=alter):
@@ -211,6 +222,13 @@ class AgentTests(unittest.TestCase):
 
                 with patch.object(self.agent, 'github_api', side_effect=read_changed):
                     self.assertEqual(self.agent.tick()['status'], 'deferred')
+        self.assertFalse(any(call[0] == 'refresh' for call in self.calls))
+
+    def test_missing_github_cli_reports_why_exact_main_perf_cannot_be_checked(self):
+        with patch.object(self.agent, 'github_api', side_effect=FileNotFoundError('gh')):
+            tick = self.agent.tick()
+        self.assertEqual(tick['status'], 'deferred')
+        self.assertEqual(tick['reason'], 'GitHub CLI (gh) unavailable for exact-main perf qualification')
         self.assertFalse(any(call[0] == 'refresh' for call in self.calls))
 
     def test_perf_outage_defers_a_qualified_exact_main_recovery(self):
@@ -245,6 +263,11 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(m.Agent.github_api(self.agent, path), {'id': 789})
         run.assert_called_once_with(args, cwd=self.agent.repo, env=self.agent.env,
                                     check=True, capture_output=True, timeout=30)
+
+    def test_perf_evidence_refuses_duplicate_json_fields(self):
+        response = subprocess.CompletedProcess(['gh'], 0, stdout=b'{"id":788,"id":789}')
+        with patch.object(m.subprocess, 'run', return_value=response), self.assertRaises(ValueError):
+            m.Agent.github_api(self.agent, 'actions/runs/789')
 
     def test_unqualified_product_main_preserves_app_and_receipt(self):
         self.ledger.unlink()

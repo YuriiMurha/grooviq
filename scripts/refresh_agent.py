@@ -26,6 +26,7 @@ RECOVERY_RECEIPT = 'exact-main-qualification.json'
 RUN_URL = 'https://github.com/YuriiMurha/grooviq/actions/runs/'
 REPO = 'YuriiMurha/grooviq'
 PERF_WORKFLOW = '.github/workflows/perf.yml'
+# Keep these exact job and step names in sync with perf.yml's determinism job.
 DETERMINISM_JOB = 'determinism (macOS vs Windows)'
 DETERMINISM_STEP = 'Compare the render hashes'
 EVIDENCE_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
@@ -293,6 +294,8 @@ class Agent:
             if (not exact_main_perf_run(current, latest) or not successful_action(current)
                     or current['id'] != run['id'] or current['run_attempt'] != run['run_attempt']):
                 return 'exact-main perf changed during verification'
+        except FileNotFoundError:
+            return 'GitHub CLI (gh) unavailable for exact-main perf qualification'
         except EVIDENCE_ERRORS:
             return 'exact-main perf evidence unavailable'
         return None
