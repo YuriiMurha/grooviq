@@ -1302,16 +1302,8 @@ impl Session {
                     histories.arrangement.redo.pop()
                 }
                 .ok_or("History empty")?;
-                if let Some(removal) = &change.removal {
-                    let (candidate, change) = if undo {
-                        let mut candidate = self.project.clone();
-                        removal.restore(&mut candidate)?;
-                        (candidate, change)
-                    } else {
-                        self.stage_channel_removal(removal.channel(), change.order)
-                            .map_err(|e| e.to_string())?
-                    };
-                    self.publish_channel_history(candidate, change, histories, undo)
+                if change.channel.is_some() {
+                    self.step_channel_history(change, histories, undo)
                         .map_err(|e| e.to_string())?;
                     self.changed(true, now);
                     return Ok(HistoryEffect::Arrangement);
@@ -2467,12 +2459,18 @@ impl Session {
             self.history.next_redo()
         }?;
         // A local step can bypass global history. Keep a multi-channel edit intact
-        // until its removed channel is restored by global Undo.
+        // until global history restores its absent channel.
+        use crate::arrangement_history::ChannelChange;
         if self
             .arrangement_history
             .undo
             .iter()
-            .any(|step| step.removal.is_some())
+            .any(|step| matches!(step.channel, Some(ChannelChange::Removed(_))))
+            || self
+                .arrangement_history
+                .redo
+                .iter()
+                .any(|step| matches!(step.channel, Some(ChannelChange::UndoneAdd(_))))
         {
             let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
             if !change.channels_exist(|channel| channels.contains(&channel)) {
@@ -2610,16 +2608,7 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        let mut files = self.files.clone();
-        let mut decoded = self.decoded.clone();
-        files.insert(id, file);
-        decoded.insert(id, sample);
-        self.publish_media_candidate(&candidate, &files, &decoded)?;
-        self.project = candidate;
-        self.files = files;
-        self.decoded = decoded;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(candidate, id, Some((file, sample)), now)
     }
 
     /// The ink after the last channel's.
@@ -2661,10 +2650,7 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        self.publish_candidate(&candidate)?;
-        self.project = candidate;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(candidate, id, None, now)
     }
 
     /// Applies a note edit to the current pattern (see [`NotesEdit`] and [`notes`]): all of it,

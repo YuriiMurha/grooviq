@@ -439,6 +439,412 @@ fn history(session: &mut Session, undo: bool) -> grooviq_project::arrangement_ed
         .effect
 }
 
+fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
+    use grooviq_project::{arrangement_edit::HistoryEffect, session::Edit};
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let mut project = Project::new();
+    let cap = engine::MAX_CHANNELS;
+    for id in 1..=cap as u32 {
+        project.channels.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": format!("Loaded {id}"), "color": 0, "instrument": "synth"
+            }))
+            .unwrap(),
+        );
+    }
+    project.next_id = cap as u32 + 1;
+    let loaded = Loaded {
+        project,
+        samples: HashMap::new(),
+        warnings: Vec::new(),
+    };
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session
+        .open("generated.grooviq".as_ref(), loaded, decoded)
+        .unwrap();
+    let mut drain = || processor.process(&mut [0.0; 1024], 2);
+    drain();
+    session
+        .apply(Edit::SetTimeSignature { beats: 7, unit: 8 }, now)
+        .unwrap();
+    drain();
+    let original = session.project().channels.clone();
+    let removed = original[19].id;
+    session
+        .apply(Edit::RemoveChannel { channel: removed }, now)
+        .unwrap();
+    drain();
+    let sample_fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&sample_fixture);
+    let add = |session: &mut Session| {
+        if add_sampler {
+            session.add_channel(
+                "generated.wav".as_ref(),
+                sample_fixture.samples[&4].clone(),
+                decoded.samples[&4].clone(),
+                now,
+            )
+        } else {
+            session.add_synth_channel("Init", now)
+        }
+    };
+    add(&mut session).unwrap();
+    drain();
+    let replacement = session.project().channels.last().unwrap().id;
+    assert_eq!(replacement, cap as u32 + 1);
+    session
+        .apply(
+            Edit::SetChannelMix {
+                channel: replacement,
+                volume: 0.4,
+                pan: -0.5,
+                mute: false,
+                solo: false,
+            },
+            now,
+        )
+        .unwrap();
+    drain();
+    let full_with_replacement = session.project().channels.clone();
+
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    drain();
+    assert_eq!(session.project().channels.len(), cap - 1);
+    assert!(
+        session
+            .project()
+            .channels
+            .iter()
+            .all(|c| c.id != replacement && c.id != removed)
+    );
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    drain();
+    assert_eq!(session.project().channels, original);
+    let before_refusal = session.project().clone();
+    let before_view = session.view();
+    assert!(matches!(
+        add(&mut session),
+        Err(grooviq_project::session::SessionError::TooManyChannels)
+    ));
+    assert_eq!(session.project(), &before_refusal);
+    assert_eq!(session.view(), before_view);
+
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().time_signature.beats, 4);
+    assert!(matches!(
+        history(&mut session, false),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().time_signature.beats, 7);
+    drain();
+
+    assert!(matches!(
+        history(&mut session, false),
+        HistoryEffect::Arrangement
+    ));
+    drain();
+    assert_eq!(session.project().channels.len(), cap - 1);
+    assert!(matches!(
+        history(&mut session, false),
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(session.project().channels, full_with_replacement);
+    assert_eq!(session.project().next_id, replacement + 1);
+    if add_sampler {
+        assert!(Arc::ptr_eq(
+            &session.sample(replacement).unwrap(),
+            &decoded.samples[&4]
+        ));
+    }
+}
+
+#[test]
+fn sampler_add_at_channel_capacity_undoes_before_the_removal() {
+    instrument_add_history_at_channel_capacity(true);
+}
+
+#[test]
+fn synth_add_at_channel_capacity_undoes_before_the_removal() {
+    instrument_add_history_at_channel_capacity(false);
+}
+
+#[test]
+fn instrument_add_refusals_leave_the_saved_state_and_redo_intact() {
+    use grooviq_project::{HistoryLimits, session::Edit};
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(c));
+    let mut session = Session::new(controller.clone());
+    let now = Instant::now();
+    session
+        .apply(Edit::SetTimeSignature { beats: 7, unit: 8 }, now)
+        .unwrap();
+    history(&mut session, true);
+    let directory = tempfile::tempdir().unwrap();
+    session
+        .save(
+            Some(&directory.path().join("before-add.grooviq")),
+            directory.path(),
+        )
+        .unwrap();
+    processor.process(&mut [0.0; 128], 2);
+
+    let fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&fixture);
+    let add_sample = |session: &mut Session| {
+        session.add_channel(
+            "generated.wav".as_ref(),
+            fixture.samples[&4].clone(),
+            decoded.samples[&4].clone(),
+            now,
+        )
+    };
+    let before = (
+        session.project().clone(),
+        session.view(),
+        session.mixer_view(),
+        session.history_usage(),
+    );
+    assert!(before.1.project_can_redo && !before.1.dirty);
+    let assert_unchanged = |session: &Session| {
+        assert_eq!(session.project(), &before.0);
+        assert_eq!(session.view(), before.1);
+        assert_eq!(session.mixer_view(), before.2);
+        assert_eq!(session.history_usage(), before.3);
+        assert!(session.sample(before.0.next_id).is_none());
+        assert!(!session.autosave_due(now + grooviq_project::session::AUTOSAVE_PERIOD));
+    };
+
+    while controller
+        .lock()
+        .unwrap()
+        .send(engine::Command::Stop)
+        .is_ok()
+    {}
+    assert!(matches!(
+        session.add_synth_channel("Init", now),
+        Err(grooviq_project::session::SessionError::Engine(_))
+    ));
+    assert_unchanged(&session);
+    processor.process(&mut [0.0; 128], 2);
+
+    session.set_history_limits(HistoryLimits {
+        steps: 0,
+        ..Default::default()
+    });
+    assert!(
+        add_sample(&mut session)
+            .unwrap_err()
+            .to_string()
+            .contains("History step budget")
+    );
+    assert_unchanged(&session);
+    session.set_history_limits(HistoryLimits::default());
+
+    let budget = session.media_budget();
+    let reservation = budget
+        .reserve(engine::media_budget::MEDIA_BYTES - budget.used())
+        .unwrap();
+    assert!(
+        add_sample(&mut session)
+            .unwrap_err()
+            .to_string()
+            .contains("Retained media")
+    );
+    assert_unchanged(&session);
+    drop(reservation);
+
+    add_sample(&mut session).unwrap();
+    assert!(session.view().dirty);
+    assert!(!session.view().project_can_redo);
+    assert!(session.autosave_due(now + grooviq_project::session::AUTOSAVE_PERIOD));
+    assert_eq!(session.project().channels[0].id, before.0.next_id);
+}
+
+#[test]
+fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
+    use grooviq_project::{
+        arrangement_edit::HistoryEffect, pattern_edit::PatternEdit, session::Edit,
+    };
+
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let mut fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&fixture);
+    let file = fixture.samples.remove(&4).unwrap();
+    let sample = &decoded.samples[&4];
+    for path in ["first.wav", "second.wav"] {
+        session
+            .add_channel(path.as_ref(), file.clone(), sample.clone(), now)
+            .unwrap();
+    }
+    let [first, second] = [
+        session.project().channels[0].id,
+        session.project().channels[1].id,
+    ];
+    session
+        .apply(
+            Edit::ToggleStep {
+                channel: second,
+                step: 0,
+            },
+            now,
+        )
+        .unwrap();
+    let selected = session.patterns();
+    let duplicated = session
+        .edit_patterns(
+            selected.generation,
+            selected.revision,
+            PatternEdit::Duplicate {
+                pattern: selected.selected,
+            },
+            now,
+        )
+        .unwrap();
+    let duplicate = duplicated.patterns[1].id;
+    session
+        .apply(
+            Edit::SetSamplerParam {
+                channel: second,
+                param: "start".into(),
+                value: 0.25,
+            },
+            now,
+        )
+        .unwrap();
+    let stale = session.sampler_trim_view(second).unwrap().stamp;
+    let before = session.project().clone();
+    let rendered = sound(&session);
+    assert!(rendered.iter().any(|&value| value != 0.0));
+    let directory = tempfile::tempdir().unwrap();
+    let saved = session
+        .save(
+            Some(&directory.path().join("shared-audio.grooviq")),
+            directory.path(),
+        )
+        .unwrap();
+    let mut drain = || processor.process(&mut [0.0; 1024], 2);
+    drain();
+
+    assert!(
+        matches!(history(&mut session, true), HistoryEffect::Notes { pattern } if pattern == selected.selected)
+    );
+    drain();
+    assert!(matches!(
+        history(&mut session, true),
+        HistoryEffect::Arrangement
+    ));
+    drain();
+    assert_eq!(session.project().channels.len(), 1);
+    assert!(session.sample(second).is_none());
+    assert!(Arc::ptr_eq(&session.sample(first).unwrap(), sample));
+    assert!(session.project().patterns[1].notes.is_empty());
+    assert!(!session.view().can_redo);
+    assert!(session.redo_notes(now).unwrap().is_none());
+    assert!(session.sampler_trim_reset(second, &stale, now).is_err());
+    assert!(session.view().dirty);
+
+    assert!(matches!(
+        history(&mut session, false),
+        HistoryEffect::Arrangement
+    ));
+    drain();
+    assert_eq!(session.project().channels, before.channels);
+    assert_eq!(session.project().patterns[1].id, duplicate);
+    assert_eq!(
+        session.project().patterns[1].notes,
+        before.patterns[1].notes
+    );
+    assert_eq!(
+        session.project().patterns[1].next_note_id,
+        before.patterns[1].next_note_id
+    );
+    assert_eq!(
+        session.project().patterns[1].revision,
+        before.patterns[1].revision + 2
+    );
+    assert!(Arc::ptr_eq(
+        &session.sample(first).unwrap(),
+        &session.sample(second).unwrap()
+    ));
+    assert_ne!(session.sampler_trim_view(second).unwrap().stamp, stale);
+    assert!(session.sampler_trim_reset(second, &stale, now).is_err());
+    assert!(
+        matches!(history(&mut session, false), HistoryEffect::Notes { pattern } if pattern == selected.selected)
+    );
+    drain();
+    assert_eq!(session.project().next_id, before.next_id);
+    assert!(!session.view().dirty);
+    assert_eq!(sound(&session), rendered);
+
+    session.save(None, directory.path()).unwrap();
+    let loaded = grooviq_project::load(&saved).unwrap();
+    assert_eq!(loaded.samples[&second].bytes, file.bytes);
+    let decoded = grooviq_project::decode_samples(&loaded);
+    assert!(Arc::ptr_eq(
+        &decoded.samples[&first],
+        &decoded.samples[&second]
+    ));
+    session.open(&saved, loaded, decoded).unwrap();
+    assert_eq!(sound(&session), rendered);
+}
+
+#[test]
+fn replacing_instrument_add_redo_releases_retained_media() {
+    let (c, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(c));
+    let mut session = Session::new(controller.clone());
+    let now = Instant::now();
+    let mut fixture = audio_fixture(false);
+    let mut decoded = grooviq_project::decode_samples(&fixture);
+    let file = fixture.samples.remove(&4).unwrap();
+    let bytes = Arc::downgrade(&file.bytes);
+    let sample = decoded.samples.remove(&4).unwrap();
+    let weak_sample = Arc::downgrade(&sample);
+    let view = session
+        .add_channel("generated.wav".as_ref(), file, sample, now)
+        .unwrap();
+    let channel = view.channels[0].id;
+    processor.process(&mut [0.0; 1024], 2);
+    history(&mut session, true);
+    processor.process(&mut [0.0; 1024], 2);
+    assert!(session.project().channels.is_empty());
+    assert!(bytes.upgrade().is_some());
+    assert!(weak_sample.upgrade().is_some());
+    assert!(session.media_budget().used() > 0);
+
+    let replacement = session.add_synth_channel("Init", now).unwrap();
+    assert_eq!(replacement.channels[0].id, channel + 1);
+    assert!(!replacement.project_can_redo);
+    assert!(bytes.upgrade().is_none());
+    processor.process(&mut [0.0; 1024], 2);
+    controller.lock().unwrap().check_health();
+    assert!(weak_sample.upgrade().is_none());
+    assert_eq!(session.media_budget().used(), 0);
+}
+
 #[test]
 fn mixer_history_budget_refuses_a_large_track_delta_before_engine_admission() {
     let make = || {

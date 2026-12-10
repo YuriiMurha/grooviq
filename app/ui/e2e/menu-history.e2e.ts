@@ -1,4 +1,4 @@
-import { clickCell, expect, test } from "./fixture";
+import { clickCell, expect, soundsFor, test } from "./fixture";
 import { at, openRoll, sessionNotes, twoChannels } from "./rollHelpers";
 
 test.use({ seed: { project: twoChannels([]) } });
@@ -91,6 +91,42 @@ test.describe("a routed channel in global history", () => {
     expect(await routes()).toEqual([]);
     await expect.poll(() => sessionNotes(mock)).toEqual([[2, 960, 240, 60]]);
   });
+});
+
+test.describe("a replacement instrument in global history", () => {
+  test.use({ seed: { project: twoChannels([]), files: soundsFor(["Replacement"]) } });
+
+  for (const kind of ["sampler", "synth"] as const) {
+    test(`global history undoes a ${kind} add before restoring the removed rack row`, async ({ app, mock }) => {
+      const bass = app.getByRole("button", { name: /^Bass / });
+      await bass.focus();
+      await app.keyboard.press("Delete");
+      await app.getByRole("dialog", { name: "Remove Bass?" }).getByRole("button", { name: "Remove" }).click();
+      await expect(bass).toHaveCount(0);
+
+      const name = kind === "sampler" ? "Replacement" : "Init";
+      const added = app.getByRole("button", { name: new RegExp(`^${name} `) });
+      if (kind === "sampler") {
+        await mock.eval("m => m.drag(['/qa/sounds/Replacement.wav'], true)");
+      } else {
+        await app.getByRole("button", { name: "+ Add channel" }).click();
+        await app.getByRole("menuitem", { name: name, exact: true }).click();
+      }
+      await expect(added).toBeVisible();
+      const original = (await mock.view()).channels;
+
+      await mock.emit("edit-history", false);
+      await expect(added).toHaveCount(0);
+      await expect(bass).toHaveCount(0);
+      await mock.emit("edit-history", false);
+      await expect(bass).toBeVisible();
+      await mock.emit("edit-history", true);
+      await expect(bass).toHaveCount(0);
+      await mock.emit("edit-history", true);
+      await expect(added).toBeVisible();
+      expect((await mock.view()).channels).toEqual(original);
+    });
+  }
 });
 
 for (const tag of ["input", "textarea", "div"]) {

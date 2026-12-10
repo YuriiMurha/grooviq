@@ -2467,6 +2467,15 @@ fn local_notes_undo_stops_at_removed_notes_but_keeps_independent_edits() {
 
 #[test]
 fn undo_removal_does_not_record_an_old_incarnations_queued_or_held_notes() {
+    channel_history_does_not_record_stale_presses(false);
+}
+
+#[test]
+fn redo_instrument_add_does_not_record_an_old_incarnations_queued_or_held_notes() {
+    channel_history_does_not_record_stale_presses(true);
+}
+
+fn channel_history_does_not_record_stale_presses(undo_add: bool) {
     let (mut session, controller, mut processor) = rig();
     let synth = add_synth(&mut session, "Init");
     let now = Instant::now();
@@ -2483,13 +2492,25 @@ fn undo_removal_does_not_record_an_old_incarnations_queued_or_held_notes() {
     render(&mut processor, 2);
     session.live_note_off(synth, 63, queued).unwrap();
     render(&mut processor, 2);
-    session
-        .apply(Edit::RemoveChannel { channel: synth }, now)
-        .unwrap();
-    let at = session.arrangement_view();
-    session
-        .step_project_history(at.generation, at.revision, true, now)
-        .unwrap();
+    let step = |session: &mut Session, undo| {
+        let at = session.arrangement_view();
+        let ack = session
+            .step_project_history(at.generation, at.revision, undo, now)
+            .unwrap();
+        assert!(matches!(
+            ack.effect,
+            grooviq_project::arrangement_edit::HistoryEffect::Arrangement
+        ));
+    };
+    if undo_add {
+        step(&mut session, true);
+        assert!(session.project().channels.is_empty());
+    } else {
+        session
+            .apply(Edit::RemoveChannel { channel: synth }, now)
+            .unwrap();
+    }
+    step(&mut session, !undo_add);
     session.live_note_off(synth, 61, held).unwrap();
     let fresh = session.live_note_on(synth, 67, 0.7).unwrap();
     render(&mut processor, 2);
