@@ -482,12 +482,13 @@ impl State {
         if let Some(choice) = choice {
             self.monitor.set_choice(choice);
             // A device that failed may be tried, and reported, again.
-            self.reported.clear();
-            if self.retry.failed_restore.is_some() {
+            if let Some(restore) = &self.retry.failed_restore {
                 // Retry the selection now while preserving the restored route's
-                // backoff until the monitor resolves the target.
+                // backoff and recovery notice until the monitor resolves the target.
+                self.reported.retain(|id| id == &restore.info.id);
                 self.retry.memory_refusal = None;
             } else {
+                self.reported.clear();
                 self.retry = Retry::default();
             }
         }
@@ -1838,6 +1839,42 @@ mod tests {
         assert_eq!(f.retry_due(), [OutputEvent::Opened(f.old.clone())]);
         assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
         f.assert_calls(&["old", "new", "old", "old", "old"], 5);
+    }
+
+    #[test]
+    fn a_refused_reselect_keeps_the_restored_streams_recovery_notice() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        lock(&f.old_endpoint).1 = true;
+        assert_eq!(
+            f.retry_due(),
+            [OutputEvent::OpenFailed {
+                output: f.old.clone(),
+                error: "the restored endpoint is busy".into(),
+            }]
+        );
+        lock(&f.shared.state).retry.not_before = Some(Instant::now() + STABLE);
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.new),
+            "{notices:?}"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+
+        lock(&f.old_endpoint).1 = false;
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "old", "old", "new", "old"], 8);
+
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        assert!(f.retry_due().is_empty(), "the recovery notice is sent once");
     }
 
     #[test]
