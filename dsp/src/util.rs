@@ -9,11 +9,13 @@ use wide::{f32x4, f64x4};
 // Spell out the lanes so LLVM can broadcast a runtime value without lowering
 // wide's repeated-array initialization to a memset_pattern16 call on macOS.
 #[inline(always)]
+#[allow(clippy::disallowed_methods, reason = "shared SIMD broadcast boundary")]
 pub(crate) fn splat(x: f32) -> f32x4 {
     f32x4::new([x, x, x, x])
 }
 
 #[inline(always)]
+#[allow(clippy::disallowed_methods, reason = "shared SIMD broadcast boundary")]
 pub(crate) fn splat64(x: f64) -> f64x4 {
     f64x4::new([x, x, x, x])
 }
