@@ -900,7 +900,7 @@ class AgentTests(unittest.TestCase):
         self.agent.refresh_main.reset_mock()
         self.agent.checkout.reset_mock()
         failure = subprocess.TimeoutExpired(["gh", "api"], 30)
-        with patch.object(self.agent, "probe_network", create=True,
+        with patch.object(self.agent, "probe_network",
                           side_effect=[None, failure, None, None]) as probe:
             for expected in ("network probe passed", "network probe failed", "network probe passed"):
                 self.assertEqual(self.agent.tick()["status"], "latched")
@@ -919,7 +919,7 @@ class AgentTests(unittest.TestCase):
     def test_operator_stop_breaks_the_network_probe_sequence(self):
         self.network_latch()
         self.agent.kill_switch.parent.mkdir(parents=True)
-        with patch.object(self.agent, "probe_network", create=True) as probe:
+        with patch.object(self.agent, "probe_network") as probe:
             self.assertEqual(self.agent.tick()["status"], "latched")
             self.agent.kill_switch.touch()
             self.assertEqual(self.agent.tick()["status"], "skipped: STOP file")
@@ -932,9 +932,71 @@ class AgentTests(unittest.TestCase):
     def test_late_stop_during_network_probe_preserves_latch(self):
         self.network_latch()
         self.agent.kill_switch.parent.mkdir(parents=True)
-        with patch.object(self.agent, "probe_network", create=True) as probe:
+        with patch.object(self.agent, "probe_network") as probe:
             self.assertEqual(self.agent.tick()["status"], "latched")
             probe.side_effect = self.agent.kill_switch.touch
+            self.assertEqual(self.agent.tick()["status"], "latched")
+        self.assertTrue(self.agent.stopped.exists())
+        self.assertEqual(self.tick_rows()[-1]["status"], "skipped: STOP file")
+
+    def test_persistent_endpoint_failure_keeps_second_latch_manual(self):
+        self.network_latch()
+        with patch.object(self.agent, "probe_network") as probe:
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(self.agent.tick()["status"], "resumed: network")
+            self.network_latch()
+            for _ in range(3):
+                self.assertEqual(self.agent.tick()["status"], "latched")
+        self.assertEqual(probe.call_count, 2)
+        self.assertNotIn("network_only", json.loads(self.agent.stopped.read_text()))
+
+    def test_successful_ordinary_tick_restores_automatic_recovery(self):
+        self.network_latch()
+        with patch.object(self.agent, "probe_network") as probe:
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(self.agent.tick()["status"], "resumed: network")
+            self.agent.run_tick.return_value = subprocess.CompletedProcess([], 0, "waiting\n", "")
+            self.assertEqual(self.agent.tick()["status"], "completed")
+            self.network_latch()
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(self.agent.tick()["status"], "resumed: network")
+        self.assertEqual(probe.call_count, 4)
+
+    def test_disabled_tick_does_not_probe_and_breaks_the_sequence(self):
+        self.network_latch()
+        with patch.object(self.agent, "probe_network") as probe:
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.agent.disabled.touch()
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(self.tick_rows()[-1]["status"], "disabled")
+            probe.assert_called_once()
+            self.agent.disabled.unlink()
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(self.agent.tick()["status"], "resumed: network")
+
+    def test_recovery_continues_across_agent_processes(self):
+        self.network_latch()
+        fresh = agent_module.Agent(self.agent.repo, home=self.agent.home, launchctl=self.run_launchctl)
+        with patch.object(agent_module.Agent, "probe_network") as probe:
+            self.assertEqual(self.agent.tick()["status"], "latched")
+            self.assertEqual(fresh.tick()["status"], "resumed: network")
+        self.assertEqual(probe.call_count, 2)
+        self.assertFalse(fresh.stopped.exists())
+
+    def test_stop_during_recovery_journal_preserves_latch_and_current_status(self):
+        self.network_latch()
+        self.agent.kill_switch.parent.mkdir(parents=True)
+        append = self.agent.append_tick
+
+        def append_then_stop(record, **kwargs):
+            result = append(record, **kwargs)
+            if record["status"] == "resumed: network":
+                self.agent.kill_switch.touch()
+            return result
+
+        with patch.object(self.agent, "probe_network"), \
+                patch.object(self.agent, "append_tick", side_effect=append_then_stop):
+            self.assertEqual(self.agent.tick()["status"], "latched")
             self.assertEqual(self.agent.tick()["status"], "latched")
         self.assertTrue(self.agent.stopped.exists())
         self.assertEqual(self.tick_rows()[-1]["status"], "skipped: STOP file")
@@ -966,15 +1028,49 @@ class AgentTests(unittest.TestCase):
         self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 503")
         self.assertEqual(self.agent.tick()["status"], "retry: network")
         self.assertEqual(self.agent.tick()["status"], "stopped")
-        with patch.object(self.agent, "probe_network", create=True) as probe:
+        with patch.object(self.agent, "probe_network") as probe:
             for _ in range(3):
                 self.assertEqual(self.agent.tick()["status"], "latched")
         probe.assert_not_called()
         self.assertTrue(self.agent.stopped.exists())
 
+    def test_network_recovery_requires_confirmed_final_failure(self):
+        self.agent.set_order(ORDER)
+        fetch = agent_module.FetchFailed("pre-train fetch failed")
+        fetch.__cause__ = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=b"Could not resolve host")
+        failures = [fetch, fetch, agent_module.FetchFailed("unknown fetch error")]
+        with patch.object(self.agent, "refresh_main", side_effect=failures):
+            for expected in ("retry: network", "retry: network", "stopped"):
+                self.assertEqual(self.agent.tick()["status"], expected)
+        self.assertNotIn("network_only", json.loads(self.agent.stopped.read_text()))
+
+    def test_mixed_auth_or_stdout_only_network_text_stays_manual(self):
+        self.agent.set_order(ORDER)
+        for stdout, stderr in (("", "HTTP 503 then HTTP 403 forbidden"),
+                               ("Could not verify #12: HTTP 502.", "unexpected state")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+                self.agent.run_tick.return_value = subprocess.CompletedProcess([], 1, stdout, stderr)
+                for expected in ("retry: network", "retry: network", "stopped"):
+                    self.assertEqual(self.agent.tick()["status"], expected)
+                self.assertNotIn("network_only", json.loads(self.agent.stopped.read_text()))
+                self.agent.resume()
+
+    def test_confirmed_fetch_transport_and_timeout_stops_allow_recovery(self):
+        self.agent.set_order(ORDER)
+        for cause in (subprocess.CalledProcessError(128, ["git", "fetch"], stderr=b"Could not resolve host"),
+                      subprocess.TimeoutExpired(["git", "fetch"], 90)):
+            with self.subTest(cause=cause):
+                fetch = agent_module.FetchFailed("pre-train fetch failed")
+                fetch.__cause__ = cause
+                with patch.object(self.agent, "refresh_main", side_effect=fetch):
+                    for expected in ("retry: network", "retry: network", "stopped"):
+                        self.assertEqual(self.agent.tick()["status"], expected)
+                self.assertIs(json.loads(self.agent.stopped.read_text())["network_only"], True)
+                self.agent.resume()
+
     def test_network_recovery_never_probes_legacy_or_post_write_stops(self):
         self.agent.set_order(ORDER)
-        with patch.object(self.agent, "probe_network", create=True) as probe:
+        with patch.object(self.agent, "probe_network") as probe:
             self.agent.latch({}, "", ["Three consecutive ticks reported a network or HTTP 5xx failure."])
             self.assertEqual(self.agent.tick()["status"], "latched")
             self.agent.resume()
@@ -2212,6 +2308,7 @@ subprocess.run = run
                 self.assertEqual(result["exit_code"], expected_code)
                 row = json.loads(self.agent.ticks.read_text().splitlines()[-1])
                 self.assertEqual((row["network_streak"], row["timed_out"]), (streak, False))
+                self.assertIs(row["network_only"], True)
                 self.assertEqual((row["before"], row["after"]), (tips, tips))
                 self.assertIn(f"timed out after {seconds} seconds", row["stderr"][-1])
                 self.assertEqual(row["stdout"], [])

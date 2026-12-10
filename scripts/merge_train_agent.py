@@ -653,19 +653,27 @@ class Agent:
         if result.stdout.decode().strip() != main:
             raise RuntimeError("Git and GitHub API probes disagree on main.")
 
+    def recovery_pause(self):
+        if os.path.lexists(self.kill_switch):
+            return STOP_SKIP
+        if os.path.lexists(self.disabled):
+            return "disabled"
+        return None
+
     def recover_network(self, record, stopped_at):
         latched = {"status": "latched"}
-        if os.path.lexists(self.disabled):
+        record.update(recorded_utc=stamp(), network_probe_for=stopped_at, exit_code=0)
+        if pause := self.recovery_pause():
+            record["status"] = pause
             return latched
         _, previous = last_observation((read_text(self.ticks) or "").splitlines())
-        record.update(recorded_utc=stamp(), network_probe_for=stopped_at, exit_code=0)
         try:
             self.probe_network()
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             record.update(status="network probe failed", reason=[str(error)[:384]])
             return latched
-        if os.path.lexists(self.kill_switch) or os.path.lexists(self.disabled):
-            record["status"] = STOP_SKIP if os.path.lexists(self.kill_switch) else "disabled"
+        if pause := self.recovery_pause():
+            record["status"] = pause
             return latched
         if (previous and previous["status"] == NETWORK_PROBE_PASSED
                 and previous.get("network_probe_for") == stopped_at):
@@ -706,7 +714,8 @@ class Agent:
                     if outcome["status"] in ("completed", BUSY_SKIP, "retry: network", STOP_SKIP):
                         safe_path(self.stopped).unlink(missing_ok=True)
                     if outcome["status"] == NETWORK_RESUMED:
-                        if os.path.lexists(self.kill_switch) or os.path.lexists(self.disabled):
+                        if pause := self.recovery_pause():
+                            self.append_tick({"recorded_utc": stamp(), "exit_code": 0, "status": pause})
                             return {"status": "latched"}
                         safe_path(self.stopped).unlink()
                     if alert:
@@ -828,7 +837,9 @@ class Agent:
         previous = self.last_network_tick() if network else {}
         prior_streak = previous.get("network_streak", 0)
         streak = prior_streak + 1 if network else 0
-        network_only = network and recoverable and (prior_streak == 0 or previous.get("network_only") is True)
+        # A healthy probe may miss a broken endpoint. An ordinary tick must pass before recovering again.
+        first_failure = prior_streak == 0 and previous.get("status") != NETWORK_RESUMED
+        network_only = network and recoverable and (first_failure or previous.get("network_only") is True)
         if network_only:
             record["network_only"] = True
         status = {0: "completed", os.EX_TEMPFAIL: BUSY_SKIP}.get(code, "stopped")
