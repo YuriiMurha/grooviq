@@ -623,11 +623,13 @@ impl State {
             .and_then(|restore| restore.target_probe.as_ref())
             .unwrap_or(&self.retry.backoff);
         backoff.due(now)
-            && !(self
-                .open
-                .as_ref()
-                .is_some_and(|open| devices.iter().any(|device| device.id == open.info.id))
-                && self.memory_refusal_applies(target))
+            && !self.open.as_ref().is_some_and(|open| {
+                // A missing inventory entry need not mean the stream died. Wait until
+                // it can be reopened before an automatic retry closes it.
+                self.retry.memory_refusal.is_some()
+                    && (!devices.iter().any(|device| device.id == open.info.id)
+                        || self.memory_refusal_applies(target))
+            })
     }
 
     /// The open stream died (its device went away or changed its rate). A first failure is
@@ -1765,6 +1767,67 @@ mod tests {
         );
         f.assert_switch(f.retry_due());
         f.assert_calls(&["old", "new", "old", "new", "old", "new"], 6);
+    }
+
+    #[test]
+    fn a_healthy_restored_output_keeps_playing_during_an_inventory_gap() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        {
+            let mut endpoint = lock(&f.old_endpoint);
+            endpoint.0.id = "unrelated".into();
+            endpoint.1 = true;
+        }
+        for _ in 0..2 {
+            assert!(f.retry_due().is_empty());
+            let seen = lock(&f.shared.seen);
+            assert!(seen.devices.iter().all(|device| device.id != f.old.id));
+            assert_eq!(seen.current.as_ref(), Some(&f.old));
+            drop(seen);
+            f.assert_calls(&["old", "new", "old"], 3);
+            let mut pcm = [0.0; BLOCK * 2];
+            f.shared.slot.process(&mut pcm, 2);
+            assert!(pcm.iter().any(|&sample| sample != 0.0));
+        }
+
+        *lock(&f.old_endpoint) = (f.old.clone(), false);
+        assert!(f.retry_due().is_empty());
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old"], 3);
+    }
+
+    #[test]
+    fn an_automatic_retry_waits_for_the_healthy_restore_to_be_listed() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        {
+            let mut endpoint = lock(&f.old_endpoint);
+            endpoint.0.id = "unrelated".into();
+            endpoint.1 = true;
+        }
+        let admitted = OutputInfo {
+            sample_rate: 44_100,
+            ..f.new.clone()
+        };
+        *lock(&f.new_rates) = (admitted.sample_rate, admitted.sample_rate);
+        assert!(f.retry_due().is_empty());
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old"], 3);
+
+        *lock(&f.old_endpoint) = (f.old.clone(), false);
+        assert_eq!(
+            f.retry_due(),
+            [OutputEvent::Switched {
+                from: f.old.clone(),
+                to: admitted.clone(),
+            }]
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&admitted));
+        f.assert_calls(&["old", "new", "old", "new"], 4);
     }
 
     #[test]
