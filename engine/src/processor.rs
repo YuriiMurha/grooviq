@@ -36,7 +36,7 @@ thread_local! {
 /// Whether the calling thread is inside [`AudioProcessor::process`] or a mixer worker job.
 /// A panic hook calls it to stay silent for a panic the engine catches in realtime code.
 ///
-/// A speaker-guard drain also calls [`AudioProcessor::process`] on the output poll thread.
+/// A speaker-guard drain also calls [`AudioProcessor::process`] on the thread polling outputs.
 /// It holds the processor detached or under an exclusive slot claim, so a panic caught
 /// during that render is silent too.
 pub fn in_audio_callback() -> bool {

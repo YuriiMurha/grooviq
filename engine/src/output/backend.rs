@@ -2301,6 +2301,39 @@ mod tests {
     }
 
     #[test]
+    fn an_admitted_reselect_reports_the_reclassified_departing_route() {
+        use crate::output::OutputKind;
+
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        let speakers = OutputInfo {
+            name: "Restored speakers".into(),
+            kind: OutputKind::Speakers,
+            ..f.old.clone()
+        };
+        lock(&f.old_endpoint).0 = OutputInfo {
+            sample_rate: 96_000,
+            ..speakers.clone()
+        };
+        lock(&f.new_rates).1 = 48_000;
+        let admitted = OutputInfo {
+            sample_rate: 48_000,
+            ..f.new.clone()
+        };
+        assert_eq!(
+            f.select(&f.new),
+            [OutputEvent::Switched {
+                from: speakers,
+                to: admitted.clone(),
+            }]
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&admitted));
+        f.assert_calls(&["old", "new", "old", "new"], 4);
+    }
+
+    #[test]
     fn a_refused_explicit_switch_silences_the_reclassified_restored_route() {
         use crate::output::OutputKind;
 

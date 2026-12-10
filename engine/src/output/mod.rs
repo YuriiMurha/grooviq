@@ -77,8 +77,9 @@ pub enum OutputEvent {
     Opened(OutputInfo),
     /// The output moved to another device.
     Switched { from: OutputInfo, to: OutputInfo },
-    /// The speaker guard stopped playback on an automatic move to `to` or when that playing
-    /// route was reclassified from headphones. It precedes a `Switched` or `Opened` to `to`.
+    /// The speaker guard stopped playback on an automatic move to `to` or after that route
+    /// was reclassified from headphones. On an automatic move this precedes the `Switched`
+    /// or `Opened` for that move.
     GuardStopped { to: OutputInfo },
     /// The chosen device is gone. The output falls back to the system default, if there is
     /// one. Reported again once the device has come back, or the choice has changed.
