@@ -122,11 +122,14 @@ const receipt = (attempt, jobId, executionAttempt = attempt) => ({
   decision: "would-skip", runId: 12, attempt, jobId, executionAttempt, tree,
 });
 
-function readWorkflow(file = "ci.yml") {
-  const workflow = join(__dirname, "../.github/workflows", file);
+function readGitHubYaml(file) {
   return JSON.parse(execFileSync("ruby", ["-rjson", "-rpsych", "-e",
     "puts JSON.generate(Psych.safe_load(File.read(ARGV[0]), aliases: true))",
-    workflow], { encoding: "utf8", timeout: 5000 }));
+    join(__dirname, "../.github", file)], { encoding: "utf8", timeout: 5000 }));
+}
+
+function readWorkflow(file = "ci.yml") {
+  return readGitHubYaml(`workflows/${file}`);
 }
 
 test("the receipt's ordered step names agree with ci.yml", () => {
@@ -223,6 +226,30 @@ test("canary and force-full dispatch use a distinct check and only run on canoni
     assert.equal(expand(workflow.concurrency.group, context), `ci-mac-full-${event}-${ref}`);
   }
   assert.equal(workflow.concurrency["cancel-in-progress"], false);
+});
+
+test("the ordinary macOS Rust and setup-node cache writers respect their event policies", async t => {
+  const rustSteps = readWorkflow().jobs["rust-macos"].steps;
+  const rustSaveIf = rustSteps.find(step => step.uses?.startsWith("Swatinem/rust-cache@"))?.with?.["save-if"];
+  assert.ok(rustSaveIf !== undefined, "ordinary macOS Rust cache requires save-if");
+  const nodeSteps = readGitHubYaml("actions/setup-ui-node/action.yml").runs.steps;
+  const npmCache = nodeSteps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.cache;
+  assert.equal(typeof npmCache, "string", "setup-ui-node must specify the setup-node cache input");
+
+  // ci.yml only triggers on push and pull_request. Evaluate its save-if input in isolation.
+  for (const [event, ref, rustSave, npmMode] of [
+    ["push", "refs/heads/main", true, "npm"],
+    ["pull_request", "refs/pull/42/merge", false, ""],
+    ["push", "refs/heads/merge-train/batch", false, ""],
+    ["schedule", "refs/heads/main", true, ""],
+    ["workflow_dispatch", "refs/heads/main", true, ""],
+  ]) {
+    await t.test(`${event} on ${ref}`, () => {
+      const context = { github: { event_name: event, ref } };
+      assert.equal(evaluate(String(rustSaveIf), context), rustSave, "ordinary macOS Rust cache save-if");
+      assert.equal(expand(npmCache, context), npmMode, "setup-ui-node setup-node cache input");
+    });
+  }
 });
 
 test("the full Mac job matches every native CI step, command and build setting", () => {
