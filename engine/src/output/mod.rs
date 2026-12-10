@@ -77,8 +77,8 @@ pub enum OutputEvent {
     Opened(OutputInfo),
     /// The output moved to another device.
     Switched { from: OutputInfo, to: OutputInfo },
-    /// The speaker guard stopped playback, because the output moved by itself to `to`, which
-    /// is not headphones. It comes before the `Switched` or `Opened` that moves there.
+    /// The speaker guard stopped playback on an automatic move to `to` or when that playing
+    /// route was reclassified from headphones. It precedes a `Switched` or `Opened` to `to`.
     GuardStopped { to: OutputInfo },
     /// The chosen device is gone. The output falls back to the system default, if there is
     /// one. Reported again once the device has come back, or the choice has changed.
@@ -179,6 +179,11 @@ impl OutputMonitor {
     /// anything but headphones, `GuardStopped` comes first. `Opened` means nothing was in use;
     /// `NoDevice`, that there is nothing to use.
     pub fn tick(&mut self, devices: &[OutputInfo]) -> Vec<OutputEvent> {
+        self.tick_with_choice(devices).0
+    }
+
+    /// Also reports whether this tick resolved directly to the new user choice.
+    fn tick_with_choice(&mut self, devices: &[OutputInfo]) -> (Vec<OutputEvent>, bool) {
         let mut events = Vec::new();
         let by_user = std::mem::take(&mut self.chosen_by_user);
         let (target, as_chosen) = self.target(devices, &mut events);
@@ -187,10 +192,11 @@ impl OutputMonitor {
             if !std::mem::replace(&mut self.no_device_reported, true) {
                 events.push(OutputEvent::NoDevice);
             }
-            return events;
+            return (events, false);
         };
         self.no_device_reported = false;
-        let by_itself = !(by_user && as_chosen);
+        let explicit = by_user && as_chosen;
+        let by_itself = !explicit;
         match self.current.take() {
             // The same device: keep it, with its fresh details.
             Some(current) if current.id == target.id => {
@@ -216,7 +222,7 @@ impl OutputMonitor {
         }
         self.used_before = true;
         self.current = Some(target);
-        events
+        (events, explicit)
     }
 
     /// The device in use.
