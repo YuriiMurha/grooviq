@@ -2436,6 +2436,80 @@ fn removing_a_channel_drops_its_notes_and_bumps_the_revision() {
 }
 
 #[test]
+fn local_notes_undo_stops_at_removed_notes_but_keeps_independent_edits() {
+    let (mut session, _, _) = rig();
+    let removed = add_synth(&mut session, "Pluck");
+    let kept = add_synth(&mut session, "Init");
+    let now = Instant::now();
+    for channel in [removed, kept] {
+        session
+            .apply(Edit::ToggleStep { channel, step: 0 }, now)
+            .unwrap();
+    }
+    let removed_note = session.project().patterns[0].notes[0];
+    session
+        .apply(Edit::RemoveChannel { channel: removed }, now)
+        .unwrap();
+    session.undo_notes(now).unwrap().unwrap();
+    assert!(session.project().patterns[0].notes.is_empty());
+    let before = session.project().clone();
+    assert!(session.undo_notes(now).unwrap().is_none());
+    assert_eq!(session.project(), &before);
+
+    let at = session.arrangement_view();
+    session
+        .step_project_history(at.generation, at.revision, true, now)
+        .unwrap();
+    assert_eq!(session.project().patterns[0].notes, [removed_note]);
+    session.undo_notes(now).unwrap().unwrap();
+    assert!(session.project().patterns[0].notes.is_empty());
+}
+
+#[test]
+fn undo_removal_does_not_record_an_old_incarnations_queued_or_held_notes() {
+    let (mut session, controller, mut processor) = rig();
+    let synth = add_synth(&mut session, "Init");
+    let now = Instant::now();
+    session.set_recording(true).unwrap();
+    let events = start_take(&controller, &mut processor);
+    session.collect_recorded(&events, now);
+    let held = session.live_note_on(synth, 61, 0.7).unwrap();
+    render(&mut processor, 2);
+    let mut events = Vec::new();
+    controller.lock().unwrap().take_recorded(&mut events);
+    session.collect_recorded(&events, now);
+
+    let queued = session.live_note_on(synth, 63, 0.7).unwrap();
+    render(&mut processor, 2);
+    session.live_note_off(synth, 63, queued).unwrap();
+    render(&mut processor, 2);
+    session
+        .apply(Edit::RemoveChannel { channel: synth }, now)
+        .unwrap();
+    let at = session.arrangement_view();
+    session
+        .step_project_history(at.generation, at.revision, true, now)
+        .unwrap();
+    session.live_note_off(synth, 61, held).unwrap();
+    let fresh = session.live_note_on(synth, 67, 0.7).unwrap();
+    render(&mut processor, 2);
+    session.live_note_off(synth, 67, fresh).unwrap();
+    session.set_recording(false).unwrap();
+    render(&mut processor, 2);
+    events.clear();
+    controller.lock().unwrap().take_recorded(&mut events);
+    session.collect_recorded(&events, now);
+    assert_eq!(
+        session.project().patterns[0]
+            .notes
+            .iter()
+            .map(|n| n.key)
+            .collect::<Vec<_>>(),
+        [67]
+    );
+}
+
+#[test]
 fn opening_a_project_moves_the_notes_revision_on() {
     let (mut session, _, _) = rig();
     let synth = add_synth(&mut session, "Init");
@@ -2696,7 +2770,9 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
         .unwrap();
     session.apply(Edit::RemoveChannel { channel }, now).unwrap();
     assert!(step_signature_history(&mut session, true));
-    assert!(session.project().channels.is_empty());
+    assert_eq!(session.project().channels[0].id, channel);
+    assert_eq!(session.view().time_signature.beats, 7);
+    assert!(step_signature_history(&mut session, true));
     assert_eq!(session.view().time_signature.beats, 4);
     session
         .edit_patterns(
@@ -2708,6 +2784,8 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
         .unwrap();
     assert!(step_signature_history(&mut session, false));
     assert_eq!(session.view().time_signature.beats, 7);
+    assert!(step_signature_history(&mut session, false));
+    assert!(session.project().channels.is_empty());
 }
 
 #[test]

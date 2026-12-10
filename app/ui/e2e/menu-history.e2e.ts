@@ -50,6 +50,49 @@ test("menu history changes grid and roll notes once, preserving browser text his
   }
 });
 
+test.describe("a routed channel in global history", () => {
+  const master = { id: 0, name: "Master", output: null, inserts: [], level: { db: 0 }, pan: 0, mute: false, solo: false };
+  test.use({ seed: { project: twoChannels([], { mixer: {
+    mode: "routed", tracks: [master, { ...master, id: 3, name: "Bass bus", output: 0 }], sends: [], sidechains: [],
+    sources: [{ source: { channel: 1 }, destination: 3 }], nextTrackId: 4, nextInsertId: 1, nextSendId: 1,
+  } }) } });
+
+  test("global history restores a removed rack row and its notes without reopening an editor", async ({ app, mock }) => {
+    await clickCell(app, 0, 0);
+    await clickCell(app, 1, 4);
+    const before = await mock.view();
+    const routes = () => mock.eval("m => m.state.project.mixer.sources");
+    const assignment = [{ source: { channel: 1 }, destination: 3 }];
+    expect(await routes()).toEqual(assignment);
+    const editor = app.getByRole("dialog", { name: "Bass synth" });
+    await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+    await expect(editor).toBeVisible();
+    const bass = app.getByRole("button", { name: /^Bass / });
+    await bass.focus();
+    await app.keyboard.press("Delete");
+    await app.getByRole("dialog", { name: "Remove Bass?" }).getByRole("button", { name: "Remove" }).click();
+    await expect(bass).toHaveCount(0);
+    await expect(editor).toHaveCount(0);
+    expect(await routes()).toEqual([]);
+    await expect.poll(() => sessionNotes(mock)).toEqual([[2, 960, 240, 60]]);
+
+    await mock.emit("edit-history", false);
+    await expect(bass).toBeVisible();
+    await expect.poll(() => sessionNotes(mock)).toEqual([[1, 0, 240, 60], [2, 960, 240, 60]]);
+    const restored = await mock.view();
+    expect(restored.channels).toEqual(before.channels);
+    expect(await routes()).toEqual(assignment);
+    expect(restored.generation).toBe(before.generation);
+    expect(restored.notesRevision).toBeGreaterThan(before.notesRevision);
+    await expect(editor).toHaveCount(0);
+
+    await mock.emit("edit-history", true);
+    await expect(bass).toHaveCount(0);
+    expect(await routes()).toEqual([]);
+    await expect.poll(() => sessionNotes(mock)).toEqual([[2, 960, 240, 60]]);
+  });
+});
+
 for (const tag of ["input", "textarea", "div"]) {
   test(`text focus survives an unrelated live render: ${tag}`, async ({ app, mock }) => {
     await clickCell(app, 0, 0); await clickCell(app, 0, 4);
