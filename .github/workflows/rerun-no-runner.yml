@@ -2,7 +2,7 @@ name: rerun-no-runner
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, Full macOS Rust verification]
     types: [completed]
 
 permissions:
