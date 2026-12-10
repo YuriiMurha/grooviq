@@ -623,6 +623,89 @@ mod tests {
     }
 
     #[test]
+    fn a_second_long_gap_restarts_the_taper_and_discards_the_partial_refill() {
+        let create = || {
+            let mut delay = Delay::new(8_000.0);
+            for (index, value) in [
+                (0, 0.0),
+                (2, 20.0),
+                (3, 0.35),
+                (4, 0.0),
+                (5, 200.0),
+                (6, 7000.0),
+                (7, 0.5),
+            ] {
+                delay.set_param(index, value);
+            }
+            delay
+        };
+        let old = [0.35, -0.25];
+        let input = [-0.125, 0.25];
+        let dry_gain = libm::cosf(std::f32::consts::FRAC_PI_4);
+        let wet_gain = libm::sinf(std::f32::consts::FRAC_PI_4);
+        let dry = input.map(|sample| sample * dry_gain);
+        let mut delay = create();
+
+        delay.process(&mut [old[0]; 128], &mut [old[1]; 128], None, &[]);
+        delay.advance_input_gap(MAX_GAP_ADVANCE + 1);
+        delay.process(&mut [old[0]; 104], &mut [old[1]; 104], None, &[]);
+        assert!(matches!(delay.wet_recovery, WetRecovery::Filling));
+        assert_eq!(delay.valid_history, 64);
+        assert_eq!(delay.gap_fade_remaining, 0);
+        assert_eq!(delay.buf[0].read_int(0), old[0]);
+
+        // A second discontinuity arrives before the 160-frame tap is ready.
+        delay.advance_input_gap(MAX_GAP_ADVANCE + 1);
+        assert!(matches!(delay.wet_recovery, WetRecovery::Filling));
+        assert_eq!(delay.valid_history, 0);
+        let mut fresh = create();
+        fresh.set_param(7, 1.0);
+        let fade = 40;
+        let ready = 162;
+        let mut previous = dry;
+        let mut audible = false;
+        for start in (0..512).step_by(MAX_BLOCK) {
+            let [mut l, mut r] = input.map(|value| [value; MAX_BLOCK]);
+            let [mut expected_l, mut expected_r] = input.map(|value| {
+                std::array::from_fn::<_, MAX_BLOCK, _>(|i| {
+                    value * ((start + i).min(fade - 1) as f32 / (fade - 1) as f32)
+                })
+            });
+            delay.process(&mut l, &mut r, None, &[]);
+            fresh.process(&mut expected_l, &mut expected_r, None, &[]);
+            for (i, actual) in l.into_iter().zip(r).enumerate() {
+                let frame = start + i;
+                let actual = [actual.0, actual.1];
+                let gain = frame.saturating_sub(ready).min(fade - 1) as f32 / (fade - 1) as f32;
+                let expected = [expected_l[i], expected_r[i]];
+                for channel in 0..2 {
+                    let expected = dry[channel] + expected[channel] * (wet_gain * gain);
+                    assert!(
+                        (actual[channel] - expected).abs() < 1e-6,
+                        "frame {frame}, channel {channel}"
+                    );
+                    assert!(
+                        (actual[channel] - previous[channel]).abs() < 0.02,
+                        "refill seam at {frame}"
+                    );
+                    audible |= (actual[channel] - dry[channel]).abs() > 0.01;
+                }
+                previous = actual;
+            }
+            if start == 0 {
+                // Both old partial-fill data and the pre-gap input are still in
+                // the allocation, but the active history starts at a zero write.
+                assert_eq!(delay.valid_history, MAX_BLOCK);
+                for (line, value) in delay.buf.iter().zip(input) {
+                    assert_eq!(line.read_int(MAX_BLOCK - 1), 0.0);
+                    assert_eq!(line.read_int(MAX_BLOCK - fade), value);
+                }
+            }
+        }
+        assert!(audible, "fresh wet history must return");
+    }
+
+    #[test]
     fn longest_synced_delay_fits_at_native_rate_limits() {
         for sr in [8_000.0, 384_000.0] {
             let mut delay = Delay::new(sr);

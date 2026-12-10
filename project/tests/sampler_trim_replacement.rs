@@ -156,6 +156,7 @@ impl Rig {
     }
 
     fn seed_history(&mut self, redo: bool) -> (String, String) {
+        let prior_steps = self.session.history_usage().0;
         let current = self.session.sampler_trim_view(self.channel).unwrap();
         let repaired = self
             .session
@@ -182,7 +183,11 @@ impl Rig {
             );
         }
         let usage = self.session.history_usage();
-        assert_eq!(usage.0, 1, "the source history is nonempty for {redo:?}");
+        assert_eq!(
+            usage.0,
+            prior_steps + 1,
+            "the trim must be retained for {redo:?}"
+        );
         assert!(
             usage.2 > empty_history_usage().2,
             "the retained entry is charged above empty bookkeeping"
@@ -295,7 +300,7 @@ impl Rig {
     fn replay_after_refusal(&mut self, redo: bool) {
         self.assert_trim_effect(!redo);
         self.assert_trim_effect(redo);
-        assert_eq!(self.session.history_usage().0, 1);
+        assert_eq!(self.session.history_usage().0, 2); // Sample addition and trim reset.
     }
 }
 

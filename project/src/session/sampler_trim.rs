@@ -5,10 +5,28 @@ use super::*;
 pub(crate) struct TrimChange {
     pub channel: u32,
     pub order: u64,
-    stamp: String,
+    stamp: Option<TrimIdentity>,
     before: [Option<f32>; 2],
     after: [Option<f32>; 2],
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrimIdentity {
+    generation: u64,
+    instance: u64,
+    sample: u64,
+    edit: u64,
+}
+
+impl std::fmt::Display for TrimIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}:{}",
+            self.generation, self.instance, self.sample, self.edit
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrimHistory {
     pub undo: Vec<TrimChange>,
@@ -17,12 +35,6 @@ pub(crate) struct TrimHistory {
 impl TrimHistory {
     pub fn bytes(&self) -> usize {
         (self.undo.capacity() + self.redo.capacity()) * std::mem::size_of::<TrimChange>()
-            + self
-                .undo
-                .iter()
-                .chain(&self.redo)
-                .map(|c| c.stamp.capacity())
-                .sum::<usize>()
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -64,7 +76,7 @@ impl Session {
         self.trim_history.undo.shrink_to_fit();
         self.trim_history.redo.shrink_to_fit();
     }
-    fn trim_stamp(&self, channel: u32) -> Result<String, SessionError> {
+    fn trim_identity(&self, channel: u32) -> Result<TrimIdentity, SessionError> {
         let i = self.channel_index(channel)?;
         if self.project.channels[i].instrument != InstrumentKind::Sampler {
             return Err(SessionError::InvalidValue("Not a sampler channel".into()));
@@ -77,10 +89,64 @@ impl Session {
             .get(&channel)
             .copied()
             .unwrap_or_default();
-        Ok(format!("{}:{instance}:{sample}:{edit}", self.generation))
+        Ok(TrimIdentity {
+            generation: self.generation,
+            instance,
+            sample,
+            edit,
+        })
     }
+    pub(super) fn suspend_channel_trim(&self, channel: u32, history: &mut TrimHistory) {
+        let identity = self.trim_identity(channel).ok();
+        for stack in [&mut history.undo, &mut history.redo] {
+            stack.retain_mut(|step| {
+                if step.channel != channel {
+                    return true;
+                }
+                let valid = identity.is_some() && step.stamp == identity;
+                step.stamp = None;
+                valid
+            });
+        }
+    }
+
+    pub(super) fn rebind_channel_trim(
+        &mut self,
+        channel: u32,
+        epoch: u64,
+        history: &mut TrimHistory,
+    ) {
+        self.trim_epoch = epoch;
+        let Some(instance) = lock(&self.controller).channel_instance(ChannelId(channel)) else {
+            return;
+        };
+        if self
+            .project
+            .channels
+            .iter()
+            .any(|c| c.id == channel && c.instrument == InstrumentKind::Sampler)
+        {
+            self.trim_identities.insert(channel, (epoch, epoch));
+            // Old UI stamp strings no longer authorize the retained authored inverse.
+            let stamp = TrimIdentity {
+                generation: self.generation,
+                instance,
+                sample: epoch,
+                edit: epoch,
+            };
+            for step in history
+                .undo
+                .iter_mut()
+                .chain(&mut history.redo)
+                .filter(|c| c.channel == channel)
+            {
+                step.stamp = Some(stamp);
+            }
+        }
+    }
+
     pub fn sampler_trim_view(&self, channel: u32) -> Result<TrimView, SessionError> {
-        let stamp = self.trim_stamp(channel)?;
+        let stamp = self.trim_identity(channel)?;
         let c = &self.project.channels[self.channel_index(channel)?];
         let values = sampler_values(c);
         Ok(TrimView {
@@ -89,21 +155,22 @@ impl Session {
                 .undo
                 .iter()
                 .rev()
-                .find(|c| c.channel == channel && c.stamp == stamp)
+                .find(|c| c.channel == channel && c.stamp == Some(stamp))
                 .map(|c| c.order.to_string()),
-            stamp,
+            stamp: stamp.to_string(),
             start: values[3],
             end: values[4],
             frames: self.decoded.get(&channel).map(|s| s.len()),
         })
     }
-    fn check_trim_stamp(&self, channel: u32, stamp: &str) -> Result<(), SessionError> {
-        if self.trim_stamp(channel)? != stamp {
+    fn check_trim_stamp(&self, channel: u32, stamp: &str) -> Result<TrimIdentity, SessionError> {
+        let identity = self.trim_identity(channel)?;
+        if identity.to_string() != stamp {
             return Err(SessionError::InvalidValue(
                 "Sample or trim changed; reload trim".into(),
             ));
         }
-        Ok(())
+        Ok(identity)
     }
     pub fn sampler_trim_reset(
         &mut self,
@@ -111,7 +178,7 @@ impl Session {
         stamp: &str,
         now: Instant,
     ) -> Result<TrimAck, SessionError> {
-        self.check_trim_stamp(channel, stamp)?;
+        let identity = self.check_trim_stamp(channel, stamp)?;
         let view = self.sampler_trim_view(channel)?;
         if view.frames.is_none_or(|n| n == 0) {
             return Err(SessionError::InvalidValue(
@@ -136,7 +203,10 @@ impl Session {
         h.trim.undo.push(TrimChange {
             channel,
             order,
-            stamp: format!("{}:{epoch}", stamp.rsplit_once(':').unwrap().0),
+            stamp: Some(TrimIdentity {
+                edit: epoch,
+                ..identity
+            }),
             before,
             after: [Some(0.0), Some(1.0)],
         });
@@ -153,12 +223,14 @@ impl Session {
         token: &str,
         now: Instant,
     ) -> Result<TrimAck, SessionError> {
-        self.check_trim_stamp(channel, stamp)?;
+        let identity = self.check_trim_stamp(channel, stamp)?;
         let order = self
             .trim_history
             .undo
             .iter()
-            .find(|c| c.channel == channel && c.stamp == stamp && c.order.to_string() == token)
+            .find(|c| {
+                c.channel == channel && c.stamp == Some(identity) && c.order.to_string() == token
+            })
             .map(|c| c.order)
             .ok_or_else(|| {
                 SessionError::InvalidValue("Undo reset is no longer available".into())
@@ -187,10 +259,18 @@ impl Session {
             .position(|c| c.channel == channel && c.order == order)
             .ok_or_else(|| SessionError::InvalidValue("Trim history evicted".into()))?;
         let mut change = source.remove(at);
-        self.check_trim_stamp(channel, &change.stamp)?;
+        let identity = self.trim_identity(channel)?;
+        if Some(identity) != change.stamp {
+            return Err(SessionError::InvalidValue(
+                "Sample or trim changed; reload trim".into(),
+            ));
+        }
         let values = if undo { change.before } else { change.after };
         let epoch = self.next_trim_epoch()?;
-        change.stamp = format!("{}:{epoch}", change.stamp.rsplit_once(':').unwrap().0);
+        change.stamp = Some(TrimIdentity {
+            edit: epoch,
+            ..identity
+        });
         if undo {
             h.trim.redo.push(change);
         } else {

@@ -665,6 +665,8 @@ pub struct Session {
     autosave_cleanup: Option<u64>,
     /// Pairs recorded live notes into notes.
     recorder: Recorder,
+    // Live note IDs older than a restored channel belong to its discarded incarnation.
+    record_floors: HashMap<u32, NoteId>,
     /// Recording is switched on (it takes notes while the transport plays).
     recording: bool,
     recovery_stop_mark: Option<u32>,
@@ -854,6 +856,7 @@ impl Session {
             autosave_retired: 0,
             autosave_cleanup: None,
             recorder: Recorder::new(),
+            record_floors: HashMap::new(),
             recording: false,
             recovery_stop_mark: None,
             pending: Vec::new(),
@@ -1247,7 +1250,16 @@ impl Session {
             };
             if let Some(id) = *target {
                 if id == self.project.current_pattern {
-                    self.step_history(undo, now).map_err(|e| e.to_string())?;
+                    if self
+                        .step_history(undo, now)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                    {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                 } else {
                     let h = self
                         .pattern_histories
@@ -1261,6 +1273,12 @@ impl Session {
                         .ok_or("Pattern removed")?;
                     let change =
                         if undo { h.next_undo() } else { h.next_redo() }.ok_or("History empty")?;
+                    if !self.history_note_channels_exist(change) {
+                        return Err(
+                            "Restore the missing instrument before applying its note history."
+                                .into(),
+                        );
+                    }
                     change.apply(p, undo).map_err(|e| e.to_string())?;
                     p.steps = h.length_after(undo);
                     p.revision = p
@@ -1299,6 +1317,12 @@ impl Session {
                     histories.arrangement.redo.pop()
                 }
                 .ok_or("History empty")?;
+                if change.channel.is_some() {
+                    self.step_channel_history(change, histories, undo)
+                        .map_err(|e| e.to_string())?;
+                    self.changed(true, now);
+                    return Ok(HistoryEffect::Arrangement);
+                }
                 let mut candidate = self.project.clone();
                 if change.time_signature.is_some() {
                     change.apply(&mut candidate, undo);
@@ -1366,21 +1390,7 @@ impl Session {
                 let mut peaks = self.media_peaks.clone();
                 for (a, b) in &media {
                     let v = if undo { a } else { b };
-                    if let Some(file) = &v.file {
-                        files.insert(v.id, file.clone());
-                    } else {
-                        files.remove(&v.id);
-                    }
-                    if let Some(sample) = &v.decoded {
-                        decoded.insert(v.id, sample.clone());
-                    } else {
-                        decoded.remove(&v.id);
-                    }
-                    if let Some(p) = &v.peaks {
-                        peaks.insert(v.id, p.clone());
-                    } else {
-                        peaks.remove(&v.id);
-                    }
+                    v.install(&mut files, &mut decoded, &mut peaks);
                 }
 
                 // Shared allocators never rewind. A restored pattern's note allocator is
@@ -1835,8 +1845,8 @@ impl Session {
             key: self.project.key.clone(),
             notes_revision: pattern.revision,
             recording: self.recording,
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
+            can_undo: self.local_note_change(true).is_some(),
+            can_redo: self.local_note_change(false).is_some(),
             project_can_undo: self.history.can_undo()
                 || self.pattern_histories.values().any(|h| h.can_undo())
                 || !self.arrangement_history.undo.is_empty()
@@ -1991,7 +2001,6 @@ impl Session {
             {
                 Some(*channel)
             }
-            Edit::RemoveChannel { channel } => Some(*channel),
             _ => None,
         };
         if invalidates.is_some() {
@@ -2000,7 +2009,8 @@ impl Session {
         let structural = edit.structural();
         let undoable = matches!(
             edit,
-            Edit::ToggleStep { .. }
+            Edit::RemoveChannel { .. }
+                | Edit::ToggleStep { .. }
                 | Edit::SetStepVelocity { .. }
                 | Edit::ClearStep { .. }
                 | Edit::SetTimeSignature { .. }
@@ -2008,9 +2018,6 @@ impl Session {
         if self.apply_inner(edit)? {
             if let Some(channel) = invalidates {
                 self.invalidate_trim(channel, false);
-                if self.channel_index(channel).is_err() {
-                    self.trim_identities.remove(&channel);
-                }
             }
             if undoable {
                 self.changed(structural, now);
@@ -2334,6 +2341,7 @@ impl Session {
         let new_steps = pattern.steps;
         let mut histories = self.staged_histories();
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
@@ -2460,15 +2468,45 @@ impl Session {
         self.step_history(false, now)
     }
 
-    fn step_history(&mut self, undo: bool, now: Instant) -> Result<Option<NotesAck>, SessionError> {
-        let next = if undo {
+    fn local_note_change(&self, undo: bool) -> Option<&NoteChange> {
+        let change = if undo {
             self.history.next_undo()
         } else {
             self.history.next_redo()
-        };
-        let Some(change) = next else {
+        }?;
+        // A local step can bypass global history. Keep a multi-channel edit intact
+        // until global history restores its absent channel.
+        use crate::arrangement_history::ChannelChange;
+        if self
+            .arrangement_history
+            .undo
+            .iter()
+            .any(|step| matches!(step.channel, Some(ChannelChange::Removed(_))))
+            || self
+                .arrangement_history
+                .redo
+                .iter()
+                .any(|step| matches!(step.channel, Some(ChannelChange::UndoneAdd(_))))
+        {
+            return self.history_note_channels_exist(change).then_some(change);
+        }
+        Some(change)
+    }
+
+    fn history_note_channels_exist(&self, change: &NoteChange) -> bool {
+        let channels: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
+        change.channels_exist(|channel| channels.contains(&channel))
+    }
+
+    fn step_history(&mut self, undo: bool, now: Instant) -> Result<Option<NotesAck>, SessionError> {
+        let Some(change) = self.local_note_change(undo) else {
             return Ok(None);
         };
+        if !self.history_note_channels_exist(change) {
+            return Err(SessionError::InvalidValue(
+                "Restore the missing instrument before applying its note history.".into(),
+            ));
+        }
         let mut pattern = self.current().clone();
         change.apply(&mut pattern, undo)?;
         pattern.steps = self.history.length_after(undo);
@@ -2502,54 +2540,6 @@ impl Session {
         lock(&self.controller)
             .send(cmd)
             .map_err(|_| SessionError::Engine(ControlError::Rejected))
-    }
-
-    fn remove_channel(&mut self, channel: u32) -> Result<(), SessionError> {
-        let index = self.channel_index(channel)?;
-        // Persisted automation must remain valid even while Song mode is inactive.
-        if self.project.arrangement.clips.iter().any(|clip| {
-            matches!(&clip.content, crate::ClipContent::Automation { target, .. }
-                if match target {
-                    crate::AutomationTarget::ChannelVolume { channel: target }
-                    | crate::AutomationTarget::ChannelPan { channel: target }
-                    | crate::AutomationTarget::InstrumentParam { channel: target, .. } => *target == channel,
-                })
-        }) {
-            return Err(SessionError::InvalidValue(
-                "Remove this channel's automation clips before removing the channel.".into(),
-            ));
-        }
-        let mut patterns = self.project.patterns.clone();
-        for p in &mut patterns {
-            let before = p.notes.len();
-            p.notes.retain(|n| n.channel != channel);
-            if p.notes.len() != before {
-                p.revision = p.revision.wrapping_add(1);
-            }
-        }
-        let mut candidate = self.project.clone();
-        candidate.channels.remove(index);
-        candidate.patterns = patterns;
-        candidate
-            .mixer
-            .sources
-            .retain(|a| a.source != crate::mixer::SourceKey::Channel(channel));
-        candidate.mixer.refresh_mode();
-        let mut files = self.files.clone();
-        let mut decoded = self.decoded.clone();
-        files.remove(&channel);
-        decoded.remove(&channel);
-        // Structural deletion has no inverse. Remove its references from other steps
-        // before dropping the channel, so unrelated gestures still work.
-        let mut histories = self.staged_histories();
-        histories.forget_channel(&self.project, channel);
-        self.admit_histories(&mut histories)?;
-        self.publish_media_candidate(&candidate, &files, &decoded)?;
-        self.project = candidate;
-        self.files = files;
-        self.decoded = decoded;
-        self.install_histories(histories);
-        Ok(())
     }
 
     /// Adds a channel playing `sample` after the others: named after the file's stem, in the
@@ -2641,16 +2631,17 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        let mut files = self.files.clone();
-        let mut decoded = self.decoded.clone();
-        files.insert(id, file);
-        decoded.insert(id, sample);
-        self.publish_media_candidate(&candidate, &files, &decoded)?;
-        self.project = candidate;
-        self.files = files;
-        self.decoded = decoded;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(
+            candidate,
+            id,
+            Some(crate::arrangement_history::MediaVersion {
+                id,
+                file: Some(file),
+                decoded: Some(sample),
+                peaks: None,
+            }),
+            now,
+        )
     }
 
     /// The ink after the last channel's.
@@ -2692,10 +2683,7 @@ impl Session {
             choke: 0,
         };
         candidate.channels.push(channel);
-        self.publish_candidate(&candidate)?;
-        self.project = candidate;
-        self.changed_outside_history(true, now);
-        Ok(self.view())
+        self.publish_channel_addition(candidate, id, None, now)
     }
 
     /// Applies a note edit to the current pattern (see [`NotesEdit`] and [`notes`]): all of it,
@@ -2963,9 +2951,20 @@ impl Session {
         {
             self.record_settle = None;
         }
-        let fed = self.recorder.feed_takes(events);
-        self.pending.extend(fed);
         let channels: HashSet<u32> = self.project.channels.iter().map(|c| c.id).collect();
+        let fed = self.recorder.feed_takes(events.iter().filter(|event| {
+            match event {
+                RecordEvent::Note { channel, id, .. } => {
+                    channels.contains(&channel.0)
+                        && self
+                            .record_floors
+                            .get(&channel.0)
+                            .is_none_or(|floor| id > floor)
+                }
+                _ => true,
+            }
+        }));
+        self.pending.extend(fed);
         self.pending.retain(|(_, n)| channels.contains(&n.channel));
         // What fits: the note cap, and the ids left (the used-up mark is never handed out).
         let pattern = self.current();
@@ -3140,6 +3139,7 @@ impl Session {
         let mut histories = self.staged_histories();
         // A recording continuation preserves its open take; other domains' redo expires.
         histories.arrangement.redo.clear();
+        histories.trim.redo.clear();
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
@@ -3333,6 +3333,7 @@ impl Session {
         self.dirty = false;
         self.generation += 1;
         self.trim_identities.clear();
+        self.record_floors.clear();
         self.arrangement_revision = 0;
         self.pattern_note_floors.clear();
         self.retire_autosaves();
@@ -4346,6 +4347,7 @@ mod dirty_tests {
     }
 }
 
+mod channel_history;
 mod media;
 mod mixer;
 pub use media::{MediaIntent, MediaTarget};

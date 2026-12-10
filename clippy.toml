@@ -2,6 +2,8 @@
 # through `libm` (pure Rust) instead of the platform's libm. `sqrt` stays (IEEE exact).
 # App-side display maths may opt out per item: #[allow(clippy::disallowed_methods, reason = "display only")].
 disallowed-methods = [
+    { path = "wide::f32x4::splat", reason = "use crate::util::splat (explicit lane construction)" },
+    { path = "wide::f64x4::splat", reason = "use crate::util::splat64 (explicit lane construction)" },
     { path = "f32::exp", reason = "use libm: exports must be identical on every platform" },
     { path = "f32::exp2", reason = "use libm: exports must be identical on every platform" },
     { path = "f32::exp_m1", reason = "use libm: exports must be identical on every platform" },

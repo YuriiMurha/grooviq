@@ -258,19 +258,32 @@ impl MemoryRefusal {
     }
 }
 
-/// When the target may be tried again.
+/// The current attempt's timing and the remembered restore, if one is pending.
 #[derive(Default)]
 struct Retry {
-    /// Failures since the target, the choice or a stream that played for `STABLE` last reset it.
-    failures: u32,
-    not_before: Option<Instant>,
+    backoff: Backoff,
     /// Its stream failed recently: a further failure waits instead of reopening at once.
     streak: bool,
     /// An admitted stream was restored after the target's mixer memory refusal.
     memory_refusal: Option<MemoryRefusal>,
+    /// The restored stream failed while that target is still selected.
+    failed_restore: Option<FailedRestore>,
 }
 
-impl Retry {
+struct FailedRestore {
+    info: OutputInfo,
+    announce: bool,
+    /// Probe the selected device while this route is absent, independently of its reopen.
+    target_probe: Option<Backoff>,
+}
+
+#[derive(Default)]
+struct Backoff {
+    failures: u32,
+    not_before: Option<Instant>,
+}
+
+impl Backoff {
     fn due(&self, now: Instant) -> bool {
         self.not_before.is_none_or(|at| now >= at)
     }
@@ -467,6 +480,7 @@ impl State {
         // Taken before anything that could panic, so the poll thread cannot spin on them.
         let failed = slot.failed.swap(false, Ordering::AcqRel);
         let choice = lock(&shared.requested).take();
+        let reselected = choice.is_some();
         let now = Instant::now();
         if failed && self.open.is_some() {
             self.stream_failed(slot, now);
@@ -474,8 +488,15 @@ impl State {
         if let Some(choice) = choice {
             self.monitor.set_choice(choice);
             // A device that failed may be tried, and reported, again.
-            self.reported.clear();
-            self.retry = Retry::default();
+            if let Some(restore) = &self.retry.failed_restore {
+                // Retry the selection now while preserving the restored route's
+                // backoff and recovery notice until the monitor resolves the target.
+                self.reported.retain(|id| id == &restore.info.id);
+                self.retry.memory_refusal = None;
+            } else {
+                self.reported.clear();
+                self.retry = Retry::default();
+            }
         }
         self.monitor.set_guard(shared.guard.load(Ordering::Acquire));
         let devices = self.backend.outputs();
@@ -504,11 +525,21 @@ impl State {
             self.retry = Retry::default();
             self.owed = false;
         }
+        if let Some(target) = &target
+            && let Some(refusal) = &mut self.retry.memory_refusal
+            && target.sample_rate == refusal.negotiated_rate
+        {
+            // Opening can teach the backend which rate this device actually uses.
+            // Once it lists that rate, a return to the original listing can retry.
+            refusal.advertised_rate = target.sample_rate;
+        }
         if events
             .iter()
             .any(|e| matches!(e, OutputEvent::GuardStopped { .. }))
         {
             self.stop_sound(slot);
+        } else if let Some(target) = &target {
+            self.refresh_restored_route(&target.id, &devices, slot, &mut events);
         }
         match target {
             None => self.close(slot),
@@ -518,10 +549,22 @@ impl State {
                 target.sample_rate = open.info.sample_rate;
                 open.info = target;
             }
-            Some(target) if self.retry_due(now, &target, &devices) => {
-                self.try_open(&target, slot, &mut events)
+            Some(target) => {
+                if !self.try_reopen_restored(&target, &devices, slot, now, &mut events)
+                    && (reselected || self.retry_due(now, &target, &devices))
+                {
+                    self.try_open(&target, slot, &mut events);
+                    if self.retry.failed_restore.is_some() {
+                        self.try_reopen_restored(
+                            &target,
+                            &devices,
+                            slot,
+                            Instant::now(),
+                            &mut events,
+                        );
+                    }
+                }
             }
-            Some(_) => {}
         }
         if let Some(processor) = self.processor.as_mut() {
             // No stream owns it: deliver retained take boundaries even with no callback
@@ -534,40 +577,176 @@ impl State {
         events
     }
 
-    fn retry_due(&mut self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
-        if let Some(refusal) = &mut self.retry.memory_refusal
-            && target.sample_rate == refusal.negotiated_rate
+    /// The monitor follows the target, so check the still-playing restored route separately.
+    fn refresh_restored_route(
+        &mut self,
+        target: &str,
+        devices: &[OutputInfo],
+        slot: &AudioSlot,
+        events: &mut Vec<OutputEvent>,
+    ) {
+        let Some(open) = self.open.as_mut().filter(|open| open.info.id != target) else {
+            return;
+        };
+        let Some(listed) = devices.iter().find(|info| info.id == open.info.id) else {
+            return;
+        };
+        let info = OutputInfo {
+            sample_rate: open.info.sample_rate,
+            ..listed.clone()
+        };
+        if open.info.kind == super::OutputKind::Headphones && self.monitor.guard_stops(true, &info)
         {
-            // Opening can teach the backend which rate this device actually uses.
-            // Once it lists that rate, a return to the original listing can retry.
-            refusal.advertised_rate = target.sample_rate;
+            // While the control thread drains the stop, the callback's claim fails
+            // and produces silence. Keep the stream and processor in place.
+            let mut claim = slot.claim_control();
+            if let Some(processor) = claim.processor().as_mut() {
+                silence(&mut lock(&self.controller), processor, false);
+                events.push(OutputEvent::GuardStopped { to: info.clone() });
+            }
         }
-        self.retry.due(now)
-            && !self.retry.memory_refusal.as_ref().is_some_and(|refusal| {
-                self.open
-                    .as_ref()
-                    .is_some_and(|open| devices.iter().any(|device| device.id == open.info.id))
-                    && refusal.still_applies(target, &lock(&self.controller))
-            })
+        open.info = info;
+    }
+
+    fn memory_refusal_applies(&self, target: &OutputInfo) -> bool {
+        self.retry
+            .memory_refusal
+            .as_ref()
+            .is_some_and(|refusal| refusal.still_applies(target, &lock(&self.controller)))
+    }
+
+    fn retry_due(&self, now: Instant, target: &OutputInfo, devices: &[OutputInfo]) -> bool {
+        let backoff = self
+            .retry
+            .failed_restore
+            .as_ref()
+            .and_then(|restore| restore.target_probe.as_ref())
+            .unwrap_or(&self.retry.backoff);
+        backoff.due(now)
+            && !(self
+                .open
+                .as_ref()
+                .is_some_and(|open| devices.iter().any(|device| device.id == open.info.id))
+                && self.memory_refusal_applies(target))
     }
 
     /// The open stream died (its device went away or changed its rate). A first failure is
     /// reopened at once and reported once; one soon after is retried after a growing wait,
     /// quietly.
     fn stream_failed(&mut self, slot: &AudioSlot, now: Instant) {
-        let played = self.open.as_ref().map_or(Duration::ZERO, |open| {
-            now.saturating_duration_since(open.since)
-        });
+        let open = self.open.take().expect("failed stream was open");
+        let played = now.saturating_duration_since(open.since);
+        let restored = self.retry.memory_refusal.is_some()
+            && self.target.as_deref() != Some(open.info.id.as_str());
         self.close(slot);
         if played >= STABLE {
-            self.retry = Retry::default();
+            let memory_refusal = self.retry.memory_refusal.take().filter(|_| restored);
+            self.retry = Retry {
+                memory_refusal,
+                ..Retry::default()
+            };
+        }
+        if restored {
+            self.retry.failed_restore = Some(FailedRestore {
+                info: open.info,
+                announce: !self.retry.streak,
+                target_probe: None,
+            });
+            if !self.retry.streak {
+                // The selected device's prior refusal must not delay the first recovery.
+                self.retry.backoff = Backoff::default();
+            }
         }
         if self.retry.streak {
-            self.retry.failed(now);
+            self.retry.backoff.failed(now);
         } else {
             self.retry.streak = true;
-            self.owed = true;
+            self.owed |= !restored;
         }
+    }
+
+    /// Retains the restore for this selection episode, including while its device is missing.
+    fn try_reopen_restored(
+        &mut self,
+        target: &OutputInfo,
+        devices: &[OutputInfo],
+        slot: &Arc<AudioSlot>,
+        now: Instant,
+        events: &mut Vec<OutputEvent>,
+    ) -> bool {
+        let Some(mut failed) = self.retry.failed_restore.take() else {
+            return false;
+        };
+        let Some(endpoint) = devices.iter().find(|info| info.id == failed.info.id) else {
+            let refused = self.memory_refusal_applies(target);
+            if refused && self.reported.insert(failed.info.id.clone()) {
+                events.push(OutputEvent::OpenFailed {
+                    output: failed.info.clone(),
+                    error: "the restored output is unavailable".into(),
+                });
+            }
+            failed.target_probe.get_or_insert_with(|| {
+                let mut backoff = Backoff::default();
+                if refused {
+                    backoff.failed(now);
+                }
+                backoff
+            });
+            self.retry.failed_restore = Some(failed);
+            return false;
+        };
+        failed.target_probe = None;
+        if !self.memory_refusal_applies(target) {
+            // A changed target rate or mixer can make the requested device usable.
+            // Retain the old route until that attempt resolves the new admission.
+            self.retry.failed_restore = Some(failed);
+            return false;
+        }
+        if !self.retry.backoff.due(now) {
+            self.retry.failed_restore = Some(failed);
+            return true;
+        }
+        let endpoint = OutputInfo {
+            sample_rate: failed.info.sample_rate,
+            ..endpoint.clone()
+        };
+        if failed.info.kind == super::OutputKind::Headphones
+            && self.monitor.guard_stops(true, &endpoint)
+        {
+            self.stop_sound(slot);
+            failed.info.kind = endpoint.kind;
+            events.push(OutputEvent::GuardStopped {
+                to: endpoint.clone(),
+            });
+        }
+        match self.open_stream(&endpoint, slot, Some(endpoint.sample_rate)) {
+            Ok(info) => {
+                let reported_failure = self.reported.remove(&info.id);
+                if failed.announce || reported_failure {
+                    events.push(OutputEvent::Opened(info.clone()));
+                }
+                self.open = Some(Open {
+                    info,
+                    since: Instant::now(),
+                });
+            }
+            Err(error) => {
+                self.close(slot);
+                if self.reported.insert(endpoint.id.clone()) {
+                    let error = match error {
+                        OpenError::Output(message) => message,
+                        OpenError::Reconfigure { error, .. } => error.to_string(),
+                    };
+                    events.push(OutputEvent::OpenFailed {
+                        output: endpoint,
+                        error,
+                    });
+                }
+                self.retry.backoff.failed(Instant::now());
+                self.retry.failed_restore = Some(failed);
+            }
+        }
+        true
     }
 
     /// Opens `target` and reports how it went: the rate it really runs at, or the failure.
@@ -577,6 +756,8 @@ impl State {
         slot: &Arc<AudioSlot>,
         events: &mut Vec<OutputEvent>,
     ) {
+        let recovering_restored = self.retry.failed_restore.is_some()
+            || (self.retry.memory_refusal.is_some() && self.retry.streak);
         self.retry.memory_refusal = None;
         let previous = self.open.take();
         self.close(slot);
@@ -586,6 +767,9 @@ impl State {
         let now = Instant::now();
         match opened {
             Ok(info) => {
+                if recovering_restored {
+                    self.retry = Retry::default();
+                }
                 let mut announced = false;
                 for event in events.iter_mut() {
                     match event {
@@ -647,7 +831,21 @@ impl State {
                         error,
                     });
                 }
-                self.retry.failed(now);
+                if let Some(restore) = self.retry.failed_restore.as_mut()
+                    && memory_refusal.is_some()
+                {
+                    // This refusal belongs to the target, not to the restore's backoff.
+                    if let Some(probe) = &mut restore.target_probe {
+                        probe.failed(now);
+                    }
+                    self.retry.memory_refusal = memory_refusal;
+                    return;
+                }
+                if let Some(discarded) = self.retry.failed_restore.take() {
+                    self.reported.remove(&discarded.info.id);
+                    self.retry = Retry::default();
+                }
+                self.retry.backoff.failed(now);
                 if restore && let Some(old) = previous {
                     // Mixer admission leaves the processor at its previous rate. Keep
                     // the previous endpoint playing while the requested one waits.
@@ -764,9 +962,9 @@ impl State {
     }
 }
 
-/// Runs `processor`, with no stream open, until `AllSoundOff` has been applied and 10 ms more
-/// rendered, so not even its fade reaches the next device. `stopped`: `AllSoundOff` is queued
-/// already. The controller stays locked, so the queue only drains.
+/// Runs `processor` while no stream can borrow it, until `AllSoundOff` has been applied and
+/// 10 ms more rendered in silence. `stopped`: `AllSoundOff` is queued already. The controller
+/// stays locked, so the queue only drains.
 fn silence(controller: &mut Controller, processor: &mut AudioProcessor, mut stopped: bool) {
     // Plus a block: frames left over from the old stream's last block do not count.
     let needed =
@@ -1333,7 +1531,7 @@ mod tests {
                 assert_eq!(c.set_mix(MixSetup::LegacyDirect), Ok(2), "active={active}");
             }
 
-            state.retry.not_before = None;
+            state.retry.backoff.not_before = None;
             assert_eq!(state.look(&shared), [OutputEvent::Opened(new.clone())]);
             assert_eq!(lock(&controller).sample_rate(), 16_000.0);
         }
@@ -1352,6 +1550,7 @@ mod tests {
         old: OutputInfo,
         new: OutputInfo,
         alternate: OutputInfo,
+        old_endpoint: Arc<Mutex<(OutputInfo, bool)>>,
         new_rates: Arc<Mutex<(u32, u32)>>,
     }
 
@@ -1360,6 +1559,7 @@ mod tests {
             struct FakeOutputs {
                 devices: Vec<OutputInfo>,
                 calls: Arc<Mutex<DeviceCalls>>,
+                old_endpoint: Arc<Mutex<(OutputInfo, bool)>>,
                 new_rates: Arc<Mutex<(u32, u32)>>,
             }
             impl OutputBackend for FakeOutputs {
@@ -1367,11 +1567,15 @@ mod tests {
                     let mut devices = self.devices.clone();
                     let new = devices.iter_mut().find(|info| info.id == "new").unwrap();
                     new.sample_rate = lock(&self.new_rates).0;
+                    devices.push(lock(&self.old_endpoint).0.clone());
                     devices
                 }
 
                 fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
                     lock(&self.calls).opens.push(info.id.clone());
+                    if info.id == "old" && lock(&self.old_endpoint).1 {
+                        return Err("the restored endpoint is busy".into());
+                    }
                     Ok(if info.id == "new" {
                         lock(&self.new_rates).1
                     } else {
@@ -1393,6 +1597,7 @@ mod tests {
             };
             let (old, new) = (device("old", 48_000), device("new", 96_000));
             let alternate = device("alternate", 48_000);
+            let old_endpoint = Arc::new(Mutex::new((old.clone(), false)));
             let new_rates = Arc::new(Mutex::new((new.sample_rate, 384_000)));
             let mut mix = crate::controller::restricted_rate_test_mix();
             let crate::mixer::MixSetup::Routed(ref mut routed) = mix else {
@@ -1423,8 +1628,9 @@ mod tests {
             let shared = Shared {
                 state: Mutex::new(State {
                     backend: Box::new(FakeOutputs {
-                        devices: vec![old.clone(), new.clone(), alternate.clone()],
+                        devices: vec![new.clone(), alternate.clone()],
                         calls: Arc::clone(&calls),
+                        old_endpoint: Arc::clone(&old_endpoint),
                         new_rates: Arc::clone(&new_rates),
                     }),
                     controller: Arc::clone(&controller),
@@ -1452,6 +1658,7 @@ mod tests {
                 old,
                 new,
                 alternate,
+                old_endpoint,
                 new_rates,
             }
         }
@@ -1462,7 +1669,7 @@ mod tests {
 
         fn retry_due(&self) -> Vec<OutputEvent> {
             let mut state = lock(&self.shared.state);
-            state.retry.not_before = None;
+            state.retry.backoff.not_before = None;
             state.look(&self.shared)
         }
 
@@ -1539,6 +1746,449 @@ mod tests {
         );
         f.assert_switch(f.retry_due());
         f.assert_calls(&["old", "new", "old", "new", "old", "new"], 6);
+    }
+
+    #[test]
+    fn a_failed_restored_stream_reopens_while_the_target_still_refuses_memory() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let original_mix = lock(&f.controller).state().mix.clone();
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.assert_calls(&["old", "new", "old"], 3);
+
+        lock(&f.shared.state).open.as_mut().unwrap().since -= STABLE;
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old", "old"], 4);
+
+        let before = lock(&f.controller).live().frames;
+        let mut pcm = [0.0; BLOCK * 2];
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().any(|&sample| sample != 0.0));
+        let mut c = lock(&f.controller);
+        assert!(c.live().frames > before);
+        assert_eq!(c.sample_rate(), 48_000.0);
+        assert_eq!(c.mix_revision(), 0);
+        assert_eq!(c.state().mix, original_mix);
+        assert_eq!(c.set_mix(crate::mixer::MixSetup::LegacyDirect), Ok(1));
+        drop(c);
+
+        f.assert_switch(f.retry_due());
+        f.assert_calls(&["old", "new", "old", "old", "new"], 5);
+
+        // The selected stream starts its own failure episode after it takes over.
+        let selected = OutputInfo {
+            sample_rate: 384_000,
+            ..f.new.clone()
+        };
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(selected)]);
+        f.assert_calls(&["old", "new", "old", "old", "new", "new"], 7);
+    }
+
+    #[test]
+    fn a_new_memory_refusal_still_recovers_the_failed_restored_stream() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        // A changed listing gives the requested route another admission attempt.
+        *lock(&f.new_rates) = (192_000, 384_000);
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        assert!(f.retry_due().is_empty());
+        f.assert_calls(&["old", "new", "old", "new", "old"], 6);
+    }
+
+    #[test]
+    fn reselecting_a_refused_output_recovers_the_failed_restored_stream() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        f.shared.slot.stream_failed();
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }, OutputEvent::Opened(restored)]
+                if output == &f.new && restored == &f.old),
+            "{notices:?}"
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "new", "old"], 6);
+
+        let before = Instant::now();
+        f.shared.slot.stream_failed();
+        assert!(
+            f.poll().is_empty(),
+            "reselect must not restart the failure streak"
+        );
+        let after = Instant::now();
+        let deadline = lock(&f.shared.state).retry.backoff.not_before.unwrap();
+        assert!(
+            (before + RETRY_FIRST..=after + RETRY_FIRST).contains(&deadline),
+            "expected the restored stream's first backoff"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        f.assert_calls(&["old", "new", "old", "new", "old"], 7);
+
+        // Keep the deadline in the future even if the test thread is descheduled.
+        let held_deadline = after + STABLE;
+        lock(&f.shared.state).retry.backoff.not_before = Some(held_deadline);
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.new),
+            "{notices:?}"
+        );
+        assert_eq!(
+            lock(&f.shared.state).retry.backoff.not_before,
+            Some(held_deadline)
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        f.assert_calls(&["old", "new", "old", "new", "old", "new"], 9);
+
+        assert!(f.retry_due().is_empty());
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "new", "old", "new", "old"], 9);
+
+        let before = Instant::now();
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        let after = Instant::now();
+        let deadline = lock(&f.shared.state).retry.backoff.not_before.unwrap();
+        let wait = 2 * RETRY_FIRST;
+        assert!((before + wait..=after + wait).contains(&deadline));
+        lock(&f.shared.state).retry.backoff.not_before = Some(after + STABLE);
+
+        *lock(&f.new_rates) = (96_000, 96_000);
+        assert_eq!(f.select(&f.new), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        assert!(lock(&f.shared.state).retry.failed_restore.is_none());
+        f.assert_calls(
+            &["old", "new", "old", "new", "old", "new", "old", "new"],
+            11,
+        );
+    }
+
+    #[test]
+    fn a_successful_reselect_discards_the_failed_restored_stream() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        *lock(&f.new_rates) = (96_000, 96_000);
+        f.shared.slot.stream_failed();
+        assert_eq!(f.select(&f.new), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        assert!(lock(&f.shared.state).retry.failed_restore.is_none());
+        f.assert_calls(&["old", "new", "old", "new"], 5);
+    }
+
+    #[test]
+    fn a_restored_stream_that_cannot_reopen_retries_with_backoff() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        lock(&f.old_endpoint).1 = true;
+        f.shared.slot.stream_failed();
+        assert_eq!(
+            f.poll(),
+            [OutputEvent::OpenFailed {
+                output: f.old.clone(),
+                error: "the restored endpoint is busy".into(),
+            }]
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        assert!(f.poll().is_empty());
+        f.assert_calls(&["old", "new", "old", "old"], 5);
+
+        lock(&f.old_endpoint).1 = false;
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "old", "old"], 5);
+    }
+
+    #[test]
+    fn a_refused_reselect_keeps_the_restored_streams_recovery_notice() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        lock(&f.old_endpoint).1 = true;
+        assert_eq!(
+            f.retry_due(),
+            [OutputEvent::OpenFailed {
+                output: f.old.clone(),
+                error: "the restored endpoint is busy".into(),
+            }]
+        );
+        lock(&f.shared.state).retry.backoff.not_before = Some(Instant::now() + STABLE);
+        let notices = f.select(&f.new);
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.new),
+            "{notices:?}"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+
+        lock(&f.old_endpoint).1 = false;
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        f.assert_calls(&["old", "new", "old", "old", "old", "new", "old"], 8);
+
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        assert!(f.retry_due().is_empty(), "the recovery notice is sent once");
+    }
+
+    #[test]
+    fn a_flapping_restored_stream_reopens_quietly_with_growing_backoff() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let mut opens = vec!["old", "new", "old", "old"];
+
+        for (closes, wait) in [(5, RETRY_FIRST), (6, 2 * RETRY_FIRST)] {
+            let before = Instant::now();
+            f.shared.slot.stream_failed();
+            assert!(f.poll().is_empty());
+            let after = Instant::now();
+            let deadline = lock(&f.shared.state).retry.backoff.not_before.unwrap();
+            assert!(
+                (before + wait..=after + wait).contains(&deadline),
+                "expected a {wait:?} retry delay"
+            );
+            assert!(lock(&f.shared.seen).current.is_none());
+            f.assert_calls(&opens, closes);
+
+            assert!(f.retry_due().is_empty(), "repeated reopening must be quiet");
+            assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+            opens.push("old");
+            f.assert_calls(&opens, closes);
+        }
+    }
+
+    #[test]
+    fn a_failed_restored_output_reopens_when_it_returns_to_the_listing() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        lock(&f.old_endpoint).0.id = "unrelated".into();
+        f.shared.slot.stream_failed();
+        let departure = f.poll();
+        assert!(lock(&f.shared.seen).current.is_none());
+        lock(&f.shared.state)
+            .retry
+            .failed_restore
+            .as_mut()
+            .unwrap()
+            .target_probe
+            .as_mut()
+            .unwrap()
+            .not_before = Some(Instant::now() + STABLE);
+        assert!(f.retry_due().is_empty());
+
+        lock(&f.old_endpoint).0 = f.old.clone();
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(f.old.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.old));
+        assert!(
+            matches!(&departure[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.old),
+            "{departure:?}"
+        );
+        f.assert_calls(&["old", "new", "old", "old"], 4);
+    }
+
+    #[test]
+    fn the_selected_output_can_be_probed_while_the_restored_device_is_missing() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        lock(&f.old_endpoint).0.id = "unrelated".into();
+        f.shared.slot.stream_failed();
+        assert!(
+            matches!(&f.poll()[..], [OutputEvent::OpenFailed { output, .. }] if output == &f.old)
+        );
+        let held_restore = Instant::now() + STABLE;
+        {
+            let mut state = lock(&f.shared.state);
+            state.retry.backoff.not_before = Some(held_restore);
+            let probe = state
+                .retry
+                .failed_restore
+                .as_mut()
+                .unwrap()
+                .target_probe
+                .as_mut()
+                .unwrap();
+            probe.not_before = None;
+        }
+        assert!(f.poll().is_empty(), "a renewed refusal stays quiet");
+        f.assert_calls(&["old", "new", "old", "new"], 6);
+        {
+            let mut state = lock(&f.shared.state);
+            assert_eq!(state.retry.backoff.not_before, Some(held_restore));
+            let probe = state
+                .retry
+                .failed_restore
+                .as_mut()
+                .unwrap()
+                .target_probe
+                .as_mut()
+                .unwrap();
+            assert_eq!(probe.failures, 2);
+            probe.not_before = None;
+        }
+
+        // The advertised rate is unchanged, so the probe has to negotiate it again.
+        lock(&f.new_rates).1 = 96_000;
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        assert!(lock(&f.shared.state).retry.failed_restore.is_none());
+        f.assert_calls(&["old", "new", "old", "new", "new"], 7);
+    }
+
+    #[test]
+    fn a_target_admitted_while_the_restored_output_is_missing_starts_a_fresh_streak() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+
+        lock(&f.old_endpoint).0.id = "unrelated".into();
+        *lock(&f.new_rates) = (96_000, 96_000);
+        f.shared.slot.stream_failed();
+        assert_eq!(f.select(&f.new), [OutputEvent::Opened(f.new.clone())]);
+
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.new.clone())]);
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&f.new));
+        f.assert_calls(&["old", "new", "old", "new", "new"], 7);
+    }
+
+    #[test]
+    fn a_non_memory_failure_does_not_inherit_the_discarded_restore_backoff() {
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.shared.slot.stream_failed();
+        assert!(f.poll().is_empty());
+        lock(&f.shared.state).retry.backoff.not_before = Some(Instant::now() + STABLE);
+
+        *lock(&f.new_rates) = (96_000, 1_000_000);
+        let before = Instant::now();
+        let notices = f.select(&f.new);
+        let after = Instant::now();
+        assert!(
+            matches!(&notices[..], [OutputEvent::OpenFailed { output, error }]
+                if output == &f.new && error.contains("unsupported actual output sample rate")),
+            "{notices:?}"
+        );
+        assert!(lock(&f.shared.seen).current.is_none());
+        {
+            let state = lock(&f.shared.state);
+            assert!(state.retry.failed_restore.is_none());
+            assert!(
+                (before + RETRY_FIRST..=after + RETRY_FIRST)
+                    .contains(&state.retry.backoff.not_before.unwrap()),
+                "expected the selected device's first backoff"
+            );
+        }
+
+        *lock(&f.new_rates) = (96_000, 96_000);
+        assert_eq!(f.retry_due(), [OutputEvent::Opened(f.new.clone())]);
+        f.shared.slot.stream_failed();
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.new.clone())]);
+    }
+
+    #[test]
+    fn the_speaker_guard_checks_a_playing_restored_route() {
+        use crate::output::OutputKind;
+
+        for guard in [true, false] {
+            let f = MemoryRetryFixture::new(20_000_000);
+            f.shared.guard.store(guard, Ordering::Release);
+            assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+            f.assert_refused_and_restored(&f.select(&f.new));
+            let mut pcm = [0.0; BLOCK * 2];
+            f.shared.slot.process(&mut pcm, 2);
+            assert!(pcm.iter().any(|&sample| sample != 0.0));
+
+            let speakers = OutputInfo {
+                name: "Restored speakers".into(),
+                kind: OutputKind::Speakers,
+                ..f.old.clone()
+            };
+            lock(&f.old_endpoint).0 = OutputInfo {
+                sample_rate: 96_000,
+                ..speakers.clone()
+            };
+            let events = f.poll();
+            if guard {
+                assert_eq!(
+                    events,
+                    [OutputEvent::GuardStopped {
+                        to: speakers.clone(),
+                    }]
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+            assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&speakers));
+
+            f.shared.slot.process(&mut pcm, 2);
+            assert_eq!(
+                pcm.iter().any(|&sample| sample != 0.0),
+                !guard,
+                "guard enabled: {guard}"
+            );
+            assert!(f.retry_due().is_empty());
+            f.assert_calls(&["old", "new", "old"], 3);
+            assert_eq!(lock(&f.controller).sample_rate(), 48_000.0);
+        }
+    }
+
+    #[test]
+    fn the_guard_silences_a_restored_headset_that_reopens_as_speakers() {
+        use crate::output::OutputKind;
+
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        f.assert_refused_and_restored(&f.select(&f.new));
+        let mut pcm = [0.0; BLOCK * 2];
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().any(|&sample| sample != 0.0));
+
+        let speakers = OutputInfo {
+            kind: OutputKind::Speakers,
+            ..f.old.clone()
+        };
+        lock(&f.old_endpoint).0 = OutputInfo {
+            sample_rate: 96_000,
+            ..speakers.clone()
+        };
+        f.shared.slot.stream_failed();
+        assert_eq!(
+            f.poll(),
+            [
+                OutputEvent::GuardStopped {
+                    to: speakers.clone(),
+                },
+                OutputEvent::Opened(speakers.clone()),
+            ]
+        );
+        assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&speakers));
+        f.shared.slot.process(&mut pcm, 2);
+        assert!(pcm.iter().all(|&sample| sample == 0.0));
     }
 
     #[test]
