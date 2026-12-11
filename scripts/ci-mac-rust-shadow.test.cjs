@@ -196,7 +196,7 @@ test("canary and force-full dispatch use a distinct check and only run on canoni
   const workflow = readWorkflow("ci-mac-full.yml");
   const triggers = workflow.on ?? workflow.true;
   assert.deepEqual(Object.keys(triggers).sort(), ["schedule", "workflow_dispatch"]);
-  assert.deepEqual(triggers.schedule, [{ cron: "17 4 * * *" }]);
+  assert.deepEqual(triggers.schedule, [{ cron: "07 8 * * *" }]);
   assert.equal(triggers.workflow_dispatch.inputs.force_full.type, "boolean");
   assert.equal(triggers.workflow_dispatch.inputs.force_full.default, false);
   const jobs = Object.values(workflow.jobs);

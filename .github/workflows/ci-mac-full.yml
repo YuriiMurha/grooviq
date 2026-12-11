@@ -2,7 +2,7 @@ name: Full macOS Rust verification
 
 on:
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '07 8 * * *'
   workflow_dispatch:
     inputs:
       force_full:
