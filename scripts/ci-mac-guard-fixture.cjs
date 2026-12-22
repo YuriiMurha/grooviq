@@ -54,7 +54,7 @@ function fixture() {
   };
   const routes = {
     [workflow]: { id: 99, path: guard.path, state: "active" },
-    [guards]: list([guard]), [ci]: list([]), [ci + "/batch"]: list([run]), [full]: list([]),
+    [guards]: list([guard]), [ci]: list([run]), [full]: list([]),
     "actions/runs/50": guard,
     "actions/runs/12/attempts/2/jobs?per_page=30": { total_count: 1, jobs: [job] },
     "actions/runs/60/attempts/1/jobs?per_page=30": { total_count: 1, jobs: [fullJob] },
@@ -64,9 +64,16 @@ function fixture() {
   const api = {
     get: async path => {
       const [key, params] = path.split("?");
-      const route = key.endsWith("/runs") ? key + (params.includes("merge-train") ? "/batch" : "") : path;
-      assert.ok(Object.hasOwn(routes, route), path);
-      return structuredClone(routes[route]);
+      if (!key.endsWith("/runs")) {
+        assert.ok(Object.hasOwn(routes, path), path);
+        return structuredClone(routes[path]);
+      }
+      const query = new URLSearchParams(params);
+      assert.deepEqual([...query.keys()].sort(), ["page", "per_page"]);
+      assert.equal(query.get("per_page"), "100");
+      const offset = (Number(query.get("page")) - 1) * 100;
+      const { total_count, workflow_runs } = routes[key];
+      return structuredClone({ total_count, workflow_runs: workflow_runs.slice(offset, offset + 100) });
     },
   };
   function publish(audit, member = "mac-audit.json") {
@@ -78,13 +85,13 @@ with zipfile.ZipFile(sys.stdout.buffer, 'w', compression=zipfile.ZIP_DEFLATED) a
     file.size_in_bytes = zip.length;
     file.digest = "sha256:" + createHash("sha256").update(zip).digest("hex");
     api.download = async id => { assert.equal(id, 70); return zip; };
-    routes[ci] = list([mainRun]);
+    routes[ci] = list([mainRun, run]);
     return zip;
   }
   return {
     api, context, guard, routes, run, mainRun, job, canary, fullJob, file, publish,
     produce: () => reconcile(api.get, context, auditTime),
-    approve: (time = now) => authorize(api, evidence, () => time),
+    approve: (time = now) => authorize(api, evidence, typeof time === "function" ? time : () => time),
   };
 }
 

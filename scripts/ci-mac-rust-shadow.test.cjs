@@ -398,7 +398,7 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
     const assert = require("node:assert/strict");
     const checkout = { "HEAD^{commit}": ${JSON.stringify(main)}, "HEAD^{tree}": ${JSON.stringify(tree)} };
     Date.now = () => Date.parse("2026-12-02T12:32:00Z");
-    let guard, zip;
+    let guard, zip, receiptSignal;
     const exec = require("node:child_process").execFileSync;
     require("node:child_process").execFileSync = (command, args, options) => {
       if (command === "python3") return exec(command, args, options);
@@ -422,7 +422,11 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
       });
       assert.ok(url.startsWith("https://api.github.com/repos/YuriiMurha/grooviq/"));
       const route = url.split("/YuriiMurha/grooviq/")[1];
-      if (Object.hasOwn(routes, route)) return Response.json(routes[route]);
+      if (Object.hasOwn(routes, route)) {
+        receiptSignal ??= signal;
+        return Response.json(routes[route]);
+      }
+      if (network === "separate-budgets" && signal === receiptSignal) throw Error("receipt deadline elapsed");
       if (network === "no-guard") return new Response(null, { status: 404 });
       if (!guard) {
         const { fixture } = require(${JSON.stringify(join(__dirname, "ci-mac-guard-fixture.cjs"))});
@@ -475,6 +479,11 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
   assert.match(result.summary, /\/actions\/runs\/12\/job\/32\)/);
+});
+
+test("CLI gives authorization its own deadline after receiving the batch receipt", t => {
+  const result = runObserver(t, { network: "separate-budgets" });
+  assert.equal(result.output, "reuse=1\n");
 });
 
 test("CLI runs full when the exact job, tree and caches pass but the guard is unavailable", t => {

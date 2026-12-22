@@ -268,6 +268,7 @@ async function observe() {
   let approved = false;
   try {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    const deadline = performance.now() + 50_000;
     const signal = AbortSignal.timeout(20_000);
     const { githubReads, authorize } = require("./ci-mac-guard.cjs");
     const api = githubReads(env.GITHUB_TOKEN, signal);
@@ -280,7 +281,13 @@ async function observe() {
       rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get: api.get,
       onReceipt: value => { evidence = value; },
     });
-    if (evidence) approved = await authorize(api, evidence);
+    // Give the two history snapshots the unused receipt time, reserving
+    // ten seconds of the one-minute step for process startup and reporting.
+    const remaining = Math.floor(deadline - performance.now());
+    if (evidence && remaining > 0) {
+      const guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
+      approved = await authorize(guard, evidence);
+    }
   } catch {
     result = wouldRun("evidence-unavailable");
   }

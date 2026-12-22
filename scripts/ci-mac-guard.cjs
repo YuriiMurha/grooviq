@@ -11,6 +11,7 @@ const GUARD = "ci-mac-guard.yml";
 const FULL = 440145410;
 const HOUR = 3600_000;
 const TTL = HOUR;
+const MAX_HISTORY_PAGES = 24;
 const ZIP_LIMIT = 128 * 1024;
 
 function requireProof(condition) {
@@ -85,39 +86,51 @@ function stamp(run) {
   };
 }
 
-// A rerun changes an old row in place. Looking only at the last page of recent
-// completions misses it. Cover the entire 30-day rerun window plus a day of slack.
-async function history(get, workflow, branch, now, event) {
-  const since = new Date(now - 31 * 24 * HOUR).toISOString().split(".")[0] + "Z";
-  const query = new URLSearchParams({ branch, created: `>=${since}`, per_page: "100" });
-  if (event) query.set("event", event);
-  const path = `actions/workflows/${workflow}/runs?${query}`;
-  const first = await get(path);
-  const count = first.total_count;
-  requireProof(Number.isSafeInteger(count) && count >= 0 && count < 1000);
-  const pages = [first, ...await Promise.all(Array.from({ length: Math.ceil(count / 100) - 1 },
-    (_, i) => get(`${path}&page=${i + 2}`)))];
-  const runs = pages.flatMap((page, i) => {
-    requireProof(page.total_count === count && Array.isArray(page.workflow_runs) &&
-      page.workflow_runs.length === Math.min(100, count - 100 * i));
-    return page.workflow_runs;
-  });
-  requireProof(new Set(runs.map(r => r.id)).size === count);
-  for (const run of runs) {
-    requireProof(run.workflow_id === workflow && run.head_branch === branch && (!event || run.event === event) &&
-      timestamp(run.created_at) >= timestamp(since) &&
-      timestamp(run.updated_at) >= timestamp(run.created_at));
+// A rerun updates an old row in place. GitHub caps filtered searches at
+// 1,000 results, so walk unfiltered pages newest first for 30 days plus slack.
+async function history(get, workflow, now) {
+  const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
+  const path = `actions/workflows/${workflow}/runs?per_page=100`;
+  const runs = [];
+  const seen = new Set();
+  let previous = Infinity;
+  let count;
+  let totalPages = 1;
+  // Fetch one page for small histories, then at most four at a time to keep
+  // both snapshots within the observer deadline. Never trust a partial walk.
+  for (let page = 1; page <= MAX_HISTORY_PAGES;) {
+    const width = Math.min(4, totalPages - page + 1, MAX_HISTORY_PAGES - page + 1);
+    const pages = await Promise.all(Array.from({ length: width }, (_, i) => get(`${path}&page=${page + i}`)));
+    for (const result of pages) {
+      const offset = (page - 1) * 100;
+      count ??= result.total_count;
+      requireProof(Number.isSafeInteger(count) && count >= 0 && result.total_count === count &&
+        Array.isArray(result.workflow_runs) && result.workflow_runs.length === Math.min(100, count - offset));
+      for (const run of result.workflow_runs) {
+        const created = timestamp(run.created_at);
+        requireProof(isId(run.id) && !seen.has(run.id) && run.workflow_id === workflow &&
+          created <= previous && timestamp(run.updated_at) >= created);
+        seen.add(run.id);
+        previous = created;
+        if (created >= since) runs.push(run);
+      }
+      page++;
+    }
+    totalPages = Math.ceil(count / 100);
+    if (previous < since || page > totalPages) return runs;
   }
-  return runs;
+  throw Error("history read limit");
 }
 
 async function sources(get, now) {
-  const groups = await Promise.all([
-    history(get, WORKFLOW_ID, "main", now, "push"),
-    history(get, WORKFLOW_ID, BATCH, now, "push"),
-    history(get, FULL, "main", now),
-  ]);
-  const runs = groups.flat();
+  const [ci, full] = await Promise.all([history(get, WORKFLOW_ID, now), history(get, FULL, now)]);
+  // Only ignore known unrelated events. Missing or malformed source
+  // identities must still reach source() and withhold approval.
+  const runs = [
+    ...ci.filter(r => r.event !== "pull_request"),
+    ...full.filter(r => !(r.event === "workflow_dispatch" && typeof r.head_branch === "string" &&
+      r.head_branch.length > 0 && r.head_branch !== "main")),
+  ];
   requireProof(new Set(runs.map(r => r.id)).size === runs.length);
   for (const run of runs) {
     source(run);
@@ -193,9 +206,8 @@ async function reconcile(get, context, now = Date.now()) {
 }
 
 async function latestGuard(get, workflow, now, landing) {
-  const runs = await history(get, workflow, "main", now);
+  const runs = await history(get, workflow, now);
   for (const run of runs) producer(run, workflow);
-  runs.sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
   const [latest, ...older] = runs;
   // Never search backwards for a green artifact. Overlapping producers or a
   // rerun of an older audit require a clean reconciliation.
@@ -296,7 +308,7 @@ async function main(env) {
   writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" });
 }
 
-module.exports = { githubReads, reconcile, authorize };
+module.exports = { githubReads, reconcile, authorize, readAudit };
 if (require.main === module) main(process.env).catch(() => {
   process.stderr.write("Unable to reconcile macOS receipts. Reuse withheld.\n");
   process.exitCode = 1;
