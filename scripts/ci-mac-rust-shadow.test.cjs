@@ -397,14 +397,22 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   writeFileSync(preload, `
     const assert = require("node:assert/strict");
     const checkout = { "HEAD^{commit}": ${JSON.stringify(main)}, "HEAD^{tree}": ${JSON.stringify(tree)} };
-    require("node:child_process").execFileSync = (command, args) => {
+    Date.now = () => Date.parse("2026-12-02T12:32:00Z");
+    let guard, zip;
+    const exec = require("node:child_process").execFileSync;
+    require("node:child_process").execFileSync = (command, args, options) => {
+      if (command === "python3") return exec(command, args, options);
       assert.equal(command, "git");
       assert.ok(Object.hasOwn(checkout, args[2]));
       return checkout[args[2]];
     };
     const routes = ${JSON.stringify(routes)};
     const network = ${JSON.stringify(network)};
-    global.fetch = async (url, { signal }) => {
+    global.fetch = async (url, { signal, headers }) => {
+      if (String(url) === "https://fixture.invalid/zip") {
+        assert.equal(headers, undefined);
+        return new Response(await zip);
+      }
       if (network === "error") return new Response(null, { status: 503 });
       if (network === "timeout") return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("abort did not arrive")), 1000);
@@ -414,8 +422,18 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
       });
       assert.ok(url.startsWith("https://api.github.com/repos/YuriiMurha/grooviq/"));
       const route = url.split("/YuriiMurha/grooviq/")[1];
-      assert.ok(Object.hasOwn(routes, route), route);
-      return Response.json(routes[route]);
+      if (Object.hasOwn(routes, route)) return Response.json(routes[route]);
+      if (network === "no-guard") return new Response(null, { status: 404 });
+      if (!guard) {
+        const { fixture } = require(${JSON.stringify(join(__dirname, "ci-mac-guard-fixture.cjs"))});
+        guard = fixture();
+        zip = guard.produce().then(audit => guard.publish(audit));
+      }
+      await zip;
+      if (route === "actions/artifacts/70/zip") {
+        return Response.redirect("https://fixture.invalid/zip", 302);
+      }
+      return Response.json(await guard.api.get(route));
     };
     if (network === "timeout") {
       const timeout = AbortSignal.timeout;
@@ -457,6 +475,13 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
   assert.match(result.summary, /\/actions\/runs\/12\/job\/32\)/);
+});
+
+test("CLI runs full when the exact job, tree and caches pass but the guard is unavailable", t => {
+  const result = runObserver(t, { network: "no-guard" });
+  assert.deepEqual(result.decision, receipt(2, 32, 1));
+  assert.equal(result.output, "");
+  assert.equal(result.status, 0);
 });
 
 test("CLI withholds approval when the switch is missing, false, differently cased or padded", t => {

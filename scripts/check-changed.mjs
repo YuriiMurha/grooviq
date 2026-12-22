@@ -117,6 +117,12 @@ for (const path of changed) {
     reasons.push(`${path}: real Session and browser replay`);
     continue;
   }
+  // The read-only reconciler only runs the receipt policy on hosted Linux.
+  if (path === ".github/workflows/ci-mac-guard.yml") {
+    tooling = true;
+    reasons.push(`${path}: macOS receipt guard`);
+    continue;
+  }
   if (RUST_WIDE.includes(path) || CI.some((dir) => path.startsWith(dir))) {
     workspace = true;
     ui = true;
@@ -206,6 +212,8 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     ".github/workflows/perf.yml", ".github/workflows/rtsan.yml"].includes(path)))
   step("optional Rust policy tests", "make", ["optional-rust-policy-test"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
+    ".github/workflows/ci-mac-guard.yml", "scripts/ci-mac-guard.cjs",
+    "scripts/ci-mac-guard-fixture.cjs", "scripts/ci-mac-guard.test.cjs",
     "scripts/ci-mac-rust-shadow.cjs", "scripts/ci-mac-rust-shadow.test.cjs",
     ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml"].includes(path)))
   step("macOS Rust batch receipt policy tests", "make", ["ci-mac-rust-shadow-test"]);
