@@ -76,11 +76,11 @@ no rerun: the new head has its own run.
 
 ## Review
 
-- Lead (orchestrator) threads run Claude Opus 5.5 at extra-high effort. Implementers are subagents on
-  GPT 6.2 Sol (`gpt-6.2-sol` on Codex, high effort; fast mode for sequential work).
-- Every behaviour change gets an independent review on a different model family than the implementer:
-  Claude Opus 5.5 reviews GPT work, GPT 6.2 Sol (high) reviews Claude work. Each round is a fresh
-  `delegate_task` with `role: "review"`. Fallback: GPT 6 Astra, then the thread's own model; say so in the PR.
+- In Codex, always use Astra 6.3 (`gpt-6.3-astra`, high effort) for implementation and reviews.
+  Never use GPT 6.2 Sol. If Astra 6.3 is unavailable, ask the owner before using another model.
+- Every behaviour change gets an independent review. Astra 6.3 reviews Claude work.
+  The Claude lead runs Claude Opus 5.5 to review GPT work. Each round uses a fresh
+  `delegate_task` with `role: "review"`.
 - The reviewer is read-only. It replies:
 
   ```text
