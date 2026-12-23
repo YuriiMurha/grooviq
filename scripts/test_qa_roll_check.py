@@ -464,7 +464,7 @@ if "--shutdown" in sys.argv:
                 def driver(cmd, *, timeout, **kwargs):
                     budgets.append((elapsed, timeout))
                     if len(budgets) == 1:
-                        advance(5)
+                        advance(1)
                         return subprocess.CompletedProcess(cmd, 0, '{"ok":true,"value":{"state":"running"}}')
                     raise subprocess.TimeoutExpired(cmd, timeout)
 
@@ -474,20 +474,21 @@ if "--shutdown" in sys.argv:
                       patch.object(qa.subprocess, "run", driver),
                       patch.object(qa, "stop", return_value={"exited": True})):
                     qa.run(self.report, {}, lambda home: SimpleNamespace(poll=lambda: None), temp_root=self.root,
-                           timeout=4, owner=True, owner_wait=5, prepare=(lambda: advance(30)) if prepare else None)
+                           timeout=1, owner=True, owner_wait=2, prepare=(lambda: advance(30)) if prepare else None)
                 self.assertTrue(budgets)
                 start, initial = budgets[0]
-                self.assertEqual(initial, 9)
+                self.assertEqual(initial, 3)
                 self.assertEqual(len(budgets), 2)
                 now, remaining = budgets[1]
-                self.assertAlmostEqual(remaining, 9 - (now - start))
+                self.assertAlmostEqual(remaining, initial - (now - start))
                 self.assertIn("Driver timed out during webview-ready", json.loads(self.report.read_text())["error"])
 
-    def test_owner_allows_pending_cadence_and_restore_polls(self):
+    def test_owner_allows_pending_cadence_and_refresh_transitions(self):
         call = qa.PrivateEndpoint.call
         delayed = []
 
-        def advance_next_poll(seconds):
+        def advance_next_poll(stage, seconds):
+            delayed.append(stage)
             # Skip only the pending poll's sleep. Keep real process and socket timeouts.
             now, sleep = qa.time.monotonic, qa.time.sleep
 
@@ -500,22 +501,27 @@ if "--shutdown" in sys.argv:
         def pending_once(endpoint, budget, *, script=None, roll=None):
             reply = call(endpoint, budget, script=script, roll=roll)
             if script and "intervalsMs" in reply and not delayed:
-                delayed.append("cadence")
-                advance_next_poll(5)
+                advance_next_poll("cadence", 5)
                 return {"state": "running"}
-            if (roll == {"action": "state"} and "restore" not in delayed
-                    and (reply["apply"] or {}).get("outcome") == "off"):
-                delayed.append("restore")
-                advance_next_poll(4)
-                return {**reply, "apply": None}
-            return reply
+            if roll != {"action": "state"} or not reply["apply"]:
+                return reply
+            event = reply["apply"]["source"], reply["apply"]["outcome"]
+            if event == ("menu", "off") and "restore" not in delayed:
+                advance_next_poll("restore", 4)
+            elif event == ("menu", "on") and "restore" in delayed and "save" not in delayed:
+                advance_next_poll("save", 4)
+            elif event == ("startup", "on") and "startup" not in delayed:
+                advance_next_poll("startup", 6)
+            else:
+                return reply
+            return {**reply, "apply": None}
 
         with patch.object(qa.PrivateEndpoint, "call", pending_once):
             result, report = self.run_fake("owner-on", owner=True, owner_wait=10, timeout=20,
                                            measurement=foreground_workload())
         self.assertEqual(result, 0, owner_details(report))
-        self.assertEqual(delayed, ["cadence", "restore"])
-        self.assertGreaterEqual(self.owner_elapsed, 9)
+        self.assertEqual(delayed, ["cadence", "restore", "save", "startup"])
+        self.assertGreaterEqual(self.owner_elapsed, 19)
         self.assertEqual(report["refreshRate"]["samples"]["restoredOff"]["status"], "pass")
         self.assert_clean()
 
