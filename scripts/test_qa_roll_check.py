@@ -274,7 +274,12 @@ class RunnerTests(unittest.TestCase):
             self.addCleanup(finish_fake, child)
             return child
 
+        prompt_started = None
+
         def owner_prompt(*args, **kwargs):
+            nonlocal prompt_started
+            if prompt_started is None:
+                prompt_started = clock.monotonic()
             if str(args[0]).startswith("Turn on View"):
                 self.trace.with_suffix(".json.prompt").touch()
 
@@ -292,12 +297,20 @@ class RunnerTests(unittest.TestCase):
             with subprocess.Popen(cmd, env=kwargs["env"], text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
                 try:
-                    if select.select([ready], [], [], 5)[0]:
-                        stamp = ready.readline()
-                        if stamp:
-                            startup_seconds += float(stamp) - started
-                    elif client.poll() is None:
-                        raise TimeoutError("Driver did not reach the fake app")
+                    while True:
+                        exited = client.poll() is not None
+                        remaining = started + 5 - time.monotonic()
+                        # A fast client may already have exited with its timestamp still in the pipe.
+                        wait = 0 if exited else min(0.05, max(0, remaining))
+                        if select.select([ready], [], [], wait)[0]:
+                            stamp = ready.readline()
+                            if stamp:
+                                startup_seconds += float(stamp) - started
+                            break
+                        if exited:
+                            break
+                        if remaining <= 0:
+                            raise TimeoutError("Driver did not reach the fake app")
                     stdout, stderr = client.communicate(timeout=timeout)
                     if stderr:
                         driver_errors.append(stderr)
@@ -310,6 +323,8 @@ class RunnerTests(unittest.TestCase):
               patch.object(qa, "time", clock), patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
                             timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
+        if prompt_started is not None:
+            self.owner_elapsed = clock.monotonic() - prompt_started
         peer = peer_log.read_text()
         if "Traceback" in peer or any("Traceback" in error for error in driver_errors):
             lines = peer.splitlines()
@@ -388,7 +403,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     def test_timeout_keeps_last_stage_and_shuts_down(self):
         result, report = self.run_fake("timeout", timeout=3)
         self.assertEqual(result, 1)
-        self.assertIn("raf-baseline", report["error"])
+        self.assertRegex(report["error"], r"^Timed out during raf-baseline")
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
         self.assert_clean()
 
@@ -598,12 +613,22 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
         self.assert_clean()
 
+    def test_unsupported_display_uses_only_the_owner_prompt_window(self):
+        owner_wait = 2
+        result, report = self.run_fake("owner-60hz-display", timeout=30, owner=True, owner_wait=owner_wait)
+        self.assertEqual(result, 2, report)
+        self.assertIn("No stable", report["refreshRate"].get("reason", ""))
+        # Allow one display poll plus cleanup on the simulated clock.
+        self.assertAlmostEqual(self.owner_elapsed, owner_wait, delta=1)
+        self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
+        self.assert_clean()
+
     def test_invalid_baseline_cannot_prompt_the_owner_or_qualify(self):
         for mode, reason in (("owner-wrong-default", "60 Hz"), ("owner-lost-focus", "focus"),
                              ("owner-other-display", "display"), ("owner-transient-blur", "focus"),
                              ("owner-mid-sample-epoch", "window moved"),
                              ("owner-mid-sample-apply", "apply event changed"),
-                             ("owner-60hz-display", "No stable"), ("owner-unstable-baseline", "No stable")):
+                             ("owner-unstable-baseline", "No stable")):
             with self.subTest(mode=mode):
                 result, report = self.run_fake(mode, owner=True)
                 self.assertEqual(result, 2, report)
