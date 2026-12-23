@@ -1,0 +1,377 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { readAudit } = require("./ci-mac-guard.cjs");
+const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
+  require("./ci-mac-guard-fixture.cjs");
+
+test("a completed batch on the previous main tip can authorize the first landing", async () => {
+  const f = fixture();
+  const audit = await f.produce();
+  assert.equal(audit.records[0].job, 32);
+  assert.equal(audit.records[0].attempt, 2);
+  assert.equal(audit.records[0].tree, tree);
+  assert.equal(audit.records[0].result, "full");
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+});
+
+test("scheduled reconciliation recovers missing delivery and qualifies the new full attempt", async () => {
+  const f = fixture();
+  f.guard.event = f.context.event = "schedule";
+  delete f.context.upstream;
+  f.routes[full] = list([f.canary]);
+  f.canary.created_at = "2026-11-05T12:00:00Z";
+  f.canary.event = "workflow_dispatch";
+  f.publish(await f.produce());
+  assert.equal(await f.approve(), true);
+  f.canary.run_attempt++;
+  assert.equal(await f.approve(), false);
+  f.fullJob.run_attempt++;
+  f.routes["actions/runs/60/attempts/2/jobs?per_page=30"] = { total_count: 1, jobs: [f.fullJob] };
+  f.publish(await f.produce());
+  assert.equal(await f.approve(), true);
+});
+
+test("a red native result on a reused tree persists in the audit even after missed delivery", async () => {
+  const f = fixture();
+  f.mainRun.status = "completed";
+  f.mainRun.conclusion = "success";
+  f.mainRun.updated_at = at("12:21:30");
+  f.mainRun.created_at = at("12:00:05");
+  const reused = { ...structuredClone(f.job), id: 36, run_id: 11, run_attempt: 1, head_sha: f.mainRun.head_sha };
+  for (const step of reused.steps.filter(s => s.name.startsWith("Run workspace"))) step.conclusion = "skipped";
+  f.routes["actions/runs/11/attempts/1/jobs?per_page=30"] = { total_count: 1, jobs: [reused] };
+  f.routes[ci] = list([f.mainRun, f.run]);
+  f.routes[full] = list([f.canary]);
+  f.canary.conclusion = f.fullJob.conclusion = "failure";
+  const audit = await f.produce();
+  assert.equal(audit.records.find(r => r.id === 11).result, "reused");
+  assert.equal(audit.records.find(r => r.id === 60).result, "fail");
+  assert.equal(audit.records.find(r => r.id === 60).job, 61);
+  f.publish(audit);
+  assert.equal(await f.approve(), false);
+});
+
+test("a failed native job cannot pass on the strength of the enclosing workflow", async () => {
+  const f = fixture();
+  f.routes[full] = list([f.canary]);
+  f.fullJob.conclusion = "failure";
+  f.publish(await f.produce());
+  assert.equal(await f.approve(), false);
+});
+
+test("completion must reference a live canonical source and its current attempt", async () => {
+  for (const patch of [
+    { repository: { id: 1 } }, { head_repository: { id: 1 } }, { event: "pull_request" },
+    { head_branch: "feature" }, { workflow_id: 5 }, { path: "other.yml" }, { run_attempt: 1 },
+    { head_sha: base }, { status: "in_progress" }, { id: 123 },
+  ]) {
+    const f = fixture();
+    Object.assign(f.context.upstream, patch);
+    await assert.rejects(f.produce(), /unproven audit/);
+  }
+  for (const source of ["main", "full"]) {
+    const f = fixture();
+    const r = source === "main" ? f.mainRun : f.canary;
+    Object.assign(r, { status: "completed", conclusion: "failure" });
+    f.context.upstream = r;
+    if (source === "main") f.routes[ci] = list([r, f.run]);
+    else f.routes[full] = list([r]);
+    f.routes[`actions/runs/${r.id}/attempts/1/jobs?per_page=30`] = { total_count: 0, jobs: [] };
+    assert.equal((await f.produce()).records[0].result, "fail");
+  }
+});
+
+for (const [label, change] of [
+  ["missing producer", f => { f.routes[guards] = list([]); }],
+  ["wrong guard workflow", f => { f.routes[workflow].id = 98; }],
+  ["wrong guard path", f => { f.guard.path = "other.yml"; }],
+  ["non-default branch", f => { f.guard.head_branch = "topic"; }],
+  ["unrelated base", f => { f.guard.head_sha = "4".repeat(40); }],
+  ["wrong event", f => { f.guard.event = "push"; }],
+  ["wrong repository", f => { f.guard.repository = { id: 1 }; }],
+  ["fork", f => { f.guard.head_repository = { id: 1 }; }],
+  ["failed producer", f => { f.guard.conclusion = "failure"; }],
+  ["producer rerun", f => { f.guard.run_attempt++; }],
+  ["newer queued audit", f => { f.routes[guards] = list([{ ...f.guard, id: 49,
+    created_at: at("12:30:00"), updated_at: at("12:30:00"), status: "queued" }, f.guard]); }],
+  ["overlapping older rerun", f => { f.routes[guards] = list([f.guard, { ...f.guard, id: 49,
+    created_at: at("11:30:00"), updated_at: at("12:30:00"), run_attempt: 2 }]); }],
+  ["ambiguous latest", f => { f.routes[guards] = list([f.guard, { ...f.guard, id: 51 }]); }],
+  ["expired", f => { f.file.expired = true; }],
+  ["missing file", f => { delete f.routes[artifact]; }],
+  ["wrong artifact attempt", f => { f.file.name = "mac-audit-50-2"; }],
+  ["wrong artifact owner", f => { f.file.workflow_run.id++; }],
+  ["wrong artifact digest", f => { f.file.digest = "sha256:wrong"; }],
+  ["duplicate artifacts", f => { f.routes[artifact].total_count++; }],
+  ["missing canary ref", f => { delete f.canary.head_branch; f.routes[full] = list([f.canary]); }],
+  ["missing CI event", f => { delete f.run.event; }],
+  ["truncated page", f => { f.routes[full].total_count++; }],
+  ["unreadable", f => { f.api.download = async () => { throw Error("offline"); }; }],
+  ["new main attempt", f => { f.mainRun.run_attempt++; }],
+  ["new batch attempt", f => { f.run.run_attempt++; }],
+  ["wrong live tree", f => { f.run.head_commit.tree_id = base; }],
+  ["unassessed same-tree canary", f => { f.routes[full] = list([f.canary]); }],
+  ["older run newly red", f => { f.canary.created_at = "2026-11-05T12:00:00Z";
+    f.canary.updated_at = at("12:31:59"); f.canary.conclusion = "failure"; f.routes[full] = list([f.canary]); }],
+  ["pending dispatch", f => { f.canary.status = "queued"; f.canary.event = "workflow_dispatch";
+    f.routes[full] = list([f.canary]); }],
+]) {
+  test(`full fallback for ${label}`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    change(f);
+    assert.equal(await f.approve(), false);
+  });
+}
+
+test("stale, malformed, oversized and mismatched records never authorize reuse", async () => {
+  const f = fixture();
+  const audit = await f.produce();
+  f.publish(audit);
+  assert.equal(await f.approve(now + 3600_000), false);
+  for (const bad of [
+    "{", JSON.stringify(audit) + " ".repeat(65536), { ...audit, auditedAt: now + 1 },
+    { ...audit, repo: 1 }, { ...audit, producer: { ...audit.producer, attempt: 2 } },
+    ...[{ tree: base }, { job: 1 }, { attempt: 1 }, { result: "fail" }, { workflow: 8 }].map(patch =>
+      ({ ...audit, records: [{ ...audit.records[0], ...patch }] })),
+  ]) {
+    f.publish(bad);
+    assert.equal(await f.approve(), false);
+  }
+  f.publish(audit, "other.json");
+  assert.equal(await f.approve(), false);
+});
+
+test("final read catches a late schedule, rerun or producer even when the first snapshot passed", async () => {
+  for (const key of [full, guards, ci]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    let reads = 0;
+    const get = f.api.get;
+    f.api.get = async path => {
+      const response = await get(path);
+      if (path.startsWith(key + "?") && ++reads === 2) {
+        if (key === full) return list([f.canary]);
+        response.workflow_runs.at(-1).run_attempt++;
+      }
+      return response;
+    };
+    assert.equal(await f.approve(), false);
+    assert.equal(reads, 2);
+  }
+});
+
+test("internally consistent audit on an unrelated main revision does not prove the train base", async () => {
+  const f = fixture();
+  f.guard.head_sha = f.context.sha = f.file.workflow_run.head_sha = "4".repeat(40);
+  f.publish(await f.produce());
+  assert.equal(await f.approve(), false);
+});
+
+test("a missed rerun on page two supersedes the producer despite its old creation date", async () => {
+  const f = fixture();
+  f.publish(await f.produce());
+  const older = olderRuns(f.guard, 100);
+  f.routes[guards] = list([f.guard, ...older]);
+  assert.equal(await f.approve(), true);
+  Object.assign(older.at(-1), { run_attempt: 2, conclusion: "failure", updated_at: at("12:31:30") });
+  assert.equal(await f.approve(), false);
+});
+
+test("the guard run expires at exactly one hour while its audit remains fresh", async () => {
+  const f = fixture();
+  f.publish(await f.produce());
+  const expiry = Date.parse(f.guard.created_at) + 3600_000;
+  assert.equal(await f.approve(expiry - 1), true);
+  assert.equal(await f.approve(expiry), false);
+  assert.equal(await f.approve(expiry + 1), false);
+});
+
+test("artifact validation rejects audit age at exactly one hour", async () => {
+  const f = fixture();
+  const audit = await f.produce();
+  f.publish(audit);
+  // A real producer is always older than its audit. Exercise the reader
+  // directly so producer expiry cannot mask the artifact's age check.
+  const expiry = audit.auditedAt + 3600_000;
+  assert.deepEqual(await readAudit(f.api, f.guard, expiry - 1), audit);
+  await assert.rejects(readAudit(f.api, f.guard, expiry), /unproven audit/);
+  await assert.rejects(readAudit(f.api, f.guard, expiry + 1), /unproven audit/);
+});
+
+test("the final recheck expires at exactly one hour if time advances during the last reads", async () => {
+  const f = fixture();
+  const audit = await f.produce();
+  f.publish(audit);
+  const get = f.api.get;
+  let time;
+  for (const offset of [-1, 0, 1]) {
+    time = now;
+    const finish = audit.auditedAt + 3600_000 + offset;
+    f.api.get = async path => {
+      const result = await get(path);
+      if (path === `actions/runs/${f.guard.id}`) time = finish;
+      return result;
+    };
+    assert.equal(await f.approve(() => time), offset < 0, `expiry offset ${offset}`);
+    assert.equal(time, finish);
+  }
+});
+
+test("a live same-tree canary failure overrides a passing audit of that very run", async () => {
+  const f = fixture();
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  assert.equal(audit.records.find(r => r.id === f.canary.id).result, "full");
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  f.canary.conclusion = "failure";
+  assert.equal(await f.approve(), false);
+});
+
+test("a failed same-tree canary in the audit blocks a green live result", async () => {
+  const f = fixture();
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  const record = audit.records.find(r => r.id === f.canary.id);
+  assert.equal(record.result, "full");
+  record.result = "fail";
+  f.publish(audit);
+  assert.equal(await f.approve(), false);
+});
+
+for (const [label, key, malformed] of [
+  ["CI push without an event", ci, f => ({ ...f.run, event: undefined })],
+  ["unexpected PR in the push response", ci, f => ({ ...f.run, event: "pull_request" })],
+  ["full dispatch without a branch", full, f => ({ ...f.canary, event: "workflow_dispatch", head_branch: undefined })],
+]) {
+  test(`an unrelated tree cannot hide a malformed ${label}`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    assert.equal(await f.approve(), true);
+    const bad = { ...malformed(f), id: 77, head_sha: base, head_commit: { id: base, tree_id: base } };
+    f.routes[key] = list([...f.routes[key].workflow_runs, bad]);
+    assert.equal(await f.approve(), false);
+  });
+}
+
+function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
+  return Array.from({ length: count }, (_, i) => ({
+    ...run, id: 100 + i, created_at: created, updated_at: created,
+  }));
+}
+
+for (const count of [999, 1000, 1001]) {
+  test(`unfiltered guard history covers ${count} rows and checks the oldest producer`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    const older = olderRuns(f.guard, count - 1);
+    f.routes[guards] = list([f.guard, ...older]);
+    assert.equal(await f.approve(), true);
+    older.at(-1).head_repository = { id: 1 };
+    assert.equal(await f.approve(), false);
+  });
+}
+
+test("unfiltered full history finds applicable sources beyond row 1000", async () => {
+  const f = fixture();
+  f.guard.event = f.context.event = "schedule";
+  delete f.context.upstream;
+  const other = olderRuns({ ...f.canary, event: "workflow_dispatch", head_branch: "topic" }, 1375, at("12:02:00"));
+  f.routes[full] = list([...other, f.canary]);
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => r.id), [f.run.id, f.canary.id]);
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  f.canary.conclusion = "failure";
+  assert.equal(await f.approve(), false);
+});
+
+for (const [total, recent, approve] of [
+  [999, 999, true], [1000, 1000, false], [1470, 999, true], [1470, 1000, false],
+  [1470, 552, true],
+]) {
+  test(`push history with ${recent} recent rows out of ${total} requires a complete window`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+    const rows = olderRuns(other, total - 2);
+    for (const row of rows.slice(recent - 2)) {
+      row.created_at = row.updated_at = "2026-10-31T12:00:00Z";
+    }
+    f.routes[ci] = list([f.mainRun, f.run, ...rows]);
+    const get = f.api.get;
+    const pages = [];
+    f.api.get = async path => {
+      if (path.startsWith(ci + "?")) {
+        const page = Number(new URLSearchParams(path.split("?")[1]).get("page"));
+        pages.push(page);
+        if (page > 10) return list([]);
+      }
+      return get(path);
+    };
+    assert.equal(await f.approve(), approve);
+    const count = recent === 552 ? 6 : 10;
+    const walk = Array.from({ length: count }, (_, i) => i + 1);
+    assert.deepEqual(pages, approve ? [...walk, ...walk] : walk);
+  });
+}
+
+test("an empty filtered page cannot prove the end of CI history", async () => {
+  const f = fixture();
+  f.publish(await f.produce());
+  const get = f.api.get;
+  f.api.get = async path => {
+    if (!path.startsWith(ci + "?")) return get(path);
+    if (path.endsWith("&page=1")) {
+      return { total_count: 101, workflow_runs: [f.mainRun, f.run, ...olderRuns(f.run, 98)] };
+    }
+    return list([]);
+  };
+  await assert.rejects(f.produce(), /unproven audit/);
+});
+
+test("the 31-day walk includes the cutoff and stops after the first page with older rows", async () => {
+  const f = fixture();
+  f.publish(await f.produce());
+  const cutoff = "2026-11-01T12:32:00Z";
+  const old = olderRuns(f.guard, 3000, "2026-11-01T12:31:59Z");
+  old[0].head_repository = { id: 1 };
+  f.routes[guards] = list([f.guard, ...old]);
+  const get = f.api.get;
+  const pages = [];
+  f.api.get = async path => {
+    if (path.startsWith(guards + "?")) pages.push(Number(new URLSearchParams(path.split("?")[1]).get("page")));
+    return get(path);
+  };
+  assert.equal(await f.approve(), true);
+  assert.deepEqual(pages, [1, 1]);
+  old[0].created_at = old[0].updated_at = cutoff;
+  assert.equal(await f.approve(), false);
+});
+
+test("unbounded, shifted or reordered history cannot prove a complete snapshot", async () => {
+  for (const problem of ["overflow", "duplicate", "order", "count", "short"]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    const older = olderRuns(f.guard, problem === "overflow" ? 2400 : 100);
+    f.routes[guards] = list([f.guard, ...older]);
+    const get = f.api.get;
+    let reads = 0;
+    f.api.get = async path => {
+      const result = await get(path);
+      if (path.startsWith(guards + "?") && ++reads === 2) {
+        if (problem === "duplicate") result.workflow_runs[0].id = older[0].id;
+        if (problem === "order") result.workflow_runs[0].created_at = result.workflow_runs[0].updated_at = at("11:00:00");
+        if (problem === "count") result.total_count++;
+        if (problem === "short") result.workflow_runs.pop();
+      }
+      return result;
+    };
+    assert.equal(await f.approve(), false, problem);
+    assert.equal(reads, problem === "overflow" ? 24 : 2);
+  }
+});

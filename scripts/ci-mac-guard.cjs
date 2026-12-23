@@ -1,0 +1,321 @@
+const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const { readFileSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { isDeepStrictEqual: equal } = require("node:util");
+const {
+  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
+} = require("./ci-mac-rust-shadow.cjs");
+
+const GUARD = "ci-mac-guard.yml";
+const FULL = 440145410;
+const HOUR = 3600_000;
+const TTL = HOUR;
+const MAX_HISTORY_PAGES = 24;
+const MAX_PUSH_PAGES = 10;
+const ZIP_LIMIT = 128 * 1024;
+
+function requireProof(condition) {
+  if (!condition) throw Error("unproven audit");
+}
+
+async function bytes(response, limit) {
+  requireProof(response.status === 200 && response.body);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    requireProof(size <= limit);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function githubReads(token, signal) {
+  let remaining = 120;
+  function request(path, redirect) {
+    requireProof(token && --remaining >= 0);
+    return fetch(`https://api.github.com/repos/${REPO}/${path}`, {
+      headers: {
+        Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      redirect, signal,
+    });
+  }
+  return {
+    get: async path => JSON.parse((await bytes(await request(path, "error"), 8 * 1024 * 1024)).toString()),
+    download: async id => {
+      const redirect = await request(`actions/artifacts/${id}/zip`, "manual");
+      const url = new URL(redirect.headers.get("location"));
+      requireProof(redirect.status === 302 && url.protocol === "https:");
+      // The one-minute signed URL needs no repository credentials.
+      return bytes(await fetch(url, { signal, redirect: "error" }), ZIP_LIMIT);
+    },
+  };
+}
+
+function timestamp(value) {
+  requireProof(typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value));
+  const ms = Date.parse(value);
+  requireProof(new Date(ms).toISOString() === value.replace("Z", ".000Z"));
+  return ms;
+}
+
+function identity(run, workflow, file, branch, events) {
+  return isId(run?.id) && isId(run.run_attempt) && isSha(run.head_sha) &&
+    run.repository?.id === REPO_ID && run.head_repository?.id === REPO_ID &&
+    run.workflow_id === workflow && run.path === `.github/workflows/${file}` &&
+    run.head_branch === branch && events.includes(run.event);
+}
+
+function source(run) {
+  if (run?.workflow_id === FULL) {
+    requireProof(identity(run, FULL, "ci-mac-full.yml", "main", ["schedule", "workflow_dispatch"]));
+    return "full";
+  }
+  if (canonicalRun(run, BATCH)) return "batch";
+  requireProof(canonicalRun(run, "main"));
+  return "main";
+}
+
+function stamp(run) {
+  return {
+    id: run.id, attempt: run.run_attempt, sha: run.head_sha, workflow: run.workflow_id,
+    branch: run.head_branch, event: run.event, updated: run.updated_at,
+    status: run.status, conclusion: run.conclusion,
+  };
+}
+
+// Reruns update old rows in place. Walk 30 days plus slack, newest first.
+async function history(get, workflow, now) {
+  const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
+  const pushes = workflow === WORKFLOW_ID;
+  const limit = pushes ? MAX_PUSH_PAGES : MAX_HISTORY_PAGES;
+  const path = `actions/workflows/${workflow}/runs?${pushes ? "event=push&" : ""}per_page=100`;
+  const runs = [];
+  const seen = new Set();
+  let previous = Infinity;
+  let count;
+  let totalPages = 1;
+  // Avoid speculative reads in the second half of the filtered search budget.
+  for (let page = 1; page <= limit;) {
+    const prefetch = pushes && page > MAX_PUSH_PAGES / 2 ? 1 : 4;
+    const width = Math.min(prefetch, totalPages - page + 1, limit - page + 1);
+    const pages = await Promise.all(Array.from({ length: width }, (_, i) => get(`${path}&page=${page + i}`)));
+    for (const result of pages) {
+      const offset = (page - 1) * 100;
+      count ??= result.total_count;
+      requireProof(Number.isSafeInteger(count) && count >= 0 && result.total_count === count &&
+        Array.isArray(result.workflow_runs) && result.workflow_runs.length === Math.min(100, count - offset));
+      for (const run of result.workflow_runs) {
+        const created = timestamp(run.created_at);
+        requireProof(isId(run.id) && !seen.has(run.id) && run.workflow_id === workflow &&
+          created <= previous && timestamp(run.updated_at) >= created);
+        seen.add(run.id);
+        previous = created;
+        if (created >= since) runs.push(run);
+      }
+      page++;
+    }
+    totalPages = Math.ceil(count / 100);
+    if (previous < since) return runs;
+    // GitHub may report a larger total but serves only 1,000 filtered rows.
+    // At the cap we need an older row to prove the whole window was visible.
+    if (pushes) requireProof(count > 0 && runs.length < MAX_PUSH_PAGES * 100);
+    if (page > totalPages) return runs;
+  }
+  throw Error("history read limit");
+}
+
+async function sources(get, now) {
+  const [ci, full] = await Promise.all([history(get, WORKFLOW_ID, now), history(get, FULL, now)]);
+  // Only ignore known unrelated events. Missing or malformed source
+  // identities must still reach source() and withhold approval.
+  const runs = [
+    ...ci,
+    ...full.filter(r => !(r.event === "workflow_dispatch" && typeof r.head_branch === "string" &&
+      r.head_branch.length > 0 && r.head_branch !== "main")),
+  ];
+  requireProof(new Set(runs.map(r => r.id)).size === runs.length);
+  for (const run of runs) {
+    source(run);
+    requireProof(run.head_commit?.id === run.head_sha && isSha(run.head_commit.tree_id));
+  }
+  return runs;
+}
+
+async function guardId(get) {
+  const workflow = await get(`actions/workflows/${GUARD}`);
+  requireProof(isId(workflow.id) && workflow.path === `.github/workflows/${GUARD}` && workflow.state === "active");
+  return workflow.id;
+}
+
+function producer(run, id) {
+  requireProof(identity(run, id, GUARD, "main", ["workflow_run", "schedule"]));
+  return { id: run.id, attempt: run.run_attempt, sha: run.head_sha, workflow: id, event: run.event };
+}
+
+async function assess(get, run) {
+  const kind = source(run);
+  const name = kind === "full" ? `${MAC_JOB} (full verification)` : MAC_JOB;
+  const path = `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`;
+  const page = await get(path);
+  requireProof(Array.isArray(page.jobs) && page.total_count === page.jobs.length && page.total_count <= 30);
+  const matches = page.jobs.filter(job => job.name === name);
+  const job = matches.length === 1 ? matches[0] : null;
+  const record = {
+    ...stamp(run), tree: run.head_commit.tree_id, job: job?.id ?? null,
+    jobConclusion: job?.conclusion ?? null, result: "fail",
+  };
+  if (!success(run) || !isId(job?.id) || job.head_sha !== run.head_sha ||
+      job.run_id !== run.id || job.run_attempt !== run.run_attempt || !success(job) ||
+      timestamp(job.completed_at) > timestamp(run.updated_at)) return record;
+  if (acquiredJob(page, run, run.run_attempt, name)) record.result = "full";
+  else if (kind === "main" && ["Run workspace tests", "Run workspace doctests"].every(step =>
+    job.steps?.filter(s => s.name === step && s.conclusion === "skipped").length === 1)) {
+    // A reused main job is recorded, never a new native proof.
+    record.result = "reused";
+  }
+  return record;
+}
+
+async function reconcile(get, context, now = Date.now()) {
+  const { id, attempt, sha, event, upstream } = context;
+  requireProof(isId(id) && isId(attempt) && isSha(sha));
+  const [workflow, self, runs] = await Promise.all([guardId(get), get(`actions/runs/${id}`), sources(get, now)]);
+  const owner = producer(self, workflow);
+  requireProof(owner.id === id && owner.attempt === attempt && owner.sha === sha && owner.event === event);
+  const selected = new Set();
+  if (event === "workflow_run") {
+    source(upstream);
+    const current = runs.find(r => r.id === upstream.id);
+    requireProof(upstream.status === "completed" && current && equal(stamp(current), stamp(upstream)));
+    selected.add(current);
+  }
+  // Recover missed deliveries and reruns even when no batch is waiting.
+  for (const kind of ["main", "batch", "full"]) {
+    const completed = runs.filter(r => source(r) === kind && r.status === "completed")
+      .sort((a, b) => timestamp(b.updated_at) - timestamp(a.updated_at));
+    if (completed.length) selected.add(completed[0]);
+    for (const run of completed) if (now - timestamp(run.updated_at) < 6 * HOUR) selected.add(run);
+  }
+  const trees = new Set(Array.from(selected, r => r.head_commit.tree_id));
+  for (const run of runs) if (trees.has(run.head_commit.tree_id) && run.status === "completed") selected.add(run);
+  requireProof(selected.size <= 72);
+  const records = [];
+  const queue = [...selected];
+  for (let i = 0; i < queue.length; i += 6) {
+    records.push(...await Promise.all(queue.slice(i, i + 6).map(run => assess(get, run))));
+  }
+  return { version: 1, repo: REPO_ID, producer: owner, auditedAt: now, records };
+}
+
+async function latestGuard(get, workflow, now, landing) {
+  const runs = await history(get, workflow, now);
+  for (const run of runs) producer(run, workflow);
+  const [latest, ...older] = runs;
+  // Never search backwards for a green artifact. Overlapping producers or a
+  // rerun of an older audit require a clean reconciliation.
+  requireProof(success(latest) && landing.includes(latest.head_sha) &&
+    now - timestamp(latest.created_at) < TTL && timestamp(latest.updated_at) <= now &&
+    older.every(run => run.status === "completed" && timestamp(run.updated_at) < timestamp(latest.created_at)));
+  return latest;
+}
+
+async function readAudit({ get, download }, run, now) {
+  const name = `mac-audit-${run.id}-${run.run_attempt}`;
+  const page = await get(`actions/runs/${run.id}/artifacts?name=${name}&per_page=2`);
+  requireProof(page.total_count === 1 && Array.isArray(page.artifacts) && page.artifacts.length === 1);
+  const [file] = page.artifacts;
+  const owner = file.workflow_run;
+  requireProof(isId(file.id) && file.name === name && file.expired === false &&
+    timestamp(file.expires_at) > now && isId(file.size_in_bytes) && file.size_in_bytes <= ZIP_LIMIT &&
+    owner.id === run.id && owner.head_sha === run.head_sha && owner.head_branch === "main" &&
+    owner.repository_id === REPO_ID && owner.head_repository_id === REPO_ID);
+  const zip = await download(file.id);
+  requireProof(zip.length === file.size_in_bytes &&
+    file.digest === `sha256:${createHash("sha256").update(zip).digest("hex")}`);
+  // Read one bounded JSON member in memory. Never extract paths or run downloaded code.
+  const raw = execFileSync("python3", ["-I", "-c", `
+import io, sys, zipfile
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
+    entry, = archive.infolist()
+    if entry.filename != 'mac-audit.json' or entry.file_size > 65536 or entry.compress_type not in (0, 8):
+        raise ValueError()
+    with archive.open(entry) as member:
+        sys.stdout.buffer.write(member.read(65537))
+`], { input: zip, timeout: 2000, maxBuffer: 65536, stdio: ["pipe", "pipe", "ignore"] });
+  const audit = JSON.parse(raw);
+  requireProof(Buffer.from(JSON.stringify(audit)).equals(raw) && audit.version === 1 && audit.repo === REPO_ID &&
+    equal(audit.producer, producer(run, run.workflow_id)) && Array.isArray(audit.records) && audit.records.length <= 72 &&
+    Number.isSafeInteger(audit.auditedAt) && timestamp(run.run_started_at) <= audit.auditedAt &&
+    audit.auditedAt < timestamp(file.created_at) + 1000 && timestamp(file.created_at) <= timestamp(run.updated_at) &&
+    audit.auditedAt <= now && now - audit.auditedAt < TTL);
+  requireProof(new Set(audit.records.map(r => r.id)).size === audit.records.length);
+  for (const record of audit.records) {
+    requireProof(isId(record.id) && isId(record.attempt) && isSha(record.sha) && isSha(record.tree) &&
+      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail"].includes(record.result) &&
+      (record.result === "fail" || isId(record.job)));
+  }
+  return audit;
+}
+
+async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now) {
+  try {
+    // A rerun of this consumer may itself be retrying a native failure.
+    requireProof(mainRun.run_attempt === 1);
+    const { get } = api;
+    const workflow = await guardId(get);
+    const [guard, initial] = await Promise.all([
+      latestGuard(get, workflow, clock(), landing), sources(get, clock()),
+    ]);
+    const audit = await readAudit(api, guard, clock());
+    const records = audit.records.filter(record => record.tree === tree);
+    const batch = records.filter(record => record.branch === BATCH);
+    requireProof(batch.length === 1 && batch[0].id === run.id && batch[0].attempt === run.run_attempt &&
+      batch[0].job === job.id && batch[0].result === "full");
+    // Include every same-tree source, including canaries and manual runs on a
+    // different commit. Only the current first main attempt may be outstanding.
+    function applicable(runs) {
+      const current = runs.find(r => r.id === mainRun.id);
+      requireProof(current?.status === "in_progress" && source(current) === "main" && current.run_attempt === 1 &&
+        current.head_sha === mainRun.head_sha && current.head_commit.tree_id === tree);
+      const matching = runs.filter(r => r !== current && r.head_commit.tree_id === tree);
+      requireProof(matching.length === records.length && matching.length <= 12 &&
+        matching.every(r => success(r) && timestamp(r.updated_at) <= audit.auditedAt));
+      return matching.sort((a, b) => a.id - b.id);
+    }
+    const before = applicable(initial);
+    const verified = await Promise.all(before.map(r => assess(get, r)));
+    requireProof(verified.every(r => r.result === "full") &&
+      equal(records.sort((a, b) => a.id - b.id), verified));
+    const [after, latest, direct] = await Promise.all([
+      sources(get, clock()).then(applicable), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
+    ]);
+    requireProof(equal(before.map(stamp), after.map(stamp)) && equal(stamp(guard), stamp(latest)) &&
+      equal(producer(direct, workflow), audit.producer) && equal(stamp(guard), stamp(direct)) &&
+      clock() - audit.auditedAt < TTL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function main(env) {
+  requireProof(env.GITHUB_REPOSITORY === REPO && env.GITHUB_REF === "refs/heads/main");
+  const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  requireProof(payload.repository?.id === REPO_ID && payload.repository.default_branch === "main");
+  const api = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(120_000));
+  const audit = await reconcile(api.get, {
+    id: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT), sha: env.GITHUB_SHA,
+    event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run,
+  });
+  writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" });
+}
+
+module.exports = { githubReads, reconcile, authorize, readAudit };
+if (require.main === module) main(process.env).catch(() => {
+  process.stderr.write("Unable to reconcile macOS receipts. Reuse withheld.\n");
+  process.exitCode = 1;
+});

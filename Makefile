@@ -319,7 +319,7 @@ ci-paths-test: ## Test CI path selection and conservative failure fallback
 
 .PHONY: ci-mac-rust-shadow-test
 ci-mac-rust-shadow-test: ## Test macOS Rust batch receipt observation
-	node --test scripts/ci-mac-rust-shadow.test.cjs
+	node --test scripts/ci-mac-rust-shadow.test.cjs scripts/ci-mac-guard.test.cjs
 
 .PHONY: rerun-no-runner-test
 rerun-no-runner-test: ## Test the macOS runner acquisition retry policy

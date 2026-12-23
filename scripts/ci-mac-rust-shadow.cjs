@@ -79,10 +79,11 @@ function readComposition(message) {
 
 // A signed GitHub squash and the merged PR record corroborate each other. Check the synthetic
 // prefixes too so a partial landing, unrelated squash or reordered member cannot stand in for the batch.
-async function landingStart(get, main, synthetic, actor, cutoff) {
+async function landingStart(get, main, synthetic, actor, cutoff, landing) {
   const composition = readComposition(synthetic.message);
   if (!composition) return null;
   const { base, members } = composition;
+  landing.push(base);
   let next = cutoff;
   for (let index = members.length - 1; index >= 0; index--) {
     const { number, sha } = members[index];
@@ -97,6 +98,7 @@ async function landingStart(get, main, synthetic, actor, cutoff) {
         pr.merged_by?.id !== actor || pr.base?.ref !== "main" || pr.base.repo?.id !== REPO_ID ||
         pr.head?.sha !== sha || pr.head.repo?.id !== REPO_ID ||
         !(committed <= merged && merged <= next)) return null;
+    landing.push(main.sha);
     next = committed;
     if (index === 0) return mainParent === base && syntheticParent === base ? next : null;
 
@@ -114,10 +116,10 @@ function sameRun(snapshot, run, attempt) {
     snapshot.actor?.id === run.actor.id && snapshot.run_attempt === attempt;
 }
 
-function acquiredJob(receipt, run, attempt) {
+function acquiredJob(receipt, run, attempt, name = MAC_JOB) {
   if (!Array.isArray(receipt?.jobs) || receipt.jobs.length > MAX_JOBS ||
       receipt.total_count !== receipt.jobs.length) return null;
-  const matches = receipt.jobs.filter(job => job?.name === MAC_JOB);
+  const matches = receipt.jobs.filter(job => job?.name === name);
   if (matches.length !== 1) return null;
   const [job] = matches;
   const started = time(job.started_at);
@@ -202,7 +204,8 @@ async function decideMacRustShadow(input) {
     if (!commitMatches(synthetic, run.head_sha) || synthetic.tree.sha !== checkoutTree) {
       return wouldRun("no-exact-batch");
     }
-    const firstSquash = await landingStart(get, main, synthetic, run.actor.id, cutoff);
+    const landing = [];
+    const firstSquash = await landingStart(get, main, synthetic, run.actor.id, cutoff, landing);
     if (!firstSquash) return wouldRun("landing-unproven");
 
     if (!success(run) || run.run_attempt > MAX_ATTEMPT || !(time(run.updated_at) < firstSquash)) {
@@ -237,6 +240,7 @@ async function decideMacRustShadow(input) {
     if ([exact.workflow_runs[0], latest].some(snapshot => !sameRun(snapshot, run, run.run_attempt) ||
         !success(snapshot) || snapshot.updated_at !== run.updated_at)) return wouldRun("landing-attempt-unproven");
 
+    input.onReceipt?.({ landing, mainRun, run, job, tree: checkoutTree });
     return {
       decision: "would-skip", runId: run.id, attempt: run.run_attempt, jobId: job.id,
       executionAttempt: execution, tree: checkoutTree,
@@ -260,37 +264,37 @@ async function observe() {
   const checkout = (object) => execFileSync("git", ["rev-parse", "--verify", object], {
     encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
   }).trim();
-  let result;
+  let result, evidence;
+  let approved = false;
   try {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    const deadline = performance.now() + 50_000;
     const signal = AbortSignal.timeout(20_000);
-    const get = async (path) => {
-      if (!env.GITHUB_TOKEN) throw Error("missing token");
-      const response = await fetch(`https://api.github.com/repos/${REPO}/${path}`, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        redirect: "error", signal,
-      });
-      if (!response.ok) throw Error("GitHub read failed");
-      return response.json();
-    };
+    const { githubReads, authorize } = require("./ci-mac-guard.cjs");
+    const api = githubReads(env.GITHUB_TOKEN, signal);
     result = await decideMacRustShadow({
       eventName: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF, repoId: event.repository?.id,
       regularPush: event.created === false && event.deleted === false && event.forced === false,
       runnerOs: env.RUNNER_OS, sha: env.GITHUB_SHA, after: event.after, before: event.before,
       checkoutSha: checkout("HEAD^{commit}"), checkoutTree: checkout("HEAD^{tree}"),
       runId: Number(env.GITHUB_RUN_ID), runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
-      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get,
+      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get: api.get,
+      onReceipt: value => { evidence = value; },
     });
+    // Give the two history snapshots the unused receipt time, reserving
+    // ten seconds of the one-minute step for process startup and reporting.
+    const remaining = Math.floor(deadline - performance.now());
+    if (evidence && remaining > 0) {
+      const guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
+      approved = await authorize(guard, evidence);
+    }
   } catch {
     result = wouldRun("evidence-unavailable");
   }
   const { line, summary } = formatShadowReport(result);
   process.stdout.write(`${line}\n`);
-  const reuse = result.decision === "would-skip" && env.GROOVIQ_MAC_RUST_RECEIPT_REUSE === "true" &&
+  if (evidence) process.stdout.write(`Mac Rust guard: ${approved ? "pass" : "unproven"}\n`);
+  const reuse = approved && result.decision === "would-skip" && env.GROOVIQ_MAC_RUST_RECEIPT_REUSE === "true" &&
     env.RECEIPT_REUSE_READY === "true";
   if (!env.GITHUB_STEP_SUMMARY && !reuse) return;
   // The runner creates both files. Never authorize reuse without its visible receipt.
@@ -306,5 +310,8 @@ async function observe() {
   }
 }
 
+module.exports = {
+  decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS,
+  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
+};
 if (require.main === module) void observe();
-module.exports = { decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS };
