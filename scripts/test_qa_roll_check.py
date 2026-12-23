@@ -116,7 +116,9 @@ with socket.socket(socket.AF_UNIX) as server:
 
     def reply(data):
         conn.sendall(data)
-        print("socket: reply sent", time.monotonic(), file=sys.stderr, flush=True)
+        sent = time.monotonic()
+        print(sent, flush=True)
+        print("socket: reply sent", sent, file=sys.stderr, flush=True)
 
     while True:
         conn, _ = server.accept()
@@ -229,7 +231,18 @@ with socket.socket(socket.AF_UNIX) as server:
                      {"windowMs": 4326, "delivered": 0, "intervalsMs": []},
                      "seed": seed, "reason": "No roll WebGL2 draws", "phases": {}}
             reply(json.dumps({"result": json.dumps({"ok": True, "value": state})}).encode())
+
+if mode == "owner-slow-exit":
+    # The reply and EOF reach the client before interpreter teardown.
+    time.sleep(0.30)
 """
+
+
+def owner_details(report):
+    refresh = report.get("refreshRate", {})
+    return {"stage": refresh.get("stage"), "reason": refresh.get("reason"),
+            "error": report.get("error"), "firstShutdown": refresh.get("firstShutdown"),
+            "cleanup": report["cleanup"]}
 
 
 class RunnerTests(unittest.TestCase):
@@ -268,7 +281,8 @@ class RunnerTests(unittest.TestCase):
             with peer_log.open("a") as log:
                 child = subprocess.Popen(
                     [sys.executable, "-c", FAKE, str(home), mode, str(self.trace), json.dumps(measurement)],
-                    start_new_session=True, stdout=subprocess.PIPE, stderr=log,
+                    # Do not prefetch the reply timestamp when reading the accept timestamp.
+                    start_new_session=True, stdout=subprocess.PIPE, stderr=log, bufsize=0,
                 )
             ready = child.stdout
             self.addCleanup(finish_fake, child)
@@ -283,56 +297,39 @@ class RunnerTests(unittest.TestCase):
             if str(args[0]).startswith("Turn on View"):
                 self.trace.with_suffix(".json.prompt").touch()
 
-        # Pause only the runner's simulated budgets during driver startup.
+        # Count socket work, but not driver startup or teardown, in the simulated budgets.
         # The real clock still bounds startup and every reply, including shutdown.
-        startup_seconds = 0.0
-        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - startup_seconds,
+        driver_overhead = 0.0
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - driver_overhead,
                                 sleep=time.sleep, clock_gettime_ns=time.clock_gettime_ns,
                                 CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
 
-        def shutdown_reply(client, timeout):
-            # The CLI prints one JSON line. Its interpreter may take longer to exit.
-            deadline = time.monotonic() + timeout
-            line = bytearray()
-            while not line.endswith(b"\n"):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([client.stdout], [], [], remaining)[0]:
-                    raise subprocess.TimeoutExpired(client.args, timeout)
-                chunk = os.read(client.stdout.fileno(), 4096)
-                if not chunk:
-                    break
-                line.extend(chunk)
-            stdout, stderr = client.communicate(timeout=5)
-            return line.decode() + stdout, stderr
-
         def run_driver(cmd, *, timeout, **kwargs):
-            nonlocal startup_seconds
-            shutdown = "--shutdown" in cmd
-            if shutdown:
-                cmd = [cmd[0], "-u", *cmd[1:]]
-            # Each accept sends one timestamp. Relaunch supplies a fresh pipe.
+            nonlocal driver_overhead
+            # The fake stamps accept and reply before closing the connection.
             started = time.monotonic()
             with subprocess.Popen(cmd, env=kwargs["env"], text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
                 try:
                     while True:
                         exited = client.poll() is not None
-                        remaining = started + 5 - time.monotonic()
+                        remaining = started + 20 - time.monotonic()
                         # A fast client may already have exited with its timestamp still in the pipe.
                         wait = 0 if exited else min(0.05, max(0, remaining))
                         if select.select([ready], [], [], wait)[0]:
                             stamp = ready.readline()
                             if stamp:
-                                startup_seconds += float(stamp) - started
+                                driver_overhead += float(stamp) - started
                             break
                         if exited:
                             break
                         if remaining <= 0:
                             raise TimeoutError("Driver did not reach the fake app")
-                    if shutdown:
-                        stdout, stderr = shutdown_reply(client, timeout)
-                    else:
-                        stdout, stderr = client.communicate(timeout=timeout)
+                    stdout, stderr = client.communicate(timeout=timeout)
+                    if select.select([ready], [], [], 0)[0]:
+                        sent = ready.readline()
+                        if sent:
+                            driver_overhead += time.monotonic() - float(sent)
                     if stderr:
                         driver_errors.append(stderr)
                     return subprocess.CompletedProcess(cmd, client.returncode, stdout, stderr)
@@ -340,10 +337,12 @@ class RunnerTests(unittest.TestCase):
                     if client.poll() is None:
                         client.kill()
 
+        # Only the failure cases need short deadlines. Clean shutdown waits for both Python processes.
+        grace = {"no-ack": 0.15, "hang": 1, "owner-live-shutdown": 1}.get(mode, 3)
         with (patch.object(qa, "print", side_effect=owner_prompt, create=True),
               patch.object(qa, "time", clock), patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
-                            timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
+                            timeout=timeout, shutdown_grace=grace, owner=owner, owner_wait=owner_wait)
         if prompt_started is not None:
             self.owner_elapsed = clock.monotonic() - prompt_started
         peer = peer_log.read_text()
@@ -391,7 +390,7 @@ if Path(str(trace) + ".prompt").exists() and not Path(str(trace) + ".measure").e
 '''):
             result, report = self.run_fake("owner-capped-on", timeout=3, owner=True,
                                            measurement=foreground_workload())
-        self.assertEqual(result, 2, report.get("error"))
+        self.assertEqual(result, 2, owner_details(report))
         samples = report["refreshRate"]["samples"]
         self.assertEqual(samples["ownerOn"]["status"], "unqualified")
         self.assertTrue(samples["ownerOn"]["after"]["checked"])
@@ -404,7 +403,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     time.sleep(0.35)
 '''):
             result, report = self.run_fake("owner-on", owner=True, measurement=foreground_workload())
-        self.assertEqual(result, 0, report["refreshRate"].get("reason"))
+        self.assertEqual(result, 0, owner_details(report))
         self.assertEqual(report["refreshRate"]["samples"]["startupOn"]["status"], "pass")
         self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
         self.assert_clean()
@@ -414,18 +413,39 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
             for mode in ("blocked", "owner-on"):
                 with self.subTest(mode=mode):
                     result, report = self.run_fake(mode, owner=mode == "owner-on")
-                    self.assertEqual(result, 2, report["cleanup"])
+                    self.assertEqual(result, 2, owner_details(report))
                     if mode == "owner-on":
                         self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
                         self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
                     self.assertTrue(report["cleanup"]["shutdownRequested"])
                     self.assert_clean()
 
-    def test_shutdown_reply_can_precede_slow_driver_exit(self):
-        with self.delayed_driver(after_reply="if '--shutdown' in sys.argv:\n    time.sleep(0.35)"):
+    def test_slow_driver_exit_preserves_the_owner_prompt_window(self):
+        # Three completed display reads plus the half-second poll would exhaust owner_wait.
+        with self.delayed_driver(after_reply="""
+if "--roll" in sys.argv and not (Path(__file__).parent / "child.json.prompt").exists():
+    sys.stdout.flush()
+    time.sleep(0.55)
+"""):
             result, report = self.run_fake("owner-on", owner=True, measurement=foreground_workload())
-        self.assertEqual(result, 0, (report.get("error"), report["cleanup"],
-                                     report["refreshRate"].get("firstShutdown")))
+        self.assertEqual(result, 0, owner_details(report))
+        self.assert_clean()
+
+    def test_shutdown_reply_can_precede_slow_driver_exit(self):
+        with self.delayed_driver(after_reply="""
+if "--shutdown" in sys.argv:
+    sys.stdout.flush()
+    time.sleep(0.35)
+"""):
+            result, report = self.run_fake("owner-on", owner=True, measurement=foreground_workload())
+        self.assertEqual(result, 0, owner_details(report))
+        self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
+        self.assertTrue(report["cleanup"]["shutdownRequested"])
+        self.assert_clean()
+
+    def test_shutdown_reply_can_precede_slow_app_exit(self):
+        result, report = self.run_fake("owner-slow-exit", owner=True, measurement=foreground_workload())
+        self.assertEqual(result, 0, owner_details(report))
         self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
         self.assertTrue(report["cleanup"]["shutdownRequested"])
         self.assert_clean()
@@ -621,7 +641,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
 
     def test_cadence_can_pass_when_the_roll_does_not_deliver_frames(self):
         result, report = self.run_fake("owner-on", owner=True)
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 2, owner_details(report))
         self.assertEqual(report["refreshRate"]["status"], "pass")
         self.assertFalse(report["physicalRefreshQualified"])
         self.assertTrue(json.loads(self.trace.with_suffix(".json.measure").read_text())["owner"])
@@ -629,37 +649,38 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
 
     def test_owner_rejects_early_toggle_before_prompt(self):
         result, report = self.run_fake("owner-early", owner=True)
-        self.assertEqual(result, 2)
-        self.assertIn("before", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("before", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
         self.assert_clean()
 
     def test_apply_requested_before_prompt_cannot_count_if_it_completes_afterward(self):
         result, report = self.run_fake("owner-before-prompt", timeout=5, owner=True, owner_wait=2)
-        self.assertEqual(result, 2)
-        self.assertIn("before the prompt", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("before the prompt", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
         self.assert_clean()
 
     def test_requires_fresh_owner_apply(self):
         result, report = self.run_fake("owner-stale", owner=True)
-        self.assertEqual(result, 2)
-        self.assertIn("fresh", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("fresh", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
         self.assert_clean()
 
     def test_extra_apply_events_cannot_replace_the_single_owner_transition(self):
         result, report = self.run_fake("owner-extra-apply", timeout=5, owner=True, owner_wait=2)
-        self.assertEqual(result, 2)
-        self.assertIn("Unexpected menu refresh apply event", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("Unexpected menu refresh apply event", report["refreshRate"].get("reason", ""),
+                      owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
         self.assert_clean()
 
     def test_unsupported_display_uses_only_the_owner_prompt_window(self):
         owner_wait = 2
         result, report = self.run_fake("owner-60hz-display", timeout=30, owner=True, owner_wait=owner_wait)
-        self.assertEqual(result, 2, report)
-        self.assertIn("No stable", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("No stable", report["refreshRate"].get("reason", ""), owner_details(report))
         # Allow one display poll plus cleanup on the simulated clock.
         self.assertGreaterEqual(self.owner_elapsed, owner_wait - 0.1)
         self.assertLess(self.owner_elapsed, owner_wait + 1)
@@ -674,23 +695,22 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
                              ("owner-unstable-baseline", "No stable")):
             with self.subTest(mode=mode):
                 result, report = self.run_fake(mode, owner=True)
-                self.assertEqual(result, 2, report)
-                self.assertIn(reason, report["refreshRate"].get("reason", ""))
+                self.assertEqual(result, 2, owner_details(report))
+                self.assertIn(reason, report["refreshRate"].get("reason", ""), owner_details(report))
                 self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
                 self.assert_clean()
                 self.report.unlink()
 
     def test_warns_when_webkit_feature_is_unavailable(self):
         result, report = self.run_fake("owner-unavailable", owner=True)
-        self.assertEqual(result, 2)
-        self.assertIn("fake WebKit", report["refreshRate"].get("reason", ""))
+        self.assertEqual(result, 2, owner_details(report))
+        self.assertIn("fake WebKit", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assert_clean()
 
     def test_successful_owner_run_measures_every_cadence_and_preserves_roll_budget(self):
         result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
                                        measurement=foreground_workload())
-        self.assertEqual(result, 0, (report.get("error"), report["cleanup"],
-                                     report["refreshRate"].get("firstShutdown")))
+        self.assertEqual(result, 0, owner_details(report))
         self.assertEqual(report["frameBudget"]["status"], "pass")
         self.assertEqual(report["refreshRate"]["status"], "pass")
         stages = report["refreshRate"]["samples"]
@@ -702,7 +722,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     def test_owner_on_cadence_failure_still_measures_roll_and_startup(self):
         result, report = self.run_fake("owner-capped-on", timeout=8, owner=True, owner_wait=2,
                                        measurement=foreground_workload())
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 2, owner_details(report))
         self.assertEqual(report["rollStatus"], "measured")
         self.assertEqual(report["frameBudget"]["status"], "pass")
         self.assertEqual(report["refreshRate"]["status"], "unqualified")
@@ -715,7 +735,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     def test_window_epoch_change_during_roll_rejects_only_the_roll_budget(self):
         result, report = self.run_fake("owner-workload-epoch", timeout=8, owner=True, owner_wait=2,
                                        measurement=foreground_workload())
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 2, owner_details(report))
         self.assertEqual(report["rollStatus"], "unqualified")
         self.assertFalse(report["physicalRefreshQualified"])
         self.assertIn("window moved", report["frameBudget"]["reason"])
@@ -738,7 +758,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
                 with patch.object(qa.PrivateEndpoint, "call", interrupted):
                     result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
                                                    measurement=foreground_workload())
-                self.assertEqual(result, 1)
+                self.assertEqual(result, 1, owner_details(report))
                 self.assertEqual(report["status"], "failed")
                 self.assertIn(reason, report["error"])
                 self.assertEqual(report["rollStatus"], "unqualified")
@@ -755,12 +775,12 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
             with self.subTest(mode=mode):
                 result, report = self.run_fake(mode, timeout=13, owner=True, owner_wait=2,
                                                measurement=foreground_workload())
-                self.assertEqual(result, 2)
+                self.assertEqual(result, 2, owner_details(report))
                 self.assertEqual(report["frameBudget"]["status"], "pass")
                 self.assertNotIn("reason", report["frameBudget"])
                 self.assertTrue(report["physicalRefreshQualified"])
                 self.assertEqual(report["evidence"]["phases"]["move"]["commit"]["changed"], 1000)
-                self.assertIn(reason, report["refreshRate"].get("reason", ""))
+                self.assertIn(reason, report["refreshRate"].get("reason", ""), owner_details(report))
                 self.assert_clean()
                 self.report.unlink()
 
@@ -772,9 +792,9 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
             with self.subTest(mode=mode):
                 result, report = self.run_fake(mode, timeout=13, owner=True, owner_wait=2,
                                                measurement=foreground_workload())
-                self.assertEqual(result, 2)
+                self.assertEqual(result, 2, owner_details(report))
                 self.assertEqual(report["refreshRate"]["status"], "unqualified")
-                self.assertIn(reason, report["refreshRate"].get("reason", ""))
+                self.assertIn(reason, report["refreshRate"].get("reason", ""), owner_details(report))
                 self.assertNotIn("startupOn", report["refreshRate"]["samples"])
                 self.assertEqual(report["frameBudget"]["status"], "pass")
                 self.assert_clean()
@@ -784,9 +804,9 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         with patch.object(qa, "stop", return_value=stuck):
             result, report = self.run_fake("owner-live-shutdown", timeout=8, owner=True, owner_wait=2,
                                            measurement=foreground_workload())
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 1, owner_details(report))
         self.assertEqual(report["frameBudget"]["status"], "pass")
-        self.assertIn("shutdown", report["refreshRate"].get("reason", ""))
+        self.assertIn("shutdown", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
         home = Path(report["cleanup"]["retainedHome"])
         self.assertTrue(home.is_dir())
@@ -795,9 +815,9 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     def test_unclean_first_exit_with_shutdown_acknowledged_prevents_relaunch(self):
         result, report = self.run_fake("owner-unclean-first-exit", timeout=8, owner=True, owner_wait=2,
                                        measurement=foreground_workload())
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 2, owner_details(report))
         refresh = report["refreshRate"]
-        self.assertIn("clean shutdown", refresh.get("reason", ""))
+        self.assertIn("clean shutdown", refresh.get("reason", ""), owner_details(report))
         first = refresh["firstShutdown"]
         self.assertTrue(first["exited"])
         self.assertTrue(first["shutdownRequested"])
@@ -817,12 +837,12 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         with patch.object(qa, "stop", side_effect=exit_without_ack):
             result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
                                            measurement=foreground_workload())
-        self.assertEqual(result, 2)
+        self.assertEqual(result, 2, owner_details(report))
         first = report["refreshRate"]["firstShutdown"]
         self.assertTrue(first["exited"])
         self.assertTrue(first["endpointRetired"])
         self.assertNotIn("error", first)
-        self.assertIn("clean shutdown", report["refreshRate"].get("reason", ""))
+        self.assertIn("clean shutdown", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
         self.assert_clean()
 
@@ -844,7 +864,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         with patch.object(qa, "stop", side_effect=replace_home):
             result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
                                            measurement=foreground_workload())
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 1, owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.relaunch").exists())
         self.assertIn("Private QA home was replaced", report.get("error", ""))
         home = Path(json.loads(self.trace.read_text())["home"])
@@ -853,7 +873,7 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
 
     def test_owner_requires_the_apps_null_audio_log(self):
         result, report = self.run_fake("owner-no-silence", owner=True)
-        self.assertEqual(result, 1)
+        self.assertEqual(result, 1, owner_details(report))
         self.assertIn("null audio", report["error"])
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
         self.assert_clean()
