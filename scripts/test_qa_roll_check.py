@@ -110,6 +110,10 @@ def read_request(conn):
 
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(str(sock))
+    if mode == "unsafe-mode":
+        sock.chmod(0o755)
+        print("bound", flush=True)
+        signal.pause()
     if mode == "slow-chmod":
         sock.chmod(0o755)
         time.sleep(0.2)
@@ -290,6 +294,10 @@ class RunnerTests(unittest.TestCase):
                 )
             ready = child.stdout
             self.addCleanup(finish_fake, child)
+            if mode == "unsafe-mode":
+                # Ensure even a slow launch reaches the unsafe socket before the first poll.
+                self.assertTrue(select.select([ready], [], [], 20)[0])
+                self.assertEqual(ready.readline(), b"bound\n")
             return child
 
         prompt_started = None
@@ -342,7 +350,7 @@ class RunnerTests(unittest.TestCase):
                         client.kill()
 
         # Only the failure cases need short deadlines. Clean shutdown waits for both Python processes.
-        grace = {"no-ack": 0.15, "unsafe": 0.15, "hang": 1}.get(mode, 3)
+        grace = {"no-ack": 0.15, "unsafe": 0.15, "unsafe-mode": 0.15, "hang": 1}.get(mode, 3)
         with (patch.object(qa, "print", side_effect=owner_prompt, create=True),
               patch.object(qa, "time", clock), patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
@@ -440,6 +448,86 @@ if "--shutdown" in sys.argv:
         self.assertEqual(result, 0, owner_details(report))
         self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
         self.assertTrue(report["cleanup"]["shutdownRequested"])
+        self.assert_clean()
+
+    def test_driver_timeout_includes_owner_wait_and_shrinks_with_remaining_time(self):
+        for prepare in (False, True):
+            with self.subTest(prepare=prepare):
+                self.report.unlink(missing_ok=True)
+                elapsed = 0
+                budgets = []
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                def driver(cmd, *, timeout, **kwargs):
+                    budgets.append((elapsed, timeout))
+                    if len(budgets) == 1:
+                        advance(5)
+                        return subprocess.CompletedProcess(cmd, 0, '{"ok":true,"value":{"state":"running"}}')
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+
+                clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+                with (patch.object(qa, "time", clock), redirect_stderr(StringIO()),
+                      patch.object(qa.PrivateEndpoint, "available", return_value=True),
+                      patch.object(qa.subprocess, "run", driver),
+                      patch.object(qa, "stop", return_value={"exited": True})):
+                    qa.run(self.report, {}, lambda home: SimpleNamespace(poll=lambda: None), temp_root=self.root,
+                           timeout=4, owner=True, owner_wait=5, prepare=(lambda: advance(30)) if prepare else None)
+                self.assertTrue(budgets)
+                start, initial = budgets[0]
+                self.assertEqual(initial, 9)
+                self.assertEqual(len(budgets), 2)
+                now, remaining = budgets[1]
+                self.assertAlmostEqual(remaining, 9 - (now - start))
+                self.assertIn("Driver timed out during webview-ready", json.loads(self.report.read_text())["error"])
+
+    def test_owner_allows_pending_cadence_and_restore_polls(self):
+        call = qa.PrivateEndpoint.call
+        delayed = []
+
+        def advance_next_poll(seconds):
+            # Skip only the pending poll's sleep. Keep real process and socket timeouts.
+            now, sleep = qa.time.monotonic, qa.time.sleep
+
+            def advance(_):
+                qa.time.sleep = sleep
+                qa.time.monotonic = lambda: now() + seconds
+
+            qa.time.sleep = advance
+
+        def pending_once(endpoint, budget, *, script=None, roll=None):
+            reply = call(endpoint, budget, script=script, roll=roll)
+            if script and "intervalsMs" in reply and not delayed:
+                delayed.append("cadence")
+                advance_next_poll(5)
+                return {"state": "running"}
+            if (roll == {"action": "state"} and "restore" not in delayed
+                    and (reply["apply"] or {}).get("outcome") == "off"):
+                delayed.append("restore")
+                advance_next_poll(4)
+                return {**reply, "apply": None}
+            return reply
+
+        with patch.object(qa.PrivateEndpoint, "call", pending_once):
+            result, report = self.run_fake("owner-on", owner=True, owner_wait=10, timeout=20,
+                                           measurement=foreground_workload())
+        self.assertEqual(result, 0, owner_details(report))
+        self.assertEqual(delayed, ["cadence", "restore"])
+        self.assertGreaterEqual(self.owner_elapsed, 9)
+        self.assertEqual(report["refreshRate"]["samples"]["restoredOff"]["status"], "pass")
+        self.assert_clean()
+
+    def test_hidden_cleanup_rejects_a_socket_that_never_became_private(self):
+        result, report = self.run_fake("unsafe-mode", timeout=0.1)
+        self.assertEqual(result, 1)
+        self.assertIn("Unsafe private QA home or socket", report["error"])
+        cleanup = report["cleanup"]
+        self.assertIn("Unsafe private QA home or socket", cleanup["error"])
+        self.assertNotIn("shutdownRequested", cleanup)
+        self.assertTrue(cleanup["exited"])
+        self.assertTrue(cleanup["homeRemoved"])
         self.assert_clean()
 
     def test_timeout_keeps_last_stage_and_shuts_down(self):
