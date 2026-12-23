@@ -1,7 +1,8 @@
 import { openSync, closeSync, readSync, fstatSync, constants, lstatSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve, sep, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const projects = ['webkit', 'chromium'];
+export const ciTotals = Object.freeze({ webkit: 3, chromium: 2 });
+const projects = Object.keys(ciTotals);
 const limit = 16 * 1024 * 1024;
 function requireThat(ok, message) { if (!ok) throw new Error(message); }
 function rejectSymlinks(path, message) {
@@ -95,6 +96,24 @@ export function validate(receipts, meta, dependency) {
     requireThat(seen.size === expected.size, `missing cases in ${project} (got ${seen.size} of ${expected.size})`);
   }
 }
+// Pin the expected matrix independently of the totals declared by the receipts.
+export function ciArtifacts(prefix, { run, attempt }) {
+  return projects.flatMap(project => Array.from({ length: ciTotals[project] }, (_, offset) => {
+    const index = offset + 1, total = ciTotals[project];
+    return { project, index, total, name: `${prefix}-${project}-${index}-of-${total}-${run}-${attempt}` };
+  }));
+}
+export function checkArtifactNames(root, artifacts) {
+  rejectSymlinks(resolve(root), 'symlink in accounting path');
+  const expected = new Set(artifacts.map(a => a.name));
+  for (const name of readdirSync(root)) requireThat(expected.has(name), `unexpected shard artifact: ${name}`);
+}
+export function readCiReceipt(root, path, { project, index, total }) {
+  const receipt = readJSON(root, path);
+  requireThat(receipt?.project === project && receipt.shard?.index === index && receipt.shard?.total === total,
+    `receipt does not match its browser and shard path: ${path}`);
+  return receipt;
+}
 function readReceipts(root) {
   const base = resolve(root);
   rejectSymlinks(base, 'symlink in accounting path');
@@ -138,8 +157,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const data = JSON.stringify(r);
     requireThat(Buffer.byteLength(data) <= limit, 'receipt too large');
     writeFileSync(resolve(root, 'receipt.json'), data, { flag: 'wx' });
-  } else if (mode === 'aggregate') {
-    validate(readReceipts(root), metadata(), process.env.BROWSER_RESULT);
+  } else if (mode === 'aggregate-ci' || mode === 'aggregate') {
+    const meta = metadata();
+    let receipts;
+    if (mode === 'aggregate-ci') {
+      const artifacts = ciArtifacts('e2e-accounting', meta);
+      checkArtifactNames(root, artifacts);
+      receipts = artifacts.map(a => readCiReceipt(root, `${a.name}/receipt.json`, a));
+    } else {
+      receipts = readReceipts(root);
+    }
+    validate(receipts, meta, process.env.BROWSER_RESULT);
     console.log('Both browser projects have complete successful coverage.');
-  } else throw new Error('expected receipt or aggregate');
+  } else throw new Error('expected receipt, aggregate or aggregate-ci');
 }

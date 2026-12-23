@@ -1,15 +1,8 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readJSON, validate } from '../e2e-browser-results.mjs';
+import { checkArtifactNames, ciArtifacts, ciTotals, readCiReceipt, validate } from '../e2e-browser-results.mjs';
 import { cases } from './run.mjs';
-
-const browsers = ['webkit', 'chromium'];
-const shards = [1, 2];
-
-export function receiptPath(browser, shard, { run, attempt }, repetition) {
-  return `ci-sharded-${browser}-${shard}-of-2-${run}-${attempt}/${repetition}/receipt.json`;
-}
 
 // Diagnostics run even when the matrix or shared validator fails.
 function summarize(receipt, row, label, errors) {
@@ -47,18 +40,22 @@ export function aggregate(root, meta, repeats, dependency) {
   const errors = [];
   if (dependency !== 'success') errors.push(`Browser matrix outcome: ${dependency || 'missing'}`);
 
+  const artifacts = ciArtifacts('ci-sharded', meta);
+  try {
+    checkArtifactNames(root, artifacts);
+  } catch (error) {
+    errors.push(error.message);
+  }
+
   for (let repetition = 1; repetition <= repeats; repetition++) {
     const receipts = [];
-    for (const browser of browsers) {
+    for (const browser of Object.keys(ciTotals)) {
       const row = { repetition, browser, cases: 0, passed: 0, skipped: 0, failed: 0 };
       rows.push(row);
-      for (const shard of shards) {
-        const label = `Repetition ${repetition}, ${browser} shard ${shard}/2`;
+      for (const artifact of artifacts.filter(a => a.project === browser)) {
+        const label = `Repetition ${repetition}, ${browser} shard ${artifact.index}/${artifact.total}`;
         try {
-          const receipt = readJSON(root, receiptPath(browser, shard, meta, repetition));
-          if (receipt?.project !== browser || receipt.shard?.index !== shard || receipt.shard?.total !== 2) {
-            throw Error('receipt does not match its browser and shard path');
-          }
+          const receipt = readCiReceipt(root, `${artifact.name}/${repetition}/receipt.json`, artifact);
           receipts.push(receipt);
           summarize(receipt, row, label, errors);
         } catch (error) {
