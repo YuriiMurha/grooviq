@@ -163,22 +163,33 @@ function accountingDir(t) {
   return root;
 }
 
-for (const sharded of [false, true]) {
-  test(`receipt and aggregate CLI accept ${sharded ? 'downloaded shards' : 'legacy browser directories'}`, t => {
-    const root = accountingDir(t);
-    for (const { project, shard, inventory, report: results } of sharded ? shardedFixture() : fixture()) {
-      const dir = shard ? join(root, project, `${shard.index}-of-${shard.total}`) : join(root, project);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'inventory.json'), JSON.stringify(inventory));
-      writeFileSync(join(dir, 'report.json'), JSON.stringify(results));
-      const result = cli('receipt', dir, project, ...(shard ? [shard.index, shard.total].map(String) : []));
-      assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(readJSON(dir, 'receipt.json').shard, shard ?? { index: 1, total: 1 });
-    }
-    const result = cli('aggregate', root);
-    assert.equal(result.status, 0, result.stderr);
-  });
+const matrix = { webkit: 3, chromium: 2 };
+function artifactDir(root, { project, shard: { index, total } }) {
+  return join(root, `e2e-accounting-${project}-${index}-of-${total}-${meta.run}-${meta.attempt}`);
 }
+
+test('aggregate-ci accepts the five receipts written by the receipt CLI', t => {
+  const root = accountingDir(t);
+  for (const receipt of shardedFixture(matrix)) {
+    const { project, shard, inventory, report } = receipt;
+    const dir = artifactDir(root, receipt);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'inventory.json'), JSON.stringify(inventory));
+    writeFileSync(join(dir, 'report.json'), JSON.stringify(report));
+    const result = cli('receipt', dir, project, String(shard.index), String(shard.total));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readJSON(dir, 'receipt.json').shard, shard);
+  }
+  const result = cli('aggregate-ci', root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('receipt CLI defaults to one shard without explicit shard arguments', t => {
+  const root = accountingDir(t);
+  const result = cli('receipt', root, 'webkit');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readJSON(root, 'receipt.json').shard, { index: 1, total: 1 });
+});
 
 test('receipt CLI rejects incomplete or invalid shard arguments', t => {
   const root = accountingDir(t);
@@ -189,38 +200,24 @@ test('receipt CLI rejects incomplete or invalid shard arguments', t => {
   }
 });
 
-test('aggregate refuses a symlink at a downloaded shard directory', t => {
+test('aggregate-ci refuses a symlink at a downloaded shard directory', t => {
   const root = accountingDir(t);
   const target = accountingDir(t);
-  writeFileSync(join(target, 'receipt.json'), JSON.stringify(shardedFixture()[0]));
-  mkdirSync(join(root, 'webkit'));
-  symlinkSync(target, join(root, 'webkit', '1-of-2'), 'dir');
-  const result = cli('aggregate', root);
+  const first = shardedFixture(matrix)[0];
+  writeFileSync(join(target, 'receipt.json'), JSON.stringify(first));
+  symlinkSync(target, artifactDir(root, first), 'dir');
+  const result = cli('aggregate-ci', root);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /symlink/);
 });
 
-test('aggregate rejects a shard receipt downloaded into a mismatched directory', t => {
-  const root = accountingDir(t);
-  for (const r of shardedFixture()) {
-    const index = r.project === 'webkit' ? 3 - r.shard.index : r.shard.index;
-    const dir = join(root, r.project, `${index}-of-2`);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'receipt.json'), JSON.stringify(r));
-  }
-  const result = cli('aggregate', root);
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /receipt does not match.*webkit\/1-of-2/);
-});
-
-function downloaded(t, change = () => {}, totals = { webkit: 3, chromium: 2 }) {
+function downloaded(t, change = () => {}, totals = matrix) {
   const root = accountingDir(t);
   const receipts = shardedFixture(totals);
   const paths = structuredClone(receipts);
   change(receipts);
   for (const [position, receipt] of receipts.entries()) {
-    const { project, shard: { index, total } } = paths[position] ?? receipt;
-    const dir = join(root, `e2e-accounting-${project}-${index}-of-${total}-123-1`);
+    const dir = artifactDir(root, paths[position] ?? receipt);
     mkdirSync(dir);
     writeFileSync(join(dir, 'receipt.json'), JSON.stringify(receipt));
   }
@@ -234,6 +231,7 @@ test('CI requires three WebKit and two Chromium shards with complete coverage', 
 
 for (const [name, change, error] of [
   ['missing shard', x => x.pop(), /missing|ENOENT/],
+  ['swapped shard directories', x => { [x[0], x[1]] = [x[1], x[0]]; }, /does not match/],
   ['duplicate index', x => { x[2].shard.index = 2; }, /does not match/],
   ['extra shard', x => x.push({ ...x[4], shard: { index: 3, total: 3 } }), /unexpected/],
   ['wrong total', x => { x[1].shard.total = 2; }, /does not match/],

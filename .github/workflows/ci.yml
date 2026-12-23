@@ -271,7 +271,8 @@ jobs:
       - name: CI path selection tests
         run: node --test ../../scripts/ci-paths.test.cjs
       - name: E2e browser accounting safety tests
-        run: node --test ../../scripts/e2e-browser-results.test.mjs
+        working-directory: .
+        run: make e2e-browser-results-test
       - name: E2e diagnostic safety tests
         run: node --test ../../scripts/e2e-diagnostics.test.mjs
       - name: Runner acquisition retry tests
