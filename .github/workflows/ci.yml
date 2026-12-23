@@ -289,10 +289,14 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix:
-        browser: [webkit, chromium]
-        shard: [1, 2]
+        include:
+          - { browser: webkit, shard: 1, total: 3 }
+          - { browser: webkit, shard: 2, total: 3 }
+          - { browser: webkit, shard: 3, total: 3 }
+          - { browser: chromium, shard: 1, total: 2 }
+          - { browser: chromium, shard: 2, total: 2 }
     runs-on: ubuntu-latest
     # Minutes per shard: 4 setup + 9 suite + 3 diagnostics + 1 container.
     timeout-minutes: 17
@@ -319,7 +323,7 @@ jobs:
         run: |
           mkdir browser-accounting
           npm run --silent e2e -- --list --project=webkit --project=chromium --reporter=json > browser-accounting/inventory.json
-          npm run e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/2 --workers=2
+          npm run e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.total }} --workers=2
       - name: Record external step outcome
         if: always()
         timeout-minutes: 1
@@ -327,13 +331,13 @@ jobs:
           SUITE_OUTCOME: ${{ steps.suite.outcome }}
         run: |
           mkdir -p browser-accounting
-          node ../../scripts/e2e-browser-results.mjs receipt browser-accounting ${{ matrix.browser }} ${{ matrix.shard }} 2
+          node ../../scripts/e2e-browser-results.mjs receipt browser-accounting ${{ matrix.browser }} ${{ matrix.shard }} ${{ matrix.total }}
       - name: Upload browser accounting
         if: always()
         timeout-minutes: 1
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-accounting-${{ matrix.browser }}-${{ matrix.shard }}-of-2-${{ github.run_id }}-${{ github.run_attempt }}
+          name: e2e-accounting-${{ matrix.browser }}-${{ matrix.shard }}-of-${{ matrix.total }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: app/ui/browser-accounting/receipt.json
           if-no-files-found: error
           retention-days: 7
@@ -342,13 +346,13 @@ jobs:
         timeout-minutes: 1
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-results-${{ matrix.browser }}-${{ matrix.shard }}-of-2-${{ github.run_id }}-${{ github.run_attempt }}
+          name: e2e-results-${{ matrix.browser }}-${{ matrix.shard }}-of-${{ matrix.total }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             app/ui/e2e-results
             app/ui/playwright-report/diagnostics-*
           retention-days: 7
 
-  # Eight workers across four hosts, plus setup and aggregation cost.
+  # Ten workers across five hosts, plus setup and aggregation cost.
   # A runner hard kill can prevent artifact delivery; absence must fail this gate.
   e2e:
     if: ${{ always() && !(needs.changes.outputs.e2e == 'false' && needs.e2e-browser.result == 'skipped') }}
@@ -362,42 +366,23 @@ jobs:
         timeout-minutes: 1
         with:
           node-version: 24
+      # Keep each artifact in its own directory so the gate sees unexpected shards too.
       - uses: actions/download-artifact@v4
-        id: download-webkit-1
-        timeout-minutes: 1
+        id: download-receipts
+        timeout-minutes: 2
         with:
-          name: e2e-accounting-webkit-1-of-2-${{ github.run_id }}-${{ github.run_attempt }}
-          path: browser-accounting/webkit/1-of-2
-      - uses: actions/download-artifact@v4
-        id: download-webkit-2
-        timeout-minutes: 1
-        with:
-          name: e2e-accounting-webkit-2-of-2-${{ github.run_id }}-${{ github.run_attempt }}
-          path: browser-accounting/webkit/2-of-2
-      - uses: actions/download-artifact@v4
-        id: download-chromium-1
-        timeout-minutes: 1
-        with:
-          name: e2e-accounting-chromium-1-of-2-${{ github.run_id }}-${{ github.run_attempt }}
-          path: browser-accounting/chromium/1-of-2
-      - uses: actions/download-artifact@v4
-        id: download-chromium-2
-        timeout-minutes: 1
-        with:
-          name: e2e-accounting-chromium-2-of-2-${{ github.run_id }}-${{ github.run_attempt }}
-          path: browser-accounting/chromium/2-of-2
-      - name: Explain browser receipt download recovery
-        if: >-
-          ${{ failure() &&
-            (steps.download-webkit-1.outcome == 'failure' ||
-             steps.download-webkit-2.outcome == 'failure' ||
-             steps.download-chromium-1.outcome == 'failure' ||
-             steps.download-chromium-2.outcome == 'failure') }}
-        timeout-minutes: 1
-        run: |
-          echo '::notice title=Browser receipt download failed::Rerun the changes job with its dependents or rerun all jobs so all four browser shards upload receipts for the same attempt.'
+          pattern: e2e-accounting-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: browser-accounting
       - name: Require both complete successful browser projects
+        id: verify-receipts
         timeout-minutes: 1
         env:
           BROWSER_RESULT: ${{ needs.e2e-browser.result }}
-        run: node scripts/e2e-browser-results.mjs aggregate browser-accounting
+        run: node scripts/e2e-browser-results.mjs aggregate-ci browser-accounting
+      - name: Explain browser receipt recovery
+        if: >-
+          ${{ failure() && (steps.download-receipts.outcome == 'failure' ||
+              (steps.verify-receipts.outcome == 'failure' && needs.e2e-browser.result == 'success')) }}
+        timeout-minutes: 1
+        run: |
+          echo '::notice title=Browser receipt recovery::If receipts are missing, rerun the changes job with its dependents or rerun all jobs so all five browser shards upload receipts for the same attempt.'

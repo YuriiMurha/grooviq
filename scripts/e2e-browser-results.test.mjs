@@ -55,21 +55,22 @@ test('one passing case cannot cover two discovered cases', () => {
  assert.throws(()=>validate(x,meta,'success'),/coverage|missing/);
 });
 
-function shardedFixture(total = 2) {
+function shardedFixture(totals = 2) {
+  const count = project => typeof totals === 'number' ? totals : totals[project];
   const receipts = fixture();
   for (const receipt of receipts) {
     for (const suite of receipt.inventory.suites) {
-      for (let index = 2; index <= total; index++) {
+      for (let index = 2; index <= count(suite.specs[0].tests[0].projectName); index++) {
         const spec = structuredClone(suite.specs[0]);
         spec.title = `case ${index}`;
         suite.specs.push(spec);
       }
     }
   }
-  return receipts.flatMap(receipt => Array.from({ length: total }, (_, offset) => {
+  return receipts.flatMap(receipt => Array.from({ length: count(receipt.project) }, (_, offset) => {
     const shard = structuredClone(receipt);
     const index = offset + 1;
-    shard.shard = { index, total };
+    shard.shard = { index, total: count(receipt.project) };
     if (index > 1) shard.report.suites[0].specs[0].title = `case ${index}`;
     return shard;
   }));
@@ -210,4 +211,43 @@ test('aggregate rejects a shard receipt downloaded into a mismatched directory',
   const result = cli('aggregate', root);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /receipt does not match.*webkit\/1-of-2/);
+});
+
+function downloaded(t, change = () => {}, totals = { webkit: 3, chromium: 2 }) {
+  const root = accountingDir(t);
+  const receipts = shardedFixture(totals);
+  const paths = structuredClone(receipts);
+  change(receipts);
+  for (const [position, receipt] of receipts.entries()) {
+    const { project, shard: { index, total } } = paths[position] ?? receipt;
+    const dir = join(root, `e2e-accounting-${project}-${index}-of-${total}-123-1`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'receipt.json'), JSON.stringify(receipt));
+  }
+  return cli('aggregate-ci', root);
+}
+
+test('CI requires three WebKit and two Chromium shards with complete coverage', t => {
+  const result = downloaded(t);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [name, change, error] of [
+  ['missing shard', x => x.pop(), /missing|ENOENT/],
+  ['duplicate index', x => { x[2].shard.index = 2; }, /does not match/],
+  ['extra shard', x => x.push({ ...x[4], shard: { index: 3, total: 3 } }), /unexpected/],
+  ['wrong total', x => { x[1].shard.total = 2; }, /does not match/],
+  ['different run', x => { x[2].run = '321'; }, /stale run/],
+  ['different attempt', x => { x[4].attempt = '2'; }, /stale attempt/],
+  ['overlapping coverage', x => { x[2].report = x[0].report; }, /duplicate case/],
+]) test(`CI rejects ${name}`, t => {
+  const result = downloaded(t, change);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, error);
+});
+
+test('CI rejects a complete, internally consistent old two-by-two matrix', t => {
+  const result = downloaded(t, undefined, { webkit: 2, chromium: 2 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /unexpected|missing/);
 });

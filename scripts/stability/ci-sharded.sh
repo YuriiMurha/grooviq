@@ -5,18 +5,19 @@ accounting_script=$1
 evidence=$2
 browser=$3
 shard=$4
+total=$5
 
 [[ "$(git rev-parse HEAD)" == "$CANDIDATE" ]]
 mkdir "$evidence"
 for ((repetition = 1; repetition <= STABILITY_REPEATS; repetition++)); do
-  echo "::group::$browser shard $shard/2, repetition $repetition/$STABILITY_REPEATS"
+  echo "::group::$browser shard $shard/$total, repetition $repetition/$STABILITY_REPEATS"
   receipt="$evidence/$repetition"
   mkdir "$receipt"
   tmp=$(mktemp -d)
   # CI starts every suite on a fresh VM. A private home keeps per-user caches (fontconfig,
   # the GStreamer registry, shader caches) from warming later repetitions.
   mkdir -p "$tmp/home/.cache"
-  args=(--project="$browser" --shard="$shard/2" --workers=2)
+  args=(--project="$browser" --shard="$shard/$total" --workers=2)
   # A filtered control still has to cover the full, unfiltered inventory.
   if [[ -n "$STABILITY_GREP" ]]; then
     args+=(--grep="$STABILITY_GREP")
@@ -35,7 +36,7 @@ for ((repetition = 1; repetition <= STABILITY_REPEATS; repetition++)); do
     outcome=failure
   fi
   # Actions sets GITHUB_SHA to the dispatch ref. The receipt must identify the tested checkout.
-  GITHUB_SHA="$CANDIDATE" SUITE_OUTCOME="$outcome" node "$accounting_script" receipt "$receipt" "$browser" "$shard" 2
+  GITHUB_SHA="$CANDIDATE" SUITE_OUTCOME="$outcome" node "$accounting_script" receipt "$receipt" "$browser" "$shard" "$total"
   rm -f -- "$receipt/inventory.json" "$receipt/report.json"
   rm -rf -- "$tmp"
   echo "::endgroup::"
