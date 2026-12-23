@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { isMain } from './is-main.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'check-entrypoints-'));
@@ -19,8 +20,22 @@ function fixture(t) {
     assert.ifError(result.error);
     return result;
   }
-  return { root, empty, run };
+  return { root, scripts, empty, run };
 }
+
+test('real-path fallback distinguishes a linked entry point from an imported file', t => {
+  const { scripts } = fixture(t);
+  const filename = join(import.meta.dirname, 'e2e-browser-results.mjs');
+  const original = process.argv[1];
+  try {
+    process.argv[1] = join(scripts, 'e2e-browser-results.mjs');
+    assert.equal(isMain({ filename }), true);
+    process.argv[1] = import.meta.filename;
+    assert.equal(isMain({ filename }), false);
+  } finally {
+    process.argv[1] = original;
+  }
+});
 
 for (const mode of ['aggregate-ci', 'aggregate', 'aggregrate-ci']) {
   test(`linked browser gate rejects ${mode} with no receipts`, t => {
