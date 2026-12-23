@@ -230,6 +230,34 @@ test("a live same-tree canary failure overrides a passing audit of that very run
   assert.equal(await f.approve(), false);
 });
 
+test("a failed same-tree canary in the audit blocks a green live result", async () => {
+  const f = fixture();
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  const record = audit.records.find(r => r.id === f.canary.id);
+  assert.equal(record.result, "full");
+  record.result = "fail";
+  f.publish(audit);
+  assert.equal(await f.approve(), false);
+});
+
+for (const [label, key, malformed] of [
+  ["CI push without an event", ci, f => ({ ...f.run, event: undefined })],
+  ["unexpected PR in the push response", ci, f => ({ ...f.run, event: "pull_request" })],
+  ["full dispatch without a branch", full, f => ({ ...f.canary, event: "workflow_dispatch", head_branch: undefined })],
+]) {
+  test(`an unrelated tree cannot hide a malformed ${label}`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    assert.equal(await f.approve(), true);
+    const bad = { ...malformed(f), id: 77, head_sha: base, head_commit: { id: base, tree_id: base } };
+    f.routes[key] = list([...f.routes[key].workflow_runs, bad]);
+    assert.equal(await f.approve(), false);
+  });
+}
+
 function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
   return Array.from({ length: count }, (_, i) => ({
     ...run, id: 100 + i, created_at: created, updated_at: created,
@@ -248,21 +276,62 @@ for (const count of [999, 1000, 1001]) {
   });
 }
 
-test("unfiltered CI and full histories find applicable sources beyond row 1000", async () => {
+test("unfiltered full history finds applicable sources beyond row 1000", async () => {
   const f = fixture();
   f.guard.event = f.context.event = "schedule";
   delete f.context.upstream;
-  const prs = olderRuns({ ...f.run, event: "pull_request", head_repository: { id: 1 } }, 1375, at("12:01:00"));
-  f.routes[ci] = list([...prs, f.run]);
   const other = olderRuns({ ...f.canary, event: "workflow_dispatch", head_branch: "topic" }, 1375, at("12:02:00"));
   f.routes[full] = list([...other, f.canary]);
   const audit = await f.produce();
   assert.deepEqual(audit.records.map(r => r.id), [f.run.id, f.canary.id]);
   f.publish(audit);
-  f.routes[ci] = list([f.mainRun, ...prs, f.run]);
   assert.equal(await f.approve(), true);
   f.canary.conclusion = "failure";
   assert.equal(await f.approve(), false);
+});
+
+for (const [total, recent, approve] of [
+  [999, 999, true], [1000, 1000, false], [1470, 999, true], [1470, 1000, false],
+  [1470, 552, true],
+]) {
+  test(`push history with ${recent} recent rows out of ${total} requires a complete window`, async () => {
+    const f = fixture();
+    f.publish(await f.produce());
+    const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+    const rows = olderRuns(other, total - 2);
+    for (const row of rows.slice(recent - 2)) {
+      row.created_at = row.updated_at = "2026-10-31T12:00:00Z";
+    }
+    f.routes[ci] = list([f.mainRun, f.run, ...rows]);
+    const get = f.api.get;
+    const pages = [];
+    f.api.get = async path => {
+      if (path.startsWith(ci + "?")) {
+        const page = Number(new URLSearchParams(path.split("?")[1]).get("page"));
+        pages.push(page);
+        if (page > 10) return list([]);
+      }
+      return get(path);
+    };
+    assert.equal(await f.approve(), approve);
+    const count = recent === 552 ? 6 : 10;
+    const walk = Array.from({ length: count }, (_, i) => i + 1);
+    assert.deepEqual(pages, approve ? [...walk, ...walk] : walk);
+  });
+}
+
+test("an empty filtered page cannot prove the end of CI history", async () => {
+  const f = fixture();
+  f.publish(await f.produce());
+  const get = f.api.get;
+  f.api.get = async path => {
+    if (!path.startsWith(ci + "?")) return get(path);
+    if (path.endsWith("&page=1")) {
+      return { total_count: 101, workflow_runs: [f.mainRun, f.run, ...olderRuns(f.run, 98)] };
+    }
+    return list([]);
+  };
+  await assert.rejects(f.produce(), /unproven audit/);
 });
 
 test("the 31-day walk includes the cutoff and stops after the first page with older rows", async () => {

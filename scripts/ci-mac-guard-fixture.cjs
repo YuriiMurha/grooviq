@@ -69,6 +69,10 @@ function fixture() {
         return structuredClone(routes[path]);
       }
       const query = new URLSearchParams(params);
+      if (key === ci) {
+        assert.equal(query.get("event"), "push");
+        query.delete("event");
+      }
       assert.deepEqual([...query.keys()].sort(), ["page", "per_page"]);
       assert.equal(query.get("per_page"), "100");
       const offset = (Number(query.get("page")) - 1) * 100;

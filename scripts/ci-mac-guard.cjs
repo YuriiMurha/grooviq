@@ -12,6 +12,7 @@ const FULL = 440145410;
 const HOUR = 3600_000;
 const TTL = HOUR;
 const MAX_HISTORY_PAGES = 24;
+const MAX_PUSH_PAGES = 10;
 const ZIP_LIMIT = 128 * 1024;
 
 function requireProof(condition) {
@@ -86,20 +87,21 @@ function stamp(run) {
   };
 }
 
-// A rerun updates an old row in place. GitHub caps filtered searches at
-// 1,000 results, so walk unfiltered pages newest first for 30 days plus slack.
+// Reruns update old rows in place. Walk 30 days plus slack, newest first.
 async function history(get, workflow, now) {
   const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
-  const path = `actions/workflows/${workflow}/runs?per_page=100`;
+  const pushes = workflow === WORKFLOW_ID;
+  const limit = pushes ? MAX_PUSH_PAGES : MAX_HISTORY_PAGES;
+  const path = `actions/workflows/${workflow}/runs?${pushes ? "event=push&" : ""}per_page=100`;
   const runs = [];
   const seen = new Set();
   let previous = Infinity;
   let count;
   let totalPages = 1;
-  // Fetch one page for small histories, then at most four at a time to keep
-  // both snapshots within the observer deadline. Never trust a partial walk.
-  for (let page = 1; page <= MAX_HISTORY_PAGES;) {
-    const width = Math.min(4, totalPages - page + 1, MAX_HISTORY_PAGES - page + 1);
+  // Avoid speculative reads in the second half of the filtered search budget.
+  for (let page = 1; page <= limit;) {
+    const prefetch = pushes && page > MAX_PUSH_PAGES / 2 ? 1 : 4;
+    const width = Math.min(prefetch, totalPages - page + 1, limit - page + 1);
     const pages = await Promise.all(Array.from({ length: width }, (_, i) => get(`${path}&page=${page + i}`)));
     for (const result of pages) {
       const offset = (page - 1) * 100;
@@ -117,7 +119,11 @@ async function history(get, workflow, now) {
       page++;
     }
     totalPages = Math.ceil(count / 100);
-    if (previous < since || page > totalPages) return runs;
+    if (previous < since) return runs;
+    // GitHub may report a larger total but serves only 1,000 filtered rows.
+    // At the cap we need an older row to prove the whole window was visible.
+    if (pushes) requireProof(count > 0 && runs.length < MAX_PUSH_PAGES * 100);
+    if (page > totalPages) return runs;
   }
   throw Error("history read limit");
 }
@@ -127,7 +133,7 @@ async function sources(get, now) {
   // Only ignore known unrelated events. Missing or malformed source
   // identities must still reach source() and withhold approval.
   const runs = [
-    ...ci.filter(r => r.event !== "pull_request"),
+    ...ci,
     ...full.filter(r => !(r.event === "workflow_dispatch" && typeof r.head_branch === "string" &&
       r.head_branch.length > 0 && r.head_branch !== "main")),
   ];

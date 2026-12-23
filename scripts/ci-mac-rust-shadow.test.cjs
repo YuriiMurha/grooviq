@@ -158,11 +158,16 @@ function expand(expression, context) {
   return expression.replace(/\$\{\{(.*?)\}\}/g, (_, part) => evaluate(part, context));
 }
 
-test("push and PR check names are literal, including the path-skipped Rust jobs", () => {
+test("the guard's push-only history covers all non-PR CI triggers", () => {
   const workflow = readWorkflow();
   const triggers = workflow.on ?? workflow.true; // Psych's YAML 1.1 resolver reads unquoted on as true.
+  // A new dispatch trigger would be invisible to the guard's push-only query.
   assert.deepEqual(Object.keys(triggers).sort(), ["pull_request", "push"]);
-  assert.deepEqual(triggers.push.branches, ["main", "merge-train/batch"]);
+  assert.deepEqual(triggers.push, { branches: ["main", "merge-train/batch"] });
+});
+
+test("push and PR check names are literal, including the path-skipped Rust jobs", () => {
+  const workflow = readWorkflow();
   const trainJobs = ["changes", "rust-macos", "rust-windows", "ui", "e2e"];
   assert.deepEqual(trainJobs.map(id => workflow.jobs[id].name ?? id), trainChecks);
 
