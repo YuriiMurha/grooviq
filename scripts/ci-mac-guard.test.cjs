@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { readAudit } = require("./ci-mac-guard.cjs");
+const { spawnSync } = require("node:child_process");
+const { readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
 
@@ -109,7 +110,7 @@ test("a higher attempt cannot supersede a different or noncanonical source", asy
   f.context.upstream = { ...f.canary, event: "workflow_dispatch" };
   f.canary.run_attempt = 2;
   f.routes[full] = list([f.canary]);
-  await assert.rejects(f.produce(), /unproven audit/);
+  await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
 });
 
 test("reconciliation identifies the failing stage without disclosing API errors", async () => {
@@ -123,13 +124,31 @@ test("reconciliation identifies the failing stage without disclosing API errors"
       if (request.split("?")[0] === path) throw Error("sensitive API data and token");
       return get(request);
     };
-    await assert.rejects(f.produce(), { message: `unproven audit: ${reason}` });
+    await assert.rejects(f.produce(), error => {
+      assert.ok(error instanceof AuditFailure);
+      assert.equal(failureReason(error), `unproven audit: ${reason}`);
+      return true;
+    });
   }
   const f = fixture();
   f.context.upstream.id = 123;
   await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
   f.context.sha = tree;
   await assert.rejects(f.produce(), { message: "unproven audit: producer identity" });
+});
+
+test("unexpected errors cannot expose event paths in the guard log", () => {
+  assert.equal(failureReason(new Error("sensitive API data")), "invalid guard context");
+  const result = spawnSync(process.execPath, [require.resolve("./ci-mac-guard.cjs")], {
+    encoding: "utf8",
+    env: {
+      GITHUB_REPOSITORY: "YuriiMurha/grooviq", GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_PATH: `${__filename}/sensitive-event-path`,
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /invalid guard context/);
+  assert.doesNotMatch(result.stderr, /sensitive-event-path/);
 });
 
 test("completion requires a canonical source, no attempt regression and an exact same-attempt stamp", async () => {

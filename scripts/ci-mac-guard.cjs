@@ -22,6 +22,10 @@ function requireProof(condition) {
 // Only fixed stage names may reach stderr. API and filesystem errors can contain credentials.
 class AuditFailure extends Error {}
 
+function failureReason(error) {
+  return error instanceof AuditFailure ? error.message : "invalid guard context";
+}
+
 async function stage(name, work) {
   try {
     return await work();
@@ -345,9 +349,8 @@ async function main(env) {
     writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" }));
 }
 
-module.exports = { githubReads, reconcile, authorize, readAudit };
+module.exports = { githubReads, reconcile, authorize, readAudit, failureReason, AuditFailure };
 if (require.main === module) main(process.env).catch(error => {
-  const reason = error instanceof AuditFailure ? error.message : "invalid guard context";
-  process.stderr.write(`Unable to reconcile macOS receipts (${reason}). Reuse withheld.\n`);
+  process.stderr.write(`Unable to reconcile macOS receipts (${failureReason(error)}). Reuse withheld.\n`);
   process.exitCode = 1;
 });
