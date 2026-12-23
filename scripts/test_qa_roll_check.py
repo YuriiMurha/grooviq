@@ -295,10 +295,15 @@ class RunnerTests(unittest.TestCase):
         )
         (self.root / "qa-roll-probe.js").symlink_to(qa.SCRIPTS / "qa-roll-probe.js")
         with patch.object(qa, "SCRIPTS", self.root):
-            result, report = self.run_fake("blocked")
-        self.assertEqual(result, 2, report["cleanup"])
-        self.assertTrue(report["cleanup"]["shutdownRequested"])
-        self.assert_clean()
+            for mode in ("blocked", "owner-on"):
+                with self.subTest(mode=mode):
+                    result, report = self.run_fake(mode, owner=mode == "owner-on")
+                    self.assertEqual(result, 2, report["cleanup"])
+                    if mode == "owner-on":
+                        self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
+                        self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
+                    self.assertTrue(report["cleanup"]["shutdownRequested"])
+                    self.assert_clean()
 
     def test_timeout_keeps_last_stage_and_shuts_down(self):
         result, report = self.run_fake("timeout", timeout=3)
@@ -328,7 +333,7 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
         self.assertEqual(result, 1)
         self.assertNotIn("shutdownRequested", cleanup)
-        self.assertIn("timed out", cleanup["error"])
+        self.assertRegex(cleanup["error"], r"timed out after 0\.15 seconds")
         self.assertTrue(cleanup["exited"])
         self.assertTrue(cleanup["homeRemoved"])
         self.assert_clean()
