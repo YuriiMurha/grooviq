@@ -11,6 +11,7 @@ import pty
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -97,6 +98,8 @@ with socket.socket(socket.AF_UNIX) as server:
             if request == {"shutdown": True}:
                 with open(trace + ".shutdown", "w") as f:
                     f.write("shutdown")
+                if mode == "no-ack":
+                    signal.pause()
                 conn.sendall(b'{"ok":true}')
                 if mode not in {"hang", "owner-live-shutdown"}:
                     if mode != "owner-stale-endpoint":
@@ -236,7 +239,32 @@ class RunnerTests(unittest.TestCase):
             if str(args[0]).startswith("Turn on View"):
                 self.trace.with_suffix(".json.prompt").touch()
 
-        with patch.object(qa, "print", side_effect=owner_prompt, create=True):
+        run = subprocess.run
+
+        def run_driver(cmd, *, timeout, **kwargs):
+            if "--shutdown" not in cmd:
+                return run(cmd, timeout=timeout, **kwargs)
+
+            # The fake app writes this marker on receipt. Give interpreter startup
+            # its own bound, then use stop()'s short budget for the actual reply.
+            received = self.trace.with_suffix(".json.shutdown")
+            received.unlink(missing_ok=True)
+            with subprocess.Popen(cmd, env=kwargs["env"], text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+                try:
+                    startup_end = time.monotonic() + 5
+                    while not received.exists() and client.poll() is None:
+                        if time.monotonic() >= startup_end:
+                            raise TimeoutError("Shutdown driver did not reach the fake app")
+                        time.sleep(0.01)
+                    stdout, stderr = client.communicate(timeout=timeout)
+                    return subprocess.CompletedProcess(cmd, client.returncode, stdout, stderr)
+                finally:
+                    if client.poll() is None:
+                        client.kill()
+
+        with (patch.object(qa, "print", side_effect=owner_prompt, create=True),
+              patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
                             timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
         return result, json.loads(self.report.read_text())
@@ -256,6 +284,20 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(report["physicalRefreshQualified"])
         self.assertEqual(report["frameBudget"], "pending-owner-visible")
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
+        self.assert_clean()
+
+    def test_slow_driver_startup_does_not_consume_the_shutdown_deadline(self):
+        # Reproduce a slow interpreter without putting the host under load.
+        driver = self.root / "qa-driver.py"
+        driver.write_text(
+            "import sys, time\nif '--shutdown' in sys.argv:\n    time.sleep(0.35)\n"
+            + (qa.SCRIPTS / driver.name).read_text()
+        )
+        (self.root / "qa-roll-probe.js").symlink_to(qa.SCRIPTS / "qa-roll-probe.js")
+        with patch.object(qa, "SCRIPTS", self.root):
+            result, report = self.run_fake("blocked")
+        self.assertEqual(result, 2, report["cleanup"])
+        self.assertTrue(report["cleanup"]["shutdownRequested"])
         self.assert_clean()
 
     def test_timeout_keeps_last_stage_and_shuts_down(self):
@@ -280,8 +322,21 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("sending half is closed", report["error"])
         self.assert_clean()
 
+    def test_missing_shutdown_acknowledgment_invalidates_run(self):
+        result, report = self.run_fake("no-ack")
+        cleanup = report["cleanup"]
+        self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
+        self.assertEqual(result, 1)
+        self.assertNotIn("shutdownRequested", cleanup)
+        self.assertIn("timed out", cleanup["error"])
+        self.assertTrue(cleanup["exited"])
+        self.assertTrue(cleanup["homeRemoved"])
+        self.assert_clean()
+
     def test_forced_teardown_invalidates_run_and_removes_home_after_exit(self):
         result, report = self.run_fake("hang")
+        self.assertTrue(report["cleanup"]["shutdownRequested"])
+        self.assertTrue(report["cleanup"]["exited"])
         self.assertEqual(result, 1)
         self.assertIn("deadline", report["cleanup"]["error"])
         self.assertTrue(report["cleanup"]["homeRemoved"])
