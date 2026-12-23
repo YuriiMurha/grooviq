@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import pty
+import select
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,7 @@ def foreground_workload():
 # The launched child owns the socket. It speaks the native driver's response envelope,
 # and can independently refuse shutdown or stop answering probe polls.
 FAKE = r"""
-import json, os, signal, socket, sys, time
+import json, os, select, signal, socket, sys, time
 from pathlib import Path
 home, mode, trace, measurement = sys.argv[1:]
 home = Path(home)
@@ -85,22 +86,52 @@ sock = path / "control.sock"
 if mode == "unsafe":
     sock.symlink_to(home.parent / "foreign.sock")
     signal.pause()
+
+def read_request(conn):
+    # On macOS a blocking read can miss the client's half-close. Poll to EOF like the native peer.
+    conn.setblocking(False)
+    poller = select.poll()
+    poller.register(conn, select.POLLIN)
+    deadline = time.monotonic() + 3
+    data = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not poller.poll(remaining * 1000):
+            raise TimeoutError("Fake app timed out reading the request")
+        try:
+            chunk = conn.recv(4096)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            conn.setblocking(True)
+            return json.loads(data)
+        data.extend(chunk)
+
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(str(sock))
     sock.chmod(0o600)
     server.listen()
     seed = {"count": 10000, "revision": 4, "patternId": 0, "generation": 1, "channel": 1, "steps": 256}
     startup_disconnected = False
+
+    def reply(data):
+        conn.sendall(data)
+        print("socket: reply sent", time.monotonic(), file=sys.stderr, flush=True)
+
     while True:
         conn, _ = server.accept()
+        accepted = time.monotonic()
+        print(accepted, flush=True)
+        print("socket: accepted", accepted, file=sys.stderr, flush=True)
         with conn:
-            request = json.loads(conn.makefile("rb").read())
+            request = read_request(conn)
+            print("socket: parsed", list(request), time.monotonic(), file=sys.stderr, flush=True)
             if request == {"shutdown": True}:
                 with open(trace + ".shutdown", "w") as f:
                     f.write("shutdown")
                 if mode == "no-ack":
                     signal.pause()
-                conn.sendall(b'{"ok":true}')
+                reply(b'{"ok":true}')
                 if mode not in {"hang", "owner-live-shutdown"}:
                     if mode != "owner-stale-endpoint":
                         sock.unlink()
@@ -157,13 +188,13 @@ with socket.socket(socket.AF_UNIX) as server:
                                  if relaunched and mode == "owner-placement-error" else None,
                              "placement": {**placement, "displayId": 124}
                                  if mode == "owner-other-display" and cadence_count > 0 else placement}
-                conn.sendall(json.dumps({"result": {"ok": True, "value": state}}).encode())
+                reply(json.dumps({"result": {"ok": True, "value": state}}).encode())
                 continue
             script = request["script"]
             if not startup_disconnected and (mode == "startup-disconnect" or
                     (mode == "seed-disconnect" and script.startswith("const config = "))):
                 startup_disconnected = True
-                conn.sendall(b'{"error":"channel is empty and sending half is closed"}')
+                reply(b'{"error":"channel is empty and sending half is closed"}')
                 continue
             if script.startswith("const config = "):
                 configuration = json.loads(script.split(" = ", 1)[1].split(";\n", 1)[0])
@@ -197,7 +228,7 @@ with socket.socket(socket.AF_UNIX) as server:
                 state = {"state": "done", "mode": "blocked", "baseline":
                      {"windowMs": 4326, "delivered": 0, "intervalsMs": []},
                      "seed": seed, "reason": "No roll WebGL2 draws", "phases": {}}
-            conn.sendall(json.dumps({"result": json.dumps({"ok": True, "value": state})}).encode())
+            reply(json.dumps({"result": json.dumps({"ok": True, "value": state})}).encode())
 """
 
 
@@ -214,13 +245,19 @@ class RunnerTests(unittest.TestCase):
             self.trace.with_suffix(f".json.{suffix}").unlink(missing_ok=True)
 
         self.report.unlink(missing_ok=True)
+        peer_log = self.root / "peer.stderr"
+        peer_log.unlink(missing_ok=True)
+        driver_errors = []
+        ready = None
 
         def finish_fake(child):
             if child.poll() is None:
                 child.kill()
             child.wait(timeout=2)
+            child.stdout.close()
 
         def launch(home, *, placement=None):
+            nonlocal ready
             if placement is not None:
                 previous = json.loads(self.trace.read_text())
                 self.assertEqual(str(home), previous["home"])
@@ -228,10 +265,12 @@ class RunnerTests(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(previous["pid"], 0)
                 self.trace.with_suffix(".json.relaunch").write_text(json.dumps(placement))
-            child = subprocess.Popen(
-                [sys.executable, "-c", FAKE, str(home), mode, str(self.trace), json.dumps(measurement)],
-                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            with peer_log.open("a") as log:
+                child = subprocess.Popen(
+                    [sys.executable, "-c", FAKE, str(home), mode, str(self.trace), json.dumps(measurement)],
+                    start_new_session=True, stdout=subprocess.PIPE, stderr=log,
+                )
+            ready = child.stdout
             self.addCleanup(finish_fake, child)
             return child
 
@@ -239,34 +278,44 @@ class RunnerTests(unittest.TestCase):
             if str(args[0]).startswith("Turn on View"):
                 self.trace.with_suffix(".json.prompt").touch()
 
-        run = subprocess.run
+        # Pause only the runner's simulated budgets during driver startup.
+        # The real clock still bounds startup and every reply, including shutdown.
+        startup_seconds = 0.0
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - startup_seconds,
+                                sleep=time.sleep, clock_gettime_ns=time.clock_gettime_ns,
+                                CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
 
         def run_driver(cmd, *, timeout, **kwargs):
-            if "--shutdown" not in cmd:
-                return run(cmd, timeout=timeout, **kwargs)
-
-            # The fake app writes this marker on receipt. Give interpreter startup
-            # its own bound, then use stop()'s short budget for the actual reply.
-            received = self.trace.with_suffix(".json.shutdown")
-            received.unlink(missing_ok=True)
+            nonlocal startup_seconds
+            # Each accept sends one timestamp. Relaunch supplies a fresh pipe.
+            started = time.monotonic()
             with subprocess.Popen(cmd, env=kwargs["env"], text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
                 try:
-                    startup_end = time.monotonic() + 5
-                    while not received.exists() and client.poll() is None:
-                        if time.monotonic() >= startup_end:
-                            raise TimeoutError("Shutdown driver did not reach the fake app")
-                        time.sleep(0.01)
+                    if select.select([ready], [], [], 5)[0]:
+                        stamp = ready.readline()
+                        if stamp:
+                            startup_seconds += float(stamp) - started
+                    elif client.poll() is None:
+                        raise TimeoutError("Driver did not reach the fake app")
                     stdout, stderr = client.communicate(timeout=timeout)
+                    if stderr:
+                        driver_errors.append(stderr)
                     return subprocess.CompletedProcess(cmd, client.returncode, stdout, stderr)
                 finally:
                     if client.poll() is None:
                         client.kill()
 
         with (patch.object(qa, "print", side_effect=owner_prompt, create=True),
-              patch.object(qa.subprocess, "run", run_driver)):
+              patch.object(qa, "time", clock), patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
                             timeout=timeout, shutdown_grace=0.15, owner=owner, owner_wait=owner_wait)
+        peer = peer_log.read_text()
+        if "Traceback" in peer or any("Traceback" in error for error in driver_errors):
+            lines = peer.splitlines()
+            last = next((line for line in reversed(lines) if line.startswith("socket: ")), "no socket phase")
+            errors = "\n".join(line for line in lines if not line.startswith("socket: "))
+            self.fail(f"{mode} driver stderr:\n{''.join(driver_errors)}\nFake app {last}\n{errors}")
         return result, json.loads(self.report.read_text())
 
     def assert_clean(self):
@@ -286,15 +335,46 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
         self.assert_clean()
 
-    def test_slow_driver_startup_does_not_consume_the_shutdown_deadline(self):
-        # Reproduce a slow interpreter without putting the host under load.
+    def delayed_driver(self, startup):
+        # Exercise the real CLI after a controlled startup delay without loading the host.
         driver = self.root / "qa-driver.py"
-        driver.write_text(
-            "import sys, time\nif '--shutdown' in sys.argv:\n    time.sleep(0.35)\n"
-            + (qa.SCRIPTS / driver.name).read_text()
-        )
+        driver.write_text("import sys, time\nfrom pathlib import Path\n" + startup + "\n"
+                          + (qa.SCRIPTS / driver.name).read_text())
         (self.root / "qa-roll-probe.js").symlink_to(qa.SCRIPTS / "qa-roll-probe.js")
-        with patch.object(qa, "SCRIPTS", self.root):
+        return patch.object(qa, "SCRIPTS", self.root)
+
+    def test_slow_driver_startup_preserves_final_owner_on_state_read(self):
+        # Slow state reads and the cadence poll together exceed the whole test budget.
+        with self.delayed_driver('''
+trace = Path(__file__).parent / "child.json"
+if Path(str(trace) + ".prompt").exists() and not Path(str(trace) + ".measure").exists():
+    if "--roll" in sys.argv:
+        time.sleep(1.9)
+    elif "--script" in sys.argv and "return window.__qaRollCadence;" in Path(sys.argv[-1]).read_text():
+        time.sleep(1.5)
+'''):
+            result, report = self.run_fake("owner-capped-on", timeout=3, owner=True,
+                                           measurement=foreground_workload())
+        self.assertEqual(result, 2, report.get("error"))
+        samples = report["refreshRate"]["samples"]
+        self.assertEqual(samples["ownerOn"]["status"], "unqualified")
+        self.assertTrue(samples["ownerOn"]["after"]["checked"])
+        self.assertEqual(samples["startupOn"]["status"], "pass")
+        self.assert_clean()
+
+    def test_slow_driver_startup_preserves_prompt_window_and_relaunch(self):
+        with self.delayed_driver('''
+if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.prompt").exists():
+    time.sleep(0.35)
+'''):
+            result, report = self.run_fake("owner-on", owner=True, measurement=foreground_workload())
+        self.assertEqual(result, 0, report["refreshRate"].get("reason"))
+        self.assertEqual(report["refreshRate"]["samples"]["startupOn"]["status"], "pass")
+        self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
+        self.assert_clean()
+
+    def test_slow_driver_startup_does_not_consume_the_shutdown_deadline(self):
+        with self.delayed_driver("if '--shutdown' in sys.argv:\n    time.sleep(0.35)"):
             for mode in ("blocked", "owner-on"):
                 with self.subTest(mode=mode):
                     result, report = self.run_fake(mode, owner=mode == "owner-on")
