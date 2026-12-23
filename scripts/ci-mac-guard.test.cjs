@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { readAudit } = require("./ci-mac-guard.cjs");
+const { spawnSync } = require("node:child_process");
+const { readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
 
@@ -60,10 +61,101 @@ test("a failed native job cannot pass on the strength of the enclosing workflow"
   assert.equal(await f.approve(), false);
 });
 
-test("completion must reference a live canonical source and its current attempt", async () => {
+test("a superseded failure audits only the completed live retry", async () => {
+  const f = fixture();
+  Object.assign(f.context.upstream, { run_attempt: 1, conclusion: "failure", updated_at: at("12:01:00") });
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => [r.id, r.attempt, r.job, r.result]), [[12, 2, 32, "full"]]);
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+});
+
+test("a queued batch retry contributes no proof and does not interrupt reconciliation", async () => {
+  const f = fixture();
+  Object.assign(f.context.upstream, { run_attempt: 1, conclusion: "failure", updated_at: at("12:01:00") });
+  Object.assign(f.run, { status: "queued", conclusion: null });
+  delete f.routes["actions/runs/12/attempts/2/jobs?per_page=30"];
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => [r.id, r.result]), [[60, "full"]]);
+  f.publish(audit);
+  assert.equal(await f.approve(), false);
+});
+
+test("a superseding unfinished same-tree canary still blocks a proven batch", async () => {
+  for (const status of ["queued", "in_progress"]) {
+    const f = fixture();
+    f.context.upstream = { ...f.canary, conclusion: "failure" };
+    Object.assign(f.canary, { run_attempt: 2, status, conclusion: null });
+    f.routes[full] = list([f.canary]);
+    const audit = await f.produce();
+    assert.deepEqual(audit.records.map(r => [r.id, r.result]), [[12, "full"]]);
+    f.publish(audit);
+    assert.equal(await f.approve(), false);
+    f.routes[full] = list([]);
+    assert.equal(await f.approve(), true);
+  }
+});
+
+test("a higher attempt cannot supersede a different or noncanonical source", async () => {
+  for (const patch of [
+    { id: 123 }, { head_sha: base }, { head_branch: "main" }, { repository: { id: 1 } },
+    { status: "in_progress" }, { run_attempt: 0 }, { run_attempt: "1" },
+  ]) {
+    const f = fixture();
+    Object.assign(f.context.upstream, { run_attempt: 1 }, patch);
+    await assert.rejects(f.produce(), /unproven audit/);
+  }
+  const f = fixture();
+  f.context.upstream = { ...f.canary, event: "workflow_dispatch" };
+  f.canary.run_attempt = 2;
+  f.routes[full] = list([f.canary]);
+  await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
+});
+
+test("reconciliation identifies the failing stage without disclosing API errors", async () => {
+  for (const [path, reason] of [
+    [workflow, "guard workflow"], ["actions/runs/50", "guard run"],
+    [ci, "source history"], [full, "source history"], ["actions/runs/12/attempts/2/jobs", "job evidence"],
+  ]) {
+    const f = fixture();
+    const get = f.api.get;
+    f.api.get = async request => {
+      if (request.split("?")[0] === path) throw Error("sensitive API data and token");
+      return get(request);
+    };
+    await assert.rejects(f.produce(), error => {
+      assert.ok(error instanceof AuditFailure);
+      assert.equal(failureReason(error), `unproven audit: ${reason}`);
+      return true;
+    });
+  }
+  const f = fixture();
+  f.context.upstream.id = 123;
+  await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
+  f.context.sha = tree;
+  await assert.rejects(f.produce(), { message: "unproven audit: producer identity" });
+});
+
+test("unexpected errors cannot expose event paths in the guard log", () => {
+  assert.equal(failureReason(new Error("sensitive API data")), "invalid guard context");
+  const result = spawnSync(process.execPath, [require.resolve("./ci-mac-guard.cjs")], {
+    encoding: "utf8",
+    env: {
+      GITHUB_REPOSITORY: "YuriiMurha/grooviq", GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_PATH: `${__filename}/sensitive-event-path`,
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /invalid guard context/);
+  assert.doesNotMatch(result.stderr, /sensitive-event-path/);
+});
+
+test("completion requires a canonical source, no attempt regression and an exact same-attempt stamp", async () => {
   for (const patch of [
     { repository: { id: 1 } }, { head_repository: { id: 1 } }, { event: "pull_request" },
-    { head_branch: "feature" }, { workflow_id: 5 }, { path: "other.yml" }, { run_attempt: 1 },
+    { head_branch: "feature" }, { workflow_id: 5 }, { path: "other.yml" }, { run_attempt: 3 },
+    { conclusion: "failure" }, { updated_at: at("12:01:00") },
     { head_sha: base }, { status: "in_progress" }, { id: 123 },
   ]) {
     const f = fixture();
