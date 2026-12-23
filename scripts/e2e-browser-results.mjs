@@ -114,28 +114,6 @@ export function readCiReceipt(root, path, { project, index, total }) {
     `receipt does not match its browser and shard path: ${path}`);
   return receipt;
 }
-function readReceipts(root) {
-  const base = resolve(root);
-  rejectSymlinks(base, 'symlink in accounting path');
-  const downloaded = readdirSync(base);
-  const receipts = [];
-  // Download e2e-accounting-<browser>-<i>-of-<n>-<run>-<attempt> into <browser>/<i>-of-<n>/.
-  for (const project of projects.filter(p => downloaded.includes(p))) {
-    const directory = resolve(base, project);
-    rejectSymlinks(directory, 'symlink in accounting path');
-    for (const name of readdirSync(directory)) {
-      const legacy = name === 'receipt.json';
-      if (!legacy && !/^\d+-of-\d+$/.test(name)) continue;
-      const file = legacy ? `${project}/receipt.json` : `${project}/${name}/receipt.json`;
-      const receipt = readJSON(base, file);
-      requireThat(receipt?.project === project, `receipt does not match ${file}`);
-      const { index, total } = receiptShard(receipt);
-      requireThat((legacy ? '1-of-1' : name) === `${index}-of-${total}`, `receipt does not match ${file}`);
-      receipts.push(receipt);
-    }
-  }
-  return receipts;
-}
 function metadata() {
   return { head: process.env.GITHUB_SHA, workflow: process.env.GITHUB_WORKFLOW_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
 }
@@ -157,17 +135,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const data = JSON.stringify(r);
     requireThat(Buffer.byteLength(data) <= limit, 'receipt too large');
     writeFileSync(resolve(root, 'receipt.json'), data, { flag: 'wx' });
-  } else if (mode === 'aggregate-ci' || mode === 'aggregate') {
+  } else if (mode === 'aggregate-ci') {
     const meta = metadata();
-    let receipts;
-    if (mode === 'aggregate-ci') {
-      const artifacts = ciArtifacts('e2e-accounting', meta);
-      checkArtifactNames(root, artifacts);
-      receipts = artifacts.map(a => readCiReceipt(root, `${a.name}/receipt.json`, a));
-    } else {
-      receipts = readReceipts(root);
-    }
+    const artifacts = ciArtifacts('e2e-accounting', meta);
+    checkArtifactNames(root, artifacts);
+    const receipts = artifacts.map(a => readCiReceipt(root, `${a.name}/receipt.json`, a));
     validate(receipts, meta, process.env.BROWSER_RESULT);
     console.log('Both browser projects have complete successful coverage.');
-  } else throw new Error('expected receipt, aggregate or aggregate-ci');
+  } else throw new Error('expected receipt or aggregate-ci');
 }

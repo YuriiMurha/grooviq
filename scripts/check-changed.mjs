@@ -228,8 +228,10 @@ if (needsUi && (manifests.length || !existsSync(join(uiDir, "node_modules"))))
     ["ci", "--no-audit", "--no-fund"],
     uiDir,
   );
-if (ui || workspace || changed.some((path) => path.startsWith("scripts/e2e-browser-results") || path === "Makefile" || path === ".github/workflows/ci.yml"))
-  step("e2e browser accounting safety tests", "node", ["--test", "scripts/e2e-browser-results.test.mjs"]);
+if (ui || workspace || changed.some((path) => path.startsWith("scripts/e2e-browser-results") ||
+    path.startsWith("scripts/stability/ci-sharded.") || path === "scripts/stability/run.mjs" ||
+    path === "scripts/check-changed.mjs" || path === "Makefile"))
+  step("e2e browser accounting safety tests", "make", ["e2e-browser-results-test"]);
 if (ui || workspace || changed.some((path) => path.startsWith("scripts/e2e-diagnostics") || path === "Makefile"))
   step("e2e diagnostic safety tests", "node", ["--test", "scripts/e2e-diagnostics.test.mjs"]);
 if (ui || workspace || changed.some((path) => path.startsWith("scripts/rerun-no-runner") || path === "Makefile"))
