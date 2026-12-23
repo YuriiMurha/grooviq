@@ -290,8 +290,26 @@ class RunnerTests(unittest.TestCase):
                                 sleep=time.sleep, clock_gettime_ns=time.clock_gettime_ns,
                                 CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
 
+        def shutdown_reply(client, timeout):
+            # The CLI prints one JSON line. Its interpreter may take longer to exit.
+            deadline = time.monotonic() + timeout
+            line = bytearray()
+            while not line.endswith(b"\n"):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([client.stdout], [], [], remaining)[0]:
+                    raise subprocess.TimeoutExpired(client.args, timeout)
+                chunk = os.read(client.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                line.extend(chunk)
+            stdout, stderr = client.communicate(timeout=5)
+            return line.decode() + stdout, stderr
+
         def run_driver(cmd, *, timeout, **kwargs):
             nonlocal startup_seconds
+            shutdown = "--shutdown" in cmd
+            if shutdown:
+                cmd = [cmd[0], "-u", *cmd[1:]]
             # Each accept sends one timestamp. Relaunch supplies a fresh pipe.
             started = time.monotonic()
             with subprocess.Popen(cmd, env=kwargs["env"], text=True,
@@ -311,7 +329,10 @@ class RunnerTests(unittest.TestCase):
                             break
                         if remaining <= 0:
                             raise TimeoutError("Driver did not reach the fake app")
-                    stdout, stderr = client.communicate(timeout=timeout)
+                    if shutdown:
+                        stdout, stderr = shutdown_reply(client, timeout)
+                    else:
+                        stdout, stderr = client.communicate(timeout=timeout)
                     if stderr:
                         driver_errors.append(stderr)
                     return subprocess.CompletedProcess(cmd, client.returncode, stdout, stderr)
@@ -350,11 +371,11 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
         self.assert_clean()
 
-    def delayed_driver(self, startup):
-        # Exercise the real CLI after a controlled startup delay without loading the host.
+    def delayed_driver(self, startup="", *, after_reply=""):
+        # Exercise the real CLI with controlled delays without loading the host.
         driver = self.root / "qa-driver.py"
         driver.write_text("import sys, time\nfrom pathlib import Path\n" + startup + "\n"
-                          + (qa.SCRIPTS / driver.name).read_text())
+                          + (qa.SCRIPTS / driver.name).read_text() + "\n" + after_reply)
         (self.root / "qa-roll-probe.js").symlink_to(qa.SCRIPTS / "qa-roll-probe.js")
         return patch.object(qa, "SCRIPTS", self.root)
 
@@ -400,8 +421,29 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
                     self.assertTrue(report["cleanup"]["shutdownRequested"])
                     self.assert_clean()
 
+    def test_shutdown_reply_can_precede_slow_driver_exit(self):
+        with self.delayed_driver(after_reply="if '--shutdown' in sys.argv:\n    time.sleep(0.35)"):
+            result, report = self.run_fake("owner-on", owner=True, measurement=foreground_workload())
+        self.assertEqual(result, 0, (report.get("error"), report["cleanup"],
+                                     report["refreshRate"].get("firstShutdown")))
+        self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
+        self.assertTrue(report["cleanup"]["shutdownRequested"])
+        self.assert_clean()
+
     def test_timeout_keeps_last_stage_and_shuts_down(self):
-        result, report = self.run_fake("timeout", timeout=3)
+        timeout = 3
+        call = qa.PrivateEndpoint.call
+
+        def expire_after_baseline(endpoint, budget, **kwargs):
+            reply = call(endpoint, budget, **kwargs)
+            if reply.get("stage") == "raf-baseline":
+                # Expire between polls so the next driver can't race the runner's deadline.
+                now = qa.time.monotonic
+                qa.time.monotonic = lambda: now() + timeout
+            return reply
+
+        with patch.object(qa.PrivateEndpoint, "call", expire_after_baseline):
+            result, report = self.run_fake("timeout", timeout=timeout)
         self.assertEqual(result, 1)
         self.assertRegex(report["error"], r"^Timed out during raf-baseline")
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
@@ -619,7 +661,8 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         self.assertEqual(result, 2, report)
         self.assertIn("No stable", report["refreshRate"].get("reason", ""))
         # Allow one display poll plus cleanup on the simulated clock.
-        self.assertAlmostEqual(self.owner_elapsed, owner_wait, delta=1)
+        self.assertGreaterEqual(self.owner_elapsed, owner_wait - 0.1)
+        self.assertLess(self.owner_elapsed, owner_wait + 1)
         self.assertFalse(self.trace.with_suffix(".json.prompt").exists())
         self.assert_clean()
 
@@ -646,7 +689,8 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
     def test_successful_owner_run_measures_every_cadence_and_preserves_roll_budget(self):
         result, report = self.run_fake("owner-on", timeout=8, owner=True, owner_wait=2,
                                        measurement=foreground_workload())
-        self.assertEqual(result, 0)
+        self.assertEqual(result, 0, (report.get("error"), report["cleanup"],
+                                     report["refreshRate"].get("firstShutdown")))
         self.assertEqual(report["frameBudget"]["status"], "pass")
         self.assertEqual(report["refreshRate"]["status"], "pass")
         stages = report["refreshRate"]["samples"]
