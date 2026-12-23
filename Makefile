@@ -372,8 +372,8 @@ e2e-diagnostics-test: ## Test bounded timeout-surviving e2e diagnostics (Node on
 	node --test scripts/e2e-diagnostics.test.mjs
 
 .PHONY: e2e-browser-results-test
-e2e-browser-results-test: ## Test CI and sharded stability browser accounting (Node only)
-	node --test scripts/e2e-browser-results.test.mjs scripts/stability/ci-sharded.test.mjs
+e2e-browser-results-test: ## Test browser accounting and check script entry points (Node only)
+	node --test scripts/e2e-browser-results.test.mjs scripts/stability/ci-sharded.test.mjs scripts/check-entrypoints.test.mjs
 
 .PHONY: test-perf-fetch
 test-perf-fetch: ## Exercise bounded benchmark dependency setup without Cargo or network

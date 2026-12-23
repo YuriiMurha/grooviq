@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "./is-main.mjs";
 
 const testName = "ten_thousand_notes_edit_in_under_50_ms";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,7 +17,7 @@ export function onePassingTest(output, name) {
     && /^test result: ok\. 1 passed; 0 failed; 0 ignored;/.test(summaries[0]);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   const result = spawnSync("cargo", [
     "test", "--release", "-p", "grooviq-project", "--test", "notes", testName,
     "--", "--ignored", "--exact", "--nocapture", "--color", "never",

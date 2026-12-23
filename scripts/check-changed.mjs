@@ -230,6 +230,9 @@ if (needsUi && (manifests.length || !existsSync(join(uiDir, "node_modules"))))
   );
 if (ui || workspace || changed.some((path) => path.startsWith("scripts/e2e-browser-results") ||
     path.startsWith("scripts/stability/ci-sharded.") || path === "scripts/stability/run.mjs" ||
+    path === "scripts/is-main.mjs" || path === "scripts/check-entrypoints.test.mjs" ||
+    path === "scripts/dependency-policy/npm-policy.mjs" || path === "scripts/stability/container.sh" ||
+    path === "scripts/notes-edit-budget.mjs" || path === "scripts/export-budget.mjs" ||
     path === "scripts/check-changed.mjs" || path === "Makefile"))
   step("e2e browser accounting safety tests", "make", ["e2e-browser-results-test"]);
 if (ui || workspace || changed.some((path) => path.startsWith("scripts/e2e-diagnostics") || path === "Makefile"))

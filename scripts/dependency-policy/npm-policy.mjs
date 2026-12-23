@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../is-main.mjs';
 
 export const allowed = new Set([
   'MIT', 'Apache-2.0', 'Apache-2.0 WITH LLVM-exception', 'BlueOak-1.0.0', 'CC-BY-4.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'ISC',
@@ -66,7 +67,7 @@ export function auditFailures(report, status) {
   return findings;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   try {
     const ui = fileURLToPath(new URL('../../app/ui/', import.meta.url));
     let failures;
