@@ -25,9 +25,10 @@ if [ "$mode" = proof ]; then
   set -- "$@" -e STABILITY_PROJECT -e STABILITY_REPEATS -e STABILITY_SPECS -e STABILITY_GREP -e STABILITY_REPEAT_EACH
 fi
 if [ "$dockerfile" = "$harness/Dockerfile" ]; then
-  set -- "$@" -v "$harness/run.mjs:/harness/run.mjs:ro" \
+  set -- "$@" -v "$harness/run.mjs:/harness/stability/run.mjs:ro" \
+    -v "$harness/../is-main.mjs:/harness/is-main.mjs:ro" \
     -e STABILITY_RUNNER -e STABILITY_HARNESS_SHA="$(git -C "$harness" rev-parse HEAD)"
-  script=/harness/run.mjs
+  script=/harness/stability/run.mjs
 else
   script=scripts/stability/run.mjs
 fi

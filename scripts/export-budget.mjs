@@ -2,13 +2,14 @@
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "./is-main.mjs";
 
 const testName = "export_is_faster_than_real_time";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 import { onePassingTest } from "./notes-edit-budget.mjs";
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   const result = spawnSync("cargo", [
     "test", "--release", "-p", "grooviq-engine", "--test", "export", testName,
     "--", "--ignored", "--exact", "--nocapture", "--color", "never",

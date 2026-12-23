@@ -1,6 +1,6 @@
 import { openSync, closeSync, readSync, fstatSync, constants, lstatSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve, sep, dirname } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './is-main.mjs';
 export const ciTotals = Object.freeze({ webkit: 3, chromium: 2 });
 const projects = Object.keys(ciTotals);
 const limit = 16 * 1024 * 1024;
@@ -117,7 +117,7 @@ export function readCiReceipt(root, path, { project, index, total }) {
 function metadata() {
   return { head: process.env.GITHUB_SHA, workflow: process.env.GITHUB_WORKFLOW_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta)) {
   const [mode, root, project, ...shardArgs] = process.argv.slice(2);
   if (mode === 'receipt') {
     requireThat(projects.includes(project), 'invalid project');

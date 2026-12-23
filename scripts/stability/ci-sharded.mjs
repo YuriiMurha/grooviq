@@ -1,6 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMain } from '../is-main.mjs';
 import { checkArtifactNames, ciArtifacts, ciTotals, readCiReceipt, validate } from '../e2e-browser-results.mjs';
 import { cases } from './run.mjs';
 
@@ -89,7 +88,7 @@ export function renderSummary({ ok, rows, errors }, { head, workflow, run, attem
   return lines.join('\n') + '\n';
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta)) {
   const [root, output] = process.argv.slice(2);
   const { CANDIDATE, GITHUB_WORKFLOW_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, STABILITY_REPEATS,
     BROWSER_RESULT, GITHUB_STEP_SUMMARY } = process.env;

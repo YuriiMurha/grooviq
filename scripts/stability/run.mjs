@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative, sep, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { cpus, release } from 'node:os';
+import { isMain } from '../is-main.mjs';
 
 const browsers = ['webkit', 'chromium'];
 
@@ -222,4 +222,4 @@ export default { ...base, testDir: './e2e', testMatch: /.*\\.e2e\\.ts$/, testIgn
     save(); rmSync(config, { force: true });
   }
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) run();
+if (isMain(import.meta)) run();
