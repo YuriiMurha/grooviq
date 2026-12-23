@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import pty
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,9 @@ def read_request(conn):
 
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(str(sock))
+    if mode == "slow-chmod":
+        sock.chmod(0o755)
+        time.sleep(0.2)
     sock.chmod(0o600)
     server.listen()
     seed = {"count": 10000, "revision": 4, "patternId": 0, "generation": 1, "channel": 1, "steps": 256}
@@ -338,7 +342,7 @@ class RunnerTests(unittest.TestCase):
                         client.kill()
 
         # Only the failure cases need short deadlines. Clean shutdown waits for both Python processes.
-        grace = {"no-ack": 0.15, "hang": 1, "owner-live-shutdown": 1}.get(mode, 3)
+        grace = {"no-ack": 0.15, "unsafe": 0.15, "hang": 1}.get(mode, 3)
         with (patch.object(qa, "print", side_effect=owner_prompt, create=True),
               patch.object(qa, "time", clock), patch.object(qa.subprocess, "run", run_driver)):
             result = qa.run(self.report, {"audio": "null"}, launch, temp_root=self.root,
@@ -408,18 +412,6 @@ if "--shutdown" not in sys.argv and not (Path(__file__).parent / "child.json.pro
         self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
         self.assert_clean()
 
-    def test_slow_driver_startup_does_not_consume_the_shutdown_deadline(self):
-        with self.delayed_driver("if '--shutdown' in sys.argv:\n    time.sleep(0.35)"):
-            for mode in ("blocked", "owner-on"):
-                with self.subTest(mode=mode):
-                    result, report = self.run_fake(mode, owner=mode == "owner-on")
-                    self.assertEqual(result, 2, owner_details(report))
-                    if mode == "owner-on":
-                        self.assertTrue(self.trace.with_suffix(".json.relaunch").exists())
-                        self.assertTrue(report["refreshRate"]["firstShutdown"]["shutdownRequested"])
-                    self.assertTrue(report["cleanup"]["shutdownRequested"])
-                    self.assert_clean()
-
     def test_slow_driver_exit_preserves_the_owner_prompt_window(self):
         # Three completed display reads plus the half-second poll would exhaust owner_wait.
         with self.delayed_driver(after_reply="""
@@ -484,8 +476,9 @@ if "--shutdown" in sys.argv:
         self.assertIn("sending half is closed", report["error"])
         self.assert_clean()
 
-    def test_missing_shutdown_acknowledgment_invalidates_run(self):
-        result, report = self.run_fake("no-ack")
+    def test_missing_shutdown_acknowledgment_times_out_after_slow_driver_startup(self):
+        with self.delayed_driver("if '--shutdown' in sys.argv:\n    time.sleep(0.35)"):
+            result, report = self.run_fake("no-ack")
         cleanup = report["cleanup"]
         self.assertTrue(self.trace.with_suffix(".json.shutdown").exists())
         self.assertEqual(result, 1)
@@ -513,6 +506,79 @@ if "--shutdown" in sys.argv:
         self.assertFalse(report["cleanup"]["homeRemoved"])
         self.assertEqual(report["cleanup"]["retainedHome"], str(home))
         self.assertTrue(home.is_dir())
+
+    def test_startup_waits_for_socket_chmod_before_contact(self):
+        result, report = self.run_fake("slow-chmod")
+        self.assertEqual(result, 2, report.get("error"))
+        self.assertEqual(report["status"], "blocked")
+        self.assertTrue(report["cleanup"]["shutdownRequested"])
+        self.assert_clean()
+
+    def test_unsafe_socket_mode_fails_at_the_startup_deadline_without_contact(self):
+        elapsed = 0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.assertLess(elapsed, 16, "startup exceeded its deadline")
+
+        def launch(home):
+            path = home / ".qa-driver/control.sock"
+            path.parent.mkdir(mode=0o700)
+            server.bind(str(path))
+            path.chmod(0o755)
+            return SimpleNamespace(poll=lambda: None)
+
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+        with (socket.socket(socket.AF_UNIX) as server, patch.object(qa, "time", clock),
+              redirect_stderr(StringIO()), patch.object(qa, "stop", return_value={"exited": True}),
+              patch.object(qa.subprocess, "run") as client):
+            result = qa.run(self.report, {}, launch, temp_root=self.root, owner=True)
+        client.assert_not_called()
+        self.assertEqual(result, 1)
+        self.assertIn("Unsafe private QA home or socket", json.loads(self.report.read_text())["error"])
+        self.assertAlmostEqual(elapsed, 15, delta=0.051)
+
+    def test_startup_only_waits_for_the_mode_of_an_owned_socket(self):
+        endpoint = qa.PrivateEndpoint(self.root)
+        path = endpoint.path
+        path.parent.mkdir(mode=0o700)
+
+        def refused():
+            with self.assertRaisesRegex(ValueError, "Unsafe private QA home or socket"):
+                endpoint.available(starting=True)
+
+        path.touch()
+        refused()
+        path.unlink()
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            path.chmod(0o755)
+            path.parent.chmod(0o755)
+            refused()
+            path.parent.chmod(0o700)
+            lstat = Path.lstat
+            foreign = SimpleNamespace(st_mode=path.lstat().st_mode, st_uid=os.getuid() + 1)
+            with patch.object(Path, "lstat", lambda p: foreign if p == path else lstat(p)):
+                refused()
+            self.assertFalse(endpoint.available(starting=True))
+            self.assertIsNone(endpoint.identity)
+            with self.assertRaisesRegex(ValueError, "Unsafe private QA home or socket"):
+                endpoint.available()
+
+    def test_socket_mode_change_after_acceptance_is_rejected_immediately(self):
+        endpoint = qa.PrivateEndpoint(self.root)
+        endpoint.path.parent.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as server, patch.object(qa.subprocess, "run") as client:
+            server.bind(str(endpoint.path))
+            endpoint.path.chmod(0o600)
+            self.assertTrue(endpoint.available())
+            endpoint.path.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "Unsafe private QA home or socket"):
+                endpoint.available(starting=True)
+            with self.assertRaisesRegex(ValueError, "Unsafe private QA home or socket"):
+                endpoint.call(1)
+            client.assert_not_called()
 
     def test_symlink_endpoint_is_never_contacted(self):
         result, report = self.run_fake("unsafe")
