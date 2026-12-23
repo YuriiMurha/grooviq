@@ -285,7 +285,7 @@ class PrivateEndpoint:
         require(self.home_identity in (None, identity), "Private QA home was replaced")
         self.home_identity = identity
 
-    def available(self):
+    def available(self, *, starting=False):
         self.check_home()
         for path, is_kind, mode in (
             (self.path.parent, stat.S_ISDIR, 0o700),
@@ -295,8 +295,12 @@ class PrivateEndpoint:
                 meta = path.lstat()
             except FileNotFoundError:
                 return False
-            require(is_kind(meta.st_mode) and meta.st_uid == os.getuid()
-                    and stat.S_IMODE(meta.st_mode) == mode, "Unsafe private QA home or socket")
+            require(is_kind(meta.st_mode) and meta.st_uid == os.getuid(), "Unsafe private QA home or socket")
+            if stat.S_IMODE(meta.st_mode) != mode:
+                # The native listener binds before chmod. Never relax a previously accepted socket.
+                if starting and path == self.path and self.identity is None:
+                    return False
+                raise ValueError("Unsafe private QA home or socket")
         identity = (meta.st_dev, meta.st_ino)
         require(self.identity in (None, identity), "QA socket was replaced")
         self.identity = identity
@@ -564,8 +568,13 @@ def run(report_path, provenance, launch, *, temp_root=Path("/tmp"), timeout=125,
     def wait_for_view(*, already_listening=False):
         deadline = time.monotonic() + 15 if owner else None
         if not already_listening:
-            while not endpoint.available():
-                budget(deadline)
+            while not endpoint.available(starting=True):
+                try:
+                    budget(deadline)
+                except TimeoutError:
+                    # Report a socket still awaiting chmod as unsafe, not missing.
+                    endpoint.available()
+                    raise
                 time.sleep(0.05)
         poll(view_ready, "ready", view_readiness=True, deadline=deadline)
 
