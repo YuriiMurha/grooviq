@@ -19,6 +19,17 @@ function requireProof(condition) {
   if (!condition) throw Error("unproven audit");
 }
 
+// Only fixed stage names may reach stderr. API and filesystem errors can contain credentials.
+class AuditFailure extends Error {}
+
+async function stage(name, work) {
+  try {
+    return await work();
+  } catch {
+    throw new AuditFailure(`unproven audit: ${name}`);
+  }
+}
+
 async function bytes(response, limit) {
   requireProof(response.status === 200 && response.body);
   const chunks = [];
@@ -79,10 +90,15 @@ function source(run) {
   return "main";
 }
 
+function runIdentity(run) {
+  return {
+    id: run.id, sha: run.head_sha, workflow: run.workflow_id, branch: run.head_branch, event: run.event,
+  };
+}
+
 function stamp(run) {
   return {
-    id: run.id, attempt: run.run_attempt, sha: run.head_sha, workflow: run.workflow_id,
-    branch: run.head_branch, event: run.event, updated: run.updated_at,
+    ...runIdentity(run), attempt: run.run_attempt, updated: run.updated_at,
     status: run.status, conclusion: run.conclusion,
   };
 }
@@ -180,18 +196,15 @@ async function assess(get, run) {
   return record;
 }
 
-async function reconcile(get, context, now = Date.now()) {
-  const { id, attempt, sha, event, upstream } = context;
-  requireProof(isId(id) && isId(attempt) && isSha(sha));
-  const [workflow, self, runs] = await Promise.all([guardId(get), get(`actions/runs/${id}`), sources(get, now)]);
-  const owner = producer(self, workflow);
-  requireProof(owner.id === id && owner.attempt === attempt && owner.sha === sha && owner.event === event);
+function selectRuns(runs, event, upstream, now) {
   const selected = new Set();
   if (event === "workflow_run") {
     source(upstream);
     const current = runs.find(r => r.id === upstream.id);
-    requireProof(upstream.status === "completed" && current && equal(stamp(current), stamp(upstream)));
-    selected.add(current);
+    // The automatic runner retry can replace a completed attempt before this event arrives.
+    requireProof(upstream.status === "completed" && current && equal(runIdentity(current), runIdentity(upstream)));
+    requireProof(current.run_attempt > upstream.run_attempt || equal(stamp(current), stamp(upstream)));
+    if (current.status === "completed") selected.add(current);
   }
   // Recover missed deliveries and reruns even when no batch is waiting.
   for (const kind of ["main", "batch", "full"]) {
@@ -202,11 +215,28 @@ async function reconcile(get, context, now = Date.now()) {
   }
   const trees = new Set(Array.from(selected, r => r.head_commit.tree_id));
   for (const run of runs) if (trees.has(run.head_commit.tree_id) && run.status === "completed") selected.add(run);
-  requireProof(selected.size <= 72);
+  return [...selected];
+}
+
+async function reconcile(get, context, now = Date.now()) {
+  const { id, attempt, sha, event, upstream } = context;
+  requireProof(isId(id) && isId(attempt) && isSha(sha));
+  const [workflow, self, runs] = await Promise.all([
+    stage("guard workflow", () => guardId(get)),
+    stage("guard run", () => get(`actions/runs/${id}`)),
+    stage("source history", () => sources(get, now)),
+  ]);
+  const owner = await stage("producer identity", () => {
+    const live = producer(self, workflow);
+    requireProof(live.id === id && live.attempt === attempt && live.sha === sha && live.event === event);
+    return live;
+  });
+  const queue = await stage("source selection", () => selectRuns(runs, event, upstream, now));
+  if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
-  const queue = [...selected];
   for (let i = 0; i < queue.length; i += 6) {
-    records.push(...await Promise.all(queue.slice(i, i + 6).map(run => assess(get, run))));
+    records.push(...await stage("job evidence", () =>
+      Promise.all(queue.slice(i, i + 6).map(run => assess(get, run)))));
   }
   return { version: 1, repo: REPO_ID, producer: owner, auditedAt: now, records };
 }
@@ -311,11 +341,13 @@ async function main(env) {
     id: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT), sha: env.GITHUB_SHA,
     event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run,
   });
-  writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" });
+  await stage("artifact write", () =>
+    writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" }));
 }
 
 module.exports = { githubReads, reconcile, authorize, readAudit };
-if (require.main === module) main(process.env).catch(() => {
-  process.stderr.write("Unable to reconcile macOS receipts. Reuse withheld.\n");
+if (require.main === module) main(process.env).catch(error => {
+  const reason = error instanceof AuditFailure ? error.message : "invalid guard context";
+  process.stderr.write(`Unable to reconcile macOS receipts (${reason}). Reuse withheld.\n`);
   process.exitCode = 1;
 });
