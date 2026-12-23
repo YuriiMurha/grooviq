@@ -523,6 +523,7 @@ if "--shutdown" in sys.argv:
         self.assertEqual(delayed, ["cadence", "restore", "save", "startup"])
         self.assertGreaterEqual(self.owner_elapsed, 19)
         self.assertEqual(report["refreshRate"]["samples"]["restoredOff"]["status"], "pass")
+        self.assertEqual((report["refreshRate"]["savedOn"]["apply"] or {}).get("outcome"), "on")
         self.assert_clean()
 
     def test_hidden_cleanup_rejects_a_socket_that_never_became_private(self):
