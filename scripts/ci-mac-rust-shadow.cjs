@@ -312,6 +312,6 @@ async function observe() {
 
 module.exports = {
   decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS,
-  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
+  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
 };
 if (require.main === module) void observe();

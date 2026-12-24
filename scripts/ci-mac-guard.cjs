@@ -4,7 +4,7 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { isDeepStrictEqual: equal } = require("node:util");
 const {
-  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
+  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
 } = require("./ci-mac-rust-shadow.cjs");
 
 const GUARD = "ci-mac-guard.yml";
@@ -176,18 +176,25 @@ function producer(run, id) {
   return { id: run.id, attempt: run.run_attempt, sha: run.head_sha, workflow: id, event: run.event };
 }
 
-async function assess(get, run) {
-  const kind = source(run);
-  const name = kind === "full" ? `${MAC_JOB} (full verification)` : MAC_JOB;
-  const path = `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`;
-  const page = await get(path);
+function macJob(page, name) {
   requireProof(Array.isArray(page.jobs) && page.total_count === page.jobs.length && page.total_count <= 30);
   const matches = page.jobs.filter(job => job.name === name);
-  const job = matches.length === 1 ? matches[0] : null;
-  const record = {
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function failedRecord(run, job) {
+  return {
     ...stamp(run), tree: run.head_commit.tree_id, job: job?.id ?? null,
     jobConclusion: job?.conclusion ?? null, result: "fail",
   };
+}
+
+async function assess(get, run) {
+  const kind = source(run);
+  const name = kind === "full" ? `${MAC_JOB} (full verification)` : MAC_JOB;
+  const page = await get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`);
+  const job = macJob(page, name);
+  const record = failedRecord(run, job);
   if (!success(run) || !isId(job?.id) || job.head_sha !== run.head_sha ||
       job.run_id !== run.id || job.run_attempt !== run.run_attempt || !success(job) ||
       timestamp(job.completed_at) > timestamp(run.updated_at)) return record;
@@ -295,25 +302,52 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
   return audit;
 }
 
+async function lostMacAttempt(get, mainRun, tree, attempt) {
+  const path = `actions/runs/${mainRun.id}/attempts/${attempt}`;
+  const [prior, page] = await Promise.all([get(path), get(`${path}/jobs?per_page=30`)]);
+  requireProof(canonicalRun(prior, "main") && prior.id === mainRun.id && prior.run_attempt === attempt &&
+    prior.head_sha === mainRun.head_sha && prior.head_commit?.id === mainRun.head_sha &&
+    prior.head_commit.tree_id === tree && prior.check_suite_id === mainRun.check_suite_id &&
+    prior.status === "completed" && ["failure", "cancelled"].includes(prior.conclusion));
+  const job = macJob(page, MAC_JOB);
+  requireProof(isId(job?.id) && job.run_id === mainRun.id && job.run_attempt === attempt &&
+    job.head_sha === mainRun.head_sha && equal(job.labels, ["macos-latest"]) &&
+    job.status === "completed" && job.conclusion === "cancelled" &&
+    (job.runner_id === 0 || job.runner_id === null) && (job.runner_name == null || job.runner_name === "") &&
+    Array.isArray(job.steps) && job.steps.length === 0);
+  return failedRecord(prior, job);
+}
+
+// GitHub's run list and attempt endpoint can disagree on updated_at for the same cancellation.
+function cancellationEvidence({ updated, ...evidence }) {
+  return evidence;
+}
+
 async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now) {
   try {
-    // A rerun of this consumer may itself be retrying a native failure.
-    requireProof(mainRun.run_attempt === 1);
+    const attempt = mainRun.run_attempt;
+    requireProof(canonicalRun(mainRun, "main") && attempt <= MAX_ATTEMPT);
     const { get } = api;
     const workflow = await guardId(get);
     const [guard, initial] = await Promise.all([
       latestGuard(get, workflow, clock(), landing), sources(get, clock()),
     ]);
     const audit = await readAudit(api, guard, clock());
-    const records = audit.records.filter(record => record.tree === tree);
+    // The guard can record a cancellation before GitHub starts the retry, or
+    // omit it after supersession. Prove every earlier attempt in either case.
+    const lost = await Promise.all(Array.from({ length: attempt - 1 }, (_, i) =>
+      lostMacAttempt(get, mainRun, tree, i + 1)));
+    const own = audit.records.find(record => record.id === mainRun.id);
+    if (own) requireProof(lost.some(record => equal(cancellationEvidence(record), cancellationEvidence(own))));
+    const records = audit.records.filter(record => record !== own && record.tree === tree);
     const batch = records.filter(record => record.branch === BATCH);
     requireProof(batch.length === 1 && batch[0].id === run.id && batch[0].attempt === run.run_attempt &&
       batch[0].job === job.id && batch[0].result === "full");
     // Include every same-tree source, including canaries and manual runs on a
-    // different commit. Only the current first main attempt may be outstanding.
+    // different commit. Only the current main attempt may be outstanding.
     function applicable(runs) {
       const current = runs.find(r => r.id === mainRun.id);
-      requireProof(current?.status === "in_progress" && source(current) === "main" && current.run_attempt === 1 &&
+      requireProof(current?.status === "in_progress" && source(current) === "main" && current.run_attempt === attempt &&
         current.head_sha === mainRun.head_sha && current.head_commit.tree_id === tree);
       const matching = runs.filter(r => r !== current && r.head_commit.tree_id === tree);
       requireProof(matching.length === records.length && matching.length <= 12 &&
