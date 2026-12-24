@@ -16,7 +16,7 @@ test("a completed batch on the previous main tip can authorize the first landing
   assert.equal(await f.approve(), true);
 });
 
-async function mainRetry(attempt = 2, recorded = true) {
+async function mainRetry(attempt = 2, recordedAttempt = attempt - 1) {
   const f = fixture();
   const prior = [];
   for (let n = 1; n < attempt; n++) {
@@ -31,8 +31,8 @@ async function mainRetry(attempt = 2, recorded = true) {
     f.routes[`${path}/jobs?per_page=30`] = page;
     prior.push({ run, job, page, path });
   }
-  if (recorded) {
-    f.context.upstream = prior.at(-1).run;
+  if (recordedAttempt !== null) {
+    f.context.upstream = prior[recordedAttempt - 1].run;
     f.routes[ci] = list([f.context.upstream, f.run]);
   }
   const audit = await f.produce();
@@ -43,14 +43,22 @@ async function mainRetry(attempt = 2, recorded = true) {
 }
 
 test("main retry accepts a proven lost job with or without its guard record", async () => {
-  for (const recorded of [true, false]) {
-    const f = await mainRetry(2, recorded);
+  for (const recordedAttempt of [1, null]) {
+    const f = await mainRetry(2, recordedAttempt);
     assert.deepEqual(f.audit.records.map(r => [r.id, r.result]),
-      recorded ? [[11, "fail"], [12, "full"]] : [[12, "full"]]);
+      recordedAttempt ? [[11, "fail"], [12, "full"]] : [[12, "full"]]);
     assert.equal(await f.approve(), true);
     f.prior[0].job.runner_id = null;
     assert.equal(await f.approve(), true);
   }
+});
+
+test("main attempt 3 can use an audit that recorded attempt 1 while still proving attempt 2", async () => {
+  const f = await mainRetry(3, 1);
+  assert.deepEqual(f.audit.records.filter(r => r.id === f.mainRun.id).map(r => r.attempt), [1]);
+  assert.equal(await f.approve(), true);
+  f.prior[1].job.runner_id = 42;
+  assert.equal(await f.approve(), false);
 });
 
 test("main retry checks every earlier attempt up to the existing limit", async () => {
@@ -73,7 +81,7 @@ test("main retry checks every earlier attempt up to the existing limit", async (
 });
 
 test("main retry rejects started, failed, malformed or misattributed Mac jobs without an audit record", async () => {
-  const f = await mainRetry(2, false);
+  const f = await mainRetry(2, null);
   const { job, page, run, path } = f.prior[0];
   for (const patch of [
     { runner_id: 42 }, { runner_name: "assigned" }, { runner_id: undefined }, { runner_id: "0" },
@@ -110,11 +118,20 @@ test("main retry rejects started, failed, malformed or misattributed Mac jobs wi
   assert.equal(await f.approve(), false);
 });
 
-test("only an exact earlier no-runner record may be set aside", async () => {
+test("a proven cancellation survives a one-second difference between run list and attempt timestamps", async () => {
+  const f = await mainRetry();
+  assert.equal(f.audit.records[0].updated, at("12:22:02"));
+  f.prior[0].run.updated_at = at("12:22:03");
+  assert.equal(await f.approve(), true);
+});
+
+test("only the update time may differ on an earlier no-runner record", async () => {
   const f = await mainRetry();
   const [lost, batch] = f.audit.records;
+  f.publish({ ...f.audit, records: [{ ...lost, updated: at("12:22:05") }, batch] });
+  assert.equal(await f.approve(), true);
   for (const patch of [{ job: 102 }, { jobConclusion: "failure" }, { attempt: 2 }, { tree: base },
-    { updated: at("12:22:05") }, { status: "in_progress" }, { conclusion: "cancelled" },
+    { status: "in_progress" }, { conclusion: "cancelled" }, { workflow: 440145410 }, { event: "schedule" },
     { result: "full" }, { sha: base }, { branch: "merge-train/batch" }, { id: 55 }]) {
     f.publish({ ...f.audit, records: [{ ...lost, ...patch }, batch] });
     assert.equal(await f.approve(), false, Object.keys(patch).join());

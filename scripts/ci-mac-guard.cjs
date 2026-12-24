@@ -318,6 +318,11 @@ async function lostMacAttempt(get, mainRun, tree, attempt) {
   return failedRecord(prior, job);
 }
 
+// GitHub's run list and attempt endpoint can disagree on updated_at for the same cancellation.
+function cancellationEvidence({ updated, ...evidence }) {
+  return evidence;
+}
+
 async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now) {
   try {
     const attempt = mainRun.run_attempt;
@@ -333,7 +338,7 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     const lost = await Promise.all(Array.from({ length: attempt - 1 }, (_, i) =>
       lostMacAttempt(get, mainRun, tree, i + 1)));
     const own = audit.records.find(record => record.id === mainRun.id);
-    if (own) requireProof(lost.some(record => equal(record, own)));
+    if (own) requireProof(lost.some(record => equal(cancellationEvidence(record), cancellationEvidence(own))));
     const records = audit.records.filter(record => record !== own && record.tree === tree);
     const batch = records.filter(record => record.branch === BATCH);
     requireProof(batch.length === 1 && batch[0].id === run.id && batch[0].attempt === run.run_attempt &&
