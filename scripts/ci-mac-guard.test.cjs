@@ -84,7 +84,11 @@ test("main retry rejects started, failed, malformed or misattributed Mac jobs wi
     page.jobs = [{ ...job, ...patch }];
     assert.equal(await f.approve(), false, Object.keys(patch).join());
   }
-  for (const jobs of [[], [job, { ...job, id: 102 }]]) {
+  const unrelated = { ...job, id: 102, name: "bench (macos-latest)" };
+  page.jobs = [unrelated, job];
+  page.total_count = 2;
+  assert.equal(await f.approve(), true);
+  for (const jobs of [[], [unrelated], [job, { ...job, id: 102 }]]) {
     page.jobs = jobs;
     page.total_count = jobs.length;
     assert.equal(await f.approve(), false);
@@ -110,6 +114,7 @@ test("only an exact earlier no-runner record may be set aside", async () => {
   const f = await mainRetry();
   const [lost, batch] = f.audit.records;
   for (const patch of [{ job: 102 }, { jobConclusion: "failure" }, { attempt: 2 }, { tree: base },
+    { updated: at("12:22:05") }, { status: "in_progress" }, { conclusion: "cancelled" },
     { result: "full" }, { sha: base }, { branch: "merge-train/batch" }, { id: 55 }]) {
     f.publish({ ...f.audit, records: [{ ...lost, ...patch }, batch] });
     assert.equal(await f.approve(), false, Object.keys(patch).join());
@@ -121,6 +126,18 @@ test("only an exact earlier no-runner record may be set aside", async () => {
   f.prior[0].job.steps = [];
   f.routes[full] = list([f.canary]);
   f.canary.conclusion = "failure";
+  assert.equal(await f.approve(), false);
+});
+
+test("main retry requires the audited same-tree canary job to remain green", async () => {
+  const f = await mainRetry();
+  f.routes[ci] = list([f.prior[0].run, f.run]);
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  assert.equal(audit.records.find(r => r.id === f.canary.id).result, "full");
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  f.fullJob.conclusion = "failure";
   assert.equal(await f.approve(), false);
 });
 
