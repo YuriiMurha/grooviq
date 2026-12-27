@@ -2,6 +2,7 @@ const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 const { isDeepStrictEqual: equal } = require("node:util");
 const {
   acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
@@ -207,16 +208,40 @@ async function assess(get, run) {
   return record;
 }
 
-function selectRuns(runs, event, upstream, now) {
-  const selected = new Set();
-  if (event === "workflow_run") {
+async function settleCompletion(get, runs, upstream, pause) {
+  await stage("completion event", () => {
     source(upstream);
-    const current = runs.find(r => r.id === upstream.id);
-    // The automatic runner retry can replace a completed attempt before this event arrives.
-    requireProof(upstream.status === "completed" && current && equal(runIdentity(current), runIdentity(upstream)));
-    requireProof(current.run_attempt > upstream.run_attempt || equal(stamp(current), stamp(upstream)));
-    if (current.status === "completed") selected.add(current);
+    requireProof(upstream.status === "completed");
+  });
+  const index = runs.findIndex(r => r.id === upstream.id);
+  const listed = runs[index];
+  let current = listed;
+  for (let reads = 0; ; reads++) {
+    if (!current) throw new AuditFailure("unproven audit: completion missing");
+    await stage("completion identity", () => {
+      source(current);
+      requireProof(equal(runIdentity(current), runIdentity(upstream)) &&
+        current.head_commit?.id === current.head_sha && current.head_commit.tree_id === listed.head_commit.tree_id &&
+        current.created_at === listed.created_at && timestamp(current.updated_at) >= timestamp(current.created_at));
+    });
+    if (current.run_attempt < upstream.run_attempt) {
+      throw new AuditFailure("unproven audit: completion attempt regressed");
+    }
+    if (current.run_attempt > upstream.run_attempt || equal(stamp(current), stamp(upstream))) {
+      // Recovery below must see the same snapshot, never the stale completion from the list.
+      runs[index] = current;
+      return current;
+    }
+    // During a retry GitHub can change the stamp before the attempt advances.
+    if (reads === 2) throw new AuditFailure("unproven audit: completion did not settle");
+    if (reads) await pause(1000);
+    current = await stage("completion read", () => get(`actions/runs/${upstream.id}`));
   }
+}
+
+function selectRuns(runs, trigger, now) {
+  const selected = new Set();
+  if (trigger?.status === "completed") selected.add(trigger);
   // Recover missed deliveries and reruns even when no batch is waiting.
   for (const kind of ["main", "batch", "full"]) {
     const completed = runs.filter(r => source(r) === kind && r.status === "completed")
@@ -229,7 +254,7 @@ function selectRuns(runs, event, upstream, now) {
   return [...selected];
 }
 
-async function reconcile(get, context, now = Date.now()) {
+async function reconcile(get, context, now = Date.now(), pause = delay) {
   const { id, attempt, sha, event, upstream } = context;
   requireProof(isId(id) && isId(attempt) && isSha(sha));
   const [workflow, self, runs] = await Promise.all([
@@ -242,7 +267,8 @@ async function reconcile(get, context, now = Date.now()) {
     requireProof(live.id === id && live.attempt === attempt && live.sha === sha && live.event === event);
     return live;
   });
-  const queue = await stage("source selection", () => selectRuns(runs, event, upstream, now));
+  const trigger = event === "workflow_run" ? await settleCompletion(get, runs, upstream, pause) : null;
+  const queue = await stage("source selection", () => selectRuns(runs, trigger, now));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
   for (let i = 0; i < queue.length; i += 6) {

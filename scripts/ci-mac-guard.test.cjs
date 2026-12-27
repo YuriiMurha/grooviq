@@ -252,6 +252,107 @@ test("a superseding unfinished same-tree canary still blocks a proven batch", as
   }
 });
 
+function changingCanary(patch, ...replies) {
+  const f = fixture();
+  f.context.upstream = { ...f.canary, conclusion: "failure" };
+  Object.assign(f.canary, f.context.upstream, patch);
+  f.routes[full] = list([f.canary]);
+  const get = f.api.get;
+  const reads = [];
+  f.api.get = async path => {
+    if (path !== "actions/runs/60") return get(path);
+    reads.push(path);
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return reply && structuredClone({ ...f.context.upstream, ...reply });
+  };
+  return { ...f, reads };
+}
+
+test("a same-attempt change can settle back to the exact completion", async () => {
+  for (const patch of [{ updated_at: at("12:22:01") }, { conclusion: "success" }, { status: "queued" }]) {
+    const f = changingCanary(patch, {});
+    const audit = await f.produce();
+    assert.equal(f.reads.length, 1);
+    assert.deepEqual(audit.records.map(r => [r.id, r.result]), [[60, "fail"], [12, "full"]]);
+    assert.equal(audit.records[0].updated, f.context.upstream.updated_at);
+    assert.equal(audit.records[0].conclusion, "failure");
+  }
+});
+
+test("a changed completion that settles to a finished retry audits only the newer job", async () => {
+  const f = changingCanary({ conclusion: "success" }, { status: "queued", conclusion: null },
+    { run_attempt: 2, conclusion: "success", updated_at: at("12:23:00") });
+  delete f.routes["actions/runs/60/attempts/1/jobs?per_page=30"];
+  f.routes["actions/runs/60/attempts/2/jobs?per_page=30"] =
+    { total_count: 1, jobs: [{ ...f.fullJob, id: 62, run_attempt: 2 }] };
+  const audit = await f.produce();
+  assert.equal(f.reads.length, 2);
+  assert.deepEqual(audit.records.map(r => [r.id, r.attempt, r.job, r.result]),
+    [[60, 2, 62, "full"], [12, 2, 32, "full"]]);
+});
+
+test("a changed completion that settles to an unfinished retry cannot authorize its tree", async () => {
+  for (const status of ["queued", "in_progress"]) {
+    const retry = { status, conclusion: null, run_attempt: 2 };
+    const f = changingCanary({ updated_at: at("12:22:01") }, retry);
+    delete f.routes["actions/runs/60/attempts/1/jobs?per_page=30"];
+    const audit = await f.produce();
+    assert.equal(f.reads.length, 1);
+    assert.deepEqual(audit.records.map(r => r.id), [12]);
+    f.publish(audit);
+    Object.assign(f.canary, retry);
+    assert.equal(await f.approve(), false);
+    f.routes[full] = list([]);
+    assert.equal(await f.approve(), true);
+  }
+});
+
+test("a persistent same-attempt change exhausts exactly two direct reads", async () => {
+  const f = changingCanary({ status: "queued" }, { conclusion: "success" },
+    { updated_at: at("12:22:02") }, {});
+  await assert.rejects(f.produce(), { message: "unproven audit: completion did not settle" });
+  assert.equal(f.reads.length, 2);
+});
+
+test("completion rechecks reject missing, regressed, unreadable and changed sources immediately", async () => {
+  for (const [reply, reason] of [
+    [null, "completion missing"], [new Error("private API data"), "completion read"],
+    [{ run_attempt: 1 }, "completion attempt regressed"],
+    ...[{ id: 61 }, { head_sha: base }, { event: "workflow_dispatch" }, { head_branch: "topic" },
+      { repository: { id: 1 } }, { head_repository: { id: 1 } }, { path: "other.yml" },
+      { workflow_id: 419584594 }, { head_commit: { id: base, tree_id: tree } },
+      { head_commit: { id: "8".repeat(40), tree_id: base } }].map(patch =>
+      [{ run_attempt: 3, ...patch }, "completion identity"]),
+  ]) {
+    const f = changingCanary({ status: "queued" }, reply, {});
+    f.context.upstream.run_attempt = f.canary.run_attempt = 2;
+    await assert.rejects(f.produce(), { message: `unproven audit: ${reason}` });
+    assert.equal(f.reads.length, 1);
+  }
+});
+
+test("an exact completion or already newer attempt requires no direct read", async () => {
+  for (const patch of [{}, { run_attempt: 2, status: "queued", conclusion: null }]) {
+    const f = changingCanary(patch);
+    await f.produce();
+    assert.equal(f.reads.length, 0);
+  }
+});
+
+test("a missing, regressed or different listed source cannot be repaired by a direct read", async () => {
+  for (const [patch, reason] of [
+    [{ id: 61 }, "completion missing"],
+    [{ run_attempt: 1 }, "completion attempt regressed"],
+    [{ event: "workflow_dispatch" }, "completion identity"],
+  ]) {
+    const f = changingCanary({ run_attempt: 2, ...patch }, {});
+    f.context.upstream.run_attempt = 2;
+    await assert.rejects(f.produce(), { message: `unproven audit: ${reason}` });
+    assert.equal(f.reads.length, 0);
+  }
+});
+
 test("a higher attempt cannot supersede a different or noncanonical source", async () => {
   for (const patch of [
     { id: 123 }, { head_sha: base }, { head_branch: "main" }, { repository: { id: 1 } },
@@ -265,7 +366,7 @@ test("a higher attempt cannot supersede a different or noncanonical source", asy
   f.context.upstream = { ...f.canary, event: "workflow_dispatch" };
   f.canary.run_attempt = 2;
   f.routes[full] = list([f.canary]);
-  await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
+  await assert.rejects(f.produce(), { message: "unproven audit: completion identity" });
 });
 
 test("reconciliation identifies the failing stage without disclosing API errors", async () => {
@@ -287,7 +388,7 @@ test("reconciliation identifies the failing stage without disclosing API errors"
   }
   const f = fixture();
   f.context.upstream.id = 123;
-  await assert.rejects(f.produce(), { message: "unproven audit: source selection" });
+  await assert.rejects(f.produce(), { message: "unproven audit: completion missing" });
   f.context.sha = tree;
   await assert.rejects(f.produce(), { message: "unproven audit: producer identity" });
 });
