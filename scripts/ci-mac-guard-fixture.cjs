@@ -94,7 +94,7 @@ with zipfile.ZipFile(sys.stdout.buffer, 'w', compression=zipfile.ZIP_DEFLATED) a
   }
   return {
     api, context, guard, routes, run, mainRun, job, canary, fullJob, file, publish,
-    produce: () => reconcile(api.get, context, auditTime),
+    produce: () => reconcile(api.get, context, auditTime, async () => {}),
     approve: (time = now) => authorize(api, evidence, typeof time === "function" ? time : () => time),
   };
 }
