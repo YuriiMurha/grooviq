@@ -211,7 +211,9 @@ async function assess(get, run) {
 async function settleCompletion(get, runs, upstream, pause) {
   await stage("completion event", () => {
     source(upstream);
-    requireProof(upstream.status === "completed");
+    requireProof(upstream.status === "completed" && typeof upstream.conclusion === "string" &&
+      upstream.conclusion.length > 0);
+    timestamp(upstream.updated_at);
   });
   const index = runs.findIndex(r => r.id === upstream.id);
   const listed = runs[index];
@@ -222,7 +224,12 @@ async function settleCompletion(get, runs, upstream, pause) {
       source(current);
       requireProof(equal(runIdentity(current), runIdentity(upstream)) &&
         current.head_commit?.id === current.head_sha && current.head_commit.tree_id === listed.head_commit.tree_id &&
-        current.created_at === listed.created_at && timestamp(current.updated_at) >= timestamp(current.created_at));
+        current.created_at === listed.created_at);
+    });
+    await stage("completion stamp", () => {
+      requireProof(typeof current.status === "string" && current.status.length > 0 &&
+        (current.conclusion === null || (typeof current.conclusion === "string" && current.conclusion.length > 0)) &&
+        timestamp(current.updated_at) >= timestamp(current.created_at));
     });
     if (current.run_attempt < upstream.run_attempt) {
       throw new AuditFailure("unproven audit: completion attempt regressed");

@@ -319,6 +319,12 @@ test("completion rechecks reject missing, regressed, unreadable and changed sour
   for (const [reply, reason] of [
     [null, "completion missing"], [new Error("private API data"), "completion read"],
     [{ run_attempt: 1 }, "completion attempt regressed"],
+    [{ created_at: at("11:59:59") }, "completion identity"],
+    [{ updated_at: at("11:59:59") }, "completion stamp"],
+    [{ status: undefined }, "completion stamp"],
+    [{ run_attempt: 3, status: 1 }, "completion stamp"],
+    [{ conclusion: undefined }, "completion stamp"],
+    [{ run_attempt: 3, conclusion: {} }, "completion stamp"],
     ...[{ id: 61 }, { head_sha: base }, { event: "workflow_dispatch" }, { head_branch: "topic" },
       { repository: { id: 1 } }, { head_repository: { id: 1 } }, { path: "other.yml" },
       { workflow_id: 419584594 }, { head_commit: { id: base, tree_id: tree } },
@@ -340,11 +346,22 @@ test("an exact completion or already newer attempt requires no direct read", asy
   }
 });
 
+test("an invalid completion event cannot be repaired by a direct read", async () => {
+  for (const patch of [{ status: "queued" }, { conclusion: null }, { updated_at: "invalid" }]) {
+    const f = changingCanary({}, {});
+    Object.assign(f.context.upstream, patch);
+    await assert.rejects(f.produce(), { message: "unproven audit: completion event" });
+    assert.equal(f.reads.length, 0);
+  }
+});
+
 test("a missing, regressed or different listed source cannot be repaired by a direct read", async () => {
   for (const [patch, reason] of [
     [{ id: 61 }, "completion missing"],
     [{ run_attempt: 1 }, "completion attempt regressed"],
     [{ event: "workflow_dispatch" }, "completion identity"],
+    [{ status: undefined }, "completion stamp"],
+    [{ conclusion: false }, "completion stamp"],
   ]) {
     const f = changingCanary({ run_attempt: 2, ...patch }, {});
     f.context.upstream.run_attempt = 2;
