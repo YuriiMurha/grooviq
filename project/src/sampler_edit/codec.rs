@@ -161,6 +161,19 @@ impl SamplerEdit {
         })
     }
 
+    /// Unchanged Whole joins and all triggered modes borrow the decoded PCM.
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        if self.mode == Playback::Whole
+            && self.map.slices().iter().enumerate().any(|(i, s)| {
+                self.triggers.get(i) != Some(&s.start) || s.settings != SliceSettings::default()
+            })
+        {
+            (self.map.frames() as usize).saturating_mul(size_of::<[f32; 2]>())
+        } else {
+            0
+        }
+    }
+
     fn validate(&self) -> Result<(), EditError> {
         if self.version != RECIPE_VERSION {
             return Err(EditError::Version);
@@ -179,6 +192,9 @@ impl SamplerEdit {
         {
             return Err(EditError::Source);
         }
+        if self.buffer_bytes() > grooviq_engine::media_budget::ORIGINAL_BYTES {
+            return Err(EditError::Capacity);
+        }
         let slots = self.map.slices();
         if self.triggers.len() != slots.len()
             || self.triggers.first() != Some(&0)
@@ -186,7 +202,7 @@ impl SamplerEdit {
             || self.triggers.last().is_none_or(|&n| n >= frames)
             || self.fade_in > frames
             || self.fade_out > frames
-            || matches!(self.mode,Playback::One(id) if !slots.iter().any(|s|s.id==id))
+            || matches!(self.mode, Playback::One(id) if !slots.iter().any(|s| s.id == id))
         {
             return Err(EditError::Bounds);
         }
@@ -317,10 +333,12 @@ impl SamplerEdits {
 impl Project {
     fn invalid_sampler_edits(&self, files: &SampleFiles) -> Vec<u32> {
         let mut bad = Vec::new();
+        let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
         let mut hashes = HashMap::new();
         for (&id, entry) in &self.sampler_edits.0 {
             let valid = entry.as_ref().is_some_and(|edit| {
                 edit.validate().is_ok()
+                    && edit.buffer_bytes() <= remaining
                     && self.channels.iter().any(|c| {
                         c.id == id && c.instrument == InstrumentKind::Sampler && c.sample.is_some()
                     })
@@ -333,6 +351,8 @@ impl Project {
             });
             if !valid {
                 bad.push(id);
+            } else if let Some(edit) = entry {
+                remaining -= edit.buffer_bytes();
             }
         }
         bad
@@ -345,7 +365,7 @@ impl Project {
     ) {
         for id in self.invalid_sampler_edits(files) {
             self.sampler_edits.0.insert(id, None);
-            warnings.push(format!("Sampler {id} is silent. Its edit is damaged, unsupported or belongs to different audio. Original audio and notes have been retained."));
+            warnings.push(format!("Sampler {id} is silent. Its edit could not be verified. Notes and any available original audio have been retained."));
         }
     }
 

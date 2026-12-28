@@ -317,3 +317,70 @@ fn decoded_geometry_mismatch_is_silent_and_blocks_export_and_save() {
     assert!(session.checked_export_state().is_err());
     assert!(session.save(None, dir.path()).is_err());
 }
+
+#[test]
+fn a_new_whole_buffer_needs_room_before_the_session_changes() {
+    use grooviq_engine::{EngineConfig, engine, media_budget::MediaBudget};
+    use grooviq_project::session::Session;
+    let (mut project, files) = fixture();
+    let mut edit = project.sampler_edits.get(1).unwrap().clone();
+    edit.mode = Playback::Whole;
+    project.sampler_edits.insert(1, edit);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edited.grooviq");
+    save(&project, &files, &path).unwrap();
+    let loaded = load(&path).unwrap();
+    let pcm = decode_samples(&loaded);
+    let input = &pcm.samples[&1];
+    let input_bytes =
+        loaded.samples[&1].bytes.capacity() + (input.l.capacity() + input.r.capacity()) * 4;
+    let (controller, _processor) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let controller = Arc::new(std::sync::Mutex::new(controller));
+    let mut session = Session::new(controller.clone());
+    session.set_media_budget(MediaBudget::with_limit(input_bytes + 256 * 8 - 1));
+    let before = session.project().clone();
+    let previous = controller.lock().unwrap().state().clone();
+    assert!(session.open(&path, loaded, pcm).is_err());
+    assert_eq!(session.project(), &before);
+    assert_eq!(controller.lock().unwrap().state(), &previous);
+}
+
+#[test]
+fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
+    use grooviq_engine::{EngineConfig, engine};
+    use grooviq_project::session::Session;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("playable.grooviq");
+    for mode in [Playback::Whole, Playback::Slices, Playback::One(2)] {
+        let (mut project, files) = fixture();
+        let mut edit = project.sampler_edits.get(1).unwrap().clone();
+        edit.mode = mode;
+        project.sampler_edits.insert(1, edit);
+        save(&project, &files, &path).unwrap();
+        let loaded = load(&path).unwrap();
+        let pcm = decode_samples(&loaded);
+        let (controller, _processor) = engine(EngineConfig {
+            sample_rate: 48000.,
+        });
+        let controller = Arc::new(std::sync::Mutex::new(controller));
+        let mut session = Session::new(controller.clone());
+        session.open(&path, loaded, pcm).unwrap();
+        let exported = session.checked_export_state().unwrap();
+        let live = controller.lock().unwrap().state().clone();
+        assert_eq!(exported.channels, live.channels);
+        let instrument = &live.channels[0].instrument;
+        assert_eq!(&instrument.params()[3..5], &[0.0625, 0.9375]);
+        let bank = instrument.sampler_revision().unwrap();
+        match mode {
+            Playback::Whole => assert!(!Arc::ptr_eq(bank.audio(), instrument.sample().unwrap())),
+            Playback::One(id) => assert_eq!(bank.lookup(70).unwrap().id, id),
+            Playback::Slices => {
+                assert!(bank.lookup(61).is_none());
+                assert_eq!(bank.lookup(60).unwrap().source, 0..96);
+                assert_eq!(bank.lookup(63).unwrap().slot_frames, 70);
+            }
+        }
+    }
+}

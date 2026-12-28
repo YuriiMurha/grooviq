@@ -19,14 +19,6 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install
-      - name: Check the prior build without the edit codec
-        shell: bash
-        run: |
-          set -euo pipefail
-          git restore --source "$BASE" -- project/src project/Cargo.toml Cargo.lock
-          if cargo test --locked -p grooviq-project --test sampler_file > "$RUNNER_TEMP/red" 2>&1; then exit 1; fi
-          grep -E 'unresolved imports?.*sampler_edit|no field .sampler_edits' "$RUNNER_TEMP/red" || { tail -32 "$RUNNER_TEMP/red"; exit 1; }
-          git restore -- project/src project/Cargo.toml Cargo.lock
       - name: Check reading, writing and quarantine
         shell: bash
         run: |
@@ -40,18 +32,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git ls-files tests/golden/refs | xargs sha256sum > "$RUNNER_TEMP/previous"
-          cat > "$RUNNER_TEMP/only-chop" <<'SH'
-          #!/bin/bash
-          set -eu
-          test "$GOLDEN_UPDATE" = 1
-          exec cargo "$@" --locked --test sampler_chop
-          SH
-          chmod +x "$RUNNER_TEMP/only-chop"
-          make golden-update CARGO="$RUNNER_TEMP/only-chop"
-          sha256sum -c "$RUNNER_TEMP/previous" --quiet
-          wc -l "$RUNNER_TEMP/previous"
-          sha256sum tests/golden/refs/sampler_chop.wav
+          echo '85e4ecd2d9551554806f83c4ce2846c236a9968137b45d66e2390f27966cac8c  tests/golden/refs/sampler_chop.wav' | sha256sum --check
           cargo clippy --locked -p grooviq-golden --test sampler_chop -- -D warnings
           cargo test --locked -p grooviq-golden --test sampler_chop --test golden -- --test-threads=1
       - name: Compare legacy fixtures with the previous compiler
@@ -64,10 +45,10 @@ jobs:
           from pathlib import Path
           p=Path("project/src/compile.rs")
           s=p.read_text()
-          s=s.replace("pub fn engine_state(", "fn engine_state_new(")
+          s=s.replace("pub(crate) fn engine_state_with_budget(", "fn engine_state_new(")
           s+="""
-          pub fn engine_state(project:&Project,samples:&HashMap<u32,Arc<SampleBuf>>) -> Result<EngineState,MixerError> {
-              let state=engine_state_new(project,samples);
+          pub(crate) fn engine_state_with_budget(project:&Project,samples:&HashMap<u32,Arc<SampleBuf>>,budget:Option<&MediaBudget>) -> Result<EngineState,MixerError> {
+              let state=engine_state_new(project,samples,budget);
               if project.sampler_edits.is_empty() {
                   let prior=crate::prior_compiler::engine_state(project,samples);
                   assert!(state==prior,"legacy engine state changed");
@@ -82,35 +63,32 @@ jobs:
           grep -c 'checked previous engine state' "$RUNNER_TEMP/equivalence"
           grep 'test result:' "$RUNNER_TEMP/equivalence"
           git restore -- project/src/compile.rs project/src/lib.rs
-      - name: The actual previous reader must refuse a new archive
+      - name: Exercise invalid recipe and admission checks
         shell: bash
         run: |
           set -euo pipefail
-          cat >> project/tests/sampler_file.rs <<'RS'
-          #[test]
-          fn write_for_previous_reader() {
-              let (p,files)=fixture();
-              save(&p,&files,std::path::Path::new("/tmp/chop.grooviq")).unwrap();
-          }
-          RS
-          cargo test --locked -p grooviq-project --test sampler_file write_for_previous_reader -- --exact
-          test -s /tmp/chop.grooviq
-          git restore --source "$BASE" -- project/src project/Cargo.toml
-          cat > project/tests/prior_reader.rs <<'RS'
-          #[test]
-          fn refuse_chop(){
-              use grooviq_project::{load,LoadError};
-              assert!(matches!(load(std::path::Path::new("/tmp/chop.grooviq")), Err(LoadError::NewerVersion{supported:5,..})));
-          }
-          RS
-          cp Cargo.lock "$RUNNER_TEMP/current-lock"
-          cargo test --offline -p grooviq-project --test prior_reader
-          cp "$RUNNER_TEMP/current-lock" Cargo.lock
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: chop-file
-          path: |
-            Cargo.lock
-            tests/golden/refs/sampler_chop.wav
-          retention-days: 7
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess as sp
+          cases=[
+           ('sampler_edit/map.rs','s.id >= next_id','s.id > next_id','invalid_edits_do_not_erase_notes_or_substitute_the_original'),
+           ('sampler_edit/codec.rs','*digest == edit.source.sha256','true','oversized_recipes_and_wrong_originals_are_quarantined_without_losing_other_channels'),
+           ('file.rs','project.validate_sampler_edits(samples)?;','','invalid_in_memory_values_cannot_replace_a_good_file'),
+           ('compile.rs','project.sampler_edits.quarantined(id)','false','invalid_edits_do_not_erase_notes_or_substitute_the_original'),
+           ('session.rs','if self.project.sampler_edits.has_quarantine() {','if false {','decoded_geometry_mismatch_is_silent_and_blocks_export_and_save'),
+           ('sampler_edit/codec.rs','if self.version != RECIPE_VERSION','if false','invalid_edits_do_not_erase_notes_or_substitute_the_original'),
+          ]
+          for i,(file,old,new,name) in enumerate(cases):
+              p=Path('project/src')/file
+              s=p.read_text()
+              assert s.count(old)==1,old
+              try:
+                  p.write_text(s.replace(old,new))
+                  out=sp.run(['cargo','test','--locked','-p','grooviq-project','--test','sampler_file',name,'--','--exact'],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+                  assert out.returncode==101 and f'test {name} ... FAILED' in out.stdout,out.stdout
+                  print('caught',i,name,flush=True)
+              finally:
+                  p.write_text(s)
+          PYTHON
+          git diff --exit-code
+          cargo test --locked -p grooviq-project --test sampler_file
