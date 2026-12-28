@@ -127,7 +127,10 @@ fn off_and_tape_keep_the_next_hit_fixed() {
         assert_eq!(x[0], 0.25);
         assert!(x[100] > 0. && x[100] < 0.25);
         assert_eq!(x[127], 0.);
-        assert_eq!(x[128..256], [-0.5; 128]);
+        assert_eq!(x[128], 0.);
+        assert_eq!(x[176], -0.25);
+        assert_eq!(x[224..256], [-0.5; 32]);
+        assert!(x[127..256].windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
         assert_eq!(x[303], -0.25);
         assert_eq!(x[351..417], [0.; 66]);
         assert_eq!(&x[417..], &[0.75, 0.]);
@@ -720,4 +723,155 @@ fn accepts_old_rates_but_rejects_an_oversized_build_before_allocating() {
         RegionBank::new(x, &[slot], KeyMode::Whole).err(),
         Some(RegionError::Capacity)
     );
+}
+
+#[test]
+fn short_gaps_carry_the_runout_over_the_next_attack() {
+    for gap in [1, 17, 95, 96] {
+        let mut mute = Region::new(1, 61, 128..128 + gap);
+        mute.muted = true;
+        let mut pcm = vec![0.5; 256 + gap];
+        pcm[128..128 + gap].fill(42.);
+        pcm[128 + gap..].fill(-0.25);
+        let mut d = instrument(
+            pcm,
+            &[
+                Region::new(0, 60, 0..128),
+                mute,
+                Region::new(2, 62, 128 + gap..256 + gap),
+            ],
+            KeyMode::Whole,
+        );
+        let x = play(&mut d, 256 + gap, &[on(60, 1)]);
+        assert_eq!(x[127], 0.5);
+        assert!((x[128] - 0.5 * 95. / 96.).abs() < 1e-6);
+        assert_eq!(x[224 + gap], -0.25);
+        assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.009));
+    }
+}
+
+#[test]
+fn a_short_tail_and_following_mute_share_one_gap() {
+    let mut slot = Region::new(0, 60, 0..2000);
+    slot.cents = 1;
+    let mut mute = Region::new(1, 61, 2000..2002);
+    mute.muted = true;
+    let mut pcm = vec![0.5; 2200];
+    pcm[2000..2002].fill(42.);
+    pcm[2002..].fill(-0.25);
+    let mut d = instrument(
+        pcm,
+        &[slot, mute, Region::new(2, 62, 2002..2200)],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 2200, &[on(60, 1)]);
+    assert_eq!(x[1998], 0.5);
+    assert!(x[1999] < 0.5 && x[1999] > 0.49);
+    assert_eq!(x[2098], -0.25);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.009));
+}
+
+#[test]
+fn muted_poly_hit_preserves_other_voices_and_a_trimmed_one_hit_cuts_mono() {
+    let mut muted = Region::new(1, 61, 256..512);
+    muted.muted = true;
+    let slots = [Region::new(0, 60, 0..256), muted];
+    let mut poly = instrument(vec![0.25; 512], &slots, KeyMode::Slices);
+    set(&mut poly, "loop", 1.);
+    play(&mut poly, 64, &[on(60, 1)]);
+    assert_eq!(play(&mut poly, 256, &[on(61, 2)]), [0.25; 256]);
+    assert_eq!(poly.active_voices(), 1);
+    for mode in [1., 2.] {
+        let mut one = instrument(vec![0.25; 512], &slots, KeyMode::One(0));
+        set(&mut one, "voice_mode", mode);
+        set(&mut one, "loop", 1.);
+        play(&mut one, 64, &[on(60, 1)]);
+        set(&mut one, "start", 0.5);
+        let x = play(&mut one, 160, &[on(61, 2)]);
+        assert_eq!(x[71], 0.125);
+        assert_eq!(x[143..], [0.; 17]);
+    }
+}
+
+#[test]
+fn full_level_refuses_zero_and_nonfinite_gains() {
+    for level in [0., f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            RegionBank::prepare(
+                source(vec![0.25; 8]),
+                &[Region::new(0, 60, 0..8)],
+                KeyMode::Whole,
+                0,
+                0,
+                level
+            )
+            .err(),
+            Some(RegionError::Settings)
+        );
+    }
+}
+
+#[test]
+fn overlapping_runouts_measure_the_original_endpoints() {
+    let mut a = Region::new(1, 61, 128..129);
+    let mut b = Region::new(3, 63, 168..169);
+    a.muted = true;
+    b.muted = true;
+    let mut d = instrument(
+        vec![0.5; 320],
+        &[
+            Region::new(0, 60, 0..128),
+            a,
+            Region::new(2, 62, 129..168),
+            b,
+            Region::new(4, 64, 169..320),
+        ],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 320, &[on(60, 1)]);
+    assert!((x[168] - 0.484375).abs() < 1e-6);
+    assert_eq!(x[265..], [0.5; 55]);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
+}
+
+#[test]
+fn one_frame_cut_before_a_mute_has_only_one_runout() {
+    let mut cut = Region::new(0, 60, 0..64);
+    cut.slot_frames = 1;
+    let mut muted = Region::new(1, 61, 64..80);
+    muted.muted = true;
+    let mut d = instrument(
+        vec![0.5; 240],
+        &[cut, muted, Region::new(2, 62, 80..240)],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 177, &[on(60, 1)]);
+    assert_eq!(x[0], 0.5);
+    assert!((x[1] - 0.5 * 95. / 96.).abs() < 1e-6);
+    assert!((x[17] - 0.5 * 79. / 96.).abs() < 1e-6);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
+}
+
+#[test]
+fn silent_one_hit_clears_legato_priority_even_for_a_slide() {
+    for slide in [false, true] {
+        let mut d = instrument(
+            vec![0.25; 512],
+            &[Region::new(0, 60, 0..256)],
+            KeyMode::One(0),
+        );
+        set(&mut d, "voice_mode", 2.);
+        set(&mut d, "loop", 1.);
+        set(&mut d, "release", 1.);
+        set(&mut d, "pitch_track", 0.);
+        play(&mut d, 64, &[on(60, 1)]);
+        set(&mut d, "start", 0.5);
+        let x = play(&mut d, 160, &[NoteEvent { slide, ..on(61, 2) }]);
+        assert_eq!(x[71], 0.125);
+        assert_eq!(x[143..], [0.; 17]);
+        set(&mut d, "start", 0.);
+        assert_eq!(play(&mut d, 64, &[on(62, 3)]), [0.25; 64]);
+        assert_eq!(play(&mut d, 256, &[off(62, 3)])[255], 0.);
+        assert_eq!(d.active_voices(), 0);
+    }
 }

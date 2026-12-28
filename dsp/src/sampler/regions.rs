@@ -310,6 +310,10 @@ fn continuous(
                 r[base + i] = y * gain;
                 written += 1;
             }
+            if truncated && written == s.slot_frames {
+                // A cut tail ends at zero. Correct the next attack even without padding.
+                gaps.push(end..end);
+            }
         }
         if written < s.slot_frames {
             let at = base + written;
@@ -323,23 +327,22 @@ fn continuous(
         }
         base = end;
     }
-    for (i, gap) in gaps.iter().enumerate() {
-        let next = gaps.get(i + 1).map_or(total, |g| g.start);
+    // Work backwards so overlapping corrections always measure the unmodified
+    // endpoints. Even a one-frame gap gets the full two milliseconds of decay.
+    for gap in gaps.into_iter().rev() {
         for channel in [&mut l, &mut r] {
-            // Correct only the discontinuity. Never read through a muted slot.
-            if gap.start > 0 {
-                let last = channel[gap.start - 1];
-                let n = release.min(gap.len());
-                for (i, x) in channel[gap.start..gap.start + n].iter_mut().enumerate() {
-                    *x = last * (1.0 - fade(i + 1, n));
+            if let Some(&first) = channel.get(gap.end)
+                && first != 0.0
+            {
+                for (i, x) in channel[gap.end..].iter_mut().take(release).enumerate() {
+                    *x -= first * (1.0 - fade(i, release));
                 }
             }
-            if gap.end < next {
-                let first = channel[gap.end];
-                if first != 0.0 {
-                    for (i, x) in channel[gap.end..next].iter_mut().take(release).enumerate() {
-                        *x -= first * (1.0 - fade(i, release));
-                    }
+            if gap.start > 0 {
+                let last = channel[gap.start - 1];
+                let n = release.min(channel.len() - gap.start);
+                for (i, x) in channel[gap.start..].iter_mut().take(n).enumerate() {
+                    *x += last * (1.0 - fade(i + 1, n));
                 }
             }
         }

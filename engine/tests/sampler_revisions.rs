@@ -142,24 +142,11 @@ fn admission_failure_does_not_change_the_mirror_or_the_next_hit() {
     block(&mut p);
     c.send(note(61, true)).unwrap();
     assert_eq!(block(&mut p), [0.25; BLOCK]);
-    // With no control-side collection, completed revisions fill the retirement queue.
-    let mut accepted = 0;
+    // Each publication reclaims completed returns, even between health checks.
     for _ in 0..256 {
-        let before = c.state().clone();
-        match c.set_sampler_revision(ID, revision(-0.5, 72)) {
-            Ok(()) => {
-                accepted += 1;
-                block(&mut p);
-            }
-            Err(ControlError::Full) => {
-                assert_eq!(c.state(), &before);
-                break;
-            }
-            e => panic!("{e:?}"),
-        }
+        c.set_sampler_revision(ID, revision(-0.5, 72)).unwrap();
+        block(&mut p);
     }
-    assert!(accepted > 0 && accepted < 256);
-    c.check_health();
     c.set_sampler_revision(ID, first).unwrap();
     block(&mut p);
 }
@@ -259,4 +246,89 @@ fn unknown_and_synth_channels_reject_a_revision_without_state_changes() {
         Err(ControlError::UnknownChannel)
     );
     assert_eq!(c.state(), &before);
+}
+
+#[test]
+fn fading_voice_pins_its_bank_until_the_last_fade_frame() {
+    use grooviq_dsp::{Device, NoteEvent, sampler::Sampler};
+    let mut sampler = Sampler::new(CFG.sample_rate);
+    sampler.set_param(14, 0.);
+    let old = revision(0.25, 60);
+    let weak = Arc::downgrade(&old);
+    assert!(sampler.set_revision(old).is_none());
+    let note = NoteEvent {
+        offset: 0,
+        key: 60,
+        id: 1,
+        on: true,
+        velocity: 1.,
+        slide: false,
+    };
+    sampler.process(&mut [0.; 64], &mut [0.; 64], None, &[note]);
+    sampler.choke();
+    assert!(sampler.set_revision(revision(-0.5, 60)).is_none());
+    assert!(sampler.take_retired_revision().is_none());
+    let mut left = [0.; 143];
+    sampler.process(
+        &mut left,
+        &mut [0.; 143],
+        None,
+        &[NoteEvent { id: 2, ..note }],
+    );
+    assert_eq!(left[71], -0.375);
+    assert!(left[142] > -0.5);
+    assert!(sampler.take_retired_revision().is_none());
+    let mut end = [0.; 1];
+    sampler.process(&mut end, &mut [0.; 1], None, &[]);
+    assert_eq!(end, [-0.5]);
+    let retired = sampler.take_retired_revision().unwrap();
+    assert!(Arc::ptr_eq(&retired, &weak.upgrade().unwrap()));
+    drop(retired);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn mono_and_legato_return_to_the_held_pitch_on_the_new_bank() {
+    for mode in [1., 2.] {
+        let (mut c, mut p) = engine_with(CFG, state());
+        c.send(Command::SetSamplerParam {
+            channel: ID,
+            index: 27,
+            value: mode,
+        })
+        .unwrap();
+        let old = Arc::new(
+            RegionBank::new(pcm(0.25), &[Region::new(1, 60, 0..8192)], KeyMode::One(1)).unwrap(),
+        );
+        c.set_sampler_revision(ID, old).unwrap();
+        c.send(note(48, true)).unwrap();
+        assert_eq!(block(&mut p), [0.25; BLOCK]);
+        let l: Vec<_> = (0..8192).map(|i| -(i as f32 / 8192.)).collect();
+        let ramp = Arc::new(SampleBuf {
+            rate: CFG.sample_rate,
+            r: l.iter().map(|x| -x).collect(),
+            l,
+        });
+        let new = Arc::new(
+            RegionBank::new(ramp, &[Region::new(2, 60, 0..8192)], KeyMode::Whole).unwrap(),
+        );
+        c.set_sampler_revision(ID, new).unwrap();
+        c.send(note(55, true)).unwrap();
+        for _ in 0..3 {
+            block(&mut p);
+        }
+        let before = block(&mut p);
+        assert!(before[0] < 0.);
+        let slope = |x: &[f32]| (x[0] - x[32]) * 8192. / 32.;
+        assert!((slope(&before) - 0.74915).abs() < 0.0001);
+        c.send(note(55, false)).unwrap();
+        let returned = block(&mut p);
+        assert!(returned[0] < before[63]);
+        assert!((slope(&returned) - 0.5).abs() < 0.0001);
+        c.send(note(48, false)).unwrap();
+        for _ in 0..4 {
+            block(&mut p);
+        }
+        assert_eq!(block(&mut p), [0.; BLOCK]);
+    }
 }
