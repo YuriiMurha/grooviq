@@ -159,6 +159,31 @@ describe("shared Song reader", () => {
     expect(reader.read(frame(20), 120, 48000)).toEqual({ tick: 20, elapsed: 20 });
   });
 
+  it.each([
+    { name: "stopped cursor", stopped: 1200, position: 1210, expected: 1200 },
+    { name: "seek beyond the loop", seek: 3000, position: 1919, expected: 1919 },
+    { name: "restart after the loop end", stopped: 2000, position: 965, expected: 960 },
+    { name: "stop after a wrap", wrap: true, stopped: 960, position: 965, expected: 960 },
+    { name: "new loop after a seek", seek: 1850, change: true, position: 1855, expected: 1835 },
+  ])("respects the playback boundary on $name", ({ stopped, seek, wrap, change, position, expected }) => {
+    const reader = new SongReader();
+    const loopRegion = { enabled: true, startTick: 960, endTick: 1920 };
+    reader.update({ ...song, loopRegion }, 0, 16);
+    if (wrap) {
+      reader.observe(frame(1910));
+      reader.observe(frame(965));
+    }
+    if (stopped !== undefined) reader.observe({ ...frame(stopped), playing: false });
+    if (seek !== undefined) reader.admittedSeek(1n, seek);
+    if (change) {
+      reader.observe(frame(1850, 1n));
+      reader.update({ ...song, revision: 2, loopRegion: { ...loopRegion, startTick: 1000, endTick: 2000 } }, 0, 16);
+    }
+    const packet = frame(position, seek === undefined ? 0n : 1n, 20);
+    reader.observe(packet);
+    expect(reader.read(packet, 120, 48000)?.tick).toBe(expected);
+  });
+
   it("distinguishes a delayed wrap from a backward seek into a step", () => {
     const reader = new SongReader();
     reader.update({ ...song, loopRegion: { enabled: true, startTick: 1000, endTick: 2000 } }, 0, 16);
