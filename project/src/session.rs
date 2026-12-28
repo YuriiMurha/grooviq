@@ -800,6 +800,9 @@ pub enum PatternReply {
     },
     Refused {
         reason: crate::pattern_edit::RefusalReason,
+        #[serde(rename = "clipCount", skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional, rename = "clipCount"))]
+        clip_count: Option<u32>,
         message: String,
         state: PatternsView,
         settlement: PatternSettlement,
@@ -955,6 +958,12 @@ impl Session {
                 };
                 PatternReply::Refused {
                     reason,
+                    clip_count: match e {
+                        SessionError::Pattern(
+                            crate::pattern_edit::PatternError::ReferencedPattern(count),
+                        ) => Some(count),
+                        _ => None,
+                    },
                     message,
                     state: self.patterns(),
                     settlement,
@@ -1704,33 +1713,48 @@ impl Session {
             return Ok(self.patterns());
         }
         use crate::pattern_edit::PatternEdit;
-        let invalidates_arrangement_history = match &edit {
-            PatternEdit::Delete { pattern } => self
-                .project
-                .patterns
-                .iter()
-                .position(|p| p.id == *pattern)
-                .map(|index| (*pattern, Some(index))),
-            PatternEdit::MakeUnique { clip } => {
-                self.project
-                    .arrangement
-                    .clips
-                    .iter()
-                    .find_map(|c| match c.content {
-                        crate::ClipContent::Pattern { pattern, .. } if c.id == *clip => {
-                            Some((pattern, None))
-                        }
-                        _ => None,
-                    })
+        let action = match &edit {
+            PatternEdit::Settle | PatternEdit::Select { .. } => None,
+            PatternEdit::Create { .. } => Some("Add pattern"),
+            PatternEdit::Duplicate { .. } => Some("Copy pattern"),
+            PatternEdit::Rename { .. } => Some("Rename pattern"),
+            PatternEdit::MakeUnique { .. } => Some("Make pattern unique"),
+            PatternEdit::Delete { .. } => Some("Delete pattern"),
+            PatternEdit::DeleteWithClips {
+                arrangement_revision,
+                ..
+            } => {
+                if *arrangement_revision != self.arrangement_revision {
+                    return Err(SessionError::StalePatternRevision);
+                }
+                Some("Delete pattern and clips")
             }
-            _ => None,
         };
+        self.arrangement_stamp(generation, self.arrangement_revision)
+            .map_err(SessionError::InvalidValue)?;
         let mut candidate = self.project.clone();
         crate::pattern_edit::apply(&mut candidate, edit).map_err(SessionError::Pattern)?;
         if candidate == self.project {
             return Ok(self.patterns());
         }
         self.admit(&candidate)?;
+        let mut histories = self.staged_histories();
+        if let Some(action) = action {
+            let mut change = crate::arrangement_history::Change::between(&self.project, &candidate);
+            change.pattern_action = Some(action);
+            histories.clear_redo();
+            histories.protected.insert(change.order);
+            for pattern in change
+                .patterns
+                .iter()
+                .filter_map(|d| d.before.as_ref().map(|(_, p)| p))
+            {
+                histories
+                    .floors
+                    .insert(pattern.id, (pattern.next_note_id, pattern.revision));
+            }
+            histories.arrangement.undo.push(change);
+        }
         let old = self.project.current_pattern;
         let selected = candidate.current_pattern;
         if old != selected {
@@ -1751,26 +1775,23 @@ impl Session {
                     )
                 })?;
         }
-        self.publish_candidate(&candidate)?;
         if old != selected {
-            let history = self.pattern_histories.remove(&selected).unwrap_or_default();
-            let previous = std::mem::replace(&mut self.history, history);
+            let history = histories.patterns.remove(&selected).unwrap_or_default();
+            let previous = std::mem::replace(&mut histories.current, history);
             if previous.can_undo() || previous.can_redo() {
-                self.pattern_histories.insert(old, previous);
+                histories.patterns.insert(old, previous);
             }
         }
-        self.pattern_histories
-            .retain(|id, _| candidate.patterns.iter().any(|p| p.id == *id));
+        // A removed pattern can return with its original notes. Keep its older
+        // note history under the same ID while the removal remains undoable.
+        histories
+            .admit(self.history_limits, selected)
+            .map_err(SessionError::InvalidValue)?;
+        self.publish_candidate(&candidate)?;
+        self.install_histories(histories);
         self.project = candidate;
-        if let Some((pattern, deleted_index)) = invalidates_arrangement_history {
-            self.arrangement_history.forget_pattern(
-                pattern,
-                deleted_index,
-                &mut self.pattern_note_floors,
-            );
-        }
         self.patterns_revision += 1;
-        self.changed_outside_history(true, now);
+        self.changed(true, now);
         Ok(self.patterns())
     }
 
