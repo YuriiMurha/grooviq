@@ -24,7 +24,10 @@
 //! never depends on how the blocks are split. Real-time: `process` and `set_param` never allocate; `set_sample`
 //! hands the previous buffer back so the caller frees it elsewhere.
 
+mod regions;
 mod resample;
+
+pub use regions::{KeyMode, Region, RegionBank, RegionError, RegionSampler, Timing};
 
 use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
@@ -228,6 +231,9 @@ struct Voice {
     /// Region of the sample this voice plays, in frames (`start` inclusive, `end` exclusive).
     start: f64,
     end: f64,
+    bounded: bool,
+    start_fade: f64,
+    end_fade: f64,
     env: f32,
     vel: f32,
     /// Frames played so far (declick fade-in).
@@ -278,6 +284,9 @@ impl Voice {
         fade: 0,
         start: 0.0,
         end: 0.0,
+        bounded: false,
+        start_fade: 0.0,
+        end_fade: 0.0,
         env: 0.0,
         vel: 0.0,
         age: 0,
@@ -298,6 +307,24 @@ impl Voice {
         k: DAMP_MAX,
         ic: [[0.0; 2]; 2],
     };
+
+    fn distance_to_edge(&self) -> f64 {
+        if self.step > 0.0 {
+            self.end - 1.0 - self.pos
+        } else {
+            self.pos - self.start
+        }
+    }
+
+    fn past_end<const REGIONS: bool>(&self) -> bool {
+        // A reversed slice starts at end - 1. Keep the final fractional frame,
+        // so both directions last the full (end - start) / speed.
+        if REGIONS && self.bounded && self.step < 0.0 {
+            self.pos <= self.start - 1.0
+        } else {
+            self.pos >= self.end || self.pos < self.start
+        }
+    }
 
     /// The rate (frames per output frame, signed by direction) at `pitch`.
     fn rate(&self, pitch: f32) -> f64 {
@@ -508,6 +535,62 @@ fn slide_ms(p: &[f32; PARAMS]) -> f32 {
     }
 }
 
+/// Resolve trim before stealing a voice. A mapped but silent hit still cuts a mono note.
+struct Trigger {
+    start: f64,
+    end: f64,
+    reverse: bool,
+    base: f64,
+    gain: f32,
+    bounded: bool,
+    start_fade: f64,
+    end_fade: f64,
+}
+
+impl Trigger {
+    fn new(
+        p: &[f32; PARAMS],
+        sr: f32,
+        buf: &SampleBuf,
+        region: Option<(&Region, f64)>,
+    ) -> Option<Self> {
+        let len = buf.len() as f64;
+        // The region, in either order of start and end, at least one frame long.
+        let a = p[START] as f64 * len;
+        let b = p[END] as f64 * len;
+        let mut start = a.min(b);
+        let mut end = a.max(b);
+        if end - start < 1.0 {
+            end = (start + 1.0).min(len);
+            start = end - 1.0;
+        }
+
+        let mut trigger = Self {
+            start,
+            end,
+            reverse: p[REVERSE] >= 0.5,
+            base: buf.rate as f64 / sr as f64,
+            gain: 1.0,
+            bounded: false,
+            start_fade: 0.0,
+            end_fade: 0.0,
+        };
+        if let Some((slot, rate)) = region {
+            trigger.start = start.round().max(slot.source.start as f64);
+            trigger.end = end.round().min(slot.source.end as f64);
+            if slot.muted || slot.gain == 0.0 || trigger.start >= trigger.end {
+                return None;
+            }
+            trigger.reverse ^= slot.reverse;
+            trigger.base *= rate;
+            trigger.gain = slot.gain;
+            trigger.bounded = true;
+            trigger.end_fade = slot.fade_out as f64;
+        }
+        Some(trigger)
+    }
+}
+
 impl Voices {
     fn new(fade: u32) -> Self {
         Self {
@@ -528,23 +611,22 @@ impl Voices {
         i: usize,
         p: &[f32; PARAMS],
         sr: f32,
-        buf: &SampleBuf,
+        trigger: Trigger,
         key: u8,
         id: u64,
         velocity: f32,
         glide: Option<(f32, f32)>,
     ) {
-        let len = buf.len() as f64;
-        // The region, in either order of start and end, at least one frame long.
-        let a = p[START] as f64 * len;
-        let b = p[END] as f64 * len;
-        let mut start = a.min(b);
-        let mut end = a.max(b);
-        if end - start < 1.0 {
-            end = (start + 1.0).min(len);
-            start = end - 1.0;
-        }
-        let reverse = p[REVERSE] >= 0.5;
+        let Trigger {
+            start,
+            end,
+            reverse,
+            base,
+            gain,
+            bounded,
+            start_fade,
+            end_fade,
+        } = trigger;
         // The loop: the played region's tail from `loop_start` (in play order), a whole number
         // of frames long so reads across the seam line up with the samples.
         let looping = p[LOOP] >= 0.5;
@@ -570,7 +652,10 @@ impl Voices {
             key,
             pos: if reverse { end - 1.0 } else { start },
             step: if reverse { -1.0 } else { 1.0 },
-            base: buf.rate as f64 / sr as f64,
+            base,
+            bounded,
+            start_fade,
+            end_fade,
             root: p[ROOT],
             tune: p[TUNE],
             fine: p[FINE],
@@ -580,7 +665,7 @@ impl Voices {
             start,
             end,
             env: if attack { 0.0 } else { 1.0 },
-            vel: 1.0 - vel_amp + vel_amp * vel,
+            vel: (1.0 - vel_amp + vel_amp * vel) * gain,
             age: 0,
             order: self.counter,
             id,
@@ -641,32 +726,12 @@ impl Voices {
         &mut self,
         p: &[f32; PARAMS],
         sr: f32,
-        buf: &SampleBuf,
+        trigger: Trigger,
         key: u8,
         id: u64,
         velocity: f32,
         slide: bool,
     ) {
-        if slide {
-            // FL-style: the newest note whose key is still down glides to the slide's key and
-            // becomes the slide note (its own note-off now matches nothing).
-            let newest = (0..VOICES)
-                .filter(|&i| {
-                    let v = &self.v[i];
-                    v.gate_open() && v.fade == 0 && v.down
-                })
-                .max_by_key(|&i| self.v[i].order);
-            if let Some(i) = newest {
-                let order = self.counter;
-                let v = &mut self.v[i];
-                v.glide_to(key as f32, slide_ms(p), sr);
-                v.key = key;
-                v.id = id;
-                v.down = true;
-                v.order = order;
-                return;
-            }
-        }
         // A free voice; else the one started first, which moves to a fade slot.
         let i = match self.v[..VOICES].iter().position(|v| v.stage == Stage::Off) {
             Some(i) => i,
@@ -686,7 +751,7 @@ impl Voices {
         } else {
             None
         };
-        self.start(i, p, sr, buf, key, id, velocity, glide);
+        self.start(i, p, sr, trigger, key, id, velocity, glide);
     }
 
     /// Mono and legato note-on, as the synth's: the newest key sounds on slot 0. With a key
@@ -698,7 +763,7 @@ impl Voices {
         &mut self,
         p: &[f32; PARAMS],
         sr: f32,
-        buf: &SampleBuf,
+        trigger: Trigger,
         key: u8,
         id: u64,
         velocity: f32,
@@ -735,7 +800,7 @@ impl Voices {
         };
         self.park(v);
         let glide = from.map(|f| (f, ms));
-        self.start(0, p, sr, buf, key, id, velocity, glide);
+        self.start(0, p, sr, trigger, key, id, velocity, glide);
         self.mono = true;
     }
 
@@ -770,19 +835,97 @@ impl Voices {
         }
     }
 
+    #[cfg(test)]
     fn event(&mut self, p: &[f32; PARAMS], sr: f32, buf: &SampleBuf, e: &NoteEvent) {
+        self.event_in(p, sr, buf, None, e);
+    }
+
+    fn event_in(
+        &mut self,
+        p: &[f32; PARAMS],
+        sr: f32,
+        buf: &SampleBuf,
+        bank: Option<&RegionBank>,
+        e: &NoteEvent,
+    ) {
         if !e.on {
             self.note_off(p, sr, e.key, e.id);
             return;
         }
-        // A buffer without a usable rate would never advance: it stays silent.
         if buf.is_empty() || !(buf.rate.is_finite() && buf.rate > 0.0) {
             return;
         }
+        let slices = bank.is_some_and(|b| b.mode == KeyMode::Slices);
+        let mode = p[VOICE_MODE] as u8;
         self.counter += 1;
-        match p[VOICE_MODE] as u8 {
-            0 => self.poly_on(p, sr, buf, e.key, e.id, e.velocity, e.slide),
-            mode => self.mono_on(p, sr, buf, e.key, e.id, e.velocity, e.slide, mode == 2),
+        // A slide targets the sounding slice even when its destination has no mapping.
+        if e.slide && (mode == 0 || slices) {
+            let count = if mode == 0 { VOICES } else { 1 };
+            let newest = self.v[..count]
+                .iter_mut()
+                .filter(|v| v.gate_open() && v.fade == 0 && v.down)
+                .max_by_key(|v| v.order);
+            if let Some(v) = newest {
+                v.glide_to(
+                    e.key as f32,
+                    if slices {
+                        DEFAULT_SLIDE_MS
+                    } else {
+                        slide_ms(p)
+                    },
+                    sr,
+                );
+                v.key = e.key;
+                v.id = e.id;
+                v.order = self.counter;
+                self.last_pitch = Some(e.key as f32);
+                return;
+            }
+        }
+        let region = match bank.filter(|b| b.mode != KeyMode::Whole) {
+            Some(b) => match b.playback(e.key) {
+                Some(region) => Some(region),
+                None => return,
+            },
+            None => None,
+        };
+        let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
+            // A silent One hit also cuts Legato and slide notes, without a return key.
+            if mode != 0 {
+                self.park(self.v[0]);
+                self.v[0] = Voice::OFF;
+                self.stack_len = 0;
+                self.mono = false;
+            }
+            return;
+        };
+        if let Some(bank) = bank {
+            trigger.gain *= bank.level;
+            if bank.mode == KeyMode::Whole {
+                trigger.start_fade = bank.fade_in as f64;
+                trigger.end_fade = bank.fade_out as f64;
+            }
+        }
+        let mut fixed;
+        let p = if slices {
+            // The assigned key is the root of this hit. Only a slide bends it.
+            fixed = *p;
+            fixed[ROOT] = e.key as f32;
+            fixed[PITCH_TRACK] = 1.0;
+            &fixed
+        } else {
+            p
+        };
+        let slide = e.slide && !slices;
+        match mode {
+            0 => self.poly_on(p, sr, trigger, e.key, e.id, e.velocity, slide),
+            _ if slices => {
+                // Both Mono and Legato retrigger, with no held-key fallback.
+                self.park(self.v[0]);
+                self.start(0, p, sr, trigger, e.key, e.id, e.velocity, None);
+                self.mono = true;
+            }
+            _ => self.mono_on(p, sr, trigger, e.key, e.id, e.velocity, slide, mode == 2),
         }
         self.last_pitch = Some(e.key as f32);
     }
@@ -1019,6 +1162,17 @@ impl Device for Sampler {
 impl Sampler {
     // Tests use eager filter coefficient updates as an oracle.
     fn render<const EAGER: bool>(&mut self, l: &mut [f32], r: &mut [f32], events: &[NoteEvent]) {
+        self.render_bank::<EAGER, false>(l, r, events, None);
+    }
+
+    // Specialize once per block so ordinary voices pay no per-frame slice checks.
+    fn render_bank<const EAGER: bool, const REGIONS: bool>(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        events: &[NoteEvent],
+        bank: Option<&RegionBank>,
+    ) {
         let mut span = if self.sample.is_some() {
             self.voices.span()
         } else {
@@ -1040,19 +1194,20 @@ impl Sampler {
                     .nth(2)
                     .is_some()
             {
-                self.render_block::<EAGER, true>(l, r, events, span);
+                self.render_block::<EAGER, true, REGIONS>(l, r, events, span, bank);
                 return;
             }
         }
-        self.render_block::<EAGER, false>(l, r, events, span);
+        self.render_block::<EAGER, false, REGIONS>(l, r, events, span, bank);
     }
 
-    fn render_block<const EAGER: bool, const NOTES_ONLY: bool>(
+    fn render_block<const EAGER: bool, const NOTES_ONLY: bool, const REGIONS: bool>(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
         events: &[NoteEvent],
         mut span: usize,
+        bank: Option<&RegionBank>,
     ) {
         l.fill(0.0);
         r.fill(0.0);
@@ -1098,7 +1253,7 @@ impl Sampler {
             if !NOTES_ONLY {
                 let mut evented = false;
                 while let Some(e) = ev.next_if(|e| e.offset as usize <= f) {
-                    voices.event(p, *sr, buf, e);
+                    voices.event_in(p, *sr, buf, bank, e);
                     evented = true;
                 }
                 if evented {
@@ -1200,6 +1355,17 @@ impl Sampler {
                 if let Some(fade) = fade {
                     amp *= fade;
                 }
+                if REGIONS && v.start_fade > 0.0 && !v.wrapped {
+                    let distance = if v.step > 0.0 {
+                        v.pos - v.start
+                    } else {
+                        v.end - 1.0 - v.pos
+                    };
+                    amp *= (distance / v.start_fade).clamp(0.0, 1.0) as f32;
+                }
+                if REGIONS && v.end_fade > 0.0 && !v.looping {
+                    amp *= (v.distance_to_edge() / v.end_fade).clamp(0.0, 1.0) as f32;
+                }
                 if declick {
                     if v.age < *fade_in {
                         amp *= v.age as f32 / *fade_in as f32;
@@ -1207,18 +1373,13 @@ impl Sampler {
                     // A loop never reaches its edge. Elsewhere the fade lasts `fade_out` output
                     // frames at any pitch: the distance to the edge over the frames per step.
                     if !v.looping {
-                        let to_edge = if v.step > 0.0 {
-                            v.end - 1.0 - v.pos
-                        } else {
-                            v.pos - v.start
-                        };
-                        let frames_left = to_edge / v.step.abs();
+                        let frames_left = v.distance_to_edge() / v.step.abs();
                         if frames_left < *fade_out {
                             amp *= (frames_left / *fade_out).max(0.0) as f32;
                         }
                     }
                 }
-                let (mut xl, mut xr) = resample::read(buf, v);
+                let (mut xl, mut xr) = resample::read_voice::<REGIONS>(buf, v);
                 if filter_on {
                     xl = v.filter(0, kind, xl);
                     xr = v.filter(1, kind, xr);
@@ -1241,7 +1402,7 @@ impl Sampler {
                         v.pos = v.lo + if r < v.len { r } else { 0.0 };
                         v.wrapped = true;
                     }
-                } else if v.pos >= v.end || v.pos < v.start {
+                } else if v.past_end::<REGIONS>() {
                     // Ended by itself: the slot is free.
                     *v = Voice::OFF;
                 }
@@ -1262,7 +1423,7 @@ impl Sampler {
         // Events past the block's end still apply (at its end).
         if !NOTES_ONLY {
             for e in ev {
-                voices.event(p, *sr, buf, e);
+                voices.event_in(p, *sr, buf, bank, e);
             }
         }
     }
