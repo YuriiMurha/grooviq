@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p grooviq-project --test sampler_suggestions | tee "$RUNNER_TEMP/suggestions"
-          grep 'test result: ok. 15 passed' "$RUNNER_TEMP/suggestions"
+          grep 'test result: ok. 21 passed' "$RUNNER_TEMP/suggestions"
           git diff -- Cargo.lock
           make check-changed ARGS="--plan --base ac6c5d6736348f0d94bff8ef890263a91534e5ae"
           cargo test --locked -p grooviq-offline --test hits
@@ -41,12 +41,16 @@ jobs:
           p=Path("project/src/sampler_edit/metadata.rs")
           original=p.read_text()
           for old,new,test in [
-              ("song * 0.01","song * 0.08","plausible_whole_bars_have_limited_tolerance_and_confidence"),
-              ("pulse.is_none_or(|p|","true || pulse.is_none_or(|p|","pulse_and_duration_must_agree_before_proposing_whole_bars"),
-              ("count * 4 >= total * 3","count * 4 >= total * 2","unpitched_detuned_and_incomplete_signal_evidence_is_rejected"),
-              ("!at(7)","false","unpitched_detuned_and_incomplete_signal_evidence_is_rejected"),
-              ("&& !accidental","&& false","pack_names_support_a_single_tempo_and_octave_but_not_drum_variants"),
-              ("if raw.as_bytes()[0].is_ascii_lowercase()","if false","accidentals_case_and_conflicting_keys_are_distinct")]:
+              ("&& !meter.beats.is_multiple_of(3)", "", "groups_of_three_are_interpreted_in_the_written_meter"),
+              ("if evidence.accented_threes", "if false", "groups_of_three_are_interpreted_in_the_written_meter"),
+              ("distance(p / 3.) <= distance(value)", "distance(p / 3.) < distance(value)", "groups_of_three_are_interpreted_in_the_written_meter"),
+              ("8, 16, 32", "8, 32", "long_loops_require_a_pulse"),
+              ("8, 16, 32", "8, 16", "long_loops_require_a_pulse"),
+              ("count > 8", "count > 32", "long_loops_require_a_pulse"),
+              ("if reading.is_some_and", "if false && reading.is_some_and", "plain_numbers_need_support_and_do_not_override_the_sound"),
+              ("Err(()) => None,", "Err(()) => signal.map(|value| Proposal {value, provenance:Provenance::Signal, confidence:Confidence::Low}),", "conflicting_or_unreadable_keys_block_even_a_clear_signal"),
+              ("'♮', '𝄪', '𝄫'", "'♮'", "conflicting_or_unreadable_keys_block_even_a_clear_signal"),
+              ("ext.starts_with(|c: char| c.is_ascii_alphabetic())", "true", "case_words_and_variant_letters_do_not_change_a_written_key")]:
               assert old in original,old
               try:
                   p.write_text(original.replace(old,new,1))

@@ -104,7 +104,11 @@ fn closest(bpm: f32, song: f32) -> Option<f32> {
 }
 
 fn filename_bpm(words: &[&str]) -> Option<f32> {
-    let parse = |s: &str| s.parse().ok().filter(|&b| valid_bpm(b));
+    let parse = |s: &str| {
+        s.parse()
+            .ok()
+            .filter(|&b| !s.starts_with('0') && valid_bpm(b))
+    };
     words.iter().enumerate().find_map(|(i, w)| {
         if *w == "bpm" {
             i.checked_sub(1)
@@ -119,6 +123,7 @@ fn filename_bpm(words: &[&str]) -> Option<f32> {
 fn bare_tempo(words: &[&str]) -> Option<f32> {
     let mut numbers = words
         .iter()
+        .filter(|s| !s.starts_with('0'))
         .filter_map(|s| s.parse::<u16>().ok())
         .filter(|n| (60..=200).contains(n));
     let bpm = numbers.next()?;
@@ -149,14 +154,19 @@ fn filename_key(
     signal: Option<&KeyHint>,
 ) -> Result<Option<Proposal<KeyHint>>, ()> {
     let mut found: Option<KeyHint> = None;
-    let mut mentioned = None;
+    let all_caps = words
+        .iter()
+        .all(|w| !w.bytes().any(|b| b.is_ascii_lowercase()));
+    let mut weak_root = None;
     let mut confidence = Confidence::High;
     let mut i = 0;
     while i < words.len() {
         let raw = words[i];
         let word = lower[i];
         i += 1;
-        if matches!(raw, "AM" | "FM" | "GM") || (word == "am" && i >= 2 && lower[i - 2] == "i") {
+        if matches!(raw, "AM" | "FM" | "GM" | "ebm")
+            || (word == "am" && (i >= 2 && lower[i - 2] == "i" || lower.get(i) == Some(&"i")))
+        {
             continue;
         }
         let natural = match word.as_bytes()[0] {
@@ -177,6 +187,9 @@ fn filename_key(
             suffix = rest;
             (natural + 1) % 12
         } else if let Some(rest) = suffix.strip_prefix('b') {
+            if raw.as_bytes()[1] != b'b' {
+                continue;
+            }
             accidental = true;
             suffix = rest;
             (natural + 11) % 12
@@ -200,6 +213,14 @@ fn filename_key(
         } else {
             suffix
         };
+        let raw_mode = if separate {
+            words.get(i).copied().unwrap_or_default()
+        } else {
+            &raw[raw.len() - suffix.len()..]
+        };
+        if raw_mode == "M" && !all_caps {
+            continue;
+        }
         let scale = mode_name(mode, lower.get(i + usize::from(separate)).copied());
         let octave = one_shot && suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit();
         if scale.is_none() && !octave && !separate {
@@ -208,14 +229,23 @@ fn filename_key(
             }
             continue;
         }
-        if mentioned.is_some_and(|earlier| earlier != root) {
-            return Err(());
-        }
-        mentioned = Some(root);
-        let hint = if one_shot {
-            if !octave && scale.is_none() && !accidental && signal != Some(&KeyHint::Root(root)) {
-                continue;
+        if scale.is_none() && !octave {
+            // A whole chord progression or an explicit "key of" is ambiguous.
+            // A single variant letter (Side A, Part B) is not.
+            if i >= 3
+                && (lower[i - 3..i - 1] == ["key", "of"]
+                    || lower[i - 3..i]
+                        .iter()
+                        .all(|w| matches!(*w, "a" | "b" | "c" | "d" | "e" | "f" | "g")))
+            {
+                return Err(());
             }
+            if one_shot && (accidental || signal == Some(&KeyHint::Root(root))) {
+                weak_root = Some(KeyHint::Root(root));
+            }
+            continue;
+        }
+        let hint = if one_shot {
             KeyHint::Root(root)
         } else if let Some(scale) = scale {
             KeyHint::Scale(ProjectKey {
@@ -233,11 +263,17 @@ fn filename_key(
         }
         found = Some(hint);
     }
-    Ok(found.map(|value| Proposal {
+    Ok(found.or(weak_root).map(|value| Proposal {
         value,
         provenance: Provenance::Filename,
         confidence,
     }))
+}
+
+fn agrees(bpm: f32, reading: f32) -> bool {
+    [reading, reading * 0.5, reading * 2.]
+        .iter()
+        .any(|&v| (bpm - v).abs() <= bpm * 0.02)
 }
 
 fn signal_tempo(
@@ -258,17 +294,17 @@ fn signal_tempo(
     });
     let bars = [1, 2, 4, 8, 16, 32]
         .into_iter()
-        .map(|n| (f64::from(n) * quarters * 60. / seconds) as f32)
-        .filter(|&b| valid_bpm(b) && (distance(b) <= song * 0.01 || (b - b.round()).abs() <= 0.02))
-        .filter(|&b| {
-            pulse.is_none_or(|p| {
-                [p, p * 0.5, p * 2.]
-                    .iter()
-                    .any(|&v| (b - v).abs() <= b * 0.02)
-            })
+        .map(|n| (n, (f64::from(n) * quarters * 60. / seconds) as f32))
+        .filter(|&(_, b)| {
+            valid_bpm(b) && (distance(b) <= song * 0.01 || (b - b.round()).abs() <= 0.02)
         })
-        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
-    if let Some(value) = bars {
+        .filter(|&(_, b)| pulse.is_none_or(|p| agrees(b, p)))
+        .min_by(|&(_, a), &(_, b)| distance(a).total_cmp(&distance(b)));
+    if let Some((count, value)) = bars {
+        // Do not reinterpret a long recording as eight bars at a much slower tempo.
+        if pulse.is_none() && count > 8 {
+            return None;
+        }
         return Some(Proposal {
             value,
             provenance: Provenance::WholeBars,
@@ -347,8 +383,14 @@ pub fn suggest(
         .map_or(file, |(name, _)| name);
     let unreadable = stem.contains(['♮', '𝄪', '𝄫']);
     let mut normalized = String::with_capacity(stem.len());
-    for c in stem.chars() {
+    let mut chars = stem.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
+            '.' if !normalized.ends_with(|c: char| c.is_ascii_digit())
+                || !chars.peek().is_some_and(char::is_ascii_digit) =>
+            {
+                normalized.push(' ')
+            }
             '♯' => normalized.push('#'),
             '♭' if normalized.ends_with(|c: char| c.is_ascii_alphabetic()) => {
                 normalized.push('b')
@@ -375,21 +417,43 @@ pub fn suggest(
             provenance: Provenance::Filename,
             confidence: Confidence::High,
         })
-    } else if let Some(bpm) = bare_tempo(&words) {
-        closest(bpm, song_bpm).map(|value| Proposal {
-            value,
-            provenance: Provenance::Filename,
-            confidence: Confidence::Medium,
-        })
-    } else if evidence.audible {
-        signal_tempo(
-            source.left.len() as f64 / f64::from(source.rate),
-            f64::from(meter.beats) * 4. / f64::from(meter.unit),
-            song_bpm,
-            evidence.pulse_bpm,
-        )
     } else {
-        None
+        let pulse = evidence.pulse_bpm.map(|p| {
+            if evidence.accented_threes && !meter.beats.is_multiple_of(3) {
+                p / 3.
+            } else {
+                p
+            }
+        });
+        let sound = if evidence.audible {
+            signal_tempo(
+                source.left.len() as f64 / f64::from(source.rate),
+                f64::from(meter.beats) * 4. / f64::from(meter.unit),
+                song_bpm,
+                pulse,
+            )
+        } else {
+            None
+        };
+        match bare_tempo(&words) {
+            Some(bpm) => {
+                let reading = sound.as_ref().map(|s| s.value).or(pulse);
+                if reading.is_some_and(|b| !agrees(bpm, b)) {
+                    sound
+                } else {
+                    closest(bpm, song_bpm).map(|value| Proposal {
+                        value,
+                        provenance: Provenance::Filename,
+                        confidence: if reading.is_some() {
+                            Confidence::Medium
+                        } else {
+                            Confidence::Low
+                        },
+                    })
+                }
+            }
+            None => sound,
+        }
     };
     let signal = signal_key(evidence.pitches, source.one_shot);
     let key = if unreadable {

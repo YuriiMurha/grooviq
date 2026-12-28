@@ -367,7 +367,7 @@ fn pack_names_support_a_single_tempo_and_octave_but_not_drum_variants() {
         ("Guitar Loop - 100 - E minor", 100.),
     ] {
         let bpm = named(name, false).tempo.unwrap();
-        assert_eq!((bpm.value, bpm.confidence), (expected, Confidence::Medium));
+        assert_eq!((bpm.value, bpm.confidence), (expected, Confidence::Low));
     }
     for file in ["808", "59", "201", "128_140", "01_take_2"] {
         assert!(named(file, false).tempo.is_none(), "{file}");
@@ -524,6 +524,237 @@ fn plausible_whole_bars_have_limited_tolerance_and_confidence() {
     assert!(estimate(240. / 90.015).is_some());
     assert!(estimate(240. / 90.035).is_none());
     assert!(estimate(0.1).is_none());
-    assert!(estimate(64.).is_some());
+    assert!(estimate(16.).is_some());
+    assert!(estimate(64.).is_none());
     assert!(estimate(500.).is_none());
+}
+
+#[test]
+fn accented_downbeats_do_not_halve_quarter_note_loops() {
+    for bpm in [120., 128., 140.] {
+        for bars in [4, 8] {
+            let period = 48_000. * 60. / bpm;
+            let mut pcm = vec![0.; (period * f64::from(4 * bars)).round() as usize];
+            for i in 0..4 * bars {
+                pcm[(period * f64::from(i)).round() as usize] = if i % 4 == 0 { 1. } else { 0.7 };
+            }
+            let t = suggest(view(&pcm, "loop"), bpm as f32, TimeSignature::default())
+                .unwrap()
+                .tempo
+                .unwrap();
+            assert!(
+                (f64::from(t.value) - bpm).abs() < 0.01,
+                "{bpm} {bars} {t:?}"
+            );
+            assert_eq!(
+                (t.provenance, t.confidence),
+                (Provenance::WholeBars, Confidence::Medium)
+            );
+        }
+    }
+}
+
+#[test]
+fn groups_of_three_are_interpreted_in_the_written_meter() {
+    for (beats, unit, step, accent) in [
+        (3, 4, 24_000, 0),
+        (3, 4, 24_000, 1),
+        (6, 8, 12_000, 0),
+        (4, 4, 8_000, 0),
+    ] {
+        let mut pcm = vec![0.; if beats == 4 { 384_000 } else { 288_000 }];
+        for (n, sample) in pcm.iter_mut().step_by(step).enumerate() {
+            *sample = if n % 3 == accent { 1. } else { 0.25 };
+        }
+        let t = suggest(view(&pcm, "beat"), 120., TimeSignature { beats, unit })
+            .unwrap()
+            .tempo
+            .unwrap();
+        assert_eq!(
+            (t.value, t.provenance, t.confidence),
+            (120., Provenance::WholeBars, Confidence::Medium),
+            "{beats}/{unit}, accent {accent}"
+        );
+    }
+    // With no matching bar count, 240 pulses/min could mean either 80 or 120 BPM.
+    let x = clicks(43_200, 12_000, 1);
+    for song in [80., 100.] {
+        assert!(
+            suggest(view(&x, "fill"), song, TimeSignature::default())
+                .unwrap()
+                .tempo
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn long_loops_require_a_pulse() {
+    for bars in [16, 32] {
+        let pcm = clicks(96_000 * bars, 24_000, 1);
+        let t = suggest(view(&pcm, "loop"), 120., TimeSignature::default())
+            .unwrap()
+            .tempo
+            .unwrap();
+        assert_eq!(
+            (t.value, t.provenance, t.confidence),
+            (120., Provenance::WholeBars, Confidence::Medium)
+        );
+    }
+    let mut swing = vec![0.; 48_000 * 60];
+    for beat in swing.chunks_mut(20_571) {
+        beat[0] = 1.;
+        if let Some(off) = beat.get_mut(13_714) {
+            *off = 0.5;
+        }
+    }
+    assert!(
+        suggest(view(&swing, "swing"), 140., TimeSignature::default())
+            .unwrap()
+            .tempo
+            .is_none()
+    );
+}
+
+#[test]
+fn plain_numbers_need_support_and_do_not_override_the_sound() {
+    let beats = clicks(512_000, 32_000, 1);
+    let common = TimeSignature::default();
+    for file in [
+        "Take 64.wav",
+        "Kick_073.wav",
+        "Loop_24bit_96.wav",
+        "Pack_Vol_120.wav",
+    ] {
+        let t = suggest(view(&beats, file), 120., common)
+            .unwrap()
+            .tempo
+            .unwrap();
+        assert_eq!(
+            (t.value, t.provenance, t.confidence),
+            (90., Provenance::WholeBars, Confidence::Medium),
+            "{file}"
+        );
+    }
+    for (pcm, file) in [
+        (&beats[..], "Loop 90"),
+        (&beats[..], "Loop 180"),
+        (&beats[..210_001], "Loop 90"),
+    ] {
+        let t = suggest(view(pcm, file), 120., common)
+            .unwrap()
+            .tempo
+            .unwrap();
+        assert_eq!(
+            (t.value, t.provenance, t.confidence),
+            (90., Provenance::Filename, Confidence::Medium),
+            "{file}"
+        );
+    }
+    for name in ["Kick_073.wav", "073BPM.wav", "BPM_0120", "Pad_120.5.wav"] {
+        assert!(
+            suggest(view(&[0.; 128], name), 120., common)
+                .unwrap()
+                .tempo
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn case_words_and_variant_letters_do_not_change_a_written_key() {
+    let named = |file| {
+        suggest(view(&[0.; 128], file), 120., TimeSignature::default())
+            .unwrap()
+            .key
+    };
+    for file in [
+        "EBM_Bass_Loop_125.wav",
+        "Synth_DBM",
+        "Pad_BB_minor",
+        "Synth_CM_Chord.wav",
+        "ebm_loop",
+        "Who_Am_I_Vox",
+        "Am_I_Dreaming",
+        "I_am_here",
+    ] {
+        assert!(named(file).is_none(), "{file}");
+    }
+    for (file, root) in [
+        ("Loop_Side_A_C_minor", 0),
+        ("Loop_Part_B_Em", 4),
+        ("Loop_A_Section_Dm", 2),
+        ("Loop.Am.120.wav", 9),
+        ("LOOP_CM.WAV", 0),
+        ("Bass_Ebm", 3),
+        ("Am_I_Dreaming_Em", 4),
+    ] {
+        assert_eq!(
+            named(file).unwrap().value,
+            KeyHint::Scale(key(root, "minor")),
+            "{file}"
+        );
+    }
+    let t = suggest(
+        view(&[0.; 128], "Loop.Am.122.5BPM.wav"),
+        120.,
+        TimeSignature::default(),
+    )
+    .unwrap()
+    .tempo
+    .unwrap();
+    assert_eq!(t.value, 122.5);
+    assert_eq!(
+        suggest(
+            view(&[0.; 128], "Loop.Am.120"),
+            120.,
+            TimeSignature::default()
+        )
+        .unwrap()
+        .tempo
+        .unwrap()
+        .value,
+        120.
+    );
+}
+
+#[test]
+fn conflicting_or_unreadable_keys_block_even_a_clear_signal() {
+    let pcm = tones(&[262, 262, 330, 392]);
+    for file in [
+        "Em_Dm.wav",
+        "C_major_C_minor.wav",
+        "C𝄪_minor.wav",
+        "B𝄫_minor.wav",
+        "F##m",
+        "Fbbm",
+        "Lead_#",
+        "C#bad",
+    ] {
+        assert!(
+            suggest(view(&pcm, file), 120., TimeSignature::default())
+                .unwrap()
+                .key
+                .is_none(),
+            "{file}"
+        );
+    }
+    let mut v = view(&pcm, "Bell_C4_D5.wav");
+    v.one_shot = true;
+    assert!(
+        suggest(v, 120., TimeSignature::default())
+            .unwrap()
+            .key
+            .is_none()
+    );
+    v.filename = "Bell_A_C4.wav";
+    assert_eq!(
+        suggest(v, 120., TimeSignature::default())
+            .unwrap()
+            .key
+            .unwrap()
+            .value,
+        KeyHint::Root(0)
+    );
 }
