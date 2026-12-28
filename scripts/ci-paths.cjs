@@ -17,7 +17,7 @@ const UI_TESTED_SCRIPTS = new Set([
   "scripts/quiet_host.py", "scripts/test_quiet_host.py", "scripts/test_pre_commit.py",
 ]);
 const FILE_STATUSES = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
-const UI_BUILD_FILES = new Set(["app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html"]);
+const UI_BUILD_FILES = new Set(["app/ui/.npmrc", "app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html"]);
 const UI_BUILD_CONFIG = /^app\/ui\/(?:vite\.config\.[^/]+|vite[^/]*\.(?:ts|js|mjs)|tsconfig[^/]*\.json)$/;
 
 function classifyPath(path) {
@@ -141,8 +141,9 @@ function pushCanSkipMac(ref, head, before, cwd = process.cwd(), report = () => {
       const match = /^:(100644|100755|000000) (100644|100755|000000) [0-9a-f]{40} [0-9a-f]{40} ([AMD])$/.exec(fields[i]);
       const filename = fields[i + 1];
       report(filename);
-      if (!match || !filename || /[\x00-\x1f\\]/.test(filename) || (filename.startsWith("scripts/") &&
-          filename.includes("merge_train"))) return false;
+      if (!match || !filename || /[\x00-\x1f\\]/.test(filename)) return false;
+      if (filename === "scripts/refresh_install.py" || filename.startsWith("scripts/") &&
+          filename.includes("merge_train")) return false;
       const status = { A: "added", D: "removed", M: "modified" }[match[3]];
       if (status === "removed" && classifyPath(filename) === "rust") return false;
       const file = { status, filename };
@@ -165,6 +166,11 @@ function pushCanSkipMac(ref, head, before, cwd = process.cwd(), report = () => {
     }
     const message = git("show", "-s", "--format=%B", head).trimEnd();
     const [title, blank, trailer, ...lines] = message.split("\n");
+    // A train-side failure or veto requires Mac even when this runner could skip.
+    if (trailer === "Train-Mac: required") {
+      report(trailer);
+      return false;
+    }
     const base = /^Train-Base: ([0-9a-f]{40})$/.exec(trailer)?.[1];
     if (title !== "Merge train batch" || blank !== "" || !base || (before && before !== base)) return false;
     const members = [], seen = new Set();

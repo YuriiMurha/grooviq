@@ -963,6 +963,20 @@ test("an incomplete exact-head query cannot hide a second push receipt", async (
   assert.deepEqual(await decideMacRustShadow(input), wouldRun("batch-superseded-or-ambiguous"));
 });
 
+test("the train may require a Mac without changing receipt membership", async () => {
+  const f = fixture();
+  const marked = f.batchCommit.message.replace("Train-Base:", "Train-Mac: required\n\nTrain-Base:");
+  f.batchCommit.message = marked;
+  assert.deepEqual(await decideMacRustShadow(f.input), receipt(1, 31));
+  for (const invalid of ["Train-Mac: skip", "Train-Mac: required\n\nTrain-Mac: required"]) {
+    f.batchCommit.message = marked.replace("Train-Mac: required", invalid);
+    assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("landing-unproven"));
+  }
+  f.batchCommit.message = marked;
+  f.job.conclusion = "skipped";
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
+});
+
 test("rejects partial, manual/unproven and divergent train compositions", async () => {
   for (const change of [
     f => { f.batchCommit.message = f.batchCommit.message.split("\n").slice(0, -1).join("\n"); },

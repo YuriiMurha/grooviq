@@ -69,10 +69,14 @@ class Batch:
     base: str
     members: list[tuple[int, str]]
     suspects: list[tuple[int, str]]
+    mac_required: bool = False
 
     def message(self):
         return "\n".join([
-            "Merge train batch", "", f"Train-Base: {self.base}",
+            "Merge train batch", "",
+            # Refresh qualification reads the final paragraph as membership only.
+            *(["Train-Mac: required", ""] if self.mac_required else []),
+            f"Train-Base: {self.base}",
             *(f"Train-PR: {number} {head}" for number, head in self.members),
             *(f"Train-Suspect: {number} {head}" for number, head in self.suspects),
         ])
@@ -82,7 +86,10 @@ class Batch:
         def malformed():
             return RuntimeError("Missing or malformed batch trailers.")
 
-        first, *lines = message.strip().split("\n\n")[-1].split("\n")
+        *header, trailers = message.strip().split("\n\n")
+        if header not in (["Merge train batch"], ["Merge train batch", "Train-Mac: required"]):
+            raise malformed()
+        first, *lines = trailers.split("\n")
         base = first.removeprefix("Train-Base: ")
         if first == base or not SHA.fullmatch(base):
             raise malformed()
@@ -99,7 +106,7 @@ class Batch:
             (members if kind == "PR" else suspects).append((number, head))
         if not members:
             raise malformed()
-        return cls(base, members, suspects)
+        return cls(base, members, suspects, mac_required=len(header) == 2)
 
 
 def parse_order(entries):
@@ -140,20 +147,10 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
         checks = repo.checks(head)
     selected = checks.get(SELECTOR, (None, ""))[0] == "success"
     failures, cancelled, pending = [], [], False
-    if scope in ("batch", "main") and checks.get(RUST[0], (None,))[0] == "skipped":
-        # Missing or mixed evidence must never authorize a squash, bisection or rejection.
-        peers = (RUST[1], "ui")
-        if any(checks.get(name, (None,))[0] in PENDING for name in peers):
-            return "", "", True
-        if not (selected and all(checks[name][0] == "success" for name in peers)
-                and git is not None and (scope == "main" or batch_base)
-                and repo.confirm_mac_skip(head, scope, checks)
-                and git.mac_decision(head, batch_base) == "skip-mac"):
-            if scope == "main":
-                return "unproven Mac skip", "", False
-            return "", checks[RUST[0]][1] or RUST[0], False
-        checks = {**checks, RUST[0]: ("success", checks[RUST[0]][1])}
+    mac_skipped = scope in ("batch", "main") and checks.get(RUST[0], (None,))[0] == "skipped"
     for name in repo.required:
+        if mac_skipped and name == RUST[0]:
+            continue
         if name not in checks and scope == "main":
             continue
         state, url = checks.get(name, (None, ""))
@@ -170,7 +167,26 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
             pending = True
         elif state != "success":
             raise RuntimeError(f"Unexpected required check state for {name} on {head}: {state}")
+    # A failed peer is actionable independently of the Mac skip. Never allow
+    # a missing selector or disputed skip to turn that failure into a retry.
+    if mac_skipped and not (failures or pending) and (scope == "main" or not cancelled):
+        decision = "CI evidence missing or inconsistent"
+        if (selected and git is not None and (scope == "main" or batch_base)
+                and all(checks.get(name, (None,))[0] == "success" for name in (RUST[1], "ui"))
+                and repo.confirm_mac_skip(head, scope, checks)):
+            decision = git.mac_decision(head, batch_base)
+        if decision != "skip-mac":
+            reason = f"unproven Mac skip: {decision[:300]}"
+            if scope == "main":
+                failures.append(reason)
+            else:
+                cancelled.append(reason)
     return ", ".join(failures), ", ".join(cancelled), pending
+
+
+def batch_hold(active, reason):
+    action = reason if reason.startswith("unproven Mac skip:") else f"re-run {reason}"
+    return f"Held batch {active}: {action}."
 
 
 def reject(repo, number, head, reason):
@@ -186,7 +202,8 @@ def main_check_hold(repo, git, base):
         return f"main is red ({failures})"
     if pending:
         return f"main is pending at {base}"
-    return None
+    full_failure = repo.full_mac_failure()
+    return f"main is red ({full_failure})" if full_failure else None
 
 
 def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
@@ -253,7 +270,11 @@ def build_batch(repo, git, base, active, order, limit, members=(), suspects=()):
             carried = deferred + suspects if bisecting else []
             batch = Batch(base, accepted, carried)
             head = git.commit(accepted_tree, previous, batch.message())
-            print(f"Batch {head} Mac decision: {git.mac_decision(head, base)}")
+            decision = git.mac_decision(head, base)
+            if decision != "skip-mac":
+                batch.mac_required = True
+                head = git.commit(accepted_tree, previous, batch.message())
+            print(f"Batch {head} Mac decision: {decision[:300]}")
             git.publish(head, active)
             print(f"Pushed batch {head} ({numbers(accepted)}).")
             return
@@ -313,7 +334,10 @@ def squash(repo, git, active, number, head, expected_main, *, batch_base, agent_
         # A retry can supersede the Mac decision between members or on a 405.
         if "e2e" in repo.required and any(check_status(repo, head, scope="pr")):
             raise RuntimeError(f"Held pr {head}: required checks changed before squash")
-        if any(check_status(repo, active, scope="batch", git=git, batch_base=batch_base)):
+        failures, cancelled, pending = check_status(repo, active, scope="batch", git=git, batch_base=batch_base)
+        if cancelled:
+            raise RuntimeError(batch_hold(active, cancelled))
+        if failures or pending:
             raise RuntimeError(f"Held batch {active}: required checks changed before squash")
         main, current = git.refs()
         if main != expected_main:
@@ -389,7 +413,7 @@ def recover_prefix(repo, git, active, batch, main, pulls, mismatch_file, ack_mis
         recheck = "e2e" in repo.required or checks.get(RUST[0], (None,))[0] == "skipped"
         if recheck and matched == len(visible) and not failures:
             if cancelled:
-                print(f"Held batch {active}: re-run {cancelled}.")
+                print(batch_hold(active, cancelled))
             else:
                 print(f"Waiting for batch {active} ({numbers(batch.members)}).")
             return None, []
@@ -545,7 +569,7 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                 reject(repo, number, head, f"batch {active}: {failures}")
                 order = {n: sha for n, sha in order.items() if n != number}
             elif cancelled:
-                print(f"Held batch {active}: re-run {cancelled}.")
+                print(batch_hold(active, cancelled))
                 return
             elif pending:
                 print(f"Waiting for batch {active} ({numbers(batch.members)}).")
@@ -646,6 +670,37 @@ class GitHub:
             if "e2e" not in sources or any(sources.get(name, ())[:2] != sources["e2e"][:2] for name in peers):
                 checks["e2e"] = "cancelled", run
         return checks
+
+    def full_mac_failure(self):
+        # A failed daily run can predate today's tip. An acquisition loss can
+        # also mark the workflow failed even though no native code ran.
+        page = self.api("actions/workflows/ci-mac-full.yml/runs?branch=main&status=completed&per_page=1")
+        if not page["workflow_runs"]:
+            return None
+        run, = page["workflow_runs"]
+        if (run["path"] != ".github/workflows/ci-mac-full.yml" or run["head_branch"] != "main"
+                or run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed"):
+            raise RuntimeError("Unexpected full Mac verification run")
+        if run["conclusion"] == "success":
+            return None
+        run_id, attempt = run["id"], run["run_attempt"]
+        if not all(type(n) is int and n > 0 for n in (run_id, attempt)):
+            raise RuntimeError("Invalid full Mac verification attempt")
+        url = f"{ACTIONS_RUN_URL}{run_id}/attempts/{attempt}"
+        if run["conclusion"] == "cancelled":
+            print(f"Note: full Mac verification cancelled at {url}.")
+            return None
+        page = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+        if page["total_count"] != 1 or len(page["jobs"]) != 1:
+            raise RuntimeError(f"Unproven full Mac verification at {url}")
+        job = page["jobs"][0]
+        if (job["run_id"] != run_id or job["run_attempt"] != attempt or job["head_sha"] != run["head_sha"]
+                or job["name"] != RUST[0] + " (full verification)" or job["status"] != "completed"):
+            raise RuntimeError(f"Mismatched full Mac verification at {url}")
+        if job["conclusion"] == "cancelled" or (job["runner_id"] in (None, 0) and job["steps"] == []):
+            print(f"Note: full Mac verification cancelled or unassigned at {url}.")
+            return None
+        return f"full Mac verification {job['conclusion']} at {url}"
 
     def confirm_mac_skip(self, sha, scope, checks):
         # A same-name GitHub Actions check from another workflow is not evidence.
@@ -829,7 +884,7 @@ class Git:
             result = subprocess.run(
                 ["node", "--input-type=commonjs", "-", ref, head, batch_base], cwd=self.cwd,
                 input=source, text=True, capture_output=True, check=True, timeout=20,
-                env={"PATH": os.environ["PATH"], "GIT_NO_REPLACE_OBJECTS": "1"},
+                env={"PATH": os.environ.get("PATH", os.defpath), "GIT_NO_REPLACE_OBJECTS": "1"},
             )
             if result.stdout == "skip-mac\n":
                 return "skip-mac"

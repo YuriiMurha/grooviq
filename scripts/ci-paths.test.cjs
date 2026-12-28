@@ -35,7 +35,7 @@ test("UI, Rust, and inert paths skip only unrelated checks", async () => {
 test("shared inputs, tooling and unknown paths retain all checks", async () => {
   for (const path of ["app/ui/e2e/mockTauri.ts", "app/ui/dist/index.html", "app/ui/src/api/generated/contract.ts",
     "tests/fixtures/session-replay.json",
-    "app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html", "app/ui/vite.config.ts",
+    "app/ui/.npmrc", "app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html", "app/ui/vite.config.ts",
     "app/ui/vite.config.mts", "app/ui/vite-helpers.mjs", "app/ui/tsconfig.json", "app/ui/tsconfig.app.json",
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "Makefile",
     ".config/nextest.toml", ".cargo/config.toml", ".githooks/pre-commit", ".github/pull_request_template.md",
@@ -298,7 +298,7 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   const native = "engine/src/lib.rs", ui = "app/ui/src/App.tsx";
   write(native, "portable");
   write(ui, "base");
-  write("scripts/merge_train.py", "base");
+  for (const name of ["merge_train", "merge_train_agent", "refresh_install"]) write(`scripts/${name}.py`, "base");
   const base = commit(null, "base");
   const batch = "refs/heads/merge-train/batch", main = "refs/heads/main";
   const message = (numbers, start = base) => ["Merge train batch", "", "Train-Base: " + start,
@@ -311,6 +311,10 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   write(ui, "first");
   const one = commit(base, message([1]));
   assert.deepEqual(await select(one), skip);
+  const forced = message([1]).replace("Train-Base:", "Train-Mac: required\n\nTrain-Base:");
+  assert.deepEqual(await select(commit(base, forced)), all);
+  const suspect = "\nTrain-Suspect: 3 " + "c".repeat(40);
+  assert.deepEqual(await select(commit(base, message([1]) + suspect)), skip);
   assert.deepEqual(await select(one, main), skip);
   for (const patch of [{ before: one }, { created: true }, { forced: true }, { deleted: true },
     { after: base }, { ref: batch }]) assert.deepEqual(await select(one, main, patch), all);
@@ -322,6 +326,8 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   const first = commit(base, "Train squash of #1");
   write(native, "portable change");
   assert.deepEqual(await select(commit(first, message([1, 2]))), skip);
+  const reordered = message([1, 2]).replace("\nTrain-PR: 2", suspect + "\nTrain-PR: 2");
+  assert.deepEqual(await select(commit(first, reordered)), all);
   assert.deepEqual(await select(commit(first, message([1, 1]))), all);
   assert.deepEqual(await select(commit(first, message([2, 1]))), all);
   write(native, "cfg(unix)");
@@ -331,13 +337,35 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   assert.deepEqual(await select(commit(sensitive, message([1, 2]))), all);
   git("mv", native, "app/ui/moved.rs");
   assert.deepEqual(await select(commit(base, message([1]))), all);
-  for (const path of ["scripts/merge_train.py", "scripts/ci-paths.cjs", ".github/workflows/ci.yml", "unknown"]) {
+  for (const path of ["scripts/merge_train.py", "scripts/merge_train_agent.py", "scripts/refresh_install.py",
+    "scripts/ci-paths.cjs", ".github/workflows/ci.yml", "app/ui/.npmrc", "app/ui/a\nb", "unknown"]) {
     git("read-tree", base);
     write(path, "changed");
     assert.deepEqual(await select(commit(base, message([1]))), all, path);
   }
   git("read-tree", base);
+  git("update-index", "--add", "--cacheinfo", "160000", base, "app/ui/submodule");
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+  git("read-tree", base);
   symlinkSync("App.tsx", join(cwd, "app/ui/src/link"));
   git("add", "app/ui/src/link");
   assert.deepEqual(await select(commit(base, message([1]))), all);
+
+  git("read-tree", base);
+  const names = Array.from({ length: 129 }, (_, i) => "app/ui/file" + i);
+  for (const name of names) writeFileSync(join(cwd, name), "data");
+  git("add", ...names.slice(0, 128));
+  assert.deepEqual(await select(commit(base, message([1]))), skip);
+  git("add", names[128]);
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+
+  git("read-tree", base);
+  const members = [];
+  let previous = base;
+  for (let n = 1; n <= 17; n++) {
+    write(ui, String(n));
+    members.push(n);
+    if (n >= 16) assert.deepEqual(await select(commit(previous, message(members))), n === 16 ? skip : all);
+    previous = commit(previous, "Train squash of #" + n);
+  }
 });
