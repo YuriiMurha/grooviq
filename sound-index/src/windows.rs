@@ -129,7 +129,9 @@ fn nt_open(
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &name,
-        Attributes: (if filtered { 0 } else { OBJ_DONT_REPARSE })
+        // A data filter may supply bytes, but a swapped link must never
+        // redirect the open, even before we can compare the handles.
+        Attributes: OBJ_DONT_REPARSE
             | if trusted_root {
                 OBJ_CASE_INSENSITIVE
             } else {
@@ -171,7 +173,7 @@ fn nt_open(
 
 // RECALL_ON_OPEN is reported only by directory enumeration. Query just this
 // name on the fresh parent handle from Index::open, before touching file data.
-fn listed_attributes(parent: &File, name: &OsStr) -> io::Result<u32> {
+pub(super) fn listed_attributes(parent: &File, name: &OsStr) -> io::Result<u32> {
     let mut units: Vec<_> = name.encode_wide().collect();
     let name = counted(&mut units)?;
     let mut buf = Buffer([0; 16 * 1024]);
@@ -246,7 +248,7 @@ pub fn sound(parent: &File, name: &OsStr) -> Result<File, OpenError> {
     reopen_filtered(parent, name, &raw)
 }
 
-fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
+pub(super) fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
     let filtered = nt_open(parent, name, false, false, true)?;
     if identity(raw)? != identity(&filtered)? {
         return Err(invalid().into());
@@ -347,6 +349,89 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unhandled_filter_never_returns_the_raw_stream() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_CANT_ACCESS_FILE, ERROR_REPARSE_POINT_ENCOUNTERED,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::core::GUID;
+
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let name = OsStr::new("unhandled.wav");
+        let file = File::create_new(base.join(name)).unwrap();
+        // A private, non-surrogate tag with one byte of data and no filter.
+        let point = REPARSE_GUID_DATA_BUFFER {
+            ReparseTag: 0x6731,
+            ReparseDataLength: 1,
+            ReparseGuid: GUID::from_u128(0x6da84f26_699e_4adf_8ea9_07237f6cbfe3),
+            ..Default::default()
+        };
+        let length = offset_of!(REPARSE_GUID_DATA_BUFFER, GenericReparseBuffer) + 1;
+        let mut returned = 0;
+        // SAFETY: the synchronous call borrows the live fixture handle and
+        // exactly the initialized header and one payload byte, excluding padding.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                (&raw const point).cast(),
+                length as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(
+            ok,
+            0,
+            "could not set fixture tag: {}",
+            io::Error::last_os_error()
+        );
+        drop(file);
+        let parent = root(&base).unwrap();
+        let raw = child(&parent, name, false).unwrap();
+        assert_ne!(
+            raw.metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
+            0
+        );
+        let Err(OpenError::Io(error)) = sound(&parent, name) else {
+            panic!("a missing filter must not expose raw data");
+        };
+        assert!(
+            matches!(
+                error.raw_os_error().map(|n| n as u32),
+                Some(ERROR_CANT_ACCESS_FILE | ERROR_REPARSE_POINT_ENCOUNTERED)
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn filtered_reopen_stops_at_a_swapped_file_symlink() {
+        use windows_sys::Win32::Foundation::ERROR_REPARSE_POINT_ENCOUNTERED;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let parent = root(&base).unwrap();
+        let name = OsStr::new("one.wav");
+        std::fs::write(base.join(name), b"first").unwrap();
+        let raw = child(&parent, name, false).unwrap();
+        std::fs::rename(base.join(name), base.join("moved.wav")).unwrap();
+        std::os::windows::fs::symlink_file("absent.wav", base.join(name)).unwrap();
+        // Following the link would instead report that its target is absent.
+        let Err(OpenError::Io(error)) = reopen_filtered(&parent, name, &raw) else {
+            panic!("expected a refused reparse point");
+        };
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_REPARSE_POINT_ENCOUNTERED as i32)
+        );
+    }
 
     #[test]
     fn filtered_reopen_rejects_replacement_under_the_same_name() {

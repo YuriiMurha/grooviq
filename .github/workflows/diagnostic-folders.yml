@@ -45,23 +45,25 @@ jobs:
         run: cargo test --manifest-path folder-proof/Cargo.toml --lib
       - if: always()
         run: 'cargo test --locked -p grooviq-sound-index --lib cache::'
-      - if: runner.os == 'Linux'
-        name: Require each removal and cancellation test to detect its own mutation
+      - name: Require each restore and capacity test to detect its own mutation
         shell: python
         run: |
           import pathlib, subprocess
           path = pathlib.Path('folder-proof/src/library.rs')
           src = path.read_text()
-          for pattern, replacement, name in [
-              ("if !lock(&shared.state).lists.contains_key(&id)", "if false", "a_remove_that_wins"),
-              ("if !state.workers.report(worker, Instant::now())", "if false", "cancelled_workers_late_error"),
-              ("storage.save(&next, false).map_err(|_| Error::Storage)?;", "", "failed_remove_does_not_change"),
+          for pattern, replacement, name, nth in [
+              ("&& list.revision == 0", "", "late_cache_cannot_replace", 0),
+              ("&& list.token.is_none()", "", "late_cache_cannot_replace", 0),
+              ("if state.restoring {", "if false {", "late_cache_cannot_replace", 0),
+              ("shared.admit(worker)", "lock(&shared.state)", "returning_drive_waits", 0),
+              ("shared.admit(worker)", "lock(&shared.state)", "returning_drive_waits", 1),
           ]:
-              assert src.count(pattern) == 1
+              parts = src.split(pattern)
+              assert len(parts) == (3 if "admit" in pattern else 2)
               try:
-                  path.write_text(src.replace(pattern,replacement))
-                  run = subprocess.run(["cargo","test","--manifest-path","folder-proof/Cargo.toml","--lib",name],capture_output=True,text=True)
+                  path.write_text(pattern.join(parts[:nth+1]) + replacement + pattern.join(parts[nth+1:]))
+                  run = subprocess.run(["cargo","test","--manifest-path","folder-proof/Cargo.toml","--lib",name],capture_output=True,text=True,timeout=45)
                   assert run.returncode and "1 failed" in run.stdout and name in run.stdout, run.stderr
-                  print("Caught",name)
+                  print("Caught",name,pattern,nth)
               finally:
                   path.write_text(src)

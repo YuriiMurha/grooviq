@@ -223,18 +223,26 @@ impl Library {
             let spawn = std::thread::Builder::new()
                 .name("sound-cache".into())
                 .spawn(move || {
+                    let _finish = Restore(&owner);
                     if let Some(storage) = &owner.storage {
                         for (id, empty) in cached {
-                            if let Ok(index) = empty.load_cached(&storage.cache, storage.writable())
-                                && let Some(list) = lock(&owner.state).lists.get_mut(&id)
+                            let Ok(index) = empty.load_cached(&storage.cache, storage.writable())
+                            else {
+                                continue;
+                            };
+                            #[cfg(test)]
+                            (owner.observe)(id, Event::Restoring);
+                            if let Some(list) = lock(&owner.state).lists.get_mut(&id)
+                                && list.revision == 0
+                                && list.token.is_none()
                             {
                                 list.index = Arc::new(index);
                                 list.revision += 1;
                             }
+                            #[cfg(test)]
+                            (owner.observe)(id, Event::Restored);
                         }
                     }
-                    lock(&owner.state).restoring = false;
-                    owner.pump();
                 });
             if spawn.is_err() {
                 lock(&shared.state).restoring = false;
@@ -330,12 +338,10 @@ impl Library {
             .entries()
             .map(|(id, root)| {
                 let list = &state.lists[&id];
-                let status = if list.token.is_some()
-                    && state.workers.activity(root, now) == Activity::NotAnswering
-                {
-                    Status::NotAnswering
-                } else {
-                    list.status
+                let status = match state.workers.activity(root, now) {
+                    Activity::Waiting if list.token.is_some() => Status::Queued,
+                    Activity::NotAnswering if list.token.is_some() => Status::NotAnswering,
+                    _ => list.status,
                 };
                 Folder {
                     id,
@@ -419,10 +425,22 @@ impl Drop for Library {
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Event {
+    Restoring,
+    Restored,
     Scanning,
     Accepted,
     Saving,
     Settled,
+}
+
+// Even an unwinding loader must let refresh jobs start.
+struct Restore<'a>(&'a Arc<Shared>);
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).restoring = false;
+        self.0.pump();
+    }
 }
 
 impl Shared {
