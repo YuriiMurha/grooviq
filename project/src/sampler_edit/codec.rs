@@ -413,7 +413,7 @@ impl ChannelEdit {
         size_of::<Self>()
             + self.raw.as_ref().map_or(0, |r| r.get().len())
             + self.recipe.as_ref().map_or(0, |r| {
-                r.map.slices().len() * size_of::<Slice<SliceSettings>>()
+                std::mem::size_of_val(r.map.slices())
                     + r.key.as_ref().map_or(0, |k| k.value.scale.capacity())
             })
     }
