@@ -334,6 +334,10 @@ mod tests {
         let mut project = [0.8, -0.9, 1.3, -1.7, -0.8, 0.9];
         render.mix(&preview, &mut project, 2, false);
         assert_eq!(project, [1., -1., 1.3, -1.7, -0.8 + 0.5, 0.9 - 0.5]);
+        let mut non_finite = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        let original = non_finite.map(f32::to_bits);
+        render.mix(&preview, &mut non_finite, 2, false);
+        assert_eq!(non_finite.map(f32::to_bits), original);
         preview.stop();
         render.mix(&preview, &mut ramp, 2, false);
         let mut invalid = [0.75; 128];
@@ -458,7 +462,8 @@ mod tests {
 
     #[test]
     fn no_jump_at_stop_replacement_or_natural_end() {
-        for replace in [false, true] {
+        // Check a replacement within one callback and across shorter ones.
+        for (replace, chunk_samples) in [(false, 34), (true, 34), (true, 420)] {
             let (preview, mut render) = channel();
             preview.set_rate(48_000);
             submit(&preview, &sample(1., 1024));
@@ -471,7 +476,7 @@ mod tests {
                 preview.stop();
             }
             let mut tail = [0.; 420];
-            for chunk in tail.chunks_mut(34) {
+            for chunk in tail.chunks_mut(chunk_samples) {
                 if preview.has_work() {
                     render.mix(&preview, chunk, 2, false);
                 }
@@ -482,6 +487,10 @@ mod tests {
                 last = value;
             }
             assert_eq!(tail[94], 0.);
+            assert_eq!(
+                tail.iter().step_by(2).position(|&value| value < 0.),
+                replace.then_some(48)
+            );
             assert_eq!(tail[220], if replace { -0.5 } else { 0. });
             assert_eq!(last, 0.);
             assert!(!preview.has_work());
