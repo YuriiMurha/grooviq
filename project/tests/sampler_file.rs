@@ -117,6 +117,12 @@ fn saved_slice_map_declares_the_chop_version() {
     let header: Header = serde_json::from_reader(zip.by_name("project.json").unwrap()).unwrap();
     assert_eq!(header.format, grooviq_project::FORMAT);
     assert_eq!(header.version, 7);
+    use sha2::{Digest, Sha256};
+    let hash = format!("{:x}", Sha256::digest(&*files[&1].bytes));
+    assert_eq!(
+        manifest(&path)["channels"][0]["samplerEdit"]["source"]["sha256"],
+        hash
+    );
 }
 
 #[test]
@@ -166,7 +172,9 @@ fn invalid_edits_do_not_erase_notes_or_substitute_the_original() {
         ("/map/slices/1/start", json!(129)),
         ("/map/nextId", json!(3)),
         ("/map/trim/end", json!(257)),
-        ("/source/sha256/0", json!(999)),
+        ("/source/sha256", json!(vec![0; 32])),
+        ("/source/sha256", json!("A".repeat(64))),
+        ("/source/sha256", json!("a".repeat(63))),
         ("/source/frames", json!(u64::MAX)),
         ("/source/rate", json!(0)),
         ("/map/slices/0/settings/gain", json!(null)),
@@ -244,7 +252,7 @@ fn oversized_recipes_and_wrong_originals_are_quarantined_without_losing_other_ch
                     edit["map"]["slices"] = Value::Array(vec![edit["map"]["slices"][0].clone(); 65])
                 }
                 1 => edit["map"]["slices"][1]["triggerOffset"] = json!(i64::MAX),
-                2 => edit["source"]["sha256"] = json!(vec![0; 32]),
+                2 => edit["source"]["sha256"] = json!("0".repeat(64)),
                 _ => edit["key"]["value"]["scale"] = json!("x".repeat(40000)),
             }
         });
@@ -390,7 +398,14 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
         let instrument = &live.channels[0].instrument;
         assert_eq!(&instrument.params()[3..5], &[0., 1.]);
         let bank = instrument.sampler_revision().unwrap();
-        assert_eq!(bank.trim(), Some(16..240));
+        assert_eq!(
+            bank.trim(),
+            Some(if mode == Playback::Whole {
+                17..256
+            } else {
+                16..240
+            })
+        );
         match mode {
             Playback::Whole => assert!(!Arc::ptr_eq(bank.audio(), instrument.sample().unwrap())),
             Playback::One(id) => assert_eq!(bank.lookup(70).unwrap().id, id),
@@ -426,11 +441,15 @@ fn broken_archive(path: &Path) {
     let (mut project, files) = fixture();
     project.patterns[0].notes.clear();
     save(&project, &files, path).unwrap();
+    write_raw_recipe(path, BROKEN);
+}
+
+fn write_raw_recipe(path: &Path, raw: &str) {
     let mut doc = manifest(path);
     doc["channels"][0]["samplerEdit"] = json!("replace");
     let json = serde_json::to_string(&doc)
         .unwrap()
-        .replace(r#""replace""#, BROKEN);
+        .replace(r#""replace""#, raw);
     let mut zip = ZipWriter::new(std::fs::File::create(path).unwrap());
     zip.start_file("project.json", SimpleFileOptions::default())
         .unwrap();
@@ -707,8 +726,14 @@ fn a_synth_ignores_a_sampler_recipe_and_remains_playable() {
     });
     let loaded = load(&path).unwrap();
     assert!(!loaded.project.channels[0].sampler_quarantined());
-    let (s, _, _) = open_session(&path);
+    assert!(!loaded.warnings.iter().any(|w| w.contains("sampler edit")));
+    let (mut s, _, _) = open_session(&path);
     assert!(s.checked_export_state().is_ok());
+    s.save(None, dir.path()).unwrap();
+    assert_eq!(
+        manifest(&path)["channels"][0]["samplerEdit"],
+        json!({"version":999})
+    );
 }
 
 #[test]
@@ -735,4 +760,252 @@ fn a_split_limits_only_the_inherited_offset_and_explicit_crossings_are_refused()
     let many = map.recut(&[0, 100, 197, 198, 199, 200], 0).unwrap();
     assert_eq!(many.triggers().unwrap(), [0, 150, 177, 178, 179, 180]);
     assert_eq!(map.triggers().unwrap(), [0, 150, 180]);
+}
+
+#[test]
+fn null_is_an_absent_edit_and_size_alone_can_quarantine_valid_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limits.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let text = manifest(&path)["channels"][0]["samplerEdit"].to_string();
+    write_raw_recipe(&path, "null");
+    let (s, c, _) = open_session(&path);
+    assert!(s.project().channels[0].sampler_edit.is_none());
+    assert!(
+        c.lock().unwrap().state().channels[0]
+            .instrument
+            .sample()
+            .is_some()
+    );
+    assert!(s.checked_export_state().is_ok());
+    for bytes in [32768, 32769] {
+        let padded = text.replacen('{', &format!("{{{}", " ".repeat(bytes - text.len())), 1);
+        assert_eq!(padded.len(), bytes);
+        write_raw_recipe(&path, &padded);
+        let loaded = load(&path).unwrap();
+        assert_eq!(
+            loaded.project.channels[0].sampler_quarantined(),
+            bytes > 32768
+        );
+    }
+}
+
+#[test]
+fn removal_history_accounts_for_kept_text_and_verified_recipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let text = manifest(&path)["channels"][0]["samplerEdit"].to_string();
+    let usage = |raw: &str| {
+        write_raw_recipe(&path, raw);
+        let (mut session, _controller, _processor) = open_session(&path);
+        session
+            .apply(Edit::RemoveChannel { channel: 1 }, Instant::now())
+            .unwrap();
+        session.history_usage().2
+    };
+    let plain = usage("null");
+    assert!(usage(&text) > plain + std::mem::size_of::<SamplerEdit>());
+    let padded = BROKEN.replacen('{', &format!("{{{}", " ".repeat(512)), 1);
+    assert_eq!(usage(&padded) - usage(BROKEN), 512);
+}
+
+#[test]
+fn a_geometry_mismatch_without_original_text_can_still_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("memory.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let before = manifest(&path)["channels"][0]["samplerEdit"].clone();
+    let mut loaded = load(&path).unwrap();
+    loaded.project.channels[0].sampler_edit = project.channels[0].sampler_edit.clone();
+    let mut decoded = decode_samples(&loaded);
+    Arc::make_mut(decoded.samples.get_mut(&1).unwrap()).rate = 44100.;
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(c)));
+    s.open(&path, loaded, decoded).unwrap();
+    assert!(s.project().channels[0].sampler_quarantined());
+    s.save(None, dir.path()).unwrap();
+    assert_eq!(manifest(&path)["channels"][0]["samplerEdit"], before);
+}
+
+#[test]
+fn non_finite_audio_quarantines_only_its_sampler_and_preserves_the_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nan.grooviq");
+    let (mut project, mut files) = fixture();
+    let mut good = project.channels[0].clone();
+    good.id = 3;
+    good.name = "Good".into();
+    good.sampler_edit = None;
+    project.channels.push(good);
+    project.next_id = 4;
+    files.insert(3, original());
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(1060u32.to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x20\0data");
+    wav.extend(1024u32.to_le_bytes());
+    for i in 0..256 {
+        wav.extend(if i == 23 { f32::NAN } else { 0.25 }.to_le_bytes());
+    }
+    let file = SampleFile {
+        name: "broken.wav".into(),
+        bytes: Arc::new(wav),
+    };
+    let edit = SamplerEdit::new(&file, 48000, 256).unwrap();
+    let text = serde_json::to_string(&edit).unwrap();
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+    files.insert(1, file);
+    save(&project, &files, &path).unwrap();
+    let loaded = load(&path).unwrap();
+    let decoded = decode_samples(&loaded);
+    assert!(decoded.samples[&1].l[23].is_nan());
+    let (c, mut p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut s = Session::new(c.clone());
+    let report = s.open(&path, loaded, decoded).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Loop")));
+    assert!(s.project().channels[0].sampler_quarantined());
+    assert!(s.checked_export_state().is_err());
+    assert!(
+        c.lock().unwrap().state().channels[0]
+            .instrument
+            .sample()
+            .is_none()
+    );
+    p.process(&mut [0.; 128], 2);
+    c.lock()
+        .unwrap()
+        .send(grooviq_engine::Command::ChannelNote {
+            channel: grooviq_engine::ChannelId(3),
+            key: 60,
+            on: true,
+            velocity: 1.,
+            id: grooviq_engine::NoteId(200),
+        })
+        .unwrap();
+    let mut out = [0.; 256];
+    p.process(&mut out, 2);
+    assert!(out.iter().all(|v| v.is_finite()));
+    assert!(out.iter().any(|v| v.abs() > 0.01));
+    s.save(None, dir.path()).unwrap();
+    let mut archive = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let doc = std::io::read_to_string(archive.by_name("project.json").unwrap()).unwrap();
+    assert!(doc.contains(&text));
+}
+
+fn play_edit(
+    edit: &SamplerEdit,
+    pcm: Arc<grooviq_dsp::sampler::SampleBuf>,
+    key: u8,
+    looping: bool,
+) -> Vec<f32> {
+    use grooviq_dsp::{Device, NoteEvent, sampler::Sampler};
+    let bank = grooviq_project::sampler_edit::compile_edit(edit, pcm).unwrap();
+    let mut device = Sampler::new(48000.);
+    device.set_revision(Arc::new(bank));
+    device.set_param(14, 0.);
+    device.set_param(15, if looping { 1. } else { 0. });
+    let mut l = vec![0.; 256];
+    device.process(
+        &mut l,
+        &mut [0.; 256],
+        None,
+        &[NoteEvent {
+            offset: 0,
+            key,
+            velocity: 1.,
+            on: true,
+            slide: false,
+            id: 1,
+        }],
+    );
+    l
+}
+
+fn moved() -> (SamplerEdit, Arc<grooviq_dsp::sampler::SampleBuf>) {
+    let mut edit = SamplerEdit::new(&original(), 48000, 256).unwrap();
+    edit.map = edit
+        .map
+        .recut(&[0, 64, 160], 0)
+        .unwrap()
+        .with_triggers(&[0, 80, 192])
+        .unwrap();
+    let l: Vec<_> = (0..256).map(|i| (i + 1) as f32 / 512.).collect();
+    let pcm = Arc::new(grooviq_dsp::sampler::SampleBuf {
+        rate: 48000.,
+        r: l.clone(),
+        l,
+    });
+    (edit, pcm)
+}
+
+#[test]
+fn source_cuts_follow_moved_triggers_and_keep_the_loop_period() {
+    let (mut edit, pcm) = moved();
+    edit.map = edit.map.trim(64..160).unwrap();
+    assert_eq!(edit.off_timing(120.).unwrap().trim(), 80..192);
+    let looped = play_edit(&edit, pcm.clone(), 60, true);
+    assert_eq!(looped[0], pcm.l[64]);
+    assert_eq!(&looped[..112], &looped[112..224]);
+    assert_ne!(looped[96], looped[0]);
+    edit.map = edit.map.trim(64..256).unwrap();
+    let full = play_edit(&edit, pcm.clone(), 60, false);
+    edit.map = edit.map.trim(80..256).unwrap();
+    let shortened = play_edit(&edit, pcm.clone(), 60, false);
+    assert_eq!(&full[16..176], &shortened[..160]);
+    edit.map = edit.map.trim(244..253).unwrap();
+    let bank = grooviq_project::sampler_edit::compile_edit(&edit, pcm.clone()).unwrap();
+    assert_eq!(bank.trim(), Some(255..256));
+    assert!(play_edit(&edit, pcm, 60, true).iter().all(|&x| x == 0.));
+}
+
+#[test]
+fn visible_whole_matches_the_slice_key_at_both_pitched_and_reversed_edges() {
+    for cents in [0, 1200] {
+        for reverse in [false, true] {
+            let (mut edit, pcm) = moved();
+            edit.map = edit
+                .map
+                .with_settings(
+                    1,
+                    SliceSettings {
+                        cents,
+                        reverse,
+                        fade_out: 12,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .trim(80..144)
+                .unwrap();
+            let timing = edit.off_timing(120.).unwrap();
+            let bounds = if cents == 1200 { 88..120 } else { 96..160 };
+            assert_eq!(timing.trim(), bounds);
+            assert_eq!(timing.map_frame(64), Ok(80));
+            assert_eq!(timing.map_frame(160), Ok(192));
+            let bank = grooviq_project::sampler_edit::compile_edit(&edit, pcm.clone()).unwrap();
+            assert_eq!(
+                bank.trim(),
+                Some(bounds.start as usize..bounds.end as usize)
+            );
+            let whole = play_edit(&edit, pcm.clone(), 60, false);
+            let mut hidden = (*pcm).clone();
+            for channel in [&mut hidden.l, &mut hidden.r] {
+                channel[..80].fill(-0.75);
+                channel[144..].fill(-0.75);
+            }
+            assert_eq!(whole, play_edit(&edit, Arc::new(hidden), 60, false));
+            edit.mode = Playback::Slices;
+            let slice = play_edit(&edit, pcm, 61, false);
+            assert!(slice[0] > 0.1);
+            assert_eq!(whole, slice, "cents {cents}, reverse {reverse}");
+        }
+    }
 }

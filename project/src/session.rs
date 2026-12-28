@@ -3188,15 +3188,25 @@ impl Session {
     /// Swaps in `project` and its samples, after the engine took them.
     fn replace(
         &mut self,
-        project: Project,
+        mut project: Project,
         files: SampleFiles,
         decoded: HashMap<u32, Arc<SampleBuf>>,
+        warnings: &mut Vec<String>,
     ) -> Result<(), SessionError> {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
         self.admit_media(&files, &decoded)?;
-        let mut state = engine_state_with_budget(&project, &decoded, Some(&self.media_budget))
-            .map_err(mixer_error)?;
+        let mut failed = Vec::new();
+        let mut state = crate::compile::build_state(
+            &project,
+            &decoded,
+            Some(&self.media_budget),
+            Some(&mut failed),
+        )
+        .map_err(mixer_error)?;
+        project
+            .finish_sampler_load(&failed, warnings)
+            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
         {
             let controller = Arc::clone(&self.controller);
             let mut controller = lock(&controller);
@@ -3237,7 +3247,6 @@ impl Session {
         // The new notes get a revision above the old ones, so an edit made against the old
         // project reads as stale.
         let revision = self.current().revision.wrapping_add(1);
-        let mut project = project;
         for p in &mut project.patterns {
             p.revision = revision;
         }
@@ -3295,7 +3304,12 @@ impl Session {
 
     /// Starts an untitled, empty project (the transport stops).
     pub fn new_project(&mut self) -> Result<ProjectView, SessionError> {
-        self.replace(Project::new(), SampleFiles::new(), HashMap::new())?;
+        self.replace(
+            Project::new(),
+            SampleFiles::new(),
+            HashMap::new(),
+            &mut Vec::new(),
+        )?;
         self.path = None;
         Ok(self.view())
     }
@@ -3340,7 +3354,6 @@ impl Session {
         } = loaded;
         warnings.extend(project.validate());
         warnings.extend(decoded.warnings);
-        project.check_sampler_audio(&decoded.samples, &mut warnings);
         for asset in &project.arrangement.audio_assets {
             if let Some(sample) = decoded.samples.get(&asset.id)
                 && (sample.rate != asset.source_rate as f32
@@ -3349,7 +3362,7 @@ impl Session {
                 warnings.push(format!("Audio asset {}: decoded geometry differs from saved source metadata; saved trim duration is preserved.", asset.id));
             }
         }
-        self.replace(project, samples, decoded.samples)?;
+        self.replace(project, samples, decoded.samples, &mut warnings)?;
         if let Some(error) = &self.song_error {
             warnings.push(error.clone());
         }
