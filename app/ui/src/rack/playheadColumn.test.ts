@@ -52,10 +52,19 @@ describe("hitOnset", () => {
     for (const swing of [-1, NaN, Infinity]) expect(onsets({ swing }), `swing ${swing}`).toEqual([0, 0, 0, 0]);
   });
 
-  it("flashes only when the mode is known to be Pattern", () => {
+  it("requires a known mode and an audible window in Song mode", () => {
+    expect(hitOnset({ ...scene, playMode: null }, 0, 0)).toBeNull();
     expect(onsets({ playMode: null })).toEqual([null, null, null, null]);
     expect(onsets({ playMode: "song" })).toEqual([null, null, null, null]);
     expect(onsets({ playMode: "pattern" })).toEqual([0, 0, 0, 0]);
+  });
+
+  it("excludes hits before a trim, loop or seek, but includes a swung hit on the boundary", () => {
+    const song: PlayedRows = { ...scene, playMode: "song", swing: 0.5 };
+    expect(hitOnset(song, 0, 0)).toBe(0);
+    expect(hitOnset(song, 0, 1)).toBeNull();
+    expect(hitOnset(song, 1, 60)).toBe(60);
+    expect(hitOnset(song, 1, 61)).toBeNull();
   });
 });
 

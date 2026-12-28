@@ -374,7 +374,7 @@ describe("StepGrid", () => {
     }
   });
 
-  it("does_not_flash_a_silent_channel_or_in_song_mode", async () => {
+  it("does_not_flash_a_silent_channel_or_show_an_unavailable_song", async () => {
     const { rec, drawsAt, setPlayMode } = await setupPlayback(
       project([{ ...KICK, mute: true }, SNARE], { 1: [null, 0.8, 0.8], 2: [null, null, 0.8] }),
     );
@@ -389,7 +389,7 @@ describe("StepGrid", () => {
 
     setPlayMode("song");
     expect(drawsAt(frame(480)), "the change shows at once").toBe(1);
-    expect(rec.draws.at(-1)).toMatchObject({ playhead: 2, flash: 0 });
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: null, flash: 0 });
     expect(drawsAt(frame(500))).toBe(0);
     setPlayMode("pattern");
     expect(drawsAt(frame(480))).toBe(1);

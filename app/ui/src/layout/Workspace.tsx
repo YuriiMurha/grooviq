@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import type { PlayMode } from "../api/generated/contract";
+import type { PlayMode, ProjectKey, TimeSignature } from "../api/generated/contract";
 import { channelSelect } from "../api/notes";
-import { errorText, type ChannelView } from "../api/project";
+import { errorText, type ChannelView, type ProjectView } from "../api/project";
 import { DeviceWindows } from "../devices/DeviceWindows";
 import { useTypingKeyboard } from "../keyboard/useTypingKeyboard";
 import type { LiveFrame } from "../live/decode";
 import { MixerPanel } from "../mixer/MixerPanel";
 import { renderBuiltinInsertEditor } from "../mixer/insertEditorRegistry";
-import { useProject } from "../project/context";
+import type { SongReader } from "../transport/songPlayhead";
+import { ProjectContext, useProject } from "../project/context";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
@@ -82,12 +83,66 @@ function usePanelMeasurement(viewport: RefObject<HTMLDivElement | null>, area: R
   return measurement;
 }
 
+const Rack = memo(ChannelRack);
+const Roll = memo(PianoRoll);
+
+// A Playlist acknowledgement republishes the entire view. Require an explicit
+// comparison policy for new fields before caching the editors' context.
+function compareFields<T>(fields: {
+  [K in keyof T]-?: "value" | "ignore" | ((a: T[K], b: T[K]) => boolean);
+}) {
+  const keys = Object.keys(fields) as (keyof T)[];
+  return (a: T, b: T) => {
+    if (a === b) return true;
+    for (const key of keys) {
+      const rule = fields[key];
+      if (rule === "ignore" || a[key] === b[key]) continue;
+      if (rule === "value" || !rule(a[key], b[key])) return false;
+    }
+    return true;
+  };
+}
+
+function sameParameters(a: Record<string, number>, b: Record<string, number>) {
+  for (const key in a) if (a[key] !== b[key]) return false;
+  for (const key in b) if (!Object.hasOwn(a, key)) return false;
+  return true;
+}
+
+const sameChannel = compareFields<ChannelView>({
+  id: "value", name: "value", color: "value", kind: "value", roll: "value", missing: "value",
+  preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value",
+  sampleFrames: "value", volume: "value", pan: "value", mute: "value", solo: "value",
+  choke: "value", sampler: sameParameters, synth: sameParameters,
+});
+
+const sameKey = compareFields<ProjectKey>({ root: "value", scale: "value" });
+
+const sameEditorView = compareFields<ProjectView>({
+  name: "ignore", path: "ignore", dirty: "ignore", autosavedAt: "ignore",
+  canUndo: "ignore", canRedo: "ignore", projectCanUndo: "ignore", projectCanRedo: "ignore",
+  generation: "value", notesRevision: "value", patternRevision: "value", bpm: "value", recording: "value",
+  pattern: compareFields<ProjectView["pattern"]>({
+    id: "value", name: "value", swing: "value", steps: "value", cells: "ignore", // covered by notesRevision
+  }),
+  timeSignature: compareFields<TimeSignature>({ beats: "value", unit: "value" }),
+  key: (x, y) => x !== null && y !== null && sameKey(x, y),
+  channels: (x, y) => x.length === y.length && x.every((ch, index) => sameChannel(ch, y[index])),
+});
+
+function sameEditors(a: ReturnType<typeof useProject>, b: ReturnType<typeof useProject>): boolean {
+  if (a.apply !== b.apply || a.run !== b.run || a.runFor !== b.runFor || a.stamp !== b.stamp ||
+      a.setView !== b.setView || a.trim !== b.trim || a.publishPatterns !== b.publishPatterns) return false;
+  return a.view === b.view || (!!a.view && !!b.view && sameEditorView(a.view, b.view));
+}
+
 interface Props {
   picker?: ReactNode;
   playlist?: ReactNode;
   latest: RefObject<LiveFrame | null>;
   sampleRate: number;
   playMode: PlayMode | null;
+  songReader?: SongReader;
   onError: (message: string) => void;
   /** The typing keyboard is on. */
   keyboard: boolean;
@@ -97,8 +152,11 @@ interface Props {
 
 /** The channel rack and the piano roll, stacked, each toggled by its key (F6, F7), with a
  * splitter between them; the selected channel they and the typing keyboard share. */
-export function Workspace({ latest, sampleRate, playMode, onError, keyboard, releaseKeys, picker, playlist }: Props) {
-  const { view, runFor, stamp } = useProject();
+export function Workspace({ latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, picker, playlist }: Props) {
+  const project = useProject();
+  const { view, runFor, stamp } = project;
+  const [editor, setEditor] = useState(project);
+  if (!sameEditors(editor, project)) setEditor(project);
   const [panels, setPanels] = useState<Panels>(DEFAULT_PANELS);
   const [playlistVisible, setPlaylistVisible] = useState(false);
   const [mixerVisible, setMixerVisible] = useState(false);
@@ -268,13 +326,14 @@ export function Workspace({ latest, sampleRate, playMode, onError, keyboard, rel
           {playlistVisible && (playlist ?? <section className="pattern-playlist-shell" aria-label="Playlist">
             <h2>Playlist</h2><p>Your patterns are ready. Timeline editing is not available yet. F5 hides the playlist.</p>
           </section>)}
+      <ProjectContext.Provider value={editor}>
       <div ref={viewport} className="workspace-viewport" onScroll={retireDrag}>
       <div ref={area} className="workspace" style={{ "--split": `${panels.split * 100}%`,
         "--workspace-content-height": contentHeight === undefined ? "100%" : `${contentHeight}px`,
         "--rack-height": layout ? `${layout.rackHeight}px` : undefined } as CSSProperties}>
         {panels.rack && (
           <div ref={rackPane} className={`panel panel-rack${both ? " split" : ""}`}>
-            <ChannelRack latest={latest} sampleRate={sampleRate} playMode={playMode} onError={onError} onOpenRoll={openRoll} />
+            <Rack songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode} onError={onError} onOpenRoll={openRoll} />
           </div>
         )}
         {both && (
@@ -315,7 +374,8 @@ export function Workspace({ latest, sampleRate, playMode, onError, keyboard, rel
                 </span>
               )}
             </header>
-            <PianoRoll
+            <Roll
+              songReader={playMode === "song" ? songReader : undefined}
               channel={rollChannel?.id ?? null}
               latest={latest}
               sampleRate={sampleRate}
@@ -330,6 +390,7 @@ export function Workspace({ latest, sampleRate, playMode, onError, keyboard, rel
         )}
       </div>
       </div>
+      </ProjectContext.Provider>
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <MixerPanel focusRef={mixerFocus} latestLive={latest} renderInsertEditor={(editor, trackName) =>
               renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />}
