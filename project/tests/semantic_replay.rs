@@ -75,8 +75,14 @@ fn session_matches_shared_semantic_replay() {
                     a["undo"].as_bool().unwrap(),
                     now,
                 ) {
-                    Ok(ack) => json!({"status":"applied","generation":ack.state.generation,
-                    "revision":ack.state.revision,"effect":ack.effect}),
+                    Ok(ack) => {
+                        let mut reply = wire(&ack);
+                        reply.as_object_mut().unwrap().remove("state");
+                        reply["status"] = json!("applied");
+                        reply["generation"] = json!(ack.state.generation);
+                        reply["revision"] = json!(ack.state.revision);
+                        reply
+                    }
                     Err(err) => json!({"status":"refused","generation":err.state.generation,
                     "revision":err.state.revision,"message":err.message,"reload":err.reload}),
                 },

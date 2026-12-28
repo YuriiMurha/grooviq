@@ -272,7 +272,7 @@ pointCount: number, sourceId?: number, };
 
 export type DuplicatedChannel = { id: number, view: ProjectView, };
 
-export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
+export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "setInstrumentParams", channel: number, values: Array<InstrumentParam>, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
 
 export type ExportFormat = "pcm24" | "float32";
 
@@ -299,7 +299,19 @@ peakDb: number,
  */
 clipped: number, };
 
-export type HistoryEffect = { "kind": "arrangement" } | { "kind": "samplerTrim", channel: number, } | { "kind": "notes", pattern: number, } | { "kind": "empty" };
+export type HistoryEffect = { "kind": "arrangement" } | { "kind": "patternList", pattern: number, } | { "kind": "samplerTrim", channel: number, } | { "kind": "notes", pattern: number, } | { "kind": "empty" };
+
+export type HistoryHead = {
+/**
+ * Opaque to the client. Never turn full-width history orders into JSON numbers.
+ */
+token: string, label: string, value: HistoryValue | null, pattern: number | null, channel: number | null, };
+
+export type HistoryRefusalReason = "recordingSettling";
+
+export type HistoryValue = { "kind": "instrument", instrument: ChannelKind, values: Array<InstrumentParam>, } | { "kind": "mix", volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "tempo", bpm: number, } | { "kind": "swing", swing: number, } | { "kind": "length", steps: number, } | { "kind": "key", key: ProjectKey | null, } | { "kind": "choke", group: number, } | { "kind": "preset", name: string | null, } | { "kind": "rename", name: string, };
+
+export type InstrumentParam = { param: string, value: number, };
 
 export type Level = "info" | "warn" | "error";
 
@@ -411,9 +423,13 @@ sampleRate: number, };
 
 export type OutputKindDto = "headphones" | "speakers" | "unknown";
 
-export type PatternEdit = { "kind": "settle" } | { "kind": "create", name: string, } | { "kind": "duplicate", pattern: number, } | { "kind": "rename", pattern: number, name: string, } | { "kind": "select", pattern: number, } | { "kind": "delete", pattern: number, } | { "kind": "makeUnique", clip: number, };
+export type PatternEdit = { "kind": "settle" } | { "kind": "create", name: string, } | { "kind": "duplicate", pattern: number, } | { "kind": "rename", pattern: number, name: string, } | { "kind": "select", pattern: number, } | { "kind": "delete", pattern: number, } | { "kind": "deleteWithClips", pattern: number, clipCount: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
+ */
+arrangementRevision: number, } | { "kind": "makeUnique", clip: number, };
 
-export type PatternReply = { "status": "applied", state: PatternsView, settlement: PatternSettlement, } | { "status": "refused", reason: RefusalReason, message: string, state: PatternsView, settlement: PatternSettlement, };
+export type PatternReply = { "status": "applied", state: PatternsView, settlement: PatternSettlement, } | { "status": "refused", reason: RefusalReason, clipCount?: number, message: string, state: PatternsView, settlement: PatternSettlement, };
 
 export type PatternSettlement = { recordingDisarmed: boolean, waiting: boolean, };
 
@@ -459,7 +475,7 @@ generation: number,
 /**
  * JSON range: 0 through 2^53 - 1 arrangement changes.
  */
-revision: number, effect: HistoryEffect, patch?: ClipPatch, } | { "status": "refused",
+revision: number, pattern?: number, channel?: number, effect: HistoryEffect, patch?: ClipPatch, } | { "status": "refused",
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */
@@ -467,7 +483,7 @@ generation: number,
 /**
  * JSON range: 0 through 2^53 - 1 arrangement changes.
  */
-revision: number, message: string, reload: true, };
+revision: number, reason?: HistoryRefusalReason, token?: string, message: string, reload: true, };
 
 export type ProjectKey = {
 /**
@@ -613,6 +629,7 @@ export type CommandMap = {
   channel_preview: { args: { channel: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
   channel_select: { args: { channel?: number | null }; reply: null };
   channel_set_sample: { args: { channel: number; path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
+  history_head: { args: { undo: boolean }; reply: HistoryHead | null };
   live_endpoint: { args: undefined; reply: LiveEndpoint };
   metronome_set: { args: { on: boolean }; reply: null };
   midi_inputs: { args: undefined; reply: Array<MidiInputView> };
@@ -635,8 +652,10 @@ export type CommandMap = {
   sampler_trim_reset: { args: { channel: number; stamp: string }; reply: TrimReply };
   sampler_trim_undo: { args: { channel: number; stamp: string; token: string }; reply: TrimReply };
   sampler_trim_view: { args: { channel: number }; reply: TrimView };
+  step_history_head: { args: { /** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ generation: number; undo: boolean; token: string }; reply: ProjectHistoryReply };
   synth_meter: { args: { channel: number; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1; issued channel instances start at 1. */ instance?: number | null }; reply: Array<number> | null };
   synth_note: { args: { key: number; on: boolean }; reply: null };
+  tempo_live: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; bpm?: number | null }; reply: null };
   test_tone: { args: { on: boolean }; reply: null };
   transport_play: { args: undefined; reply: null };
   transport_stop: { args: undefined; reply: null };

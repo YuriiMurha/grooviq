@@ -1,4 +1,4 @@
-import { arrangementHistory } from "./api/arrangement";
+import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
 import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
@@ -16,6 +16,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   errorText,
   projectView,
+  tempoLive,
   transportPlay,
   transportStop,
 } from "./api/project";
@@ -231,7 +232,7 @@ export function App() {
     };
   }, [runCommand, toast]);
   // Text/menu routing stays outside this shared project-history command.
-  const stepHistory = useCallback((redo: boolean) => {
+  const stepHistory = useCallback((redo: boolean, token?: string) => {
     if (isProjectReplacing() || historyDragActive()) return;
     const origin = session.context.stamp();
     const current = () => !isProjectReplacementPending() && projectGeneration() === origin.replacements &&
@@ -250,8 +251,8 @@ export function App() {
         return { status: result.reason === "blocked" ? "blocked" : "stale" };
       },
       stamp: historyStamp,
-      invoke: arrangementHistory,
-    }).then((reply) => {
+      invoke: arrangementHistory, invokeHead: stepHistoryHead,
+    }, token).then((reply) => {
       if (!current()) return;
       if (reply.status === "refused") toast(reply.message, true);
       else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
@@ -475,7 +476,14 @@ export function App() {
               modeControls={<PatternModeControls picker={patterns} />}
               onPlay={play}
               onStop={stop}
-              onTempo={(bpm) => session.apply({ kind: "setTempo", bpm })}
+              onTempo={{
+                enqueue: session.enqueue,
+                commit: (bpm) => session.apply({ kind: "setTempo", bpm }),
+                live: (bpm) => tempoLive(view.generation, bpm).then(() => true, (e: unknown) => {
+                  if (bpm === null && session.latest.current.view?.generation === view.generation) toast(errorText(e), true);
+                  return false;
+                }),
+              }}
               onSignature={(beats, unit) => void session.apply({ kind: "setTimeSignature", beats, unit })}
               extra={
                 <>

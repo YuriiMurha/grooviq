@@ -1,3 +1,5 @@
+import { historyLabel } from "../project/historyLabel";
+import type { ProjectView } from "./generated/contract";
 import { invoke } from "@tauri-apps/api/core";
 import { invokeCommand } from "./ipc";
 import type { ArrangementEdit, AutomationPoint, ClipContent as WireClipContent, CommandMap, LoopRegion } from "./generated/contract";
@@ -46,6 +48,13 @@ export function arrangementHistory(stamp: ArrangementStamp, undo: boolean) {
   const { generation, revision } = stamp;
   return invokeCommand("arrangement_history", { generation, revision, undo });
 }
+export async function historyHead(undo: boolean, view?: Pick<ProjectView, "channels">) {
+  const head = await invokeCommand("history_head", { undo });
+  return head && { ...head, label: historyLabel(head, view) };
+}
+export const stepHistoryHead = (generation: number, undo: boolean, token: string) =>
+  invokeCommand("step_history_head", { generation, undo, token });
+
 export function arrangementCurve(stamp: ArrangementStamp, clip: number) {
   validateStamp(stamp);
   const { generation, revision } = stamp;

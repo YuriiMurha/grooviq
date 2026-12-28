@@ -368,7 +368,10 @@ test.describe("the live fixture's pattern history", () => {
       await history(true); // signature
       await history(true); out.push(steps());
       await history(false); out.push(steps());
-      await history(true); await history(true); await history(true); out.push(steps());
+      await history(true); // second take
+      await history(true); // tempo
+      await history(true); // first signature
+      await history(true); out.push(steps());
       return out;
     `);
     expect(out).toEqual([36, 36, 30, 36, 16]);

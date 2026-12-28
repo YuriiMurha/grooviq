@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { ADJUSTMENT_PAUSE_MS } from "../../project/keyAdjustment";
 import type { Gesture } from "../paramGestures";
 import { dragNorm, fromNorm, toNorm, wheelValue, type ParamRange } from "./paramDrag";
 
@@ -8,9 +9,6 @@ export interface ParamControl {
   begin: () => Gesture;
   set: (value: number) => void;
 }
-
-/** A wheel gesture ends this long after its last event. */
-const WHEEL_SETTLE_MS = 300;
 
 /** The CSS scale an element is drawn at (a device window scales itself to fit). */
 export function drawnScale(el: Element): number {
@@ -99,7 +97,7 @@ export function useVerticalDrag(param: ParamRange, value: number, control: Param
       wheel.timer = setTimeout(() => {
         if (wheel === mine) wheel = null;
         mine.gesture.commit(mine.value);
-      }, WHEEL_SETTLE_MS);
+      }, ADJUSTMENT_PAUSE_MS);
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => {

@@ -42,6 +42,26 @@ pub async fn arrangement_history(
     Ok(reply)
 }
 #[tauri::command]
+pub fn history_head(
+    audio: State<'_, Audio>,
+    undo: bool,
+) -> Option<grooviq_project::session::HistoryHead> {
+    lock(&audio.session).history_head(undo)
+}
+
+#[tauri::command]
+pub async fn step_history_head(
+    audio: State<'_, Audio>,
+    generation: u64,
+    undo: bool,
+    token: String,
+) -> Result<ProjectHistoryReply, String> {
+    let reply = arrangement_core::step_history_head(&audio.session, generation, undo, &token);
+    audio.clear_retired_autosaves().await;
+    Ok(reply)
+}
+
+#[tauri::command]
 pub fn arrangement_curve(
     audio: State<'_, Audio>,
     generation: u64,
