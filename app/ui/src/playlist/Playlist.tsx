@@ -611,6 +611,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   };
   const chooseTool = (next: Tool, pointerActivation = false) => {
     cancel();
+    setPlacementNotice(null);
     const handoff = pointerActivation && drawButtonHandoff.current;
     drawButtonHandoff.current = false;
     if (tool === next) return;
@@ -659,6 +660,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     const pressed = event.key;
     if (pressed === "Escape") {
       event.preventDefault(); cancel();
+      setPlacementNotice(null);
       if (tool === "draw" && drawInput !== "pointer") setDrawInput("dismissed");
       return;
     }
@@ -673,6 +675,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       event.preventDefault(); event.stopPropagation();
       if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
       if (navigate) {
+        setPlacementNotice(null);
         if (active.current || marquee.current) cancel();
         const cell = moveDrawCell(drawCell ?? startDrawCell(view, trackCount, quantum), navigate, trackCount, quantum);
         if (!drawCell || cell.tick !== drawCell.tick || cell.trackIndex !== drawCell.trackIndex) {
@@ -900,7 +903,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     </div></div>
     <span className="visually-hidden" aria-live="polite" aria-atomic="true">{cursorStatus}</span>
     <div className="playlist-status">
-      <span id="playlist-help">{tool === "draw"
+      <span id="playlist-help" className={notice ? "visually-hidden" : undefined}>{tool === "draw"
         ? "Arrows move the cursor. Enter places or selects. Shift + Left/Right resizes. Delete removes. Esc exits."
         : "Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels."}</span>
       <span aria-live="polite">{selectedIds.length} selected</span>
@@ -920,6 +923,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         disabled={state.busy || state.media !== null}
         onCommit={id => {
           cancel();
+          setPlacementNotice(null);
           setSelected(id ? { generation: snapshot?.generation ?? 0, ids: [Number(id)] } : null);
         }}
       />

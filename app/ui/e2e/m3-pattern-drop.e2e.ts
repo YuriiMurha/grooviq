@@ -268,6 +268,7 @@ for (const rows of [8, 256]) test.describe(`a crowded Playlist with ${rows} trac
   test.use({ seed: { project: crowdedSong(rows), files: soundsFor(["Kick"]) } });
 
   test("the preview never scrolls and the result is revealed or explained", async ({ app, mock }) => {
+    await app.setViewportSize({ width: 900, height: 560 });
     const { point } = await openPlaylist(app);
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
     const scroller = playlist.locator(".playlist-scroll");
@@ -282,6 +283,7 @@ for (const rows of [8, 256]) test.describe(`a crowded Playlist with ${rows} trac
       expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
     } else {
       await expect(playlist.getByRole("status")).toContainText("Placed on Track 9");
+      await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ })).toBeInViewport({ ratio: 0.99 });
       await expect.poll(() => scroller.evaluate(el => el.scrollTop + el.clientHeight)).toBeGreaterThanOrEqual(rows * 64 + 60);
     }
   });
