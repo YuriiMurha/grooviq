@@ -243,8 +243,12 @@ pub fn sound(parent: &File, name: &OsStr) -> Result<File, OpenError> {
     // A non-surrogate filter (e.g. WOF compression) supplies the real bytes.
     // Keep the checked handle alive and never read the reopened stream until
     // its volume and file ID both match.
+    reopen_filtered(parent, name, &raw)
+}
+
+fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
     let filtered = nt_open(parent, name, false, false, true)?;
-    if identity(&raw)? != identity(&filtered)? {
+    if identity(raw)? != identity(&filtered)? {
         return Err(invalid().into());
     }
     let attrs = filtered.metadata()?.file_attributes();
@@ -343,6 +347,20 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_reopen_rejects_replacement_under_the_same_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let name = OsStr::new("one.wav");
+        let parent = root(&base).unwrap();
+        std::fs::write(base.join(name), b"first").unwrap();
+        let raw = child(&parent, name, false).unwrap();
+        assert!(reopen_filtered(&parent, name, &raw).is_ok());
+        std::fs::rename(base.join(name), base.join("moved.wav")).unwrap();
+        std::fs::write(base.join(name), b"second").unwrap();
+        assert!(reopen_filtered(&parent, name, &raw).is_err());
+    }
 
     #[test]
     fn every_recall_flag_refuses_a_data_open() {

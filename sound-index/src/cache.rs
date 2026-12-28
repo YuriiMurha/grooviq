@@ -444,7 +444,6 @@ mod tests {
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn a_concurrent_load_leaves_an_unpublished_save_alone() {

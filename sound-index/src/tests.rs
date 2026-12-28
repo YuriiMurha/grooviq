@@ -581,8 +581,8 @@ fn offline_sound_stays_listed_and_returns_the_cloud_error() {
 #[cfg(windows)]
 #[test]
 fn filter_compressed_sound_opens_as_original_bytes() {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{WOF_PROVIDER_FILE, WofIsExternalFile};
     let f = Fixture::new();
     let path = f.folder.join("compressed.wav");
     let bytes: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
@@ -593,10 +593,23 @@ fn filter_compressed_sound_opens_as_original_bytes() {
         .output()
         .unwrap();
     assert!(result.status.success());
-    assert_ne!(
-        fs::symlink_metadata(&path).unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
-        0
-    );
+    // WOF can hide its reparse tag from ordinary metadata. Verify the
+    // actual backing provider before comparing the bytes through the index.
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut external, mut provider) = (0, 0);
+    // SAFETY: the terminated path and both outputs live through the call.
+    let status = unsafe {
+        WofIsExternalFile(
+            wide.as_ptr(),
+            &mut external,
+            &mut provider,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_ne!(external, 0);
+    assert_eq!(provider, WOF_PROVIDER_FILE);
     let index = f.scan();
     let mut actual = Vec::new();
     index
