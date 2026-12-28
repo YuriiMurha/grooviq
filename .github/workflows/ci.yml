@@ -290,8 +290,8 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     strategy:
       fail-fast: false
-      # Leave hosted slots for the next train batch while main verifies the landed tree.
-      max-parallel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 1 || 5 }}
+      # Leave two slots for the train without delaying main retries behind five serial shards.
+      max-parallel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 3 || 5 }}
       matrix:
         include:
           - { browser: webkit, shard: 1, total: 3 }
