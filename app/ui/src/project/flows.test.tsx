@@ -475,7 +475,7 @@ describe("export", () => {
     expect(bar.getAttribute("aria-valuenow")).toBe("42");
 
     await act(async () => finish({ frames: 1, seconds: 1, peakDb: 2.1, clipped: 1204 }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
       "Exported, but 1,204 samples clipped (peak +2.1 dBFS). Lower the channel volumes and export again.",
     );
     expect(screen.queryByRole("progressbar")).toBeNull();
