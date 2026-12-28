@@ -52,6 +52,7 @@ Read the code; it is the documentation. `make help` lists the supported commands
 - `Closes #N` only for the complete result; `Refs #N` otherwise.
 - Enrol a PR by adding the `merge-train` label once it has an approving cross-family review and the
   three required checks (`rust (macos-latest)`, `rust (windows-latest)`, `ui`) pass on its head.
+  On PRs only, a required check skipped by the successful path selector counts as passed.
   Send Quality the full approved head SHA.
 - Only Quality's merge train merges to main. Never merge, use `--admin`, arm GitHub auto-merge,
   or update an enrolled branch yourself.

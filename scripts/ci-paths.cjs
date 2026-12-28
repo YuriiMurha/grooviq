@@ -1,3 +1,5 @@
+const { execFileSync } = require("node:child_process");
+
 const ALL_JOBS = { rust: "true", wasm: "true", e2e: "true" };
 const RUST_CRATE_DIRS = ["dsp/", "engine/", "project/", "tests/golden/", "app/src-tauri/", "tools/qa-fixture/"];
 const SHARED_DIRS = [".github/", ".config/", ".cargo/", ".githooks/", "scripts/", "tests/fixtures/"];
@@ -54,22 +56,79 @@ function classifyFiles(files) {
   return { rust: String(rust), wasm: String(rust), e2e: String(e2e) };
 }
 
-async function selectJobs({ eventName, pullRequest, repo, rest, paginate }) {
-  if (eventName !== "pull_request") return ALL_JOBS;
+// PR checkouts fetch the merge commit and both parents. Read their blobs
+// directly: the working copy is the merge, and a patch omits unchanged cfgs.
+function gitReader(cwd = process.cwd()) {
+  const trees = new Map();
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  let remaining = 8 * 1024 * 1024;
+  const git = (args, maxBuffer) => execFileSync("git", ["--no-replace-objects", ...args], {
+    cwd, maxBuffer, timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+  });
+  return (sha, path) => {
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw Error("invalid revision");
+    if (!trees.has(sha)) {
+      const entries = utf8.decode(git(["ls-tree", "-rz", "--full-tree", sha], 8 * 1024 * 1024));
+      const blobs = new Map();
+      for (const entry of entries.split("\0")) {
+        const match = /^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s.exec(entry);
+        if (match) blobs.set(match[2], match[1]);
+      }
+      trees.set(sha, blobs);
+    }
+    const blob = trees.get(sha).get(path);
+    if (!blob || remaining <= 0) throw Error("unreadable path");
+    const bytes = git(["cat-file", "blob", blob], Math.min(remaining, 1024 * 1024));
+    remaining -= bytes.length;
+    return utf8.decode(bytes);
+  };
+}
+
+const NATIVE_BUILD = /(?:^|\/)(?:Cargo\.(?:toml|lock)|build\.rs|rust-toolchain(?:\.toml)?|\.cargo\/.*)$/;
+const MAC_PATH = /(?:^|\/)(?:macos|darwin|unix|apple)(?:[._/]|$)|\.(?:m|mm|swift)$/i;
+const MAC_CODE = /\b(?:target_(?:os|vendor|family|arch)|aarch64|objc2\w*|core_?audio\w*)\b/i;
+// Match platform predicates and OS imports, not slice.windows(2) or Unix timestamps.
+const PLATFORM = /\bunix\b\s*(?:[,)]|\/\*|\/\/|::)|::\s*unix\b|\bnot\s*\(\s*windows\b/i;
+
+function needsMac(files, pull, read) {
+  // Bound selector work even when a large PR contains many small files.
+  const deadline = Date.now() + 15_000;
+  function sensitive(sha, path) {
+    if (NATIVE_BUILD.test(path) || MAC_PATH.test(path) || Date.now() >= deadline) return true;
+    const source = read(sha, path);
+    return typeof source !== "string" || source.includes("\0") || MAC_CODE.test(source) || PLATFORM.test(source) ||
+      (path.endsWith(".rs") && /\b(?:macos|darwin|apple)\b|\bwindows\b(?!\s*\()/i.test(source));
+  }
+  try {
+    return files.length > 128 || files.some(({ filename, previous_filename, status }) => {
+      if (!["added", "modified", "removed", "renamed"].includes(status)) return true;
+      if (status !== "removed" && sensitive(pull.head.sha, filename)) return true;
+      return status !== "added" && sensitive(pull.base.sha, status === "renamed" ? previous_filename : filename);
+    });
+  } catch {
+    return true;
+  }
+}
+
+async function selectJobs({ eventName, pullRequest, repo, rest, paginate, read = gitReader() }) {
+  const full = { ...ALL_JOBS, mac: "true" };
+  if (eventName !== "pull_request") return full;
   try {
     const args = { ...repo, pull_number: pullRequest.number };
     const files = await paginate(rest.pulls.listFiles, { ...args, per_page: 100 });
     // GitHub caps this endpoint at 3,000 files. Compare the event and current PR to
     // avoid skipping work with a partial list or one for a different revision.
-    if (!files.length || files.length >= 3000 || files.length !== pullRequest.changed_files) return ALL_JOBS;
+    if (!files.length || files.length >= 3000 || files.length !== pullRequest.changed_files) return full;
     const { data: current } = await rest.pulls.get(args);
     if (!pullRequest.head.sha || !pullRequest.base.sha ||
         current.head.sha !== pullRequest.head.sha || current.base.sha !== pullRequest.base.sha ||
-        current.changed_files !== files.length) return ALL_JOBS;
-    return classifyFiles(files);
+        current.changed_files !== files.length) return full;
+    const jobs = classifyFiles(files);
+    if (jobs === ALL_JOBS) return full;
+    return { ...jobs, mac: String(needsMac(files, pullRequest, read)) };
   } catch {
-    return ALL_JOBS;
+    return full;
   }
 }
 
-module.exports = { classifyFiles, selectJobs, UI_TESTED_SCRIPTS };
+module.exports = { classifyFiles, selectJobs, gitReader, UI_TESTED_SCRIPTS };

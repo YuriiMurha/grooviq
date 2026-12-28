@@ -1,17 +1,17 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { selectJobs } = require("./ci-paths.cjs");
+const { selectJobs, gitReader } = require("./ci-paths.cjs");
 
-const all = { rust: "true", wasm: "true", e2e: "true" };
-const uiOnly = { rust: "false", wasm: "false", e2e: "true" };
-const rustOnly = { rust: "true", wasm: "true", e2e: "false" };
-const inertOnly = { rust: "false", wasm: "false", e2e: "false" };
+const all = { mac: "true", rust: "true", wasm: "true", e2e: "true" };
+const uiOnly = { mac: "false", rust: "false", wasm: "false", e2e: "true" };
+const rustOnly = { mac: "false", rust: "true", wasm: "true", e2e: "false" };
+const inertOnly = { mac: "false", rust: "false", wasm: "false", e2e: "false" };
 const file = (filename) => ({ filename, status: "modified" });
 
 function request(files) {
   const pullRequest = { number: 1, changed_files: files.length, head: { sha: "head" }, base: { sha: "base" } };
   return {
-    eventName: "pull_request",
+    eventName: "pull_request", read: () => "portable",
     pullRequest,
     repo: { owner: "o", repo: "r" },
     rest: { pulls: { listFiles: Symbol("listFiles"), get: async () => ({ data: pullRequest }) } },
@@ -29,7 +29,7 @@ test("UI, Rust, and inert paths skip only unrelated checks", async () => {
     await check(rustOnly, path, "docs/images/banner.png");
   }
   await check(inertOnly, "README.md", "docs/design.md", "LICENSE");
-  await check(all, "engine/src/lib.rs", "app/ui/src/App.tsx");
+  await check({ ...all, mac: "false" }, "engine/src/lib.rs", "app/ui/src/App.tsx");
 });
 
 test("shared inputs, tooling and unknown paths retain all checks", async () => {
@@ -47,12 +47,14 @@ test("shared inputs, tooling and unknown paths retain all checks", async () => {
 test("both sides of a rename inform coverage", async () => {
   const renamed = (filename, previous_filename) => ({ filename, previous_filename, status: "renamed" });
   for (const entry of [
-    renamed("app/ui/example.ts", "dsp/src/example.rs"),
-    renamed("dsp/src/example.rs", "app/ui/example.ts"),
     renamed("app/ui/e2e/new.ts", "app/ui/e2e/mockTauri.ts"),
     renamed("docs/example.md", undefined),
   ]) {
     assert.deepEqual(await selectJobs(request([entry])), all);
+  }
+  for (const entry of [renamed("app/ui/example.ts", "dsp/src/example.rs"),
+    renamed("dsp/src/example.rs", "app/ui/example.ts")]) {
+    assert.deepEqual(await selectJobs(request([entry])), { ...all, mac: "false" });
   }
   assert.deepEqual(await selectJobs(request([renamed("docs/new.md", "docs/old.md")])), inertOnly);
 });
@@ -60,7 +62,7 @@ test("both sides of a rename inform coverage", async () => {
 test("empty, capped, duplicated and partial file lists fail open", async () => {
   for (const count of [0, 2999, 3000, 3001]) {
     const files = Array.from({ length: count }, (_, i) => file(`app/ui/${i}.ts`));
-    assert.deepEqual(await selectJobs(request(files)), count === 2999 ? uiOnly : all, String(count));
+    assert.deepEqual(await selectJobs(request(files)), count === 2999 ? { ...uiOnly, mac: "true" } : all, String(count));
   }
   assert.deepEqual(await selectJobs(request([file("docs/a.md"), file("docs/a.md")])), all);
   const partial = request([file("docs/a.md")]);
@@ -117,4 +119,71 @@ test("only edits to named UI-tested tools skip native PR jobs", async () => {
   const moved = { filename: "docs/old.md", status: "renamed", previous_filename: script };
   assert.deepEqual(await selectJobs(request([moved])), all);
   assert.deepEqual(await selectJobs({ ...request([file(script)]), eventName: "push" }), all);
+});
+
+test("Mac checks inspect complete old and new files independently of Windows selection", async () => {
+  const change = file("engine/src/lib.rs");
+  assert.deepEqual(await selectJobs({ ...request([change]), read: () => "times.windows(2) // Unix seconds" }), rustOnly);
+  const comparison = request([file("scripts/refresh_agent.py")]);
+  comparison.read = () => "determinism (macOS vs Windows)";
+  assert.deepEqual(await selectJobs(comparison), inertOnly);
+  for (const marker of ['#[cfg(target_os = "macos")]', '#[cfg( unix )]', '#[cfg(not(windows))]',
+    '#[cfg(any(feature = "x", not(\n windows )))]', 'use objc2_foundation::NSString;',
+    'use coreaudio_sys::*;', 'use std::os::unix::fs;', '#[cfg(target_vendor="apple")]',
+    '#[cfg(target_arch="aarch64")]', 'cfg!(not(target_os = "windows"))']) {
+    for (const revision of ["head", "base"]) {
+      const args = request([{ ...change, patch: "only this portable line" }]);
+      args.read = sha => sha === revision ? "portable\n".repeat(400) + marker : "";
+      assert.deepEqual(await selectJobs(args), { ...rustOnly, mac: "true" }, marker);
+    }
+  }
+  for (const [status, previous_filename, expected] of [
+    ["added", undefined, ["head/new.rs"]],
+    ["removed", undefined, ["base/new.rs"]],
+    ["renamed", "engine/old.rs", ["head/new.rs", "base/old.rs"]],
+  ]) {
+    const seen = [];
+    const args = request([{ filename: "engine/new.rs", status, previous_filename }]);
+    args.read = (sha, path) => { seen.push(sha + "/" + path.split("/").at(-1)); return sha === "base" ? "cfg(unix)" : ""; };
+    assert.deepEqual(await selectJobs(args), { ...rustOnly, mac: String(status !== "added") });
+    assert.deepEqual(seen, expected);
+  }
+});
+
+test("Mac build inputs, unreadable content and ambiguous changes keep Mac coverage", async () => {
+  for (const name of ["dsp/Cargo.toml", "engine/Cargo.lock", "app/src-tauri/build.rs",
+    "project/.cargo/config.toml", "tools/qa-fixture/rust-toolchain.toml", "engine/src/output/macos.rs"]) {
+    await check({ ...rustOnly, mac: "true" }, name);
+  }
+  for (const name of [".github/workflows/ci.yml", ".github/workflows/ci-mac-full.yml",
+    "scripts/ci-paths.test.cjs", "scripts/ci-mac-guard.cjs", "scripts/ci-mac-rust-shadow.cjs"]) await check(all, name);
+  for (const read of [() => { throw Error("missing blob"); }, () => null, () => "binary\0file"]) {
+    assert.deepEqual(await selectJobs({ ...request([file("engine/lib.rs")]), read }), { ...rustOnly, mac: "true" });
+  }
+  for (const status of ["copied", "changed", "unchanged"]) {
+    assert.equal((await selectJobs(request([{ ...file("engine/lib.rs"), status }]))).mac, "true");
+  }
+});
+
+test("Git reads the pinned blob and rejects missing, linked and non-UTF8 inputs", t => {
+  const { execFileSync } = require("node:child_process");
+  const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+  const { tmpdir } = require("node:os");
+  const { join } = require("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "selector-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  writeFileSync(join(dir, "a file.rs"), "cfg(unix)");
+  writeFileSync(join(dir, "bytes"), Buffer.from([255]));
+  symlinkSync("a file.rs", join(dir, "link"));
+  git("add", "a file.rs", "bytes", "link");
+  git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-qm", "fixture");
+  const head = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "a file.rs"), "portable");
+  const read = gitReader(dir);
+  assert.equal(read(head, "a file.rs"), "cfg(unix)");
+  for (const path of ["missing", "link", "bytes", "../a file.rs"]) assert.throws(() => read(head, path));
+  assert.throws(() => read("HEAD", "a file.rs"));
 });

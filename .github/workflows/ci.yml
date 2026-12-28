@@ -33,12 +33,14 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.select.outputs.rust }}
+      mac: ${{ steps.select.outputs.mac }}
       wasm: ${{ steps.select.outputs.wasm }}
       e2e: ${{ steps.select.outputs.e2e }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         id: select
         with:
@@ -58,7 +60,9 @@ jobs:
   rust-macos:
     name: rust (macos-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' ||
+      needs.changes.result != 'success' || needs.changes.outputs.mac != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:

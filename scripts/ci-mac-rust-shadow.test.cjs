@@ -211,10 +211,11 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
   assert.deepEqual(trainJobs.map(id => workflow.jobs[id].name ?? id), trainChecks);
 
   const all = Object.keys(workflow.jobs);
-  for (const [event, ref, expected, pathSelection = "true"] of [
-    ["push", "refs/heads/main", all],
-    ["push", "refs/heads/merge-train/batch", all],
+  for (const [event, ref, expected, pathSelection = "true", mac = pathSelection] of [
+    ["push", "refs/heads/main", all, "true", "false"],
+    ["push", "refs/heads/merge-train/batch", all, "true", "false"],
     ["pull_request", "refs/pull/42/merge", all],
+    ["pull_request", "refs/pull/42/merge", all.filter(id => id !== "rust-macos"), "true", "false"],
     ["pull_request", "refs/pull/42/merge", ["changes", "ui"], "false"],
   ]) {
     const github = { event_name: event, ref, repository_id: String(repo), workflow: "ci",
@@ -227,12 +228,24 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
       if (run) selected.push(id);
       needs[id] = { result: run ? "success" : "skipped" };
       if (id === "changes") needs.changes.outputs =
-        Object.fromEntries(["rust", "wasm", "e2e"].map(key => [key, run ? pathSelection : ""]));
+        { rust: pathSelection, wasm: pathSelection, e2e: pathSelection, mac };
     }
     assert.deepEqual(selected, expected, `${event}/${ref}/${pathSelection}`);
     assert.equal(expand(workflow.concurrency.group, context), `ci-ci-${event === "pull_request" ? 42 : ref}`);
     assert.equal(evaluate(workflow.concurrency["cancel-in-progress"], context),
       event === "pull_request" || ref === "refs/heads/merge-train/batch");
+  }
+});
+
+test("Mac selector fallback requires an explicit successful PR decision", () => {
+  const { jobs } = readWorkflow();
+  const github = { event_name: "pull_request" };
+  for (const [result, mac, run] of [
+    ["success", "false", false], ["success", undefined, true], ["success", "", true],
+    ["failure", "false", true], ["skipped", "false", true], ["cancelled", "false", true],
+  ]) {
+    const needs = { changes: { result, outputs: { mac } } };
+    assert.equal(evaluate(jobs["rust-macos"].if, { needs, github, cancelled: () => false }), run);
   }
 });
 
