@@ -3,7 +3,7 @@ import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
-import { latestAppliedSeekId } from "./playlist/seekReceipt";
+import { createRulerLive } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
 import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,9 +14,7 @@ import { settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  autosaveStatus,
   errorText,
-  onAutosaveFailed,
   projectView,
   transportPlay,
   transportStop,
@@ -52,6 +50,7 @@ import { SaveState } from "./project/SaveState";
 import { historyDragActive, invalidateRollHistory, withRollHistoryBarrier, trackDrags } from "./project/noteHistory";
 import { rollEditsUnsettled } from "./roll/commitQueue";
 import { isTypingTarget, modalIsOpen, shortcutFor } from "./project/shortcuts";
+import { useAutosaveHealth } from "./project/useAutosaveHealth";
 import { useProjectFlows } from "./project/useProjectFlows";
 import { useSession } from "./project/useSession";
 import { applyTheme, type ThemeApplication } from "./theme/apply";
@@ -94,8 +93,7 @@ export function App() {
   const [latencyFrames, setLatencyFrames] = useState<number | null>(null);
   const latest = useRef<LiveFrame | null>(null);
   const positionChangedRef = useRef<(() => void) | null>(null);
-  const rulerPosition = useRef<number | null>(null);
-  const rulerLive = useRef({ appliedSeekId: 0n });
+  const [rulerLive] = useState(createRulerLive);
   const [meterHistory] = useState(() => new MeterHistory());
   const meterContext = useRef<MeterContext>({});
   const outputRequest = useRef(0);
@@ -148,9 +146,8 @@ export function App() {
   }, [seek, songReader]);
   const resetRulerLive = useCallback(() => {
     songReader.reset();
-    rulerPosition.current = null;
-    rulerLive.current = { appliedSeekId: 0n };
-  }, [songReader]);
+    rulerLive.reset();
+  }, [songReader, rulerLive]);
   useEffect(() => onProjectReplacing(resetRulerLive), [resetRulerLive]);
 
   // A project that is replaced must not go on playing, nor keep notes held on its channels.
@@ -360,31 +357,7 @@ export function App() {
     return () => { active = false; stop(); };
   }, [toast, refreshOutputs, meterHistory]);
 
-  // Autosave trouble the person must hear of. Listen first, then ask what already happened
-  // (a copy running without autosave, a failure before the listener was there); a failure told
-  // by both is shown once.
-  useEffect(() => {
-    let cancelled = false;
-    let lastEvent: string | null = null;
-    const listening = onAutosaveFailed((message) => {
-      lastEvent = message;
-      toast(message, true);
-    });
-    listening
-      .then(() => autosaveStatus())
-      .then(
-        (status) => {
-          if (cancelled) return;
-          if (status.disabled) toast(status.disabled, true);
-          if (status.failure && status.failure !== lastEvent) toast(status.failure, true);
-        },
-        () => {},
-      );
-    return () => {
-      cancelled = true;
-      listening.then((stop) => stop());
-    };
-  }, [toast]);
+  const backup = useAutosaveHealth(toast);
 
   // Capture each meter observation before latest is overwritten; the rest becomes state only
   // when it changes.
@@ -406,9 +379,7 @@ export function App() {
           }
           publishMixerMaster(latest, frame);
           if (!isProjectReplacementPending()) {
-            rulerPosition.current = Number(frame.positionTicks);
-            const live = rulerLive.current;
-            live.appliedSeekId = latestAppliedSeekId(live.appliedSeekId, frame.appliedSeekId);
+            rulerLive.observe(Number(frame.positionTicks), frame.appliedSeekId);
           }
           if (before?.tone !== frame.tone) setTone(frame.tone);
           const believed = playGuard.current.believe(frame.playing);
@@ -440,7 +411,7 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
@@ -477,17 +448,19 @@ export function App() {
 
   return (
     <ProjectContext.Provider value={session.context}>
-      <AutomationCreation model={playlist} rulerPosition={rulerPosition}>
+      <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
       <div className="app">
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
                 cleanSince={session.cleanSince}
                 autosavedAt={flows.autosavedAt ?? view.autosavedAt}
+                backup={backup}
+                onSaveAs={() => perform("saveAs")}
               />
             </div>
           )}
@@ -548,7 +521,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

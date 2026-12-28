@@ -375,3 +375,96 @@ for (const reason of ["capture loss", "Escape", "modal", "replacement"] as const
   }
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
 });
+
+test.describe("playhead behind notes and Mixer", () => {
+  const beat = project(["Kick"], {}, { playMode: "song", arrangement: song.arrangement, nextId: 5 });
+  beat.channels[0].id = 4;
+  test.use({ viewport: { width: 900, height: 560 }, seed: { project: beat, audioLog: [] } });
+
+  test("the hidden ruler rests and draws the latest position once when it returns", async ({ app, mock }) => {
+    const { ruler, box, playheadX } = await openSeekAtOldPosition(app, mock);
+    const tick = ruler.locator(".playlist-seek-playhead");
+    const writes = await tick.evaluateHandle(element => {
+      let updates = 0;
+      const observer = new MutationObserver(records => { updates += records.length; });
+      observer.observe(element, { attributes: true, attributeFilter: ["style"] });
+      return () => updates;
+    });
+    const count = () => writes.evaluate(read => read());
+    for (const [key, position] of [["F7", 2400], ["F9", 3600]] as const) {
+      await app.keyboard.press(key);
+      await expect(ruler).toBeHidden();
+      await afterPlayheadDraw(app);
+      const before = await count();
+      for (const tick of [position - 240, position]) {
+        await mock.eval(`m => { m.hold(${tick}); m.injectLive(true); }`);
+        await afterPlayheadDraw(app);
+      }
+      expect(await count()).toBe(before);
+      await app.keyboard.press("F5");
+      await expect.poll(playheadX).toBeCloseTo(box.x + position / 20, 0);
+      await afterPlayheadDraw(app);
+      expect(await count()).toBe(before + 1);
+    }
+    await writes.dispose();
+  });
+});
+
+test("the seek tick sleeps at rest and wakes for playback, seek, scroll and reconnect", async ({ app, mock }) => {
+  const { ruler, box, playheadX, pointerY } = await openSeekAtOldPosition(app, mock);
+  const tick = ruler.locator(".playlist-seek-playhead");
+  // Identify the frame callback by a real position write, then count even its no-op calls.
+  await tick.evaluate(element => {
+    const frame = window.requestAnimationFrame.bind(window);
+    const observer = new MutationObserver(() => {});
+    observer.observe(element, { attributes: true, attributeFilter: ["style"] });
+    const identified = new WeakSet<FrameRequestCallback>();
+    let calls = 0;
+    window.requestAnimationFrame = callback => frame(time => {
+      observer.takeRecords();
+      callback(time);
+      if (observer.takeRecords().length) identified.add(callback);
+      if (identified.has(callback)) calls++;
+    });
+    Object.assign(window, { seekTickFrames: () => calls });
+  });
+  const calls = () => app.evaluate(() => (window as unknown as { seekTickFrames: () => number }).seekTickFrames());
+  await afterPlayheadDraw(app); // Drain the callback queued before instrumentation.
+  await mock.eval("m => { m.hold(3600); m.injectLive(true); }");
+  await expect.poll(playheadX).toBeCloseTo(box.x + 180, 0);
+  await expect.poll(calls).toBeGreaterThan(0);
+  await app.keyboard.press("Space");
+  await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(false);
+  await mock.eval("m => m.pauseLive(false)");
+  await expect.poll(playheadX).toBeCloseTo(box.x, 0);
+  await afterPlayheadDraw(app);
+  const before = await calls();
+  const requests = await app.evaluate(async () => {
+    // Count even a new callback that never touches the tick. Bypass the counter for the test clock.
+    const frame = window.requestAnimationFrame;
+    let count = 0;
+    window.requestAnimationFrame = callback => { count++; return frame(callback); };
+    try {
+      for (let i = 0; i < 30; i++) await new Promise(frame);
+      return count;
+    } finally { window.requestAnimationFrame = frame; }
+  });
+  expect(await calls() - before, "seek callbacks during 30 idle frames").toBe(0);
+  expect(requests, "frame requests during 30 idle frames").toBe(0);
+  await app.keyboard.press("Space");
+  await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
+  await mock.eval("m => { m.pauseLive(true); m.hold(4200); m.injectLive(true); }");
+  await expect.poll(playheadX).toBeCloseTo(box.x + 210, 0);
+  await app.mouse.move(box.x + 96, pointerY);
+  await app.mouse.down();
+  await expect.poll(playheadX).toBeCloseTo(box.x + 96, 0);
+  await ruler.press("Escape");
+  await app.mouse.up();
+  await expect.poll(playheadX).toBeCloseTo(box.x + 210, 0);
+  await app.locator(".playlist-scroll").evaluate(el => { el.scrollLeft = 48; });
+  await expect.poll(playheadX).toBeCloseTo(box.x + 162, 0);
+  await mock.eval("m => m.disconnectLive()");
+  await expect.poll(playheadX).toBeCloseTo(box.x - 4, 0);
+  await expect.poll(() => mock.eval("m => m.injectLive(true)")).toBe(1);
+  await expect.poll(playheadX).toBeCloseTo(box.x + 162, 0);
+});

@@ -62,8 +62,21 @@ input {
   min-width: 0;
 }
 
+/* Let the output name yield space before the meter or the controls beside it. */
 .chip-anchor {
   position: relative;
+  min-width: 0;
+}
+
+.toolbar-audio .chip {
+  max-width: 100%;
+}
+
+.toolbar-audio .meter,
+.toolbar-audio .tone,
+.chip-latency {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .chip,
@@ -1001,6 +1014,59 @@ input[type="checkbox"] {
   color: var(--warn);
 }
 
+.toolbar-project:has(.autosave-warning) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-content: center;
+  align-items: center;
+  column-gap: 8px;
+  min-width: 240px;
+}
+
+.autosave-warning.btn {
+  grid-area: 1 / 2 / span 2;
+  color: var(--warn);
+  border-color: var(--warn);
+  font-size: 12px;
+  font-weight: 650;
+  padding-inline: 8px;
+}
+
+.autosave-warning span {
+  font-size: 15px;
+}
+
+.toolbar-project .modal-message {
+  max-height: calc(100vh - 180px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1120px) {
+  .toolbar-project:has(.autosave-warning) {
+    min-width: 192px;
+    column-gap: 4px;
+  }
+
+  .autosave-warning.btn {
+    max-width: 86px;
+    line-height: 1.1;
+    padding-inline: 4px;
+    height: 38px;
+  }
+
+  .toolbar:has(.autosave-warning) .chip {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}
+
+@media (min-width: 890px) and (max-width: 1120px) {
+  .toolbar:has(.autosave-warning) .chip-name {
+    max-width: 46px;
+  }
+}
+
 .menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -1401,6 +1467,30 @@ label.field {
 
   .tone {
     padding: 0 8px;
+  }
+}
+
+/* Keep room for project state and the entire transport at 200% zoom. Reserve the
+   same height with or without a backup warning so an event cannot move the rack. */
+@media (max-width: 889px) {
+  .toolbar {
+    flex-wrap: wrap;
+    height: auto;
+    flex: none;
+    padding: 6px 10px;
+  }
+
+  .toolbar-project,
+  .toolbar-project:has(.autosave-warning) {
+    min-width: 182px;
+  }
+
+  .toolbar .transport {
+    gap: 6px;
+  }
+
+  .toolbar-audio {
+    margin-left: auto;
   }
 }
 

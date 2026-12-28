@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
-import "./devices.css";
+import "./styles";
 import { SamplerEditor } from "./sampler/SamplerEditor";
 import { SynthEditor } from "./synth/SynthEditor";
 import { closeDevice, raiseDevice, resizeDeviceWindows, useOpenDevices } from "./windows";

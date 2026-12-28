@@ -1,0 +1,68 @@
+/* Parts the drawing changes add. They stay out of sight until a theme asks for them, so without
+   an identity file every theme looks as it does today. */
+.dw-plate,
+.lfo-display .dw-fill,
+.glide-display .dw-fill,
+.character-delay__head,
+.character-delay__echo-plate,
+.character-delay__tone-plate {
+  display: none;
+}
+
+.synth-scope {
+  color: var(--kc, var(--accent));
+}
+
+.dw-dots {
+  fill: var(--kc);
+}
+
+.dw-fade-top,
+.dw-fade-end {
+  stop-color: var(--kc);
+}
+
+.dw-fade-end {
+  stop-opacity: 0;
+}
+
+/* The peak bar keeps its paint still and uncovers it, so a theme can paint zones ("--meter") and
+   the gaps between segments ("--gap") without a mask.
+   ":root" outranks the editor's own file, whichever loads last. */
+:root .character-delay-peak-well {
+  --meter-dir: to top;
+}
+
+:root .character-delay-peak-well > span {
+  transform: none;
+  background: var(--gap, none), var(--meter, var(--ok));
+  clip-path: inset(calc(100% - var(--peak-level) * 100%) 0 0 0);
+}
+
+@container character-delay-insert (max-width: 280px) {
+  :root .character-delay-peak-well {
+    --meter-dir: to right;
+  }
+
+  :root .character-delay-peak-well > span {
+    transform: none;
+    clip-path: inset(0 calc(100% - var(--peak-level) * 100%) 0 0);
+  }
+}
+
+.dknob.dragging {
+  transition: none !important;
+}
+
+/* Every pointer turns with one property; a theme decides how it travels after a preset. */
+.dk-cap {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.dk-cap::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  rotate: calc((var(--n) - 0.5) * 270deg);
+}
