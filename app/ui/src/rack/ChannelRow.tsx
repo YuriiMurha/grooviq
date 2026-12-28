@@ -22,7 +22,7 @@ interface Props {
   onError: (message: string) => void;
   selected: boolean;
   onSelect: () => void;
-  onDuplicate: () => void;
+  onDuplicate: (trigger: HTMLElement | null) => void;
   /** Asks whether to remove the channel. */
   onRemove: () => void;
 }
@@ -189,6 +189,8 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onDupl
         type="button"
         className="channel-name"
         aria-current={selected ? "true" : undefined}
+        aria-haspopup="menu"
+        aria-keyshortcuts="Shift+F10"
         data-hint={`Press and hold to hear ${name}. Release to stop. The typing keyboard plays the selected channel; Delete removes it.`}
         onPointerDown={onPointerDown}
         onPointerUp={onPointerEnd}
@@ -265,7 +267,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onDupl
             data-hint="Copies the instrument and its mixer assignment without notes."
             onClick={() => {
               closeMenu();
-              onDuplicate();
+              onDuplicate(menuTrigger.current);
             }}
           >
             Duplicate channel

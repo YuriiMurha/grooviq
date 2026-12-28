@@ -2568,7 +2568,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       });
     },
     channel_duplicate: (a) => {
-      workspaceStamp(a);
+      workspaceStamp({ generation: a.generation, revision: arrangementRevision });
       const { channels, mixer } = s.project;
       const source = channels[channelIndex(a.channel)];
       if (channels.length >= MAX_CHANNELS) throw "Too many channels";
@@ -3107,7 +3107,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     pattern_edit: { generation: u64, revision: u64, edit: patternEditArg },
     project_edit: { edit, generation: u64, stamp: optional(fields({ generation: u64, patternId: u32, revision: u32 })) },
     channel_add: { path: str, generation: u64 },
-    channel_duplicate: { channel: u32, generation: u64, revision: u64 },
+    channel_duplicate: { channel: u32, generation: u64 },
     channel_set_sample: { channel: u32, path: str, generation: u64 },
     channel_preview: { channel: u32, on: bool, press: optional(u64) },
     notes_edit: { edit: notesEditArg },

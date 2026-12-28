@@ -85,19 +85,21 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
-  const pendingCopy = useRef<{ generation: number; id: number } | null>(null);
+  const pendingCopy = useRef<{ generation: number; id: number; trigger: HTMLElement | null } | null>(null);
 
   useLayoutEffect(() => {
     const copy = pendingCopy.current;
     if (!copy) return;
     pendingCopy.current = null;
-    if (view?.generation !== copy.generation) return;
+    if (view?.generation !== copy.generation || selected !== copy.id) return;
     const index = view.channels.findIndex((channel) => channel.id === copy.id);
     const name = rowsRef.current?.querySelectorAll<HTMLButtonElement>(".channel-name")[index];
-    // The row selects itself on focus. Wait until the returned view has mounted its button.
-    name?.focus({ preventScroll: true });
+    // Reveal the selected copy once it mounts, without interrupting an edit started meanwhile.
+    if (document.activeElement === copy.trigger || document.activeElement === document.body) {
+      name?.focus({ preventScroll: true });
+    }
     name?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [view]);
+  }, [selected, view]);
 
   // Each file becomes a channel, in order, in the project shown when the files were dropped or
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
@@ -141,11 +143,17 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
     });
   };
 
-  const duplicate = (channel: number) => {
-    void runFor(stamp(), async (generation) => {
+  const duplicate = (channel: number, trigger: HTMLElement | null) => {
+    const at = stamp();
+    let id: number | undefined;
+    void runFor(at, async (generation) => {
       const result = await channelDuplicate(channel, generation);
-      pendingCopy.current = { generation, id: result.id };
+      id = result.id;
       return result.view;
+    }).then((added) => {
+      if (!added || id === undefined || stamp().replacements !== at.replacements) return;
+      pendingCopy.current = { generation: at.generation, id, trigger };
+      select(id);
     });
   };
 
@@ -176,13 +184,13 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
           <div className="rack-rows" ref={rowsRef}>
             {channels.map((ch) => (
               <ChannelRow
-                key={`${view.generation}:${ch.id}`}
+                key={ch.id}
                 channel={ch}
                 onMix={(change) => mix(ch, change)}
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
-                onDuplicate={() => duplicate(ch.id)}
+                onDuplicate={(trigger) => duplicate(ch.id, trigger)}
                 onRemove={() => setRemoving(ch)}
               />
             ))}

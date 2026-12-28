@@ -10,7 +10,7 @@ const bass = twoChannels([{ channel: 1, tick: 0, key: 48, length: 240, velocity:
 } });
 
 test.describe("routed synth", () => {
-  test.use({ seed: { project: bass } });
+  test.use({ seed: { project: bass, audioLog: [] } });
 
   test("keyboard duplication selects a fresh routed instrument, and Undo preserves the original and its inserts", async ({ app, mock }) => {
     const source = app.getByRole("button", { name: /^Bass Init/ });
@@ -43,6 +43,24 @@ test.describe("routed synth", () => {
     expect((await mock.view()).channels).toEqual(duplicated.channels);
     expect(await sessionNotes(mock)).toEqual(beforeNotes);
     expect(await mock.calls("channel_duplicate")).toHaveLength(1);
+  });
+
+  test("a slow duplicate selects the copy without taking focus from a tempo edit", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('channel_duplicate')");
+    await app.getByRole("button", { name: /^Bass Init/ }).press("Shift+F10");
+    await app.getByRole("menuitem", { name: "Duplicate channel" }).press("Enter");
+    await expect.poll(() => mock.calls("channel_duplicate")).toHaveLength(1);
+    const tempo = app.getByRole("textbox", { name: "BPM" });
+    await tempo.focus();
+    await mock.eval("m => m.releaseCommand('channel_duplicate')");
+    const copy = app.getByRole("button", { name: /^Bass copy Init/ });
+    await expect(copy).toBeInViewport({ ratio: 1 });
+    const id = (await mock.view()).channels.at(-1)!.id;
+    await expect.poll(async () => (await mock.calls("channel_select")).at(-1)?.args.channel).toBe(id);
+    await expect(tempo).toBeFocused();
+    await app.keyboard.press("Backspace");
+    await expect(tempo).toBeFocused();
+    await expect(app.getByRole("dialog")).toHaveCount(0);
   });
 
   test("a refused duplicate leaves the source usable and can be retried", async ({ app, mock }) => {

@@ -279,10 +279,12 @@ pub struct DuplicatedChannel {
 pub async fn channel_duplicate(
     audio: State<'_, Audio>,
     generation: u64,
-    revision: u64,
     channel: u32,
 ) -> Result<DuplicatedChannel, String> {
-    session(&audio)
+    // Recording can advance the revision between IPC calls. Read and copy under one lock.
+    let mut session = session(&audio);
+    let revision = session.mixer_stamp().1;
+    session
         .duplicate_instrument(generation, revision, channel, Instant::now())
         .map(|(id, view)| DuplicatedChannel { id, view })
         .map_err(|e| e.to_string())
