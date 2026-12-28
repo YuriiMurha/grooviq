@@ -201,6 +201,24 @@ function crowdedSong(rows: number) {
 test.describe("a gap shorter than the pattern", () => {
   test.use({ seed: { project: crowdedSong(1), files: soundsFor(["Kick"]) } });
 
+  for (const [width,height] of [[1280,800],[900,560]]) test("placement capture "+width, async ({app},info)=>{
+    await app.setViewportSize({width,height});
+    await app.evaluate(async()=>{await document.fonts.ready});
+    const {canvas,point}=await openPlaylist(app);
+    const playlist=app.getByRole("region",{name:"Playlist",exact:true});
+    const capture=async (stage:string)=>{
+      await app.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame)});
+      await app.screenshot({path:info.outputPath(stage+"-"+width+".png"),scale:"css"});
+    };
+    await app.mouse.move(point.x,point.y);
+    await app.mouse.down();
+    await capture("preview");
+    await app.mouse.up();
+    await expect(playlist.getByRole("status")).toContainText("Placed on Track 2");
+    await capture("placed");
+    await expect(canvas).toHaveAttribute("aria-disabled","false");
+  });
+
   test("Enter, click and drop keep the full pattern on a free track with one Undo each", async ({ app, mock }) => {
     const { canvas, point } = await openPlaylist(app);
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
