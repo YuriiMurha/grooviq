@@ -72,7 +72,7 @@ offset: number,
  */
 total: number, clips: Array<ClipSummary>, tracks: Array<PlaylistTrack>, audioAssets: Array<AudioAssetView>, loopRegion: LoopRegion | null, playMode: PlayMode, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
 
-export type ArrangementReply = { status: ArrangementStatus,
+export type ArrangementReply = { patch?: ClipPatch, status: ArrangementStatus,
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */
@@ -218,6 +218,18 @@ fadeOut: number, } | { "type": "automation", target: AutomationTarget, priority:
  */
 lengthTicks: number, points: Array<AutomationPoint>, sourceId?: never, };
 
+export type ClipPatch = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+baseGeneration: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+baseRevision: number, previousTotal: number, total: number, rows: Array<ClipPatchRow>, view: ProjectView, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
+
+export type ClipPatchRow = { index: number, previousId: number | null, replacement: ClipSummary | null, };
+
 export type ClipSummary = { id: number, track: number, name: string,
 /**
  * JSON range: 0 through MAX_SONG_TICKS - 1.
@@ -253,6 +265,8 @@ lengthTicks: number,
  * JSON range: 0 through MAX_AUTOMATION_POINTS (16,384).
  */
 pointCount: number, sourceId?: number, };
+
+export type DuplicatedChannel = { id: number, view: ProjectView, };
 
 export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
 
@@ -441,7 +455,7 @@ generation: number,
 /**
  * JSON range: 0 through 2^53 - 1 arrangement changes.
  */
-revision: number, effect: HistoryEffect, } | { "status": "refused",
+revision: number, effect: HistoryEffect, patch?: ClipPatch, } | { "status": "refused",
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */
@@ -585,6 +599,7 @@ export type CommandMap = {
   autosave_status: { args: undefined; reply: AutosaveStatus };
   channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
+  channel_duplicate: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; channel: number }; reply: DuplicatedChannel };
   channel_note: { args: { channel: number; key: number; velocity: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
   channel_param_live: { args: { channel: number; param: string; value: number }; reply: null };
   channel_preview: { args: { channel: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };

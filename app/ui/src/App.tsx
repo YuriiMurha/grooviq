@@ -1,4 +1,4 @@
-import { arrangementHistory, arrangementView } from "./api/arrangement";
+import { arrangementHistory } from "./api/arrangement";
 import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
@@ -37,6 +37,7 @@ import {
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
 import { MeterHistory, type MeterContext } from "./meter/history";
+import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
 import type { LiveFrame } from "./live/decode";
 import { Meter } from "./meter/Meter";
@@ -59,6 +60,7 @@ import { Toasts, type Toast } from "./toast/Toasts";
 import { KeyboardToggle } from "./transport/KeyboardToggle";
 import { MetronomeButton } from "./transport/MetronomeButton";
 import { RecordButton } from "./transport/RecordButton";
+import { SongReader } from "./transport/songPlayhead";
 import { PlayGuard } from "./transport/playGuard";
 import { TransportBar } from "./transport/TransportBar";
 import { publishPlaybackStart } from "./ui/signals";
@@ -132,11 +134,23 @@ export function App() {
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
-  const { invalidateWaveforms } = playlist;
+  const { historyStamp, publishHistory, seek } = playlist;
+  const [songReader] = useState(() => new SongReader());
+  useLayoutEffect(() => {
+    const { snapshot, requiresRefresh } = playlist.state;
+    const current = view && snapshot?.generation === view.generation && !requiresRefresh && patterns.mode === "song";
+    songReader.update(current ? snapshot : null, view?.pattern.id ?? 0, view?.pattern.steps ?? 0);
+  }, [songReader, view, playlist.state, patterns.mode]);
+  const seekSong = useCallback<typeof seek>(async (stamp, tick) => {
+    const id = await seek(stamp, tick);
+    if (id !== undefined) songReader.admittedSeek(id, tick);
+    return id;
+  }, [seek, songReader]);
   const resetRulerLive = useCallback(() => {
+    songReader.reset();
     rulerPosition.current = null;
     rulerLive.current = { appliedSeekId: 0n };
-  }, []);
+  }, [songReader]);
   useEffect(() => onProjectReplacing(resetRulerLive), [resetRulerLive]);
 
   // A project that is replaced must not go on playing, nor keep notes held on its channels.
@@ -231,23 +245,21 @@ export function App() {
       settle: settleProjectEdits,
       ordered: async (command) => {
         const result = await withRollHistoryBarrier(
-          (still) => session.history(origin, command, still, invalidateRollHistory), current,
+          (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
           (reply) => reply.status === "applied",
         );
         if (result.status === "completed") return result.value;
         if (result.error) throw result.error;
         return { status: result.reason === "blocked" ? "blocked" : "stale" };
       },
-      stamp: arrangementView,
+      stamp: historyStamp,
       invoke: arrangementHistory,
-      // Native view adoption + synchronous roll invalidation happen in session.history.
-      refresh: async effect => { if (effect.kind === "arrangement") invalidateWaveforms(); },
     }).then((reply) => {
       if (!current()) return;
       if (reply.status === "refused") toast(reply.message, true);
       else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
     }, (error: unknown) => { if (current()) toast(errorText(error), true); });
-  }, [session, toast, invalidateWaveforms]);
+  }, [session, toast, historyStamp, publishHistory]);
   useEffect(() => trackDrags(window), []);
   const menuHistoryAction = useRef(stepHistory);
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
@@ -386,11 +398,13 @@ export function App() {
           meterHistory.push(frame, meterContext.current, performance.now());
           const before = latest.current;
           latest.current = frame;
+          songReader.observe(frame);
           if (before?.positionTicks !== frame.positionTicks ||
               before.outputLatencyFrames !== frame.outputLatencyFrames ||
               before.playing !== frame.playing) {
             positionChangedRef.current?.();
           }
+          publishMixerMaster(latest, frame);
           if (!isProjectReplacementPending()) {
             rulerPosition.current = Number(frame.positionTicks);
             const live = rulerLive.current;
@@ -426,7 +440,7 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory, resetRulerLive]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
@@ -534,7 +548,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} rulerLive={rulerLive} model={playlist} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerPosition={rulerPosition} rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

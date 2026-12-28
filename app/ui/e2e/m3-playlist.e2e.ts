@@ -82,7 +82,31 @@ test("places, moves, resizes and duplicates a linked pattern with actual global 
   await test.info().attach("m3-playlist-ui-trace", { body: JSON.stringify(trace), contentType: "application/json" });
 });
 
-for (const cancellation of ["Escape", "capture loss", "F5"] as const) test(`a real held playlist move cancels on ${cancellation} without a native edit`, async ({ app, mock }) => {
+test("moving one pattern clip and undoing it publish without rereading the project", async ({ app, mock }) => {
+  const { box, playlist, canvas } = await place(app);
+  const selected = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const reads = async () => (await mock.calls()).filter(({ cmd }) =>
+    cmd === "arrangement_view" || cmd === "pattern_list" || cmd === "project_view").length;
+  const settledAt = async (tick: number) => {
+    await expect(selected).toHaveAccessibleName(new RegExp(` · Track 1 · ${tick} ticks$`));
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    // Include any automatic reload triggered by observing the adopted project view.
+    await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  };
+  await settledAt(960);
+  const before = await reads();
+  await app.mouse.move(box.x + 144, box.y + 40);
+  await app.mouse.down();
+  await app.mouse.move(box.x + 240, box.y + 40, { steps: 6 });
+  await app.mouse.up();
+  await settledAt(2880);
+  expect(await reads()).toBe(before);
+  await app.keyboard.press("ControlOrMeta+z");
+  await settledAt(960);
+  expect(await reads()).toBe(before);
+});
+
+for (const cancellation of ["Escape", "capture loss", "F9"] as const) test(`a real held playlist move cancels on ${cancellation} without a native edit`, async ({ app, mock }) => {
   const { box, canvas } = await place(app);
   const before = await state(app), calls = await mock.calls("arrangement_edit");
   await canvas.evaluate(element => {
@@ -99,7 +123,7 @@ for (const cancellation of ["Escape", "capture loss", "F5"] as const) test(`a re
   await app.mouse.up();
   expect((await state(app)).clips).toEqual(before.clips);
   expect(await mock.calls("arrangement_edit")).toHaveLength(calls.length);
-  if (cancellation === "F5") await expect(canvas).toHaveCount(0);
+  if (cancellation === "F9") await expect(canvas).toHaveCount(0);
 });
 
 test("Save waits for a held accepted clip edit and snapshots the accepted arrangement", async ({ app, mock }) => {
@@ -179,16 +203,14 @@ test("project replacement retires a held drag and reused clip identities cannot 
   expect(await mock.calls("transport_play")).toHaveLength(0);
 });
 
-test("F5 playlist preserves the same inner workspace, channel and requested split", async ({ app }) => {
+test("F5 brings the Playlist back without losing the inner workspace or its note area", async ({ app }) => {
   await app.setViewportSize({ width: 900, height: 560 });
   await app.keyboard.press("F7");
   const workspace = app.locator(".workspace");
   await workspace.evaluate(element => { element.setAttribute("data-qa-playlist-stable", "original"); });
-  const splitter = app.getByRole("separator", { name: "Resize the channel rack and the piano roll" });
-  await splitter.focus(); await app.keyboard.press("ArrowDown");
-  const requested = await workspace.evaluate(element => (element as HTMLElement).style.getPropertyValue("--split"));
-  await app.keyboard.press("F5");
-  await expect(app.getByRole("application", { name: "Playlist clips" })).toBeVisible();
+  const selected = app.locator('.channel-name[aria-current="true"]');
+  const source = await selected.elementHandle();
+  await expect(app.locator(".playlist-restore")).toBeInViewport();
   const viewport = app.locator(".workspace-viewport");
   const body = app.locator(".panel-roll .roll-body"), notes = app.locator(".panel-roll .roll-canvas");
   await expect.poll(async () => (await body.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(112);
@@ -207,8 +229,11 @@ test("F5 playlist preserves the same inner workspace, channel and requested spli
   await app.screenshot({ path: test.info().outputPath("playlist-900x560.png") });
   await app.keyboard.press("F5");
   expect(await workspace.getAttribute("data-qa-playlist-stable")).toBe("original");
-  expect(await workspace.evaluate(element => (element as HTMLElement).style.getPropertyValue("--split"))).toBe(requested);
+  await expect(app.getByRole("application", { name: "Playlist clips" })).toBeVisible();
+  expect(await selected.evaluate((element, before) => element === before, source)).toBe(true);
+  await app.keyboard.press("F7");
   await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeVisible();
+  await expect.poll(async () => (await notes.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(112);
 });
 
 test.describe("source phase at repeated pattern boundaries", () => {

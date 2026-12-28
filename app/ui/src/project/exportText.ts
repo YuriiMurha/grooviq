@@ -1,5 +1,10 @@
 import type { ExportResult } from "../api/project";
 
+export function formatDuration(seconds: number): string {
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 /** -0.3, +2.1, 0.0: one decimal, with an explicit plus above full scale. */
 export function formatPeak(db: number): string {
   const r = Math.round(db * 10) / 10;

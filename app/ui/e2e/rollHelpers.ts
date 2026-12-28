@@ -73,13 +73,12 @@ export async function settled(page: Page, timeout?: number) {
   await nextFrame(page);
 }
 
-/** F7 opens the roll on the first channel; F6 hides the rack to give it the height. */
+/** F7 opens the roll on the first channel; the rack stays mounted above it. */
 export async function openRoll(page: Page) {
   await workspaceReady(page);
   await page.keyboard.press("F7");
   await expect(canvas(page)).toBeVisible();
-  await page.keyboard.press("F6");
-  await expect(page.getByRole("region", { name: "Channel rack" })).toBeHidden();
+  await expect(page.getByRole("region", { name: "Channel rack" })).toBeVisible();
   await expect.poll(async () => (await stats(page))?.draws ?? 0).toBeGreaterThan(0);
   await settled(page);
 }

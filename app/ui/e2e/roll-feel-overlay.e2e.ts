@@ -16,7 +16,7 @@ async function ready(p: Page) {
   await p.keyboard.press("F7");
   await expect(p.getByRole("region", { name: "Channel rack" })).toBeVisible();
   await expect(p.getByRole("region", { name: "Piano roll", exact: true })).toBeVisible();
-  await expect(p.getByRole("separator")).toBeVisible();
+  await expect(p.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
   await settled(p);
 }
 async function open(p: Page) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ArrangementOperation, ArrangementStamp, ClipSummary, CurvePoint } from "../../api/arrangement";
 import { useProject } from "../../project/context";
 import { registerGestureCancellation } from "../../project/pending";
@@ -38,6 +38,8 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   const { view } = useProject();
   const automation = useAutomationCreation();
   const [draft, setDraft] = useState<Draft | null>(null);
+  const priorityError = useId();
+  const submitting = useRef(false);
   const applyButton = useRef<HTMLButtonElement>(null);
   const { target, priority } = clip.content;
   const currentKey = automationTargetKey(target);
@@ -61,6 +63,9 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   const choice = catalog.flatMap(group => group.targets).find(option => option.id === key);
   const next = /^[0-9]+$/.test(text) ? Number(text) : NaN;
   const valid = Number.isSafeInteger(next) && next <= 0xffffffff;
+  const error = !text || valid ? "" : next > 0xffffffff
+    ? "That number is too high."
+    : "Enter a whole number, 0 or higher.";
   const changed = key !== currentKey || next !== priority;
   const canApply = active && !revalidating && choice && valid && changed;
 
@@ -69,7 +74,7 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
     const reset = () => setDraft(null);
     const observer = new MutationObserver(() => { if (modalIsOpen()) reset(); });
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-modal"] });
-    const unregister = registerGestureCancellation(reset);
+    const unregister = registerGestureCancellation(() => { if (!submitting.current) reset(); });
     return () => {
       observer.disconnect();
       unregister();
@@ -91,8 +96,11 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
     }
     if (!still) return;
     if (event.currentTarget.contains(document.activeElement)) applyButton.current?.focus({ preventScroll: true });
-    setDraft(null);
-    onEdit({ kind: "setAutomationClip", clip: clip.id, target: choice.target, priority: next }, still);
+    // The edit synchronously cancels gestures. Keep this draft until its revision changes.
+    submitting.current = true;
+    try {
+      onEdit({ kind: "setAutomationClip", clip: clip.id, target: choice.target, priority: next }, still);
+    } finally { submitting.current = false; }
   };
   return <form className="automation-actions automation-settings" aria-label="Automation clip settings" onSubmit={apply} onKeyDown={event => {
     if (event.key === "Escape" && draft) {
@@ -110,9 +118,13 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
       </select>
     </label>
     <label>Overlap priority
-      <input aria-label="Overlap priority" inputMode="numeric" aria-invalid={!valid || undefined} value={text}
+      <input aria-label="Overlap priority" inputMode="numeric" aria-invalid={error ? true : undefined} value={text}
+        aria-describedby={error ? priorityError : undefined}
         disabled={!active || revalidating} onChange={event => stage(key, event.currentTarget.value)} />
     </label>
     <button ref={applyButton} type="submit" aria-disabled={!canApply}>Apply settings</button>
+    <span className="automation-priority-error" id={priorityError} aria-live="polite">
+      {error}
+    </span>
   </form>;
 }

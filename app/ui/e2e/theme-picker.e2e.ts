@@ -1,9 +1,10 @@
 import type { Page } from "@playwright/test";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { brightness, cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import type { MockNote } from "./mockTauri";
 import { at, canvas, lane, local, settled, token } from "./rollHelpers";
 import { REQUIRED_THEME_TOKENS, themeTokenProblems } from "../src/theme/contract";
 import { themes, THEME_PREFERENCE_KEY } from "../src/theme/preference";
+import { contrastRatio } from "../src/theme/contrast";
 
 const beat = project(["Lead", "Kick"], { 2: [1] });
 // Both editors use the first ink, with one sequenced channel and one melodic channel.
@@ -21,6 +22,27 @@ async function openAppearance(page: Page) {
   await expect(dialog).toBeVisible();
   return dialog.getByRole("radiogroup", { name: "Appearance" });
 }
+
+test("the selected radio stands out against empty radios even on a light desktop", async ({ app }) => {
+  await app.emulateMedia({ colorScheme: "light" });
+  const appearance = await openAppearance(app);
+  for (const { name } of themes) {
+    const selected = appearance.getByRole("radio", { name, exact: true });
+    await selected.click();
+    await app.mouse.move(0, 0);
+    const empty = appearance.getByRole("radio", { checked: false }).first();
+    const box = (await selected.boundingBox())!;
+    const centre = { x: box.width / 2, y: box.height / 2 };
+    const [well] = await pixelsAt(app, empty, [centre]);
+    expect(brightness(well), `${name} empty radio has a dark centre`).toBeLessThan(128);
+    // Chromium paints the centre in the accent. WebKit can paint a ring around a dark dot.
+    const signal = await pixelsAt(app, selected, [-0.3, -0.2, 0, 0.2, 0.3].map((offset) => ({
+      x: centre.x + offset * box.width, y: centre.y,
+    })));
+    const rgb = ([r, g, b]: number[]) => [r / 255, g / 255, b / 255] as const;
+    expect(Math.max(...signal.map((pixel) => contrastRatio(rgb(pixel), rgb(well)))), name).toBeGreaterThanOrEqual(3);
+  }
+});
 
 test("selecting each theme repaints both mounted editors and survives a reload", async ({ app, mock }, info) => {
   test.slow();

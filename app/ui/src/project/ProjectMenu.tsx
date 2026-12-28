@@ -7,7 +7,7 @@ const ITEMS: { action: MenuAction; label: string; hint: string }[] = [
   { action: "open", label: "Open…", hint: "Opens a project file. It asks first if this one has unsaved changes." },
   { action: "save", label: "Save", hint: "Saves the project to its file. A new project asks where." },
   { action: "saveAs", label: "Save as…", hint: "Saves the project to a new file." },
-  { action: "export", label: "Export WAV…", hint: "Renders the pattern to an audio file." },
+  { action: "export", label: "Export WAV…", hint: "Writes the current pattern or whole song to a WAV file." },
 ];
 
 interface Props {
@@ -87,7 +87,8 @@ export function ProjectMenu({ name, platform, onAction }: Props) {
               className="menu-item"
               data-hint={item.hint}
               onClick={() => {
-                close(false);
+                // A dialog opened by this action needs a trigger that survives the menu.
+                close(true);
                 onAction(item.action);
               }}
             >

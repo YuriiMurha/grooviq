@@ -1,9 +1,10 @@
-// Where a device window sits and how large it is drawn. A device is laid out at its design size
-// and scaled down (never up) to fit the app window.
+// Device coordinates are relative to the space below the transport.
 
 /** The synth and sampler editors' design size, CSS px, title bar included. */
 export const DESIGN_W = 880;
 export const DESIGN_H = 520;
+// At 900 × 560 the toolbar, hint bar and gutters leave this much space at full text size.
+const COMPACT_H = 464;
 /** Gutters that leave room for the full editor above the hint bar at 900 × 560. */
 const MARGIN_X = 10;
 const MARGIN_Y = 4;
@@ -18,9 +19,9 @@ export interface Placement {
 }
 
 /** The scale (0..1] that fits the design size inside the view. */
-export function fitScale(viewW: number, viewH: number, reserveBottom: number): number {
+export function fitScale(viewW: number, viewH: number, reserveBottom: number, frameHeight = DESIGN_H): number {
   const usableH = viewH - reserveBottom;
-  const s = Math.min(1, (viewW - 2 * MARGIN_X) / DESIGN_W, (usableH - 2 * MARGIN_Y) / DESIGN_H);
+  const s = Math.min(1, (viewW - 2 * MARGIN_X) / DESIGN_W, (usableH - 2 * MARGIN_Y) / frameHeight);
   return Math.max(0.25, s);
 }
 
@@ -29,23 +30,32 @@ export interface DeviceViewport {
   h: number;
   reserveBottom: number;
   scale: number;
+  frameHeight: number;
 }
 
-function contain(place: Placement, { w, h, reserveBottom, scale }: DeviceViewport): Placement {
-  return containPlacement(place, w, h, scale, reserveBottom);
+/** Shorten the flexible graph areas before shrinking text and controls. */
+export function deviceViewport(w: number, height: number, top: number, reserveBottom: number) {
+  const h = Math.max(0, height - top);
+  const room = h - reserveBottom - 2 * MARGIN_Y;
+  const frameHeight = Math.max(COMPACT_H, Math.min(DESIGN_H, Math.floor(room)));
+  return { w, h, top, reserveBottom, frameHeight, scale: fitScale(w, h, reserveBottom, frameHeight) };
+}
+
+function contain(place: Placement, { w, h, reserveBottom, scale, frameHeight }: DeviceViewport): Placement {
+  return containPlacement(place, w, h, scale, reserveBottom, frameHeight);
 }
 
 function diagonal(view: DeviceViewport, step: number): Placement {
   return contain({
     x: Math.round((view.w - DESIGN_W * view.scale) / 2) + step * CASCADE,
-    y: Math.round((view.h - view.reserveBottom - DESIGN_H * view.scale) / 2) + step * CASCADE,
+    y: Math.round((view.h - view.reserveBottom - view.frameHeight * view.scale) / 2) + step * CASCADE,
   }, view);
 }
 
 function* cascadePlacements(view: DeviceViewport): Generator<Placement, void> {
   const { w, h, scale, reserveBottom } = view;
   const freeX = w - DESIGN_W * scale;
-  const freeY = h - reserveBottom - DESIGN_H * scale;
+  const freeY = h - reserveBottom - view.frameHeight * scale;
   if (freeX < 0 || freeY < 0) return;
   const centerX = Math.round(freeX / 2);
   const centerY = Math.round(freeY / 2);
@@ -101,7 +111,7 @@ function samePlace(a: Placement, b: Placement): boolean {
 function reachableBars(places: readonly Placement[], view: DeviceViewport): boolean[] {
   const { w, h, scale, reserveBottom } = view;
   const width = DESIGN_W * scale;
-  const height = DESIGN_H * scale;
+  const height = view.frameHeight * scale;
   return places.map(({ x, y }, i) => {
     // The top gutter and the two side gutters of the title bar are free of controls.
     // Leaving one strip exposed avoids layouts with different origins but no usable grip.
@@ -192,7 +202,7 @@ export function resizePlacements(stack: readonly Placement[], view: DeviceViewpo
 
 /** Where the `index`th open window first appears: centred, then cascading. */
 export function initialPlacement(viewW: number, viewH: number, scale: number, index: number, reserveBottom: number): Placement {
-  const view = { w: viewW, h: viewH, scale, reserveBottom };
+  const view = { w: viewW, h: viewH, scale, reserveBottom, frameHeight: DESIGN_H };
   let remaining = index;
   for (const place of cascadePlacements(view)) {
     if (remaining === 0) return place;
@@ -205,16 +215,16 @@ export function initialPlacement(viewW: number, viewH: number, scale: number, in
 export function clampPlacement(p: Placement, viewW: number, viewH: number, scale: number): Placement {
   const w = DESIGN_W * scale;
   const x = Math.min(viewW - KEEP, Math.max(KEEP - w, p.x));
-  const y = Math.min(viewH - KEEP * scale, Math.max(0, p.y));
+  const y = Math.max(0, Math.min(viewH - KEEP * scale, p.y));
   return { x: Math.round(x), y: Math.round(y) };
 }
 
 /** Resize keeps every control visible. Below the minimum scale's physical size, anchor
  * at the top left so the title bar stays reachable even when full containment is impossible. */
-export function containPlacement(p: Placement, viewW: number, viewH: number, scale: number, reserveBottom: number): Placement {
+export function containPlacement(p: Placement, viewW: number, viewH: number, scale: number, reserveBottom: number, frameHeight = DESIGN_H): Placement {
   const usableH = viewH - reserveBottom;
   return {
     x: Math.max(0, Math.min(p.x, Math.floor(viewW - DESIGN_W * scale))),
-    y: Math.max(0, Math.min(p.y, Math.floor(usableH - DESIGN_H * scale))),
+    y: Math.max(0, Math.min(p.y, Math.floor(usableH - frameHeight * scale))),
   };
 }

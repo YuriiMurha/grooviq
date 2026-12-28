@@ -106,7 +106,7 @@ async function capture(page: Page, browser: Browser, info: TestInfo,
       focusVisible: element.matches(":focus-visible"), focused: element === document.activeElement,
       hovered: element.matches(":hover"), value: element.getAttribute("aria-valuenow"),
       inputValue: element instanceof HTMLInputElement ? element.value : null,
-      expanded: element.getAttribute("aria-expanded"), disabled: element.matches(":disabled"),
+      expanded: element.getAttribute("aria-expanded"), disabled: element.matches(':disabled, [aria-disabled="true"]'),
       classes: element.getAttribute("class"), visibleText: element.textContent, title: element.getAttribute("title"),
       fixture: { acceptedTempo: witness("Accepted gallery tempo"), tempoCommits: witness("Gallery tempo commits"),
         outputRequests: witness("Output opener requests"),
@@ -171,6 +171,58 @@ for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [900, 560
     });
   }
 }
+
+test("disabled device controls retain focus and reject edits until re-enabled", async ({ page, browser, galleryErrors }, info) => {
+  const disable = page.getByRole("checkbox", { name: /Disable level/ });
+  const level = page.getByRole("slider", { name: "Gallery level" });
+  const amount = page.getByRole("slider", { name: "Gallery amount" });
+  const sine = page.getByRole("radio", { name: "Sine", exact: true });
+  const saw = page.getByRole("radio", { name: "Saw", exact: true });
+  await disable.check();
+  for (const control of [level, amount, sine]) {
+    await expect(control).toBeDisabled();
+    await tabTo(page, control);
+    await page.keyboard.press("End");
+    await expect(control).toBeFocused();
+  }
+  const box = (await saw.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(sine).toBeChecked();
+  for (const slider of [level, amount]) {
+    await slider.hover();
+    await page.mouse.wheel(0, -400);
+    // Let the wheel reach the control before grabbing it at its current position.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+    const bounds = (await slider.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 60, { steps: 4 });
+    await page.mouse.up();
+    await expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+  }
+  await page.getByRole("switch", { name: "Gallery power" }).click();
+  await expect(page.getByRole("switch", { name: "Gallery power" })).toBeChecked();
+
+  for (const id of ["device.parameter.knob", "device.parameter.field", "device.choice"]) {
+    await capture(page, browser, info, references.find((item) => item.id === id)!, "disabled", galleryErrors);
+  }
+
+  await disable.uncheck();
+  for (const slider of [level, amount]) {
+    await slider.press("End");
+    await expect(slider).toHaveAttribute("aria-valuenow", "1");
+  }
+  await sine.press("End");
+  await expect(saw).toBeChecked();
+  await disable.check();
+  for (const slider of [level, amount]) {
+    await slider.dblclick({ force: true });
+    await expect(slider).toHaveAttribute("aria-valuenow", "1");
+  }
+});
 
 test("actual controls update generated state", async ({ page, browser, galleryErrors }, info) => {
   const level = page.getByRole("slider", { name: "Gallery level", exact: true });

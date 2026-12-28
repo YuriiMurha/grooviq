@@ -4,7 +4,7 @@ import { useSendRouting } from "./useSendRouting";
 import { Inspector } from "./Inspector";
 import { meterWindowNodes } from "./mixerMeterDriver";
 import { createMixerStripMeters } from "./mixerStripMeters";
-import { MixerGestures, navTarget, renderIndices, revealScroll, unsupportedReason, visibleWindow, type MixerProps, type MixerTrack, type ParamTarget, type Window } from "./mixerModel";
+import { faderTravel, MixerGestures, navTarget, renderIndices, revealScroll, unsupportedReason, visibleWindow, type MixerProps, type MixerTrack, type ParamTarget, type Window } from "./mixerModel";
 import { TrackStrip, type StripActions } from "./TrackStrip";
 import "./mixer.css";
 
@@ -16,8 +16,9 @@ type MountedWindow = Window & { visible: Window };
 
 /** The mixer: windowed vertical strips, the pinned master and the selected track's inspector. A
  * controlled component: the host's props are the truth, and every change is a command. */
-export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
+export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableHeight?: number }) {
   const { tracks, master, effects, selectedId, error, meters, unsupported } = props;
+  const travel = faderTravel(props.availableHeight);
   const latest = useRef(props);
   const byId = useMemo(() => {
     const m = new Map<string, MixerTrack>(tracks.map((t) => [t.id, t]));
@@ -88,6 +89,18 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
     return () => ro.disconnect();
   }, [measure]);
   useLayoutEffect(measure, [measure, tracks.length]);
+
+  // A routed instrument can open the mixer on a strip outside the first visible page.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const selected = latest.current.selectedId;
+    if (!el || !selected) return;
+    const index = latest.current.tracks.findIndex((track) => track.id === selected);
+    if (index >= 0) {
+      el.scrollLeft = revealScroll(index, el.scrollLeft, el.clientWidth, PITCH);
+      measure();
+    }
+  }, [measure, selectedId]);
 
   // ---------------- focus and keyboard ----------------
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -183,6 +196,7 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
                   <TrackStrip
                     key={t.id}
                     track={t}
+                    travel={travel}
                     actions={actions}
                     nodes={byId}
                     meters={meters}
@@ -202,6 +216,7 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode }) {
         </div>
         <TrackStrip
           track={master}
+          travel={travel}
           actions={actions}
           masterOutput={master.outputLabel}
           routeTarget={preview?.targetId === master.id ? preview.kind : undefined}

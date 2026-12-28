@@ -43,7 +43,7 @@ export const stateContract = {
   "keyboard-focus": "Real sequential Tab focus, including :focus-visible.",
   hover: "Real pointer over the existing control; hover paint is component-specific.",
   compact: "The same semantic states at 900×560; no replacement control markup.",
-  disabled: "Only families that list `disabled` in their states accept it (the list picker's options); for the others it is not applicable. App busy and admission flows have separate coverage.",
+  disabled: "The knob, numeric field and waveform choices can be disabled above. The power switch remains available. The list picker has a disabled route.",
   error: "Not applicable: these leaf APIs do not own error presentation. App repair/refusal surfaces have separate coverage.",
 } as const;
 

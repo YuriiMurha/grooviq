@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { availableDetectorSources, availableSends, MixerGestures, unsupportedReason, moveTarget, navTarget, outputChoices, renderIndices, revealScroll, visibleWindow, type ParamCommand, type ParamTarget } from "./mixerModel";
+import { availableDetectorSources, availableSends, faderTravel, MixerGestures, unsupportedReason, moveTarget, navTarget, outputChoices, renderIndices, revealScroll, visibleWindow, type ParamCommand, type ParamTarget } from "./mixerModel";
 
 const level = (nodeId: string): ParamTarget => ({ kind: "level", nodeId });
 const send = (nodeId: string, sendId: string): ParamTarget => ({ kind: "send", nodeId, sendId });
+
+it("fits fader travel between the tool line and pan without shrinking the scale indefinitely", () => {
+  expect(faderTravel(280)).toBe(80);
+  expect(faderTravel(208)).toBe(64);
+  expect(faderTravel(370)).toBe(148);
+  expect(faderTravel()).toBe(148);
+});
 
 describe("visibleWindow", () => {
   const base = { pitch: 100, viewport: 350, overscan: 1 };

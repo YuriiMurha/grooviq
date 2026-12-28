@@ -121,20 +121,22 @@ test("the stopped rack adds no page callbacks over 32 quiet frames", async ({ ap
   expect(await mock.eval<boolean>("(m) => m.state.transport.playing")).toBe(false);
   const countCallbacks = () => app.evaluate(() => window.stepGridProbe.countPageCallbacks());
   const withRack = await countCallbacks();
+  await mock.eval("m => m.files.set('/qa/projects/Beat.grooviq', { kind: 'project', project: structuredClone(m.state.project) })");
 
-  await app.keyboard.press("F6");
-  await expect(app.getByRole("region", { name: "Channel rack" })).toBeHidden();
+  await app.keyboard.press("ControlOrMeta+n");
+  await expect(grid(app)).toHaveCount(0);
   await waitFrames(app, 8);
   // The position readout and master meter run in both configurations.
-  await expect.poll(countCallbacks, { message: "page callbacks with the rack hidden match the count with it shown" })
+  await expect.poll(countCallbacks, { message: "page callbacks without a step grid match the count with it shown" })
     .toBe(withRack);
 
   // Mount and unmount the grid once more: a loop that outlives its grid would add callbacks here.
-  await app.keyboard.press("F6");
-  await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
+  await mock.eval("m => m.queueDialog('/qa/projects/Beat.grooviq')");
+  await app.keyboard.press("ControlOrMeta+o");
+  await expect(grid(app)).toBeVisible();
   await waitFrames(app, 8);
-  await app.keyboard.press("F6");
-  await expect(app.getByRole("region", { name: "Channel rack" })).toBeHidden();
+  await app.keyboard.press("ControlOrMeta+n");
+  await expect(grid(app)).toHaveCount(0);
   await waitFrames(app, 8);
   await expect.poll(countCallbacks, { message: "a remounted and hidden grid leaves no frame loop behind" })
     .toBe(withRack);
@@ -173,7 +175,7 @@ test("live playback leaves the unmounted grid's frame callback quiet", async ({ 
   expect(connected).toBeGreaterThan(0);
   await expect(play).toHaveAttribute("aria-pressed", "false");
 
-  await app.keyboard.press("F6");
+  await app.keyboard.press("ControlOrMeta+n");
   await expect(app.locator(".step-grid-canvas")).toHaveCount(0);
   await waitFrames(app, 8);
   const before = await gridFrames();

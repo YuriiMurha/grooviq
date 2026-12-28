@@ -137,12 +137,11 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
     });
 
     test("roll note corners repaint in place while focus and selection survive", async ({ app, mock }, info) => {
-      // Open the second row's preview, then give the roll the full workspace height.
+      // Opening the second row's preview keeps the steps in view.
       await grid(app).click({ position: cellPoint(1, 2) });
       const roll = canvas(app);
       await expect(roll).toBeVisible();
-      await app.keyboard.press("F6");
-      await expect(rackRegion(app)).toBeHidden();
+      await expect(rackRegion(app)).toBeVisible();
       await settled(app);
       await tool(app, "Select").click();
       const noteGrid = app.getByRole("group", { name: "Piano roll note grid" });

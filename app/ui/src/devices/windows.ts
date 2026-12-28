@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { onProjectReplaced } from "../project/replacement";
-import { clampPlacement, fitScale, openingPlacement, resizePlacements, type DeviceViewport, type Placement } from "./windowPlacement";
+import { clampPlacement, deviceViewport, openingPlacement, resizePlacements, type DeviceViewport, type Placement } from "./windowPlacement";
 
 // The open device windows, one per channel, in the order they opened. Anything can open one (the
 // rack's instrument button); `DeviceWindows` draws them. Raising a window changes only its
@@ -15,7 +15,7 @@ export interface OpenDevice {
 }
 
 interface DeviceLocation {
-  view: DeviceViewport;
+  view: ReturnType<typeof deviceViewport>;
   place: Placement;
 }
 
@@ -28,12 +28,10 @@ function publish() {
   for (const listener of listeners) listener();
 }
 
-function readViewport(): DeviceViewport {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  const hintBarHeight = getComputedStyle(document.documentElement).getPropertyValue("--hintbar-h");
-  const reserveBottom = Number.parseFloat(hintBarHeight) || 0;
-  return { w, h, reserveBottom, scale: fitScale(w, h, reserveBottom) };
+function readViewport() {
+  const top = Math.ceil(document.querySelector(".toolbar")?.getBoundingClientRect().bottom ?? 0);
+  const bottom = Math.ceil(document.querySelector(".hintbar")?.getBoundingClientRect().height ?? 0);
+  return deviceViewport(window.innerWidth, window.innerHeight, top, bottom);
 }
 
 function stackedLocations() {
@@ -75,6 +73,8 @@ export function resizeDeviceWindows() {
   if (!open.length) return;
   const view = readViewport();
   const stack = stackedLocations();
+  const previous = stack[0].view;
+  if (previous.w === view.w && previous.h === view.h && previous.top === view.top && previous.reserveBottom === view.reserveBottom) return;
   const placements = resizePlacements(stack.map(({ place }) => place), view);
   stack.forEach(({ channel }, i) => locations.set(channel, { view, place: placements[i] }));
   publish();
@@ -87,7 +87,7 @@ export function moveDevice(channel: number, place: Placement, dragView: DeviceVi
   const { w, h, scale } = dragView;
   const clamped = clampPlacement(place, w, h, scale);
   if (clamped.x === location.place.x && clamped.y === location.place.y) return;
-  locations.set(channel, { view: dragView, place: clamped });
+  locations.set(channel, { view: location.view, place: clamped });
   publish();
 }
 

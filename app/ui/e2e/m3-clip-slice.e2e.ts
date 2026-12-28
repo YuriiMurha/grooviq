@@ -150,15 +150,15 @@ test("Slice takes precedence over Alt-copy without changing the linked instance"
   expect(JSON.parse(String(calls[0].args.editsJson))).toEqual([{ kind: "slice", clip: 4, tick: 2880, audioFirstFrames: null }]);
 });
 
-for (const cancel of ["Escape", "capture loss", "F5"]) test(`${cancel} cancels a captured cut before release`, async ({ app, mock }) => {
+for (const cancel of ["Escape", "capture loss", "F9"]) test(`${cancel} cancels a captured cut before release`, async ({ app, mock }) => {
   const { panel, canvas } = await selected(app); const before = await state(app);
   await chooseSlice(panel); await begin(app, canvas);
   if (cancel === "capture loss") await canvas.evaluate(element => element.releasePointerCapture(Number(element.getAttribute("data-qa-slice-pointer"))));
   else await app.keyboard.press(cancel);
-  if (cancel !== "F5") await expect.poll(() => captured(canvas)).toBe(false);
+  if (cancel !== "F9") await expect.poll(() => captured(canvas)).toBe(false);
   else await expect(panel).toHaveCount(0);
   await app.mouse.up();
-  if (cancel === "F5") await app.keyboard.press("F5");
+  if (cancel === "F9") await app.keyboard.press("F5");
   expect((await state(app)).clips).toEqual(before.clips);
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
   expect(await mock.eval<number>("m => m.state.project.nextId")).toBe(6);

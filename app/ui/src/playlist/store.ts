@@ -1,5 +1,6 @@
+import { applyClipPatch } from "./clipPatch";
 import { IPC_LIMITS } from "../api/generated/contract";
-import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementSeekReply, ArrangementStamp } from "../api/arrangement";
+import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementSeekReply, ArrangementStamp, ProjectHistoryReply } from "../api/arrangement";
 import type { ProjectView } from "../api/project";
 import type { PatternReply, PatternsView } from "../api/patterns";
 import type { ProjectStamp } from "../project/context";
@@ -114,6 +115,7 @@ export class PlaylistController {
   private readonly work = new TransitionWork();
   private value: PlaylistState = EMPTY_PLAYLIST;
   private publishedView: ProjectView | null = null;
+  private stampedView: ProjectView | null = null;
   private epoch = 0;
   private waveformVersions: ReadonlyMap<number, number> = new Map();
   private mediaFlight: MediaFlight | null = null;
@@ -124,7 +126,19 @@ export class PlaylistController {
     const settled = await this.work.settle();
     return settled && !this.value.requiresRefresh;
   };
-  private set(next: PlaylistState): void { this.value = next; this.adapter.changed(next); }
+  private set(next: PlaylistState): void {
+    if (next.snapshot !== this.value.snapshot || next.requiresRefresh) this.stampedView = null;
+    this.value = next;
+    this.adapter.changed(next);
+  }
+
+  // Only a patch carries a view taken under the same lock as its arrangement revision.
+  // Recording can advance native history first. A stale Undo is refused rather than retargeted.
+  historyStamp(view: ProjectView | null): ArrangementStamp | null {
+    const { snapshot, busy, requiresRefresh } = this.value;
+    if (!snapshot || busy || requiresRefresh || this.mediaFlight || !view || view !== this.stampedView) return null;
+    return { generation: snapshot.generation, revision: snapshot.revision };
+  }
   private current(origin: ProjectStamp, epoch: number): boolean { return this.epoch === epoch && this.adapter.current(origin); }
   retire = (): void => { this.epoch++; this.publishedView = null; this.set(EMPTY_PLAYLIST); };
 
@@ -359,6 +373,40 @@ export class PlaylistController {
     }
   };
 
+  // History already owns the session mutation queue. Never enqueue another read here.
+  publishHistory = async (origin: ProjectStamp, request: ArrangementStamp,
+    reply: Extract<ProjectHistoryReply, { status: "applied" }>, still: () => boolean): Promise<boolean> => {
+    const epoch = this.epoch;
+    const current = () => this.current(origin, epoch) && still();
+    if (!current()) return false;
+    const wasBusy = this.value.busy;
+    try {
+      const patch = this.value.requiresRefresh ? null : applyClipPatch(this.value.snapshot, request, reply);
+      if (!patch) {
+        this.invalidateWaveforms();
+        this.set({ ...this.value, busy: true });
+      }
+      const { snapshot } = patch ?? await this.observe(current);
+      if (snapshot.generation !== origin.generation ||
+          snapshot.revision < Math.max(request.revision, reply.revision, this.value.snapshot?.revision ?? 0)) {
+        throw new Error("History is not yet observable");
+      }
+      const view = patch ? patch.view : await this.adapter.readProject();
+      requireProject(current);
+      if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) {
+        throw new Error("History could not be published");
+      }
+      this.set({ ...this.value, snapshot, busy: wasBusy, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
+      this.publishedView = view;
+      if (patch) this.stampedView = view;
+      return true;
+    } catch (error) {
+      if (!this.current(origin, epoch)) return false;
+      this.set({ ...this.value, busy: wasBusy, requiresRefresh: true, message: messageOf(error) });
+      throw error;
+    }
+  };
+
   mutate = (expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean): Promise<PlaylistResult> => {
     if (this.value.busy || this.mediaFlight || this.value.requiresRefresh || this.adapter.blocked()) return Promise.resolve({ status: "blocked" });
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
@@ -409,9 +457,10 @@ export class PlaylistController {
           try {
             // Save waits for this ticket, including the source switch after an accepted clone.
             const selection = patternUnique ? await this.selectUniqueSource(patternUnique.clip, reply, current) : null;
-            const { snapshot } = await this.observe(current);
+            const patch = applyClipPatch(this.value.snapshot, captured, reply, batch);
+            const { snapshot } = patch ?? await this.observe(current);
             if (snapshot.generation !== captured.generation || snapshot.revision < reply.revision) throw new Error("Playlist acknowledgement is not yet observable");
-            const view = await this.adapter.readProject();
+            const view = patch ? patch.view : await this.adapter.readProject();
             if (!current()) throw new PlaylistOutcome({ status: "stale" });
             if (selection && (snapshot.revision !== selection.revision || view.pattern.id !== selection.pattern)) {
               throw new Error("The unique pattern changed before publication. Refresh the playlist.");
@@ -419,6 +468,7 @@ export class PlaylistController {
             if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) throw new Error("The accepted playlist edit could not be published");
             this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
             this.publishedView = view;
+            if (patch) this.stampedView = view;
             return { status: "applied", reply };
           } catch (error) {
             if (!patternUnique || !current()) throw error;

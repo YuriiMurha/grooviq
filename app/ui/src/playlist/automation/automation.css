@@ -90,16 +90,6 @@
 .automation-point[aria-pressed="true"]::before { background: var(--select); border-color: var(--select); }
 .automation-value { color: var(--text); font-variant-numeric: tabular-nums; }
 
-@media (max-height: 650px) {
-  /* The dock can overflow at compact heights. Keep room for the workspace below it. */
-  .pattern-workspace-content > .playlist:has(.automation-dock) {
-    flex-basis: auto;
-    min-height: 0;
-    max-height: calc(100% - 64px);
-    overflow-y: auto;
-  }
-}
-
 /* Reserve the Cancel slot so media and arrangement updates keep the dock in place. */
 .playlist:has(.automation-dock) .playlist-status {
   display: grid;
@@ -146,3 +136,5 @@
 }
 
 .automation-settings input[aria-invalid="true"] { border-color: var(--warn); }
+.automation-priority-error { grid-column: 1 / -1; justify-self: end; color: var(--warn); }
+.automation-priority-error:empty { position: absolute; }

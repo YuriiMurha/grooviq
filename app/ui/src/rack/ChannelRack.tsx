@@ -1,9 +1,10 @@
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
-import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
+import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
+import type { SongReader } from "../transport/songPlayhead";
 import type { LiveFrame } from "../live/decode";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { useProject, type ProjectStamp } from "../project/context";
@@ -24,7 +25,7 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
-  /** The step grid does not flash in Song mode. */
+  songReader?: SongReader;
   playMode: PlayMode | null;
   /** Shows a failure that is not a project edit (a preview, a file dialog). */
   onError?: (message: string) => void;
@@ -77,7 +78,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -85,6 +86,24 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
+  const selectedRef = useRef(selected);
+  const pendingCopy = useRef<{ generation: number; id: number; trigger: HTMLElement | null } | null>(null);
+
+  useEffect(() => () => { selectedRef.current = null; }, []);
+  useLayoutEffect(() => {
+    selectedRef.current = selected;
+    const copy = pendingCopy.current;
+    if (!copy) return;
+    pendingCopy.current = null;
+    if (view?.generation !== copy.generation || selected !== copy.id) return;
+    const index = view.channels.findIndex((channel) => channel.id === copy.id);
+    const name = rowsRef.current?.querySelectorAll<HTMLButtonElement>(".channel-name")[index];
+    // Reveal the selected copy once it mounts, without interrupting an edit started meanwhile.
+    if (document.activeElement === copy.trigger || document.activeElement === document.body) {
+      name?.focus({ preventScroll: true });
+    }
+    name?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected, view]);
 
   // Each file becomes a channel, in order, in the project shown when the files were dropped or
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
@@ -128,6 +147,22 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
     });
   };
 
+  const duplicate = (channel: number, trigger: HTMLElement | null) => {
+    const at = stamp();
+    let id: number | undefined;
+    void runFor(at, async (generation) => {
+      const result = await channelDuplicate(channel, generation);
+      id = result.id;
+      return result.view;
+    }).then((added) => {
+      if (!added || id === undefined || stamp().replacements !== at.replacements || selectedRef.current !== channel) return;
+      // Another queued copy can finish before React commits the first selection.
+      selectedRef.current = id;
+      pendingCopy.current = { generation: at.generation, id, trigger };
+      select(id);
+    });
+  };
+
   const remove = async (ch: ChannelView) => {
     setRemoving(null);
     const index = channels.findIndex((c) => c.id === ch.id);
@@ -161,6 +196,7 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
+                onDuplicate={(trigger) => duplicate(ch.id, trigger)}
                 onRemove={() => setRemoving(ch)}
               />
             ))}
@@ -173,6 +209,7 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
               latest={latest}
               sampleRate={sampleRate}
               playMode={playMode}
+              songReader={songReader}
               notes={notes}
               onOpenRoll={onOpenRoll}
               createRenderer={createRenderer}

@@ -1,3 +1,7 @@
+html {
+  color-scheme: dark;
+}
+
 *,
 *::before,
 *::after {
@@ -287,36 +291,26 @@ input[type="checkbox"] {
   font-size: 14px;
 }
 
-.workspace {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
 .workspace-viewport {
-  flex: 1;
+  flex: 0 0 auto;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
   scrollbar-color: var(--line) var(--panel);
 }
 
-.workspace-viewport > .workspace {
-  flex: none;
-  width: 100%;
-  height: var(--workspace-content-height);
+.workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
 }
 
 .panel {
-  flex: 1 1 0;
+  flex: none;
   min-height: 0;
   overflow: auto;
-}
-
-.panel-rack.split {
-  flex: 0 0 var(--rack-height, var(--split));
+  scrollbar-color: var(--line) var(--panel);
 }
 
 .panel-roll {
@@ -325,28 +319,38 @@ input[type="checkbox"] {
   background: var(--bg);
 }
 
-.splitter {
-  flex: none;
-  height: 6px;
+.panel-roll > .rack-head {
+  border-top: 1px solid var(--line);
+}
+
+.workspace:has(.panel-roll) .rack-foot {
+  padding-block: 3px;
+}
+
+.workspace-playlist:not([hidden]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-playlist > .playlist {
+  flex: 1;
+}
+
+.playlist-restore {
+  flex: 1;
+  padding: 0 12px;
+  color: var(--text);
   background: var(--panel);
-  border-block: 1px solid var(--line);
-  cursor: ns-resize;
-  touch-action: none;
+  border: 0;
+  text-align: left;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.splitter:hover {
-  background: var(--raised);
-}
-
-.splitter:focus-visible {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 2px var(--select);
-  outline: none;
-}
-
-.workspace-empty {
-  margin: auto;
-  color: var(--faint);
+.playlist-restore:focus-visible {
+  outline-offset: -2px;
 }
 
 /* ---------------- piano roll ---------------- */
@@ -508,6 +512,19 @@ input[type="checkbox"] {
   min-width: 0;
   position: relative;
   overflow: hidden;
+}
+
+.roll-wrap:focus-visible {
+  outline: none;
+}
+
+.roll-wrap:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
 }
 
 .roll-canvas {
@@ -819,7 +836,13 @@ input[type="checkbox"] {
 .menu.row-menu {
   position: fixed;
   top: auto;
-  z-index: var(--z-overlay);
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+  scroll-padding-block: 4px;
+  overscroll-behavior: contain;
+  color: var(--text);
+  z-index: calc(var(--z-overlay) + 2); /* Keep the last preset above a toast in a short window. */
 }
 
 .menu-group {
@@ -1208,8 +1231,9 @@ input[type="checkbox"] {
   margin: auto;
   height: fit-content;
   max-width: none;
-  max-height: none;
-  overflow: visible;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   color: inherit;
   width: min(440px, calc(100vw - 32px));
   padding: 20px;
@@ -1382,3 +1406,14 @@ label.field {
 
 .roll-key.in-scale { box-shadow: inset 3px 0 var(--roll-key-scale), inset 0 0 0 100px color-mix(in srgb, var(--roll-key-scale) 12%, transparent); }
 .roll-key.root { box-shadow: inset 6px 0 var(--roll-key-scale); }
+
+.export-target strong {
+  color: var(--text);
+}
+
+.modal:has(.export-target) .btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  background: var(--raised);
+  border-color: var(--line);
+  color: var(--muted);
+}

@@ -16,6 +16,8 @@ export type MixerPanelInsertEditor = Readonly<{
 }>;
 
 export type MixerPanelProps = Readonly<{
+  openingChannel?: number | null;
+  availableHeight?: number;
   /** Programmatic focus entry for the Workspace. */
   focusRef?: Ref<HTMLElement>;
   latestLive?: RefObject<LiveFrame | null>;
@@ -76,8 +78,8 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 }
 
 /** Production mixer surface. Mount under ProjectContext. */
-export function MixerPanel({ focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
-  const { props, routing, error, pending, insert, refresh } = useMixerHost({ latestLive, meters, clearClip });
+export function MixerPanel({ openingChannel, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
+  const { props, routing, error, pending, insert, refresh } = useMixerHost({ openingChannel, latestLive, meters, clearClip });
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
   const editor = ownerTrack && insert?.detail && renderInsertEditor?.({
@@ -112,7 +114,7 @@ export function MixerPanel({ focusRef, latestLive, meters, clearClip, renderInse
             {error?.nodeId === null && <button type="button" className="btn mx-panel-button" onClick={() => void refresh()}>Retry refresh</button>}
             <button type="button" className="btn mx-panel-button" disabled={pending} onClick={() => void routing.addTrack()}>Add track</button>
           </div>
-          <Mixer {...props} insertEditor={insertEditor} />
+          <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} />
           <SourceAssignments routing={routing} pending={pending} />
         </>
       ) : (
