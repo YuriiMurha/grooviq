@@ -787,9 +787,9 @@ impl Voices {
         let glide = p[GLIDE];
         let v = self.v[0];
         let sounding = self.mono && v.stage != Stage::Off;
-        // Preserve key priority across an edit, but start the new attack on
-        // the current bank instead of gliding a voice from the old revision.
-        let held = sounding && v.revision == self.current && v.gate_open() && had_keys;
+        // A slide bends the sounding hit on its own bank. Only an ordinary
+        // new key needs to start an attack on the edited bank.
+        let held = sounding && v.gate_open() && had_keys && (slide || v.revision == self.current);
         let ms = if slide { slide_ms(p) } else { glide };
         if held && (legato || slide) {
             let order = self.counter;
