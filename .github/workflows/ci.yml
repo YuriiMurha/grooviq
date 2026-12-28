@@ -290,7 +290,8 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     strategy:
       fail-fast: false
-      max-parallel: 5
+      # Leave hosted slots for the next train batch while main verifies the landed tree.
+      max-parallel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 1 || 5 }}
       matrix:
         include:
           - { browser: webkit, shard: 1, total: 3 }
@@ -353,7 +354,7 @@ jobs:
             app/ui/playwright-report/diagnostics-*
           retention-days: 7
 
-  # Ten workers across five hosts, plus setup and aggregation cost.
+  # The aggregate requires all five receipts regardless of shard concurrency.
   # A runner hard kill can prevent artifact delivery; absence must fail this gate.
   e2e:
     if: ${{ always() && !(needs.changes.outputs.e2e == 'false' && needs.e2e-browser.result == 'skipped') }}
