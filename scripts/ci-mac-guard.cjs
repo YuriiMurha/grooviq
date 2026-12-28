@@ -312,7 +312,7 @@ async function latestGuard(get, workflow, now, landing) {
   return latest;
 }
 
-async function readAudit({ get, download }, run, now) {
+async function readAudit({ get, download, onArchive }, run, now) {
   const name = `mac-audit-${run.id}-${run.run_attempt}`;
   const page = await get(`actions/runs/${run.id}/artifacts?name=${name}&per_page=2`);
   requireProof(page.total_count === 1 && Array.isArray(page.artifacts) && page.artifacts.length === 1);
@@ -326,6 +326,7 @@ async function readAudit({ get, download }, run, now) {
   requireProof(zip.length === file.size_in_bytes &&
     file.digest === `sha256:${createHash("sha256").update(zip).digest("hex")}`);
   // Read one bounded JSON member in memory. Never extract paths or run downloaded code.
+  onArchive?.("reading");
   const raw = execFileSync(process.platform === "win32" ? "python" : "python3", ["-I", "-c", `
 import io, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
@@ -335,6 +336,7 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     with archive.open(entry) as member:
         sys.stdout.buffer.write(member.read(65537))
 `], { input: zip, timeout: 2000, maxBuffer: 65536, stdio: ["pipe", "pipe", "ignore"] });
+  onArchive?.("read");
   const audit = JSON.parse(raw);
   requireProof(Buffer.from(JSON.stringify(audit)).equals(raw) && audit.version === 1 && audit.repo === REPO_ID &&
     equal(audit.producer, producer(run, run.workflow_id)) && Array.isArray(audit.records) && audit.records.length <= 72 &&

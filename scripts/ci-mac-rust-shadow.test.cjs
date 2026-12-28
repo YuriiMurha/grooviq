@@ -5,7 +5,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
 const { runInNewContext } = require("node:vm");
-const { decideWindowsRustShadow, decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
+const { WINDOWS, decideWindowsRustShadow, decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
   require("./ci-mac-rust-shadow.cjs");
 
 const repo = 1459356589;
@@ -131,6 +131,42 @@ function readGitHubYaml(file) {
 function readWorkflow(file = "ci.yml") {
   return readGitHubYaml(`workflows/${file}`);
 }
+
+test("Windows batch evidence covers exactly the successful native body", () => {
+  const { steps } = readWorkflow().jobs["rust-windows"];
+  const context = {
+    runner: { os: "Windows" },
+    github: { event_name: "push", ref: "refs/heads/merge-train/batch", repository_id: String(repo) },
+    cancelled: () => false, failure: () => false,
+    steps: { mac_receipt: { outcome: "skipped", outputs: {} } },
+  };
+  const names = steps.filter(step => !step.if || evaluate(step.if, context))
+    .map(step => step.name ?? `Run ${step.uses ?? step.run.split("\n")[0]}`);
+  assert.deepEqual(WINDOWS.steps, ["Set up job", ...names, "Complete job"]);
+});
+
+test("Windows shadow is bounded, non-blocking and isolated to canonical main pushes", () => {
+  const workflow = readWorkflow();
+  const job = workflow.jobs["rust-windows"];
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read", "pull-requests": "read" });
+  const shadow = job.steps.find(step => step.id === "windows_shadow");
+  assert.equal(shadow["continue-on-error"], true);
+  assert.equal(shadow["timeout-minutes"], 1);
+  assert.doesNotMatch(JSON.stringify(workflow), /steps(?:\s*\.\s*|\s*\[\s*['"])windows_shadow/i);
+  assert.doesNotMatch(JSON.stringify([workflow.env, job.env, shadow.env]), /GROOVIQ_MAC_/i);
+  for (const [event, ref, id, os, cancelled, expected] of [
+    ["push", "main", repo, "Windows", false, true],
+    ["push", "main", repo, "Windows", true, false],
+    ["push", "main", 555, "Windows", false, false],
+    ["push", "main", repo, "macOS", false, false],
+    ["push", "merge-train/batch", repo, "Windows", false, false],
+    ["pull_request", "main", repo, "Windows", false, false],
+    ["workflow_dispatch", "main", repo, "Windows", false, false],
+  ]) {
+    const github = { event_name: event, ref: `refs/heads/${ref}`, repository_id: String(id) };
+    assert.equal(evaluate(shadow.if, { github, runner: { os }, cancelled: () => cancelled }), expected);
+  }
+});
 
 test("the receipt's ordered step names agree with ci.yml", () => {
   const steps = readWorkflow().jobs["rust-macos"].steps;
@@ -407,7 +443,10 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
     let guard, zip, receiptSignal;
     const exec = require("node:child_process").execFileSync;
     require("node:child_process").execFileSync = (command, args, options) => {
-      if (command === "python3") return exec(command, args, options);
+      if (command === "python3") {
+        if (network === "reader-error" && options?.maxBuffer === 65536) throw Error("missing reader");
+        return exec(command, args, options);
+      }
       assert.equal(command, "git");
       assert.ok(Object.hasOwn(checkout, args[2]));
       return checkout[args[2]];
@@ -810,13 +849,24 @@ test("Windows proof rejects a different OS, missing cache, or incomplete native 
 
 test("Windows CLI observes a proven carried execution but never publishes a skip", t => {
   const env = { RUNNER_OS: "Windows", GROOVIQ_WINDOWS_RUST_RECEIPT_REUSE: "true" };
-  for (const network of ["ok", "no-guard"]) {
+  for (const [network, guard, archive] of [
+    ["ok", "pass", "read"], ["no-guard", "unproven", "not-read"], ["reader-error", "unproven", "reader-error"],
+  ]) {
     const result = runObserver(t, { env, network });
     assert.equal(result.status, 0);
-    assert.deepEqual(result.decision, { ...receipt(2, 32, 1), eligible: network === "ok", appliedMode: "full" });
+    assert.deepEqual(result.decision, {
+      ...receipt(2, 32, 1), guard, archive, eligible: network === "ok", appliedMode: "full",
+    });
     assert.equal(result.output, "");
     assert.match(result.summary, /Windows Rust shadow/);
   }
+  const unwritable = runObserver(t, { env, summary: "directory" });
+  assert.equal(unwritable.status, 0);
+  assert.equal(unwritable.decision.guard, "pass");
+  assert.equal(unwritable.output, "");
+  const miss = runObserver(t, { env: { ...env, RUST_CACHE_HIT: "false" } });
+  assert.equal(miss.decision.guard, "not-checked");
+  assert.equal(miss.decision.eligible, false);
   const failed = runObserver(t, { env: { ...env, RECEIPT_REUSE_READY: "false" } });
   assert.equal(failed.decision.eligible, false);
   assert.equal(failed.output, "");

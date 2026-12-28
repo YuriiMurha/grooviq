@@ -287,6 +287,8 @@ async function observe() {
   const policy = env.RUNNER_OS === "Windows" ? WINDOWS : MAC;
   let result, evidence;
   let approved = false;
+  let guardResult = "not-checked";
+  let archive = "not-read";
   try {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
     const deadline = performance.now() + 50_000;
@@ -307,7 +309,9 @@ async function observe() {
     const remaining = Math.floor(deadline - performance.now());
     if (evidence && remaining > 0) {
       const guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
+      if (policy === WINDOWS) guard.onArchive = state => { archive = state; };
       approved = await authorize(guard, evidence, Date.now, policy);
+      guardResult = approved ? "pass" : "unproven";
     }
   } catch {
     result = wouldRun("evidence-unavailable");
@@ -315,9 +319,19 @@ async function observe() {
   if (policy === WINDOWS) {
     // Shadow only. A matching receipt alone is not guard approval. Never emit a step output.
     const eligible = approved && result.decision === "would-skip" && env.RECEIPT_REUSE_READY === "true";
-    const line = `Windows Rust shadow: ${JSON.stringify({ ...result, eligible, appliedMode: "full" })}`;
-    process.stdout.write(`${line}\n`);
-    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
+    const report = {
+      ...result, guard: guardResult, archive: archive === "reading" ? "reader-error" : archive,
+      eligible, appliedMode: "full",
+    };
+    const line = `Windows Rust shadow: ${JSON.stringify(report)}\n`;
+    process.stdout.write(line);
+    try {
+      if (env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(env.GITHUB_STEP_SUMMARY, line, { flag: constants.O_WRONLY | constants.O_APPEND });
+      }
+    } catch {
+      process.stderr.write("Unable to publish Windows Rust shadow summary. Running the full body.\n");
+    }
     return;
   }
   const { line, summary } = formatShadowReport(result);
