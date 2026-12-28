@@ -1,6 +1,7 @@
-//! The serialized controller writes the selection. The processor alone writes the result.
-//! Separate stamps let either side make a single attempt without reading torn stereo pairs.
+//! One serialized controller selects the insert and claims published peak intervals.
+//! The processor remains the only writer of the payload.
 
+use crate::meter_interval::MeterInterval;
 use crate::mixer::{InsertId, MixerTrackId};
 use crate::mixer_meter::MeterGraph;
 use std::num::NonZeroU64;
@@ -12,12 +13,14 @@ pub struct InsertMeterTarget {
     pub insert: InsertId,
 }
 
+/// Independent channel maxima since the last completed read, over at most
+/// half a second of rendered audio. Input alignment precedes accumulation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InsertMeter {
     pub target: InsertMeterTarget,
     /// The installed mix revision.
     pub mix_revision: u64,
-    /// End of the captured block on the engine's sample clock.
+    /// End of the last block in the interval on the engine's sample clock.
     pub frames: u64,
     /// Linear stereo peaks of the aligned main input.
     pub before: [f32; 2],
@@ -30,6 +33,7 @@ pub(crate) struct InsertMeterShared {
     stamp: AtomicU64,
     token: AtomicU64,
     until: AtomicU64,
+    lease_frames: AtomicU64,
     revision: AtomicU64,
     epoch: AtomicU64,
     track: AtomicU64,
@@ -61,6 +65,7 @@ impl InsertMeterShared {
 
         let stamp = begin_write(&self.stamp);
         self.token.store(token.get(), SeqCst);
+        self.lease_frames.store(lease_frames, SeqCst);
         self.track.store(target.track.0, SeqCst);
         self.insert.store(target.insert.0, SeqCst);
         self.revision.store(graph.revision, SeqCst);
@@ -110,21 +115,29 @@ impl InsertMeterShared {
     }
 
     pub(crate) fn publish(&self, selection: u64, frames: u64, peaks: Option<InsertPeaks>) {
-        if let Some(peaks) = peaks {
-            let result = &self.result;
-            let stamp = begin_write(&result.stamp);
-            result.selection.store(selection, SeqCst);
-            result.frames.store(frames, SeqCst);
-            result.before.store(pack(peaks.before), SeqCst);
-            result.after.store(pack(peaks.after), SeqCst);
-            result.stamp.store(stamp, SeqCst);
-        } else {
+        let Some(peaks) = peaks else {
             self.clear();
-        }
+            return;
+        };
+        let result = &self.result;
+        result
+            .interval
+            .publish(selection, frames, self.lease_frames.load(SeqCst), |fold| {
+                for (slot, mut pair) in
+                    [(&result.before, peaks.before), (&result.after, peaks.after)]
+                {
+                    if fold {
+                        let previous = unpack(slot.load(SeqCst));
+                        pair[0] = pair[0].max(previous[0]);
+                        pair[1] = pair[1].max(previous[1]);
+                    }
+                    slot.store(pack(pair), SeqCst);
+                }
+            });
     }
 
     pub(crate) fn clear(&self) {
-        self.result.selection.store(0, SeqCst);
+        self.result.interval.clear();
     }
 }
 
@@ -136,9 +149,7 @@ fn begin_write(stamp: &AtomicU64) -> u64 {
 
 #[derive(Debug, Default)]
 struct ResultSlot {
-    stamp: AtomicU64,
-    selection: AtomicU64,
-    frames: AtomicU64,
+    interval: MeterInterval,
     before: AtomicU64,
     after: AtomicU64,
 }
@@ -150,19 +161,15 @@ impl ResultSlot {
         graph: MeterGraph,
         target: InsertMeterTarget,
     ) -> Option<InsertMeter> {
-        let stamp = self.stamp.load(SeqCst);
-        if !stamp.is_multiple_of(2) || selection == 0 || self.selection.load(SeqCst) != selection {
-            return None;
-        }
-        // The callback acquired this selection stamp against its installed graph.
-        let meter = InsertMeter {
-            target,
-            mix_revision: graph.revision,
-            frames: self.frames.load(SeqCst),
-            before: unpack(self.before.load(SeqCst)),
-            after: unpack(self.after.load(SeqCst)),
-        };
-        (self.stamp.load(SeqCst) == stamp).then_some(meter)
+        self.interval.read(selection, |frames| {
+            Some(InsertMeter {
+                target,
+                mix_revision: graph.revision,
+                frames,
+                before: unpack(self.before.load(SeqCst)),
+                after: unpack(self.after.load(SeqCst)),
+            })
+        })
     }
 }
 
@@ -211,6 +218,114 @@ mod tests {
     use super::*;
 
     #[test]
+    fn insert_meter_keeps_four_independent_maxima_until_the_read() {
+        let shared = InsertMeterShared::default();
+        let graph = MeterGraph {
+            revision: 1,
+            epoch: 2,
+        };
+        let target = InsertMeterTarget {
+            track: MixerTrackId(3),
+            insert: InsertId(4),
+        };
+        let poll = |frame| shared.poll(target, NonZeroU64::MIN, graph, frame, 24_000);
+        assert!(poll(0).is_none());
+        let (lease, _) = shared.selected(graph, 0).unwrap();
+        let push =
+            |end, before, after| shared.publish(lease, end, Some(InsertPeaks { before, after }));
+        push(64, [0.8, 0.1], [0.0, 0.2]);
+        push(128, [0.3, 0.7], [0.1, 0.0]);
+        push(192, [0.0; 2], [0.9, 0.1]);
+        push(256, [0.0; 2], [0.1, 0.6]);
+        push(320, [0.0; 2], [0.0; 2]);
+        let meter = poll(320).unwrap();
+        assert_eq!(meter.frames, 320);
+        assert_eq!(meter.before, [0.8, 0.7]);
+        assert_eq!(meter.after, [0.9, 0.6]);
+        assert_eq!(poll(320), Some(meter));
+        push(384, [0.0; 2], [0.0; 2]);
+        let quiet = poll(384).unwrap();
+        assert_eq!((quiet.before, quiet.after), ([0.0; 2], [0.0; 2]));
+        push(448, [1.0; 2], [1.0; 2]);
+        shared.publish(lease, 512, None);
+        assert!(poll(512).is_none());
+        push(576, [0.0; 2], [0.0; 2]);
+        assert_eq!(poll(576).unwrap().before, [0.0; 2]);
+    }
+
+    #[test]
+    fn insert_meter_bounds_unread_peaks_even_before_the_reader_sees_expiry() {
+        let graph = MeterGraph {
+            revision: 1,
+            epoch: 2,
+        };
+        let target = InsertMeterTarget {
+            track: MixerTrackId(3),
+            insert: InsertId(4),
+        };
+        // Hold the selection fixed to exercise the publication bound independently
+        // of the request deadline and the reader's clock.
+        let hit = [0.8, 0.6];
+        for (frames, expected) in [(256, hit), (320, [0.0; 2])] {
+            let shared = InsertMeterShared::default();
+            let poll = |clock| shared.poll(target, NonZeroU64::MIN, graph, clock, 256);
+            assert!(poll(0).is_none());
+            let (lease, _) = shared.selected(graph, 0).unwrap();
+            for end in (64..=frames).step_by(64) {
+                let peak = if end == 64 { hit } else { [0.0; 2] };
+                shared.publish(
+                    lease,
+                    end,
+                    Some(InsertPeaks {
+                        before: peak,
+                        after: peak,
+                    }),
+                );
+            }
+            let meter = poll(200).unwrap();
+            assert_eq!(meter.frames, frames);
+            assert_eq!((meter.before, meter.after), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn insert_meter_expired_lease_drops_unread_peaks() {
+        let shared = InsertMeterShared::default();
+        let graph = MeterGraph {
+            revision: 1,
+            epoch: 2,
+        };
+        let target = InsertMeterTarget {
+            track: MixerTrackId(3),
+            insert: InsertId(4),
+        };
+        let poll = |frame| shared.poll(target, NonZeroU64::MIN, graph, frame, 24_000);
+        assert!(poll(0).is_none());
+        let (old, _) = shared.selected(graph, 0).unwrap();
+        shared.publish(
+            old,
+            64,
+            Some(InsertPeaks {
+                before: [1.0; 2],
+                after: [2.0; 2],
+            }),
+        );
+        assert!(poll(24_000).is_none());
+        let (new, _) = shared.selected(graph, 24_000).unwrap();
+        assert_ne!(old, new);
+        shared.publish(
+            new,
+            24_064,
+            Some(InsertPeaks {
+                before: [0.0; 2],
+                after: [0.0; 2],
+            }),
+        );
+        let meter = poll(24_064).unwrap();
+        assert_eq!((meter.before, meter.after), ([0.0; 2], [0.0; 2]));
+    }
+
+    #[test]
     fn late_publication_and_contended_snapshots_fail_closed() {
         let shared = InsertMeterShared::default();
         let graph = MeterGraph {
@@ -245,9 +360,9 @@ mod tests {
             (128, [0.25, 0.5], [0.75, 1.0])
         );
 
-        let result_stamp = begin_write(&shared.result.stamp);
-        assert!(shared.poll(target, second, graph, 128, 100).is_none());
-        shared.result.stamp.store(result_stamp, SeqCst);
+        shared.result.interval.publish(new, 192, 100, |_| {
+            assert!(shared.poll(target, second, graph, 128, 100).is_none());
+        });
         let request_stamp = begin_write(&shared.stamp);
         assert!(shared.selected(graph, 128).is_none());
         shared.stamp.store(request_stamp, SeqCst);

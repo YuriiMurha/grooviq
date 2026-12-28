@@ -38,6 +38,7 @@ mod graph;
 mod insert_meter;
 mod leftover;
 mod live;
+mod meter_interval;
 pub use insert_meter::{InsertMeter, InsertMeterTarget};
 mod mixer_meter;
 pub use mixer_meter::{MIXER_METER_MAX_TRACKS, MixerMeter, MixerTrackMeter};

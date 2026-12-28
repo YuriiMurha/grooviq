@@ -1588,6 +1588,18 @@ fn active_insert_meter_capture_is_realtime_safe() {
                 }
             }
         }
+        // A slower display reads several blocks as one interval.
+        for _ in 0..8 {
+            realtime(|| processor.process(&mut output, 2));
+        }
+        let interval = controller.insert_meter(target, lease).unwrap();
+        assert!(
+            interval
+                .before
+                .into_iter()
+                .chain(interval.after)
+                .all(|p| p > 0.0)
+        );
         controller.cancel_insert_meter(target, lease);
         realtime(|| processor.process(&mut output, 2));
         assert!(
