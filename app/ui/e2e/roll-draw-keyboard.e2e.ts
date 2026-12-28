@@ -1,5 +1,5 @@
 import { colourDistance, expect, pixelsAt, test } from "./fixture";
-import { at, canvas, local, nextFrame, openRoll, sessionNotes, stats, tool, twoChannels } from "./rollHelpers";
+import { at, canvas, local, nextFrame, openRoll, sessionNotes, settled, stats, tool, twoChannels } from "./rollHelpers";
 
 test.use({
   seed: { project: twoChannels([
@@ -36,11 +36,13 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
   await expect(status).toContainText(/D4.*bar 1.*beat 1.*240 ticks.*selected/i);
   expect(await mock.calls("notes_edit")).toHaveLength(1);
 
-  const cursorPixel = async () => {
+  const cursorPixels = async () => {
     const center = await local(app, 240, 62);
-    const { keyPx } = (await stats(app)).view;
-    const [pixel] = await pixelsAt(app, canvas(app), [{ x: center.x - 2, y: center.y - keyPx / 2 - 2 }]);
-    return pixel;
+    const { keyPx, tickPx } = (await stats(app)).view;
+    // The left bracket can overlap the grid's own focus ring after scrolling.
+    // Read the right bracket outside the note, across the fractional pixel edge.
+    const x = center.x + 240 * tickPx + 1;
+    return pixelsAt(app, canvas(app), [1, 2, 3].map(d => ({ x, y: center.y - keyPx / 2 - d })));
   };
   const focusColor = await app.evaluate(() => {
     const probe = document.createElement("span");
@@ -50,10 +52,11 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
     probe.remove();
     return color.match(/\d+/g)!.map(Number);
   });
-  const cursorDistance = () => cursorPixel().then((pixel) => colourDistance(focusColor, pixel));
+  const cursorDistance = async () => Math.min(...(await cursorPixels()).map(pixel => colourDistance(focusColor, pixel)));
   await expect.poll(cursorDistance).toBeLessThan(8);
   await app.screenshot({ path: info.outputPath("draw-cursor-desktop.png") });
   await app.setViewportSize({ width: 900, height: 560 });
+  await settled(app);
   await expect.poll(cursorDistance).toBeLessThan(8);
   await app.screenshot({ path: info.outputPath("draw-cursor-900x560.png") });
 

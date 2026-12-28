@@ -341,6 +341,31 @@ test.describe("synth channels", () => {
   });
 });
 
+test.describe("releasing a captured preview on the next channel", () => {
+  const scene = withBass();
+  scene.channels.reverse();
+  test.use({ seed: { project: scene, files: soundsFor(KIT) } });
+
+  test("a drag from the Bass preview to Hat neither opens Notes nor edits Hat", async ({ app, mock }) => {
+    const canvas = await grid(app).boundingBox();
+    const bass = await nameButton(app, "Bass").boundingBox();
+    const hat = await nameButton(app, "Hat").boundingBox();
+    if (!canvas || !bass || !hat) throw new Error("Missing rack geometry");
+    const x = canvas.x + 16;
+    const y = bass.y + bass.height / 2;
+    await app.mouse.move(x, y);
+    await app.mouse.down();
+    await app.mouse.move(x, hat.y + hat.height / 2, { steps: 4 });
+    await app.mouse.up();
+    const notes = app.getByRole("region", { name: "Piano roll" });
+    await expect(notes).toBeHidden();
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+    await app.mouse.click(x, y);
+    await expect(notes).toBeVisible();
+    await expect(notes).toContainText("Bass");
+  });
+});
+
 test.describe("roll channels in the rack", () => {
   test.use({ seed: { project: withBass(), files: soundsFor(KIT) } });
 
