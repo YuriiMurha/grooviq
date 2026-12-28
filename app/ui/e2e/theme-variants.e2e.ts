@@ -271,9 +271,7 @@ for (const { id } of themes) {
         }
       }
       for (const ink of inks) {
-        // Keep the existing Riso playhead palette covered while its pink collision awaits #1208.
-        if (id === "riso" && ink === "--ink-1") continue;
-        expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(id === "riso" ? 32 : 48);
+        expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(48);
       }
       for (const ink of inks.filter((name) => !name.endsWith("b"))) {
         for (const { level, white, least } of flashes) {

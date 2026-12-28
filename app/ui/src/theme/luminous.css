@@ -49,6 +49,7 @@
   --roll-beat: rgba(255, 255, 255, 0.075);
   --roll-bar: rgba(255, 255, 255, 0.17);
   --roll-box: rgba(0, 140, 255, 0.10); /* --select at 10%, resolved for the canvas */
+  --roll-playhead: var(--accent);
   --roll-key-white: #dcdee4;
   --roll-key-black: #23252c;
   --roll-key-held: #147bbd;
