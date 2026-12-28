@@ -156,6 +156,37 @@ test.describe("rows line up with the grid (check 2)", () => {
       await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); }");
     });
 
+    test("manual scrolling pauses paging until the playhead catches up or Play starts", async ({ app, mock }) => {
+      const area = app.locator(".rack-grid");
+      const left = () => area.evaluate(el => el.scrollLeft);
+      const settle = () => app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const play = async (step: number) => {
+        await mock.eval(`m => { m.pauseLive(true); m.state.transport.playing = true; m.hold(${step * 240}); m.injectLive(true); }`);
+        await settle();
+      };
+      await play(0);
+      await area.evaluate(el => { el.scrollLeft = 460; });
+      await settle();
+      const chosen = await left();
+      expect(chosen).toBe(460);
+      for (const step of [1, 2, 3, 4]) {
+        await play(step);
+        expect(await left()).toBe(chosen);
+      }
+      await play(22);
+      expect(await left()).toBe(chosen);
+      await play(63);
+      await expect.poll(left).toBeGreaterThan(chosen);
+      await area.evaluate(el => { el.scrollLeft = 0; });
+      await settle();
+      await play(62);
+      expect(await left()).toBe(0);
+      await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); }");
+      await settle();
+      await play(62);
+      await expect.poll(left).toBeGreaterThan(0);
+    });
+
     test("rows stay aligned after vertical and horizontal scrolls", async ({ app }, info) => {
       const g = grid(app);
       await g.hover({ position: { x: 40, y: 40 } });

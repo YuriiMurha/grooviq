@@ -62,3 +62,14 @@ describe("roll preview", () => {
     expect(out[0].y).toBe(4);
   });
 });
+
+it.each(["thin", "hair"] as const)("keeps extreme pitches and the last tick inside a %s row", rowSize => {
+  const grid = { ...rackLayout({ rowCount: 2, steps: 16, availableWidth: 512, rowSize, compact: false,
+    openRow: 1, openHeight: 225 }), dpr: 1 };
+  const [well, high, low] = records(rollInstances(grid, 0, [note(0, 240, 127), note(3839, 1, 0, 2, 2)], 2, 4, false));
+  expect(high.y).toBeGreaterThanOrEqual(well.y);
+  expect(low.y + low.h).toBeLessThanOrEqual(well.y + well.h);
+  expect(high.y).toBeLessThan(low.y);
+  expect(low.x + low.w).toBe(512);
+  expect(low.w).toBe(2);
+});

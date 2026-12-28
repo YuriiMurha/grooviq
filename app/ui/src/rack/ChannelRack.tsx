@@ -1,5 +1,7 @@
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { isCompactWindow } from "../layout/compactWindow";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView } from "../api/project";
@@ -12,8 +14,7 @@ import { AddChannelMenu } from "./AddChannelMenu";
 import { pickSounds } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { useFileDrop } from "./fileDrop";
-import { EDGE } from "./gridModel";
-import { rackLayout } from "./rackLayout";
+import { EDGE, rackLayout } from "./rackLayout";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
 
@@ -124,14 +125,16 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   useLayoutEffect(() => {
     const element = grid.current;
     if (!element) return;
-    const measure = () => {
+    const measure = (beforePaint: boolean) => {
       const width = Math.max(0, element.clientWidth - 2 * EDGE);
-      const compact = window.innerWidth <= 960;
-      setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
+      const compact = isCompactWindow(window.innerWidth);
+      const update = () => setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
+      if (beforePaint) flushSync(update);
+      else update();
     };
-    measure();
+    measure(false);
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => measure(true));
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasRows]);
@@ -211,7 +214,7 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
-          <div className="rack-rows" ref={rowsRef} style={{ gap: 0, height: layout.height }}>
+          <div className="rack-rows" ref={rowsRef} style={{ height: layout.height }}>
             {channels.map((ch, index) => (
               <ChannelRow
                 height={layout.rows[index].height}

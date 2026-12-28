@@ -13,11 +13,11 @@ import { HintBar } from "../hint/HintBar";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
 import { publishPlaybackStart } from "../ui/signals";
-import { EDGE, FLAG_FOCUS, FLAG_SILENT, STRIDE, type GridLayout } from "./gridModel";
+import { FLAG_FOCUS, FLAG_SILENT, STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette } from "./palette";
 import { StepGrid } from "./StepGrid";
 
-import { rackLayout } from "./rackLayout";
+import { EDGE, rackLayout } from "./rackLayout";
 const PITCH = 34, GAP = 5, CELL = PITCH - GAP;
 const LEFT = 10;
 const TOP = 20;

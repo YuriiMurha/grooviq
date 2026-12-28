@@ -11,10 +11,6 @@ export interface Cell {
 
 /** The grid's shape, in CSS pixels (`dpr` turns them into device pixels). */
 export type GridLayout = RackLayout & { readonly dpr: number };
-/** The canvas reaches this far past the grid on every side, so the focus ring and the second-ink
- * shadow of an edge cell and the playhead's band are not cut off. The cell records stay in grid
- * space. */
-export const EDGE = 4;
 
 /** What the grid says in the hint bar away from a step. */
 export const GRID_HINT =

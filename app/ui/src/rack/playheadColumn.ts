@@ -1,5 +1,6 @@
+import { EDGE } from "./rackLayout";
 import type { PlayMode } from "../api/generated/contract";
-import { EDGE, type GridLayout } from "./gridModel";
+import type { GridLayout } from "./gridModel";
 
 // How the playhead's column looks: a light band behind it, its empty steps lighter, and a flash
 // on each hit. It is all white mixed in, so no theme colour can clash with it. Both renderers

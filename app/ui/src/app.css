@@ -655,7 +655,7 @@ input[type="checkbox"] {
   user-select: text;
 }
 
-/* The rows and the grid share one pitch (--cell + --gap), so each row meets its steps. */
+/* Row heights from rackLayout already include the space between channels. */
 .rack-body {
   display: flex;
   align-items: flex-start;
@@ -666,7 +666,7 @@ input[type="checkbox"] {
 .rack-rows {
   flex: none;
   display: grid;
-  gap: var(--gap);
+  gap: 0;
 }
 
 .rack-grid {

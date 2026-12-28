@@ -39,7 +39,7 @@ export function rollInstances(
     lo = Math.min(lo, n.key);
     hi = Math.max(hi, n.key);
   }
-  const pad = Math.min(PAD, (height - BAR_HEIGHT) / 2);
+  const pad = Math.min(PAD, Math.floor((height - BAR_HEIGHT) / 4));
   const room = height - 2 * pad - BAR_HEIGHT;
   let o = STRIDE;
   for (const n of mine) {

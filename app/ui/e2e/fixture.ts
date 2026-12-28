@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import { IPC_LIMITS } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
+import { isCompactWindow } from "../src/layout/compactWindow";
 import { keepWebglFrames } from "./webglProbe";
 import { installMockTauri, type MockChannel, type MockProject, type MockSeed } from "./mockTauri";
 
@@ -222,11 +223,12 @@ export const grid = (page: Page): Locator => page.getByLabel("Step grid");
 
 /** Sample the rendered width and pattern length together. Re-read after resizing. */
 export async function gridCells(page: Page) {
-  const { width, steps, pitch } = await grid(page).evaluate(canvas => {
+  const { width, steps, windowWidth } = await grid(page).evaluate(canvas => {
     const length = document.querySelector<HTMLInputElement>('.pattern-length input');
     if (!length) throw new Error("Missing pattern length");
-    return { width: canvas.clientWidth - 8, steps: length.valueAsNumber, pitch: innerWidth <= 960 ? 31 : 40 };
+    return { width: canvas.clientWidth - 8, steps: length.valueAsNumber, windowWidth: innerWidth };
   });
+  const pitch = isCompactWindow(windowWidth) ? 31 : 40;
   const gap = steps > 1 ? 5 : 0;
   const edge = (step: number) => 4 + Math.round(step * (width + gap) / steps);
   return (row: number, step: number) => {

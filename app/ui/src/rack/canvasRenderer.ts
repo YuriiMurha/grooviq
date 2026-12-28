@@ -1,5 +1,6 @@
+import { EDGE } from "./rackLayout";
 import { RING_GAP, RING_WIDTH } from "./glRenderer";
-import { EDGE, FLAG_BAR, FLAG_BEAT_B, FLAG_FOCUS, FLAG_SILENT, STRIDE, fillHeight, type GridLayout } from "./gridModel";
+import { FLAG_BAR, FLAG_BEAT_B, FLAG_FOCUS, FLAG_SILENT, STRIDE, fillHeight, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette, Rgba } from "./palette";
 import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 

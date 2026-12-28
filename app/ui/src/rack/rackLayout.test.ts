@@ -118,3 +118,20 @@ it("pages only when a whole step falls outside the viewport, including the last 
   expect(pageForStep(layout, 0, layout.width - 461)).toBe(0);
   expect(pageForStep(layout, 6, 70)).toBe(70);
 });
+
+it("counts the gap after the last column when packing a page and the canvas edge when checking visibility", () => {
+  const packed = rackLayout({ ...rack, availableWidth: 478, steps: 64 });
+  expect(pageForStep(packed, 21, 0)).toBe(483);
+  const wide = rackLayout({ ...rack, availableWidth: 500, steps: 64 });
+  expect(pageForStep(wide, 63, 966)).toBe(966);
+  expect(pageForStep(wide, 21, 486)).toBe(486);
+  expect(pageForStep(rackLayout({ ...rack, availableWidth: 362 }), 15, 0)).toBe(0);
+});
+
+it.each([
+  ["full", 31, 25], ["slim", 23, 17], ["thin", 17, 11],
+] as const)("keeps the compact %s step three pixels inside its row", (rowSize, pitch, height) => {
+  const layout = rackLayout({ ...rack, compact: true, rowSize, openRow: null });
+  expect(layout.cells[0]).toEqual({ top: 3, height });
+  expect(layout.cells[1]).toEqual({ top: pitch + 3, height });
+});

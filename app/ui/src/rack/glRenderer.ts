@@ -1,4 +1,5 @@
-import { EDGE, STRIDE, type GridLayout } from "./gridModel";
+import { EDGE } from "./rackLayout";
+import { STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette } from "./palette";
 import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 

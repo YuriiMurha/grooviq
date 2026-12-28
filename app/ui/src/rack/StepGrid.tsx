@@ -20,7 +20,6 @@ import { useProject } from "../project/context";
 import type { SongReader } from "../transport/songPlayhead";
 import { heardTicks } from "../transport/position";
 import {
-  EDGE,
   GRID_HINT,
   backingScale,
   buildInstances,
@@ -38,7 +37,7 @@ import { createCanvasRenderer } from "./canvasRenderer";
 import { createGlRenderer } from "./glRenderer";
 import { createGridWake } from "./gridWake";
 import { TICKS_PER_STEP, hitOnset, silentRows, type PlayedRows } from "./playheadColumn";
-import { pageForStep, type RackLayout } from "./rackLayout";
+import { EDGE, pageForStep, type RackLayout } from "./rackLayout";
 import { rollInstances } from "./rollPreview";
 
 /** Pixels a press must move before it counts as a velocity drag. */
@@ -279,7 +278,14 @@ export function StepGrid({
     // Scroll events keep the position current without a layout read in the playhead loop.
     const element = scroller?.current;
     let left = element?.scrollLeft ?? 0;
-    const scrolled = () => { left = element?.scrollLeft ?? 0; };
+    let following = true;
+    const scrolled = () => {
+      const actual = element?.scrollLeft ?? 0;
+      // Our page turn records its destination before the scroll event arrives.
+      // A wheel, scrollbar or keyboard reveal chooses a different destination.
+      if (Math.abs(actual - left) > 0.5) following = false;
+      left = actual;
+    };
     element?.addEventListener("scroll", scrolled);
     let followed: number | null = null;
     let instances: Float32Array = new Float32Array(0);
@@ -303,7 +309,11 @@ export function StepGrid({
       if (step !== null && !s.layout.steps[step]) step = null;
       if (element && step !== null && !press.current && (step !== followed || changed)) {
         const page = pageForStep(s.layout, step, left);
-        if (page !== left) element.scrollLeft = left = page;
+        if (page === left) following = true;
+        else if (following) {
+          left = page;
+          element.scrollLeft = page;
+        }
       }
       followed = step;
       r.draw(instances, s.layout, p, step, flash);
@@ -311,7 +321,11 @@ export function StepGrid({
     };
     const scheduler = createGridWake(playhead, draw);
     wake.current = scheduler;
-    const unsubscribe = subscribePlaybackStart(scheduler.startPlayback);
+    const unsubscribe = subscribePlaybackStart(() => {
+      following = true;
+      followed = null;
+      scheduler.startPlayback();
+    });
     scheduler.markDirty();
     return () => {
       unsubscribe();
