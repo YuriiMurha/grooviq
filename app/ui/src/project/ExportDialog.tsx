@@ -9,7 +9,7 @@ import {
 } from "../api/project";
 import { useProject } from "./context";
 import { exportLoops, readExportTarget, sameTarget, type ExportTarget } from "./exportTarget";
-import { exportMessage } from "./exportText";
+import { exportMessage, formatDuration } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
 import { Modal } from "./Modal";
 
@@ -29,13 +29,13 @@ type Phase =
   | { kind: "running"; progress: number }
   | { kind: "done"; text: string; warn: boolean };
 
-/** Export WAV: format, rate and loops, then a file prompt, a progress bar and the result. */
+/** Confirm the pattern or whole song, choose WAV settings, then pick the file and follow progress. */
 export function ExportDialog({ name, onClose }: Props) {
   const { view } = useProject();
   const [target, setTarget] = useState<ExportTarget | null>(null);
   const [retry, setRetry] = useState(0);
   const last = useRef<ExportTarget | undefined>(undefined);
-  const readId = useRef(0);
+  const backgroundRead = useRef(0);
   const [format, setFormat] = useState<ExportFormat>("pcm24");
   const [rate, setRate] = useState<number>(DEFAULT_RATE);
   const [loops, setLoops] = useState("1");
@@ -57,6 +57,7 @@ export function ExportDialog({ name, onClose }: Props) {
   }, []);
 
   const options = phase.kind === "options";
+  const emptySong = target?.mode === "song" && target.extent.ticks === 0;
   const updateTarget = (next: ExportTarget) => {
     const changed = last.current && !sameTarget(last.current, next);
     last.current = next;
@@ -65,15 +66,16 @@ export function ExportDialog({ name, onClose }: Props) {
     return !changed;
   };
   const failedRead = (error: unknown) => {
+    const message = errorText(error).trim();
     setTarget(null);
-    setPhase({ kind: "options", error: `${errorText(error)} Check the project and try again.` });
+    setPhase({ kind: "options", error: /[.!?…]$/u.test(message) ? message : `${message}.` });
   };
 
   useEffect(() => {
-    if (!options || !view) return;
-    const id = ++readId.current;
+    if (!options || !view || prompting.current) return;
+    const id = ++backgroundRead.current;
     let active = true;
-    const current = () => active && readId.current === id && !isProjectReplacing();
+    const current = () => active && backgroundRead.current === id && !isProjectReplacing();
     void readExportTarget(current, last.current).then((next) => {
       if (current()) updateTarget(next);
     }, (error) => { if (current()) failedRead(error); });
@@ -81,18 +83,19 @@ export function ExportDialog({ name, onClose }: Props) {
   }, [options, view, retry]);
 
   const start = async () => {
-    if (!target || prompting.current || isProjectReplacing()) return;
+    if (!target || emptySong || prompting.current || isProjectReplacing()) return;
+    // Supersede an in-flight refresh. Recorded notes can refresh the view during the
+    // file prompt, but only this operation may recheck the target until it finishes.
     prompting.current = true;
+    ++backgroundRead.current;
     const generation = projectGeneration();
     const current = () => alive.current && generation === projectGeneration() && !isProjectReplacing();
-    const id = ++readId.current;
-    const checking = () => current() && readId.current === id;
     let path: string | null;
     try {
       // The file picker can outlive a change of playback mode. Never write a different
       // target on the strength of the earlier confirmation.
-      const before = await readExportTarget(checking, target);
-      if (!checking() || !updateTarget(before)) return;
+      const before = await readExportTarget(current, target);
+      if (!current() || !updateTarget(before)) return;
       try {
         path = await saveDialog({
           title: "Export WAV",
@@ -100,18 +103,18 @@ export function ExportDialog({ name, onClose }: Props) {
           filters: [{ name: "WAV audio", extensions: ["wav"] }],
         });
       } catch (error) {
-        if (checking()) setPhase({ kind: "options", error: errorText(error) });
+        if (current()) setPhase({ kind: "options", error: errorText(error) });
         return;
       }
-      if (!checking()) return;
-      const after = await readExportTarget(checking, before);
-      if (!checking() || !updateTarget(after)) return;
+      if (!current()) return;
+      const after = await readExportTarget(current, before);
+      if (!current() || !updateTarget(after)) return;
       if (!path) {
         setPhase({ kind: "options", error: null });
         return;
       }
     } catch (error) {
-      if (checking()) failedRead(error);
+      if (current()) failedRead(error);
       return;
     } finally {
       prompting.current = false;
@@ -172,9 +175,10 @@ export function ExportDialog({ name, onClose }: Props) {
         <>
           <p className="modal-message export-target" aria-live="polite">
             {target?.mode === "pattern" ? <>Pattern · <strong>{target.name}</strong></>
+              : emptySong ? "The song is empty. Put a pattern into the Playlist first."
               : target?.mode === "song" ? <>
                 <strong>Whole song</strong> · {target.extent.bars} {target.extent.bars === 1 ? "bar" : "bars"}
-                {" · "}{target.extent.seconds.toLocaleString(undefined, { maximumFractionDigits: 2 })} s before effect tails
+                {" · about "}{formatDuration(target.extent.seconds)}
               </> : phase.error ? "Export target unavailable" : "Checking playback mode…"}
           </p>
           <fieldset className="field">
@@ -221,8 +225,8 @@ export function ExportDialog({ name, onClose }: Props) {
                 setRetry((value) => value + 1);
               }}>Try again</button>
             ) : (
-              <button type="button" className="btn primary" data-autofocus aria-disabled={!target}
-                data-hint="Asks where to save the file, then exports." onClick={start}>
+              <button type="button" className="btn primary" data-autofocus aria-disabled={!target || emptySong}
+                data-hint={emptySong ? "Put a pattern into the Playlist first." : "Asks where to save the file, then exports."} onClick={start}>
                 Export…
               </button>
             )}

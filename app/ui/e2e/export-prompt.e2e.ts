@@ -1,6 +1,10 @@
 import { expect, project, test } from "./fixture";
 
-test.use({ seed: { project: project(["Kick"], { 1: [0] }), exportMs: 100 } });
+test.use({ seed: { project: project(["Kick"], { 1: [0] }, { arrangement: {
+  tracks: [{ id: 1, name: "Beat", color: 0, mute: false }], audioAssets: [], loopRegion: null,
+  clips: [{ id: 1, track: 1, name: "Kick", startTick: 0, muted: false,
+    content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } }],
+} }), exportMs: 100 } });
 
 test("prompt failure surfaces, cancellation stays quiet, and retry retains options", async ({ app, mock }) => {
   await app.keyboard.press("ControlOrMeta+r");
@@ -43,6 +47,41 @@ test("closing a held prompt cannot export into the reopened dialog", async ({ ap
   await expect(dialog.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   expect((await mock.calls("project_export")).map(c => c.args.path)).toEqual(["/qa/out/fresh.wav"]);
   expect(await mock.eval("(m) => m.file('/qa/out/stale.wav')")).toBeNull();
+});
+
+test("a recorded note during the file prompt still exports the chosen pattern", async ({ app, mock }) => {
+  await app.keyboard.press("ControlOrMeta+r");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  await mock.eval("m => { m.queueDialog('/qa/out/take.wav'); m.holdCommand('plugin:dialog|save'); }");
+  await dialog.getByRole("button", { name: "Export…" }).click();
+  await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
+  const reads = (await mock.calls("pattern_notes")).length;
+  await mock.eval("m => m.emitEvent('notes-changed', ++m.state.notesRevision)");
+  // Wait for the rack to adopt the changed view before accepting the file.
+  await expect.poll(async () => (await mock.calls("pattern_notes")).length).toBeGreaterThan(reads);
+  await mock.eval("m => m.releaseCommand('plugin:dialog|save')");
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
+  expect((await mock.calls("project_export")).map((call) => call.args.path)).toEqual(["/qa/out/take.wav"]);
+  expect(await mock.eval("m => m.file('/qa/out/take.wav')")).toMatchObject({ kind: "sample" });
+});
+
+test.describe("empty Playlist in Song mode", () => {
+  test.use({ seed: { project: project(["Kick"], { 1: [0] }) } });
+
+  test("a pattern alone cannot be exported as a whole song", async ({ app, mock }) => {
+    await app.keyboard.press("ControlOrMeta+r");
+    const dialog = app.getByRole("dialog", { name: "Export WAV" });
+    const start = dialog.getByRole("button", { name: "Export…" });
+    await expect(start).toBeEnabled();
+    await mock.eval("m => { m.state.project.playMode = 'song'; }");
+    await start.press("Enter");
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(start).toBeDisabled();
+    await app.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    expect(await mock.calls("plugin:dialog|save")).toHaveLength(0);
+    expect(await mock.calls("project_export")).toHaveLength(0);
+  });
 });
 
 test("a playback mode change during the file prompt requires a fresh export decision", async ({ app, mock }) => {
