@@ -25,7 +25,7 @@ jobs:
           cargo fmt -p grooviq-dsp --check
           cargo clippy --locked -p grooviq-dsp --test sampler_regions -- -D warnings
           cargo test --locked -p grooviq-dsp --test sampler_regions | tee "$RUNNER_TEMP/regions"
-          grep 'test result: ok. 26 passed' "$RUNNER_TEMP/regions"
+          grep 'test result: ok. 29 passed' "$RUNNER_TEMP/regions"
           cargo test --locked -p grooviq-dsp --lib sampler::
           cargo test --locked -p grooviq-dsp --test sampler
           cargo test --locked -p grooviq-golden --test golden -- --test-threads=1 | tee "$RUNNER_TEMP/golden"
@@ -39,11 +39,10 @@ jobs:
           import subprocess as sp
           d=Path("/tmp")
           mutations=[
-          ('sampler/regions.rs','if truncated && written == s.slot_frames {','if false {','off_and_tape_keep_the_next_hit_fixed'),
-          ('sampler/regions.rs','*x += last *','*x = last *','short_gaps_carry_the_runout_over_the_next_attack'),
-          ('sampler/regions.rs','fade(i + 1, release)','fade(i + 1, release.min(gap.len()))','short_gaps_carry_the_runout_over_the_next_attack'),
-          ('sampler.rs','if mode != 0 {','if slices && mode != 0 {','muted_poly_hit_preserves_other_voices_and_a_trimmed_one_hit_cuts_mono'),
-          ('sampler/regions.rs','level <= 0.','level < 0.','full_level_refuses_zero_and_nonfinite_gains')]
+          ('sampler/regions.rs','release.min(channel.len() - gap.start)','release','exact_tape_fit_does_not_fade_a_tail_due_to_rounding'),
+          ('sampler/regions.rs','gaps.into_iter().rev()','gaps','overlapping_runouts_measure_the_original_endpoints'),
+          ('sampler/regions.rs','&& last.end == at','&& false','one_frame_cut_before_a_mute_has_only_one_runout'),
+          ('sampler.rs','self.stack_len = 0;\n                self.mono = false;', 'self.mono = false;', 'silent_one_hit_clears_legato_priority_even_for_a_slide')]
           for i,(file,old,new,test) in enumerate(mutations):
               p=Path('dsp/src')/file
               s=p.read_text()
