@@ -78,6 +78,9 @@ class Repo:
     def checks(self, head):
         return self.states.get(head, GREEN)
 
+    def confirm_mac_skip(self, head, scope, checks):
+        return False
+
     def failed_e2e_run(self, head):
         return None
 
@@ -123,6 +126,9 @@ class FakeGit:
 
     def message(self, head):
         return self.description
+
+    def mac_decision(self, head, base):
+        return "run-mac"
 
     def merge_tree(self, parent, head):
         if (parent, head) in self.conflicts:
@@ -599,6 +605,78 @@ class MergeTrainTests(unittest.TestCase):
         self.repo.states[ACTIVE] = {}
         self.assertIn(f"Waiting for batch {ACTIVE} (#10 #20)", self.run_tick())
         self.assertFalse(self.repo.merged or self.git.writes)
+
+    def mac_skip(self, required):
+        self.repo.required = required
+        green = {n: ("success", E2E_RUN) for n in required}
+        self.repo.states[sha(10)] = self.repo.states[sha(20)] = green
+        self.repo.states[ACTIVE] = {**green, REQUIRED[0]: ("skipped", E2E_RUN),
+                                    "changes": ("success", E2E_RUN)}
+        self.repo.confirm_mac_skip = Mock(return_value=True)
+        self.git.mac_decision = Mock(return_value="skip-mac")
+        self.git.batch([10, 20])
+
+    def test_batch_mac_skip_requires_independent_agreement_at_every_squash(self):
+        for policy in (REQUIRED, train.PILOT_REQUIRED):
+            for decision in ("skip-mac", "run-mac", "run-mac (selector unavailable)"):
+                self.setUp()
+                self.mac_skip(policy)
+                self.git.mac_decision.return_value = decision
+                self.run_tick((10, 20))
+                if decision == "skip-mac":
+                    self.assertEqual(self.repo.merged, [(10, sha(10)), (20, sha(20))])
+                    self.assertEqual(self.git.mac_decision.call_count, 3)
+                    for args, _ in self.git.mac_decision.call_args_list:
+                        self.assertEqual(args, (ACTIVE, BASE))
+                else:
+                    self.assertFalse(self.repo.merged or self.git.writes or self.repo.rejected)
+
+    def test_batch_skip_never_excuses_missing_or_unsuccessful_peers(self):
+        for name in ("changes", REQUIRED[1], "ui", "e2e"):
+            for state in (None, "cancelled", "skipped", "in_progress"):
+                self.setUp()
+                self.mac_skip(train.PILOT_REQUIRED)
+                if state:
+                    self.repo.states[ACTIVE][name] = state, E2E_RUN
+                else:
+                    del self.repo.states[ACTIVE][name]
+                self.run_tick((10, 20))
+                self.assertFalse(self.repo.merged or self.git.writes or self.repo.rejected)
+
+    def test_batch_skip_proof_can_be_withdrawn_on_a_405_retry(self):
+        for policy in (REQUIRED, train.PILOT_REQUIRED):
+            self.setUp()
+            self.mac_skip(policy)
+            self.repo.confirm_mac_skip.side_effect = [True, True, False]
+            self.repo.merge = Mock(side_effect=subprocess.CalledProcessError(
+                1, "gh", stderr="Base branch was modified (HTTP 405)"))
+            with patch("time.sleep"), self.assertRaisesRegex(RuntimeError, "Held batch"):
+                self.run_tick((10, 20))
+            self.repo.merge.assert_called_once_with(10, sha(10))
+            self.assertFalse(self.git.writes)
+
+    def test_prefix_recovery_rechecks_skip_against_original_base_with_trusted_main(self):
+        for policy in (REQUIRED, train.PILOT_REQUIRED):
+            self.setUp()
+            self.mac_skip(policy)
+            landed = self.repo.merge(10, sha(10))
+            self.git.history[BASE, landed] = [landed]
+            self.git.history[BASE, ACTIVE] = [sha(490), ACTIVE]
+            self.git.mac_decision.return_value = "run-mac"
+            self.assertIn("Held batch", self.run_tick((10, 20)))
+            self.git.mac_decision.assert_called_once_with(ACTIVE, BASE)
+            self.assertEqual(self.git.trusted_main, landed)
+            self.assertFalse(self.git.writes)
+            self.git.mac_decision.return_value = "skip-mac"
+            self.assertIn("Recovered landed prefix", self.run_tick((10, 20)))
+
+    def test_main_health_requires_proof_for_a_mac_skip(self):
+        self.mac_skip(REQUIRED)
+        self.repo.states[BASE] = self.repo.states[ACTIVE]
+        self.assertIsNone(train.main_check_hold(self.repo, self.git, BASE))
+        self.git.mac_decision.assert_called_once_with(BASE, None)
+        self.git.mac_decision.return_value = "run-mac"
+        self.assertIn("unproven", train.main_check_hold(self.repo, self.git, BASE))
 
     def test_any_skipped_required_batch_check_holds_even_with_successful_selector(self):
         for name in REQUIRED:
@@ -1352,7 +1430,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 0, stderr)
             self.assertEqual(writes, [("PUT", "pulls/10/merge")])
             self.assertEqual(aggregate_reads, [])
-            self.assertEqual(batch_reads, [E2E_CHECKS_PATH] * (2 if unattended else 1))
+            self.assertEqual(batch_reads, [E2E_CHECKS_PATH] * (3 if unattended else 2))
             if unavailable:
                 self.assertIn(E2E_BATCH, stderr)
 
@@ -1735,6 +1813,42 @@ class GitHubTests(unittest.TestCase):
                 else:
                     self.assertTrue(any(train.check_status(repo, E2E_BATCH, scope="pr")))
 
+    def test_mac_skip_is_bound_to_the_ci_push_attempt_and_windows_default_checks(self):
+        repo = GitHub()
+        git = Mock()
+        git.mac_decision.return_value = "skip-mac"
+        checks, jobs = [], []
+        for i, name in enumerate((*REQUIRED, "changes"), 1):
+            state = "skipped" if name == REQUIRED[0] else "success"
+            checks.append({**E2E_CHECK, "id": i, "name": name, "conclusion": state,
+                           "details_url": f"{E2E_RUN}/job/{i}"})
+            jobs.append({**E2E_JOB, "id": i, "name": name, "conclusion": state})
+        jobs[1]["steps"] = [{"name": step, "conclusion": "success"}
+                            for step in ("Default-feature engine test lint", "Default-feature no_alloc run")]
+
+        def accepted(change):
+            answers = deepcopy([[{"check_runs": checks}], {"total_count": 1, "workflow_runs": [E2E_WORKFLOW]},
+                                {"total_count": len(jobs), "jobs": jobs}])
+            change(answers[0][0]["check_runs"], answers[1]["workflow_runs"][0], answers[2])
+            repo.api = Mock(side_effect=answers)
+            return not any(train.check_status(repo, E2E_BATCH, scope="batch", git=git, batch_base=BASE))
+
+        self.assertTrue(accepted(lambda c, r, p: None))
+        for change in (
+            lambda c, r, p: c[0].update(check_suite={"id": 9}),
+            lambda c, r, p: c[3].update(details_url=f"{train.ACTIONS_RUN_URL}99/job/4"),
+            lambda c, r, p: r.update(event="pull_request"),
+            lambda c, r, p: r.update(head_branch="main"),
+            lambda c, r, p: r.update(head_sha=BASE),
+            lambda c, r, p: r.update(path=".github/workflows/perf.yml"),
+            lambda c, r, p: r.update(run_attempt=2),
+            lambda c, r, p: p.update(total_count=100),
+            lambda c, r, p: p["jobs"][0].update(id=77),
+            lambda c, r, p: p["jobs"][1]["steps"].pop(),
+            lambda c, r, p: p["jobs"][1]["steps"][0].update(conclusion="skipped"),
+        ):
+            self.assertFalse(accepted(change))
+
     def test_policy_drives_real_reader_for_batch_and_advisory_rollback(self):
         repo = GitHub()
         checks = [{**E2E_CHECK, "id": i, "name": name, "conclusion": "success",
@@ -1884,6 +1998,37 @@ class GitTests(unittest.TestCase):
 
 
 class GitIntegrationTest(unittest.TestCase):
+    def test_no_checkout_uses_only_the_trusted_main_selector(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                                *args], cwd=root, text=True, timeout=10).strip()
+            git("init", "-q")
+            (root / "scripts").mkdir()
+            script = root / "scripts/ci-paths.cjs"
+            shutil.copyfile(Path(__file__).with_name("ci-paths.cjs"), script)
+            git("add", "scripts/ci-paths.cjs")
+            layer = train.Git(root)
+            base = git("commit-tree", git("write-tree"), "-m", "base")
+            layer.trusted_main = base
+            message = train.Batch(base, [(10, sha(10))], []).message()
+            (root / "app/ui").mkdir(parents=True)
+            (root / "app/ui/view.ts").write_text("ui")
+            git("add", "app/ui/view.ts")
+            safe = layer.commit(git("write-tree"), base, message)
+            script.write_text('require("node:fs").writeFileSync("executed", "yes"); console.log("skip-mac");')
+            git("add", "scripts/ci-paths.cjs")
+            unsafe = layer.commit(git("write-tree"), base, message)
+            script.unlink()
+            self.assertEqual(layer.mac_decision(safe, base), "skip-mac")
+            self.assertEqual(layer.mac_decision(safe, None), "skip-mac")
+            self.assertIn("scripts/ci-paths.cjs", layer.mac_decision(unsafe, base))
+            self.assertFalse((root / "executed").exists())
+            self.assertNotEqual(layer.mac_decision(safe, unsafe), "skip-mac")
+            with patch.object(layer, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+                self.assertNotEqual(layer.mac_decision(safe, base), "skip-mac")
+
     def test_trailing_conflict_keeps_the_last_accepted_tree(self):
         for conflict_with_main in (False, True):
             with self.subTest(conflict_with_main=conflict_with_main), TemporaryDirectory() as root:

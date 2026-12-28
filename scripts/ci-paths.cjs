@@ -116,8 +116,89 @@ function needsMac(files, pull, read) {
   }
 }
 
-async function selectJobs({ eventName, pullRequest, repo, rest, paginate, read = gitReader() }) {
+const SHA = /^[0-9a-f]{40}$/;
+const BATCH_REF = "refs/heads/merge-train/batch";
+const MAIN_REF = "refs/heads/main";
+
+// A train push replaces the previous batch. Only its synthetic ancestry identifies
+// the base. Check each squash as well as the net change so reversions cannot hide work.
+function pushCanSkipMac(ref, head, before, cwd = process.cwd(), report = () => {}) {
+  if (!SHA.test(head) || ![MAIN_REF, BATCH_REF].includes(ref)) return false;
+  const deadline = Date.now() + 15_000;
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const git = (...args) => utf8.decode(execFileSync("git", ["--no-replace-objects", ...args], {
+    cwd, maxBuffer: 8 * 1024 * 1024, timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+  }));
+  const read = gitReader(cwd);
+  function covered(base, tip) {
+    if (Date.now() >= deadline) return false;
+    // Without rename detection, moving a native file always exposes the deletion.
+    const fields = git("diff-tree", "-r", "--raw", "-z", "--no-commit-id", "--no-renames",
+      "--no-abbrev", "--ignore-submodules=none", base, tip, "--").split("\0");
+    if (fields.pop() !== "" || !fields.length || fields.length > 256 || fields.length % 2) return false;
+    const files = [];
+    for (let i = 0; i < fields.length; i += 2) {
+      const match = /^:(100644|100755|000000) (100644|100755|000000) [0-9a-f]{40} [0-9a-f]{40} ([AMD])$/.exec(fields[i]);
+      const filename = fields[i + 1];
+      report(filename);
+      if (!match || !filename || /[\x00-\x1f\\]/.test(filename) || (filename.startsWith("scripts/") &&
+          filename.includes("merge_train"))) return false;
+      const status = { A: "added", D: "removed", M: "modified" }[match[3]];
+      if (status === "removed" && classifyPath(filename) === "rust") return false;
+      const file = { status, filename };
+      if (classifyFiles([file]) === ALL_JOBS) return false;
+      files.push(file);
+    }
+    if (files.some(file => classifyPath(file.filename) === "rust")) {
+      for (const file of files) {
+        report(file.filename);
+        if (Date.now() >= deadline || needsMac([file], { base: { sha: base }, head: { sha: tip } }, read)) return false;
+      }
+    }
+    report(null);
+    return Date.now() < deadline;
+  }
+  try {
+    if (ref === MAIN_REF) {
+      return SHA.test(before) && git("rev-list", "--parents", "-1", head).trim() === head + " " + before &&
+        covered(before, head);
+    }
+    const message = git("show", "-s", "--format=%B", head).trimEnd();
+    const [title, blank, trailer, ...lines] = message.split("\n");
+    const base = /^Train-Base: ([0-9a-f]{40})$/.exec(trailer)?.[1];
+    if (title !== "Merge train batch" || blank !== "" || !base || (before && before !== base)) return false;
+    const members = [], seen = new Set();
+    let suspects = false;
+    for (const line of lines) {
+      const item = /^Train-(PR|Suspect): ([1-9][0-9]*) ([0-9a-f]{40})$/.exec(line);
+      if (!item || seen.has(item[2])) return false;
+      seen.add(item[2]);
+      if (item[1] === "Suspect") suspects = true;
+      else if (suspects) return false;
+      else members.push(item[2]);
+    }
+    if (!members.length || members.length > 16) return false;
+    let tip = head;
+    for (let i = members.length - 1; i >= 0; i--) {
+      const parent = git("show", "-s", "--format=%P", tip).trim();
+      if (!SHA.test(parent) || (i === 0 && parent !== base)) return false;
+      if (tip !== head && git("show", "-s", "--format=%B", tip).trimEnd() !== "Train squash of #" + members[i]) return false;
+      if (!covered(parent, tip)) return false;
+      tip = parent;
+    }
+    return members.length === 1 || covered(base, head);
+  } catch {
+    return false;
+  }
+}
+
+async function selectJobs({ eventName, ref, sha, push, cwd, pullRequest, repo, rest, paginate, read = gitReader() }) {
   const full = { ...ALL_JOBS, mac: "true" };
+  if (eventName === "push" && push && push.after === sha && push.ref === ref && push.deleted === false &&
+      (ref === BATCH_REF || (ref === MAIN_REF && push.forced === false && push.created === false)) &&
+      pushCanSkipMac(ref, sha, ref === MAIN_REF ? push.before : null, cwd)) {
+    return { ...full, mac: "false" };
+  }
   if (eventName !== "pull_request") return full;
   try {
     const args = { ...repo, pull_number: pullRequest.number };
@@ -137,4 +218,12 @@ async function selectJobs({ eventName, pullRequest, repo, rest, paginate, read =
   }
 }
 
-module.exports = { classifyFiles, selectJobs, gitReader, UI_TESTED_SCRIPTS };
+module.exports = { classifyFiles, selectJobs, gitReader, UI_TESTED_SCRIPTS, pushCanSkipMac };
+
+// The train pipes this file from its trusted main commit into Node in a no-checkout worktree.
+if (module.id === "[stdin]" && process.argv[1] === "-") {
+  const [, , ref, head, base] = process.argv;
+  let file;
+  const skip = SHA.test(base) && pushCanSkipMac(ref, head, base, process.cwd(), path => { file = path; });
+  console.log(skip ? "skip-mac" : "run-mac " + JSON.stringify(file || "unproven inputs"));
+}

@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ github.ref == 'refs/heads/merge-train/batch' && 17 || 2 }}
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         id: select
         with:
@@ -48,6 +48,9 @@ jobs:
             const { selectJobs } = require('./scripts/ci-paths.cjs');
             const jobs = await selectJobs({
               eventName: context.eventName,
+              ref: context.ref,
+              sha: context.sha,
+              push: context.payload,
               pullRequest: context.payload.pull_request,
               repo: context.repo,
               rest: github.rest,
@@ -61,8 +64,7 @@ jobs:
     name: rust (macos-latest)
     needs: changes
     if: >-
-      ${{ !cancelled() && (github.event_name != 'pull_request' ||
-      needs.changes.result != 'success' || needs.changes.outputs.mac != 'false') }}
+      ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mac != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -181,7 +183,7 @@ jobs:
         if: &default_engine_checks >-
           ${{ (runner.os == 'macOS' &&
           (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1')) ||
-          (runner.os == 'Windows' && github.event_name == 'pull_request' &&
+          (runner.os == 'Windows' &&
           needs.changes.result == 'success' && needs.changes.outputs.mac == 'false') }}
         run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
       - name: Default-feature no_alloc run
