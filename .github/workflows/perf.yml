@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p grooviq-project --features ipc-contract --no-fail-fast --lib --test undo --test session --test pattern_edit --test sampler_trim --test mixer_session --test arrangement_transactions -- --test-threads=2 | tee "$RUNNER_TEMP/history"
+          cargo test --locked -p grooviq-project --features ipc-contract --no-fail-fast --lib --test undo --test session --test pattern_edit --test sampler_trim --test sampler_trim_replacement --test mixer_session --test media_session --test m3_workspace_fixture --test m3_clip_unique --test m3_clip_actions --test m3_clip_slice --test arrangement_transactions -- --test-threads=2 | tee "$RUNNER_TEMP/history"
           grep 'sampler_gesture_cannot_undo_an_older_note ... ok' "$RUNNER_TEMP/history"
           grep 'shared_control_history_restores_exact_mix_preset_and_saved_parameters ... ok' "$RUNNER_TEMP/history"
           grep 'history_head_refuses_stale_wrong_direction_and_replayed_actions ... ok' "$RUNNER_TEMP/history"
