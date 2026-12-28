@@ -17,6 +17,11 @@
 :root .mx-send .dk-value { line-height: 15px; }
 :root .pitch-body > .dfield .dk-value { font-size: 16px; line-height: 1.35; }
 
+/* The Half-time presets follow the heading on the same row. The three
+   reverb tone labels must each fit one 54 px cell, even in uppercase themes. */
+:root .half-time .insert-editor-heading h2 { width: 82px; }
+:root .algorithmic-reverb-tone .dk-label { text-transform: none; letter-spacing: 0; }
+
 /* Let the name use its normal 120px limit. The space after the instrument
    type absorbs shorter names without moving the preset bank. */
 .device-bar:has(.synth-presets) .device-title { flex: none; }

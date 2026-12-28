@@ -211,7 +211,7 @@
 
   /* ---- focus and disabled ---- */
   :focus-visible { outline: 2px solid var(--select); }
-  .dctl[aria-disabled="true"] { cursor: default; }
+  .dctl[aria-disabled="true"] { cursor: default; opacity: 1; }
   .dctl[aria-disabled="true"] .dk-arc { stroke: var(--scale); stroke-width: 2.4; }
   .dctl[aria-disabled="true"] .dk-track { stroke-dasharray: 3 3; }
   .dctl[aria-disabled="true"] .dk-cap { background: none; }
@@ -225,6 +225,7 @@
     color: var(--disabled-text);
     cursor: default;
     position: relative;
+    opacity: 1;
     box-shadow: none;
   }
 
