@@ -1,120 +1,36 @@
-name: Device identity diagnostics
+name: Synth focus diagnostics
 on:
   push:
     branches: [diagnostic/1314-browser-suite]
 permissions:
   contents: read
 jobs:
-  pictures:
-    if: github.ref == 'refs/heads/diagnostic/1314-browser-suite'
+  focus:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 10
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --init --ipc=host
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: dc0669c850c4c17dfa600c96221e8c25ea8ccd69
-          path: before
-          persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          path: after
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Capture the device editors and check the new build
-        shell: bash
+      - shell: bash
         run: |
           set -euo pipefail
-          export PICTURES="$PWD/pictures"
-          mkdir -p "$PICTURES"
-          result=0
-          for revision in after before; do
-            export REVISION="$revision"
-            ui="$revision/app/ui"
-            npm --prefix "$ui" ci --no-audit --no-fund
-            sed '/^async function startDrag/,$d' "$ui/e2e/character-delay-editor.e2e.ts" > "$ui/e2e/pictures.e2e.ts"
-            cat after/compare.ts >> "$ui/e2e/pictures.e2e.ts"
-            specs=(pictures.e2e.ts)
-            npm --prefix "$ui" run e2e -- "${specs[@]}" --project=webkit --project=chromium --workers=1 | tee "$PICTURES/$revision.log" || result=1
-          done
-          exit "$result"
+          export PICTURES="$PWD/focus"
+          mkdir "$PICTURES"
+          cat focus.ts >> app/ui/e2e/m2-synth-editor.e2e.ts
+          npm --prefix app/ui ci --no-audit --no-fund
+          npm --prefix app/ui run e2e -- m2-synth-editor.e2e.ts -g 'preset keyboard focus|knob arcs paint' --project=webkit --project=chromium --workers=1 | tee "$PICTURES/results.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: editor-comparison
-          path: pictures/
+          name: preset-focus
+          path: focus/
           retention-days: 7
           if-no-files-found: error
-  e2e-browser:
-    if: github.ref == 'refs/heads/diagnostic/1314-browser-suite'
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - { browser: webkit, shard: 1, total: 3 }
-          - { browser: webkit, shard: 2, total: 3 }
-          - { browser: webkit, shard: 3, total: 3 }
-          - { browser: chromium, shard: 1, total: 2 }
-          - { browser: chromium, shard: 2, total: 2 }
-    runs-on: ubuntu-latest
-    # Minutes per shard: 4 setup + 9 suite + 3 diagnostics + 1 container.
-    timeout-minutes: 25
-    container:
-      # Keep this version equal to @playwright/test in app/ui/package-lock.json.
-      image: mcr.microsoft.com/playwright:v1.64.1-noble
-      options: --init --ipc=host
-    defaults:
-      run:
-        working-directory: app/ui
-    steps:
-      - uses: actions/checkout@v5
-        timeout-minutes: 1
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: npm ci
-        timeout-minutes: 2
-      # Leave room for diagnostics; container initialization also uses the job budget.
-      - name: Discover full inventory and run browser
-        id: suite
-        timeout-minutes: 17
-        env:
-          GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/browser-accounting/report.json
-        run: |
-          mkdir browser-accounting
-          npm run --silent e2e -- --list --project=webkit --project=chromium --reporter=json > browser-accounting/inventory.json
-          npm run e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.total }} --workers=2
-      - name: Record external step outcome
-        if: always()
-        timeout-minutes: 1
-        env:
-          SUITE_OUTCOME: ${{ steps.suite.outcome }}
-        run: |
-          mkdir -p browser-accounting
-          node ../../scripts/e2e-browser-results.mjs receipt browser-accounting ${{ matrix.browser }} ${{ matrix.shard }} ${{ matrix.total }}
-      - name: Upload browser accounting
-        if: always()
-        timeout-minutes: 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-accounting-${{ matrix.browser }}-${{ matrix.shard }}-of-${{ matrix.total }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: app/ui/browser-accounting/receipt.json
-          if-no-files-found: error
-          retention-days: 7
-      # Best effort on cancellation: a runner/job kill can still prevent delivery.
-      - if: failure() || cancelled()
-        timeout-minutes: 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-results-${{ matrix.browser }}-${{ matrix.shard }}-of-${{ matrix.total }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            app/ui/e2e-results
-            app/ui/playwright-report/diagnostics-*
-          retention-days: 7

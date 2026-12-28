@@ -295,6 +295,7 @@ test.describe("the synth editor", () => {
 
     await open(app);
     const depth = control(app, "filter_env_amt");
+    expect(await depth.locator(".dk-arc").evaluate((arc: SVGPathElement) => arc.pathLength.baseVal)).toBe(270);
     await depth.press("Home");
     await expect.poll(() => arc(depth)).toEqual([135, 0]);
     await depth.press("End");

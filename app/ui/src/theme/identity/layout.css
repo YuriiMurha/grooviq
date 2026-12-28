@@ -23,9 +23,6 @@
   grid-auto-columns: max-content;
   flex: 0 0 489px;
   margin-left: 0;
-  overflow-x: auto;
-  padding-block: 4px;
-  scrollbar-width: none;
 }
 .synth-presets .preset { padding-inline: 0; text-align: center; }
 :root .synth-volume .dknob { grid-template-columns: auto 57px; }
