@@ -32,7 +32,7 @@ fn exact_halves_round_up_and_collisions_are_refused() {
     let collision = cuts(96000, &[0, 12, 13]);
     assert_eq!(
         resolve_timing(&collision, &Fit::linked(120., Off), 120., 48000).unwrap_err(),
-        TimingError::Collision
+        TimingError::Collision { interval: 0 }
     );
     let at_end = cuts(96000, &[0, 95999]);
     let t = resolve_timing(&at_end, &Fit::unlinked(Off), 400., 48000).unwrap();
@@ -53,13 +53,21 @@ fn fit_and_local_timing_share_the_same_duration_budget() {
     for bpm in [20., 59., 241., 400.] {
         assert_eq!(
             resolve_timing(&map, &fit, bpm, 48000).unwrap_err(),
-            TimingError::Stretch
+            TimingError::Stretch { interval: 0 }
         );
         assert!(resolve_timing(&map, &Fit::linked(120., Off), bpm, 48000).is_ok());
     }
     let valid = resolve_timing(&map, &fit, 120., 48000).unwrap();
     let pending = valid.at_tempo(300.).unwrap();
     assert_eq!(pending.unresolved_bpm(), Some(300.));
+    assert_eq!(
+        pending.unresolved_cause(),
+        Some(TimingError::Stretch { interval: 0 })
+    );
+    assert_eq!(
+        pending.unlink().drag(1, 3600, false).unwrap().boundaries(),
+        [0, 36000, 96000]
+    );
     assert_eq!(pending.boundaries(), valid.boundaries());
     assert_eq!(pending.at_tempo(120.).unwrap(), valid);
     assert_eq!(
@@ -89,7 +97,7 @@ fn free_and_snapped_moves_keep_endpoints_and_the_snare_trim() {
     let moved = t.drag(1, 1100, false).unwrap();
     assert_eq!(moved.boundaries(), [0, 27500, 48000, 96000]);
     assert_eq!(moved.trim(), 27500..60000);
-    assert_eq!(moved.at_tempo(150.).unwrap().trim(), 22000..48000);
+    assert_eq!(moved.at_tempo(150.).unwrap().trim(), 22000..50400);
     assert_eq!(
         t.drag(1, 1100, true).unwrap().boundaries(),
         [0, 30000, 48000, 96000]
@@ -170,8 +178,8 @@ fn bad_rates_tiny_trims_and_excess_duration_are_refused() {
     );
     let trim = map.trim(1..2).unwrap();
     assert_eq!(
-        resolve_timing(&trim, &Fit::linked(120., Off), 240., 48000),
-        Err(TimingError::Collision)
+        resolve_timing(&trim, &Fit::linked(120., Prepared), 240., 48000),
+        Err(TimingError::Collision { interval: 0 })
     );
     let t = resolve_timing(&map, &Fit::linked(120., Prepared), 120., 48000)
         .unwrap()
@@ -207,4 +215,96 @@ fn a_new_tempo_keeps_written_ticks_and_only_changes_future_frame_positions() {
     assert_eq!(written, [0, 1111, 3840]);
     assert_eq!(timing.boundaries(), [0, 27775, 96000]);
     assert_eq!(faster.boundaries(), [0, 18517, 64000]);
+}
+
+#[test]
+fn off_tracks_source_speed_and_allows_a_trim_in_a_discarded_tail() {
+    let map = cuts(96000, &[0, 24000, 48000]).trim(30000..40000).unwrap();
+    let t = resolve_timing(&map, &Fit::linked(120., Off), 120., 48000).unwrap();
+    assert_eq!(t.at_tempo(60.).unwrap().trim(), 54000..64000);
+    let fast = t.at_tempo(240.).unwrap();
+    assert_eq!(fast.trim(), 18000..24000);
+    assert_eq!(fast.map_frame(48000), Ok(24000));
+    let tail = map.trim(40000..44000).unwrap();
+    let t = resolve_timing(&tail, &Fit::linked(120., Off), 120., 48000).unwrap();
+    let fast = t.at_tempo(240.).unwrap();
+    assert_eq!(fast.trim(), 24000..24000);
+    assert_eq!(fast.unresolved_cause(), None);
+    let moved = t.drag(2, 1100, false).unwrap();
+    assert!(moved.trim().is_empty());
+    assert_eq!(tighten(&moved).unwrap().timing.trim(), 30000..30000);
+    let prepared = resolve_timing(&map, &Fit::linked(120., Prepared), 240., 48000).unwrap();
+    assert_eq!(prepared.trim(), 15000..20000);
+}
+
+#[test]
+fn tighten_retries_a_cut_freed_by_its_neighbour() {
+    for first in [1000, 1415] {
+        let map = cuts(96000, &[0, first * 25, 1940 * 25]);
+        let timing = resolve_timing(&map, &Fit::linked(120., Prepared), 120., 48000)
+            .unwrap()
+            .drag(1, 1415, false)
+            .unwrap()
+            .drag(2, 1900, false)
+            .unwrap();
+        assert_eq!(timing.destination_ticks().unwrap(), [0, 1415, 1900, 3840]);
+        let result = tighten(&timing).unwrap();
+        assert_eq!(result.skipped, 0);
+        assert_eq!(
+            result.timing.destination_ticks().unwrap(),
+            [0, 1440, 1920, 3840]
+        );
+        assert_eq!(tighten(&result.timing).unwrap(), result);
+    }
+}
+
+#[test]
+fn odd_intervals_respect_the_exact_half_and_double_limits() {
+    let map = cuts(1000, &[0, 101]);
+    let timing = resolve_timing(&map, &Fit::unlinked(Prepared), 400., 8000).unwrap();
+    assert_eq!(timing.drag(1, 0, false).unwrap().boundaries()[1], 51);
+    assert_eq!(timing.drag(1, 1000, false).unwrap().boundaries()[1], 202);
+    let last = cuts(1000, &[0, 899]);
+    let timing = resolve_timing(&last, &Fit::unlinked(Prepared), 400., 8000).unwrap();
+    assert_eq!(timing.drag(1, 0, false).unwrap().boundaries()[1], 798);
+    assert_eq!(
+        timing.drag(1, u64::MAX, false).unwrap().boundaries()[1],
+        949
+    );
+}
+
+#[test]
+fn maximum_rate_and_duration_are_inclusive_before_and_after_fit() {
+    let rate = 384000;
+    let map = cuts(rate * 600, &[0, rate * 300]);
+    let timing = resolve_timing(&map, &Fit::linked(120., Prepared), 120., rate as u32).unwrap();
+    assert_eq!(timing.boundaries(), [0, rate * 300, rate * 600]);
+    let unresolved = timing.at_tempo(119.).unwrap();
+    assert_eq!(unresolved.unresolved_cause(), Some(TimingError::TooLong));
+    assert_eq!(unresolved.boundaries(), timing.boundaries());
+    assert_eq!(
+        resolve_timing(&map, &Fit::linked(120., Prepared), 119., rate as u32),
+        Err(TimingError::TooLong)
+    );
+}
+
+#[test]
+fn off_drag_uses_the_last_legal_tick_and_snap_ties_go_up() {
+    let map = cuts(96000, &[0, 48000]);
+    let t = resolve_timing(&map, &Fit::linked(120., Off), 120., 48000).unwrap();
+    assert_eq!(t.drag(1, 120, true).unwrap().boundaries()[1], 6000);
+    assert_eq!(t.drag(1, 0, false).unwrap().boundaries()[1], 25);
+    assert_eq!(
+        t.drag(1, u64::MAX, false)
+            .unwrap()
+            .destination_ticks()
+            .unwrap()[1],
+        3839
+    );
+    assert_eq!(t.unlink().drag(1, 0, false).unwrap().boundaries()[1], 1);
+    let last = cuts(96000, &[0, 24000, 95999]);
+    assert_eq!(
+        resolve_timing(&last, &Fit::linked(120., Off), 120., 48000),
+        Err(TimingError::Collision { interval: 2 })
+    );
 }
