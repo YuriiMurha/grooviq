@@ -14,7 +14,7 @@ type Props = Readonly<{
   sampleRate?: number;
 }>;
 
-type Tick = Readonly<{ x: number; label: string; density?: "wide" | "compact" | "interior" | "high-end" }>;
+type Tick = Readonly<{ x: number; label: string; density?: "wide" | "compact" | "interior" | "high-end" | "mid" }>;
 
 const formatMs = (ms: number) => ms >= 1000 ? `${Number((ms / 1000).toFixed(2))} s` : `${Number(ms.toFixed(2))} ms`;
 const formatHz = (hz: number) => hz >= 1000 ? `${Number((hz / 1000).toFixed(2))} kHz` : `${hz} Hz`;
@@ -95,7 +95,7 @@ function Tone({ tone }: { tone: ReturnType<typeof feedbackTone> }) {
     { x: position(100), label: "100 Hz", density: "wide" },
     { x: position(200), label: "200 Hz", density: "compact" },
     { x: position(500), label: "500 Hz", density: "wide" },
-    { x: position(2000), label: "2 kHz" },
+    { x: position(2000), label: "2 kHz", density: "mid" },
     ...(maxHz === 20000 ? [{ x: position(10000), label: "10 kHz", density: "high-end" as const }] : []),
     { x: 100, label: formatHz(maxHz) },
   ];

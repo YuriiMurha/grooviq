@@ -71,3 +71,15 @@
     white-space: nowrap;
   }
 }
+
+/* The sampler shares the synth's controls in a narrower filter card. */
+.sampler .filter .dseg {
+  display: grid;
+  grid-template-columns: repeat(4, 26px);
+}
+
+.sampler .filter .dseg button { padding-inline: 0; }
+.sampler .voice-glide .dknob { width: 88px; }
+.sampler .env-fields {
+  grid-template-columns: minmax(0, 58fr) minmax(0, 58fr) minmax(0, 49fr) minmax(0, 58fr);
+}
