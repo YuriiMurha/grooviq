@@ -1363,3 +1363,39 @@ fn removing_a_duplicate_then_its_owner_hands_both_fades_to_master() {
     assert!(block[..BLOCK * 2].iter().any(|v| v.abs() > 0.001));
     assert!(block[BLOCK * 8..].iter().all(|v| *v == 0.0));
 }
+#[test]
+fn a_departing_instance_uses_its_old_tap_even_if_live_ids_now_match_strip_order() {
+    // The logical source for 1 can be reassigned before its old voice leaves.
+    // The two nodes still match the new strip order by ID, but not by instance.
+    let setup = |flipped| {
+        let mut mix = neutral_master([1, 2]);
+        mix.mixer
+            .tracks
+            .extend([track(1, Some(0), &[]), track(2, Some(0), &[])]);
+        mix.mixer.sources[0].destination = MixerTrackId(if flipped { 2 } else { 1 });
+        mix.mixer.sources[1].destination = MixerTrackId(if flipped { 1 } else { 2 });
+        MixSetup::Routed(mix)
+    };
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            channels: vec![synth(2), synth(1)],
+            mix: setup(false),
+            ..Default::default()
+        },
+    );
+    c.send(start_note(1, 1)).unwrap();
+    realtime_process(&mut p, &mut [0.0; BLOCK * 16]);
+    c.remove_channel(ChannelId(1)).unwrap();
+    c.set_mix(setup(true)).unwrap();
+    let ids = [MixerTrackId(1), MixerTrackId(2)];
+    let _ = c.mixer_meter(&ids);
+    let mut block = [0.0; BLOCK * 2];
+    realtime_process(&mut p, &mut block);
+    let meter = c.mixer_meter(&ids).unwrap();
+    assert!(block.iter().any(|v| v.abs() > 0.001));
+    assert!(meter.tracks[0].peak[0] > 0.001);
+    assert_eq!(meter.tracks[1].peak, [0.0; 2]);
+}
