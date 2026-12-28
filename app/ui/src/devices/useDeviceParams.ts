@@ -18,7 +18,7 @@ import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./para
  * comes. */
 export function useDeviceParams(channel: number, stored: Record<string, number>, defaults: (id: string) => number, onError: (message: string) => void) {
   const context = useProject();
-  const { apply } = context;
+  const { apply, acceptedView } = context;
   const contextRef = useRef(context);
   useLayoutEffect(() => { contextRef.current = context; });
   const trimRef = useRef<GuardedTrim | null>(null);
@@ -34,7 +34,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     const { sink, live: sender, send } = editorSink({
       channel,
       sendLive: (id, v) => channelParamLive(channel, id, v),
-      apply,
+      apply, acceptedView,
       stored: (id) => latest.current.stored[id] ?? latest.current.defaults(id),
       shown: setMoving,
       onError: (m) => latest.current.onError(m),
@@ -66,7 +66,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
       if (sendRef.current === send) sendRef.current = null;
       setMoving({});
     };
-  }, [apply, channel]);
+  }, [apply, acceptedView, channel]);
 
   const value = (id: string) => moving[id] ?? stored[id] ?? defaults(id);
   const begin = useCallback((id: string): Gesture => owner.current?.begin(id) ?? DEAD_GESTURE, []);

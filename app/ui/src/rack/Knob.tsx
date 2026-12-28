@@ -29,20 +29,26 @@ interface Props {
  * a double-click for the default. */
 export function Knob({ label, value, min, max, step, defaultValue, format, hint, onCommit }: Props) {
   const [dragged, setDragged] = useState<number | null>(null);
+  const [submitted, setSubmitted] = useState<{ value: number } | null>(null);
   const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
   const clamp = (n: number) => round2(Math.min(max, Math.max(min, n)));
-  const shown = dragged ?? value;
+  const shown = dragged ?? submitted?.value ?? value;
 
-  const commit = (next: number): Promise<unknown> | null => {
+  const commit = (next: number, start: number) => {
+    setDragged(null);
     const v = clamp(next);
-    return v !== value ? onCommit(v) : null;
+    if (v === start) return;
+    // A reply can arrive during a newer gesture, even one at the same value.
+    const request = { value: v };
+    setSubmitted(request);
+    void onCommit(v).finally(() => setSubmitted(current => current === request ? null : current));
   };
 
   const keys = useKeyAdjustment();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") { keys.cancel(); return; }
     if (modifiedKey(e)) return;
-    const current = keys.current(e.key, value);
+    const current = keys.current(e.key, shown);
     const moves: Record<string, number> = {
       ArrowUp: current + step,
       ArrowRight: current + step,
@@ -60,18 +66,15 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     keys.input(e.key, e.repeat, clamp(next), () => ({
       alive: () => true,
       input: (v) => { setDragged(v); return true; },
-      commit: (v) => {
-        const sent = commit(v);
-        if (sent) void sent.finally(() => setDragged((shown) => shown === v ? null : shown));
-        else setDragged(null);
-      },
+      commit: (v) => commit(v, current),
       cancel: () => setDragged(null),
     }));
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    drag.current = { y: e.clientY, start: value, moved: false };
+    keys.finish();
+    drag.current = { y: e.clientY, start: shown, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -89,9 +92,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
-    const sent = d?.moved && dragged !== null ? commit(dragged) : null;
-    if (sent) void sent.finally(() => setDragged(null));
-    else setDragged(null);
+    if (d?.moved && dragged !== null) commit(dragged, d.start);
   };
 
   const fraction = (shown - min) / (max - min);
@@ -116,7 +117,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
         drag.current = null;
         setDragged(null);
       }}
-      onDoubleClick={() => void commit(defaultValue)}
+      onDoubleClick={() => commit(defaultValue, shown)}
     />
   );
 }

@@ -147,6 +147,7 @@ export function useSession(onError: (message: string) => void) {
     } finally { unanswered.current--; }
   }, [enqueueMutation, adopt]);
 
-  const context: ProjectContextValue = { view: state.view, apply, run, setView: adopt, stamp, runFor, trim, publishPatterns };
+  const acceptedView = useCallback(() => latest.current.view, []);
+  const context: ProjectContextValue = { view: state.view, acceptedView, apply, run, setView: adopt, stamp, runFor, trim, publishPatterns };
   return { view: state.view, initialLoad, cleanSince: state.cleanSince, latest, adopt, enqueue, enqueueMutation, resolvePatternStamp: (origin: PatternStamp) => revisions.current.resolve(origin), acceptPatternStamp: (origin: PatternStamp, revision: number) => revisions.current.accepted(origin, revision), apply, unsettled, publishPatterns, history, context };
 }
