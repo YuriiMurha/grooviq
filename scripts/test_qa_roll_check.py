@@ -312,8 +312,19 @@ class RunnerTests(unittest.TestCase):
         # Count socket work, but not driver startup or teardown, in the simulated budgets.
         # The real clock still bounds startup and every reply, including shutdown.
         driver_overhead = 0.0
-        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - driver_overhead,
-                                sleep=time.sleep, clock_gettime_ns=time.clock_gettime_ns,
+        display_wait = 0.0
+
+        def sleep(seconds):
+            nonlocal display_wait
+            # The fake display advances on state reads. Charge the default-display
+            # and apply polls to their deadlines, but leave process and socket waits real.
+            if owner and prompt_started is not None and seconds in (0.5, 0.25):
+                display_wait += seconds
+            else:
+                time.sleep(seconds)
+
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - driver_overhead + display_wait,
+                                sleep=sleep, clock_gettime_ns=time.clock_gettime_ns,
                                 CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
 
         def run_driver(cmd, *, timeout, **kwargs):
