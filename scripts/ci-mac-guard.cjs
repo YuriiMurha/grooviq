@@ -13,7 +13,8 @@ const FULL = 440145410;
 const MAX_MAIN_ATTEMPT = 4;
 const HOUR = 3600_000;
 const TTL = HOUR;
-const MAX_HISTORY_PAGES = 24;
+const MAX_FULL_PAGES = 24;
+const MAX_GUARD_PAGES = 48;
 const MAX_PUSH_PAGES = 10;
 const ZIP_LIMIT = 128 * 1024;
 
@@ -49,9 +50,11 @@ async function bytes(response, limit) {
 }
 
 function githubReads(token, signal) {
-  let remaining = 120;
+  const started = performance.now();
+  let reads = 0;
   function request(path, redirect) {
-    requireProof(token && --remaining >= 0);
+    requireProof(token && reads < 120);
+    reads++;
     return fetch(`https://api.github.com/repos/${REPO}/${path}`, {
       headers: {
         Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`,
@@ -61,6 +64,7 @@ function githubReads(token, signal) {
     });
   }
   return {
+    metrics: () => ({ guardReads: reads, guardMs: Math.round(performance.now() - started) }),
     get: async path => JSON.parse((await bytes(await request(path, "error"), 8 * 1024 * 1024)).toString()),
     download: async id => {
       const redirect = await request(`actions/artifacts/${id}/zip`, "manual");
@@ -113,7 +117,8 @@ function stamp(run) {
 async function history(get, workflow, now) {
   const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
   const pushes = workflow === WORKFLOW_ID;
-  const limit = pushes ? MAX_PUSH_PAGES : MAX_HISTORY_PAGES;
+  // Guard creation time cannot bound a later rerun of an old producer.
+  const limit = pushes ? MAX_PUSH_PAGES : workflow === FULL ? MAX_FULL_PAGES : MAX_GUARD_PAGES;
   const path = `actions/workflows/${workflow}/runs?${pushes ? "event=push&" : ""}per_page=100`;
   const runs = [];
   const seen = new Set();
@@ -250,17 +255,22 @@ async function settleCompletion(get, runs, upstream, pause) {
   }
 }
 
-function selectRuns(runs, trigger, now) {
+function selectRuns(runs, trigger) {
   const selected = new Set();
   if (trigger?.status === "completed") selected.add(trigger);
-  // Recover missed deliveries and reruns even when no batch is waiting.
+  // Keep the latest completed source of each kind and the triggering run.
+  // Only an audited tree can authorize reuse. Include every completed source
+  // for those trees, regardless of age, and recheck all live sources in authorize.
   for (const kind of ["main", "batch", "full"]) {
     const completed = runs.filter(r => source(r) === kind && r.status === "completed")
       .sort((a, b) => timestamp(b.updated_at) - timestamp(a.updated_at));
     if (completed.length) selected.add(completed[0]);
-    for (const run of completed) if (now - timestamp(run.updated_at) < 6 * HOUR) selected.add(run);
   }
   const trees = new Set(Array.from(selected, r => r.head_commit.tree_id));
+  // A subsequent batch can finish while the landed main job waits for a runner.
+  for (const run of runs) {
+    if (source(run) === "main" && run.status === "in_progress") trees.add(run.head_commit.tree_id);
+  }
   for (const run of runs) if (trees.has(run.head_commit.tree_id) && run.status === "completed") selected.add(run);
   return [...selected];
 }
@@ -279,7 +289,7 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
     return live;
   });
   const trigger = event === "workflow_run" ? await settleCompletion(get, runs, upstream, pause) : null;
-  const queue = await stage("source selection", () => selectRuns(runs, trigger, now));
+  const queue = await stage("source selection", () => selectRuns(runs, trigger));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
   // Share the immutable run stamps and the same API snapshot. Keep the existing Mac
@@ -439,12 +449,16 @@ async function main(env) {
   const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   requireProof(payload.repository?.id === REPO_ID && payload.repository.default_branch === "main");
   const api = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(120_000));
-  const audit = await reconcile(api.get, {
-    id: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT), sha: env.GITHUB_SHA,
-    event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run,
-  });
-  await stage("artifact write", () =>
-    writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" }));
+  try {
+    const audit = await reconcile(api.get, {
+      id: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT), sha: env.GITHUB_SHA,
+      event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run,
+    });
+    await stage("artifact write", () =>
+      writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" }));
+  } finally {
+    process.stdout.write(`Guard usage: ${JSON.stringify(api.metrics())}\n`);
+  }
 }
 
 module.exports = { githubReads, reconcile, authorize, readAudit, failureReason, AuditFailure };

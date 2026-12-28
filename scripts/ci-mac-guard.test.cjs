@@ -544,6 +544,17 @@ test("a missed rerun on page two supersedes the producer despite its old creatio
   assert.equal(await f.approve(), false);
 });
 
+test("an unsuccessful batch delivery cannot borrow the previous guard artifact", async () => {
+  for (const conclusion of ["skipped", "success"]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    const newer = { ...f.guard, id: 51, created_at: at("12:30:00"), updated_at: at("12:30:02"), conclusion };
+    f.routes[guards] = list([newer, f.guard]);
+    f.routes["actions/runs/51/artifacts?name=mac-audit-51-1&per_page=2"] = { total_count: 0, artifacts: [] };
+    assert.equal(await f.approve(), false);
+  }
+});
+
 test("the guard run expires at exactly one hour while its audit remains fresh", async () => {
   const f = fixture();
   f.publish(await f.produce());
@@ -628,6 +639,63 @@ function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
     ...run, id: 100 + i, created_at: created, updated_at: created,
   }));
 }
+
+test("a later unrelated batch does not displace proof for an active main tree", async () => {
+  const f = fixture();
+  const newer = { ...f.run, id: 81, head_sha: base, head_commit: { id: base, tree_id: base },
+    created_at: at("12:01:00"), updated_at: at("12:22:02") };
+  Object.assign(f.mainRun, { created_at: at("12:22:01"), updated_at: at("12:22:01") });
+  f.context.upstream = newer;
+  f.routes[ci] = list([f.mainRun, newer, f.run]);
+  f.routes["actions/runs/81/attempts/2/jobs?per_page=30"] = { total_count: 0, jobs: [] };
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => r.id), [81, f.run.id]);
+  f.publish(audit);
+  f.routes[ci] = list([f.mainRun, newer, f.run]);
+  assert.equal(await f.approve(), true);
+});
+
+test("six busy hours audit only relevant trees and still detect older conflicts", async () => {
+  const f = fixture();
+  // Three batches of eight per hour. Retries update one CI row in place,
+  // but each attempt and each main push can create another guard run.
+  const batches = 6 * 3, restarts = 25;
+  const prior = olderRuns(f.run, batches * 9, at("11:59:00")).map((run, i) => {
+    const sha = run.id.toString(16).padStart(40, "0");
+    const isBatch = i % 9 === 8;
+    return { ...run, head_branch: isBatch ? "merge-train/batch" : "main",
+      run_attempt: isBatch ? restarts + 1 : 1, head_sha: sha, head_commit: { id: sha, tree_id: sha } };
+  });
+  const older = [...olderRuns(f.guard, batches * (9 + restarts), at("11:59:00")),
+    ...olderRuns(f.guard, 2400).map(run => ({ ...run, id: run.id + 1000 }))];
+  f.routes[guards] = list([f.guard, ...older]);
+  f.routes[ci] = list([f.run, ...prior]);
+  f.routes[`actions/runs/${prior[0].id}/attempts/1/jobs?per_page=30`] = { total_count: 0, jobs: [] };
+  const get = f.api.get;
+  let reads = 0;
+  f.api.get = path => { reads++; return get(path); };
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => r.id), [f.run.id, prior[0].id]);
+  assert.equal(reads, 7);
+  f.publish(audit);
+  f.routes[ci] = list([f.mainRun, f.run, ...prior]);
+  reads = 0;
+  assert.equal(await f.approve(), true);
+  assert.ok(reads + 1 <= 120); // include the archive redirect
+  const oldest = older.at(-1);
+  oldest.run_attempt++;
+  oldest.updated_at = at("12:31:30");
+  assert.equal(await f.approve(), false, "an old producer rerun can overlap the newest guard");
+  oldest.updated_at = oldest.created_at;
+  const failure = prior.at(-1);
+  failure.head_commit.tree_id = tree;
+  failure.conclusion = "failure";
+  assert.equal(await f.approve(), false, "a missed same-tree source blocks live reuse");
+  f.routes[ci] = list([f.run, ...prior]);
+  f.routes[`actions/runs/${failure.id}/attempts/${failure.run_attempt}/jobs?per_page=30`] =
+    { total_count: 0, jobs: [] };
+  assert.equal((await f.produce()).records.find(r => r.id === failure.id).result, "fail");
+});
 
 for (const count of [999, 1000, 1001]) {
   test(`unfiltered guard history covers ${count} rows and checks the oldest producer`, async () => {
@@ -722,7 +790,7 @@ test("unbounded, shifted or reordered history cannot prove a complete snapshot",
   for (const problem of ["overflow", "duplicate", "order", "count", "short"]) {
     const f = fixture();
     f.publish(await f.produce());
-    const older = olderRuns(f.guard, problem === "overflow" ? 2400 : 100);
+    const older = olderRuns(f.guard, problem === "overflow" ? 4800 : 100);
     f.routes[guards] = list([f.guard, ...older]);
     const get = f.api.get;
     let reads = 0;
@@ -737,7 +805,7 @@ test("unbounded, shifted or reordered history cannot prove a complete snapshot",
       return result;
     };
     assert.equal(await f.approve(), false, problem);
-    assert.equal(reads, problem === "overflow" ? 24 : 2);
+    assert.equal(reads, problem === "overflow" ? 48 : 2);
   }
 });
 

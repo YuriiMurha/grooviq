@@ -249,6 +249,24 @@ test("the guard's push-only history covers all non-PR CI triggers", () => {
   assert.deepEqual(triggers.push, { branches: ["main", "merge-train/batch"] });
 });
 
+test("only successful batch completions produce an audit, while main and canary failures remain visible", () => {
+  const expression = readWorkflow("ci-mac-guard.yml").jobs.reconcile.if;
+  for (const [workflow_id, event, head_branch, conclusion, expected] of [
+    [419584594, "push", "merge-train/batch", "success", true],
+    [419584594, "push", "merge-train/batch", "failure", false],
+    [419584594, "push", "merge-train/batch", "cancelled", false],
+    [419584594, "push", "main", "failure", true],
+    [419584594, "push", "main", "cancelled", true],
+    [440145410, "schedule", "main", "failure", true],
+    [440145410, "workflow_dispatch", "main", "failure", true],
+  ]) {
+    const workflow_run = { workflow_id, event, head_branch, conclusion, head_repository: { id: repo } };
+    const github = { repository_id: String(repo), ref: "refs/heads/main", event_name: "workflow_run",
+      event: { workflow_run } };
+    assert.equal(evaluate(expression, { github, fromJSON: JSON.parse, contains: (a, x) => a.includes(x) }), expected);
+  }
+});
+
 test("push and PR check names are literal, including the path-skipped Rust jobs", () => {
   const workflow = readWorkflow();
   const trainJobs = ["changes", "rust-macos", "rust-windows", "ui", "e2e"];
@@ -599,11 +617,13 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   const prefix = windows ? "Windows Rust shadow: " : "Mac Rust shadow: ";
   const decision = result.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(decision, result.stderr);
-  const { receiptReads, receiptMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  const { receiptReads, receiptMs, guardReads, guardMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  assert.ok(Number.isInteger(guardReads) && guardReads >= 0 && guardReads <= 120);
+  assert.ok(Number.isInteger(guardMs) && guardMs >= 0);
   assert.ok(Number.isInteger(receiptReads) && receiptReads >= 0);
   assert.ok(Number.isInteger(receiptMs) && receiptMs >= 0);
   return {
-    status: result.status, decision: report, receiptReads,
+    status: result.status, decision: report, receiptReads, guardReads,
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -614,6 +634,7 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   assert.equal(result.status, 0);
   assert.deepEqual(result.decision, receipt(2, 32, 1));
   assert.equal(result.receiptReads, 15);
+  assert.ok(result.guardReads > 0);
   assert.equal(result.output, "reuse=1\n");
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
