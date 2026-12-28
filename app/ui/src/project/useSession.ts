@@ -1,4 +1,4 @@
-import { runHistoryLane, type HistoryResult } from "./globalHistory";
+import { runHistoryLane, type HistoryLaneAdapter, type HistoryResult } from "./globalHistory";
 import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/patterns";
 import { samplerTrim, type TrimAction } from "../api/samplerTrim";
 import { PatternRevisionChain, ProjectCommandQueue, registerSettlement } from "./pending";
@@ -131,7 +131,7 @@ export function useSession(onError: (message: string) => void) {
   }, [adopt]);
 
   const history = useCallback(async (at: ProjectStamp, command: () => Promise<HistoryResult>,
-    still: () => boolean, invalidate: (stamp: HistoryPatternStamp) => void): Promise<HistoryResult> => {
+    still: () => boolean, invalidate: (stamp: HistoryPatternStamp) => void, publishArrangement: HistoryLaneAdapter["publishArrangement"]): Promise<HistoryResult> => {
     const captured = { ...at };
     unanswered.current++;
     try {
@@ -139,7 +139,7 @@ export function useSession(onError: (message: string) => void) {
         enqueueMutation,
         current: () => still() && !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
           latest.current.view?.generation === captured.generation,
-        readView: projectView, readPatterns: patternList, adopt, invalidate,
+        readView: projectView, readPatterns: patternList, adopt, invalidate, publishArrangement,
       });
     } finally { unanswered.current--; }
   }, [enqueueMutation, adopt]);

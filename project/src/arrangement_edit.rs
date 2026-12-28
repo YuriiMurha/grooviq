@@ -794,10 +794,23 @@ pub struct ArrangementStamp {
     pub revision: u64,
 }
 
+/// One verified change in insertion order. The caller reads the resulting row
+/// from the same locked session before releasing the acknowledgement.
+#[derive(Clone, Copy, Debug)]
+pub struct ClipRowChange {
+    pub base: ArrangementStamp,
+    pub index: usize,
+    pub previous_id: Option<u32>,
+    pub replacement_id: Option<u32>,
+    pub previous_total: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArrangementAck {
     pub state: ArrangementStamp,
+    #[serde(skip)]
+    pub clip_change: Option<ClipRowChange>,
     pub created_ids: Vec<u32>,
     pub changed: bool,
 }
@@ -817,6 +830,8 @@ pub enum HistoryEffect {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryAck {
+    #[serde(skip)]
+    pub clip_change: Option<ClipRowChange>,
     pub effect: HistoryEffect,
     pub state: ArrangementStamp,
 }

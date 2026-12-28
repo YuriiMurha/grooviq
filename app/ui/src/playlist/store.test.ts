@@ -4,6 +4,7 @@ import type { ArrangementOperation, ArrangementPage, ArrangementReply, Arrangeme
 import type { ProjectView } from "../api/project";
 import type { PatternsView } from "../api/patterns";
 import { beginProjectTransition, ProjectCommandQueue, registerSettlement, settleProjectEdits } from "../project/pending";
+import { dispatchGlobalHistory, runHistoryLane } from "../project/globalHistory";
 import { PlaylistController, readArrangement, type PlaylistAdapter, type PlaylistState } from "./store";
 
 const origin = { generation: 2, replacements: 4 };
@@ -79,6 +80,7 @@ function rig(separateTasks = false) {
     effects.push("native-edit"); snapshot = { ...snapshot, revision: 10 };
     return { status: "applied", generation: 2, revision: 10, request: null, createdIds: [20], changed: true, reload: false, message: null, warnings: [] };
   };
+  let relink: PlaylistAdapter["relinkAudio"] = async () => { throw new Error("Unexpected relink"); };
   let audioImport: PlaylistAdapter["importAudio"] = async () => { throw new Error("Unexpected import"); };
   let cancelAudio: PlaylistAdapter["cancelAudio"] = async () => { throw new Error("Unexpected cancel"); };
   let read = async (): Promise<ArrangementPage> => { effects.push("read-arrangement"); return snapshot; };
@@ -99,7 +101,7 @@ function rig(separateTasks = false) {
     seek: (stamp, tick) => seekNative(stamp, tick),
     readPage: () => deliver(read()), edit: (stamp, ops) => deliver(invoke(ops, stamp)),
     selectPattern: (base, pattern) => select(base, pattern),
-    importAudio: (stamp, input, ticket) => audioImport(stamp, input, ticket), relinkAudio: async () => { throw new Error("Unexpected relink"); },
+    importAudio: (stamp, input, ticket) => audioImport(stamp, input, ticket), relinkAudio: (...args) => relink(...args),
     cancelAudio: (ticket: number) => cancelAudio(ticket),
     readProject: async () => { effects.push("read-project"); if (separateTasks) await nextTask(); return project(); },
     publishProject: (view, at) => { if (!current || at.generation !== projectOrigin.generation) return false; publications.push(view); effects.push("publish-project"); return true; },
@@ -108,7 +110,8 @@ function rig(separateTasks = false) {
   const adapter = { ...baseAdapter, readPatterns: () => deliver(bank()) };
   const controller = new PlaylistController(adapter);
   cleanups.push(registerSettlement(() => queue.flush()), registerSettlement(controller.settle));
-  return { controller, effects, views, publications, audioImport: (fn: typeof audioImport) => { audioImport = fn; }, readQueue: (fn: typeof readQueue) => { readQueue = fn; }, seekNative: (fn: typeof seekNative) => { seekNative = fn; }, current: (v: boolean) => { current = v; }, blocked: (v: boolean) => { blocked = v; },
+  return { controller, queue, effects, views, publications, audioImport: (fn: typeof audioImport) => { audioImport = fn; }, readQueue: (fn: typeof readQueue) => { readQueue = fn; }, seekNative: (fn: typeof seekNative) => { seekNative = fn; }, current: (v: boolean) => { current = v; }, blocked: (v: boolean) => { blocked = v; },
+    relink: (fn: typeof relink) => { relink = fn; },
     cancelAudio: (fn: typeof cancelAudio) => { cancelAudio = fn; },
     seekBlocked: (v: boolean) => { seekBlocked = v; },
     invoke: (fn: typeof invoke) => { invoke = fn; }, read: (fn: typeof read) => { read = fn; },
@@ -142,16 +145,6 @@ describe("automatic Playlist observation after separately delivered replies", ()
     expect(r.reads()).toBe(2);
   });
 
-  it.each(["Undo", "Redo", "pattern edit"])("observes a fresh project view after %s", async kind => {
-    const r = await publishedEdit();
-    r.replaceSnapshot({ ...page(0, 1, [12]), revision: 11 });
-    const view = kind === "pattern edit" ? { ...r.view, patternRevision: 3 } :
-      { ...r.view, projectCanRedo: kind === "Undo", projectCanUndo: kind === "Redo" };
-    await r.controller.projectViewChanged(view);
-    expect(r.controller.state.snapshot?.revision).toBe(11);
-    expect(r.reads()).toBe(2);
-  });
-
   it("forgets an unobserved adoption when an equal but different view arrives first", async () => {
     const r = await publishedEdit();
     await r.controller.projectViewChanged({ ...r.view });
@@ -160,7 +153,7 @@ describe("automatic Playlist observation after separately delivered replies", ()
     expect(r.reads()).toBe(3);
   });
 
-  it("retires the publication across replacement even if the old view arrives late", async () => {
+  it("rereads the new project when the old view arrives late", async () => {
     const r = await publishedEdit();
     r.replaceProject({ ...page(0, 1, [14]), generation: 3, revision: 0 });
     await r.controller.projectViewChanged(r.view);
@@ -592,6 +585,22 @@ describe("playlist audio admission and publication", () => {
     expect(r.controller.state).toMatchObject({ cancelledMedia: null, message, requiresRefresh: false });
   });
 
+  it("invalidates waveform bytes when Undo rereads an earlier relink", async () => {
+    const r = rig();
+    await r.controller.reload();
+    r.relink(async () => {
+      r.replaceSnapshot({ ...page(), revision: 10 });
+      return { ...applied, createdIds: [] };
+    });
+    expect((await r.controller.relinkAudio(page(), 20, "/qa/other.wav")).status).toBe("applied");
+    expect(r.controller.state.waveformVersions.get(20)).toBe(1);
+    r.replaceSnapshot({ ...page(), revision: 11 });
+    await r.controller.publishHistory(origin, { generation: 2, revision: 10 }, {
+      status: "applied", generation: 2, revision: 11, effect: { kind: "arrangement" },
+    }, () => true);
+    expect(r.controller.state.waveformVersions.get(20)).toBe(2);
+  });
+
   it("allows retrying cancellation after the live cancel command rejects", async () => {
     const r = rig();
     const decode = deferred<ArrangementReply>();
@@ -770,5 +779,224 @@ describe("playlist audio admission and publication", () => {
     expect(await first).toEqual({ status: "stale" });
     expect(r.controller.state.snapshot).toBeNull();
     expect(r.effects).not.toContain("publish-project");
+  });
+});
+
+describe("authoritative pattern clip publications", () => {
+  const at = { generation: 2, revision: 9 };
+  const initial = page(0, 3, [12, 13, 14]);
+  const prior = initial.clips[1];
+  const moved = { ...prior, startTick: 9600 };
+  const move = { kind: "move", clip: prior.id, track: 11, startTick: moved.startTick } as const;
+  const view = { generation: 2, pattern: { id: 8, steps: 4 }, channels: [], patternRevision: 1, notesRevision: 1 } as unknown as ProjectView;
+  const patch = { baseGeneration: 2, baseRevision: 9, previousTotal: 3, total: 3,
+    rows: [{ index: 1, previousId: 13 as number | null, replacement: moved as typeof moved | null }],
+    view, warnings: [], pendingRequests: [], songError: null };
+  const applied = { ...at, revision: 10, status: "applied", changed: true, request: null, createdIds: [],
+    message: null, warnings: [], reload: false, patch } satisfies ArrangementReply;
+  async function ready() {
+    const r = rig(true);
+    r.replaceSnapshot(initial);
+    await r.controller.reload();
+    r.effects.length = 0;
+    r.sources(async () => { throw new Error("unexpected pattern list"); });
+    return r;
+  }
+
+  it.each(["move", "resize", "createClip", "deleteClip"] as const)("publishes %s with zero follow-up reads", async kind => {
+    const r = await ready();
+    const before = r.controller.state.snapshot!;
+    const content = { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 480 } as const;
+    const created = { ...prior, content, id: 40 };
+    const resized = { ...prior, content };
+    const op: ArrangementOperation = kind === "move" ? move : kind === "resize" ? { kind, clip: 13, startTick: prior.startTick, content }
+      : kind === "createClip" ? { kind, name: created.name, track: 11, startTick: created.startTick, muted: false, content }
+        : { kind, clip: 13 };
+    const rows = kind === "createClip" ? [{ index: 3, previousId: null, replacement: created }]
+      : [{ index: 1, previousId: 13, replacement: kind === "deleteClip" ? null : kind === "resize" ? resized : moved }];
+    const expected = kind === "createClip" ? [...initial.clips, created] : kind === "deleteClip" ? [initial.clips[0], initial.clips[2]]
+      : [initial.clips[0], kind === "move" ? moved : resized, initial.clips[2]];
+    r.invoke(async () => ({ ...applied, createdIds: kind === "createClip" ? [40] : [], patch: { ...patch, total: expected.length, rows } }));
+    expect((await r.controller.mutate(at, [op])).status).toBe("applied");
+    expect(r.publications).toHaveLength(1);
+    await r.controller.projectViewChanged(r.publications[0]);
+    expect(r.controller.state.snapshot).toMatchObject({ revision: 10, total: expected.length, clips: expected });
+    expect(r.controller.state.snapshot!.clips[0]).toBe(before.clips[0]);
+    expect(before.clips).toEqual(initial.clips);
+    expect(r.effects.filter(e => e.startsWith("read-"))).toEqual([]);
+  });
+
+  const sharedFaults = ["missing", "gap", "old base", "generation", "wrong project", "count", "wrong row",
+    "unknown source", "multiple", "index out of range", "duplicate insertion", "changed ID", "unknown track", "wrong total"];
+  for (const history of [false, true]) {
+    const faults = [...sharedFaults, ...(history ? ["wrong effect"] : ["other edit", "non-tail create", "resize offset", "resize length"])];
+    it.each(faults)(`rereads all state instead of applying a ${history ? "history" : "command"} patch with %s`, async fault => {
+      const r = await ready();
+      const canonical = { ...page(0, 2, [17, 18]), revision: 12 };
+      r.replaceSnapshot(canonical);
+      r.sources(async () => ({ generation: 2, arrangementRevision: 12, patterns: [
+        { id: 7, name: "Clip source", revision: 1, steps: 16 }, { id: 8, name: "Other", revision: 1, steps: 4 }] }));
+      const reply = structuredClone(applied);
+      let operation: ArrangementOperation = move;
+      const row = reply.patch.rows[0];
+      const ids: number[] = [];
+      switch (fault) {
+        case "gap": reply.revision++; break;
+        case "old base": reply.patch.baseRevision--; break;
+        case "generation": reply.patch.baseGeneration++; break;
+        case "wrong project": reply.patch.view.generation++; break;
+        case "count": reply.patch.previousTotal++; break;
+        case "wrong total": reply.patch.total++; break;
+        case "wrong row": row.index = 0; break;
+        case "unknown source": row.replacement!.content = { type: "pattern", pattern: 999, offsetTick: 0, lengthTicks: 240 }; break;
+        case "multiple": reply.patch.rows.push(row); break;
+        case "other edit": row.replacement!.startTick++; break;
+        case "changed ID": row.replacement!.id = 40; break;
+        case "unknown track":
+          row.replacement!.track = 999;
+          operation = { ...move, track: 999 };
+          break;
+        case "index out of range":
+        case "duplicate insertion":
+        case "non-tail create": {
+          const content = { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 480 } as const;
+          const created = { ...prior, content, id: fault === "duplicate insertion" ? 12 : 40 };
+          row.index = fault === "index out of range" ? 4 : fault === "non-tail create" ? 1 : 3;
+          row.previousId = null;
+          row.replacement = created;
+          reply.patch.total = 4;
+          ids.push(created.id);
+          operation = { kind: "createClip", track: 11, name: created.name, startTick: created.startTick, muted: false, content };
+          break;
+        }
+        case "resize offset":
+        case "resize length": {
+          const content = { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 480 } as const;
+          row.replacement = { ...prior, content: { ...content, offsetTick: fault === "resize offset" ? 1 : 0,
+            lengthTicks: fault === "resize length" ? 960 : 480 } };
+          operation = { kind: "resize", clip: prior.id, startTick: prior.startTick, content };
+          break;
+        }
+      }
+      const resultPatch = fault === "missing" ? undefined : reply.patch;
+      if (history) {
+        expect(await r.controller.publishHistory(origin, at, {
+          status: "applied", generation: 2, revision: reply.revision, patch: resultPatch,
+          effect: fault === "wrong effect" ? { kind: "notes", pattern: 7 } : { kind: "arrangement" },
+        }, () => true)).toBe(true);
+      } else {
+        r.invoke(async () => ({ ...reply, createdIds: ids, patch: resultPatch }));
+        expect((await r.controller.mutate(at, [operation])).status).toBe("applied");
+      }
+      expect(r.effects.filter(e => e.startsWith("read-"))).toEqual(["read-arrangement", "read-project"]);
+      expect(r.controller.state.snapshot).toMatchObject(canonical);
+      expect(r.views.some(v => v.snapshot?.revision === 10)).toBe(false);
+    });
+  }
+
+  it("reuses the stamped view only until another project observation supersedes it", async () => {
+    const r = await ready();
+    expect(r.controller.historyStamp(view)).toBeNull();
+    r.invoke(async () => applied);
+    await r.controller.mutate(at, [move]);
+    const published = r.publications[0];
+    await r.controller.projectViewChanged(published);
+    expect(r.controller.historyStamp(published)).toEqual({ generation: 2, revision: 10 });
+    expect(r.controller.historyStamp({ ...published })).toBeNull();
+    r.controller.retire();
+    expect(r.controller.historyStamp(published)).toBeNull();
+  });
+
+  it.each(["missed", "duplicate", "reordered", "absent"])("recovers %s history from the complete native state", async fault => {
+    const r = await ready();
+    r.invoke(async () => applied);
+    await r.controller.mutate(at, [move]);
+    const canonical = { ...page(0, 2, [17, 18]), revision: 13 };
+    r.replaceSnapshot(canonical);
+    r.sources(async () => ({ generation: 2, arrangementRevision: 13, patterns: [
+      { id: 7, name: "Clip source", revision: 1, steps: 16 }, { id: 8, name: "Other", revision: 1, steps: 4 }] }));
+    const revision = fault === "missed" ? 13 : fault === "duplicate" ? 10 : fault === "reordered" ? 9 : 11;
+    const baseRevision = revision - 1;
+    const ok = await r.controller.publishHistory(origin, { generation: 2, revision: baseRevision }, {
+      status: "applied", effect: { kind: "arrangement" }, generation: 2, revision,
+      patch: fault === "absent" ? undefined : { ...patch, baseRevision },
+    }, () => true);
+    expect(ok).toBe(true);
+    expect(r.controller.state.snapshot).toMatchObject(canonical);
+    expect(r.effects.filter(e => e.startsWith("read-"))).toEqual(["read-arrangement", "read-project"]);
+    expect(r.publications).toHaveLength(2);
+    expect(r.views.filter(v => v.snapshot?.revision === 13).every(v => v.snapshot?.clips[0].id === 17)).toBe(true);
+  });
+
+  it("rereads instead of deleting the wrong row on an otherwise current history reply", async () => {
+    const r = await ready();
+    const canonical = { ...page(0, 2, [12, 13]), revision: 10 };
+    r.replaceSnapshot(canonical);
+    r.sources(async () => ({ generation: 2, arrangementRevision: 10, patterns: [
+      { id: 7, name: "Clip source", revision: 1, steps: 16 }, { id: 8, name: "Other", revision: 1, steps: 4 }] }));
+    await r.controller.publishHistory(origin, at, {
+      status: "applied", effect: { kind: "arrangement" }, generation: 2, revision: 10,
+      patch: { ...patch, total: 2, rows: [{ index: 1, previousId: 14, replacement: null }] },
+    }, () => true);
+    expect(r.controller.state.snapshot).toMatchObject(canonical);
+    expect(r.effects.filter(e => e.startsWith("read-"))).toEqual(["read-arrangement", "read-project"]);
+  });
+
+  it("never adopts a delayed history observation across project replacement", async () => {
+    const r = await ready();
+    const held = deferred<ArrangementPage>();
+    r.read(() => held.promise);
+    const result = r.controller.publishHistory(origin, at, {
+      status: "applied", effect: { kind: "arrangement" }, generation: 2, revision: 10,
+    }, () => true);
+    expect(r.controller.state.busy).toBe(true);
+    r.replaceProject({ ...page(), generation: 3, revision: 0 });
+    held.resolve({ ...initial, revision: 10 });
+    expect(await result).toBe(false);
+    expect(r.publications).toHaveLength(0);
+    expect(r.controller.state.snapshot).toBeNull();
+  });
+
+  it("blocks further edits and Save if the history fallback cannot observe the result", async () => {
+    const r = await ready();
+    await expect(r.controller.publishHistory(origin, at, {
+      status: "applied", effect: { kind: "arrangement" }, generation: 2, revision: 10,
+    }, () => true)).rejects.toThrow("unexpected pattern list");
+    expect(r.controller.state.requiresRefresh).toBe(true);
+    expect(await r.controller.settle()).toBe(false);
+    expect((await r.controller.mutate(at, [move])).status).toBe("blocked");
+    expect(r.publications).toHaveLength(0);
+  });
+
+  it("uses the settled history stamp for Undo and Redo with no reads after admission", async () => {
+    const r = await ready();
+    const order: string[] = [];
+    for (const redo of [false, true]) {
+      const base = redo ? 10 : 9;
+      const row = { index: 1, previousId: redo ? null : 13, replacement: redo ? prior : null };
+      const result = await dispatchGlobalHistory(origin, redo, {
+        isCurrent: () => true, blocked: () => false,
+        settle: async () => { await nextTask(); order.push("settled"); return true; },
+        ordered: command => runHistoryLane(origin, command, {
+          enqueueMutation: fn => r.queue.enqueue(fn, true), current: () => true,
+          publishArrangement: r.controller.publishHistory,
+          readView: async () => { throw new Error("unexpected project read"); },
+          readPatterns: async () => { throw new Error("unexpected pattern read"); },
+          adopt: () => { throw new Error("duplicate adoption"); }, invalidate: () => { throw new Error("note history"); },
+        }),
+        stamp: () => { order.push("stamp"); return { ...at, revision: base }; },
+        invoke: async (_, undo) => {
+          order.push(undo ? "undo" : "redo");
+          return { ...at, revision: base + 1, status: "applied", effect: { kind: "arrangement" },
+            patch: { ...patch, baseRevision: base, previousTotal: redo ? 2 : 3, total: redo ? 3 : 2, rows: [row] } };
+        },
+      });
+      expect(result.status).toBe("applied");
+      await r.controller.projectViewChanged(r.publications.at(-1)!);
+      expect(r.controller.state.snapshot?.clips.map(c => c.id)).toEqual(redo ? [12, 13, 14] : [12, 14]);
+    }
+    expect(order).toEqual(["settled", "stamp", "undo", "settled", "stamp", "redo"]);
+    expect(r.publications).toHaveLength(2);
+    expect(r.effects.filter(e => e.startsWith("read-"))).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { arrangementHistory, arrangementView } from "./api/arrangement";
+import { arrangementHistory } from "./api/arrangement";
 import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
@@ -132,7 +132,7 @@ export function App() {
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
-  const { invalidateWaveforms } = playlist;
+  const { historyStamp, publishHistory } = playlist;
   const resetRulerLive = useCallback(() => {
     rulerPosition.current = null;
     rulerLive.current = { appliedSeekId: 0n };
@@ -231,23 +231,21 @@ export function App() {
       settle: settleProjectEdits,
       ordered: async (command) => {
         const result = await withRollHistoryBarrier(
-          (still) => session.history(origin, command, still, invalidateRollHistory), current,
+          (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
           (reply) => reply.status === "applied",
         );
         if (result.status === "completed") return result.value;
         if (result.error) throw result.error;
         return { status: result.reason === "blocked" ? "blocked" : "stale" };
       },
-      stamp: arrangementView,
+      stamp: historyStamp,
       invoke: arrangementHistory,
-      // Native view adoption + synchronous roll invalidation happen in session.history.
-      refresh: async effect => { if (effect.kind === "arrangement") invalidateWaveforms(); },
     }).then((reply) => {
       if (!current()) return;
       if (reply.status === "refused") toast(reply.message, true);
       else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
     }, (error: unknown) => { if (current()) toast(errorText(error), true); });
-  }, [session, toast, invalidateWaveforms]);
+  }, [session, toast, historyStamp, publishHistory]);
   useEffect(() => trackDrags(window), []);
   const menuHistoryAction = useRef(stepHistory);
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
