@@ -230,6 +230,11 @@ impl AudioProcessor {
         self.profile = previous;
     }
 
+    /// The output must leave fault silence intact, including for live previews.
+    pub(crate) fn faulted(&self) -> bool {
+        self.faulted
+    }
+
     /// Fills `out`, interleaved with `channels` channels, of any length. Channels 0 and 1 get
     /// left and right (a single channel gets their average); further channels and a trailing
     /// partial frame get silence. Real-time safe.
