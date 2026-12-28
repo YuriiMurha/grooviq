@@ -90,29 +90,38 @@ test("a held press below an inspected clip stays on its track when the Playlist 
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
-  await choosePickerOption(app, "Selected playlist clip", "Break · Track 1 · 3840 ticks");
-  await expect(playlist.getByRole("group", { name: "Audio clip inspector" })).toBeVisible();
-  await app.evaluate(async () => { await document.fonts.ready; });
-  await playlist.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
-  expect(await playlist.evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
-  // Expose the first empty lane below Break at the same time as the inspector.
-  const tracks = playlist.locator(".playlist-scroll");
-  await tracks.evaluate(el => { el.scrollTop = 45; });
-  await expect.poll(async () => {
-    const [viewport, grid] = await Promise.all([tracks.boundingBox(), canvas.boundingBox()]);
-    return viewport && grid && Math.abs(grid.y - viewport.y);
-  }).toBeLessThan(1);
-  const start = await canvas.boundingBox();
-  if (!start) throw new Error("Missing Playlist canvas");
-  await app.mouse.move(start.x + 240, start.y + 40);
-  await app.mouse.down();
-  await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  const held = await canvas.boundingBox();
-  await app.mouse.up();
-  expect(held?.y).toBe(start.y);
+  const pressBelowBreak = async (x: number) => {
+    await choosePickerOption(app, "Selected playlist clip", "Break · Track 1 · 3840 ticks");
+    await expect(playlist.getByRole("group", { name: "Audio clip inspector" })).toBeVisible();
+    await app.evaluate(async () => { await document.fonts.ready; });
+    await playlist.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
+    expect(await playlist.evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
+    // Expose the first empty lane below Break at the same time as the inspector.
+    const tracks = playlist.locator(".playlist-scroll");
+    await tracks.evaluate(el => { el.scrollTop = 45; });
+    await expect.poll(async () => {
+      const [viewport, grid] = await Promise.all([tracks.boundingBox(), canvas.boundingBox()]);
+      return viewport && grid && Math.abs(grid.y - viewport.y);
+    }).toBeLessThan(1);
+    const start = await canvas.boundingBox();
+    if (!start) throw new Error("Missing Playlist canvas");
+    await app.mouse.move(start.x + x, start.y + 40);
+    await app.mouse.down();
+    await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const held = await canvas.boundingBox();
+    await app.mouse.up();
+    expect(held?.y).toBe(start.y);
+  };
+  await pressBelowBreak(240);
   await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
   await expect.poll(() => mock.eval(`m => {
     const { tracks, clips } = m.state.project.arrangement;
     return tracks.length === 2 && clips.length === 4 && clips[3].track === tracks[1].id;
   }`)).toBe(true);
+
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await playlist.getByRole("button", { name: "Select", exact: true }).click();
+  // To the left of the new clip, the Select tool starts a marquee.
+  await pressBelowBreak(96);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });

@@ -133,9 +133,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const inspectedAutomation = inspected?.content.type === "automation" ? { ...inspected, content: inspected.content } : null;
   const automationCurve = useAutomationCurve(snapshot, inspectedAutomation?.id ?? null, inspectedAutomation?.content.pointCount ?? null);
   const cursorTarget = cursorClip ? clipSummaries.get(cursorClip.id) : undefined;
-  const cursorAutomation = cursorTarget?.content.type === "automation" && cursorTarget.id !== selected ? cursorTarget : null;
+  const cursorAutomation = cursorTarget?.content.type === "automation" && cursorTarget.id !== inspectorId ? cursorTarget : null;
   const cursorCurve = useAutomationCurve(snapshot, cursorAutomation?.id ?? null,
     cursorAutomation?.content.type === "automation" ? cursorAutomation.content.pointCount : null);
+  // Selection may change while another pointer still holds the previous inspector.
+  const pointsFor = (id: number, fromCursor = false) => id === inspectorId ? automationCurve.points
+    : fromCursor && id === cursorAutomation?.id ? cursorCurve.points : undefined;
   const selectedPattern = selectedClip?.content.type === "pattern" ? selectedClip : null;
   const sourceId = selectedClip?.content.type === "automation" ? selectedClip.content.sourceId : undefined;
   const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
@@ -326,7 +329,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     const moved = input.kind !== "move" && input.kind !== "copy" && input.kind !== "place";
     active.current = { gesture, start, clickId, moved, pointerId: input.pointerId, stamp: { ...input.stamp }, kind: input.kind };
     try { element.setPointerCapture(input.pointerId); } catch { cancel(); return; }
-    setHeldInspector({ generation: input.stamp.generation, id: selected });
+    setHeldInspector({ generation: input.stamp.generation, id: inspectorId });
     if (gesture instanceof ClipGroupGesture) setCapturedMembers(gesture.memberIds);
     else { showClipPreview(gesture); setPreviewIndex(index); }
   };
@@ -433,14 +436,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
         const input: ClipGroupInput = { ...timing, kind };
         begin(new ClipGroupGesture(input, members), input, index, start, id);
       } else {
-        const gesture = editClip(timing, kind, hit.clip, clip, automationCurve.points);
+        const gesture = editClip(timing, kind, hit.clip, clip, pointsFor(id));
         if (gesture) begin(gesture, { ...timing, kind }, index, start, id);
       }
       return;
     }
     setSelected(null);
     if (tool === "select") {
-      setHeldInspector({ generation: snapshot.generation, id: selected });
+      setHeldInspector({ generation: snapshot.generation, id: inspectorId });
       marquee.current = { pointerId: event.pointerId, start: point, clientStart: { x: event.clientX, y: event.clientY }, moved: false,
         stamp: { generation: snapshot.generation, revision: snapshot.revision }, replacements: projectGeneration() };
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { cancel(); }
@@ -652,7 +655,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       if (cursorTarget && cursorClip) {
         const timing = { pointerId: 0, stamp: snapshot, replacements: projectGeneration(), originTick: drawCell.tick,
           originTrack: drawCell.trackIndex, quantum, tracks: snapshot.tracks };
-        const points = cursorTarget.id === selected ? automationCurve.points : cursorCurve.points;
+        const points = pointsFor(cursorTarget.id, true);
         const gesture = editClip(timing, "resizeEnd", cursorClip, cursorTarget, points);
         gesture?.update(drawCell.tick + (pressed === "ArrowLeft" ? -quantum : quantum), drawCell.trackIndex);
         const batch = gesture?.take({ ...timing, replacements: projectGeneration() });
@@ -781,7 +784,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     snapshot?.tracks[drawCell.trackIndex]?.name ?? `New track ${drawCell.trackIndex + 1}`,
     `bar ${Math.floor(drawCell.tick / barTicks) + 1}, snap ${Math.floor((drawCell.tick % barTicks) / quantum) + 1}`,
     cursorClip ? `${cursorClip.name}, ${cursorClip.kind} clip` : "empty",
-    cursorClip?.kind === "automation" && !(cursorClip.id === selected ? automationCurve.points : cursorCurve.points) ? "Automation points unavailable for resizing" : null,
+    cursorClip?.kind === "automation" && !pointsFor(cursorClip.id, true) ? "Automation points unavailable for resizing" : null,
   ].filter(Boolean).join(". ") : "";
   let status = `${snapshot?.total ?? 0} clips`;
   if (state.media === "import") status = "Importing audio…";
