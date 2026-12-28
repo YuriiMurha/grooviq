@@ -1,9 +1,12 @@
 //! Notes as the UI gets them (the binary wire format) and note edits by id.
 
+#[path = "common/history.rs"]
+mod shared_history;
 use grooviq_engine::{Controller, EngineConfig, engine};
 use grooviq_project::notes::{NewNote, NotesEdit, encode_notes};
 use grooviq_project::session::{Edit, Session, SessionError};
 use grooviq_project::{Loaded, Note, Pattern, SampleFiles, decode_samples};
+use shared_history::step;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -482,9 +485,9 @@ fn ten_thousand_notes_edit() -> Duration {
             })
             .collect();
         assert_eq!(notes(&session), expected);
-        assert!(session.undo_notes(Instant::now()).unwrap().is_some());
+        assert!(step(&mut session, true, Instant::now()).unwrap().is_some());
         assert_eq!(notes(&session), before);
-        assert!(session.redo_notes(Instant::now()).unwrap().is_some());
+        assert!(step(&mut session, false, Instant::now()).unwrap().is_some());
         assert_eq!(notes(&session), expected);
         took
     })
@@ -604,7 +607,7 @@ fn late_step_edits_and_history_from_the_previous_project_change_nothing() {
     let mut e = edit(&session);
     e.add = vec![new_note(ch, 480, 50), new_note(ch, 960, 52)];
     session.edit_notes(e, Instant::now()).unwrap();
-    session.undo_notes(Instant::now()).unwrap();
+    step(&mut session, true, Instant::now()).unwrap();
     let mut e = edit(&session);
     e.add = vec![new_note(ch, 1440, 55)];
     session.edit_notes(e, Instant::now()).unwrap();
@@ -636,13 +639,17 @@ fn late_step_edits_and_history_from_the_previous_project_change_nothing() {
         assert_eq!(notes(&session), before, "{edit:?}");
     }
     for undo in [true, false] {
-        let ack = session
-            .step_history_in(a, undo, Instant::now())
-            .unwrap()
-            .expect("an ack that asks for a reload");
-        assert!(ack.reload);
-        assert_eq!(ack.revision, revision);
-        assert_eq!(ack.view, view, "undo {undo} changed B");
+        let refusal = session
+            .step_project_history(
+                a,
+                session.arrangement_version().revision,
+                undo,
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(refusal.reload);
+        assert_eq!(session.notes_revision(), revision);
+        assert_eq!(session.view(), view, "undo {undo} changed B");
         assert_eq!(notes(&session), before);
     }
 
@@ -652,11 +659,8 @@ fn late_step_edits_and_history_from_the_previous_project_change_nothing() {
         .apply_in(b_gen, Edit::SetSwing { swing: 0.5 }, Instant::now())
         .unwrap();
     assert_eq!(got.pattern.swing, 0.5);
-    let ack = session
-        .step_history_in(b_gen, true, Instant::now())
-        .unwrap()
-        .unwrap();
-    assert_ne!(ack.revision, revision);
+    step(&mut session, true, Instant::now()).unwrap().unwrap();
+    assert_ne!(session.notes_revision(), revision);
 }
 
 #[test]

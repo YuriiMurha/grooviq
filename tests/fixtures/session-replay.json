@@ -5536,24 +5536,18 @@
     {
       "args": {
         "generation": 0,
-        "stamp": {
-          "generation": 0,
-          "patternId": 0,
-          "revision": 6
-        }
+        "revision": 7,
+        "undo": true
       },
-      "command": "notes_undo"
+      "command": "arrangement_history"
     },
     {
       "args": {
         "generation": 0,
-        "stamp": {
-          "generation": 0,
-          "patternId": 0,
-          "revision": 7
-        }
+        "revision": 8,
+        "undo": false
       },
-      "command": "notes_redo"
+      "command": "arrangement_history"
     },
     {
       "args": {
@@ -5598,13 +5592,10 @@
     {
       "args": {
         "generation": 0,
-        "stamp": {
-          "generation": 0,
-          "patternId": 0,
-          "revision": 6
-        }
+        "revision": 7,
+        "undo": true
       },
-      "command": "notes_undo"
+      "command": "arrangement_history"
     },
     {
       "args": {

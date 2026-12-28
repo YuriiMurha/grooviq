@@ -255,21 +255,22 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
             .find(|p| p.id == r.other)
             .unwrap()
             .clone();
-    let selected = r.s.pattern_stamp();
+    let at = r.s.arrangement_version();
     let before = r.state();
-    let wrong = grooviq_project::session::PatternStamp {
-        pattern_id: r.other,
-        revision: original_b.revision,
-        ..selected
-    };
-    assert!(r.s.history_stamped(wrong, true, Instant::now()).is_err());
+    assert!(
+        r.s.step_project_history(at.generation, at.revision + 1, true, Instant::now())
+            .is_err()
+    );
     assert_eq!(r.state(), before);
     let ack =
-        r.s.history_stamped(selected, true, Instant::now())
-            .unwrap()
+        r.s.step_project_history(at.generation, at.revision, true, Instant::now())
             .unwrap();
     r.drain();
-    assert_eq!(ack.view.pattern.id, 0);
+    assert!(matches!(
+        ack.effect,
+        grooviq_project::arrangement_edit::HistoryEffect::Notes { pattern: 0 }
+    ));
+    assert_eq!(r.s.view().pattern.id, 0);
     assert!(
         r.s.project()
             .patterns
@@ -287,10 +288,13 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
             .unwrap(),
         &original_b
     );
-    let stamp = r.s.pattern_stamp();
-    r.s.history_stamped(stamp, false, Instant::now())
-        .unwrap()
-        .unwrap();
+    r.s.step_project_history(
+        ack.state.generation,
+        ack.state.revision,
+        false,
+        Instant::now(),
+    )
+    .unwrap();
     r.drain();
     let restored_a =
         r.s.project()
@@ -339,7 +343,15 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
         ..r.s.pattern_stamp()
     };
     let before = r.state();
-    assert!(r.s.history_stamped(stale, true, Instant::now()).is_err());
+    assert!(
+        r.s.step_project_history(
+            stale.generation,
+            r.s.arrangement_version().revision,
+            true,
+            Instant::now()
+        )
+        .is_err()
+    );
     assert_eq!(r.state(), before);
 }
 

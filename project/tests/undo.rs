@@ -2,13 +2,18 @@
 //! runs offline: its processor is driven by hand where a test needs to see what reached it.
 //! Nothing is played.
 
+#[path = "common/history.rs"]
+mod shared_history;
 use grooviq_engine::{AudioProcessor, Command, Controller, EngineConfig, RecordEvent, engine};
 use grooviq_project::arrangement_edit::ArrangementEdit;
-use grooviq_project::notes::{NewNote, NotesAck, NotesEdit};
-use grooviq_project::session::{Edit, Recorded, RecordingStopReason, Session, SessionError};
+use grooviq_project::notes::{NewNote, NotesEdit};
+use grooviq_project::session::{
+    Edit, ProjectView, Recorded, RecordingStopReason, Session, SessionError,
+};
 use grooviq_project::{
     Loaded, MAX_NOTES_PER_PATTERN, Note, Project, compile_pattern, decode_samples,
 };
+use shared_history::step;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -76,18 +81,18 @@ fn notes(session: &Session) -> Vec<Note> {
     notes
 }
 
-fn undo(session: &mut Session) -> NotesAck {
-    session
-        .undo_notes(Instant::now())
+fn undo(session: &mut Session) -> ProjectView {
+    step(session, true, Instant::now())
         .unwrap()
-        .expect("something to undo")
+        .expect("something to undo");
+    session.view()
 }
 
-fn redo(session: &mut Session) -> NotesAck {
-    session
-        .redo_notes(Instant::now())
+fn redo(session: &mut Session) -> ProjectView {
+    step(session, false, Instant::now())
         .unwrap()
-        .expect("something to redo")
+        .expect("something to redo");
+    session.view()
 }
 
 /// A session with one synth channel holding three notes, saved (clean), with nothing to undo.
@@ -135,11 +140,9 @@ fn undo_restores_deleted_notes_with_their_ids() {
     let revision = session.view().notes_revision;
     let ack = undo(&mut session);
     assert_eq!(notes(&session), before, "the same notes, with the same ids");
-    assert!(ack.reload, "the UI fetches the notes again");
-    assert_eq!(ack.revision, revision + 1);
-    assert_eq!(ack.view.notes_revision, ack.revision);
-    assert!(ack.view.dirty);
-    assert!(!ack.view.can_undo && ack.view.can_redo);
+    assert_eq!(ack.notes_revision, revision + 1);
+    assert!(ack.dirty);
+    assert!(!ack.can_undo && ack.can_redo);
 
     // Redo deletes them again; undo brings back the same ids once more.
     redo(&mut session);
@@ -188,14 +191,14 @@ fn undo_removes_added_notes_and_restores_the_pattern_length() {
 
     let ack = undo(&mut session);
     assert_eq!(notes(&session), before);
-    assert_eq!(ack.view.pattern.steps, 16);
+    assert_eq!(ack.pattern.steps, 16);
 
     // Redo puts back the same notes under the same ids, and the length.
     let ack = redo(&mut session);
     let ids: Vec<u32> = notes(&session).iter().map(|n| n.id).collect();
     assert!(added.iter().all(|id| ids.contains(id)), "{ids:?}");
     assert_eq!(notes(&session).len(), 5);
-    assert_eq!(ack.view.pattern.steps, 32);
+    assert_eq!(ack.pattern.steps, 32);
 
     // Ids are never reused: a note added after an undone add gets a fresh id.
     undo(&mut session);
@@ -207,16 +210,17 @@ fn undo_removes_added_notes_and_restores_the_pattern_length() {
 }
 
 #[test]
-fn a_length_set_by_hand_is_kept_by_undo() {
+fn a_manual_resize_undoes_before_the_note_that_grew_the_pattern() {
     let (mut session, _, _, ch, _) = three_notes();
     add_notes(&mut session, vec![melodic(ch, 4_000, 72)]);
     assert_eq!(session.view().pattern.steps, 32);
     session
         .apply(Edit::SetPatternLength { steps: 64 }, Instant::now())
         .unwrap();
-    // The length is not a note change: undo takes the note away and leaves the length alone.
-    undo(&mut session);
-    assert_eq!(session.view().pattern.steps, 64);
+    assert_eq!(undo(&mut session).pattern.steps, 32);
+    assert_eq!(undo(&mut session).pattern.steps, 16);
+    assert_eq!(redo(&mut session).pattern.steps, 32);
+    assert_eq!(redo(&mut session).pattern.steps, 64);
 }
 
 /// Starts the transport for a take; the session reads the engine's barrier from it.
@@ -319,8 +323,8 @@ fn step_edits_undo_one_by_one() {
     assert_eq!(cells(&session)[0], Some(0.8));
     undo(&mut session);
     assert_eq!(cells(&session), empty);
-    assert_eq!(session.undo_notes(Instant::now()).unwrap(), None);
-    // Mix, tempo, swing and length are not note changes: they leave nothing to undo.
+    assert!(!session.view().can_undo);
+    // Tempo and swing do not add note changes.
     session.apply(Edit::SetSwing { swing: 0.5 }, now).unwrap();
     session.apply(Edit::SetTempo { bpm: 99.0 }, now).unwrap();
     assert!(!session.view().can_undo);
@@ -329,7 +333,7 @@ fn step_edits_undo_one_by_one() {
         redo(&mut session);
     }
     assert_eq!(cells(&session), last);
-    assert_eq!(session.redo_notes(Instant::now()).unwrap(), None);
+    assert!(step(&mut session, false, Instant::now()).unwrap().is_none());
 }
 
 #[test]
@@ -341,7 +345,7 @@ fn a_new_edit_clears_redo() {
     add_notes(&mut session, vec![melodic(ch, 0, 71)]);
     let view = session.view();
     assert!(view.can_undo && !view.can_redo);
-    assert_eq!(session.redo_notes(Instant::now()).unwrap(), None);
+    assert!(step(&mut session, false, Instant::now()).unwrap().is_none());
     // An edit that changes nothing (an unknown id) is no note change: redo stays.
     undo(&mut session);
     edit_notes(&mut session, Vec::new(), Vec::new(), vec![9_999]);
@@ -357,14 +361,14 @@ fn history_is_capped_at_200() {
         add_notes(&mut session, vec![melodic(ch, 0, (i % 128) as u8)]);
     }
     let mut undone = 0;
-    while session.undo_notes(Instant::now()).unwrap().is_some() {
+    while step(&mut session, true, Instant::now()).unwrap().is_some() {
         undone += 1;
     }
     assert_eq!(undone, 200);
     // The oldest five stay: they dropped out of the history.
     assert_eq!(notes(&session).len(), 5);
     let mut redone = 0;
-    while session.redo_notes(Instant::now()).unwrap().is_some() {
+    while step(&mut session, false, Instant::now()).unwrap().is_some() {
         redone += 1;
     }
     assert_eq!(redone, 200);
@@ -386,7 +390,7 @@ fn opening_a_project_or_starting_new_clears_the_history() {
         .open(Path::new("/p/other.grooviq"), loaded, decoded)
         .unwrap();
     assert!(!session.view().can_undo);
-    assert_eq!(session.undo_notes(Instant::now()).unwrap(), None);
+    assert!(step(&mut session, true, Instant::now()).unwrap().is_none());
 
     // New, with something to redo too.
     let (mut session, _, _, ch, _) = three_notes();
@@ -458,10 +462,7 @@ fn a_refused_undo_keeps_its_place() {
         .is_ok()
     {}
     let revision = session.view().notes_revision;
-    assert!(matches!(
-        session.undo_notes(Instant::now()),
-        Err(SessionError::Engine(_))
-    ));
+    assert!(step(&mut session, true, Instant::now()).is_err());
     assert_eq!(notes(&session), after);
     assert_eq!(session.view().notes_revision, revision);
     assert!(session.view().can_undo && !session.view().can_redo);
@@ -505,7 +506,7 @@ fn keys(session: &Session) -> Vec<u8> {
 /// Undoes until nothing is left, counting the steps.
 fn undo_all(session: &mut Session) -> usize {
     let mut steps = 0;
-    while session.undo_notes(Instant::now()).unwrap().is_some() {
+    while step(session, true, Instant::now()).unwrap().is_some() {
         steps += 1;
     }
     steps
@@ -525,7 +526,7 @@ fn a_take_over_several_polls_undoes_in_one_step() {
 
     let ack = undo(&mut session);
     assert_eq!(notes(&session), before, "the whole take goes in one step");
-    assert_eq!(ack.view.pattern.steps, 16);
+    assert_eq!(ack.pattern.steps, 16);
     assert!(!session.view().can_undo);
     redo(&mut session);
     assert_eq!(notes(&session), recorded, "and comes back with its ids");
@@ -730,6 +731,8 @@ fn removing_a_channel_mid_take_starts_afresh() {
     undo(&mut session);
     assert_eq!(keys(&session), vec![60, 62, 64, 70]);
     undo(&mut session);
+    assert!(session.project().channels.iter().any(|c| c.id == other));
+    undo(&mut session);
     assert_eq!(keys(&session), vec![60, 62, 64]);
 }
 
@@ -800,12 +803,9 @@ fn a_take_that_grew_the_pattern_undoes_to_its_starting_length() {
 
     let ack = undo(&mut session);
     assert_eq!(notes(&session), before);
-    assert_eq!(
-        ack.view.pattern.steps, 16,
-        "the length the take started from"
-    );
+    assert_eq!(ack.pattern.steps, 16, "the length the take started from");
     let ack = redo(&mut session);
-    assert_eq!(ack.view.pattern.steps, 32);
+    assert_eq!(ack.pattern.steps, 32);
 }
 
 /// Plays `key` for a few blocks without collecting.
@@ -934,7 +934,7 @@ fn a_take_cut_by_the_note_cap_under_a_busy_queue_is_one_step() {
 }
 
 #[test]
-fn a_length_set_by_hand_mid_take_keeps_the_take_whole() {
+fn a_length_set_by_hand_mid_take_starts_a_new_recording_step() {
     let (mut session, controller, mut processor, ch, before) = three_notes();
     session.set_recording(true).unwrap();
     start_take(&mut session, &controller, &mut processor);
@@ -945,12 +945,74 @@ fn a_length_set_by_hand_mid_take_keeps_the_take_whole() {
     record_chord(&mut session, &controller, &mut processor, ch, &[71]).unwrap();
     let recorded = notes(&session);
 
-    let ack = undo(&mut session);
-    assert_eq!(notes(&session), before, "the whole take");
-    assert_eq!(ack.view.pattern.steps, 64, "the length set by hand stays");
-    let ack = redo(&mut session);
+    assert_eq!(undo(&mut session).pattern.steps, 64);
+    assert!(keys(&session).contains(&70) && !keys(&session).contains(&71));
+    assert_eq!(undo(&mut session).pattern.steps, 16);
+    undo(&mut session);
+    assert_eq!(notes(&session), before);
+    for _ in 0..3 {
+        redo(&mut session);
+    }
     assert_eq!(notes(&session), recorded);
-    assert_eq!(ack.view.pattern.steps, 64);
+    assert_eq!(session.view().pattern.steps, 64);
+}
+
+#[test]
+fn late_growth_after_a_manual_resize_never_resurrects_the_resize() {
+    let (mut s, c, mut p, ch, before) = three_notes();
+    s.set_recording(true).unwrap();
+    start_take(&mut s, &c, &mut p);
+    inject(&mut s, ch, 11, 70, 1);
+    s.apply(Edit::SetPatternLength { steps: 32 }, Instant::now())
+        .unwrap();
+    inject(&mut s, ch, 11, 71, 48);
+    let last = state(&s);
+    for steps in [32, 16, 16] {
+        assert_eq!(undo(&mut s).pattern.steps, steps);
+    }
+    assert_eq!(notes(&s), before);
+    for steps in [16, 32, 48] {
+        assert_eq!(redo(&mut s).pattern.steps, steps);
+    }
+    assert_eq!(state(&s), last);
+}
+
+#[test]
+fn growth_after_switching_away_from_an_empty_history_redoes_to_the_full_length() {
+    use grooviq_project::pattern_edit::PatternEdit;
+    let (mut s, _, _, ch, _) = three_notes();
+    let now = Instant::now();
+    s.edit_patterns(
+        s.generation(),
+        s.view().pattern_revision,
+        PatternEdit::Create { name: "B".into() },
+        now,
+    )
+    .unwrap();
+    let b = s.project().patterns[1].id;
+    let select = |s: &mut Session, pattern| {
+        s.edit_patterns(
+            s.generation(),
+            s.view().pattern_revision,
+            PatternEdit::Select { pattern },
+            now,
+        )
+        .unwrap();
+    };
+    select(&mut s, 0);
+    add_notes(&mut s, vec![melodic(ch, 0, 75)]);
+    undo(&mut s);
+    s.apply(Edit::SetPatternLength { steps: 32 }, now).unwrap();
+    select(&mut s, b);
+    select(&mut s, 0);
+    add_notes(&mut s, vec![melodic(ch, 8000, 76)]);
+    let last = state(&s);
+    assert_eq!(last.1, 48);
+    assert_eq!(undo(&mut s).pattern.steps, 32);
+    assert_eq!(undo(&mut s).pattern.steps, 16);
+    assert_eq!(redo(&mut s).pattern.steps, 32);
+    assert_eq!(redo(&mut s).pattern.steps, 48);
+    assert_eq!(state(&s), last);
 }
 
 /// Fills the engine's recording queue (without a poll) with one-tick notes of key 20 on
@@ -1258,7 +1320,7 @@ fn three_takes_round_trip_byte_for_byte() {
 }
 
 #[test]
-fn a_length_set_by_hand_between_takes_stays_through_undo_and_redo() {
+fn a_length_set_by_hand_between_takes_round_trips_in_order() {
     let (mut s, c, mut p, ch, before) = three_notes();
     s.set_recording(true).unwrap();
     start_take(&mut s, &c, &mut p);
@@ -1269,20 +1331,20 @@ fn a_length_set_by_hand_between_takes_stays_through_undo_and_redo() {
     inject(&mut s, ch, 103, 72, 80);
     inject(&mut s, ch, 101, 73, 96);
     let mut states = vec![state(&s)];
-    for _ in 0..3 {
+    for _ in 0..5 {
         undo(&mut s);
         states.push(state(&s));
     }
     assert_eq!(notes(&s), before);
-    assert_eq!(s.view().pattern.steps, 64, "the length set by hand");
-    for i in (0..3).rev() {
+    assert_eq!(s.view().pattern.steps, 16, "the initial length");
+    for i in (0..5).rev() {
         redo(&mut s);
         assert_eq!(state(&s), states[i], "redo to state {i}");
     }
 }
 
 #[test]
-fn a_shorter_length_set_by_hand_after_a_take_stays() {
+fn shortening_after_a_take_round_trips_without_losing_unplayed_notes() {
     let (mut s, controller, mut processor, ch, before) = three_notes();
     s.set_recording(true).unwrap();
     start_take(&mut s, &controller, &mut processor);
@@ -1293,14 +1355,16 @@ fn a_shorter_length_set_by_hand_after_a_take_stays() {
     render(&mut processor, 2);
     collect(&mut s, &controller).revision.unwrap();
     let after = notes(&s);
+    let grown = s.view().pattern.steps;
     s.apply(Edit::SetPatternLength { steps: 1 }, Instant::now())
         .unwrap();
-    undo(&mut s);
-    assert_eq!(notes(&s), before);
-    assert_eq!(s.view().pattern.steps, 1);
-    redo(&mut s);
+    assert_eq!(undo(&mut s).pattern.steps, grown);
     assert_eq!(notes(&s), after);
-    assert_eq!(s.view().pattern.steps, 1);
+    assert_eq!(undo(&mut s).pattern.steps, 16);
+    assert_eq!(notes(&s), before);
+    assert_eq!(redo(&mut s).pattern.steps, grown);
+    assert_eq!(redo(&mut s).pattern.steps, 1);
+    assert_eq!(notes(&s), after);
     // Notes past the end stay stored and unplayed.
     assert!(
         compile_pattern(s.project(), &s.project().patterns[0])
@@ -1415,7 +1479,7 @@ fn a_generated_sequence_keeps_the_undo_invariants() {
         let mut take = 1u32;
         let mut now = 0u64;
         let mut held: Vec<(u32, u8, u64)> = Vec::new();
-        let mut set_by_hand: Option<u32> = None;
+
         for op in 0..160 {
             now += 1 + rng.below(500);
             let event =
@@ -1454,17 +1518,16 @@ fn a_generated_sequence_keeps_the_undo_invariants() {
                     let steps = 1 + rng.below(64) as u32;
                     s.apply(Edit::SetPatternLength { steps }, Instant::now())
                         .unwrap();
-                    set_by_hand = Some(steps);
                 }
                 7 => {
                     let at = rng.below(12_000) as u32;
                     add_notes(&mut s, vec![melodic(ch, at, 100 + rng.below(20) as u8)]);
                 }
                 8 => {
-                    let _ = s.undo_notes(Instant::now()).unwrap();
+                    let _ = step(&mut s, true, Instant::now()).unwrap();
                 }
                 _ => {
-                    let _ = s.redo_notes(Instant::now()).unwrap();
+                    let _ = step(&mut s, false, Instant::now()).unwrap();
                 }
             }
             tick(&c, &mut p);
@@ -1483,14 +1546,14 @@ fn a_generated_sequence_keeps_the_undo_invariants() {
             }
             let redos = s.view().can_redo;
             let mut undone = 0;
-            while s.undo_notes(Instant::now()).unwrap().is_some() {
+            while step(&mut s, true, Instant::now()).unwrap().is_some() {
                 tick(&c, &mut p);
                 undone += 1;
             }
             assert_eq!(notes(&s), before, "seed {seed} op {op}: all undone");
             assert_eq!(
                 s.view().pattern.steps,
-                set_by_hand.unwrap_or(16),
+                16,
                 "seed {seed} op {op}: the length from before the history"
             );
             for _ in 0..undone {
@@ -1521,13 +1584,13 @@ fn the_live_fixtures_length_case_matches() {
         .unwrap();
     add_notes(&mut s, vec![note(12_000)]);
     lengths.push(s.view().pattern.steps);
-    for _ in 0..3 {
-        lengths.push(undo(&mut s).view.pattern.steps);
+    for _ in 0..4 {
+        lengths.push(undo(&mut s).pattern.steps);
     }
-    for _ in 0..3 {
-        lengths.push(redo(&mut s).view.pattern.steps);
+    for _ in 0..4 {
+        lengths.push(redo(&mut s).pattern.steps);
     }
-    assert_eq!(lengths, vec![32, 48, 64, 40, 40, 40, 40, 40, 64]);
+    assert_eq!(lengths, vec![32, 48, 64, 40, 48, 32, 16, 32, 48, 40, 64]);
 }
 
 #[test]
@@ -1567,8 +1630,9 @@ fn an_identical_update_that_grows_the_pattern_round_trips() {
     assert!(notes(&s).iter().any(|n| n.key == 75));
     redo(&mut s);
     assert_eq!(state(&s), grown);
-    // Undoing everything: the length set by hand.
+    // Undo the growth, manual resize and original note.
     undo(&mut s);
+    assert_eq!(undo(&mut s).pattern.steps, 32);
     undo(&mut s);
     assert_eq!(s.view().pattern.steps, 16);
     assert!(!s.view().can_undo);
@@ -1608,11 +1672,13 @@ fn growth_keeps_the_bar_of_its_time_through_signature_changes() {
     s.apply(Edit::SetTimeSignature { beats: 5, unit: 8 }, Instant::now())
         .unwrap();
     inject(&mut s, ch, 201, 72, 25); // grows nothing now; 30 steps in 5/8
+    assert_eq!(undo(&mut s).time_signature.beats, 3);
     undo(&mut s);
     assert_eq!(s.view().pattern.steps, 30);
     redo(&mut s);
     assert_eq!(s.view().pattern.steps, 36);
     undo(&mut s);
+    assert_eq!(undo(&mut s).time_signature.beats, 4);
     undo(&mut s);
     assert_eq!(s.view().pattern.steps, 16);
 }
@@ -1634,7 +1700,7 @@ fn a_length_set_by_hand_to_the_length_it_has_does_not_dirty() {
 }
 
 #[test]
-fn a_hundred_thousand_lengths_set_by_hand_keep_the_log_small() {
+fn a_hundred_thousand_manual_resizes_share_the_step_budget() {
     let (mut s, c, mut p, ch, _) = three_notes();
     add_notes(&mut s, vec![melodic(ch, 5_000, 75)]);
     for i in 0..100_000u32 {
@@ -1647,30 +1713,24 @@ fn a_hundred_thousand_lengths_set_by_hand_keep_the_log_small() {
             tick(&c, &mut p);
         }
     }
-    assert!(
-        s.history_log_len() <= 2,
-        "the log holds {} entries for one step",
-        s.history_log_len()
-    );
-    // The last length set by hand is what undo leaves.
+    assert_eq!(s.retained_note_history(), (200, 0));
     let last = s.view().pattern.steps;
-    undo(&mut s);
-    assert_eq!(s.view().pattern.steps, last);
+    assert_eq!(undo(&mut s).pattern.steps, last - 1);
+    assert_eq!(redo(&mut s).pattern.steps, last);
 }
 
 #[test]
-fn undo_and_new_edit_cycles_keep_the_log_small() {
-    // Each new edit forgets the undone one (redo is cleared): its growth leaves the log, and
-    // the lengths set by hand before it fold into the start.
+fn undo_and_new_edit_cycles_release_the_abandoned_resize() {
     let (mut s, c, mut p, ch, before) = three_notes();
     for i in 0..1_000u32 {
         add_notes(&mut s, vec![melodic(ch, 5_000 + i % 100, 75)]);
         s.apply(Edit::SetPatternLength { steps: 16 }, Instant::now())
             .unwrap();
         undo(&mut s);
+        undo(&mut s);
         tick(&c, &mut p);
     }
-    assert!(s.history_log_len() <= 2, "{}", s.history_log_len());
+    assert_eq!(s.retained_note_history(), (2, 1));
     assert_eq!(notes(&s), before);
     assert_eq!(s.view().pattern.steps, 16);
 }
@@ -1688,8 +1748,9 @@ fn a_takes_growths_with_different_bars_stay_apart() {
         .unwrap();
     inject(&mut s, ch, 301, 71, 26);
     let mut lengths = vec![s.view().pattern.steps];
-    lengths.push(undo(&mut s).view.pattern.steps);
-    lengths.push(redo(&mut s).view.pattern.steps);
+    assert_eq!(undo(&mut s).time_signature.beats, 4);
+    lengths.push(undo(&mut s).pattern.steps);
+    lengths.push(redo(&mut s).pattern.steps);
     assert_eq!(lengths, vec![32, 16, 32]);
 }
 

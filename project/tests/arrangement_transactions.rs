@@ -1052,7 +1052,7 @@ fn undo_created_selected_pattern_preserves_legacy_target_and_monotonic_note_iden
     history(&mut s, true);
     history(&mut s, true);
     assert_eq!(s.project().current_pattern, 0);
-    assert!(s.undo_notes(Instant::now()).unwrap().is_none());
+    assert!(!s.view().can_undo);
     history(&mut s, false);
     history(&mut s, false);
     assert_eq!(s.project().current_pattern, 0);
@@ -1114,7 +1114,7 @@ fn oversized_recorded_take_is_retained_whole_until_history_budget_repair() {
     s.collect_recorded(&[], Instant::now());
     assert_eq!(s.history_usage().0, 1);
     assert_eq!(s.history_usage().1, 2);
-    s.undo_notes(Instant::now()).unwrap();
+    history(&mut s, true);
     assert_eq!(s.project().patterns[0].notes.len(), 1);
 }
 

@@ -2436,7 +2436,7 @@ fn removing_a_channel_drops_its_notes_and_bumps_the_revision() {
 }
 
 #[test]
-fn local_notes_undo_stops_at_removed_notes_but_keeps_independent_edits() {
+fn global_undo_restores_the_channel_before_replaying_its_notes() {
     let (mut session, _, _) = rig();
     let removed = add_synth(&mut session, "Pluck");
     let kept = add_synth(&mut session, "Init");
@@ -2450,18 +2450,20 @@ fn local_notes_undo_stops_at_removed_notes_but_keeps_independent_edits() {
     session
         .apply(Edit::RemoveChannel { channel: removed }, now)
         .unwrap();
-    session.undo_notes(now).unwrap().unwrap();
-    assert!(session.project().patterns[0].notes.is_empty());
-    let before = session.project().clone();
-    assert!(session.undo_notes(now).unwrap().is_none());
-    assert_eq!(session.project(), &before);
-
+    let at = session.arrangement_version();
+    session
+        .step_project_history(at.generation, at.revision, true, now)
+        .unwrap();
+    assert_eq!(session.project().patterns[0].notes.len(), 2);
     let at = session.arrangement_view();
     session
         .step_project_history(at.generation, at.revision, true, now)
         .unwrap();
     assert_eq!(session.project().patterns[0].notes, [removed_note]);
-    session.undo_notes(now).unwrap().unwrap();
+    let at = session.arrangement_version();
+    session
+        .step_project_history(at.generation, at.revision, true, now)
+        .unwrap();
     assert!(session.project().patterns[0].notes.is_empty());
 }
 
