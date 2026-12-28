@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgo, formatClock } from "./ago";
+import { formatAgo, formatClock, localTime } from "./ago";
 
 describe("formatAgo", () => {
   it("rounds down into s, min and h", () => {
@@ -15,8 +15,12 @@ describe("formatAgo", () => {
 });
 
 describe("formatClock", () => {
-  it("is the local time as HH:MM", () => {
+  it("uses the local clock with consistent units across autosave and log timestamps", () => {
     const d = new Date(2026, 10, 16, 9, 5);
-    expect(formatClock(d.getTime() / 1000)).toBe("09:05");
+    expect(localTime(d.getTime())).toBe(new Intl.DateTimeFormat(undefined, { timeStyle: "medium" }).format(d));
+    expect(localTime(d.getTime() + 1000)).not.toBe(localTime(d.getTime()));
+    expect(formatClock(d.getTime() / 1000)).toBe(new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium", timeStyle: "short",
+    }).format(d));
   });
 });

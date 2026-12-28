@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AutosaveStatus } from "../api/project";
 import { formatAgo, formatClock } from "./ago";
+import { autosaveProblem } from "./autosaveHealth";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { modalIsOpen } from "./shortcuts";
 
 interface Props {
   dirty: boolean;
@@ -9,12 +13,17 @@ interface Props {
   cleanSince: number;
   /** Unix seconds of the last autosave. */
   autosavedAt: number | null;
+  backup: AutosaveStatus;
+  onSaveAs: () => void;
 }
 
-/** "Unsaved changes", "Not saved yet" or "Saved 12 s ago". It ticks on its own so the toolbar
- * does not re-render every second. */
-export function SaveState({ dirty, untitled, cleanSince, autosavedAt }: Props) {
+/** Only the elapsed reading needs a clock. A backup warning stays separate from manual saves. */
+export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, onSaveAs }: Props) {
   const [now, setNow] = useState(() => Date.now());
+  const [details, setDetails] = useState(false);
+  const line = useRef<HTMLSpanElement>(null);
+  const restoreProjectFocus = useRef(false);
+  const problem = autosaveProblem(backup, dirty);
   const timed = !dirty && !untitled;
 
   useEffect(() => {
@@ -25,17 +34,49 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt }: Props) {
     return () => clearInterval(id);
   }, [timed, cleanSince]);
 
+  // If a retry removes the trigger, leave keyboard focus on the project menu.
+  useLayoutEffect(() => {
+    if (problem || details) return;
+    if (restoreProjectFocus.current && document.activeElement === document.body) {
+      line.current?.parentElement?.querySelector<HTMLButtonElement>(".project-name")?.focus();
+    }
+    restoreProjectFocus.current = false;
+  }, [details, problem]);
+
   const text = dirty
-    ? "Unsaved changes"
+    ? problem ? "Edited" : "Unsaved changes"
     : untitled
       ? "Not saved yet"
       : `Saved ${formatAgo((now - cleanSince) / 1000)}`;
+  const label = backup.disabled ? "Autosave off" : "Autosave failed";
+  const dismiss = () => setDetails(false);
+
   return (
-    <span
-      className={dirty ? "save-state dirty" : "save-state"}
-      title={autosavedAt === null ? undefined : `Autosaved at ${formatClock(autosavedAt)}`}
-    >
-      {text}
-    </span>
+    <>
+      <span ref={line} className={dirty ? "save-state dirty" : "save-state"}
+        title={autosavedAt === null ? undefined : `Last autosave: ${formatClock(autosavedAt)}`}>
+        {text}
+      </span>
+      {problem && (
+        <button className="btn autosave-warning" type="button" aria-haspopup="dialog"
+          onFocus={() => { restoreProjectFocus.current = true; }}
+          onBlur={() => { if (!modalIsOpen()) restoreProjectFocus.current = false; }}
+          data-hint={problem} onClick={(event) => { event.currentTarget.focus(); setDetails(true); }}>
+          <span aria-hidden="true">⚠︎</span> {label}
+        </button>
+      )}
+      {details && (
+        <ConfirmDialog
+          title={problem ? label : backup.failure ? "No unsaved changes" : "Autosave is working again"}
+          message={problem ? backup.disabled ?? `${problem} Grooviq tries again every minute.`
+            : backup.failure ? "The project has no unsaved changes." : "Your latest automatic backup succeeded."}
+          actions={[
+            ...(problem ? [{ label: "Save as…", hint: "Saves the project to another file.", primary: true, onSelect: () => { dismiss(); onSaveAs(); } }] : []),
+            { label: "Close", hint: "Returns to the project.", primary: !problem, onSelect: dismiss },
+          ]}
+          onDismiss={dismiss}
+        />
+      )}
+    </>
   );
 }

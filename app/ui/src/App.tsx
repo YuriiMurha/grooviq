@@ -14,9 +14,7 @@ import { settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  autosaveStatus,
   errorText,
-  onAutosaveFailed,
   projectView,
   transportPlay,
   transportStop,
@@ -52,6 +50,7 @@ import { SaveState } from "./project/SaveState";
 import { historyDragActive, invalidateRollHistory, withRollHistoryBarrier, trackDrags } from "./project/noteHistory";
 import { rollEditsUnsettled } from "./roll/commitQueue";
 import { isTypingTarget, modalIsOpen, shortcutFor } from "./project/shortcuts";
+import { useAutosaveHealth } from "./project/useAutosaveHealth";
 import { useProjectFlows } from "./project/useProjectFlows";
 import { useSession } from "./project/useSession";
 import { applyTheme, type ThemeApplication } from "./theme/apply";
@@ -347,31 +346,7 @@ export function App() {
     return () => { active = false; stop(); };
   }, [toast, refreshOutputs, meterHistory]);
 
-  // Autosave trouble the person must hear of. Listen first, then ask what already happened
-  // (a copy running without autosave, a failure before the listener was there); a failure told
-  // by both is shown once.
-  useEffect(() => {
-    let cancelled = false;
-    let lastEvent: string | null = null;
-    const listening = onAutosaveFailed((message) => {
-      lastEvent = message;
-      toast(message, true);
-    });
-    listening
-      .then(() => autosaveStatus())
-      .then(
-        (status) => {
-          if (cancelled) return;
-          if (status.disabled) toast(status.disabled, true);
-          if (status.failure && status.failure !== lastEvent) toast(status.failure, true);
-        },
-        () => {},
-      );
-    return () => {
-      cancelled = true;
-      listening.then((stop) => stop());
-    };
-  }, [toast]);
+  const backup = useAutosaveHealth(toast);
 
   // Capture each meter observation before latest is overwritten; the rest becomes state only
   // when it changes.
@@ -474,6 +449,8 @@ export function App() {
                 untitled={view.path === null}
                 cleanSince={session.cleanSince}
                 autosavedAt={flows.autosavedAt ?? view.autosavedAt}
+                backup={backup}
+                onSaveAs={() => perform("saveAs")}
               />
             </div>
           )}
