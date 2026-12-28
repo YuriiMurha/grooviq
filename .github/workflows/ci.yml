@@ -415,6 +415,7 @@ jobs:
         env:
           BROWSER_RUN: ${{ needs.changes.outputs.browser_run }}
         with:
+          retries: 3
           script: |
             const { verifyBrowserSource } = require('./scripts/ci-browser-source.cjs');
             const line = await verifyBrowserSource(context, github.rest, process.env.BROWSER_RUN);

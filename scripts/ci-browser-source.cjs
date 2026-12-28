@@ -25,7 +25,13 @@ async function browserPlan(context, rest) {
   try {
     const { data: ref } = await rest.git.getRef({ ...context.repo, ref: "heads/main" });
     if (ref?.ref !== context.ref || ref.object?.type !== "commit" || !sha(ref.object.sha)) return {};
-    if (ref.object.sha !== context.sha) return { e2e: "false" };
+    if (ref.object.sha !== context.sha) {
+      // A stale ref read can point behind this push while the landing propagates.
+      const { data } = await rest.repos.compareCommitsWithBasehead({
+        ...context.repo, basehead: `${context.sha}...${ref.object.sha}`, per_page: 1,
+      });
+      return data.status === "ahead" ? { e2e: "false" } : {};
+    }
     const commit = context.payload.head_commit;
     const { data } = await rest.actions.listWorkflowRuns({
       ...context.repo, workflow_id: "ci.yml", branch: BATCH, event: "push", status: "success", per_page: 10,

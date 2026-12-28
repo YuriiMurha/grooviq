@@ -247,22 +247,24 @@ test("main browser reuse keeps the aggregate and late selector failures return t
   const confirm = aggregate.steps.find(step => step.env?.BROWSER_RUN);
   const receipts = aggregate.steps.filter(step => ["download-receipts", "verify-receipts"].includes(step.id));
   assert.equal(receipts.length, 2);
-  for (const [result, e2e, browser_run, shards, gate, reuse] of [
-    ["success", "true", "123", false, true, true],
-    ["success", "false", "123", false, true, true], // A source always needs a real aggregate.
-    ["success", "true", "", true, true, false],
-    ["success", "false", "", false, false, false],
-    ["failure", "false", "123", true, true, false],
-    ["cancelled", "true", "123", true, true, false],
-  ]) {
-    const needs = { changes: { result, outputs: { e2e, browser_run } },
-      "e2e-browser": { result: shards ? "success" : "skipped" } };
-    const context = { needs, cancelled: () => false, always: () => true };
-    assert.equal(evaluate(jobs["e2e-browser"].if, context, true), shards);
-    assert.equal(evaluate(aggregate.if, context, true), gate);
-    if (!gate) continue;
-    assert.equal(Boolean(evaluate(confirm.if, context)), reuse);
-    for (const step of receipts) assert.equal(evaluate(step.if, context), !reuse);
+  for (const result of ["success", "failure", "cancelled"]) {
+    for (const e2e of ["true", "false"]) {
+      for (const browser_run of ["", "123"]) {
+        for (const browser of ["success", "skipped", "failure"]) {
+          const label = [result, e2e, browser_run, browser].join("/");
+          const needs = { changes: { result, outputs: { e2e, browser_run } }, "e2e-browser": { result: browser } };
+          const context = { needs, cancelled: () => false, always: () => true };
+          const shards = result !== "success" || (e2e === "true" && !browser_run);
+          const reuse = result === "success" && browser === "skipped" && Boolean(browser_run);
+          const gate = shards || reuse || browser !== "skipped";
+          assert.equal(evaluate(jobs["e2e-browser"].if, context, true), shards, label);
+          assert.equal(evaluate(aggregate.if, context, true), gate, label);
+          if (!gate) continue;
+          assert.equal(Boolean(evaluate(confirm.if, context)), reuse, label);
+          for (const step of receipts) assert.equal(evaluate(step.if, context), !reuse, label);
+        }
+      }
+    }
   }
 });
 
