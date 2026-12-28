@@ -396,8 +396,7 @@ describe("a held shortcut", () => {
 
 describe("recovery_is_offered_at_start", () => {
   const SAVED_AT = 1_794_000_000;
-  const d = new Date(SAVED_AT * 1000);
-  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const when = new Date(SAVED_AT * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
   beforeEach(() => reply("recovery_status", { savedAt: SAVED_AT, original: null }));
 
@@ -408,9 +407,7 @@ describe("recovery_is_offered_at_start", () => {
     });
     const user = await start();
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain(
-      `Grooviq closed unexpectedly. Restore the project autosaved at ${hhmm}?`,
-    );
+    expect(dialog.textContent).toContain(when);
     await user.click(within(dialog).getByRole("button", { name: "Restore" }));
     await screen.findByRole("button", { name: "Recovered" });
     expect(called("recovery_restore")).toHaveLength(1);

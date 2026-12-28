@@ -7,8 +7,12 @@ export function formatAgo(seconds: number): string {
   return `${Math.floor(s / 3600)} h ago`;
 }
 
-/** Local "HH:MM" of a unix time in seconds. */
+/** Local system clock for a timestamp in milliseconds. */
+export function localTime(atMs: number): string {
+  return new Date(atMs).toLocaleTimeString(undefined, { timeStyle: "short" });
+}
+
+/** Autosave timestamps are Unix seconds and may be from an earlier day. */
 export function formatClock(unixSeconds: number): string {
-  const d = new Date(unixSeconds * 1000);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return new Date(unixSeconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
