@@ -56,14 +56,22 @@ def pair_order(os_name, slot):
     return "AB" if (slot % 2 == 1) == (os_name == "macOS") else "BA"
 
 
-def test_command(variant):
+def profile_flags(variant):
     require(variant in ("A", "B"), f"Unexpected arm {variant}")
     if variant == "A":
-        return NEXT.copy()
-    return NEXT + [
+        return []
+    return [
         "--config", "profile.test.package.grooviq-project.opt-level=1",
         "--config", "profile.test.package.grooviq-engine.opt-level=1",
     ]
+
+
+def test_command(variant):
+    return NEXT + profile_flags(variant)
+
+
+def doc_command(variant):
+    return ["cargo", "test", "--workspace", "--all-features", "--doc"] + profile_flags(variant)
 
 
 def arm_provenance(pair, number):
@@ -246,6 +254,15 @@ def rlibs(package):
     return sorted([*(TARGET / "deps").glob(name), *(TARGET / "build" / package).glob(f"*/out/{name}")])
 
 
+def workspace_hashes():
+    result = {}
+    for package in ("grooviq-engine", "grooviq-project", "grooviq-dsp"):
+        libraries = rlibs(package)
+        require(len(libraries) == 1, f"Expected one test library for {package}")
+        result[package] = sha256(libraries[0])
+    return result
+
+
 def dependency_state(members, witness):
     outside = sorted(path for path, package in fingerprints().items() if package not in members)
     require(outside, "No warm dependency fingerprints")
@@ -326,7 +343,12 @@ def arm(evidence, pair, number):
     start = time.perf_counter()
     checked_run(directory, "fmt", FMT)
     clippy = checked_run(directory, "clippy", CLIPPY)
-    wall, lines, report, finished = test_run(directory, command)
+    wall, lines, report, _ = test_run(directory, command)
+    hashes = workspace_hashes()
+    docs = doc_command(variant)
+    status, doc_wall, _, finished = logged_run(directory, "doctests", docs)
+    require(status == 0, f"Doctests exited with {status}")
+    require(workspace_hashes() == hashes, "Doctests changed native test libraries")
     arm_wall = finished - start
 
     checked_dependencies(pair)
@@ -337,7 +359,9 @@ def arm(evidence, pair, number):
     checked_run(directory, "replays", [sys.executable, "-B", "scripts/verify_nextest_replays.py", str(report)])
     save(directory / "receipt.json", {
         "provenance": identity, "command": command, "suite": suite,
-        "wall_seconds": wall, "arm_wall_seconds": arm_wall,
+        "doctest_command": docs, "library_sha256": hashes,
+        "nextest_seconds": wall, "doctest_seconds": doc_wall,
+        "wall_seconds": wall + doc_wall, "arm_wall_seconds": arm_wall,
         "clippy_work": cargo_work(clippy, pair["members"]),
         "nextest_work": cargo_work(lines, pair["members"]),
         "replay_exit": load(directory / "replays.json")["exit"],
@@ -350,7 +374,11 @@ def verify_pair(pair, receipts):
         identity = arm_provenance(pair, number)
         require(receipt["provenance"] == identity, f"Incorrect artifact provenance for arm {number}")
         require(receipt["command"] == test_command(identity["variant"]), f"Unexpected Cargo flags in arm {number}")
+        require(receipt["doctest_command"] == doc_command(identity["variant"]), "Unexpected doctest flags")
     a, b = receipts
+    for package in ("grooviq-engine", "grooviq-project", "grooviq-dsp"):
+        same = a["library_sha256"][package] == b["library_sha256"][package]
+        require(same == (package == "grooviq-dsp"), f"Unexpected library hash comparison for {package}")
     for field in ("counts", "cases"):
         require(a["suite"][field] == b["suite"][field], f"Unequal Nextest {field} between arms")
     for field in ("clippy_work", "nextest_work"):
@@ -373,18 +401,18 @@ def compare(evidence, pair):
     timings = {}
     for receipt in receipts:
         variant = receipt["provenance"]["variant"]
-        timings[variant] = {key: receipt[key] for key in ("wall_seconds", "arm_wall_seconds")}
+        timings[variant] = {key: receipt[key] for key in ("nextest_seconds", "doctest_seconds", "wall_seconds")}
         timings[variant].update({key: receipt["suite"][key] for key in ("compile_seconds", "test_seconds")})
     delta = {key: timings["B"][key] - timings["A"][key] for key in timings["A"]}
     result = {"provenance": pair, "timings": timings, "B_minus_A_seconds": delta}
     save(evidence / "comparison.json", result)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         print(f"Pair {pair['slot']} on {pair['platform']} ({pair['order']})", file=summary)
-        print("| Arm | Compile (s) | Test (s) | Nextest wall (s) | Fmt + Clippy + Nextest (s) |", file=summary)
-        print("| --- | ---: | ---: | ---: | ---: |", file=summary)
+        print("| Arm | Compile (s) | Test (s) | Nextest wall (s) | Doctests (s) | Combined wall (s) |", file=summary)
+        print("| --- | ---: | ---: | ---: | ---: | ---: |", file=summary)
         for label, values in (*timings.items(), ("B minus A", delta)):
             print("| " + label + " | " + " | ".join(
-                f"{values[key]:.3f}" for key in ("compile_seconds", "test_seconds", "wall_seconds", "arm_wall_seconds")
+                f"{values[key]:.3f}" for key in ("compile_seconds", "test_seconds", "nextest_seconds", "doctest_seconds", "wall_seconds")
             ) + " |", file=summary)
 
 
