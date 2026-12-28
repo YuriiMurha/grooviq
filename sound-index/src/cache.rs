@@ -1,20 +1,11 @@
 use super::*;
 use std::io::{Read, Write};
 
-const VERSION: &[u8] = b"GQSI\x01";
+const VERSION: &[u8] = b"GQSI\x02";
 const HEADER: usize = VERSION.len() + 32 + 3 * 4 + 1;
 const DIGEST: usize = 32;
 // UTF-16 takes at most twice the encoded OS string length.
-const MAX_CACHE: usize = HEADER + MAX_SOUNDS * 2 + MAX_TEXT_BYTES * 2 + DIGEST;
-const LIMITS: [Limit; 6] = [
-    Limit::Visits,
-    Limit::Sounds,
-    Limit::Depth,
-    Limit::Name,
-    Limit::Path,
-    Limit::Memory,
-];
-
+const MAX_CACHE: usize = HEADER + MAX_SOUNDS * 22 + MAX_TEXT_BYTES * 2 + DIGEST;
 #[derive(Debug, Eq, PartialEq)]
 pub enum Source {
     Cache,
@@ -37,8 +28,10 @@ impl Index {
         Ok(storage.join(format!("{key}.gqsi")))
     }
 
-    /// Cache hits do not touch the selected disk. On a miss or damage, build
-    /// a replacement. The job owner saves only an accepted scan.
+    /// The host passes canonical private storage, outside selected folders.
+    /// A cache hit never probes the selected disk or refreshes the list. The
+    /// host starts a separate scan for that. Serialize loads, saves and forget
+    /// per folder, with saves in acceptance order.
     pub fn load_or_scan(
         &self,
         storage: &Path,
@@ -63,13 +56,18 @@ impl Index {
     fn read_cache(&self, storage: &Path, cancel: &Cancel) -> io::Result<Self> {
         let path = self.cache_path(storage)?;
         let parent = platform::root(storage)?;
+        self.clean_temps(storage, &path)?;
         let file = platform::child(&parent, path.file_name().ok_or_else(invalid)?, false)?;
         let meta = file.metadata()?;
         if meta.len() > MAX_CACHE as u64 {
             return Err(invalid());
         }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_CACHE as u64 + 1).read_to_end(&mut bytes)?;
+        let mut bytes = vec![0; meta.len() as usize];
+        let mut file = file;
+        file.read_exact(&mut bytes)?;
+        if file.read(&mut [0])? != 0 {
+            return Err(invalid());
+        }
         if bytes.len() < HEADER + DIGEST || bytes.len() > MAX_CACHE {
             return Err(invalid());
         }
@@ -87,29 +85,41 @@ impl Index {
         if count > MAX_SOUNDS || visited > MAX_VISITS || count > visited || unreadable > visited {
             return Err(invalid());
         }
-        let first_limit = match take(&mut data, 1)?[0] {
-            0 => None,
-            n => Some(*LIMITS.get(n as usize - 1).ok_or_else(invalid)?),
-        };
+        let limits = Limits(take(&mut data, 1)?[0]);
+        if limits.0 & !0x3f != 0 {
+            return Err(invalid());
+        }
         let mut index = Self::new(&self.root)?;
         index.progress = Progress {
             visited,
             unreadable,
-            first_limit,
+            limits,
             sounds: 0,
         };
         index.entries.reserve_exact(count);
         for _ in 0..count {
             cancel.check().map_err(|_| io::ErrorKind::Interrupted)?;
-            let length = u16::from_le_bytes(take(&mut data, 2)?.try_into().unwrap()) as usize;
-            if length > MAX_PATH_BYTES * 2 {
+            let id = SoundId(take(&mut data, 16)?.try_into().unwrap());
+            let categories = take(&mut data, 1)?[0];
+            let native = take(&mut data, 1)?[0];
+            let path = field(&mut data)?;
+            let relative = match native {
+                0 => PathBuf::from(std::str::from_utf8(path).map_err(|_| invalid())?),
+                1 => platform::decode(path)?,
+                _ => return Err(invalid()),
+            };
+            validate(&relative)?;
+            let key = std::str::from_utf8(field(&mut data)?).map_err(|_| invalid())?;
+            if key.len() > MAX_PATH_BYTES * 12 || categories & !31 != 0 {
                 return Err(invalid());
             }
-            let native = take(&mut data, length)?;
-            let relative = platform::decode(native)?;
-            validate(&relative)?;
             index
-                .insert(relative, index.id(native))
+                .insert(Entry {
+                    id,
+                    relative,
+                    key: key.to_owned(),
+                    categories,
+                })
                 .map_err(|_| invalid())?;
         }
         if !data.is_empty() {
@@ -118,9 +128,42 @@ impl Index {
         Ok(index)
     }
 
-    /// Write only from the native owner, once it accepted this snapshot.
+    /// The host passes canonical private storage and serializes saves per
+    /// folder in order of acceptance. A saved list changes only on a new scan.
     pub fn save(&self, storage: &Path) -> io::Result<()> {
         self.replace(storage, |file| file.write_all(&self.serialize()))
+    }
+
+    /// Forget one selected folder after its last writer has stopped. No
+    /// access to the selected disk is needed, even if it is disconnected.
+    pub fn forget(&self, storage: &Path) -> io::Result<()> {
+        let path = self.cache_path(storage)?;
+        let _parent = platform::root(storage)?;
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            other => other?,
+        }
+        self.clean_temps(storage, &path)
+    }
+
+    fn temp_prefix(path: &Path) -> String {
+        format!("{}.tmp-", path.file_name().unwrap().to_string_lossy())
+    }
+
+    fn clean_temps(&self, storage: &Path, path: &Path) -> io::Result<()> {
+        let prefix = Self::temp_prefix(path);
+        for entry in std::fs::read_dir(storage)?.take(MAX_VISITS) {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(prefix.as_bytes())
+                && entry.file_type()?.is_file()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     fn replace(
@@ -130,7 +173,9 @@ impl Index {
     ) -> io::Result<()> {
         let destination = self.cache_path(storage)?;
         let _parent = platform::root(storage)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(storage)?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix(&Self::temp_prefix(&destination))
+            .tempfile_in(storage)?;
         write(tmp.as_file_mut())?;
         tmp.as_file().sync_all()?;
         tmp.persist(destination).map_err(|e| e.error)?;
@@ -141,7 +186,7 @@ impl Index {
 
     fn serialize(&self) -> Vec<u8> {
         let mut data =
-            Vec::with_capacity(HEADER + self.text_bytes + self.entries.len() * 2 + DIGEST);
+            Vec::with_capacity(HEADER + self.text_bytes + self.entries.len() * 22 + DIGEST);
         data.extend_from_slice(VERSION);
         data.extend_from_slice(&self.folder_key);
         for n in [
@@ -151,15 +196,34 @@ impl Index {
         ] {
             data.extend_from_slice(&(n as u32).to_le_bytes());
         }
-        data.push(self.progress.first_limit.map_or(0, |l| l as u8 + 1));
+        data.push(self.progress.limits.0);
+        // Keep normalized search text with the native name so a cache hit
+        // does not repeat Unicode normalization for the whole library.
         for entry in &self.entries {
-            let bytes = platform::encode(&entry.relative);
-            data.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-            data.extend_from_slice(bytes.as_ref());
+            data.extend_from_slice(&entry.id.0);
+            data.push(entry.categories);
+            if let Some(path) = entry.relative.to_str() {
+                data.push(0);
+                write_field(&mut data, path.as_bytes());
+            } else {
+                data.push(1);
+                write_field(&mut data, platform::encode(&entry.relative).as_ref());
+            }
+            write_field(&mut data, entry.key.as_bytes());
         }
         data.extend_from_slice(&Sha256::digest(&data));
         data
     }
+}
+
+fn write_field(data: &mut Vec<u8>, field: &[u8]) {
+    data.extend_from_slice(&u16::try_from(field.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(field);
+}
+
+fn field<'a>(input: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let n = u16::from_le_bytes(take(input, 2)?.try_into().unwrap());
+    take(input, n as usize)
 }
 
 fn take<'a>(input: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
@@ -303,5 +367,40 @@ mod tests {
                 .sounds,
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn load_removes_only_its_own_abandoned_writes_and_forget_works_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = temp.path().canonicalize().unwrap();
+        let a = Index::new(&storage.join("absent")).unwrap();
+        let b = Index::new(&storage.join("other")).unwrap();
+        a.save(&storage).unwrap();
+        b.save(&storage).unwrap();
+        let abandoned = |index: &Index| {
+            let prefix = Index::temp_prefix(&index.cache_path(&storage).unwrap());
+            let file = storage.join(format!("{prefix}123456"));
+            fs::write(&file, b"partial").unwrap();
+            file
+        };
+        let other = abandoned(&b);
+        let stale = abandoned(&a);
+        a.load_or_scan(&storage, &Cancel::default(), |_| {})
+            .unwrap();
+        assert!(!stale.exists());
+        assert!(other.exists());
+        let stale = abandoned(&a);
+        a.forget(&storage).unwrap();
+        a.forget(&storage).unwrap();
+        assert!(!a.cache_path(&storage).unwrap().exists());
+        assert!(!stale.exists());
+        assert!(b.cache_path(&storage).unwrap().exists());
+        assert!(other.exists());
     }
 }

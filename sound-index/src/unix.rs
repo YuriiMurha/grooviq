@@ -22,7 +22,7 @@ const READ: OFlags = OFlags::RDONLY
 pub fn root(path: &Path) -> io::Result<File> {
     Ok(fs::open(
         path,
-        READ | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY,
         Mode::empty(),
     )?
     .into())
@@ -55,7 +55,12 @@ pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
     Ok(Dir::read_from(dir)?.map(move |entry| {
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
-        let kind = if super::names::visible(name) {
+        let candidate = match entry.file_type() {
+            FileType::Directory | FileType::Unknown => true,
+            FileType::RegularFile => super::names::audio(name),
+            _ => false,
+        };
+        let kind = if candidate && super::names::visible(name) {
             fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_or(Kind::Unreadable, |s| kind(&s))
         } else {
             Kind::Skip

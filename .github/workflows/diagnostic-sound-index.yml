@@ -20,3 +20,19 @@ jobs:
       - run: cargo clippy --locked -p grooviq-sound-index --all-targets -- -D warnings
       - if: always()
         run: cargo test --locked -p grooviq-sound-index --release -- --nocapture
+      - if: runner.os == 'Linux'
+        name: Measure standalone NFC cost
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p sound-index/examples
+          cat > sound-index/examples/nfc.rs <<'RUST'
+          fn main() {
+              let text = std::env::args().nth(1).unwrap().to_lowercase();
+              println!("{}", icu_normalizer::ComposingNormalizer::new_nfc().normalize(&text));
+          }
+          RUST
+          sed 's/icu_normalizer::ComposingNormalizer::new_nfc().normalize(\&text)/text/' sound-index/examples/nfc.rs > sound-index/examples/plain.rs
+          cargo build --locked --release -p grooviq-sound-index --examples
+          strip target/release/examples/{plain,nfc}
+          wc -c target/release/examples/{plain,nfc}
