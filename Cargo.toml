@@ -1,5 +1,5 @@
 [workspace]
-members = ["dsp", "engine", "project", "offline", "tests/golden", "app/src-tauri", "tools/qa-fixture"]
+members = ["dsp", "engine", "project", "offline", "sound-index", "tests/golden", "app/src-tauri", "tools/qa-fixture"]
 resolver = "3"
 
 [workspace.package]

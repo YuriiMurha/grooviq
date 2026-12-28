@@ -1,0 +1,31 @@
+[package]
+name = "grooviq-sound-index"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Bounded, read-only discovery of sounds in a chosen folder"
+
+[dependencies]
+# NFC for text search (Unicode-3.0). No UTF-16 iterator or extra data providers.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# Compile each substring search just once per query (MIT OR Unlicense).
+memchr = "2"
+# Detect accidental cache corruption on load (MIT OR Apache-2.0).
+crc32fast = "1"
+# Stable IDs independent of Rust's Hash implementation (MIT OR Apache-2.0).
+sha2 = "0.10"
+# Exclusive sibling temporary files and atomic replacement on both platforms (MIT OR Apache-2.0).
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+# Directory handles and no-follow opens, without raw pointers (MIT OR Apache-2.0).
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+# Relative opens and enumeration by directory handle (MIT OR Apache-2.0).
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation",
+    "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",
+] }
