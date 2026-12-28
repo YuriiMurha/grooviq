@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { flushSync } from "react-dom";
 import type { PlayMode } from "../api/generated/contract";
 import { channelSelect } from "../api/notes";
-import { errorText, type ChannelView } from "../api/project";
+import { errorText, type ChannelView, type ProjectView } from "../api/project";
 import { DeviceWindows } from "../devices/DeviceWindows";
 import { useTypingKeyboard } from "../keyboard/useTypingKeyboard";
 import type { LiveFrame } from "../live/decode";
@@ -86,25 +86,52 @@ function usePanelMeasurement(viewport: RefObject<HTMLDivElement | null>, area: R
 const Rack = memo(ChannelRack);
 const Roll = memo(PianoRoll);
 
-// Playlist acknowledgements republish a fresh ProjectView even if only dirty/history
-// changed. Keep that churn outside the two editors and their context consumers.
+// A Playlist acknowledgement republishes the entire view. Require an explicit
+// comparison policy for new fields before caching the editors' context.
+function compareFields<T>(fields: {
+  [K in keyof T]-?: "value" | "ignore" | ((a: T[K], b: T[K]) => boolean);
+}) {
+  const keys = Object.keys(fields) as (keyof T)[];
+  return (a: T, b: T) => {
+    if (a === b) return true;
+    for (const key of keys) {
+      const rule = fields[key];
+      if (rule === "ignore" || a[key] === b[key]) continue;
+      if (rule === "value" || !rule(a[key], b[key])) return false;
+    }
+    return true;
+  };
+}
+
+function sameParameters(a: Record<string, number>, b: Record<string, number>) {
+  for (const key in a) if (a[key] !== b[key]) return false;
+  for (const key in b) if (!Object.hasOwn(a, key)) return false;
+  return true;
+}
+
+const sameChannel = compareFields<ChannelView>({
+  id: "value", name: "value", color: "value", kind: "value", roll: "value", missing: "value",
+  preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value",
+  sampleFrames: "value", volume: "value", pan: "value", mute: "value", solo: "value",
+  choke: "value", sampler: sameParameters, synth: sameParameters,
+});
+
+const sameEditorView = compareFields<ProjectView>({
+  name: "ignore", path: "ignore", dirty: "ignore", autosavedAt: "ignore",
+  canUndo: "ignore", canRedo: "ignore", projectCanUndo: "ignore", projectCanRedo: "ignore",
+  generation: "value", notesRevision: "value", patternRevision: "value", bpm: "value", recording: "value",
+  pattern: compareFields<ProjectView["pattern"]>({
+    id: "value", name: "value", swing: "value", steps: "value", cells: "ignore", // covered by notesRevision
+  }),
+  timeSignature: (x, y) => x.beats === y.beats && x.unit === y.unit,
+  key: (x, y) => x?.root === y?.root && x?.scale === y?.scale,
+  channels: (x, y) => x.length === y.length && x.every((ch, index) => sameChannel(ch, y[index])),
+});
+
 function sameEditors(a: ReturnType<typeof useProject>, b: ReturnType<typeof useProject>): boolean {
   if (a.apply !== b.apply || a.run !== b.run || a.runFor !== b.runFor || a.stamp !== b.stamp ||
       a.setView !== b.setView || a.trim !== b.trim || a.publishPatterns !== b.publishPatterns) return false;
-  const x = a.view, y = b.view;
-  if (x === y) return true;
-  if (!x || !y || x.generation !== y.generation || x.notesRevision !== y.notesRevision ||
-      x.pattern.id !== y.pattern.id || x.pattern.name !== y.pattern.name ||
-      x.pattern.swing !== y.pattern.swing || x.pattern.steps !== y.pattern.steps || x.bpm !== y.bpm ||
-      x.timeSignature.beats !== y.timeSignature.beats || x.timeSignature.unit !== y.timeSignature.unit ||
-      x.key?.root !== y.key?.root || x.key?.scale !== y.key?.scale || x.channels.length !== y.channels.length) return false;
-  return x.channels.every((ch, index) => {
-    const next = y.channels[index];
-    return ch.id === next.id && ch.name === next.name && ch.color === next.color && ch.kind === next.kind &&
-      ch.roll === next.roll && ch.missing === next.missing && ch.preset === next.preset &&
-      ch.sampleName === next.sampleName && ch.volume === next.volume && ch.pan === next.pan &&
-      ch.mute === next.mute && ch.solo === next.solo;
-  });
+  return a.view === b.view || (!!a.view && !!b.view && sameEditorView(a.view, b.view));
 }
 
 interface Props {

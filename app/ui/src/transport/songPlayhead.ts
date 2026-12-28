@@ -105,6 +105,8 @@ export class SongReader {
   private previous: Packet | null = null;
   private wraps = 0;
   private start = 0;
+  // The engine repeats this receipt across loop changes and reconnects.
+  private lastAppliedSeekId = 0n;
   private seekId = 0n;
   private target = 0;
 
@@ -138,10 +140,12 @@ export class SongReader {
   observe(frame: Packet) {
     const before = this.previous;
     this.previous = frame;
+    const sought = frame.appliedSeekId !== 0n && frame.appliedSeekId !== this.lastAppliedSeekId;
+    if (sought) this.lastAppliedSeekId = frame.appliedSeekId;
     if (!frame.playing) {
       this.wraps = 0;
       this.start = Number(frame.positionTicks);
-    } else if (frame.appliedSeekId !== 0n && frame.appliedSeekId !== before?.appliedSeekId) {
+    } else if (sought) {
       this.wraps = 0;
       this.start = frame.appliedSeekId === this.seekId ? this.target : Number(frame.positionTicks);
     } else if (before && frame.positionTicks < before.positionTicks) {
