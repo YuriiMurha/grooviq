@@ -4440,6 +4440,8 @@ fn duplicate_instrument_synth_copies_authored_state_and_route_but_no_notes_or_au
             },
         },
     ]);
+    // This fixture authors its own bus and assignment, as in a pre-strip project.
+    project.mixer = Default::default();
     project.mixer.mode = Mode::Routed;
     project.mixer.tracks.push(Track {
         id: 1,

@@ -226,12 +226,100 @@ mod counts {
         (controller, processor, buf)
     }
 
+    // Identical voices, events, and output blocks. Only the routing differs.
+    fn channel_scene(strips: bool) -> (Controller, AudioProcessor, Vec<f32>) {
+        use grooviq_engine::mixer::*;
+        let sample = Arc::new(SampleBuf {
+            rate: SR,
+            l: vec![0.004; 2 * SAMPLE_RATE as usize],
+            r: vec![-0.002; 2 * SAMPLE_RATE as usize],
+        });
+        let channels = (1..=64)
+            .map(|id| {
+                ChannelSetup::sampler(
+                    ChannelId(id),
+                    Some(sample.clone()),
+                    vec![],
+                    ChannelMix::default(),
+                )
+            })
+            .collect();
+        let mix = if strips {
+            let tracks = (0..=64)
+                .map(|id| Track {
+                    id: MixerTrackId(id),
+                    output: (id != 0).then_some(MASTER),
+                    inserts: vec![],
+                })
+                .collect();
+            let sources = (1..=64)
+                .map(|id| Source {
+                    id: SourceId::Channel(id),
+                    destination: MixerTrackId(id),
+                })
+                .chain(
+                    [SystemSource::Tone, SystemSource::Synth].map(|system| Source {
+                        id: SourceId::System(system),
+                        destination: MASTER,
+                    }),
+                )
+                .collect();
+            MixSetup::Controlled {
+                mix: RoutedMix {
+                    mixer: Mixer {
+                        tracks,
+                        sources,
+                        ..Mixer::default()
+                    },
+                    gains: (0..=64)
+                        .map(|id| TrackGain {
+                            track: MixerTrackId(id),
+                            left: 1.0,
+                            right: 1.0,
+                        })
+                        .collect(),
+                    devices: vec![],
+                },
+                controls: MixerControls::default(),
+            }
+        } else {
+            MixSetup::LegacyDirect
+        };
+        let (mut controller, mut processor) = engine_with(
+            EngineConfig { sample_rate: SR },
+            EngineState {
+                channels,
+                mix,
+                ..EngineState::default()
+            },
+        );
+        for id in 1..=64 {
+            controller
+                .send(Command::ChannelNote {
+                    channel: ChannelId(id),
+                    key: 60,
+                    velocity: 0.8,
+                    on: true,
+                    id: NoteId::live(),
+                })
+                .unwrap();
+        }
+        let mut buf = vec![0.0; BLOCK * 2];
+        for _ in 0..SETTLE_BLOCKS {
+            processor.process(&mut buf, 2);
+        }
+        assert!(buf.iter().any(|&sample| sample != 0.0));
+        (controller, processor, buf)
+    }
+
     // One second of the scene, in 64-frame `process` calls.
     #[library_benchmark]
     #[bench::drums_4ch(scene("drums_4ch"))]
     #[bench::beat_16ch(scene("beat_16ch"))]
     #[bench::synth_16ch_idle(synth_scene(false))]
     #[bench::synth_16ch_chord(synth_scene(true))]
+    #[bench::direct_64(channel_scene(false))]
+    #[bench::neutral_64(channel_scene(true))]
     fn scene_second(
         engine: (Controller, AudioProcessor, Vec<f32>),
     ) -> (Controller, AudioProcessor, Vec<f32>) {

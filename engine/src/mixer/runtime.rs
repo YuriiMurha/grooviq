@@ -470,6 +470,8 @@ impl Gates {
 }
 
 pub struct PreparedMixer {
+    /// One guarded channel per leaf, followed by Master, with no delay or processing.
+    channel_strips: bool,
     sample_rate: f32,
     fader_samples: u32,
     max_frames: usize,
@@ -1186,6 +1188,26 @@ impl PreparedMixer {
             });
         }
         Ok(Self {
+            channel_strips: compiled.tracks.len() > 1
+                && compiled.tracks.iter().all(|t| {
+                    if !t.track.inserts.is_empty() {
+                        return false;
+                    }
+                    if t.track.id == MASTER {
+                        return t
+                            .inputs
+                            .iter()
+                            .all(|i| matches!(i.id, InputId::Main(_) | InputId::Source(_)));
+                    }
+                    let Some((first, rest)) = t.inputs.split_first() else {
+                        return false;
+                    };
+                    t.track.output == Some(MASTER)
+                        && matches!(first.id, InputId::Source(SourceId::Channel(_)))
+                        && rest
+                            .iter()
+                            .all(|i| matches!(i.id, InputId::Source(SourceId::Instance(_))))
+                }),
             sample_rate: config.sample_rate,
             fader_samples: ramp_len(config.sample_rate),
             max_frames: mf,
@@ -1209,6 +1231,50 @@ impl PreparedMixer {
                 table_bytes,
             },
         })
+    }
+
+    /// The graph has guarded the pulled sources and has no departing voices. A unity
+    /// strip's only other inputs are silent instance aliases. Use the compiled Master
+    /// order, and keep real post-fader taps for the meter even on the short path.
+    pub(crate) fn sum_channel_strips(
+        &mut self,
+        sources: &SourceBuffers,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) -> bool {
+        if !self.channel_strips
+            || self.gates.as_ref().is_some_and(Gates::active)
+            || self
+                .nodes
+                .iter()
+                .any(|node| !node.fader.iter().all(FaderGain::is_unity))
+        {
+            return false;
+        }
+        left.fill(0.0);
+        right.fill(0.0);
+        let mf = self.max_frames;
+        let master = &self.nodes[self.nodes.len() - 1];
+        for feed in span(&self.audible, master.audible) {
+            let (l, r) = match feed.input {
+                FeedInput::Tap { at, .. } => {
+                    let at = at as usize;
+                    let node = &self.nodes[at / (4 * mf)];
+                    let FeedInput::Source { index, .. } =
+                        self.audible[node.audible.0 as usize].input
+                    else {
+                        return false;
+                    };
+                    let (l, r) = sources.block(index as usize);
+                    self.buffers[at..at + mf].copy_from_slice(l);
+                    self.buffers[at + mf..at + 2 * mf].copy_from_slice(r);
+                    (l, r)
+                }
+                FeedInput::Source { index, .. } => sources.block(index as usize),
+            };
+            accumulate(left, right, l, r, 1.0);
+        }
+        true
     }
 
     /// Call after a successful render of `frames` samples, whose taps the guard has checked.
@@ -2627,6 +2693,10 @@ impl SourceBuffers {
 
     /// Zeroes the first `frames` of every source.
     pub fn clear(&mut self, frames: usize) {
+        if frames >= self.max_frames {
+            self.data.fill(0.0);
+            return;
+        }
         let frames = frames.min(self.max_frames);
         for block in self.data.chunks_exact_mut(self.max_frames) {
             block[..frames].fill(0.0);
