@@ -1101,3 +1101,77 @@ fn final_generated_song_native_media_history_automation_export_and_crash_recover
     drop(s);
     dir.clean_exit().unwrap();
 }
+
+#[test]
+fn replacing_a_sampler_keeps_both_versions_charged_until_the_inverse_leaves_history() {
+    use grooviq_project::session::Edit;
+    use std::path::Path;
+    let (mut session, _, mut processor, controller) = rig(1 << 20);
+    let budget = session.media_budget();
+    let now = Instant::now();
+    let first = file(4096);
+    let sample = e::decode_sample_budgeted(&first.bytes, Some("wav"), 600.0, &budget).unwrap();
+    let old_data = Arc::downgrade(&first.bytes);
+    let old_pcm = Arc::downgrade(&sample);
+    let id = session
+        .add_channel(Path::new("first.wav"), first, sample, now)
+        .unwrap()
+        .channels[0]
+        .id;
+    let first_bytes = budget.used();
+    let second = file(8192);
+    let next = e::decode_sample_budgeted(&second.bytes, Some("wav"), 600.0, &budget).unwrap();
+    let drain = |p: &mut e::AudioProcessor| {
+        p.process(&mut [0.0; 1024], 2);
+        controller.lock().unwrap().check_health();
+    };
+    drain(&mut processor);
+    let before = session.history_head(true);
+    session.set_precommit_validator(Some(Arc::new(|_| Err("writer refused".into()))));
+    assert!(
+        session
+            .set_channel_sample(
+                id,
+                Path::new("second.wav"),
+                second.clone(),
+                next.clone(),
+                now
+            )
+            .is_err()
+    );
+    assert_eq!(session.history_head(true), before);
+    assert!(Arc::ptr_eq(
+        &session.sample(id).unwrap(),
+        &old_pcm.upgrade().unwrap()
+    ));
+    session.set_precommit_validator(None);
+    session
+        .set_channel_sample(id, Path::new("second.wav"), second, next.clone(), now)
+        .unwrap();
+    drain(&mut processor);
+    let both = budget.used();
+    assert!(both > first_bytes);
+    for undo in [true, false] {
+        let v = session.arrangement_version();
+        session
+            .step_project_history(v.generation, v.revision, undo, now)
+            .unwrap();
+        drain(&mut processor);
+        let expected = if undo {
+            old_pcm.upgrade().unwrap()
+        } else {
+            next.clone()
+        };
+        assert!(Arc::ptr_eq(&session.sample(id).unwrap(), &expected));
+        assert_eq!(budget.used(), both);
+    }
+    session.set_history_limits(HistoryLimits {
+        steps: 1,
+        ..HistoryLimits::default()
+    });
+    session.apply(Edit::SetTempo { bpm: 123.0 }, now).unwrap();
+    drain(&mut processor);
+    assert!(old_data.upgrade().is_none() && old_pcm.upgrade().is_none());
+    assert_eq!(budget.used(), both - first_bytes);
+    assert!(Arc::ptr_eq(&session.sample(id).unwrap(), &next));
+}
