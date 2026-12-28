@@ -261,6 +261,21 @@ describe("gesture groups (one pointer drag over several parameters)", () => {
     expect(log.at(-1)).toBe("restore decay 4500");
   });
 
+  it("a press that has not moved cannot keep the refused preview on screen", async () => {
+    const { g, log, settle, shown } = harness({ cutoff: 650, res: 0.05 });
+    const drag = g.group();
+    drag.input("cutoff", 900);
+    drag.input("res", 0.3);
+    drag.commit();
+    const press = g.begin("cutoff");
+    await settle(false);
+    expect(shown()).toEqual({});
+    expect(press.alive()).toBe(true);
+    press.input(1100);
+    press.cancel();
+    expect(log.at(-1)).toBe("restore cutoff 650");
+  });
+
   it("a following one-shot refusal cannot strand part of a refused group in the engine", async () => {
     const { g, log, settle, shown } = harness({ cutoff: 650, res: 0.05 });
     const drag = g.group();
