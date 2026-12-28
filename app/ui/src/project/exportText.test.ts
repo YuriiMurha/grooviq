@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { exportMessage, formatPeak } from "./exportText";
+import { exportMessage, formatDuration, formatPeak } from "./exportText";
 
 const base = { frames: 1, seconds: 1 };
+
+it("rounds the whole duration before splitting minutes and seconds", () => {
+  expect(formatDuration(184.62)).toBe("3:05");
+  expect(formatDuration(59.6)).toBe("1:00");
+});
 
 describe("exportMessage", () => {
   it("reports the peak of a clean export", () => {

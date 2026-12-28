@@ -19,7 +19,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          ref: 29a2ef688a2663f5bea204e88be8ced3a494ed05
           path: export
           persist-credentials: false
       - uses: actions/setup-node@v5
@@ -77,10 +76,51 @@ jobs:
             npm --prefix "$revision/app/ui" run e2e -- compare.e2e.ts --project=webkit --project=chromium --workers=1
           done
           npm --prefix export/app/ui run e2e -- export-prompt.e2e.ts --project=webkit --project=chromium --workers=1
+      - name: Require each broken comparison to fail its browser case
+        shell: bash
+        run: |
+          set -eu
+          cd export/app/ui
+          cp src/project/ExportDialog.tsx "$RUNNER_TEMP/real-export.tsx"
+          cp e2e/export-prompt.e2e.ts "$RUNNER_TEMP/real-prompt.ts"
+          trap 'cp "$RUNNER_TEMP/real-export.tsx" src/project/ExportDialog.tsx; cp "$RUNNER_TEMP/real-prompt.ts" e2e/export-prompt.e2e.ts' EXIT
+          cat >> e2e/export-prompt.e2e.ts <<'EOF'
+          test.afterEach(async ({mock}) => {
+            const paths=(await mock.calls("project_export")).map(c=>c.args.path);
+            console.log("mutation outcome prompts="+(await mock.calls("plugin:dialog|save")).length+" writes="+JSON.stringify(paths));
+          });
+          EOF
+          for mutation in before after refreshed; do
+            export MUTATION="$mutation"
+            node <<'JS'
+          const fs=require('node:fs');
+          const source=fs.readFileSync(process.env.RUNNER_TEMP+'/real-export.tsx','utf8');
+          const part=process.env.MUTATION==='before'?'before':'after';
+          const expression='!sameTarget(target, '+part+')';
+          if(source.split(expression).length!==2)throw new Error('test must change one check');
+          const replacement=process.env.MUTATION==='refreshed'?'!sameTarget(last.current!, after)':'false';
+          fs.writeFileSync('src/project/ExportDialog.tsx', source.replace(expression,replacement));
+          JS
+            if [ "$mutation" = before ]; then
+              scenario='a pattern alone'
+              proof='mutation outcome prompts=1 writes=[]'
+            else
+              scenario='a playback mode change'
+              proof='mutation outcome prompts=1 writes=["/qa/out/old.wav"]'
+            fi
+            log="$RUNNER_TEMP/$mutation.log"
+            if npm run e2e -- export-prompt.e2e.ts --project=webkit --project=chromium --workers=1 -g "$scenario" >"$log" 2>&1; then
+              cat "$log"; echo "Mutation survived: $mutation"; exit 1
+            fi
+            cat "$log"
+            grep -q '2 failed' "$log"
+            test "$(grep -Fc "$proof" "$log")" = 2
+            echo "Both engines caught $mutation"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: export-selected-mode
+          name: export-confirmed-target
           path: pictures/1234/*.png
           retention-days: 14
           if-no-files-found: error
