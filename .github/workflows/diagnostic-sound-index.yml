@@ -36,6 +36,7 @@ jobs:
                   ("windows", "Attributes: OBJ_DONT_REPARSE", "Attributes: (if filtered { 0 } else { OBJ_DONT_REPARSE })", "filtered_reopen_stops_at_a_swapped_file_symlink"),
                   ("windows", "if identity(raw)? != identity(&filtered)?", "if false", "filtered_reopen_rejects_replacement_under_the_same_name"),
                   ("windows", "Ok(u32::from_le_bytes(buf.0[at..at + 4].try_into().unwrap()))", "Ok(0)", "offline_sound_stays_listed"),
+                  ("windows", "if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0", "if true", "unhandled_filter_never_returns_the_raw_stream"),
               ])
           failures = []
           for module, pattern, replacement, test in cases:
