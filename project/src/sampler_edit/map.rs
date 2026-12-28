@@ -3,7 +3,8 @@ use std::ops::Range;
 const FIRST_KEY: u8 = 60;
 const CAPACITY: usize = u64::BITS as usize;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Slice<S> {
     pub id: u64,
     pub start: u64,
@@ -11,7 +12,8 @@ pub struct Slice<S> {
     pub settings: S,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SliceMap<S> {
     frames: u64,
     trim: Range<u64>,
@@ -44,6 +46,47 @@ impl<S> SliceMap<S> {
                 settings,
             }],
             next_id: 1,
+        })
+    }
+
+    /// Restore persisted identity, including IDs retired by joins.
+    pub fn restore(
+        frames: u64,
+        trim: Range<u64>,
+        slices: Vec<Slice<S>>,
+        next_id: u64,
+    ) -> Result<Self, MapError> {
+        if slices.len() > CAPACITY {
+            return Err(MapError::TooManySlices);
+        }
+        if trim.is_empty() || trim.end > frames {
+            return Err(MapError::InvalidTrim);
+        }
+        if slices.first().is_none_or(|s| s.start != 0)
+            || slices.windows(2).any(|s| s[0].start >= s[1].start)
+        {
+            return Err(MapError::InvalidBoundary);
+        }
+        let mut keys = 0u64;
+        for (i, s) in slices.iter().enumerate() {
+            if s.start >= frames
+                || s.id >= next_id
+                || !(FIRST_KEY..=123).contains(&s.key)
+                || slices[..i].iter().any(|other| other.id == s.id)
+            {
+                return Err(MapError::InvalidBoundary);
+            }
+            let bit = 1u64 << (s.key - FIRST_KEY);
+            if keys & bit != 0 {
+                return Err(MapError::InvalidBoundary);
+            }
+            keys |= bit;
+        }
+        Ok(Self {
+            frames,
+            trim,
+            slices,
+            next_id,
         })
     }
 

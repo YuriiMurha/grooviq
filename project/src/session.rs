@@ -14,7 +14,7 @@
 
 use crate::backup::prepare_backup_on;
 use crate::compile::synth_values;
-use crate::compile::{compile_pattern, engine_state, sampler_values};
+use crate::compile::{compile_pattern, engine_state_with_budget, sampler_values};
 use crate::file::{Disk, Loaded, LoadedForOpen, RealDisk, SampleFiles, matches_json, stage_save};
 use crate::model::{
     BPM, Channel, DEFAULT_KEY, DEFAULT_VELOCITY, EXTENSION, MAX_NOTES_PER_PATTERN, MAX_STEPS, Note,
@@ -3191,7 +3191,9 @@ impl Session {
     ) -> Result<(), SessionError> {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
-        let mut state = engine_state(&project, &decoded).map_err(mixer_error)?;
+        self.admit_media(&files, &decoded)?;
+        let mut state = engine_state_with_budget(&project, &decoded, Some(&self.media_budget))
+            .map_err(mixer_error)?;
         {
             let controller = Arc::clone(&self.controller);
             let mut controller = lock(&controller);
@@ -3206,7 +3208,6 @@ impl Session {
             }
         }
         self.settle_recording()?;
-        self.admit_media(&files, &decoded)?;
         let (song, error) =
             match crate::compile_song::compile_song(&project, &decoded, None, self.song_note_limit)
             {
@@ -3336,6 +3337,9 @@ impl Session {
         } = loaded;
         warnings.extend(project.validate());
         warnings.extend(decoded.warnings);
+        project
+            .sampler_edits
+            .check_decoded(&decoded.samples, &mut warnings);
         for asset in &project.arrangement.audio_assets {
             if let Some(sample) = decoded.samples.get(&asset.id)
                 && (sample.rate != asset.source_rate as f32
@@ -3486,7 +3490,9 @@ impl Session {
 
     /// The engine's state for an export: the project as it plays now.
     pub fn export_state(&self) -> Result<EngineState, SessionError> {
-        let mut state = engine_state(&self.project, &self.decoded).map_err(mixer_error)?;
+        let mut state =
+            engine_state_with_budget(&self.project, &self.decoded, Some(&self.media_budget))
+                .map_err(mixer_error)?;
         state.song = self.compiled_song.clone();
         state.playback_mode = Self::timeline(&self.project, state.song.clone()).mode;
         state.song_loop = if self.song_error.is_none() {
@@ -3498,6 +3504,11 @@ impl Session {
     }
 
     pub fn checked_export_state(&self) -> Result<EngineState, SessionError> {
+        if self.project.sampler_edits.has_quarantine() {
+            return Err(SessionError::InvalidValue(
+                "Resolve damaged sampler edits before exporting.".into(),
+            ));
+        }
         if self.project.play_mode == crate::PlayMode::Song
             && let Some(error) = &self.song_error
         {
