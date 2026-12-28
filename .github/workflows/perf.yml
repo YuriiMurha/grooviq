@@ -26,11 +26,12 @@ jobs:
           mkdir "$PICTURES"
           npm --prefix app/ui ci --no-audit --no-fund
           cp capture.ts app/ui/e2e/capture.e2e.ts
-          npm --prefix app/ui run e2e -- capture.e2e.ts -g 'silent mixer and delay|keyboard and pointer states' --project=chromium --workers=1 | tee "$PICTURES/results.log"
+          sed -i '/await page.addInitScript(installMockTauri/i\    await page.addInitScript(()=>localStorage.setItem("grooviq.theme", "slate-system"));' app/ui/e2e/fixture.ts
+          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts device-text-fit.e2e.ts device-text-size.e2e.ts --project=webkit --project=chromium --workers=1 | tee "$PICTURES/results.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: riso-ink
+          name: slate-system
           path: identity/
           retention-days: 7
           if-no-files-found: error
