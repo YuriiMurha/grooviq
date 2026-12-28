@@ -88,8 +88,8 @@ export function changePanels(state: WorkspacePanels, action: PanelAction): Works
   }
 }
 
-const large = { title: 38, lower: 246, editing: 118 };
-const small = { title: 32, lower: 170, editing: 62 };
+const large = { playlistStrip: 30, lower: 246, editing: 118 };
+const small = { playlistStrip: 26, lower: 170, editing: 62 };
 
 /** Rules 8 and 9. Reserve the lower area before asking the rack to size its rows.
  * The rack supplies its own content height, including the open editor and Add row. */
@@ -100,7 +100,7 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
   const compact = width <= 900;
   const size = compact ? small : large;
   const collapsed = state.open !== null && (width <= 640 || state.full);
-  const minimum = collapsed ? size.title : state.open ? size.editing : size.lower;
+  const minimum = collapsed ? size.playlistStrip : state.open ? size.editing : size.lower;
   const area = Math.floor(height);
   return { area, compact, collapsed, maxRack: Math.max(0, area - minimum) };
 }
