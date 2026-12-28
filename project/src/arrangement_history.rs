@@ -184,6 +184,7 @@ fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
+    pub single_clip_edit: bool,
     pub channel: Option<ChannelChange>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
@@ -317,6 +318,58 @@ impl MixerChange {
 }
 
 impl Change {
+    pub fn clip_change(
+        &self,
+        base: crate::arrangement_edit::ArrangementStamp,
+        before: &Project,
+        after: &Project,
+        undo: bool,
+    ) -> Option<crate::arrangement_edit::ClipRowChange> {
+        if !self.single_clip_edit
+            || self.channel.is_some()
+            || !self.tracks.is_empty()
+            || !self.patterns.is_empty()
+            || !self.assets.is_empty()
+            || !self.media.is_empty()
+            || self.region.is_some()
+            || self.mixer.is_some()
+            || self.time_signature.is_some()
+            || before.current_pattern != after.current_pattern
+        {
+            return None;
+        }
+        let [delta] = self.clips.as_slice() else {
+            return None;
+        };
+        let (old, new) = if undo {
+            (&delta.after, &delta.before)
+        } else {
+            (&delta.before, &delta.after)
+        };
+        let index = old.as_ref().or(new.as_ref())?.0;
+        let previous = &before.arrangement.clips;
+        let next = &after.arrangement.clips;
+        if previous.len() + usize::from(new.is_some()) != next.len() + usize::from(old.is_some()) {
+            return None;
+        }
+        for (row, clips) in [(old, previous), (new, next)] {
+            if let Some((at, clip)) = row
+                && (*at != index
+                    || clips.get(index) != Some(clip)
+                    || !matches!(clip.content, ClipContent::Pattern { .. }))
+            {
+                return None;
+            }
+        }
+        Some(crate::arrangement_edit::ClipRowChange {
+            base,
+            index,
+            previous_id: old.as_ref().map(|(_, c)| c.id),
+            replacement_id: new.as_ref().map(|(_, c)| c.id),
+            previous_total: previous.len(),
+        })
+    }
+
     pub fn time_signature(before: TimeSignature, after: TimeSignature) -> Self {
         Self {
             time_signature: Some((before, after)),
@@ -327,6 +380,7 @@ impl Change {
 
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
+            single_clip_edit: false,
             channel: None,
             assets: diff(
                 &a.arrangement.audio_assets,

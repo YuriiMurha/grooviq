@@ -1128,11 +1128,19 @@ impl Session {
         now: Instant,
     ) -> Result<crate::arrangement_edit::ArrangementAck, crate::arrangement_edit::ArrangementRefusal>
     {
+        use crate::arrangement_edit::ArrangementEdit as Op;
         let result = (|| -> Result<_, String> {
             self.arrangement_stamp(generation, revision)?;
             if ops.len() > crate::MAX_CLIPS {
                 return Err("Arrangement operation limit exceeded".into());
             }
+            let single_clip_edit = matches!(
+                ops.as_slice(),
+                [Op::CreateClip { .. }
+                    | Op::Resize { .. }
+                    | Op::Move { .. }
+                    | Op::DeleteClip { .. }]
+            );
             let mut candidate = self.project.clone();
             let ids = crate::arrangement_edit::apply(&mut candidate, ops)?;
             let playlist_tracks: HashSet<_> =
@@ -1143,7 +1151,7 @@ impl Session {
             });
             candidate.mixer.refresh_mode();
             if candidate == self.project {
-                return Ok((vec![], false));
+                return Ok((vec![], false, None));
             }
             let mut change = crate::arrangement_history::Change::between(&self.project, &candidate);
             let mut files = self.files.clone();
@@ -1169,6 +1177,9 @@ impl Session {
                 decoded.remove(&asset.id);
                 peaks.remove(&asset.id);
             }
+            change.single_clip_edit = single_clip_edit;
+            let clip_change =
+                change.clip_change(self.arrangement_version(), &self.project, &candidate, false);
             let media_changed = !change.media.is_empty();
             let mut histories = self.staged_histories();
             histories.clear_redo();
@@ -1193,14 +1204,17 @@ impl Session {
                 self.patterns_revision += 1;
             }
             self.changed(true, now);
-            Ok((ids, true))
+            Ok((ids, true, clip_change))
         })();
         match result {
-            Ok((created_ids, changed)) => Ok(crate::arrangement_edit::ArrangementAck {
-                state: self.arrangement_version(),
-                created_ids,
-                changed,
-            }),
+            Ok((created_ids, changed, clip_change)) => {
+                Ok(crate::arrangement_edit::ArrangementAck {
+                    state: self.arrangement_version(),
+                    clip_change,
+                    created_ids,
+                    changed,
+                })
+            }
             Err(message) => Err(crate::arrangement_edit::ArrangementRefusal {
                 message,
                 reload: true,
@@ -1218,6 +1232,7 @@ impl Session {
     ) -> Result<crate::arrangement_edit::HistoryAck, crate::arrangement_edit::ArrangementRefusal>
     {
         use crate::arrangement_edit::{ArrangementRefusal, HistoryAck, HistoryEffect};
+        let mut clip_change = None;
         let result = (|| -> Result<HistoryEffect, String> {
             self.arrangement_stamp(generation, revision)?;
             let note = std::iter::once((self.project.current_pattern, &self.history))
@@ -1393,6 +1408,8 @@ impl Session {
                     }
                 }
                 let patterns_changed = !change.patterns.is_empty() || selection_changed;
+                clip_change =
+                    change.clip_change(self.arrangement_version(), &self.project, &candidate, undo);
                 let media = change.media.clone();
                 let mut files = self.files.clone();
                 let mut decoded = self.decoded.clone();
@@ -1435,6 +1452,7 @@ impl Session {
         result
             .map(|effect| HistoryAck {
                 effect,
+                clip_change,
                 state: self.arrangement_version(),
             })
             .map_err(|message| ArrangementRefusal {

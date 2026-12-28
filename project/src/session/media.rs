@@ -354,6 +354,7 @@ impl Session {
         self.changed(true, now);
         Ok(crate::arrangement_edit::ArrangementAck {
             state: self.arrangement_version(),
+            clip_change: None,
             created_ids: ids,
             changed: true,
         })

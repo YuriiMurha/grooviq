@@ -72,7 +72,7 @@ offset: number,
  */
 total: number, clips: Array<ClipSummary>, tracks: Array<PlaylistTrack>, audioAssets: Array<AudioAssetView>, loopRegion: LoopRegion | null, playMode: PlayMode, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
 
-export type ArrangementReply = { status: ArrangementStatus,
+export type ArrangementReply = { patch?: ClipPatch, status: ArrangementStatus,
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */
@@ -217,6 +217,18 @@ fadeOut: number, } | { "type": "automation", target: AutomationTarget, priority:
  * JSON range: 1 through MAX_SONG_TICKS for admitted clips.
  */
 lengthTicks: number, points: Array<AutomationPoint>, sourceId?: never, };
+
+export type ClipPatch = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+baseGeneration: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement changes.
+ */
+baseRevision: number, previousTotal: number, total: number, rows: Array<ClipPatchRow>, view: ProjectView, songError: string | null, pendingRequests: Array<MediaRequestId>, warnings: Array<string>, };
+
+export type ClipPatchRow = { index: number, previousId: number | null, replacement: ClipSummary | null, };
 
 export type ClipSummary = { id: number, track: number, name: string,
 /**
@@ -441,7 +453,7 @@ generation: number,
 /**
  * JSON range: 0 through 2^53 - 1 arrangement changes.
  */
-revision: number, effect: HistoryEffect, } | { "status": "refused",
+revision: number, effect: HistoryEffect, patch?: ClipPatch, } | { "status": "refused",
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */

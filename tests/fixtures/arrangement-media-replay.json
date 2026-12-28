@@ -370,6 +370,62 @@
         ],
         "generation": 0,
         "message": null,
+        "patch": {
+          "baseGeneration": 0,
+          "baseRevision": 5,
+          "pendingRequests": [],
+          "previousTotal": 1,
+          "rows": [
+            {
+              "index": 1,
+              "previousId": null,
+              "replacement": {
+                "content": {
+                  "lengthTicks": 960,
+                  "offsetTick": 0,
+                  "pattern": 0,
+                  "type": "pattern"
+                },
+                "id": 5,
+                "muted": false,
+                "name": "Pattern clip",
+                "startTick": 0,
+                "track": 4
+              }
+            }
+          ],
+          "songError": null,
+          "total": 2,
+          "view": {
+            "autosavedAt": null,
+            "bpm": 140.0,
+            "canRedo": false,
+            "canUndo": false,
+            "channels": [],
+            "dirty": true,
+            "generation": 0,
+            "key": null,
+            "name": "Untitled",
+            "notesRevision": 1,
+            "path": null,
+            "pattern": {
+              "cells": {},
+              "id": 0,
+              "name": "Pattern 1",
+              "steps": 16,
+              "swing": 0.0
+            },
+            "patternRevision": 0,
+            "projectCanRedo": false,
+            "projectCanUndo": true,
+            "recording": false,
+            "timeSignature": {
+              "beats": 4,
+              "unit": 4
+            }
+          },
+          "warnings": []
+        },
         "reload": false,
         "request": null,
         "revision": 6,
@@ -1974,6 +2030,215 @@
       }
     },
     {
+      "ok": {
+        "changed": true,
+        "createdIds": [],
+        "generation": 0,
+        "message": null,
+        "patch": {
+          "baseGeneration": 0,
+          "baseRevision": 17,
+          "pendingRequests": [],
+          "previousTotal": 3,
+          "rows": [
+            {
+              "index": 1,
+              "previousId": 5,
+              "replacement": {
+                "content": {
+                  "lengthTicks": 960,
+                  "offsetTick": 0,
+                  "pattern": 0,
+                  "type": "pattern"
+                },
+                "id": 5,
+                "muted": false,
+                "name": "Pattern clip",
+                "startTick": 1920,
+                "track": 4
+              }
+            }
+          ],
+          "songError": null,
+          "total": 3,
+          "view": {
+            "autosavedAt": null,
+            "bpm": 140.0,
+            "canRedo": false,
+            "canUndo": false,
+            "channels": [],
+            "dirty": true,
+            "generation": 0,
+            "key": null,
+            "name": "Untitled",
+            "notesRevision": 1,
+            "path": null,
+            "pattern": {
+              "cells": {},
+              "id": 0,
+              "name": "Pattern 1",
+              "steps": 16,
+              "swing": 0.0
+            },
+            "patternRevision": 0,
+            "projectCanRedo": false,
+            "projectCanUndo": true,
+            "recording": false,
+            "timeSignature": {
+              "beats": 4,
+              "unit": 4
+            }
+          },
+          "warnings": [
+            "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+          ]
+        },
+        "reload": false,
+        "request": null,
+        "revision": 18,
+        "status": "applied",
+        "warnings": [
+          "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+        ]
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 0,
+        "patch": {
+          "baseGeneration": 0,
+          "baseRevision": 18,
+          "pendingRequests": [],
+          "previousTotal": 3,
+          "rows": [
+            {
+              "index": 1,
+              "previousId": 5,
+              "replacement": {
+                "content": {
+                  "lengthTicks": 960,
+                  "offsetTick": 0,
+                  "pattern": 0,
+                  "type": "pattern"
+                },
+                "id": 5,
+                "muted": false,
+                "name": "Pattern clip",
+                "startTick": 0,
+                "track": 4
+              }
+            }
+          ],
+          "songError": null,
+          "total": 3,
+          "view": {
+            "autosavedAt": null,
+            "bpm": 140.0,
+            "canRedo": false,
+            "canUndo": false,
+            "channels": [],
+            "dirty": true,
+            "generation": 0,
+            "key": null,
+            "name": "Untitled",
+            "notesRevision": 1,
+            "path": null,
+            "pattern": {
+              "cells": {},
+              "id": 0,
+              "name": "Pattern 1",
+              "steps": 16,
+              "swing": 0.0
+            },
+            "patternRevision": 0,
+            "projectCanRedo": true,
+            "projectCanUndo": true,
+            "recording": false,
+            "timeSignature": {
+              "beats": 4,
+              "unit": 4
+            }
+          },
+          "warnings": [
+            "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+          ]
+        },
+        "revision": 19,
+        "status": "applied"
+      }
+    },
+    {
+      "ok": {
+        "effect": {
+          "kind": "arrangement"
+        },
+        "generation": 0,
+        "patch": {
+          "baseGeneration": 0,
+          "baseRevision": 19,
+          "pendingRequests": [],
+          "previousTotal": 3,
+          "rows": [
+            {
+              "index": 1,
+              "previousId": 5,
+              "replacement": {
+                "content": {
+                  "lengthTicks": 960,
+                  "offsetTick": 0,
+                  "pattern": 0,
+                  "type": "pattern"
+                },
+                "id": 5,
+                "muted": false,
+                "name": "Pattern clip",
+                "startTick": 1920,
+                "track": 4
+              }
+            }
+          ],
+          "songError": null,
+          "total": 3,
+          "view": {
+            "autosavedAt": null,
+            "bpm": 140.0,
+            "canRedo": false,
+            "canUndo": false,
+            "channels": [],
+            "dirty": true,
+            "generation": 0,
+            "key": null,
+            "name": "Untitled",
+            "notesRevision": 1,
+            "path": null,
+            "pattern": {
+              "cells": {},
+              "id": 0,
+              "name": "Pattern 1",
+              "steps": 16,
+              "swing": 0.0
+            },
+            "patternRevision": 0,
+            "projectCanRedo": false,
+            "projectCanUndo": true,
+            "recording": false,
+            "timeSignature": {
+              "beats": 4,
+              "unit": 4
+            }
+          },
+          "warnings": [
+            "Audio asset 2: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent."
+          ]
+        },
+        "revision": 20,
+        "status": "applied"
+      }
+    },
+    {
       "ok": null
     },
     {
@@ -2028,7 +2293,7 @@
             "id": 5,
             "muted": false,
             "name": "Pattern clip",
-            "startTick": 0,
+            "startTick": 1920,
             "track": 4
           },
           {
@@ -2235,7 +2500,7 @@
             "id": 5,
             "muted": false,
             "name": "Pattern clip",
-            "startTick": 0,
+            "startTick": 1920,
             "track": 4
           },
           {
@@ -2437,7 +2702,7 @@
             "id": 5,
             "muted": false,
             "name": "Pattern clip",
-            "startTick": 0,
+            "startTick": 1920,
             "track": 4
           },
           {
@@ -2639,7 +2904,7 @@
             "id": 5,
             "muted": false,
             "name": "Pattern clip",
-            "startTick": 0,
+            "startTick": 1920,
             "track": 4
           },
           {
@@ -7205,6 +7470,30 @@
         "offset": 0
       },
       "command": "arrangement_view"
+    },
+    {
+      "args": {
+        "editsJson": "[{\"kind\":\"move\",\"clip\":5,\"track\":4,\"startTick\":1920}]",
+        "generation": 0,
+        "revision": 17
+      },
+      "command": "arrangement_edit"
+    },
+    {
+      "args": {
+        "generation": 0,
+        "revision": 18,
+        "undo": true
+      },
+      "command": "arrangement_history"
+    },
+    {
+      "args": {
+        "generation": 0,
+        "revision": 19,
+        "undo": false
+      },
+      "command": "arrangement_history"
     },
     {
       "args": {
