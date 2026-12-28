@@ -157,6 +157,7 @@ fn mixer_meter_lease_expires_and_renewal_restarts_clip_history() {
     render(&mut p);
     let meter = c.mixer_meter(&[AUDIBLE]).unwrap();
     assert_eq!(meter.frames, 24_064);
+    assert_eq!(meter.tracks[0].peak, [0.0; 2]);
     assert_eq!(meter.tracks[0].clip_frame, None);
 }
 
@@ -271,4 +272,71 @@ fn mixer_meter_renewal_extends_the_lease_and_keeps_prior_clips() {
     let renewed = c.mixer_meter(&[AUDIBLE]).unwrap();
     assert_eq!(renewed.frames, 32_000);
     assert_eq!(renewed.tracks[0].clip_frame, Some(BLOCK as u64));
+}
+
+#[test]
+fn mixer_meter_one_poll_reports_the_dry_hit_and_later_echo_from_different_blocks() {
+    let mut scene = state();
+    let target = InsertMeterTarget {
+        track: AUDIBLE,
+        insert: InsertId(1),
+    };
+    let token = std::num::NonZeroU64::MIN;
+    let MixSetup::Routed(mix) = &mut scene.mix else {
+        unreachable!()
+    };
+    let owner = mix
+        .mixer
+        .tracks
+        .iter_mut()
+        .find(|t| t.id == AUDIBLE)
+        .unwrap();
+    owner
+        .inserts
+        .push(describe_builtin_insert(target.insert, "delay").unwrap());
+    // Fully wet stereo delay. The four-frame hit is over before its echo begins.
+    mix.devices.push(InsertDevice {
+        insert: target.insert,
+        kind: "delay".into(),
+        seed: 0,
+        params: vec![0.0, 4.0, 10.0, 0.0, 0.0, 200.0, 7000.0, 1.0, 120.0],
+    });
+    let (mut reference, mut per_block) = engine_with(CONFIG, scene.clone());
+    let (mut controller, mut processor) = engine_with(CONFIG, scene);
+    for reader in [&mut controller, &mut reference] {
+        reader.send(Command::Play).unwrap();
+        assert!(reader.mixer_meter(&[AUDIBLE]).is_none());
+        assert!(reader.insert_meter(target, token).is_none());
+    }
+    let mut expected = [0.0_f32; 6];
+    let mut where_seen = [0; 6];
+    let combined = |reader: &mut Controller, end| {
+        let track = reader.mixer_meter(&[AUDIBLE]).unwrap();
+        let insert = reader.insert_meter(target, token).unwrap();
+        assert_eq!((track.frames, insert.frames), (end, end));
+        let [l, r] = track.tracks[0].peak;
+        let [il, ir] = insert.before;
+        let [ol, or] = insert.after;
+        [l, r, il, ir, ol, or]
+    };
+    for block in 1..=38 {
+        assert_eq!(render(&mut per_block), render(&mut processor));
+        let current = combined(&mut reference, block * BLOCK as u64);
+        for (i, peak) in current.into_iter().enumerate() {
+            if peak > expected[i] {
+                expected[i] = peak;
+                where_seen[i] = block;
+            }
+        }
+    }
+    assert!(expected.iter().all(|&peak| peak > 0.0));
+    assert_eq!(&where_seen[2..4], &[1, 1]);
+    assert!(where_seen[4..].iter().all(|&block| block > 1));
+    assert_eq!(combined(&mut controller, 38 * BLOCK as u64), expected);
+    assert_eq!(render(&mut per_block), render(&mut processor));
+    let end = 39 * BLOCK as u64;
+    assert_eq!(
+        combined(&mut controller, end),
+        combined(&mut reference, end)
+    );
 }
