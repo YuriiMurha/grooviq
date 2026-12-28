@@ -60,11 +60,12 @@ fn unchanged_cut_is_continuous() {
     let mut legacy = Sampler::new(RATE);
     legacy.set_sample(Some(audio.clone()));
     let bank = RegionBank::new(
-        audio,
+        audio.clone(),
         &[Region::new(0, 60, 0..1111), Region::new(1, 61, 1111..4096)],
         KeyMode::Whole,
     )
     .unwrap();
+    assert!(Arc::ptr_eq(&audio, bank.audio()));
     let mut whole = RegionSampler::new(RATE, Arc::new(bank));
     for d in [&mut legacy as &mut dyn Device, &mut whole] {
         set(d, "filter_type", 1.);
@@ -113,18 +114,20 @@ fn off_and_tape_keep_the_next_hit_fixed() {
         }
         let mut mute = Region::new(2, 62, 384..416);
         mute.muted = true;
-        let hit = Region::new(3, 63, 416..417);
-        let mut pcm = vec![0.25; 417];
+        let hit = Region::new(3, 63, 416..418);
+        let mut pcm = vec![0.25; 418];
         pcm[256..384].fill(-0.5);
-        pcm[416] = 0.75;
+        pcm[416] = 0.;
+        pcm[417] = 0.75;
         let mut device = instrument(pcm, &[a, b, mute, hit], KeyMode::Whole);
-        let x = play(&mut device, 418, &[on(60, 1)]);
+        let x = play(&mut device, 419, &[on(60, 1)]);
         assert_eq!(x[0], 0.25);
         assert!(x[100] > 0. && x[100] < 0.25);
         assert_eq!(x[127], 0.);
         assert_eq!(x[128..256], [-0.5; 128]);
-        assert_eq!(x[256..416], [0.; 160]);
-        assert_eq!(&x[416..], &[0.75, 0.]);
+        assert_eq!(x[303], -0.25);
+        assert_eq!(x[351..417], [0.; 66]);
+        assert_eq!(&x[417..], &[0.75, 0.]);
     }
 }
 
@@ -138,9 +141,10 @@ fn whole_shapes_only_the_outer_edges_and_preserves_the_original() {
             KeyMode::Whole,
             2,
             2,
-            true,
+            original.full_level(),
         )
         .unwrap();
+        assert!(Arc::ptr_eq(&original, bank.audio()));
         let mut device = RegionSampler::new(RATE, Arc::new(bank));
         set(&mut device, "declick", 0.);
         let x = play(&mut device, 8, &[on(60, 1)]);
@@ -304,6 +308,7 @@ fn slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key() {
             KeyMode::Slices,
         );
         set(&mut d, "voice_mode", mode);
+        set(&mut d, "glide", 1000.);
         set(&mut d, "pitch_track", 0.);
         set(&mut d, "one_shot", 0.);
         set(&mut d, "release", 1.);
@@ -320,6 +325,8 @@ fn slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key() {
             ],
         );
         assert!(x[0] > 0.);
+        let middle = (x[1490] - x[1390]) * 16384.;
+        assert!((140.0..143.0).contains(&middle));
         assert!(((x[3199] - x[3099]) * 16384. - 200.).abs() < 0.01);
         assert_eq!(play(&mut d, 256, &[off(72, 2)])[255], 0.);
     }
@@ -420,7 +427,13 @@ fn exact_tape_fit_does_not_fade_a_tail_due_to_rounding() {
         let mut d = instrument(vec![0.25; 128], std::slice::from_ref(&slot), mode);
         let x = play(&mut d, 162, &[on(60, 1)]);
         assert!(x[..81].iter().all(|&s| (s - 0.25).abs() < 0.0001));
-        assert_eq!(x[81..], [0.; 81]);
+        if mode == KeyMode::Whole {
+            assert!(x[81] > 0.24);
+            assert!(x[120] > 0. && x[120] < 0.15);
+            assert_eq!(x[160..], [0.; 2]);
+        } else {
+            assert_eq!(x[81..], [0.; 81]);
+        }
     }
 }
 
@@ -540,5 +553,168 @@ fn settings_and_pcm_are_validated_before_preparing_audio() {
     assert_eq!(
         play(&mut d, 1, &[on(60, 1)]),
         [0.25 * grooviq_dsp::db_to_gain(6.)]
+    );
+}
+
+#[test]
+fn whole_fades_follow_trim_in_both_directions_and_never_repeat_in_a_loop() {
+    let source = source(vec![0.5; 16]);
+    let bank = RegionBank::prepare(
+        source.clone(),
+        &[Region::new(0, 60, 0..16)],
+        KeyMode::Whole,
+        2,
+        4,
+        1.,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&source, bank.audio()));
+    let mut d = RegionSampler::new(RATE, Arc::new(bank));
+    set(&mut d, "declick", 0.);
+    set(&mut d, "start", 0.25);
+    set(&mut d, "end", 0.75);
+    for reverse in [0., 1.] {
+        set(&mut d, "reverse", reverse);
+        assert_eq!(
+            play(&mut d, 9, &[on(60, 1)]),
+            [0., 0.25, 0.5, 0.5, 0.375, 0.25, 0.125, 0., 0.]
+        );
+    }
+    set(&mut d, "loop", 1.);
+    let x = play(&mut d, 24, &[on(60, 2)]);
+    assert_eq!(x[..2], [0., 0.25]);
+    assert_eq!(x[2..], [0.5; 22]);
+}
+
+#[test]
+fn level_is_stored_once_and_whole_fades_do_not_shape_individual_hits() {
+    let original = source(vec![0.25; 16]);
+    let mut a = Region::new(0, 60, 0..8);
+    let b = Region::new(1, 61, 8..16);
+    let level = original.full_level();
+    assert_eq!(level, 4.);
+    a.gain = 1.5;
+    for mode in [KeyMode::Slices, KeyMode::One(0), KeyMode::Whole] {
+        let bank =
+            RegionBank::prepare(original.clone(), &[a.clone(), b.clone()], mode, 2, 2, level)
+                .unwrap();
+        if mode != KeyMode::Whole {
+            assert!(Arc::ptr_eq(&original, bank.audio()));
+        }
+        let mut d = RegionSampler::new(RATE, Arc::new(bank));
+        set(&mut d, "declick", 0.);
+        if mode == KeyMode::Whole {
+            let x = play(&mut d, 16, &[on(60, 1)]);
+            assert_eq!(x[2..8], [1.5; 6]);
+            assert_eq!(x[8..14], [1.; 6]);
+        } else {
+            assert_eq!(play(&mut d, 8, &[on(60, 1)]), [1.5; 8]);
+            if mode == KeyMode::Slices {
+                assert_eq!(play(&mut d, 8, &[on(61, 2)]), [1.; 8]);
+            }
+        }
+    }
+}
+
+#[test]
+fn triggered_end_fade_is_inactive_inside_a_loop() {
+    let mut s = Region::new(1, 60, 0..8);
+    s.fade_out = 4;
+    for mode in [KeyMode::Slices, KeyMode::One(1)] {
+        let mut d = instrument(vec![0.5; 8], std::slice::from_ref(&s), mode);
+        set(&mut d, "loop", 1.);
+        assert_eq!(play(&mut d, 32, &[on(60, 1)]), [0.5; 32]);
+    }
+}
+
+#[test]
+fn mapped_silence_cuts_mono_but_an_unassigned_key_does_nothing() {
+    for mode in [1., 2.] {
+        for muted in [true, false] {
+            let mut quiet = Region::new(1, 61, 256..512);
+            quiet.muted = muted;
+            let mut d = instrument(
+                vec![0.25; 512],
+                &[Region::new(0, 60, 0..256), quiet],
+                KeyMode::Slices,
+            );
+            set(&mut d, "voice_mode", mode);
+            set(&mut d, "loop", 1.);
+            if !muted {
+                set(&mut d, "end", 0.5);
+            }
+            play(&mut d, 64, &[on(60, 1)]);
+            assert_eq!(play(&mut d, 200, &[on(62, 2)]), [0.25; 200]);
+            let x = play(&mut d, 160, &[on(61, 3)]);
+            assert_eq!(x[71], 0.125);
+            assert_eq!(x[143..], [0.; 17]);
+            assert_eq!(d.active_voices(), 0);
+        }
+    }
+}
+
+#[test]
+fn both_sides_of_muted_audio_are_continuous_without_leaking_the_hit() {
+    let mut mute = Region::new(1, 61, 128..328);
+    mute.muted = true;
+    let mut x = vec![0.5; 456];
+    x[128..328].fill(42.);
+    x[328..].fill(-0.25);
+    let mut d = instrument(
+        x,
+        &[
+            Region::new(0, 60, 0..128),
+            mute,
+            Region::new(2, 62, 328..456),
+        ],
+        KeyMode::Whole,
+    );
+    let y = play(&mut d, 456, &[on(60, 1)]);
+    assert_eq!(y[..128], [0.5; 128]);
+    assert_eq!(y[175], 0.25);
+    assert_eq!(y[223..329], [0.; 106]);
+    assert_eq!(y[376], -0.125);
+    assert_eq!(y[424..], [-0.25; 32]);
+    assert!(y.windows(2).all(|w| (w[1] - w[0]).abs() < 0.006));
+}
+
+#[test]
+fn tune_and_fine_add_to_the_slice_pitch_even_on_a_late_event() {
+    let mut d = instrument(
+        (0..256).map(|i| i as f32 / 256.).collect(),
+        &[Region::new(3, 77, 64..192)],
+        KeyMode::Slices,
+    );
+    set(&mut d, "tune", -11.);
+    set(&mut d, "fine", -100.);
+    assert_eq!(
+        play(
+            &mut d,
+            8,
+            &[NoteEvent {
+                offset: 12,
+                ..on(77, 1)
+            }]
+        ),
+        [0.; 8]
+    );
+    let x = play(&mut d, 257, &[]);
+    assert_eq!(x[0], 0.25);
+    assert_eq!(x[128], 0.5);
+    assert!(x[255] > 0.74);
+    assert_eq!(x[256], 0.);
+}
+
+#[test]
+fn accepts_old_rates_but_rejects_an_oversized_build_before_allocating() {
+    let mut x = source(vec![0.25; 8]);
+    Arc::make_mut(&mut x).rate = 22050.;
+    let mut slot = Region::new(0, 60, 0..8);
+    assert!(RegionBank::new(x.clone(), std::slice::from_ref(&slot), KeyMode::Slices).is_ok());
+    Arc::make_mut(&mut x).rate = 384000.;
+    slot.slot_frames = 512 * 1024 * 1024 / 8 + 1;
+    assert_eq!(
+        RegionBank::new(x, &[slot], KeyMode::Whole).err(),
+        Some(RegionError::Capacity)
     );
 }
