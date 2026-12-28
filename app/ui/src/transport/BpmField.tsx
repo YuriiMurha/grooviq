@@ -30,7 +30,7 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
   const commands = { commit: onCommit, live: preview?.live ?? (async () => true), enqueue: preview?.enqueue };
   const draftRef = useRef<string | null>(null);
   const updateDraft = (value: string | null) => { draftRef.current = value; setDraft(value); };
-  const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
+  const drag = useRef<{ pointer: number; y: number; start: number; moved: boolean } | null>(null);
   const wheel = useRef(0);
   // Set when the field is left on purpose without keeping what was typed (Escape, a drag).
   const discard = useRef(false);
@@ -67,11 +67,13 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
       wheel.current = 0;
     };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && (tempo.moving || drag.current)) {
+      if (event.key !== "Escape") return;
+      // A press that never became a drag must leave Escape to the focused overlay.
+      if (tempo.moving || drag.current?.moved) {
         event.preventDefault();
         event.stopPropagation();
-        cancel();
       }
+      cancel();
     };
     const off = registerGestureCancellation(cancel);
     const stop = onProjectReplacing(cancel);
@@ -131,9 +133,9 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLInputElement>) => {
-    if (e.button !== 0 || isProjectReplacing()) return;
+    if (e.button !== 0 || !(e.buttons & 1) || isProjectReplacing()) return;
     void tempo.finish();
-    drag.current = { y: e.clientY, start: tempo.target, moved: false };
+    drag.current = { pointer: e.pointerId, y: e.clientY, start: tempo.target, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -142,7 +144,7 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
   };
   const onPointerMove = (e: PointerEvent<HTMLInputElement>) => {
     const d = drag.current;
-    if (!d) return;
+    if (!d || d.pointer !== e.pointerId) return;
     const dy = d.y - e.clientY;
     if (!d.moved && Math.abs(dy) < 3) return;
     if (!d.moved) {
@@ -155,10 +157,11 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
     const unit = e.shiftKey ? 0.1 : 1;
     tempo.preview(round2(clamp(d.start + Math.round(dy / DRAG_PX) * unit)), commands);
   };
-  const endDrag = (cancel: boolean) => {
+  const endDrag = (e: PointerEvent<HTMLInputElement>, cancel: boolean) => {
     const d = drag.current;
+    if (d?.pointer !== e.pointerId) return;
     drag.current = null;
-    if (!d?.moved) return;
+    if (!d.moved) return;
     if (cancel) tempo.cancel();
     else void tempo.finish();
   };
@@ -182,9 +185,9 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
       onWheel={onWheel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={() => endDrag(false)}
-      onPointerCancel={() => endDrag(true)}
-      onLostPointerCapture={() => endDrag(true)}
+      onPointerUp={(e) => endDrag(e, false)}
+      onPointerCancel={(e) => endDrag(e, true)}
+      onLostPointerCapture={(e) => endDrag(e, true)}
     />
   );
 }

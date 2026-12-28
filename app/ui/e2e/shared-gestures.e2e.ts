@@ -10,11 +10,13 @@ beat.nextId = 3;
 test.use({ seed: { project: beat, files: soundsFor(["Kick"]) } });
 
 async function drag(page: Page, target: Locator, dx: number, dy: number) {
+  await target.hover();
   const box = (await target.boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
+  if (await target.evaluate(node => node instanceof HTMLInputElement)) await expect(target).toBeFocused();
   await page.mouse.move(x + dx, y + dy, { steps: 6 });
 }
 
@@ -24,6 +26,7 @@ test("tempo previews are transient and each completed gesture has one inverse", 
   const heard = () => mock.eval<number>("m => m.state.liveTempo ?? m.view().bpm");
   for (const escape of [true, false]) {
     await drag(app, field, 0, 40);
+    await expect(field).toHaveValue("110.00");
     await expect.poll(heard).toBe(110);
     expect(await stored()).toBe(120);
     if (escape) await app.keyboard.press("Escape");
@@ -46,6 +49,25 @@ test("tempo previews are transient and each completed gesture has one inverse", 
     await expect.poll(stored).toBe(bpm);
     await expect.poll(heard).toBe(bpm);
   }
+});
+
+test("a drag released behind a busy queue commits its final value without a late preview", async ({ app, mock }) => {
+  const field = app.getByRole("textbox", { name: "BPM", exact: true });
+  await mock.eval("m => m.holdCommand('project_edit')");
+  try {
+    await field.fill("125");
+    await field.press("Enter");
+    await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+    await drag(app, field, 0, 40);
+    await expect(field).toHaveValue("115.00");
+    await app.mouse.up();
+    expect((await mock.view()).bpm).toBe(120);
+  } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+  await expect.poll(async () => (await mock.view()).bpm).toBe(115);
+  expect(await mock.calls("tempo_live")).toEqual([]);
+  expect((await mock.calls("project_edit")).map(call => call.args.edit)).toEqual([
+    { kind: "setTempo", bpm: 125 }, { kind: "setTempo", bpm: 115 },
+  ]);
 });
 
 for (const surface of ["filter", "envelope"] as const) {
