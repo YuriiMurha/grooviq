@@ -741,6 +741,71 @@ fn audible(v: &[f32]) -> bool {
 }
 
 #[test]
+fn channel_strip_sum_keeps_compiler_order_and_carried_ramps() {
+    let run = |extra_bus| {
+        let make = |gain, mute| {
+            let mut tracks = vec![
+                track(0, None, &[]),
+                track(8, Some(0), &[]),
+                track(1, Some(0), &[]),
+            ];
+            // An unassigned bus takes the ordinary mixer path and contributes only zeros.
+            if extra_bus {
+                tracks.push(track(9, Some(0), &[]));
+            }
+            let sources = [
+                (SourceId::Channel(7), 8),
+                (SourceId::Channel(3), 1),
+                (SourceId::AudioTrack(5), 0),
+                (SourceId::AudioTrack(2), 0),
+                (SourceId::System(SystemSource::Tone), 0),
+                (SourceId::System(SystemSource::Synth), 0),
+            ]
+            .map(|(id, destination)| Source {
+                id,
+                destination: MixerTrackId(destination),
+            });
+            MixSetup::Controlled {
+                mix: RoutedMix {
+                    mixer: Mixer {
+                        tracks,
+                        sources: sources.into(),
+                        ..Mixer::default()
+                    },
+                    gains: vec![TrackGain {
+                        track: MixerTrackId(8),
+                        left: gain,
+                        right: gain,
+                    }],
+                    devices: vec![],
+                },
+                controls: MixerControls {
+                    muted_tracks: if mute { vec![MixerTrackId(1)] } else { vec![] },
+                    ..MixerControls::default()
+                },
+            }
+        };
+        render(
+            Only::All,
+            make(1.0, false),
+            |_| N,
+            |b, c| match b {
+                12 => {
+                    c.set_mix(make(0.25, true)).unwrap();
+                }
+                24 => {
+                    c.set_mix(make(1.0, false)).unwrap();
+                }
+                _ => {}
+            },
+        )
+    };
+    let ordinary = run(true);
+    assert!(audible(&ordinary));
+    assert_eq!(same_bits(&ordinary, &run(false)), None);
+}
+
+#[test]
 fn explicit_legacy_direct_installs_leave_every_byte_unchanged() {
     let plain = blocks(Only::All, |_, _| {});
     let reinstalled = blocks(Only::All, |b, c| {

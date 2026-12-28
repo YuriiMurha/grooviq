@@ -2,9 +2,50 @@ use super::*;
 use crate::arrangement_history::{Change, ChannelChange, ChannelSnapshot, Histories, MediaVersion};
 
 impl Session {
-    pub(super) fn publish_channel_addition(
+    /// Only fresh instruments get a strip. A duplicate inherits even an implicit Master route.
+    pub(super) fn publish_new_instrument(
         &mut self,
-        candidate: Project,
+        mut candidate: Project,
+        channel: Channel,
+        media: Option<MediaVersion>,
+        now: Instant,
+    ) -> Result<ProjectView, SessionError> {
+        use crate::mixer::{Assignment, MASTER, SourceKey, Track};
+
+        let id = channel.id;
+        let mixer = &mut candidate.mixer;
+        let strip = mixer.take_track_id().ok();
+        if let Some(track) = strip {
+            let mut t = Track {
+                id: track,
+                auto_channel: Some(id),
+                output: Some(MASTER),
+                ..Track::master()
+            };
+            t.follow(&channel);
+            mixer.tracks.push(t);
+            mixer.sources.push(Assignment {
+                source: SourceKey::Channel(id),
+                destination: track,
+            });
+            mixer.refresh_mode();
+        }
+        candidate.channels.push(channel);
+        // The extra strip can cross either the file budget or the expanded graph limit.
+        // Admission below still checks the complete fallback, including all older routes.
+        if strip.is_some() && crate::mixer_compile::compile_mix(&candidate).is_err() {
+            candidate.mixer = self.project.mixer.clone();
+        }
+        let mut view = self.publish_channel_addition(candidate, id, media, now)?;
+        if self.project.mixer.destination(SourceKey::Channel(id)) == MASTER {
+            view.mixer_fallback = Some(id);
+        }
+        Ok(view)
+    }
+
+    fn publish_channel_addition(
+        &mut self,
+        mut candidate: Project,
         channel: u32,
         media: Option<MediaVersion>,
         now: Instant,
@@ -20,17 +61,30 @@ impl Session {
             ..Change::default()
         });
         self.admit_histories(&mut histories)?;
-        if let Some(media) = media {
+        let staged = media.map(|media| {
             let mut files = self.files.clone();
             let mut decoded = self.decoded.clone();
             let mut peaks = self.media_peaks.clone();
             media.install(&mut files, &mut decoded, &mut peaks);
-            self.publish_media_candidate(&candidate, &files, &decoded)?;
+            (files, decoded, peaks)
+        });
+        let publish = |session: &mut Self, project: &Project| match &staged {
+            Some((files, decoded, _)) => session.publish_media_candidate(project, files, decoded),
+            None => session.publish_candidate(project),
+        };
+        match publish(self, &candidate) {
+            Err(SessionError::Engine(ControlError::MixerBudget { .. }))
+                if candidate.mixer.next_track_id != self.project.mixer.next_track_id =>
+            {
+                candidate.mixer = self.project.mixer.clone();
+                publish(self, &candidate)?;
+            }
+            result => result?,
+        }
+        if let Some((files, decoded, peaks)) = staged {
             self.files = files;
             self.decoded = decoded;
             self.media_peaks = peaks;
-        } else {
-            self.publish_candidate(&candidate)?;
         }
         self.project = candidate;
         self.install_histories(histories);

@@ -408,6 +408,8 @@ fn track(id: u32, output: Option<u32>, inserts: Vec<Insert>) -> Track {
     Track {
         id,
         name: format!("T{id}"),
+        auto_channel: None,
+        color: None,
         output,
         inserts,
         level: Level::default(),
@@ -483,6 +485,22 @@ fn sets(channels: &[u32], tracks: &[u32]) -> (HashSet<u32>, HashSet<u32>) {
 fn check(m: &Mixer) -> Result<(), MixerError> {
     let (c, t) = sets(&[5, 3], &[10, 11]);
     m.validate(&c, &t)
+}
+
+#[test]
+fn channel_strip_ownership_is_unique_bounded_and_never_on_master() {
+    let mut mixer = routed();
+    mixer.tracks[1].auto_channel = Some(5);
+    mixer.tracks[1].color = Some(0);
+    check(&mixer).unwrap();
+    let data = serde_json::to_string(&mixer).unwrap();
+    assert_eq!(serde_json::from_str::<Mixer>(&data).unwrap(), mixer);
+    for (row, owner, color) in [(0, 3, 0), (2, 5, 0), (1, 999, 0), (1, 5, 6)] {
+        let mut invalid = mixer.clone();
+        invalid.tracks[row].auto_channel = Some(owner);
+        invalid.tracks[row].color = Some(color);
+        assert!(check(&invalid).is_err());
+    }
 }
 
 #[test]

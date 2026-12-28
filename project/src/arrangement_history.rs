@@ -39,6 +39,14 @@ pub(crate) struct ChannelSnapshot {
     synth: Vec<(String, f32)>,
     notes: Vec<RemovedNotes>,
     route: Option<(usize, Assignment)>,
+    strip: Option<ChannelStrip>,
+}
+
+#[derive(Clone, Debug)]
+enum ChannelStrip {
+    Removed(usize, Track),
+    // Keep only the old identity. The strip and all of its effects remain in the project.
+    Detached(u32, String, Option<u8>),
 }
 
 impl ChannelSnapshot {
@@ -50,6 +58,23 @@ impl ChannelSnapshot {
             .iter()
             .position(|a| a.source == key)
             .map(|i| (i, sources.remove(i)));
+        let mixer = &mut project.mixer;
+        let strip = mixer
+            .tracks
+            .iter()
+            .position(|t| t.auto_channel == Some(channel.id))
+            .map(|i| {
+                if mixer.unused_strip(&mixer.tracks[i]) {
+                    ChannelStrip::Removed(i, mixer.tracks.remove(i))
+                } else {
+                    let t = &mut mixer.tracks[i];
+                    let detached =
+                        ChannelStrip::Detached(t.id, std::mem::take(&mut t.name), t.color);
+                    t.follow(&channel);
+                    t.auto_channel = None;
+                    detached
+                }
+            });
         project.mixer.refresh_mode();
         let mut notes = Vec::new();
         for pattern in &mut project.patterns {
@@ -79,6 +104,7 @@ impl ChannelSnapshot {
             synth,
             notes,
             route,
+            strip,
         })
     }
 
@@ -89,6 +115,20 @@ impl ChannelSnapshot {
         project
             .channels
             .insert(self.row.min(project.channels.len()), channel);
+        let tracks = &mut project.mixer.tracks;
+        match &self.strip {
+            Some(ChannelStrip::Removed(at, strip)) => {
+                tracks.insert((*at).min(tracks.len()), strip.clone());
+            }
+            Some(ChannelStrip::Detached(id, name, color)) => {
+                if let Some(t) = tracks.iter_mut().find(|t| t.id == *id) {
+                    t.auto_channel = Some(self.channel.id);
+                    t.name.clone_from(name);
+                    t.color = *color;
+                }
+            }
+            None => {}
+        }
         // Pattern deletion can prune the inverse of a later mixer edit. If
         // that left the destination deleted, restore the channel to Master.
         if let Some((row, route)) = &self.route
@@ -142,6 +182,14 @@ impl ChannelSnapshot {
                 + pairs.iter().map(|(key, _)| key.capacity()).sum::<usize>()
         };
         std::mem::size_of::<Self>()
+            + match &self.strip {
+                Some(ChannelStrip::Removed(_, strip)) => {
+                    strip.name.capacity()
+                        + strip.inserts.capacity() * std::mem::size_of::<crate::mixer::Insert>()
+                }
+                Some(ChannelStrip::Detached(_, name, _)) => name.capacity(),
+                None => 0,
+            }
             + self.channel.name.capacity()
             + self.channel.preset.as_ref().map_or(0, String::capacity)
             + self.channel.sample.as_ref().map_or(0, |sample| {

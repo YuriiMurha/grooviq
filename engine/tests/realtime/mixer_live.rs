@@ -661,6 +661,56 @@ fn neutral_master(ids: impl IntoIterator<Item = u32>) -> RoutedMix {
 }
 
 #[test]
+fn channel_strips_install_sum_and_retire_without_allocating_or_cutting_the_fade() {
+    let strips = |ids: &[u32]| {
+        let mut mix = neutral_master(ids.iter().copied());
+        for (i, &id) in ids.iter().enumerate() {
+            mix.mixer.tracks.push(track(id.into(), Some(0), &[]));
+            mix.mixer.sources[i].destination = MixerTrackId(id.into());
+        }
+        MixSetup::Controlled {
+            mix,
+            controls: MixerControls::default(),
+        }
+    };
+    let (mut c, mut p) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    c.set_sources_with_channel_strips(SourceEdit {
+        mix: strips(&[1, 2]),
+        ..edit(vec![], vec![1, 2])
+    })
+    .unwrap();
+    c.send(start_note(1, 1)).unwrap();
+    let mut warm = [0.0; 8 * BLOCK * 2];
+    realtime_process(&mut p, &mut warm);
+    assert!(warm.iter().any(|v| v.abs() > 0.001));
+    c.set_sources_with_channel_strips(SourceEdit {
+        mix: strips(&[2]),
+        ..edit(vec![1], vec![])
+    })
+    .unwrap();
+    let mut fade = [0.0; 2 * BLOCK];
+    realtime_process(&mut p, &mut fade);
+    assert!(fade.iter().any(|v| v.abs() > 0.001));
+    // Drop the final strip and restore it before either instance has retired.
+    c.set_sources_with_channel_strips(edit(vec![2], vec![]))
+        .unwrap();
+    c.set_sources_with_channel_strips(SourceEdit {
+        mix: strips(&[2]),
+        ..edit(vec![], vec![2])
+    })
+    .unwrap();
+    realtime_process(&mut p, &mut warm);
+    assert!(warm[..2 * BLOCK].iter().any(|v| v.abs() > 0.001));
+    assert!(warm[6 * BLOCK..].iter().all(|v| *v == 0.0));
+    let _ = c.check_health();
+    c.send(start_note(2, 2)).unwrap();
+    realtime_process(&mut p, &mut warm);
+    assert!(warm.iter().any(|v| v.abs() > 0.001));
+}
+
+#[test]
 fn neutral_master_hands_off_both_fades_under_guard() {
     let channels = [(1, -1.0), (2, 1.0)].map(|(id, pan)| {
         ChannelSetup::synth(
