@@ -823,7 +823,13 @@ input[type="checkbox"] {
 .menu.row-menu {
   position: fixed;
   top: auto;
-  z-index: var(--z-overlay);
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+  scroll-padding-block: 4px;
+  overscroll-behavior: contain;
+  color: var(--text);
+  z-index: calc(var(--z-overlay) + 2); /* Keep the last preset above a toast in a short window. */
 }
 
 .menu-group {
