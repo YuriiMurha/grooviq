@@ -46,20 +46,48 @@ test("tempo previews are transient and each completed gesture has one inverse", 
   }
 });
 
-test("dragging both filter axes produces one reversible change", async ({ app, mock }) => {
-  await app.getByRole("button", { name: "Edit the Bass synth" }).click();
-  const values = () => mock.eval<number[]>("m => { const p = m.view().channels[1].synth; return [p.filter_cutoff, p.filter_res]; }");
-  const original = await values();
-  await drag(app, app.getByRole("dialog", { name: "Bass synth" }).locator(".filter-display"), 40, -30);
-  expect(await values()).toEqual(original);
-  await app.mouse.up();
-  await expect.poll(async () => (await values()).every((v, i) => v > original[i])).toBe(true);
-  const moved = await values();
-  await app.keyboard.press("ControlOrMeta+z");
-  await expect.poll(values).toEqual(original);
-  await app.keyboard.press("ControlOrMeta+Shift+z");
-  await expect.poll(values).toEqual(moved);
-});
+for (const surface of ["filter", "envelope"] as const) {
+  const filter = surface === "filter";
+  const ids = filter ? ["filter_cutoff", "filter_res"] : ["amp_decay", "amp_sustain"];
+  const move = async (app: Page) => {
+    await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+    const editor = app.getByRole("dialog", { name: "Bass synth" });
+    const target = filter ? editor.locator(".filter-display")
+      : editor.getByRole("img", { name: "Amp envelope" }).locator(".env-pt").nth(1);
+    await expect(target).toBeVisible();
+    await drag(app, target, filter ? 40 : -20, -30);
+  };
+  const stored = `m => ${JSON.stringify(ids)}.map(id => m.view().channels[1].synth[id])`;
+  const live = `m => ${JSON.stringify(ids)}.map(id => m.state.liveParams.get("2:" + id))`;
+
+  test(`cancelling a diagonal ${surface} drag restores both live values`, async ({ app, mock }) => {
+    const original = await mock.eval<number[]>(stored);
+    await move(app);
+    await expect.poll(async () => (await mock.eval<number[]>(live)).every((v, i) =>
+      Number.isFinite(v) && Math.abs(v - original[i]) > 0.001)).toBe(true);
+    expect(await mock.eval(stored)).toEqual(original);
+    await app.keyboard.press("Escape");
+    await app.mouse.up();
+    await expect.poll(async () => (await mock.eval<number[]>(live)).map(Math.fround)).toEqual(original.map(Math.fround));
+    expect(await mock.eval(stored)).toEqual(original);
+    expect((await mock.view()).dirty).toBe(false);
+  });
+
+  test(`dragging both ${surface} axes produces one reversible change`, async ({ app, mock }) => {
+    const values = () => mock.eval<number[]>(stored);
+    const original = await values();
+    await move(app);
+    expect(await values()).toEqual(original);
+    await app.mouse.up();
+    await expect.poll(async () => (await values()).every((v, i) =>
+      i === 0 && !filter ? v < original[i] : v > original[i])).toBe(true);
+    const moved = await values();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(values).toEqual(original);
+    await app.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(values).toEqual(moved);
+  });
+}
 
 for (const target of ["volume", "filter", "marker"] as const) {
   test(`holding PageUp on the ${target} commits once on release`, async ({ app, mock }) => {
