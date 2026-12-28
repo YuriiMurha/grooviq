@@ -1,7 +1,6 @@
 import { useId, useLayoutEffect, useRef, type RefObject } from "react";
 import type { LiveFrame } from "../live/decode";
 import { displayTicks, formatPosition, type Signature } from "./position";
-
 import "./position.css";
 
 interface Props {
@@ -30,8 +29,8 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
     let previous = "";
     const show = (next: string) => {
       if (next === previous) return;
-      // Only a change in the number of characters needs new slots. Transform
-      // the changed digits in place and expose the exact string to the timer.
+      // The decimal points can move even at the same length (9.10 to 10.1).
+      // Reuse the slots while the number of digits in each field is unchanged.
       if (next.length !== previous.length || next.indexOf(".") !== previous.indexOf(".")) {
         display.replaceChildren(...Array.from(next, character => {
           const slot = document.createElement("span");
@@ -43,7 +42,7 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
       for (let i = 0; i < next.length; i++) {
         if (next[i] === "." || next[i] === previous[i]) continue;
         const slot = display.children[i] as HTMLElement;
-        slot.style.transform = `translateY(-${next[i]}00%)`;
+        slot.style.transform = `translateY(-${Number(next[i]) * 100}%)`;
       }
       label.textContent = next;
       previous = next;
