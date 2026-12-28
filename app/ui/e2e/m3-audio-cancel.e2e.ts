@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementPage } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
@@ -54,7 +55,7 @@ async function ticketFor(mock: Mock, command: "audio_import" | "audio_relink") {
 }
 
 async function openPlaylist(app: Page, mock: Mock) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });

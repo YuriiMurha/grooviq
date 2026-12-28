@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { Icon } from "../kit/icons";
 import type { PlayMode, ProjectKey, TimeSignature } from "../api/generated/contract";
 import { channelSelect } from "../api/notes";
 import { errorText, type ChannelView, type ProjectView } from "../api/project";
@@ -153,7 +154,7 @@ function sameEditors(a: ReturnType<typeof useProject>, b: ReturnType<typeof useP
 }
 
 interface Props {
-  picker?: ReactNode;
+  panelControls: HTMLDivElement | null;
   playlist?: ReactNode;
   latest: RefObject<LiveFrame | null>;
   sampleRate: number;
@@ -167,7 +168,7 @@ interface Props {
 }
 
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
-export function Workspace({ latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, picker, playlist }: Props) {
+export function Workspace({ latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
   const { view, runFor, stamp } = project;
   const [editor, setEditor] = useState(project);
@@ -315,17 +316,21 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   return (
     <SelectionContext.Provider value={selection}>
       <div className="pattern-workspace" data-short-transport={editing && size?.short || undefined}>
-        <div className="mx-workspace-rail">
-          {picker}
-          <div className="mx-workspace-tools">
-            <button type="button" className="btn mx-workspace-toggle" title="Playlist (F5)" aria-keyshortcuts="F5"
-              aria-pressed={!mixerVisible} aria-controls={playlistId}
-              onClick={() => dispatch({ type: "playlist", collapsed })}>Playlist</button>
-            <button ref={mixerToggle} type="button" className="btn mx-workspace-toggle" title="Mixer (F9)"
-              aria-keyshortcuts="F9" aria-pressed={mixerVisible} aria-controls={mixerId}
-              onClick={(event) => dispatch({ type: "mixer" }, event.currentTarget)}>Mixer</button>
-          </div>
-        </div>
+        {panelControls && createPortal(
+          <div className="mx-workspace-tools" role="group" aria-label="Workspace">
+            <button type="button" className="mx-workspace-toggle" aria-label="Playlist" title="Playlist (F5)"
+              data-hint="Show the Playlist and focus its timeline (F5)." aria-keyshortcuts="F5"
+              aria-pressed={playlistVisible} aria-controls={playlistId}
+              onClick={() => dispatch({ type: "playlist", collapsed })}>
+              <Icon name="list-music" /><span>Playlist</span>
+            </button>
+            <button ref={mixerToggle} type="button" className="mx-workspace-toggle" aria-label="Mixer" title="Mixer (F9)"
+              data-hint="Switch between the Mixer and Playlist (F9)." aria-keyshortcuts="F9"
+              aria-pressed={mixerVisible} aria-controls={mixerId}
+              onClick={(event) => dispatch({ type: "mixer" }, event.currentTarget)}>
+              <Icon name="sliders-vertical" /><span>Mixer</span>
+            </button>
+          </div>, panelControls)}
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>

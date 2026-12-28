@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Icon } from "../kit/icons";
 import { SYSTEM_DEFAULT, type LogEntry, type Output } from "../audio";
 import { AudioLog } from "../log/AudioLog";
 import { MidiSettings } from "../midi/MidiSettings";
@@ -10,6 +11,8 @@ import { OutputIcon } from "./OutputIcon";
 
 interface Props {
   outputs: Output[];
+  tone: boolean;
+  onTone: () => void;
   /** The id chosen: `SYSTEM_DEFAULT` or a device's. */
   chosen: string;
   guard: boolean;
@@ -28,12 +31,25 @@ const themeNotices: Record<ThemeApplication["status"], string> = {
 };
 
 /** Escape or a click outside closes Settings. Focus returns to its opener on close. */
-export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme, onSelect, onGuard, onClose }: Props) {
+export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme, onSelect, onGuard, onClose, tone, onTone }: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const contents = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const panel = box.current!;
+    const indicator = more.current!;
+    const update = () => { indicator.hidden = panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 1; };
+    const observer = new ResizeObserver(update);
+    observer.observe(panel);
+    observer.observe(contents.current!);
+    panel.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => { observer.disconnect(); panel.removeEventListener("scroll", update); };
+  }, []);
 
   useEffect(() => {
     const el = box.current;
-    // The chip, usually; WebKit does not focus a button on click, so it may be the page body.
+    // The project menu and the output button both open Settings.
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (el) focusInto(el);
     return () => {
@@ -68,54 +84,67 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
   const defaultName = outputs.find((o) => o.isDefault)?.name;
   return (
     <div ref={box} className="popover" role="dialog" aria-label="Settings" tabIndex={-1}>
-      <fieldset className="devices">
-        <legend>Output</legend>
-        <label className="device">
-          <input
-            type="radio"
-            name="output"
-            checked={chosen === SYSTEM_DEFAULT}
-            onChange={() => onSelect(SYSTEM_DEFAULT)}
-          />
-          <span className="device-icon" aria-hidden>
-            <OutputIcon kind="default" />
-          </span>
-          <span className="device-name">
-            System default
-            {defaultName && <span className="device-note"> ({defaultName})</span>}
-          </span>
-        </label>
-        {outputs.map((o) => (
-          <label key={o.id} className={`device${kindWarns(o.kind) ? " warn" : ""}`}>
-            <input type="radio" name="output" checked={chosen === o.id} onChange={() => onSelect(o.id)} />
+      <div className="settings-title">
+        <h2>Settings</h2>
+        <span ref={more} hidden>More below <Icon name="chevron-down" size={10} /></span>
+        <button type="button" className="btn" aria-label="Close Settings" title="Close Settings (Esc)" onClick={onClose}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <div ref={contents}>
+        <fieldset className="devices">
+          <legend>Output</legend>
+          <label className="device">
+            <input
+              type="radio"
+              name="output"
+              checked={chosen === SYSTEM_DEFAULT}
+              onChange={() => onSelect(SYSTEM_DEFAULT)}
+            />
             <span className="device-icon" aria-hidden>
-              <OutputIcon kind={o.kind} />
+              <OutputIcon kind="default" />
             </span>
             <span className="device-name">
-              {o.name}
-              {o.current && <span className="device-note"> · playing</span>}
+              System default
+              {defaultName && <span className="device-note"> ({defaultName})</span>}
             </span>
           </label>
-        ))}
-      </fieldset>
-      <fieldset className="devices" role="radiogroup" aria-labelledby="appearance-heading">
-        <legend id="appearance-heading">Appearance</legend>
-        <div className="theme-options">
-          {themes.map(({ id, name }) => (
-            <label key={id} className="device">
-              <input type="radio" name="theme" checked={appearance.theme === id} onChange={() => onTheme(id)} />
-              {name}
+          {outputs.map((o) => (
+            <label key={o.id} className={`device${kindWarns(o.kind) ? " warn" : ""}`}>
+              <input type="radio" name="output" checked={chosen === o.id} onChange={() => onSelect(o.id)} />
+              <span className="device-icon" aria-hidden>
+                <OutputIcon kind={o.kind} />
+              </span>
+              <span className="device-name">
+                {o.name}
+                {o.current && <span className="device-note"> · playing</span>}
+              </span>
             </label>
           ))}
-        </div>
-        <p className="theme-notice" role="status">{themeNotices[appearance.status]}</p>
-      </fieldset>
-      <MidiSettings />
-      <label className="guard">
-        <input type="checkbox" checked={guard} onChange={(e) => onGuard(e.target.checked)} />
-        Stop playback if sound would move to speakers
-      </label>
-      <AudioLog entries={log} />
+          <button type="button" className="tone" aria-pressed={tone} title="Test tone"
+            data-hint="Play a steady tone to check the selected output. Press again to stop." onClick={onTone}>
+            Test tone
+          </button>
+        </fieldset>
+        <fieldset className="devices" role="radiogroup" aria-labelledby="appearance-heading">
+          <legend id="appearance-heading">Appearance</legend>
+          <div className="theme-options">
+            {themes.map(({ id, name }) => (
+              <label key={id} className="device">
+                <input type="radio" name="theme" checked={appearance.theme === id} onChange={() => onTheme(id)} />
+                {name}
+              </label>
+            ))}
+          </div>
+          <p className="theme-notice" role="status">{themeNotices[appearance.status]}</p>
+        </fieldset>
+        <MidiSettings />
+        <label className="guard">
+          <input type="checkbox" checked={guard} onChange={(e) => onGuard(e.target.checked)} />
+          Stop playback if sound would move to speakers
+        </label>
+        <AudioLog entries={log} />
+      </div>
     </div>
   );
 }

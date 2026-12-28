@@ -1,0 +1,230 @@
+import type { Page } from "@playwright/test";
+import { choosePickerOption, pickerButton } from "./listPickerHelpers";
+import { patternChip as chip, patternList as list } from "./patternHelpers";
+import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
+import { clickCell, expect, project, soundsFor, test, workspaceReady } from "./fixture";
+
+const channels = ["Kick", "Snare", "Closed hat", "Open hat", "Clap", "Percussion", "Bass"];
+const beat = project(channels, {
+  1: [0, 3, 6, 8, 11], 2: [4, 12], 3: [0, 2, 4, 6, 8, 10, 12, 14], 4: [2, 10], 5: [4, 12], 6: [3, 7, 10, 15], 7: [0, 6, 10],
+}, { name: "After Hours — live room sessions, alternate mix 12", bpm: 116, nextId: 90 });
+beat.pattern.name = "Main beat";
+beat.patterns = ["Intro", "Main beat", "Bass break", "Half-time", "Snare fill", "Outro"].map((name, i) => ({
+  ...beat.pattern, id: i === 1 ? 0 : 20 + i, name,
+}));
+beat.arrangement = {
+  tracks: ["Drums", "Bass", "Percussion", "Keys"].map((name, index) => ({ id: index + 10, name, color: [0, 1, 4, 2][index], mute: false })),
+  clips: [[0, 0, 0, 1], [1, 0, 1, 2], [4, 0, 3, 1], [1, 0, 4, 2], [5, 0, 6, 1],
+    [2, 1, 1, 2], [2, 1, 4, 2], [3, 2, 2, 1], [3, 2, 4, 1], [0, 3, 3, 3]].map(([index, track, start, bars], i) => ({
+    id: 36 + i, track: 10 + track, name: beat.patterns![index].name, startTick: start * 3840, muted: false,
+    content: { type: "pattern" as const, pattern: beat.patterns![index].id, offsetTick: 0, lengthTicks: bars * 3840 },
+  })),
+  audioAssets: [], loopRegion: null,
+};
+test.use({ seed: { project: beat, files: soundsFor(channels), audioLog: [] }, reducedMotion: "reduce" });
+
+const header = (page: Page) => page.getByRole("banner");
+
+async function checkControls(page: Page) {
+  const toolbar = header(page);
+  const clipped = await toolbar.evaluate(bar => {
+    const area = bar.getBoundingClientRect();
+    const problems: string[] = [];
+    for (const control of bar.querySelectorAll<HTMLElement>("button,input,.save-state,[role=timer],[role=img]")) {
+      if (control.closest("[role=dialog], [role=menu]") || !control.getClientRects().length) continue;
+      const r = control.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      if (r.x < 0 || r.right > innerWidth || r.top < area.top - 1 || r.bottom > area.bottom + 1 ||
+          !control.contains(hit) || (control.matches(".save-state,.autosave-warning") && control.scrollWidth > control.clientWidth + 1)) {
+        problems.push(control.getAttribute("aria-label") ?? control.className);
+      }
+    }
+    return problems;
+  });
+  expect.soft(clipped).toEqual([]);
+  expect.soft(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  for (const name of ["Play", "Stop", "Record", "Playlist", "Mixer", "Autosave failed"]) {
+    await expect(toolbar.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 0.99 });
+  }
+  await expect(toolbar.getByRole("button", { name: beat.name })).toBeVisible();
+  await expect(chip(page)).toBeVisible();
+}
+
+for (const theme of ["riso", "slate-system"]) {
+  test(`${theme} keeps the project, save warning and transport usable with the pattern list open`, async ({ app, mock }, info) => {
+    if (theme !== "riso") {
+      await app.evaluate(({ key, theme }) => localStorage.setItem(key, theme), { key: THEME_PREFERENCE_KEY, theme });
+      await app.reload();
+      await workspaceReady(app);
+    }
+    await expect(app.locator("html")).toHaveAttribute("data-theme", theme);
+    await app.getByRole("button", { name: "Mute Percussion" }).click();
+    await mock.emit("autosave-failed", "The backup drive is full.");
+    await expect(app.getByRole("button", { name: "Autosave failed" })).toBeVisible();
+    await app.getByRole("status", { name: "Messages" }).getByRole("button").click();
+    await app.evaluate(() => document.fonts.ready.then(() => true));
+    for (const [width, height] of [[640, 400], [900, 560], [1280, 800], [1680, 1050]]) {
+      await app.setViewportSize({ width, height });
+      await checkControls(app);
+      await app.getByRole("heading", { name: "Channel rack" }).click();
+      await app.mouse.move(width - 1, height - 1);
+      await app.screenshot({ path: info.outputPath(`${theme}-${width}-closed.png`), scale: "css" });
+      await chip(app).click();
+      await expect(list(app)).toBeInViewport({ ratio: 0.99 });
+      await expect(list(app).getByRole("button", { name: "Main beat", exact: true })).toBeFocused();
+      await checkControls(app);
+      await app.screenshot({ path: info.outputPath(`${theme}-${width}-open.png`), scale: "css" });
+      await app.keyboard.press("Escape");
+      await expect(chip(app)).toBeFocused();
+    }
+  });
+}
+
+test("both Settings openers restore focus and the fold indicator follows scrolling", async ({ app, mock }, info) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  const title = app.getByRole("button", { name: beat.name });
+  const settings = app.getByRole("dialog", { name: "Settings" });
+  await title.press("ArrowUp");
+  await app.getByRole("menuitem", { name: "Settings" }).press("Enter");
+  await expect(settings.getByRole("button", { name: "Close Settings" })).toBeFocused();
+  await expect(settings.getByRole("button", { name: "Test tone" })).toBeVisible();
+  await expect(settings.locator(".settings-title span")).toBeVisible();
+  await app.screenshot({ path: info.outputPath("settings-640.png"), scale: "css" });
+  await settings.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(settings.locator(".settings-title span")).toBeHidden();
+  await app.keyboard.press("Escape");
+  await expect(title).toBeFocused();
+  const output = header(app).getByRole("button", { name: /^Settings/ });
+  await output.click();
+  await settings.getByRole("button", { name: "Close Settings" }).click();
+  await expect(output).toBeFocused();
+  expect(await mock.calls("test_tone")).toHaveLength(0);
+});
+
+test("view buttons and F5, F6, F7 and F9 preserve the keyboard handoff", async ({ app }) => {
+  await app.setViewportSize({ width: 900, height: 560 });
+  const mix = header(app).getByRole("button", { name: "Mixer", exact: true });
+  const timeline = app.getByRole("group", { name: "Playlist seek ruler" });
+  await mix.click();
+  await expect(app.getByRole("region", { name: "Mixer", exact: true })).toBeFocused();
+  await app.keyboard.press("F9");
+  await expect(mix).toBeFocused();
+  await header(app).getByRole("button", { name: "Playlist", exact: true }).click();
+  await expect(timeline).toBeFocused();
+  await app.keyboard.press("F7");
+  const grid = app.getByRole("group", { name: "Piano roll note grid" });
+  await expect(grid).toBeFocused();
+  await app.keyboard.press("F6");
+  await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeFocused();
+  await app.getByRole("button", { name: "Notes for Snare", exact: true }).click();
+  await expect(grid).toBeFocused();
+  await app.keyboard.press("F5");
+  await expect(timeline).toBeFocused();
+});
+
+test("compact transport changes actual playback mode and retains it on expansion", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  const more = header(app).getByRole("button", { name: "Transport options" });
+  await more.press("ArrowDown");
+  await app.getByRole("menuitem", { name: "Play song" }).press("Enter");
+  await expect.poll(() => mock.eval("m => m.workspaceSnapshot().playMode")).toBe("song");
+  await expect(more).toBeFocused();
+  await more.click();
+  await app.getByRole("menuitem", { name: "Turn typing keyboard off" }).click();
+  await app.setViewportSize({ width: 1280, height: 800 });
+  await expect(pickerButton(app, "Playback mode")).toHaveAccessibleName("Playback mode: Song");
+  await expect(app.getByRole("button", { name: "Typing keyboard" })).toHaveAttribute("aria-pressed", "false");
+  await choosePickerOption(app, "Playback mode", "Pattern");
+  await expect.poll(() => mock.eval("m => m.workspaceSnapshot().playMode")).toBe("pattern");
+  expect((await mock.calls("arrangement_mode")).map(call => call.args.mode)).toEqual(["song", "pattern"]);
+});
+
+test("selecting, duplicating, renaming and creating use the intended pattern", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  const dialog = list(app);
+  await chip(app).press("ArrowDown");
+  await app.keyboard.press("ArrowDown");
+  await app.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(chip(app)).toBeFocused();
+  await expect(chip(app)).toHaveAccessibleName(/Bass break/);
+  await chip(app).press("Enter");
+  await dialog.getByRole("button", { name: "Duplicate Intro" }).click();
+  await expect(dialog.getByRole("button", { name: "Intro", exact: true })).toHaveCount(2);
+  await dialog.getByRole("button", { name: "Rename Bass break" }).click();
+  await dialog.getByRole("textbox").fill("Breakdown");
+  await app.keyboard.press("Escape");
+  await expect(dialog.getByRole("button", { name: "Bass break", exact: true })).toBeFocused();
+  await dialog.getByRole("button", { name: "Rename Bass break" }).click();
+  await dialog.getByRole("textbox").fill("Breakdown");
+  await app.keyboard.press("Enter");
+  await expect(chip(app)).toHaveAccessibleName(/Breakdown/);
+  await dialog.getByRole("button", { name: "New", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(chip(app)).toBeFocused();
+  const edits = (await mock.calls("pattern_edit")).map(call => call.args.edit);
+  expect(edits).toEqual([
+    { kind: "settle" }, { kind: "select", pattern: 22 }, { kind: "duplicate", pattern: 20 },
+    { kind: "rename", pattern: 22, name: "Breakdown" }, { kind: "create", name: "New pattern" },
+  ]);
+});
+
+test.describe("pattern drags", () => {
+  const song = project(["Kick"], { 1: [0] }, { nextId: 5 });
+  song.patterns = [song.pattern, { ...song.pattern, id: 4, name: "Break", steps: 32 }];
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) } });
+  for (const row of [false, true]) test(`drop the ${row ? "other pattern from its row" : "current pattern from the chip"}`, async ({ app, mock }) => {
+    await app.setViewportSize({ width: 1280, height: 800 });
+    const canvas = app.getByRole("application", { name: "Playlist clips" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    if (row) await chip(app).click();
+    const source = row ? list(app).getByRole("button", { name: "Break", exact: true }) : chip(app);
+    const from = (await source.boundingBox())!;
+    const to = (await canvas.boundingBox())!;
+    await app.mouse.move(from.x + 16, from.y + from.height / 2);
+    await app.mouse.down();
+    try {
+      await app.mouse.move(from.x + 24, from.y + from.height / 2);
+      await app.mouse.move(to.x + 72, to.y + 32, { steps: 10 });
+      await app.mouse.move(to.x + 70, to.y + 32);
+      await expect(list(app)).toBeHidden();
+    } finally { await app.mouse.up(); }
+    await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+    const [edit] = await mock.calls("arrangement_edit");
+    expect(JSON.parse(String(edit.args.editsJson))[1].content).toMatchObject({
+      type: "pattern", pattern: row ? 4 : 0, lengthTicks: row ? 7680 : 3840,
+    });
+    await expect(chip(app)).toHaveAccessibleName(/Pattern 1 of 2/);
+  });
+});
+
+test("a failed pattern reload can be retried without repeating the edit", async ({ app, mock }) => {
+  await expect(chip(app)).toHaveAttribute("aria-busy", "false");
+  await mock.eval("m => m.refuseNext('pattern_list', 'The pattern list is unavailable.')");
+  await clickCell(app, 0, 1);
+  const retry = header(app).getByRole("alert").getByRole("button", { name: "Reload patterns" });
+  await expect(retry).toBeVisible();
+  // Both the picker and the Playlist can read the bank after publication.
+  const before = await mock.calls("project_edit");
+  const revision = (await mock.view()).notesRevision;
+  await retry.click();
+  await expect(retry).toBeHidden();
+  await expect(chip(app)).toBeFocused();
+  expect(await mock.calls("project_edit")).toEqual(before);
+  expect((await mock.view()).notesRevision).toBe(revision);
+});
+
+test("the Playlist offers a reload beside its failed read, then accepts input again", async ({ app, mock }) => {
+  const panel = app.getByRole("region", { name: "Playlist", exact: true });
+  const canvas = panel.getByRole("application", { name: "Playlist clips" });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await mock.eval("m => m.refuseNext('arrangement_view', 'The Playlist read failed.')");
+  await clickCell(app, 0, 1);
+  const retry = panel.getByRole("alert").getByRole("button", { name: "Refresh playlist" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(retry).toBeHidden();
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+});

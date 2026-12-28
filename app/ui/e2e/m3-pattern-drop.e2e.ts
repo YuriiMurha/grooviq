@@ -1,3 +1,4 @@
+import { patternChip as sourceFor } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import { colourDistance, expect, pixelsAt, project, soundsFor, test } from "./fixture";
 
@@ -6,8 +7,6 @@ longPattern.pattern.steps = 17;
 test.use({ seed: { project: longPattern, files: soundsFor(["Kick"]) } });
 
 const canvasFor = (page: Page) => page.getByRole("application", { name: "Playlist clips" });
-const sourceFor = (page: Page) => page.getByRole("complementary", { name: "Patterns" })
-  .getByRole("button", { name: "Pattern 1", exact: true });
 const arrangementCommands = (cmd: string) => cmd.startsWith("arrangement_");
 const mime = "application/x-grooviq-pattern";
 

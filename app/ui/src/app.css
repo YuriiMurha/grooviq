@@ -608,10 +608,10 @@ input[type="checkbox"] {
 
 .rack-head {
   display: flex;
-  flex: 0 0 40px;
+  flex: 0 0 38px;
   align-items: center;
   gap: 10px;
-  height: 40px;
+  height: 38px;
   min-width: 0;
   padding: 0 12px;
   border-bottom: 1px solid var(--line-soft);
@@ -865,6 +865,12 @@ input[type="checkbox"] {
   color: var(--faint);
 }
 
+@media (max-width: 960px) {
+  .rack:not([data-density]) > .rack-head { height: 32px; flex-basis: 32px; }
+  .rack:not([data-density]) > .rack-body { padding-block: 6px 3px; }
+  .rack:not([data-density]) > .rack-foot { padding-block: 3px; }
+}
+
 .add-anchor {
   position: relative;
 }
@@ -1038,15 +1044,6 @@ input[type="checkbox"] {
   color: var(--warn);
 }
 
-.toolbar-project:has(.autosave-warning) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  align-content: center;
-  align-items: center;
-  column-gap: 8px;
-  min-width: 240px;
-}
-
 .autosave-warning.btn {
   grid-area: 1 / 2 / span 2;
   color: var(--warn);
@@ -1064,31 +1061,6 @@ input[type="checkbox"] {
   max-height: calc(100vh - 180px);
   overflow: auto;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 1120px) {
-  .toolbar-project:has(.autosave-warning) {
-    min-width: 192px;
-    column-gap: 4px;
-  }
-
-  .autosave-warning.btn {
-    max-width: 86px;
-    line-height: 1.1;
-    padding-inline: 4px;
-    height: 38px;
-  }
-
-  .toolbar:has(.autosave-warning) .chip {
-    padding-inline: 6px;
-    gap: 4px;
-  }
-}
-
-@media (min-width: 890px) and (max-width: 1120px) {
-  .toolbar:has(.autosave-warning) .chip-name {
-    max-width: 46px;
-  }
 }
 
 .menu {
@@ -1448,74 +1420,6 @@ label.field {
 .chip-latency,
 .field-caption {
   white-space: nowrap;
-}
-
-/* Keep the compact playback controls in patterns/rail.css on the same breakpoint. */
-@media (max-width: 1120px) {
-  .toolbar {
-    gap: 8px;
-  }
-
-  .transport {
-    gap: 10px;
-  }
-
-  .transport-buttons {
-    gap: 4px;
-  }
-
-  .transport-btn {
-    width: 34px;
-  }
-
-  .transport-btn.record {
-    margin-right: 4px;
-  }
-
-  .toggle-btn {
-    width: 28px;
-  }
-
-  .toolbar-audio {
-    gap: 8px;
-  }
-
-  /* Leave room for the project and its save state even with a long output name. */
-  .toolbar-audio .chip-name {
-    max-width: 110px;
-  }
-
-  .toolbar-audio .meter {
-    width: 56px;
-  }
-
-  .tone {
-    padding: 0 8px;
-  }
-}
-
-/* Keep room for project state and the entire transport at 200% zoom. Reserve the
-   same height with or without a backup warning so an event cannot move the rack. */
-@media (max-width: 889px) {
-  .toolbar {
-    flex-wrap: wrap;
-    height: auto;
-    flex: none;
-    padding: 6px 10px;
-  }
-
-  .toolbar-project,
-  .toolbar-project:has(.autosave-warning) {
-    min-width: 182px;
-  }
-
-  .toolbar .transport {
-    gap: 6px;
-  }
-
-  .toolbar-audio {
-    margin-left: auto;
-  }
 }
 
 .roll-key.in-scale { box-shadow: inset 3px 0 var(--roll-key-scale), inset 0 0 0 100px color-mix(in srgb, var(--roll-key-scale) 12%, transparent); }

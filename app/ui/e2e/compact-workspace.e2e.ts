@@ -64,7 +64,7 @@ test.describe("compact project identity", () => {
     const play = toolbar.getByRole("button", { name: "Play", exact: true });
     const controls = [
       play,
-      ...["Stop", "Record", "Metronome", "Typing keyboard", "Test tone"]
+      ...["Stop", "Record", "Metronome", "Typing keyboard", "Playlist", "Mixer"]
         .map((name) => toolbar.getByRole("button", { name, exact: true })),
       output,
       pickerButton(app, "Playback mode"),
@@ -115,7 +115,9 @@ test.describe("compact project identity", () => {
     const wideOutputWidth = await outputLabel.evaluate((el) => el.clientWidth);
     await test.step("900×560 long output leaves room for the project and save state", async () => {
       await app.setViewportSize({ width: 900, height: 560 });
-      await expect(output).toHaveAttribute("title", outputName);
+      await expect(output).toHaveAttribute("title", new RegExp(outputName));
+      await expect(output).toHaveAccessibleName(new RegExp(outputName));
+      await app.setViewportSize({ width: 1075, height: 560 });
       const { scrollWidth, clientWidth, textOverflow } = await outputLabel.evaluate((el) => ({
         scrollWidth: el.scrollWidth,
         clientWidth: el.clientWidth,
@@ -124,6 +126,7 @@ test.describe("compact project identity", () => {
       expect(textOverflow).toBe("ellipsis");
       expect(scrollWidth).toBeGreaterThan(clientWidth);
       expect(clientWidth).toBeLessThan(wideOutputWidth);
+      await app.setViewportSize({ width: 900, height: 560 });
       await fits(shortName.getByText("QA beat", { exact: true }));
       await mute.click();
       await fits(projectColumn.getByText("Unsaved changes", { exact: true }));

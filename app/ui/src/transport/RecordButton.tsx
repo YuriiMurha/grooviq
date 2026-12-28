@@ -9,7 +9,7 @@ export function RecordButton({ recording, onToggle }: Props) {
     <button
       type="button"
       className="transport-btn record"
-      aria-label="Record"
+      aria-label="Record" title="Record (R with typing keyboard off)"
       aria-pressed={recording}
       data-hint="Record what you play into the pattern while it loops (R)."
       onClick={onToggle}

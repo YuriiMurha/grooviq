@@ -1,3 +1,4 @@
+import { openPatterns, patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementPage } from "../src/api/arrangement";
 import type { NotesAck } from "../src/api/notes";
@@ -42,8 +43,7 @@ async function selections(mock: Mock) {
   });
 }
 async function selected(app: Page) {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
-  await expect(rail).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const panel = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = panel.getByRole("application", { name: "Playlist clips" });
@@ -55,12 +55,13 @@ async function selected(app: Page) {
   expect((await state(app)).clips).toEqual(seed.arrangement?.clips);
   expect((await list(app)).patterns.map(pattern => [pattern.id, pattern.steps])).toEqual([[0, 16], [3, 4]]);
   expect((await view(app)).pattern.id).toBe(3); expect((await view(app)).dirty).toBe(false);
-  return { panel, canvas, rail };
+  return { panel, canvas };
 }
 async function currentClone(app: Page, panel: Locator) {
   await expect.poll(async () => (await view(app)).pattern.id).toBe(6);
   await expect(panel.getByRole("application", { name: "Playlist clips" })).toHaveAttribute("aria-disabled", "false");
-  await expect(app.getByRole("complementary", { name: "Patterns" }).locator('button[data-pattern="6"]')).toHaveAttribute("aria-current", "true");
+  await expect((await openPatterns(app)).locator('button[data-pattern="6"]')).toHaveAttribute("aria-current", "true");
+  await app.keyboard.press("Escape");
   await expect(panel.getByRole("button", { name: /^Selected playlist clip:/ })).toHaveAccessibleName("Selected playlist clip: Original instance · Track 1 · 960 ticks");
 }
 
@@ -178,7 +179,7 @@ test("refused cloning never selects or allocates a source and prevents the waiti
 });
 
 test("failed selection preserves an accepted unique edit and blocks blind retry until explicit recovery", async ({ app, mock }) => {
-  const { panel, rail } = await selected(app); const before = await state(app);
+  const { panel } = await selected(app); const before = await state(app);
   await mock.eval("m => { m.holdCommand('pattern_edit'); m.refuseNext('pattern_edit', 'generated selection refusal'); }");
   await unique(panel).click(); await expect.poll(async () => (await selections(mock)).length).toBe(1);
   expect((await state(app)).clips).toEqual(clonedClips(before));
@@ -195,7 +196,7 @@ test("failed selection preserves an accepted unique edit and blocks blind retry 
   await panel.getByRole("button", { name: "Refresh playlist", exact: true }).click();
   await expect(panel.getByRole("application", { name: "Playlist clips" })).toHaveAttribute("aria-disabled", "false");
   expect((await state(app)).clips).toEqual(clonedClips(before)); expect(await mock.calls("arrangement_edit")).toHaveLength(1);
-  await rail.locator('button[data-pattern="6"]').click(); await currentClone(app, panel);
+  await (await openPatterns(app)).locator('button[data-pattern="6"]').click(); await currentClone(app, panel);
   const path = "/qa/projects/unique-recovered.grooviq";
   await mock.eval(`m => m.queueDialog('${path}')`); await app.keyboard.press("ControlOrMeta+s");
   await expect.poll(async () => (await view(app)).dirty).toBe(false);

@@ -709,7 +709,7 @@ test.describe("at a narrow window (900 px)", () => {
       }));
     expect(await overflow()).toEqual({ x: 0, y: 0 });
     // The new toolbar buttons are on screen and overlap nothing.
-    const names = ["Play", "Stop", "Record", "Metronome", "Typing keyboard", "Test tone"];
+    const names = ["Play", "Stop", "Record", "Metronome", "Typing keyboard", "Playlist", "Mixer", /^Settings/];
     const boxes = [];
     for (const name of names) {
       const b = await app.getByRole("button", { name, exact: true }).boundingBox();

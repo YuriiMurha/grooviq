@@ -1,4 +1,5 @@
 import { nextFrame } from "./rollHelpers";
+import { openPatterns, patternChip } from "./patternHelpers";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import type { Page } from "@playwright/test";
 import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
@@ -50,12 +51,12 @@ test.beforeEach(async ({ app, mock }) => {
 });
 for (const flow of ["new", "open"] as const) for (const answer of ["cancel", "save"] as const) {
   test(`pending accepted picker mutation guards ${flow} with ${answer}`, async ({ app, mock }) => {
-    const rail = app.getByRole("complementary", { name: "Patterns" });
+    const list = await openPatterns(app);
     const command = flow === "new" ? "project_new" : "project_open";
     const before = (await mock.calls(command)).length;
     expect((await mock.view()).dirty).toBe(false);
     await mock.eval("(m) => m.holdReply('pattern_edit')");
-    await rail.getByRole("button", { name: "New", exact: true }).click();
+    await list.getByRole("button", { name: "New", exact: true }).click();
     await expect.poll(async () => (await patterns(app)).patterns.length).toBe(3);
     const created = (await patterns(app)).patterns.find((pattern) => pattern.name === "New pattern")!;
     if (flow === "open") await mock.eval(`(m) => m.queueDialog('${file}')`);
@@ -69,7 +70,7 @@ for (const flow of ["new", "open"] as const) for (const answer of ["cancel", "sa
     expect(await mock.calls("project_save")).toHaveLength(0);
     await mock.eval("(m) => m.releaseReply('pattern_edit')");
     if (answer === "cancel") {
-      await expect(rail.getByRole("button", { name: "New", exact: true })).toBeEnabled();
+      await expect((await openPatterns(app)).getByRole("button", { name: "New", exact: true })).toBeEnabled();
       expect((await patterns(app)).patterns.some((pattern) => pattern.id === created.id)).toBe(true);
       expect((await mock.view()).dirty).toBe(true);
       expect(await mock.calls(command)).toHaveLength(before);
@@ -84,62 +85,61 @@ for (const flow of ["new", "open"] as const) for (const answer of ["cancel", "sa
   });
 }
 test("Save waits pending picker publication before its own snapshot and releases controls", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
+  const list = await openPatterns(app);
   await mock.eval("(m) => { m.holdReply('pattern_edit'); m.holdCommand('project_save'); }");
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(3);
   await app.keyboard.press("ControlOrMeta+s");
   expect(await mock.calls("project_save")).toHaveLength(0);
   await mock.eval("(m) => m.releaseReply('pattern_edit')");
   await expect.poll(async () => (await mock.calls("project_save")).length).toBe(1);
-  await expect(rail.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await expect(list.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
   await mock.eval("(m) => m.releaseCommand('project_save')");
   await expect.poll(async () => (await mock.view()).dirty).toBe(false);
   const saved = await mock.eval<{ project: { patterns: unknown[] } }>(`(m) => m.file('${file}')`);
   expect(saved.project.patterns).toHaveLength(3);
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(4);
 });
 test("a picker refusal during Save stays visible and blocks that snapshot", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
+  const list = await openPatterns(app);
   const before = (await mock.calls("pattern_edit")).length;
   await mock.eval("(m) => { m.holdCommand('pattern_edit'); m.refuseNext('pattern_edit','generated picker refusal'); }");
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(before + 1);
   await app.keyboard.press("ControlOrMeta+s");
   await mock.eval("(m) => m.releaseCommand('pattern_edit')");
-  await expect(rail.getByRole("alert")).toContainText("generated picker refusal");
+  await expect(list.getByRole("alert")).toContainText("generated picker refusal");
   await expect(app.getByRole("status", { name: "Messages" })).toContainText("not saved");
   expect(await mock.calls("project_save")).toHaveLength(0);
   expect((await patterns(app)).patterns).toHaveLength(2);
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(3);
 });
 test("Save As cancellation does not strand a pending picker reply", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
+  const list = await openPatterns(app);
   await mock.eval("(m) => { m.holdReply('pattern_edit'); m.queueDialog(null); }");
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(3);
   await app.keyboard.press("ControlOrMeta+Shift+s");
   await expect.poll(async () => (await mock.calls("plugin:dialog|save")).length).toBe(1);
   await mock.eval("(m) => m.releaseReply('pattern_edit')");
-  await expect(rail.getByRole("button", { name: "New", exact: true })).toBeEnabled();
+  await expect(list.getByRole("button", { name: "New", exact: true })).toBeEnabled();
   expect(await mock.calls("project_save_as")).toHaveLength(0);
   expect((await mock.view()).dirty).toBe(true);
-  await rail.getByRole("button", { name: "New", exact: true }).click();
+  await list.getByRole("button", { name: "New", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(4);
 });
 test("native global menu availability follows inactive-pattern and trim history without changing legacy flags", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
   const aName = (await patterns(app)).patterns.find((pattern) => pattern.id === 0)!.name;
   const availability = () => ipc<{ canUndo: boolean; canRedo: boolean; projectCanUndo: boolean; projectCanRedo: boolean }>(app, "project_view");
   const enabled = async () => (await mock.calls("edit_history_enabled")).at(-1)?.args;
-  await rail.getByRole("heading", { name: "Patterns", exact: true }).click();
+  await patternChip(app).focus();
   await expect.poll(enabled).toEqual({ undo: false, redo: false });
-  await rail.getByRole("button", { name: "B", exact: true }).click();
+  await (await openPatterns(app)).getByRole("button", { name: "B", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).selected).toBe(3);
   await clickCell(app, 0, 2);
-  await rail.getByRole("button", { name: aName, exact: true }).click();
+  await (await openPatterns(app)).getByRole("button", { name: aName, exact: true }).click();
   await expect.poll(async () => (await patterns(app)).selected).toBe(0);
   expect(await availability()).toMatchObject({ canUndo: false, projectCanUndo: true, projectCanRedo: false });
   await expect.poll(enabled).toEqual({ undo: true, redo: false });
@@ -162,7 +162,7 @@ test("native menu is enabled for a trim-only inverse and returns to empty Undo a
   await app.getByRole("button", { name: "Edit the B sampler" }).click();
   await app.getByRole("dialog", { name: "B sampler" }).getByRole("button", { name: "Use whole sample" }).click();
   await expect.poll(async () => (await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBe(0);
-  await app.getByRole("complementary", { name: "Patterns" }).getByRole("heading", { name: "Patterns", exact: true }).click();
+  await patternChip(app).focus();
   await expect.poll(enabled).toEqual({ undo: true, redo: false });
   await mock.emit("edit-history", false);
   await expect.poll(async () => (await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBe(original.start);
@@ -171,21 +171,20 @@ test("native menu is enabled for a trim-only inverse and returns to empty Undo a
   expect((await snapshot(mock)).patterns.every((pattern) => pattern.notes.length === 0)).toBe(true);
 });
 for (const roll of [false, true]) test(`T9 UI global Undo targets inactive B while A stays selected with roll ${roll}`, async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
   const aName = (await patterns(app)).patterns.find((pattern) => pattern.id === 0)!.name;
   await clickCell(app, 0, 0);
   await expect.poll(async () => (await snapshot(mock)).patterns.find((pattern) => pattern.id === 0)!.notes.length).toBe(1);
-  await rail.getByRole("button", { name: "B", exact: true }).click();
+  await (await openPatterns(app)).getByRole("button", { name: "B", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).selected).toBe(3);
   await clickCell(app, 0, 2);
   await expect.poll(async () => (await snapshot(mock)).patterns.find((pattern) => pattern.id === 3)!.notes.length).toBe(1);
-  await rail.getByRole("button", { name: aName, exact: true }).click();
+  await (await openPatterns(app)).getByRole("button", { name: aName, exact: true }).click();
   await expect.poll(async () => (await patterns(app)).selected).toBe(0);
   if (roll) {
     await app.keyboard.press("F7");
     await expect(app.getByLabel("Piano roll notes")).toBeVisible();
   }
-  await rail.getByRole("heading", { name: "Patterns", exact: true }).click();
+  await patternChip(app).focus();
   const before = await snapshot(mock);
   const a = before.patterns.find((pattern) => pattern.id === 0)!;
   const b = before.patterns.find((pattern) => pattern.id === 3)!;
@@ -199,7 +198,7 @@ for (const roll of [false, true]) test(`T9 UI global Undo targets inactive B whi
     expect(after.generation).toBe(before.generation);
     expect(after.revision).toBe(before.revision + advance);
     expect(after.dirty).toBe(true);
-    await expect(rail.getByRole("button", { name: aName, exact: true })).toHaveAttribute("aria-current", "true");
+    await expect(patternChip(app)).toHaveAccessibleName(`Pattern 1 of 2 · ${aName}`);
   }
   expect((await snapshot(mock)).patterns.find((pattern) => pattern.id === 3)!.notes).toEqual(b.notes);
   const actual = await mock.eval<{ command: string; effect?: unknown }[]>("(m) => m.workspaceTrace()");
@@ -234,7 +233,7 @@ test("T9 picker selection cancels the held gesture before switching its native p
   const firstCell = (await gridCells(app))(0, 0);
   await app.mouse.move(box.x + firstCell.x, box.y + firstCell.y);
   await app.mouse.down();
-  const b = app.getByRole("complementary", { name: "Patterns" }).getByRole("button", { name: "B", exact: true });
+  const b = (await openPatterns(app)).getByRole("button", { name: "B", exact: true });
   await b.focus();
   await b.press("Enter");
   await expect.poll(async () => (await patterns(app)).selected).toBe(3);
@@ -264,18 +263,18 @@ test("T9 reduced: native notes/trim order and inactive target preserve canonical
   await test.info().attach("m3-workspace-parity-trace", { body: JSON.stringify(observations), contentType: "application/json" });
 });
 test("T9 reduced: real picker create duplicate rename select and refusal keep native state", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
-  await rail.getByRole("button", { name: "New", exact: true }).click();
-  await expect(rail.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
-  await rail.getByRole("button", { name: "New pattern", exact: true }).click();
-  await rail.getByRole("button", { name: "Rename", exact: true }).click();
-  await rail.getByRole("textbox", { name: "Pattern name" }).fill("Melody");
-  await rail.getByRole("button", { name: "Save name", exact: true }).click();
-  await expect(rail.getByRole("button", { name: "Melody", exact: true })).toHaveAttribute("aria-current", "true");
+  const list = await openPatterns(app);
+  await list.getByRole("button", { name: "New", exact: true }).click();
+  await expect(list.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await list.getByRole("button", { name: "New pattern", exact: true }).click();
+  await (await openPatterns(app)).getByRole("button", { name: "Rename New pattern", exact: true }).click();
+  await list.getByRole("textbox", { name: "Pattern name" }).fill("Melody");
+  await list.getByRole("button", { name: "Save name", exact: true }).click();
+  await expect(list.getByRole("button", { name: "Melody", exact: true })).toHaveAttribute("aria-current", "true");
   const before = await patterns(app); await mock.eval("(m) => m.refuseNext('pattern_edit','busy')");
-  await rail.getByRole("button", { name: "Duplicate", exact: true }).click();
-  await expect(rail.getByRole("alert")).toContainText("busy"); expect((await patterns(app)).selected).toBe(before.selected);
-  await rail.getByRole("button", { name: "Duplicate", exact: true }).click();
+  await list.getByRole("button", { name: "Duplicate Melody", exact: true }).click();
+  await expect(list.getByRole("alert")).toContainText("busy"); expect((await patterns(app)).selected).toBe(before.selected);
+  await list.getByRole("button", { name: "Duplicate Melody", exact: true }).click();
   await expect.poll(async () => (await patterns(app)).patterns.length).toBe(before.patterns.length + 1);
   expect(await mock.calls("transport_play")).toHaveLength(0);
 });
@@ -428,11 +427,12 @@ test("T9 reduced: captured reply after replacement returns original result once;
 for (const roll of [false,true]) test(`T9 reduced: contextual text and queued native Undo with roll ${roll}`, async ({ app, mock }) => {
   await clickCell(app,0,0);
   if (roll) { await app.keyboard.press("F7"); await expect(app.getByLabel("Piano roll notes")).toBeVisible(); }
-  const rail=app.getByRole("complementary",{name:"Patterns"}); await rail.getByRole("button",{name:"Rename",exact:true}).click();
-  const input=rail.getByRole("textbox",{name:"Pattern name"}); await input.fill("Text edits");
+  const list = await openPatterns(app);
+  await list.getByRole("button", { name: "Rename " + scene.pattern.name, exact: true }).click();
+  const input=list.getByRole("textbox",{name:"Pattern name"}); await input.fill("Text edits");
   const before=(await mock.calls("arrangement_history")).length; await input.press("ControlOrMeta+z");
   expect((await mock.calls("arrangement_history")).length).toBe(before);
-  await input.press("Escape"); await app.getByRole("heading",{name:"Patterns",exact:true}).click();
+  await input.press("Escape"); await app.keyboard.press("Escape");
   await mock.eval("(m) => m.holdCommand('arrangement_history')"); await app.keyboard.press("ControlOrMeta+z");
   await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(before+1);
   await app.keyboard.press("ControlOrMeta+z"); expect((await mock.calls("arrangement_history")).length).toBe(before+1);

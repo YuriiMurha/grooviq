@@ -30,7 +30,7 @@ for (const [width, height] of [[900, 560], [1280, 800], [1440, 900], [1920, 1080
     const bounds = await toolbar.boundingBox();
     if (!bounds) throw new Error("The toolbar must remain visible");
     expect(bounds.height).toBe(56);
-    for (const control of [title, play, stop, record, metronome, typing, app.getByRole("button", { name: "Test tone", exact: true })]) {
+    for (const control of [title, play, stop, record, metronome, typing, toolbar.getByRole("button", { name: /^Settings/ })]) {
       const box = await control.boundingBox();
       if (!box) throw new Error("A toolbar control disappeared");
       expect(box.x).toBeGreaterThanOrEqual(bounds.x);

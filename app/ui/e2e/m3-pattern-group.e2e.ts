@@ -1,3 +1,4 @@
+import { observeNativeChange, patternChip } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementPage } from "../src/api/arrangement";
 import { expect, project, soundsFor, test } from "./fixture";
@@ -12,7 +13,7 @@ test.use({ seed: { project: project(["Kick"], { 1: [0, 4, 8, 12] }, { nextId: 5,
 } }), files: soundsFor(["Kick"]) } });
 const state = (page: Page): Promise<ArrangementPage> => page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<ArrangementPage> } }).__TAURI_INTERNALS__.invoke("arrangement_view", { offset: 0, limit: 256 }));
 async function setup(page: Page) {
-  await expect(page.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(page)).toHaveAttribute("aria-busy", "false");
   await page.keyboard.press("F5");
   const playlist = page.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -39,7 +40,7 @@ test.describe("existing clip order", () => {
   } }), files: soundsFor(["Kick"]) } });
 
   test("reverse selection order preserves the overlapping copy stack", async ({ app, mock }) => {
-    await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+    await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
     await app.keyboard.press("F5");
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
     const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -74,7 +75,7 @@ test("a loaded automation clip joins the pattern group preview and release batch
       target: { type: "channelVolume", channel: 1 }, priority: 101,
       offsetTick: 0, lengthTicks: 1920, points: [] }
   }); }`);
-  await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+  await observeNativeChange(mock);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await expect(playlist.getByRole("status")).toHaveText("3 clips");
   const original = (await state(app)).clips.find(clip => clip.id === 100);
@@ -224,7 +225,7 @@ test.describe("dense group preview", () => {
 
   test("keeps dense group labels and canonical uploads bounded while previewing and scrolling", async ({ app, mock }) => {
     const uploads = () => app.evaluate(() => (window as unknown as { playlistCanonicalUploads: number }).playlistCanonicalUploads);
-    await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+    await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
     await app.keyboard.press("F5");
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
     const canvas = playlist.getByRole("application", { name: "Playlist clips" });

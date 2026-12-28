@@ -1,3 +1,4 @@
+import { observeNativeChange } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, CurvePoint } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
@@ -272,7 +273,8 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   const copy: ArrangementOperation = { kind: "copy", clip: clip.id, track: track.id, startTick: 3840 };
   const copied = await invoke<ArrangementReply>(app, "arrangement_edit", { revision, generation, editsJson: JSON.stringify([copy]) });
   expect(copied.status).toBe("applied");
-  await refresh();
+  await observeNativeChange(mock);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await select("Fine tune · Track 1 · 0 ticks");
   const linked = await readArrangement(app);
   await target.selectOption("1:sampler:tune");

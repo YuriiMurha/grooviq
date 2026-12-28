@@ -5,7 +5,9 @@ import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
 import { createRulerLive } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
-import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
+import { PatternChip } from "./patterns/PatternChip";
+import { PatternModeControls, TransportMenu } from "./transport/TransportMenu";
+import "./transport/topBar.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
@@ -76,6 +78,7 @@ export function App() {
   const [guard, setGuard] = useState(true);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [open, setOpen] = useState(false);
+  const [panelControls, setPanelControls] = useState<HTMLDivElement | null>(null);
   const [appearance, setAppearance] = useState<ThemeApplication>(() => ({
     theme: resolveThemeId(document.documentElement.dataset.theme),
     status: "applied",
@@ -419,6 +422,7 @@ export function App() {
   const latencyMs =
     current && latencyFrames !== null ? Math.round((latencyFrames / current.sampleRate) * 1000) : null;
 
+  const toggleKeyboard = () => setKeyboard(on => !on);
   const toggleOpen = () => {
     if (!open) refresh();
     setOpen(!open);
@@ -455,7 +459,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onError={rackError} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={() => { refresh(); setOpen(true); }} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
@@ -490,17 +494,25 @@ export function App() {
                 <>
                   <RecordButton recording={recording} onToggle={toggleRecord} />
                   <MetronomeButton on={metronome} onToggle={toggleMetronome} />
-                  <KeyboardToggle on={keyboard} onToggle={() => setKeyboard((on) => !on)} />
+                  <KeyboardToggle on={keyboard} onToggle={toggleKeyboard} />
                 </>
               }
             />
           )}
+          {view && <>
+            <PatternChip key={view.generation} picker={patterns} />
+            <div className="panel-controls" ref={setPanelControls} />
+            <TransportMenu picker={patterns} metronome={metronome} keyboard={keyboard}
+              onMetronome={toggleMetronome} onKeyboard={toggleKeyboard} onError={rackError} />
+          </>}
           <div className="toolbar-audio">
             <div className="chip-anchor">
-              <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />
+              <OutputChip output={current} latencyMs={latencyMs} open={open} tone={tone} onToggle={toggleOpen} />
               {open && (
                 <OutputPopover
                   outputs={outputs}
+                  tone={tone}
+                  onTone={toggleTone}
                   chosen={chosen}
                   guard={guard}
                   log={log}
@@ -512,15 +524,6 @@ export function App() {
                 />
               )}
             </div>
-            <button
-              type="button"
-              className="tone"
-              aria-pressed={tone}
-              data-hint="Plays a steady tone so you can check your output. Nothing else makes sound until you ask."
-              onClick={toggleTone}
-            >
-              Test tone
-            </button>
             <Meter history={meterHistory} />
           </div>
         </header>
@@ -530,7 +533,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

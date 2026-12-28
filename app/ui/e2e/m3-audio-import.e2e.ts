@@ -1,3 +1,4 @@
+import { observeNativeChange, patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ProjectView } from "../src/api/project";
 import type { ArrangementPage } from "../src/api/arrangement";
@@ -66,7 +67,7 @@ test.afterEach(async ({ app, mock }) => {
 });
 
 async function openPlaylist(app: Page, mock: Mock) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -311,7 +312,7 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
   const before = await arrangement(app);
   // Keep the sample reference and cached waveform bucket while the view reports the source missing.
   const override = await overrideNextAudioView(app, [], true);
-  await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+  await observeNativeChange(mock);
   const relink = playlist.getByRole("button", { name: "Relink missing audio" });
   await expect(relink).toBeEnabled();
   expect(await override.evaluate(state => state.used)).toBe(true);
@@ -371,7 +372,7 @@ test.describe("a decoded asset with different source geometry", () => {
     await clipPicker(playlist).click();
     await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
     const override = await overrideNextAudioView(app, ["Audio asset 4 is missing; relink it to hear its clips."]);
-    await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+    await observeNativeChange(mock);
     await expect.poll(() => override.evaluate(state => state.used)).toBe(true);
     await override.dispose();
     await expect(canvas).toHaveAttribute("aria-disabled", "false");

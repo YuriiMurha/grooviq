@@ -1,10 +1,11 @@
+import { patternChip } from "./patternHelpers";
 import { test, expect } from "./fixture";
 import type { ArrangementPage } from "../src/api/arrangement";
 import type { Page } from "@playwright/test";
 const read = (page: Page) => page.evaluate(() => (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: object) => Promise<ArrangementPage> } }).__TAURI_INTERNALS__.invoke("arrangement_view", { offset: 0, limit: 256 }));
 
 test("focused ruler creates and adjusts a loop without a pointer", async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");
@@ -21,7 +22,7 @@ test("focused ruler creates and adjusts a loop without a pointer", async ({ app,
 });
 
 test("ruler commits one canonical loop on release and uses Session undo/redo", async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");
@@ -57,7 +58,7 @@ test("ruler commits one canonical loop on release and uses Session undo/redo", a
 });
 
 for (const cancellation of ["capture loss", "zoom", "F9"] as const) test(`held loop cancels on ${cancellation}`, async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");

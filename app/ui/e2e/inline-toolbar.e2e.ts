@@ -214,7 +214,7 @@ test("the grip stays under the pointer across the density change and Escape canc
 
 test.describe("long patterns", () => {
   const long = structuredClone(beat);
-  long.pattern.steps = 64;
+  long.pattern.steps = 128;
   test.use({ seed: { project: long, files: soundsFor(names) } });
 
   for (const target of ["note", "velocity"]) test(`playback waits for a held ${target} before paging both grids`, async ({ app, mock }) => {
