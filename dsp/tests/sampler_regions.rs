@@ -433,8 +433,7 @@ fn exact_tape_fit_does_not_fade_a_tail_due_to_rounding() {
         if mode == KeyMode::Whole {
             assert!(x[81] > 0.24);
             assert!(x[120] > 0. && x[120] < 0.15);
-            assert!((x[160] - 0.25 * 16. / 96.).abs() < 0.0001);
-            assert_eq!(x[161], 0.);
+            assert_eq!(x[160..], [0.; 2]);
         } else {
             assert_eq!(x[81..], [0.; 81]);
         }
@@ -806,5 +805,70 @@ fn full_level_refuses_zero_and_nonfinite_gains() {
             .err(),
             Some(RegionError::Settings)
         );
+    }
+}
+
+#[test]
+fn overlapping_runouts_measure_the_original_endpoints() {
+    let mut a = Region::new(1, 61, 128..129);
+    let mut b = Region::new(3, 63, 168..169);
+    a.muted = true;
+    b.muted = true;
+    let mut d = instrument(
+        vec![0.5; 320],
+        &[
+            Region::new(0, 60, 0..128),
+            a,
+            Region::new(2, 62, 129..168),
+            b,
+            Region::new(4, 64, 169..320),
+        ],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 320, &[on(60, 1)]);
+    assert!((x[168] - 0.484375).abs() < 1e-6);
+    assert_eq!(x[265..], [0.5; 55]);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
+}
+
+#[test]
+fn one_frame_cut_before_a_mute_has_only_one_runout() {
+    let mut cut = Region::new(0, 60, 0..64);
+    cut.slot_frames = 1;
+    let mut muted = Region::new(1, 61, 64..80);
+    muted.muted = true;
+    let mut d = instrument(
+        vec![0.5; 240],
+        &[cut, muted, Region::new(2, 62, 80..240)],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 177, &[on(60, 1)]);
+    assert_eq!(x[0], 0.5);
+    assert!((x[1] - 0.5 * 95. / 96.).abs() < 1e-6);
+    assert!((x[17] - 0.5 * 79. / 96.).abs() < 1e-6);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
+}
+
+#[test]
+fn silent_one_hit_clears_legato_priority_even_for_a_slide() {
+    for slide in [false, true] {
+        let mut d = instrument(
+            vec![0.25; 512],
+            &[Region::new(0, 60, 0..256)],
+            KeyMode::One(0),
+        );
+        set(&mut d, "voice_mode", 2.);
+        set(&mut d, "loop", 1.);
+        set(&mut d, "release", 1.);
+        set(&mut d, "pitch_track", 0.);
+        play(&mut d, 64, &[on(60, 1)]);
+        set(&mut d, "start", 0.5);
+        let x = play(&mut d, 160, &[NoteEvent { slide, ..on(61, 2) }]);
+        assert_eq!(x[71], 0.125);
+        assert_eq!(x[143..], [0.; 17]);
+        set(&mut d, "start", 0.);
+        assert_eq!(play(&mut d, 64, &[on(62, 3)]), [0.25; 64]);
+        assert_eq!(play(&mut d, 256, &[off(62, 3)])[255], 0.);
+        assert_eq!(d.active_voices(), 0);
     }
 }

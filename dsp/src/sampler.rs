@@ -890,6 +890,7 @@ impl Voices {
             None => None,
         };
         let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
+            // A silent One hit also cuts Legato and slide notes, without a return key.
             if mode != 0 {
                 self.park(self.v[0]);
                 self.v[0] = Voice::OFF;

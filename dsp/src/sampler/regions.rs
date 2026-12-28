@@ -340,8 +340,9 @@ fn continuous(
             }
             if gap.start > 0 {
                 let last = channel[gap.start - 1];
-                for (i, x) in channel[gap.start..].iter_mut().take(release).enumerate() {
-                    *x += last * (1.0 - fade(i + 1, release));
+                let n = release.min(channel.len() - gap.start);
+                for (i, x) in channel[gap.start..].iter_mut().take(n).enumerate() {
+                    *x += last * (1.0 - fade(i + 1, n));
                 }
             }
         }
