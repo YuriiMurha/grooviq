@@ -24,6 +24,7 @@ pub mod compile_song;
 pub mod file;
 pub mod mixer;
 pub mod mixer_compile;
+pub mod mixer_delay;
 pub mod mixer_edit;
 pub mod model;
 pub mod notes;
