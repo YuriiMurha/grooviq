@@ -108,8 +108,45 @@ describe("one native batch per released playlist gesture", () => {
     expect(gesture.preview.id).toBeNull();
     expect(gesture.take(current)).toEqual([
       { kind: "createTrack", name: "Track 1", color: 0 },
-      { kind: "createClipOnCreatedTrack", trackOperation: 0, name: "Beat", startTick: 960, muted: false, content: { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 3840 } },
+      { kind: "createClipOnCreatedTrack", trackOperation: 0, name: "Beat", startTick: 0, muted: false, content: { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 960 } },
     ]);
+  });
+
+  it("requires half a snap of travel even if a small wobble crosses the midpoint", () => {
+    const clip = { ...input.clip, id: null, startTick: 0, content: { ...input.clip.content, offsetTick: 0, lengthTicks: 15360 } };
+    // 48 pixels per snap. Press at 0.45 snap and move four pixels to the right.
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: 432, quantum: 960, clip });
+    gesture.update(512, 0);
+    expect(gesture.preview).toEqual(clip);
+    gesture.update(912, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(960);
+    gesture.update(960, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(960);
+    gesture.update(432, 0);
+    expect(gesture.preview).toEqual(clip);
+    expect(gesture.take(current)).toMatchObject([{ startTick: 0, content: { lengthTicks: 15360 } }]);
+  });
+
+  it("caps a pencil drag at the song end even when the pointer leaves the grid", () => {
+    const startTick = MAX_SONG_TICKS - 3840;
+    const clip = { ...input.clip, id: null, startTick, content: { ...input.clip.content, offsetTick: 0 } };
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: startTick, clip });
+    gesture.update(MAX_SONG_TICKS + 960, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(3840);
+    expect(gesture.take(current)).toMatchObject([{ startTick, content: { lengthTicks: 3840 } }]);
+  });
+
+  it("snaps a pencil drag to its end and keeps the original row and start", () => {
+    const clip = { ...input.clip, id: null, content: { ...input.clip.content, offsetTick: 0 } };
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: 2030, clip });
+    gesture.update(2900, 1);
+    expect(gesture.preview).toMatchObject({ startTick: 1920, trackIndex: 0, content: { lengthTicks: 960 } });
+    gesture.update(2030, 0);
+    expect(gesture.preview).toEqual(clip);
+    gesture.update(5720, 1);
+    expect(gesture.take(current)).toEqual([{ kind: "createClip", name: "Beat", track: 11,
+      startTick: 1920, muted: false, content: { ...clip.content, lengthTicks: 3840 } }]);
+    expect(gesture.take(current)).toBeNull();
   });
 
   it("resizes the captured source and sends no command for an unchanged move", () => {

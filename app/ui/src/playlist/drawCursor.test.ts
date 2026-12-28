@@ -6,7 +6,7 @@ import type { RenderClip } from "./viewport";
 
 const view = { width: 400, height: 128, tickWidth: 0.05, rowHeight: 64, scrollTick: 0, scrollTrack: 0 };
 const guard = { pointerId: 0, stamp: { generation: 1, revision: 3 }, replacements: 2 };
-const source = { id: 8, name: "Current pattern" };
+const source = { id: 8, name: "Current pattern", steps: 12 };
 
 describe("Playlist Draw cursor", () => {
   it("starts on a real snap cell in the viewport, including the first empty row", () => {
@@ -48,6 +48,15 @@ describe("Playlist Draw cursor", () => {
       { kind: "createClipOnCreatedTrack", trackOperation: 0, name: source.name, startTick: 1440, muted: false,
         content: { type: "pattern", pattern: 8, offsetTick: 0, lengthTicks: 2880 } },
     ]);
+  });
+
+  it.each([
+    [3840, 16, 3840], [3840, 24, 7680], [3840, 64, 15360],
+    [3360, 16, 6720], [3360, 24, 6720], [3360, 64, 16800],
+  ])("fits a %i-tick meter and %i steps into %i ticks, even at the song end", (barTicks, steps, lengthTicks) => {
+    const clip = drawPlacement({ ...source, steps }, MAX_SONG_TICKS, 1, 2, barTicks / 4, barTicks);
+    expect(clip.content.lengthTicks).toBe(lengthTicks);
+    expect(clip.startTick).toBe(MAX_SONG_TICKS - lengthTicks);
   });
 
   it("uses stable existing track ids and refuses a placement captured before replacement", () => {
