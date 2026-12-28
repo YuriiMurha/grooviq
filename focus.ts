@@ -1,7 +1,9 @@
 test.describe("preset keyboard focus", () => {
   test.use({ seed: { project: withSynth(), files: soundsFor(KIT) } });
   test("both outside edges paint the keyboard focus ring", async ({app, browserName}) => {
-    await open(app);
+    await opener(app).press("Enter");
+    await expect(editor(app)).toBeVisible();
+    await app.evaluate(()=>document.fonts.ready);
     const buttons = editor(app).getByRole("navigation", {name:"Presets"}).getByRole("button");
     for (const [width, height] of [[1280,800],[900,560]]) {
       await app.setViewportSize({width,height});
@@ -11,6 +13,8 @@ test.describe("preset keyboard focus", () => {
         await app.keyboard.press(end ? "Tab" : "Shift+Tab");
         const button = end ? buttons.last() : buttons.first();
         await expect(button).toBeFocused();
+        await expect.poll(()=>button.evaluate(el=>el.matches(":focus-visible"))).toBe(true);
+        await app.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
         const box = (await button.boundingBox())!;
         const path = process.env.PICTURES+"/"+browserName+"-"+width+"-"+(end?"last":"first")+".png";
         const png = await app.screenshot({path, scale:"css",animations:"disabled"});
