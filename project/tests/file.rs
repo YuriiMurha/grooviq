@@ -19,6 +19,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 fn channel(id: u32, name: &str, sample: Option<&str>) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: name.into(),
         color: id as u8,

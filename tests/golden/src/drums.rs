@@ -39,6 +39,7 @@ fn hit(channel: u32, step: u32, velocity: f32) -> Note {
 /// A channel playing `file` from `samples_dir`, with `sampler` settings by parameter name.
 fn channel(id: u32, name: &str, file: &str, sampler: &[(&str, f32)]) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: name.into(),
         color: id as u8,

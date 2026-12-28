@@ -118,6 +118,35 @@ pub fn load_sample_with_limit(path: &Path, max_seconds: f32) -> Result<SampleBuf
     decode_sample(&bytes, extension, max_seconds)
 }
 
+/// Count the original channels before mono expansion or stereo down-selection.
+/// Some codecs expose their channel layout only in the first decoded packet.
+pub fn source_channel_count(bytes: &[u8], extension: Option<&str>) -> Option<u8> {
+    let mut hint = Hint::new();
+    if let Some(ext) = extension {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
+    let mut format = open_any(bytes, &hint).ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let id = track.id;
+    let Some(CodecParameters::Audio(params)) = track.codec_params.as_ref() else {
+        return None;
+    };
+    if let Some(layout) = &params.channels {
+        return u8::try_from(layout.count()).ok().filter(|n| *n > 0);
+    }
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .ok()?;
+    while let Some(packet) = format.next_packet().ok()? {
+        if packet.track_id == id
+            && let Ok(audio) = decoder.decode(&packet)
+        {
+            return u8::try_from(audio.num_planes()).ok().filter(|n| *n > 0);
+        }
+    }
+    None
+}
+
 /// Decodes a sample file held in memory. The format is detected from the content; `extension`
 /// (without the dot) is only a hint. Mono is copied to both channels; channels past the second
 /// are dropped. Undecodable packets are skipped; a stream that ends early ends the sample.

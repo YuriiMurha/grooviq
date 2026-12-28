@@ -1118,9 +1118,6 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {
     let version = checked_version(Some(u64::from(version)))?;
-    if version < crate::model::CHOP_VERSION {
-        project.sampler_edits = Default::default();
-    }
     if version < 3 {
         project.play_mode = crate::PlayMode::Pattern;
         project.arrangement = crate::Arrangement::default();
@@ -1561,6 +1558,7 @@ mod tests {
         let mut samples = SampleFiles::new();
         for id in 1..=n {
             p.channels.push(Channel {
+                sampler_edit: None,
                 id,
                 name: format!("C{id}"),
                 color: 0,

@@ -4,17 +4,20 @@ const FIRST_KEY: u8 = 60;
 const CAPACITY: usize = u64::BITS as usize;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Slice<S> {
     pub id: u64,
     pub start: u64,
     pub key: u8,
+    /// Off timing relative to the source cut. A split inherits the displacement.
+    pub trigger_offset: i64,
     pub settings: S,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SliceMap<S> {
+    #[serde(skip)]
     frames: u64,
     trim: Range<u64>,
     slices: Vec<Slice<S>>,
@@ -31,6 +34,12 @@ pub enum MapError {
     IdExhausted,
 }
 
+impl<S> Slice<S> {
+    pub fn trigger(&self) -> Option<u64> {
+        self.start.checked_add_signed(self.trigger_offset)
+    }
+}
+
 impl<S> SliceMap<S> {
     pub fn new(frames: u64, settings: S) -> Result<Self, MapError> {
         if frames == 0 {
@@ -43,6 +52,7 @@ impl<S> SliceMap<S> {
                 id: 0,
                 start: 0,
                 key: FIRST_KEY,
+                trigger_offset: 0,
                 settings,
             }],
             next_id: 1,
@@ -82,12 +92,30 @@ impl<S> SliceMap<S> {
             }
             keys |= bit;
         }
-        Ok(Self {
+        let map = Self {
             frames,
             trim,
             slices,
             next_id,
-        })
+        };
+        map.triggers()?;
+        Ok(map)
+    }
+
+    pub fn triggers(&self) -> Result<Vec<u64>, MapError> {
+        let mut frames = Vec::with_capacity(self.slices.len());
+        for slot in &self.slices {
+            let value = slot.trigger().ok_or(MapError::InvalidBoundary)?;
+            if value >= self.frames
+                || frames
+                    .last()
+                    .map_or(value != 0, |&previous| value <= previous)
+            {
+                return Err(MapError::InvalidBoundary);
+            }
+            frames.push(value);
+        }
+        Ok(frames)
     }
 
     pub fn frames(&self) -> u64 {
@@ -122,6 +150,19 @@ impl<S> SliceMap<S> {
 }
 
 impl<S: Clone> SliceMap<S> {
+    pub fn with_triggers(&self, frames: &[u64]) -> Result<Self, MapError> {
+        if frames.len() != self.slices.len() {
+            return Err(MapError::InvalidBoundary);
+        }
+        let mut next = self.clone();
+        for (slot, &frame) in next.slices.iter_mut().zip(frames) {
+            slot.trigger_offset = i64::try_from(i128::from(frame) - i128::from(slot.start))
+                .map_err(|_| MapError::InvalidBoundary)?;
+        }
+        next.triggers()?;
+        Ok(next)
+    }
+
     pub fn with_settings(&self, id: u64, settings: S) -> Result<Self, MapError> {
         let mut next = self.clone();
         next.slices[self.index(id)?].settings = settings;
@@ -145,6 +186,7 @@ impl<S: Clone> SliceMap<S> {
         }
         let mut next = self.clone();
         next.slices[index].start = start;
+        next.triggers()?;
         Ok(next)
     }
 
@@ -209,16 +251,28 @@ impl<S: Clone> SliceMap<S> {
                     id: next_id,
                     start,
                     key,
+                    trigger_offset: left.trigger_offset,
                     settings: left.settings.clone(),
                 });
                 next_id = next_id.checked_add(1).ok_or(MapError::IdExhausted)?;
             }
         }
-        Ok(Self {
-            frames: self.frames,
-            trim: self.trim.clone(),
-            slices,
-            next_id,
-        })
+        // Preserve surviving triggers. Work from the right so each new half
+        // has room even when several cuts inherit the same positive offset.
+        let mut limit = self.frames;
+        for slice in slices.iter_mut().rev() {
+            if slice.id >= self.next_id {
+                let last = limit.checked_sub(1).ok_or(MapError::InvalidBoundary)?;
+                let position = slice
+                    .start
+                    .saturating_add_signed(slice.trigger_offset)
+                    .min(last);
+                slice.trigger_offset =
+                    i64::try_from(i128::from(position) - i128::from(slice.start))
+                        .map_err(|_| MapError::InvalidBoundary)?;
+            }
+            limit = slice.trigger().ok_or(MapError::InvalidBoundary)?;
+        }
+        Self::restore(self.frames, self.trim.clone(), slices, next_id)
     }
 }

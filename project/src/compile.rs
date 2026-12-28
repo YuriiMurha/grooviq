@@ -20,7 +20,21 @@ use std::sync::Arc;
 /// `PARAM_IDS` order, each clamped to its range. Missing (or non-finite) values are the
 /// defaults; names that are not parameters are ignored.
 pub fn sampler_values(channel: &Channel) -> Vec<f32> {
-    values(&channel.sampler, &sampler::PARAM_IDS, &sampler::SPEC)
+    let mut params = values(&channel.sampler, &sampler::PARAM_IDS, &sampler::SPEC);
+    if channel.sampler_edit.is_some() {
+        // Only a display approximation. Playback reads the bank's integer bounds.
+        let (start, end) = channel.recipe().map_or((0., 1.), |edit| {
+            let trim = edit.map.trim_range();
+            let frames = edit.map.frames() as f64;
+            (
+                (trim.start as f64 / frames) as f32,
+                (trim.end as f64 / frames) as f32,
+            )
+        });
+        params[3] = start;
+        params[4] = end;
+    }
+    params
 }
 
 /// The channel's synth parameters as the engine takes them, like [`sampler_values`]: the full
@@ -147,7 +161,7 @@ pub(crate) fn prepare_samplers(
     channels: &mut [ChannelSetup],
     budget: Option<&MediaBudget>,
 ) -> Result<(), MixerError> {
-    if project.sampler_edits.is_empty() {
+    if project.channels.iter().all(|c| c.sampler_edit.is_none()) {
         return Ok(());
     }
     let standalone;
@@ -163,37 +177,47 @@ pub(crate) fn prepare_samplers(
         let Instrument::Sampler { sample, params } = &mut channel.instrument else {
             continue;
         };
-        if project.sampler_edits.quarantined(id) {
+        let Some(row) = project.channels.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        if row.sampler_quarantined() {
             *sample = None;
             continue;
         }
-        let Some(edit) = project.sampler_edits.get(id) else {
+        let Some(edit) = row.recipe() else {
             continue;
         };
-        let failure =
-            || MixerError::Graph(format!("Sampler {id} could not prepare its saved audio"));
-        let pcm = sample.as_ref().ok_or_else(failure)?;
-        budget
-            .sample(pcm)
-            .map_err(|e| MixerError::Graph(e.to_string()))?;
-        let charge = edit.buffer_bytes();
-        let reservation = budget
-            .reserve(charge)
-            .map_err(|e| MixerError::Graph(e.to_string()))?;
-        let bank = crate::sampler_edit::compile_edit(edit, pcm.clone()).map_err(|_| failure())?;
-        if !Arc::ptr_eq(bank.audio(), pcm) {
-            let bytes = (bank.audio().l.capacity() + bank.audio().r.capacity()) * size_of::<f32>();
-            reservation
-                .bind(1, bank.audio(), bytes)
-                .map_err(|e| MixerError::Graph(e.to_string()))?;
-        }
+        let pcm = sample
+            .as_ref()
+            .ok_or_else(|| MixerError::Graph(format!("Sampler {id} needs its original audio")))?;
+        let bank = prepare_bank(edit, pcm, budget)?;
         channel.instrument = Instrument::EditedSampler {
             sample: sample.take(),
-            bank: Arc::new(bank),
+            bank,
             params: std::mem::take(params),
         };
     }
     Ok(())
+}
+
+pub(crate) fn prepare_bank(
+    edit: &crate::sampler_edit::SamplerEdit,
+    pcm: &Arc<SampleBuf>,
+    budget: &MediaBudget,
+) -> Result<Arc<sampler::RegionBank>, MixerError> {
+    let budget_error =
+        |e: grooviq_engine::media_budget::MediaLimit| MixerError::Graph(e.to_string());
+    budget.sample(pcm).map_err(budget_error)?;
+    let reservation = budget.reserve(edit.buffer_bytes()).map_err(budget_error)?;
+    let bank = crate::sampler_edit::compile_edit(edit, pcm.clone())
+        .map_err(|_| MixerError::Graph("Could not prepare sampler edit".into()))?;
+    if !Arc::ptr_eq(bank.audio(), pcm) {
+        let bytes = (bank.audio().l.capacity() + bank.audio().r.capacity()) * size_of::<f32>();
+        reservation
+            .bind(1, bank.audio(), bytes)
+            .map_err(budget_error)?;
+    }
+    Ok(Arc::new(bank))
 }
 
 /// Base channel settings, before sampler audio preparation.
@@ -218,18 +242,10 @@ pub(crate) fn channel_setups(
             let setup = match c.instrument {
                 InstrumentKind::Sampler => {
                     let mut params = sampler_values(c);
-                    if let Some(edit) = project.sampler_edits.get(c.id) {
-                        let trim = edit.map.trim_range();
-                        let frames = edit.map.frames() as f64;
-                        for (name, tick) in [("start", trim.start), ("end", trim.end)] {
-                            if !c.sampler.contains_key(name) {
-                                let index = sampler::PARAM_IDS
-                                    .iter()
-                                    .position(|&id| id == name)
-                                    .unwrap();
-                                params[index] = (tick as f64 / frames) as f32;
-                            }
-                        }
+                    if c.sampler_edit.is_some() {
+                        // Only the bank supplies trim in the engine, including on relink.
+                        params[3] = 0.;
+                        params[4] = 1.;
                     }
                     ChannelSetup::sampler(id, samples.get(&c.id).cloned(), params, mix)
                 }
