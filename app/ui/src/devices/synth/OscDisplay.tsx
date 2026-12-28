@@ -4,6 +4,9 @@ import type { ParamRange } from "../controls/paramDrag";
 import { shapeName } from "./synthLayout";
 import { oscWave } from "./waveShapes";
 
+import { DisplayInk } from "../controls/DisplayInk";
+import { inkVars, useInkId } from "../controls/inkPaint";
+
 interface Props {
   control: ParamControl;
   n: 1 | 2;
@@ -22,6 +25,7 @@ const path = (pts: [number, number][]) => pts.map(([x, y], i) => `${i ? "L" : "M
 export function OscDisplay({ n, shapeParam, shape, level, unison, detune, spread, control }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const { w, h } = useBoxSize(host);
+  const ink = useInkId();
   const { dragging, pointer } = useVerticalDrag(shapeParam, shape, control, host);
 
   const padX = 10;
@@ -49,7 +53,8 @@ export function OscDisplay({ n, shapeParam, shape, level, unison, detune, spread
       {...pointer}
     >
       {w > 0 && (
-        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Osc ${n} waveform: ${shapeName(shape)}`}>
+        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Osc ${n} waveform: ${shapeName(shape)}`} style={inkVars(ink)}>
+          <DisplayInk id={ink} h={h} base={mid} top={top} bottom={bottom} />
           <line className="dw-grid" x1={0} x2={w} y1={Math.round(mid) + 0.5} y2={Math.round(mid) + 0.5} />
           {[1, 2, 3].map((i) => {
             const x = Math.round(padX + (width * i) / 4) + 0.5;
@@ -64,6 +69,7 @@ export function OscDisplay({ n, shapeParam, shape, level, unison, detune, spread
             />
           ))}
           <path className="dw-fill" d={`${path(main)}L${padX + width} ${mid}L${padX} ${mid}Z`} />
+          <path className="dw-plate" d={path(main)} />
           <path className="dw-line" d={path(main)} />
           <text className="dw-label" x={8} y={13}>
             {shapeName(shape)}

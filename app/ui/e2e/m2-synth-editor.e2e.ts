@@ -342,7 +342,7 @@ test.describe("the synth editor", () => {
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     // The sustain point: end of the decay, at the sustain level (0.12 in 808 Glide).
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -547,7 +547,7 @@ test.describe("ending a gesture early", () => {
     // An envelope point too: the amp sustain point.
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -836,7 +836,7 @@ test.describe("graph drags after the editor ends them", () => {
     await open(app);
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -869,7 +869,7 @@ test.describe("graph drags after the editor ends them", () => {
     const pt = await editor(app)
       .getByRole("img", { name: "Amp envelope" })
       .evaluate((svg) => {
-        const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+        const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
         return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
       });
     await app.mouse.move(pt.x, pt.y);
