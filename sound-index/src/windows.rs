@@ -1,5 +1,5 @@
-use super::invalid;
 use super::scan::{Item, Kind};
+use super::{OpenError, invalid};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -11,8 +11,9 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-    FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileFullDirectoryInformation,
+    NtCreateFile, NtQueryDirectoryFile,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
@@ -75,18 +76,60 @@ pub fn child(parent: &File, name: &OsStr, directory: bool) -> io::Result<File> {
 // Win32 paths can be redirected by a junction between checking and opening.
 // Use a single NT name relative to a live handle. Share delete as well as read/write.
 fn relative(parent: &File, name: &OsStr, directory: bool, trusted_root: bool) -> io::Result<File> {
-    let mut units: Vec<_> = name.encode_wide().collect();
-    let bytes = u16::try_from(units.len() * 2).map_err(|_| invalid())?;
-    let name = UNICODE_STRING {
+    let file = nt_open(parent, name, directory, trusted_root, false)?;
+    let attrs = file.metadata()?.file_attributes();
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: the live file handle and the writable structure remain valid for this call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if redirects(attrs, info.ReparseTag) {
+            return Err(invalid());
+        }
+    }
+    if !trusted_root && attrs & FILE_ATTRIBUTE_HIDDEN != 0 {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+fn counted(units: &mut [u16]) -> io::Result<UNICODE_STRING> {
+    let bytes = u16::try_from(std::mem::size_of_val(units)).map_err(|_| invalid())?;
+    Ok(UNICODE_STRING {
         Length: bytes,
         MaximumLength: bytes,
         Buffer: units.as_mut_ptr(),
-    };
+    })
+}
+
+fn nt_error(status: i32) -> io::Error {
+    // SAFETY: translates a status value only.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+fn nt_open(
+    parent: &File,
+    name: &OsStr,
+    directory: bool,
+    trusted_root: bool,
+    filtered: bool,
+) -> io::Result<File> {
+    let mut units: Vec<_> = name.encode_wide().collect();
+    let name = counted(&mut units)?;
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &name,
-        Attributes: OBJ_DONT_REPARSE
+        Attributes: (if filtered { 0 } else { OBJ_DONT_REPARSE })
             | if trusted_root {
                 OBJ_CASE_INSENSITIVE
             } else {
@@ -111,42 +154,109 @@ fn relative(parent: &File, name: &OsStr, directory: bool, trusted_root: bool) ->
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OPEN,
-            FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | kind,
+            FILE_SYNCHRONOUS_IO_NONALERT
+                | kind
+                | if directory { 0 } else { FILE_OPEN_NO_RECALL }
+                | if filtered { 0 } else { FILE_OPEN_REPARSE_POINT },
             ptr::null(),
             0,
         )
     };
     if status < 0 {
-        // SAFETY: translates an NT status value without accessing any pointers.
-        return Err(io::Error::from_raw_os_error(
-            unsafe { RtlNtStatusToDosError(status) } as i32,
-        ));
+        return Err(nt_error(status));
     }
     // SAFETY: success transferred a new owned handle to this caller.
-    let file = unsafe { File::from_raw_handle(handle) };
-    let attrs = file.metadata()?.file_attributes();
-    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
-        // SAFETY: the live file handle and the writable structure remain valid for this call.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileAttributeTagInfo,
-                (&raw mut info).cast(),
-                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if redirects(attrs, info.ReparseTag) {
-            return Err(invalid());
-        }
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+// RECALL_ON_OPEN is reported only by directory enumeration. Query just this
+// name on the fresh parent handle from Index::open, before touching file data.
+fn listed_attributes(parent: &File, name: &OsStr) -> io::Result<u32> {
+    let mut units: Vec<_> = name.encode_wide().collect();
+    let name = counted(&mut units)?;
+    let mut buf = Buffer([0; 16 * 1024]);
+    let mut result = IO_STATUS_BLOCK::default();
+    // SAFETY: parent was opened for synchronous I/O. Both output buffers
+    // and the counted name remain live for the duration of this call.
+    let status = unsafe {
+        NtQueryDirectoryFile(
+            parent.as_raw_handle(),
+            ptr::null_mut(),
+            None,
+            ptr::null(),
+            &mut result,
+            buf.0.as_mut_ptr().cast(),
+            buf.0.len() as u32,
+            FileFullDirectoryInformation,
+            true,
+            &name,
+            true,
+        )
+    };
+    if status < 0 {
+        return Err(nt_error(status));
     }
-    if !trusted_root && attrs & FILE_ATTRIBUTE_HIDDEN != 0 {
+    let at = offset_of!(FILE_FULL_DIR_INFO, FileAttributes);
+    if result.Information < at + 4 {
         return Err(invalid());
     }
-    Ok(file)
+    Ok(u32::from_le_bytes(buf.0[at..at + 4].try_into().unwrap()))
+}
+
+fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: file and the correctly sized FileIdInfo output live through the call.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+fn check_local(attrs: u32) -> Result<(), OpenError> {
+    if attrs
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+    {
+        return Err(OpenError::OnlineOnly);
+    }
+    Ok(())
+}
+
+pub fn sound(parent: &File, name: &OsStr) -> Result<File, OpenError> {
+    check_local(listed_attributes(parent, name)?)?;
+    let raw = child(parent, name, false)?;
+    let attrs = raw.metadata()?.file_attributes();
+    check_local(attrs)?;
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(raw);
+    }
+    // A non-surrogate filter (e.g. WOF compression) supplies the real bytes.
+    // Keep the checked handle alive and never read the reopened stream until
+    // its volume and file ID both match.
+    reopen_filtered(parent, name, &raw)
+}
+
+fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
+    let filtered = nt_open(parent, name, false, false, true)?;
+    if identity(raw)? != identity(&filtered)? {
+        return Err(invalid().into());
+    }
+    let attrs = filtered.metadata()?.file_attributes();
+    if attrs & FILE_ATTRIBUTE_HIDDEN != 0 {
+        return Err(invalid().into());
+    }
+    check_local(attrs)?;
+    Ok(filtered)
 }
 
 // Unix walks mounted filesystems. Windows mount points, like junctions,
@@ -237,6 +347,35 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_reopen_rejects_replacement_under_the_same_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let name = OsStr::new("one.wav");
+        let parent = root(&base).unwrap();
+        std::fs::write(base.join(name), b"first").unwrap();
+        let raw = child(&parent, name, false).unwrap();
+        assert!(reopen_filtered(&parent, name, &raw).is_ok());
+        std::fs::rename(base.join(name), base.join("moved.wav")).unwrap();
+        std::fs::write(base.join(name), b"second").unwrap();
+        assert!(reopen_filtered(&parent, name, &raw).is_err());
+    }
+
+    #[test]
+    fn every_recall_flag_refuses_a_data_open() {
+        for flag in [
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_OFFLINE,
+        ] {
+            assert!(matches!(
+                check_local(FILE_ATTRIBUTE_ARCHIVE | flag),
+                Err(OpenError::OnlineOnly)
+            ));
+        }
+        assert!(check_local(FILE_ATTRIBUTE_REPARSE_POINT).is_ok());
+    }
 
     #[test]
     fn list_cloud_placeholders_but_never_junctions_or_links() {

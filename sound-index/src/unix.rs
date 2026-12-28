@@ -81,3 +81,37 @@ pub fn child(parent: &File, name: &OsStr, directory: bool) -> io::Result<File> {
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
+
+#[cfg(any(target_os = "macos", test))]
+fn check_local(flags: u32) -> Result<(), super::OpenError> {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    if flags & SF_DATALESS != 0 {
+        Err(super::OpenError::OnlineOnly)
+    } else {
+        Ok(())
+    }
+}
+
+pub fn sound(parent: &File, name: &OsStr) -> Result<File, super::OpenError> {
+    // Check before a data open could materialize the file. Recheck the
+    // actual handle too in case the entry changed between stat and open.
+    #[cfg(target_os = "macos")]
+    check_local(
+        fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(io::Error::from)?
+            .st_flags,
+    )?;
+    let file = child(parent, name, false)?;
+    #[cfg(target_os = "macos")]
+    check_local(fs::fstat(&file).map_err(io::Error::from)?.st_flags)?;
+    Ok(file)
+}
+
+#[test]
+fn dataless_flag_is_distinct_from_an_ordinary_local_file() {
+    assert!(check_local(0x20).is_ok());
+    assert!(matches!(
+        check_local(0x4000_0020),
+        Err(super::OpenError::OnlineOnly)
+    ));
+}

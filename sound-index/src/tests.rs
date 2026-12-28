@@ -118,7 +118,7 @@ fn stable_native_identity_is_separate_from_search_and_display() {
     assert_ne!(loaded.entries[2].id, loaded.entries[3].id);
     for (a, b) in index.entries.iter().zip(&loaded.entries) {
         assert_eq!(a.id, b.id);
-        assert_eq!(a.relative, b.relative);
+        assert_eq!(a.path(&index.text), b.path(&loaded.text));
     }
 }
 
@@ -292,10 +292,14 @@ fn generated_catalogue() {
         assert!(index.search("missing", None, 0).unwrap().hits.is_empty());
         let miss = now.elapsed();
         let heap = index.entries.capacity() * size_of::<Entry>()
+            + index.text.capacity()
             + index
                 .entries
                 .iter()
-                .map(|e| e.key.capacity() + e.relative.capacity())
+                .map(|e| match &e.relative {
+                    Relative::Text(_) => 0,
+                    Relative::Native(path) => path.capacity(),
+                })
                 .sum::<usize>();
         eprintln!(
             "100k {length} bytes cache+page {startup:?}, last {search:?}, miss {miss:?}, retained {heap} bytes"
@@ -442,6 +446,7 @@ fn words_across_folders_and_decomposed_unicode_survive_restart() {
             assert_eq!(index.search(query, None, 0).unwrap().hits.len(), 1);
         }
         assert!(index.search("808 short", None, 0).unwrap().hits.is_empty());
+        assert!(index.search("long zz", None, 0).unwrap().hits.is_empty());
     }
 }
 
@@ -543,4 +548,79 @@ fn hidden_attribute_excludes_a_previous_hit_from_scan_and_open() {
 #[test]
 fn an_empty_drive_is_a_successful_scan() {
     assert_eq!(Fixture::new().scan().progress().sounds, 0);
+}
+
+#[test]
+fn parent_components_are_not_native_roots() {
+    #[cfg(unix)]
+    let path = Path::new("/a/../b");
+    #[cfg(windows)]
+    let path = Path::new(r"C:\a\..\b");
+    assert!(path.is_absolute());
+    assert!(Index::new(path).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn offline_sound_stays_listed_and_returns_the_cloud_error() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("cloud.wav"), b"local fixture").unwrap();
+    let index = f.scan();
+    let id = first(&index);
+    let set = |flag| {
+        let result = std::process::Command::new("attrib")
+            .args([flag, "cloud.wav"])
+            .current_dir(&f.folder)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    };
+    set("+o");
+    assert_eq!(first(&f.scan()), id);
+    assert!(matches!(index.open(id), Err(OpenError::OnlineOnly)));
+    set("-o");
+    assert!(index.open(id).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn filter_compressed_sound_opens_as_original_bytes() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{WOF_PROVIDER_FILE, WofIsExternalFile};
+    let f = Fixture::new();
+    let path = f.folder.join("compressed.wav");
+    let bytes: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(&path, &bytes).unwrap();
+    let result = std::process::Command::new("compact")
+        .args(["/c", "/exe:xpress4k", "compressed.wav"])
+        .current_dir(&f.folder)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    // WOF can hide its reparse tag from ordinary metadata. Verify the
+    // actual backing provider before comparing the bytes through the index.
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut external, mut provider) = (0, 0);
+    // SAFETY: the terminated path and both outputs live through the call.
+    let status = unsafe {
+        WofIsExternalFile(
+            wide.as_ptr(),
+            &mut external,
+            &mut provider,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_ne!(external, 0);
+    assert_eq!(provider, WOF_PROVIDER_FILE);
+    let index = f.scan();
+    let mut actual = Vec::new();
+    index
+        .open(first(&index))
+        .unwrap()
+        .read_to_end(&mut actual)
+        .unwrap();
+    assert_eq!(actual.len(), bytes.len());
+    assert!(actual == bytes);
 }
