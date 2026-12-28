@@ -20,7 +20,9 @@ AUTO_MERGE = "BYPASS risk: GitHub auto-merge is enabled"
 ACTIONS_APP = 15368
 ACTIONS_RUN_URL = f"https://github.com/{REPO}/actions/runs/"
 ACTIONS_JOB_LINK = re.compile(rf"{re.escape(ACTIONS_RUN_URL)}([1-9][0-9]*)(?:/job/([1-9][0-9]*))?")
-REQUIRED = ("rust (macos-latest)", "rust (windows-latest)", "ui")
+RUST = ("rust (macos-latest)", "rust (windows-latest)")
+REQUIRED = (*RUST, "ui")
+PILOT_REQUIRED = (*REQUIRED, "e2e")
 SELECTOR = "changes"
 PENDING = {None, "queued", "in_progress", "pending", "requested", "waiting"}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "stale", "neutral", "skipped"}
@@ -136,14 +138,14 @@ def check_status(repo, head, *, scope):
     checks = repo.checks(head)
     selected = checks.get(SELECTOR, (None, ""))[0] == "success"
     failures, cancelled, pending = [], [], False
-    for name in REQUIRED:
+    for name in repo.required:
         if name not in checks and scope == "main":
             continue
         state, url = checks.get(name, (None, ""))
         if state == "skipped":
             if scope == "batch":
                 state = "cancelled"
-            elif scope == "pr" and name != "ui":
+            elif scope == "pr" and name in (*RUST, "e2e"):
                 state = "success" if selected else "cancelled"
         if state in FAILED:
             failures.append(f"{name} ({state})")
@@ -289,6 +291,11 @@ def report_landed(repo, members, *, confirmed=(), show_merges=True):
 
 def squash(repo, git, active, number, head, expected_main, *, agent_deadline=None):
     for attempt in range(4):
+        if "e2e" in repo.required:
+            # A rerun can supersede green evidence between members or on a 405 retry.
+            for scope, revision in (("pr", head), ("batch", active)):
+                if any(check_status(repo, revision, scope=scope)):
+                    raise RuntimeError(f"Held {scope} {revision}: required checks changed before squash")
         main, current = git.refs()
         if main != expected_main:
             raise RuntimeError("main moved before squash")
@@ -372,7 +379,7 @@ def merge_batch(repo, git, active, batch, order, mismatch_file, *, agent_deadlin
             raise RuntimeError(f"Held #{number} before merge: {reason}.")
     git.verify_chain(active, batch)
     print(f"Tested batch {active}")
-    if agent_deadline is not None:
+    if agent_deadline is not None and "e2e" not in repo.required:
         check_deadline(agent_deadline, "checking aggregate e2e")
         # This is a snapshot. Failures published after the lookup can escape detection.
         try:
@@ -466,7 +473,13 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
             if reason:
                 print(f"Abandoned batch {active}: #{number} {reason}.")
                 changed = True
-        if not changed and all(eligible(repo, candidate, order, base) for candidate in batch.members):
+        if not changed and not all(eligible(repo, candidate, order, base) for candidate in batch.members):
+            if "e2e" in repo.required and agent_deadline is not None:
+                # A pending head check must not replace the very batch under observation.
+                print(f"Waiting for batch {active} ({numbers(batch.members)}).")
+                return
+            changed = True
+        if not changed:
             failures, cancelled, pending = check_status(repo, active, scope="batch")
             if failures:
                 if agent_deadline is not None:
@@ -504,6 +517,7 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
 class GitHub:
     def __init__(self, *, hold_rejections=False):
         self.hold_rejections = hold_rejections
+        self.required = REQUIRED
 
     def api(self, path, *, method="GET", body=None, paginate=False):
         argv = ["gh", "api", "--method", method, f"repos/{REPO}/{path}"]
@@ -537,8 +551,12 @@ class GitHub:
         contexts = [(check["context"], check["app_id"]) for check in policy["checks"]]
         if policy["strict"] is not False:
             raise RuntimeError("Main's required-check policy must have strict=false.")
-        if len(contexts) != len(REQUIRED) or set(contexts) != {(name, ACTIONS_APP) for name in REQUIRED}:
-            raise RuntimeError("Main's required-check policy must match the three GitHub Actions checks.")
+        # Select the entire live policy on each tick, including after pilot rollback.
+        for required in (REQUIRED, PILOT_REQUIRED):
+            if len(contexts) == len(required) and set(contexts) == {(name, ACTIONS_APP) for name in required}:
+                self.required = required
+                return
+        raise RuntimeError("Main's required-check policy must match the baseline or e2e pilot exactly.")
 
     def check_runs(self, sha):
         pages = self.api(f"commits/{sha}/check-runs?filter=latest&per_page=100", paginate=True)
@@ -547,20 +565,34 @@ class GitHub:
 
     def checks(self, sha):
         checks = {}
+        sources = {}
         for check in self.check_runs(sha):
             name = check["name"]
-            if ((name in REQUIRED or name == SELECTOR) and check["head_sha"] == sha
+            if ((name in self.required or name == SELECTOR) and check["head_sha"] == sha
                     and (check.get("app") or {}).get("id") == ACTIONS_APP):
                 if name in checks:
                     if name != SELECTOR:
                         raise RuntimeError(f"Ambiguous required check {name} on {sha}.")
                     checks[name] = None, ""
                     continue
+                if check["status"] != "completed" and check["status"] not in PENDING:
+                    raise RuntimeError(f"Unexpected check status for {name} on {sha}.")
                 state = check["conclusion"] if check["status"] == "completed" else check["status"]
                 if state is None and name != SELECTOR:
                     raise RuntimeError(f"Missing conclusion for completed check {name} on {sha}.")
                 url = check.get("details_url") or check.get("html_url") or ""
                 checks[name] = state, url.split("/job/", 1)[0]
+                link = ACTIONS_JOB_LINK.fullmatch(url)
+                suite = (check.get("check_suite") or {}).get("id")
+                if (link and link[2] == str(check.get("id")) and type(suite) is int and suite > 0):
+                    sources[name] = (suite, link[1])
+
+        # Never combine an unrelated workflow's aggregate with CI's UI or selector.
+        state, run = checks.get("e2e", (None, ""))
+        if state in ("success", "skipped"):
+            peers = ("ui", SELECTOR) if state == "skipped" else ("ui",)
+            if "e2e" not in sources or any(sources.get(name) != sources["e2e"] for name in peers):
+                checks["e2e"] = "cancelled", run
         return checks
 
     def failed_e2e_run(self, sha):

@@ -47,6 +47,8 @@ E2E_JOBS_PATH = "actions/runs/45872387560/jobs?filter=latest&per_page=100"
 
 
 class Repo:
+    required = REQUIRED
+
     def __init__(self):
         self.prs = {
             n: {
@@ -242,6 +244,56 @@ class MergeTrainTests(unittest.TestCase):
                 [(number, head, reason)] = self.repo.rejected
                 self.assertEqual((number, head), (10, sha(10)))
                 self.assertIn(f"ui ({conclusion})", reason)
+
+    def test_pilot_pr_selector_skip_never_excuses_a_batch_skip(self):
+        self.repo.required = train.PILOT_REQUIRED
+        run = E2E_RUN
+        for selector in ("success", "failure", "cancelled", None):
+            with self.subTest(selector=selector):
+                self.git.writes.clear()
+                checks = {**GREEN, "e2e": ("skipped", run), "ui": ("success", run)}
+                if selector:
+                    checks["changes"] = (selector, run)
+                self.repo.states[sha(10)] = checks
+                self.run_tick((10,))
+                self.assertEqual(bool(self.git.writes), selector == "success")
+                self.assertFalse(self.repo.rejected)
+        self.git.writes.clear()
+        self.git.batch([10])
+        self.repo.states[sha(10)] = {**GREEN, "e2e": ("success", run)}
+        self.repo.states[ACTIVE] = {**GREEN, "e2e": ("skipped", run), "changes": ("success", run)}
+        self.assertIn("re-run", self.run_tick((10,)))
+        self.assertFalse(self.git.writes or self.repo.merged)
+
+    def test_pilot_requires_both_pr_and_batch_aggregate_before_squash(self):
+        for target in (sha(10), ACTIVE):
+            for state in (None, "in_progress", "failure", "cancelled", "neutral", "success"):
+                with self.subTest(target=target, state=state):
+                    self.setUp()
+                    self.repo.required = train.PILOT_REQUIRED
+                    self.git.batch([10])
+                    for head in (sha(10), ACTIVE):
+                        self.repo.states[head] = {**GREEN, "e2e": ("success", E2E_RUN)}
+                    self.repo.states[target] = dict(GREEN)
+                    if state:
+                        self.repo.states[target]["e2e"] = state, E2E_RUN
+                    if state in ("failure", "neutral") and target == ACTIVE:
+                        with self.assertRaisesRegex(RuntimeError, "e2e"):
+                            self.run_tick((10,), agent_deadline=float("inf"))
+                    else:
+                        self.run_tick((10,), agent_deadline=float("inf"))
+                    self.assertEqual(bool(self.repo.merged), state == "success")
+                    self.assertEqual(bool(self.git.writes), state == "success")
+
+    def test_pilot_stops_if_batch_green_disappears_before_squash(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10])
+        green = {**GREEN, "e2e": ("success", E2E_RUN)}
+        responses = iter([green, GREEN])
+        self.repo.checks = lambda head: next(responses) if head == ACTIVE else green
+        with self.assertRaisesRegex(RuntimeError, "batch"):
+            self.run_tick((10,), agent_deadline=float("inf"))
+        self.assertFalse(self.git.writes or self.repo.merged)
 
     def test_ui_only_pr_with_successful_selector_can_skip_both_rust_checks(self):
         self.repo.states[sha(10)] = {**GREEN, **{n: ("skipped", "") for n in REQUIRED[:2]},
@@ -1502,6 +1554,68 @@ class GitHubTests(unittest.TestCase):
                     repo.verify_policy()
         repo.api = lambda path: {"strict": False, "checks": expected}
         repo.verify_policy()
+
+    def test_pilot_policy_and_rollback_select_exact_actions_checks(self):
+        repo = GitHub()
+        baseline = [{"context": name, "app_id": ACTIONS_APP} for name in REQUIRED]
+        pilot = [*baseline, {"context": "e2e", "app_id": ACTIONS_APP}]
+        for checks in (baseline, pilot[::-1], baseline):
+            repo.api = Mock(return_value={"strict": False, "checks": checks})
+            repo.verify_policy()
+            self.assertEqual(set(repo.required), {c["context"] for c in checks})
+        for checks in (pilot + [pilot[-1]], pilot[1:], pilot + [{"context": "other", "app_id": ACTIONS_APP}],
+                       *([*baseline, {"context": "e2e", "app_id": app}] for app in (None, -1, 123))):
+            with self.subTest(checks=checks), self.assertRaisesRegex(RuntimeError, "policy"):
+                repo.api = Mock(return_value={"strict": False, "checks": checks})
+                repo.verify_policy()
+
+    def test_pilot_skip_needs_unique_matching_selector_and_ci_run(self):
+        repo = GitHub()
+        repo.required = train.PILOT_REQUIRED
+
+        def check(name, job, conclusion):
+            return {**E2E_CHECK, "id": job, "name": name, "conclusion": conclusion,
+                    "details_url": f"{E2E_RUN}/job/{job}"}
+
+        selector = check("changes", 1, "success")
+        ui = check("ui", 2, "success")
+        browser = check("e2e", 3, "skipped")
+        rust = [check(name, i, "skipped") for i, name in enumerate(REQUIRED[:2], 4)]
+        for changes in ([selector], [], [selector, selector], [{**selector, "head_sha": BASE}],
+                        [{**selector, "app": {"id": 9}}], [{**selector, "check_suite": {"id": 9}}],
+                        [{**selector, "details_url": f"{train.ACTIONS_RUN_URL}9/job/1"}]):
+            with self.subTest(changes=changes):
+                repo.api = Mock(return_value=[{"check_runs": [ui, browser, *rust, *changes]}])
+                result = train.check_status(repo, E2E_BATCH, scope="pr")
+                self.assertEqual(not any(result), changes == [selector])
+        for extra in ([browser, browser], [{**browser, "app": None}], [{**browser, "head_sha": BASE}],
+                      [{**browser, "status": "in_progress", "conclusion": None}]):
+            with self.subTest(extra=extra):
+                repo.api = Mock(return_value=[{"check_runs": [ui, selector, *rust, *extra]}])
+                if len(extra) > 1:
+                    with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
+                        train.check_status(repo, E2E_BATCH, scope="pr")
+                else:
+                    self.assertTrue(any(train.check_status(repo, E2E_BATCH, scope="pr")))
+
+    def test_policy_drives_real_reader_for_batch_and_advisory_rollback(self):
+        repo = GitHub()
+        checks = [{**E2E_CHECK, "id": i, "name": name, "conclusion": "success",
+                   "details_url": f"{E2E_RUN}/job/{i}"} for i, name in enumerate(REQUIRED, 1)]
+        for fields, passes in (({}, True), ({"conclusion": "skipped"}, False),
+                               ({"check_suite": {"id": 9}}, False),
+                               ({"details_url": f"{E2E_RUN}/job/123"}, False),
+                               ({"details_url": f"{train.ACTIONS_RUN_URL}9/job/{E2E_JOB['id']}"}, False),
+                               ({"app": {"id": 42}}, False), ({"head_sha": BASE}, False)):
+            for required in (train.PILOT_REQUIRED, REQUIRED):
+                with self.subTest(required=required, fields=fields):
+                    policy = {"strict": False, "checks": [
+                        {"context": name, "app_id": ACTIONS_APP} for name in required]}
+                    browser = {**E2E_CHECK, "conclusion": "success", **fields}
+                    repo.api = Mock(side_effect=[policy, [{"check_runs": [*checks, browser]}]])
+                    repo.verify_policy()
+                    result = train.check_status(repo, E2E_BATCH, scope="batch")
+                    self.assertEqual(not any(result), passes or required == REQUIRED)
 
     def test_check_reader_uses_latest_and_filters_check_app_and_commit(self):
         repo = GitHub()
