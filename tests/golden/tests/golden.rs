@@ -262,6 +262,57 @@ mod drums_4ch {
         }
     }
 
+    #[test]
+    fn new_channel_strips_match_the_existing_drums_wav_in_the_same_sum_order() {
+        use grooviq_project::session::Session;
+        use std::{
+            sync::{Arc, Mutex},
+            time::Instant,
+        };
+
+        let (mut project, files) = drums_4ch_project(&kit_dir());
+        let samples = decode_samples(&files);
+        let (controller, _processor) = grooviq_engine::engine(EngineConfig {
+            sample_rate: SAMPLE_RATE as f32,
+        });
+        let mut session = Session::new(Arc::new(Mutex::new(controller)));
+        // Use the actual add path for the routing and the reference pattern's
+        // authored instruments, levels and notes for the render.
+        for channel in &project.channels {
+            let file = &files[&channel.id];
+            let view = session
+                .add_channel(
+                    Path::new(&file.name),
+                    file.clone(),
+                    samples[&channel.id].clone(),
+                    Instant::now(),
+                )
+                .unwrap();
+            let added = view.channels.last().unwrap();
+            assert_eq!(added.id, channel.id);
+            assert_eq!(added.mixer_track, Some(channel.id));
+        }
+        project.mixer = session.project().mixer.clone();
+        let state = engine_state(&project, &samples).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("strips.wav");
+        let options = ExportOptions {
+            sample_rate: SAMPLE_RATE,
+            format: WavFormat::Float32,
+            loops: LOOPS,
+            song_region: None,
+            max_tail_seconds: 10.0,
+        };
+        export_wav(state, &options, &wav, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let reference = golden_dir().join("refs/drums_4ch.wav");
+        if std::fs::read(&wav).unwrap() != std::fs::read(&reference).unwrap() {
+            panic!(
+                "channel strips changed the WAV: {}",
+                first_difference(&read_f32(&wav), &read_f32(&reference))
+            );
+        }
+    }
+
     /// The reference itself, checked without listening: the pattern plus a tail of whole blocks,
     /// below full scale, and a kick onset on every kick step.
     #[test]
