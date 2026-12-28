@@ -67,6 +67,10 @@
   rotate: calc((var(--n) - 0.5) * 270deg);
 }
 
+/* The original SVG pair is still used outside themed devices, including Feel and Pan. */
+:is(.dk-body, .dk-ptr) { display: var(--knob-svg, inline); }
+.filter-display .dw-zero-back { fill: var(--axis-back, none); }
+
 /* Forced colours remove the painted pointer. Use the same angle in SVG instead. */
 @media (forced-colors: active) {
   .dk-cap { display: none !important; }

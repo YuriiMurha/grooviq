@@ -76,6 +76,8 @@
   :root .character-delay-choice [data-param="mode"] button:nth-child(3) { flex-grow: 69; }
 
   :root .character-delay-mounted .insert-editor :is(.dcard-title, .character-delay__title) {
+    font-family: var(--narrow-face, var(--font));
+    font-weight: var(--narrow-weight, 800);
     font-size: var(--narrow-title, 11px);
     letter-spacing: var(--narrow-space, 0);
     word-spacing: 0.12em;

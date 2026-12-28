@@ -1,5 +1,8 @@
 /* Slate System uses gauges, graph paper and monospaced figures. */
 :root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  --knob-svg: none;
+  --axis-back: var(--well);
+  --narrow-weight: 650;
   --radius-pill: 4px;
   --rule: #58636f;       /* structure: section rules, gauge scale ends */
   --scale: #8592a0;      /* the part of a control that is not reached yet, 3:1 on the panel */
@@ -71,7 +74,6 @@
 
   /* ---- knob: a gauge. Thin scale, thick value, a needle from the centre, and a tick outside the
      scale at the setting a double-click returns to. No cap. ---- */
-  :is(.dk-body, .dk-ptr) { display: none; }
   .dknob { isolation: isolate; position: relative; transition: --n var(--tone); }
   .dk-track { stroke: var(--scale); stroke-width: 2.4; stroke-linecap: butt; }
   .dk-arc { stroke-width: 7; stroke-linecap: butt; }
@@ -250,13 +252,6 @@
   @media (prefers-reduced-motion: reduce) {
     :is(.dknob, .dseg button, .preset, .btn, .list-picker) { transition: none; }
   }
-
-  /* Monospaced titles don't fit the mixer's narrow column. */
-  @container character-delay-insert (max-width: 280px) {
-    :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 650; }
-  }
-
-  .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
 
   .sampler .filter .dcard-title { gap: 3px; }
   .character-delay__header { align-items: center; }

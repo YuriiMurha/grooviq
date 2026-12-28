@@ -1,0 +1,277 @@
+/* Luminous: smoked glass under one soft light from the top left. Edges catch the light on that
+   side; a control that is on is a lamp behind the glass. All frost and glow is painted into
+   still gradients: no backdrop-filter and no blur filter. */
+:root[data-theme="luminous"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  &.device-frame {
+    --knob-svg: none;
+    --axis-back: var(--well);
+    --edge: inset 1px 1px 0 rgba(255, 255, 255, 0.17), inset -1px -1px 0 rgba(255, 255, 255, 0.035);
+    --float: 0 8px 18px -10px rgba(0, 0, 0, 0.75);
+    --sunk: inset 1px 2px 4px rgba(0, 0, 0, 0.6), inset -1px -1px 0 rgba(255, 255, 255, 0.07);
+    --frost: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.055) 55%, rgba(255, 255, 255, 0.04));
+    --font-display: "Onest", var(--font);
+    --swell: 450ms cubic-bezier(0.32, 0.72, 0, 1);
+
+    /* ---- type ---- */
+    .device-title { font-family: var(--font-display); font-weight: 520; font-size: 14px; }
+
+    :is(.device-kind, .dk-label, .dcard-title) {
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    :is(.device-kind, .dk-label) { font-weight: 500; }
+    .dk-value { color: var(--text); font-weight: 600; }
+
+    .dcard-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--text);
+      font-family: var(--font-display);
+      font-size: 12.5px;
+      font-weight: 520;
+    }
+
+    /* A small lens in the section's light stands before its name. */
+    .dcard-title::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      flex: none;
+      background: radial-gradient(circle at 36% 30%, #fff 0 12%, var(--kc) 48%, color-mix(in srgb, var(--kc) 45%, #000));
+      border-radius: 50%;
+      box-shadow: 0 0 8px 1px color-mix(in srgb, var(--kc) 50%, transparent);
+    }
+
+    /* ---- the slab ---- */
+    & {
+      background:
+        radial-gradient(90% 105% at -4% -12%, rgba(150, 168, 255, 0.24), transparent 62%),
+        radial-gradient(70% 80% at 106% 110%, rgba(255, 172, 128, 0.12), transparent 62%),
+        var(--panel);
+      box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.24), inset -1px -1px 0 rgba(255, 255, 255, 0.05), 0 24px 60px -22px rgba(0, 0, 0, 0.8);
+    }
+
+    .dcard {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.105), rgba(255, 255, 255, 0.03) 60%, rgba(255, 255, 255, 0.02));
+      box-shadow: var(--edge), var(--float);
+    }
+
+    .device-dot {
+      background: radial-gradient(circle at 36% 30%, #fff 0 12%, var(--ink) 48%, color-mix(in srgb, var(--ink) 45%, #000));
+      box-shadow: 0 0 10px 1px color-mix(in srgb, var(--ink) 55%, transparent);
+    }
+
+    /* ---- knob: a lens. Light enters top left, gathers in the section's colour at the lower right,
+       and spills into a lit ring. A bead on the rim is the pointer. ---- */
+    .dknob { transition: --n var(--swell); }
+    .dk-track { stroke: rgba(255, 255, 255, 0.13); stroke-width: 4.6; }
+    .dk-arc { stroke: color-mix(in srgb, var(--kc) 86%, #fff); stroke-width: 4.6; }
+
+    /* The spill: a soft ring over the same sweep as the arc, fading at both ends. */
+    .dk-dial::before {
+      --lo: min(var(--n), var(--zero));
+      --hi: max(var(--n), var(--zero));
+      --a: calc(var(--lo) * 270deg + 24deg);
+      --b: calc(var(--hi) * 270deg + 24deg);
+      --spill: color-mix(in srgb, var(--kc) calc(min(1, (var(--hi) - var(--lo)) * 20) * 62%), transparent);
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      inset: -22%;
+      background: conic-gradient(from 201deg, transparent calc(var(--a) - 20deg), var(--spill) var(--a) var(--b), transparent calc(var(--b) + 20deg));
+      mask: radial-gradient(closest-side, transparent 38%, #000 58%, transparent 96%);
+    }
+
+    .dk-cap {
+      display: block;
+      isolation: isolate;
+      inset: 19%;
+      background:
+        radial-gradient(46% 34% at 35% 23%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0) 100%),
+        radial-gradient(circle at 70% 78%, color-mix(in srgb, var(--kc) 80%, #fff), color-mix(in srgb, var(--kc) 55%, transparent) 22%, transparent 54%),
+        radial-gradient(circle at 34% 26%, #7d8193, #3f424e 48%, #1b1c22 84%);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 1px 4px 8px -2px rgba(0, 0, 0, 0.8);
+    }
+
+    .dk-cap::before {
+      inset: -4%;
+      pointer-events: none;
+      background: radial-gradient(circle, #fff 0 1.5px, rgba(10, 11, 13, 0.75) 2px 2.6px, transparent 3.1px) 50% 0 / 7px 7px no-repeat;
+    }
+
+    /* Pressing dims the room light on the lens and leaves the section's own light. The bead stays on top. */
+    .dk-cap::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      background: radial-gradient(circle at 60% 66%, color-mix(in srgb, var(--kc) 65%, transparent), rgba(10, 11, 13, 0.55) 74%);
+      border-radius: 50%;
+      opacity: 0;
+      transition: opacity var(--swell);
+    }
+
+    .dknob:not([aria-disabled="true"]):is(:active, .dragging) .dk-cap::after { opacity: 1; transition-duration: 120ms; }
+
+    @media (hover: hover) {
+      .dknob:not([aria-disabled="true"], :active, .dragging):hover .dk-track { stroke: rgba(255, 255, 255, 0.3); }
+    }
+
+    /* ---- displays: a pool of dark glass, a trace that glows, light falling away under it ---- */
+    .dwell {
+      background:
+        radial-gradient(80% 90% at 0 0, rgba(168, 182, 255, 0.13), transparent 62%),
+        var(--well);
+      border-color: transparent;
+      box-shadow: var(--sunk);
+    }
+
+    .dw-fill { fill: var(--dw-fade); }
+    .dw-fade-top { stop-opacity: 0.5; }
+    .dw-line { stroke: color-mix(in srgb, var(--kc) 72%, #fff); stroke-width: 2; }
+
+    .dw-plate {
+      display: block;
+      fill: none;
+      stroke: var(--kc);
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-opacity: 0.22;
+    }
+
+    :is(.dw-label, .dw-axis) { font-weight: 550; }
+
+    .dw-point {
+      fill: #fff;
+      stroke: var(--kc);
+      stroke-opacity: 0.55;
+      stroke-width: 5;
+      paint-order: stroke;
+    }
+
+    .env-pt.hot,
+    .filter-display:is(:hover, :active, .dragging) .dw-node { fill: #fff; stroke-opacity: 0.85; stroke-width: 7; }
+
+    .synth-output .dcard-title::before { content: none; }
+
+    .synth-scope {
+      --scope-under: color-mix(in srgb, var(--kc, var(--accent)) 24%, transparent);
+      --scope-under-width: 7px;
+      --scope-width: 1.8px;
+    }
+
+    /* ---- fields: a sunk pill ---- */
+    .dfield {
+      background: rgba(8, 9, 12, 0.62);
+      border-radius: 999px;
+      box-shadow: var(--sunk);
+    }
+
+    .env-fields .dfield { border-radius: 8px; }
+
+    @media (hover: hover) {
+      .dfield:not([aria-disabled="true"], :active, .dragging):hover { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4); }
+    }
+
+    .dfield.dragging { background: rgba(8, 9, 12, 0.62); box-shadow: inset 0 0 0 1.5px var(--kc); }
+
+    /* ---- keys: frosted glass; the chosen one has its lamp on ---- */
+    .dseg {
+      background: rgba(8, 9, 12, 0.62);
+      border-radius: 11px;
+      box-shadow: var(--sunk);
+    }
+
+    .dseg button { border-radius: 9px; }
+    :is(.dseg button, .preset) { position: relative; }
+
+    .preset {
+      background: var(--frost);
+      border: 1px solid transparent;
+      border-radius: 999px;
+      box-shadow: var(--edge);
+      color: var(--text);
+    }
+
+    /* The lamp itself: on its own layer, so switching it fades opacity and repaints nothing. */
+    :is(.dseg button, .preset)::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--kc, var(--accent)) 55%, #fff), var(--kc, var(--accent)) 70%);
+      border-radius: inherit;
+      box-shadow: 0 0 14px -1px color-mix(in srgb, var(--kc, var(--accent)) 60%, transparent);
+      opacity: 0;
+      transition: opacity 280ms ease-out;
+    }
+
+    :is(.dseg button, .preset) { isolation: isolate; }
+    :is(.dseg button.on, .preset[aria-pressed="true"])::before { opacity: 1; transition-duration: 140ms; }
+
+    :is(.dseg button.on, .preset[aria-pressed="true"]) {
+      background: none;
+      box-shadow: none;
+      color: #0a0b0d;
+      font-weight: 700;
+    }
+
+    @media (hover: hover) {
+      .dseg button:not(.on, [aria-disabled="true"], :active):hover { background: rgba(255, 255, 255, 0.12); }
+      :is(.preset:not([aria-pressed="true"]), .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.12)); }
+    }
+
+    :is(.preset, .dseg button) { transition: scale var(--swell); }
+    .dseg button:not(.on, [aria-disabled="true"]):active { background: color-mix(in srgb, var(--kc) 34%, transparent); color: var(--text); }
+    :is(.preset:not([aria-pressed="true"]), .dtoggle:not([aria-disabled="true"])):active { background: rgba(255, 255, 255, 0.05); box-shadow: var(--sunk); }
+
+    @media (prefers-reduced-motion: no-preference) {
+      :is(.dseg button:not([aria-disabled="true"]), .preset, .dtoggle:not([aria-disabled="true"])):active { scale: 0.965; transition-duration: 90ms; }
+    }
+
+    /* ---- switch: a lens that is dark or lit ---- */
+    .dtoggle { background: var(--frost); box-shadow: var(--edge); color: var(--muted); }
+    .dtoggle.on { color: var(--text); }
+
+    .dtoggle-led {
+      width: 8px;
+      height: 8px;
+      margin-inline: -1px;
+      background: radial-gradient(circle at 36% 30%, #8a8d9b 0 10%, #2a2c35 55%);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+    }
+
+    .dtoggle.on .dtoggle-led {
+      background: radial-gradient(circle at 36% 30%, #fff 0 18%, var(--kc) 55%);
+      box-shadow: 0 0 10px 2px color-mix(in srgb, var(--kc) 65%, transparent);
+    }
+
+    /* ---- focus and disabled ---- */
+    :focus-visible { outline: 2px solid #5ab4ff; }
+    .dctl[aria-disabled="true"] { cursor: default; }
+    .dctl[aria-disabled="true"] .dk-dial::before,
+    .dctl[aria-disabled="true"] .dk-arc { display: none; }
+    .dctl[aria-disabled="true"] .dk-cap { background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4); }
+    .dctl[aria-disabled="true"] .dk-cap::before { background-image: radial-gradient(circle, #80848f 0 1.5px, transparent 2px); }
+    .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: #bec3d0; font-weight: 500; }
+
+    :is(.dseg button, .dtoggle, .dfield):is([aria-disabled="true"], :disabled) {
+      background: none;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.36);
+      color: #bec3d0;
+      cursor: default;
+    }
+
+    .dseg button[aria-disabled="true"]::before { display: none; }
+    .dseg button.on[aria-disabled="true"] { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.62); }
+    .dtoggle[aria-disabled="true"] .dtoggle-led { background: none; box-shadow: inset 0 0 0 1.5px #bec3d0; }
+    .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: #bec3d0; box-shadow: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      :is(.dknob, .preset, .dseg button) { transition: none; }
+    }
+  }
+}

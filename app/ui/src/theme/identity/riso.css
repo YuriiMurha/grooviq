@@ -1,6 +1,8 @@
 /* Riso Ink, full identity. A print shop: flat plates of ink on midnight stock, no light and no
    shadow. Depth is one thing only: the second plate, 2 px out of register. Pressing closes it. */
 :root[data-theme="riso"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  --knob-svg: none;
+  --axis-back: var(--well);
   --radius-s: 2px;
   --radius-m: 4px;
   --radius-l: 6px;
@@ -117,7 +119,6 @@
   &.mx-send { --kc2: var(--ink-2b); }
 
   /* ---- knob: dots of a screen turn solid up to the value; the cap is one plate over another ---- */
-  :is(.dk-body, .dk-ptr) { display: none; }
 
   .dk-track {
     stroke: color-mix(in srgb, var(--kc) 62%, var(--dev-card));
@@ -158,7 +159,6 @@
   /* ---- displays: the fill is a graded screen, the line is printed twice ---- */
   .dwell { background: var(--well); }
   .sample-wave { --wave-under: var(--kc2); }
-  .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
   .dw-fill { fill: var(--dw-dots); }
   :is(.lfo-display, .glide-display) .dw-fill { display: block; }
   .dw-line { stroke-width: 2.4; }
@@ -411,12 +411,6 @@
   @media (prefers-reduced-motion: reduce) {
     :is(.dk-cap, .dseg button, .preset, .btn, .list-picker, .dtoggle-led) { transition: none; }
   }
-
-  /* The wide face doesn't fit the mixer's narrow column. */
-  @container character-delay-insert (max-width: 280px) {
-    :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 800; }
-  }
-
 
   @container (max-width: 200px) {
     .character-delay__axis [data-density="compact"],
