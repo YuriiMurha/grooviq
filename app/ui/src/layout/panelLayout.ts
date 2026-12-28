@@ -1,5 +1,6 @@
 import { TRACK_HEIGHT } from "../playlist/viewport";
 import { openRowMinimum } from "../rack/rackLayout";
+import { isCompactWindow } from "./compactWindow";
 
 /** Reserve a complete track under the measured toolbar and both rulers. */
 export function playlistMinimum(chrome: number) {
@@ -14,4 +15,13 @@ export function editorFrame(compact: boolean) {
   const velocity = compact ? 36 : 48;
   const { plate, editor } = openRowMinimum(compact);
   return { title, inset, velocity, grip, minimum: title + 2 * inset + plate + editor };
+}
+
+/** Reconstruct the space with a regular transport before deciding. Testing the
+ * enlarged workspace against the same threshold would alternate on every resize.
+ * Below 890 px the project, transport and output already wrap for high zoom. */
+export function shortTransport(width: number, area: number, playlist: number, toolbar: number, regular: number) {
+  if (width < 890 || !isCompactWindow(width)) return false;
+  const needed = editorFrame(true).minimum + 6 * openRowMinimum(true).other + playlist;
+  return area + toolbar - regular < needed;
 }

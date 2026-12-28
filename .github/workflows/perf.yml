@@ -11,7 +11,7 @@ jobs:
       matrix:
         include:
           - stage: before
-            revision: 9d8c9963d7818e20ee3413442d93018af18b3b6c
+            revision: a7da78d61828cc2ce761c7b3744f5c761c18bee3
           - stage: after
             revision: ${{ github.sha }}
     runs-on: ubuntu-latest
@@ -50,6 +50,7 @@ jobs:
           path: |
             app/ui/transport-proof/report.json
             app/ui/e2e-results/**/error-context.md
+            app/ui/e2e-results/**/trace.zip
             app/ui/e2e-results/**/transport-*.png
           retention-days: 7
           if-no-files-found: warn
