@@ -65,10 +65,9 @@ async function waitForInitialDraw(page: Page, timeout?: number) {
   }).toBeGreaterThan(0);
 }
 
-/** F7 opens the roll on the selected channel; F6 hides the rack to give it the height. */
+/** F7 opens the roll on the selected channel; the rack stays mounted above it. */
 async function openRoll(page: Page, drawTimeout?: number) {
   await page.keyboard.press("F7");
-  await page.keyboard.press("F6");
   await expect(canvas(page)).toBeVisible();
   await waitForInitialDraw(page, drawTimeout);
   await settled(page);
@@ -486,7 +485,6 @@ test.describe("the production build", () => {
     });
     test.skip(!webgl2, "no WebGL2 in this browser");
     await app.keyboard.press("F7");
-    await app.keyboard.press("F6");
     await expect(canvas(app)).toBeVisible();
     expect(await app.evaluate(() => "__grooviqRoll" in window)).toBe(false);
     // Give a fallback the time it would take (a microtask, a render).

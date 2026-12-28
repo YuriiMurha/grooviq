@@ -1,6 +1,12 @@
+import type { Page } from "@playwright/test";
 import { test, expect, project, type Mock } from "./fixture";
 
 test.use({ seed: { project: project(["Bass"]) } });
+
+async function unmountRow(app: Page) {
+  await app.keyboard.press("ControlOrMeta+n");
+  await expect(app.getByRole("button", { name: /^Bass / })).toHaveCount(0);
+}
 
 const commands = async (mock: Mock) => (await mock.calls("channel_preview")).map((c) => c.args.on);
 const held = (mock: Mock) => mock.eval<number>("m => m.state.presses.size");
@@ -31,7 +37,7 @@ for (const focused of [false, true]) {
         await app.mouse.move(901, 700);
       }
       if (terminal === "window") await app.evaluate(() => window.dispatchEvent(new Event("blur")));
-      if (terminal === "unmount") await app.keyboard.press("F6");
+      if (terminal === "unmount") await unmountRow(app);
       await expect.poll(() => commands(mock)).toEqual([true, false]);
       await expect.poll(() => held(mock)).toBe(0);
       await app.mouse.up();
@@ -145,7 +151,7 @@ for (const terminal of ["focus", "window", "unmount", "cancel", "capture"] as co
     await expect.poll(() => held(mock)).toBe(1);
     if (terminal === "focus") await app.getByRole("button", { name: "Stop", exact: true }).focus();
     if (terminal === "window") await app.evaluate(() => window.dispatchEvent(new Event("blur")));
-    if (terminal === "unmount") await app.keyboard.press("F6");
+    if (terminal === "unmount") await unmountRow(app);
     if (terminal === "cancel" || terminal === "capture") {
       await name.dispatchEvent(terminal === "cancel" ? "pointercancel" : "lostpointercapture", {
         pointerId: await name.getAttribute("data-pointer").then(Number),
@@ -166,21 +172,36 @@ for (const terminal of ["focus", "window", "unmount", "cancel", "capture"] as co
 for (const terminal of ["release", "window", "unmount"] as const) {
   test(`late preview acknowledgement after mixed ${terminal} releases original press`, async ({ app, mock }) => {
     const name = app.getByRole("button", { name: /^Bass / });
-    await mock.eval('m => m.holdCommand("channel_preview")');
+    // Hold the acknowledgement after the engine has accepted the press. The
+    // source may no longer exist by the time the UI sees the assigned ID.
+    await app.evaluate(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
+        releasePreview: () => void;
+      };
+      const shell = w.__TAURI_INTERNALS__;
+      const invoke = shell.invoke.bind(shell);
+      const gate = new Promise<void>((resolve) => { w.releasePreview = resolve; });
+      shell.invoke = async (command, args, options) => {
+        const reply = await invoke(command, args, options);
+        if (command === "channel_preview" && args?.on) await gate;
+        return reply;
+      };
+    });
     await name.focus();
     await name.evaluate((el) => el.addEventListener("pointerdown", (event) => event.preventDefault()));
     await app.keyboard.down("Enter");
     await name.hover();
     await app.mouse.down();
     expect(await commands(mock)).toEqual([true]);
-    expect(await held(mock)).toBe(0);
+    expect(await held(mock)).toBe(1);
     await app.keyboard.up("Enter");
     expect(await commands(mock)).toEqual([true]);
     if (terminal === "window") await app.evaluate(() => window.dispatchEvent(new Event("blur")));
-    else if (terminal === "unmount") await app.keyboard.press("F6");
+    else if (terminal === "unmount") await unmountRow(app);
     else await app.mouse.up();
     expect(await commands(mock)).toEqual([true]);
-    await mock.eval('m => m.releaseCommand("channel_preview")');
+    await app.evaluate(() => (window as unknown as { releasePreview: () => void }).releasePreview());
     await expect.poll(() => commands(mock)).toEqual([true, false]);
     await expect.poll(() => held(mock)).toBe(0);
     const calls = await mock.calls("channel_preview");

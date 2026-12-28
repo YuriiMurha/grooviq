@@ -37,7 +37,7 @@ describe("workspace actions", () => {
 
   it("rules 4 and 12: mixer closes the active row and opening a row restores the Playlist", () => {
     const mixer = key(notes, "F9");
-    expect(mixer).toMatchObject({ open: null, lower: "mixer", full: false });
+    expect(mixer).toMatchObject({ open: null, lower: "mixer" });
     expect(key(mixer, "F9")).toEqual(INITIAL_WORKSPACE);
     expect(key(mixer, "F5")).toEqual(INITIAL_WORKSPACE);
     expect(key(mixer, "F7")).toEqual(notes);
@@ -46,24 +46,18 @@ describe("workspace actions", () => {
     expect(key(notes, "F7")).toEqual(INITIAL_WORKSPACE);
   });
 
-  it("rule 14: a synth starts in Notes while a sample returns to steps", () => {
-    expect(changePanels(key(notes, "F9"), { type: "add", channel: 2, kind: "synth" })).toEqual(notes);
-    expect(changePanels(notes, { type: "add", channel: 3, kind: "sampler" })).toEqual(INITIAL_WORKSPACE);
-  });
-
-  it("rule 9: expanding and fitting a small window preserve the chosen height", () => {
-    const resized = changePanels(notes, { type: "resize", height: 300 });
-    const expand = { type: "expand", channel: 2 } as const;
-    const full = changePanels(resized, expand);
-    expect(workspaceBudget(full, 1280, 716)).toMatchObject({ collapsed: true, maxRack: 686 });
-    expect(changePanels(full, expand)).toEqual(resized);
-    expect(workspaceBudget(resized, 900, 488)).toMatchObject({ collapsed: false, maxRack: 426 });
-    expect(resized.height).toBe(300);
-    expect(changePanels(resized, { type: "resize", height: NaN })).toBe(resized);
+  it("F5 keeps an open editor when the Playlist fits and closes it when folded", () => {
+    expect(changePanels(notes, panelShortcut("F5", 2, false)!)).toEqual(notes);
+    expect(changePanels(notes, panelShortcut("F5", 2, true)!)).toEqual(INITIAL_WORKSPACE);
   });
 });
 
 describe("workspace height", () => {
+  it("uses the same compact breakpoint as the rack, including the last compact pixel", () => {
+    expect(workspaceBudget(INITIAL_WORKSPACE, 960, 600)).toMatchObject({ compact: true, maxRack: 430 });
+    expect(workspaceBudget(INITIAL_WORKSPACE, 961, 600)).toMatchObject({ compact: false, maxRack: 354 });
+  });
+
   it("keeps a full fader in the small window and at least one rack row at higher zoom", () => {
     const mixer = key(notes, "F9");
     const normal = workspaceBudget(mixer, 900, 472);
@@ -102,19 +96,18 @@ describe("workspace height", () => {
     },
   );
 
-  // Rack content at the 240 px editor floor includes the header, padding and open channel.
-  it.each([[1280, 716, 30, 680, 690], [900, 488, 26, 455, 465]])(
-    "rule 9: at width %i the collapsed Playlist leaves room up to the last fitting strip",
-    (width, height, strip, lastFit, firstScroll) => {
-      const full = workspaceBudget(changePanels(notes, { type: "expand", channel: 2 }), width, height);
-      expect(fitWorkspace(full, lastFit)).toEqual({ rack: height - strip, lower: strip, scroll: false });
-      expect(fitWorkspace(full, firstScroll)).toEqual({ rack: height - strip, lower: strip, scroll: true });
-    },
-  );
+  it("gives a busy mixer full travel as soon as the workspace has 600 px", () => {
+    const mixer = key(notes, "F9");
+    expect(fitEditors(workspaceBudget(mixer, 1280, 599), 2_500, null).lower).toBe(280);
+    expect(fitEditors(workspaceBudget(mixer, 1280, 600), 2_500, null).lower).toBe(348);
+    expect(fitEditors(workspaceBudget(mixer, 900, 712), 2_500, null).lower).toBe(348);
+  });
 
   it("rule 8: at 200% zoom the Playlist title brings back the lower area", () => {
     const budget = workspaceBudget(notes, 640, 288);
     expect(budget.collapsed).toBe(true);
+    expect(workspaceBudget(notes, 641, 288).collapsed).toBe(false);
+    expect(workspaceBudget(INITIAL_WORKSPACE, 640, 288).collapsed).toBe(false);
     expect(fitWorkspace(budget, 344)).toEqual({ lower: 26, rack: 262, scroll: true });
     const restored = changePanels(notes, panelShortcut("F5", 2, budget.collapsed)!);
     expect(fitWorkspace(workspaceBudget(restored, 640, 288), 344).lower).toBe(170);

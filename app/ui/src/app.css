@@ -332,6 +332,14 @@ input[type="checkbox"] {
   background: var(--bg);
 }
 
+.panel-roll > .rack-head {
+  border-top: 1px solid var(--line);
+}
+
+.workspace:has(.panel-roll) .rack-foot {
+  padding-block: 3px;
+}
+
 .workspace-playlist:not([hidden]) {
   flex: 1;
   min-height: 0;

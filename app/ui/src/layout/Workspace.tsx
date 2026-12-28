@@ -15,7 +15,8 @@ import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
 import { PianoRoll } from "../roll/PianoRoll";
 import { panelMinimums } from "./panelLayout";
-import { changePanels, fitEditors, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
+import { changePanels, escapeAction, fitEditors, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
+import { PlaylistVisible } from "./playlistVisibility";
 import { historyDragActive } from "../project/noteHistory";
 import { rollTarget } from "./panels";
 import { SelectionContext, type Selection } from "./selection";
@@ -40,7 +41,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
         rackHeader: height(".panel-rack .rack-head"), firstRackRow: height(".channel-row"),
         rackPadding: padding ? parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) : 0,
         rollHeader: height(".panel-roll > .rack-head"), tools: height(".roll-tools"),
-        velocity: height(".roll-lane"), splitter: 0,
+        velocity: height(".roll-lane"),
       }) : null;
       const next = { width: window.innerWidth, height: area.clientHeight, rack: height(".rack"), minimum };
       if (last && last.width === next.width && last.height === next.height && last.rack === next.rack &&
@@ -163,6 +164,22 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const budget = size && workspaceBudget(panels, size.width, size.height);
   const layout = budget && fitEditors(budget, size.rack, editing ? size.minimum : null);
   const collapsed = layout?.collapsed ?? false;
+  const playlistVisible = !mixerVisible && !collapsed;
+  const previousChannel = useRef(channel);
+
+  useLayoutEffect(() => {
+    const empty = previousChannel.current !== null && channel === null;
+    previousChannel.current = channel;
+    if (empty && document.activeElement === document.body) area.current?.querySelector<HTMLElement>(".add-channel")?.focus();
+    if (!editing) return;
+    const viewport = area.current?.querySelector<HTMLElement>(".panel-rack");
+    const plate = viewport?.querySelector<HTMLElement>('.channel-name[aria-current="true"]');
+    if (!viewport || !plate) return;
+    const row = plate.getBoundingClientRect();
+    const box = viewport.getBoundingClientRect();
+    if (row.top < box.top) viewport.scrollTop += row.top - box.top;
+    else if (row.bottom > box.bottom) viewport.scrollTop += row.bottom - box.bottom;
+  }, [channel, editing, layout?.channels, size?.width]);
 
   useEffect(() => {
     channelSelect(channel).catch((e: unknown) => onError(errorText(e)));
@@ -213,7 +230,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     } else if (target === "playlist") {
       root.querySelector<HTMLElement>(".playlist-seek-ruler")?.focus();
     } else if (target === "notes" && editing) {
-      root.querySelector<HTMLElement>(".roll-wrap")?.focus();
+      root.querySelector<HTMLElement>(".roll-wrap")?.focus({ preventScroll: true });
     } else {
       const button = root.querySelector<HTMLElement>('.channel-name[aria-current="true"], .add-channel');
       if (document.activeElement === button) button?.blur();
@@ -229,15 +246,20 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
       if (action) {
         event.preventDefault();
         if (!event.repeat) dispatch(action);
-      } else if (event.key === "Escape" && editing && !event.repeat && !historyDragActive() &&
-          !document.querySelector('[role="menu"], [role="dialog"], [role="listbox"]:not([hidden]), .roll-feel[open]')) {
+      } else if (event.key === "Escape" && editing && !event.repeat) {
+        const { dismiss } = escapeAction(panels, {
+          dragging: historyDragActive(),
+          menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not([hidden]), .roll-feel[open]'),
+          search: false, browserOverlay: false, previewing: false, waitingSound: false,
+        });
+        if (dismiss !== "row") return;
         event.preventDefault();
         dispatch({ type: "rack" });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [channel, collapsed, dispatch, editing]);
+  }, [channel, collapsed, dispatch, editing, panels]);
   if (!view) return null;
   const rollChannel = view.channels.find((c) => c.id === channel) ?? null;
 
@@ -248,10 +270,10 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
           {picker}
           <div className="mx-workspace-tools">
             <button type="button" className="btn mx-workspace-toggle" title="Playlist (F5)" aria-keyshortcuts="F5"
-              aria-expanded={!mixerVisible && !collapsed} aria-controls={playlistId}
+              aria-pressed={!mixerVisible} aria-controls={playlistId}
               onClick={() => dispatch({ type: "playlist", collapsed })}>Playlist</button>
             <button ref={mixerToggle} type="button" className="btn mx-workspace-toggle" title="Mixer (F9)"
-              aria-keyshortcuts="F9" aria-expanded={mixerVisible} aria-controls={mixerId}
+              aria-keyshortcuts="F9" aria-pressed={mixerVisible} aria-controls={mixerId}
               onClick={(event) => dispatch({ type: "mixer" }, event.currentTarget)}>Mixer</button>
           </div>
         </div>
@@ -282,12 +304,13 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
               </div>
             </div>
           </ProjectContext.Provider>
-          <div id={playlistId} className="workspace-playlist" hidden={mixerVisible}>
-            {!mixerVisible && (collapsed ? (
-              <button type="button" className="playlist-restore" title="Playlist (F5)"
-                onClick={() => dispatch({ type: "playlist", collapsed })}>Playlist</button>
-            ) : playlist)}
+          <div id={playlistId} className="workspace-playlist" hidden={!playlistVisible}>
+            <PlaylistVisible.Provider value={playlistVisible}>{playlist}</PlaylistVisible.Provider>
           </div>
+          {collapsed && (
+            <button type="button" className="playlist-restore" title="Playlist (F5)"
+              onClick={() => dispatch({ type: "playlist", collapsed })}>Playlist</button>
+          )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
               renderInsertEditor={(editor, trackName) =>

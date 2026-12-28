@@ -164,7 +164,7 @@ test("Workspace mixer disclosure and guarded F9 preserve focus and compact roll 
   };
   const toggle = app.getByRole("button", { name: "Mixer", exact: true });
   const mixer = app.getByRole("region", { name: "Mixer", exact: true });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(mixer).toHaveCount(0);
   expect(await mock.calls("mixer_view")).toHaveLength(0);
 
@@ -174,7 +174,7 @@ test("Workspace mixer disclosure and guarded F9 preserve focus and compact roll 
   await bpm.focus();
   await app.keyboard.press("F9");
   await expect(bpm).toBeFocused();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
 
   const settings = app.locator("button.chip[aria-haspopup='dialog']");
   await settings.click();
@@ -182,51 +182,72 @@ test("Workspace mixer disclosure and guarded F9 preserve focus and compact roll 
   await expect(dialog).toBeVisible();
   await dialog.focus();
   await app.keyboard.press("F9");
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await app.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
   await toggle.focus();
   await app.keyboard.press("Shift+F9");
   await toggle.dispatchEvent("keydown", { key: "F9", repeat: true, bubbles: true, cancelable: true });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   expect(await mock.calls("mixer_view")).toHaveLength(0);
 
   await app.keyboard.press("F7");
-  const splitter = app.getByRole("separator", { name: "Resize the channel rack and the piano roll" });
-  await expect(splitter).toHaveAttribute("aria-valuetext", /Channel rack/);
-  const startingSplit = Number(await splitter.getAttribute("aria-valuenow"));
-  await splitter.press("ArrowUp");
-  await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBeLessThan(startingSplit);
-  const requestedSplit = await splitter.getAttribute("aria-valuenow");
-
+  const notes = app.getByRole("group", { name: "Piano roll note grid" });
+  await expect(notes).toBeFocused();
   await app.setViewportSize({ width: 900, height: 560 });
-  await splitter.focus();
-  await app.keyboard.press("F9");
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(mixer).toBeFocused();
-  await expect(mixer.getByRole("button", { name: "Add track" })).toBeVisible();
-  const notes = app.getByRole("region", { name: "Piano roll", exact: true }).locator("canvas[aria-label='Piano roll notes']");
   await expect.poll(() => notes.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(112);
   await expect(notes).toBeInViewport();
+  await app.keyboard.press("F9");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(mixer).toBeFocused();
+  await expect(notes).toHaveCount(0);
+  const add = mixer.getByRole("button", { name: "Add track" });
+  await expect(add).toBeInViewport({ ratio: 1 });
+  await expect(mixer.getByRole("slider", { name: "Master level" })).toBeInViewport({ ratio: 1 });
+  await expect(mixer.getByRole("slider", { name: "Master pan" })).toBeInViewport({ ratio: 1 });
+  await mixer.getByRole("button", { name: "Add track" }).evaluate((el) => el.closest(".mx-workspace-mixer")!.scrollTo(0, 160));
+  await expect(add).toBeInViewport({ ratio: 1 });
+  await expect(mixer.getByRole("heading", { name: "Master" })).toBeInViewport({ ratio: 1 });
 
   await app.keyboard.press("F9");
   await expect(mixer).toHaveCount(0);
-  await expect(splitter).toBeFocused();
+  await expect(toggle).toBeFocused();
+  await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeVisible();
+  await expect(notes).toHaveCount(0);
   await app.setViewportSize({ width: 1280, height: 800 });
-  await expect(splitter).toHaveAttribute("aria-valuenow", requestedSplit ?? "");
 
   await toggle.click();
   await expect(mixer).toBeFocused();
   await expect(mixer.getByRole("button", { name: "Add track" })).toBeVisible();
   await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toggle).toBeFocused();
   await expect(mixer).toHaveCount(0);
   const readsAfterClose = (await mock.calls("mixer_view")).length;
   await app.getByRole("button", { name: "Mute Kick", exact: true }).click();
   await expect.poll(async () => (await mock.view()).dirty).toBe(true);
   expect(await mock.calls("mixer_view")).toHaveLength(readsAfterClose);
+});
+
+test("F9 reveals the selected channel's mixer assignment beyond the first page", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 900, height: 560 });
+  const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
+  const tracks = Array.from({ length: 19 }, (_, i) => ({ ...master, id: i + 1, name: `Bus ${i + 1}`, output: 0 }));
+  await installMixerFixture(app, {
+    generation: (await mock.view()).generation, revision: 1,
+    routeInputs: [{ track: 0, from: tracks.map(t => t.id) }, ...tracks.map(t => ({ track: t.id, from: [] }))],
+    mixer: { mode: "routed", tracks: [master, ...tracks], sends: [], sidechains: [],
+      sources: [{ source: { channel: 1 }, destination: 19 }], nextTrackId: 20, nextInsertId: 1, nextSendId: 1 },
+    sources: [{ source: { channel: 1 }, name: "Kick", instrument: "sampler" }], effects: [], unsupported: {},
+  });
+  const source = app.getByRole("button", { name: /^Kick Kick/ });
+  await source.press("F9");
+  const mixer = app.getByRole("region", { name: "Mixer", exact: true });
+  await expect(mixer.getByRole("heading", { name: "Bus 19" })).toBeVisible();
+  await expect(mixer.getByRole("slider", { name: "Bus 19 level" })).toBeInViewport({ ratio: 1 });
+  await app.keyboard.press("F9");
+  await expect(source).toBeFocused();
 });
 
 test("mixer draws changed stereo peaks and expires them without idle frames", async ({ app, mock }) => {

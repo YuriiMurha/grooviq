@@ -33,5 +33,5 @@ test("openRoll waits for the project before sending panel shortcuts", async ({ p
   await opening;
   expect(premature).toEqual([]);
   await expect(canvas(page)).toBeVisible();
-  await expect(page.getByRole("region", { name: "Channel rack" })).toBeHidden();
+  await expect(page.getByRole("region", { name: "Channel rack" })).toBeVisible();
 });

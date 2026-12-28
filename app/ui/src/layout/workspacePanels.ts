@@ -1,14 +1,13 @@
+import { isCompactWindow } from "./compactWindow";
+
 export type RowFace = "notes" | "sound";
 type OpenRow = Readonly<{ channel: number; face: RowFace }>;
 export type WorkspacePanels = Readonly<{
   lower: "playlist" | "mixer";
   open: OpenRow | null;
-  /** Requested height in CSS pixels. Fitting a short window never overwrites it. */
-  height: number | null;
-  full: boolean;
 }>;
 
-export const INITIAL_WORKSPACE: WorkspacePanels = { lower: "playlist", open: null, height: null, full: false };
+export const INITIAL_WORKSPACE: WorkspacePanels = { lower: "playlist", open: null };
 
 export type EscapeLayers = Readonly<{
   dragging: boolean;
@@ -40,10 +39,7 @@ export type PanelAction =
   | { type: "mixer" }
   | { type: "rack" }
   | { type: "face"; channel: number; face: RowFace }
-  | { type: "select"; channel: number | null }
-  | { type: "add"; channel: number; kind: "synth" | "sampler" }
-  | { type: "expand"; channel: number }
-  | { type: "resize"; height: number };
+  | { type: "select"; channel: number | null };
 
 /** Map keys to the same actions as the panel and row buttons (rules 2–5). The caller
  * handles modifiers, text fields, modal dialogs and higher-priority Escape targets. */
@@ -58,12 +54,12 @@ export function panelShortcut(key: string, selected: number | null, collapsed = 
 }
 
 /** A mixer never shares the lower area with an open editor. Returning to the Playlist
- * must not resurrect the row it closed (rules 1, 9, 12 and 14). */
+ * must not resurrect the row it closed (rules 1 and 12). */
 export function changePanels(state: WorkspacePanels, action: PanelAction): WorkspacePanels {
-  const close = (): WorkspacePanels => state.open ? { ...state, open: null, full: false } : state;
+  const close = (): WorkspacePanels => state.open ? { ...state, open: null } : state;
   switch (action.type) {
     case "playlist":
-      return { ...(action.collapsed ? close() : state), lower: "playlist", full: false };
+      return { ...(action.collapsed ? close() : state), lower: "playlist" };
     case "mixer":
       return { ...close(), lower: state.lower === "mixer" ? "playlist" : "mixer" };
     case "rack":
@@ -71,20 +67,11 @@ export function changePanels(state: WorkspacePanels, action: PanelAction): Works
     case "face": {
       const { channel, face } = action;
       if (state.open?.channel === channel && state.open.face === face) return close();
-      return { ...state, lower: "playlist", open: { channel, face }, full: false };
+      return { ...state, lower: "playlist", open: { channel, face } };
     }
     case "select":
       if (!state.open || state.open.channel === action.channel) return state;
       return action.channel === null ? close() : { ...state, open: { ...state.open, channel: action.channel } };
-    case "add":
-      return action.kind === "sampler" ? close()
-        : { ...state, lower: "playlist", open: { channel: action.channel, face: "notes" }, full: false };
-    case "expand":
-      return { ...state, lower: "playlist", open: { channel: action.channel, face: "notes" },
-        full: !(state.full && state.open?.channel === action.channel) };
-    case "resize":
-      return state.open && !state.full && Number.isFinite(action.height) && action.height >= 1
-        ? { ...state, height: Math.round(action.height) } : state;
   }
 }
 
@@ -97,12 +84,12 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) {
     throw new RangeError("Invalid workspace dimensions");
   }
-  const compact = width <= 900;
+  const compact = isCompactWindow(width);
   const size = compact ? small : large;
-  const collapsed = state.open !== null && (width <= 640 || state.full);
+  const collapsed = state.open !== null && width <= 640;
   const area = Math.floor(height);
   // Keep the mixer tools, fader, level and pan in view when the rack can spare the room.
-  const lower = state.lower === "mixer" ? Math.max(size.lower, Math.min(280, area - 80)) : size.lower;
+  const lower = state.lower === "mixer" ? Math.max(size.lower, Math.min(area >= 600 ? 348 : 280, area - 80)) : size.lower;
   const minimum = collapsed ? size.playlistStrip : state.open ? size.editing : lower;
   return { area, compact, collapsed, maxRack: Math.max(0, area - minimum) };
 }

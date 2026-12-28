@@ -404,9 +404,7 @@ test.describe("roll channels in the rack", () => {
     await shot(app, info, "roll-open");
   });
 
-  test("f6_and_f7_toggle_the_panels_and_the_splitter_resizes", async ({ app }, info) => {
-    // This gesture proves pointer tracking with room to move; compact fitting is
-    // covered separately and must keep at least 112px for notes.
+  test("F7 opens the selected channel and F6 returns keyboard focus to its rack row", async ({ app }, info) => {
     await app.setViewportSize({ width: 1920, height: 1080 });
     const rack = app.getByRole("region", { name: "Channel rack" });
     const roll = app.getByRole("region", { name: "Piano roll" });
@@ -419,33 +417,50 @@ test.describe("roll channels in the rack", () => {
     const noteCanvas = roll.getByLabel("Piano roll notes", { exact: true });
     expect((await noteBody.boundingBox())!.height).toBeGreaterThanOrEqual(212);
     expect((await noteCanvas.boundingBox())!.height).toBeGreaterThanOrEqual(212);
-    const splitter = app.getByRole("separator");
-    const s = (await splitter.boundingBox())!;
-    await app.mouse.move(s.x + s.width / 2, s.y + 3);
-    await app.mouse.down();
-    await app.mouse.move(s.x + s.width / 2, s.y + 103, { steps: 5 });
-    await app.mouse.up();
-    // The rack's panel grows with the drag: the splitter follows the pointer.
-    await expect.poll(async () => (await splitter.boundingBox())!.y).toBeCloseTo(s.y + 100, -1);
-    expect((await noteBody.boundingBox())!.height).toBeGreaterThanOrEqual(112);
-    expect((await noteCanvas.boundingBox())!.height).toBeGreaterThanOrEqual(112);
-    await splitter.focus();
-    const initialValue = Number(await splitter.getAttribute("aria-valuenow"));
-    const workspaceHeight = (await app.locator(".workspace").boundingBox())!.height;
-    await app.keyboard.press("ArrowUp");
-    // Allow one pixel across the two rounded heights and a tenth of a point across the ARIA readings.
-    await expect.poll(async () => {
-      const value = Number(await splitter.getAttribute("aria-valuenow"));
-      return Math.abs(initialValue - value - 5);
-    }).toBeLessThanOrEqual(100 / workspaceHeight + 0.1);
+    await expect(app.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+    await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
+    await app.keyboard.press("F5");
+    await expect(app.getByRole("group", { name: "Playlist seek ruler" })).toBeFocused();
+    await expect(roll).toBeVisible();
+    await expect(nameButton(app, "Snare")).toHaveAttribute("aria-current", "true");
     await shot(app, info, "both-panels");
     await app.keyboard.press("F6");
-    await expect(rack).toBeHidden();
+    await expect(rack).toBeVisible();
+    await expect(roll).toBeHidden();
+    await expect(nameButton(app, "Snare")).toBeFocused();
+    await app.keyboard.press("F7");
     await expect(roll).toBeVisible();
     await app.keyboard.press("F7");
     await expect(roll).toBeHidden();
-    await app.keyboard.press("F6");
-    await expect(rack).toBeVisible();
+    await expect(nameButton(app, "Snare")).toBeFocused();
+  });
+});
+
+test.describe("rack focus without spare rows", () => {
+  const names = Array.from({ length: 20 }, (_, i) => `Kit ${i + 1}`);
+  test.use({ viewport: { width: 900, height: 560 }, seed: { project: project(names), files: soundsFor(names) } });
+
+  test("opening notes keeps a distant selected plate in sight and Escape dismisses the cursor first", async ({ app }) => {
+    const source = nameButton(app, "Kit 20");
+    await source.press("F7");
+    const notes = app.getByRole("group", { name: "Piano roll note grid" });
+    await expect(notes).toBeFocused();
+    await expect(source).toBeInViewport({ ratio: 1 });
+    await app.keyboard.press("ArrowRight");
+    await app.keyboard.press("Escape");
+    await expect(notes).toBeFocused();
+    await app.keyboard.press("Escape");
+    await expect(notes).toHaveCount(0);
+    await expect(source).toBeFocused();
+  });
+});
+
+test.describe("emptying the rack", () => {
+  test.use({ seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) } });
+  test("removing the last channel returns focus to Add channel", async ({ app }) => {
+    await nameButton(app, "Kick").press("Delete");
+    await app.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
   });
 });
 
@@ -753,7 +768,7 @@ test.describe("stuck notes at the edges (fix round 1)", () => {
     ]);
   });
 
-  test("hiding_the_rack_or_leaving_the_window_stops_a_preview", async ({ app, mock }) => {
+  test("returning_to_the_rack_or_leaving_the_window_stops_a_preview", async ({ app, mock }) => {
     await app.getByRole("button", { name: "+ Add channel" }).click();
     await app.getByRole("menuitem", { name: "Init" }).click();
     await expect.poll(() => rows(app)).toEqual([...KIT, "Init"]);
@@ -761,7 +776,7 @@ test.describe("stuck notes at the edges (fix round 1)", () => {
     await app.keyboard.down("Enter");
     await expect.poll(() => live(mock)).toEqual(["4:60"]);
     await app.keyboard.press("F6");
-    await expect(app.getByRole("region", { name: "Channel rack" })).toBeHidden();
+    await expect(nameButton(app, "Init")).toBeFocused();
     await expect.poll(() => live(mock)).toEqual([]);
     await app.keyboard.up("Enter");
     await app.keyboard.press("F6");

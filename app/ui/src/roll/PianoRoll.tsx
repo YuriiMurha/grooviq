@@ -786,6 +786,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     if (e.key === "Escape" && !e.shiftKey) {
       // Feel and Settings can still be open with focus outside their controls.
       if (document.querySelector(".roll-feel[open], [role='dialog']:not([data-device-window])")) return;
+      if (tool === "draw" ? drawInput.current !== "cursor" : store.selectedIds().length === 0) return;
       e.preventDefault();
       if (e.repeat) return;
       if (tool === "draw") {
