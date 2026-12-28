@@ -13,6 +13,7 @@ pub mod drums;
 pub mod nested;
 pub mod notes;
 pub mod perf;
+pub mod sampler_legacy;
 pub mod song;
 pub mod synth_presets;
 
@@ -71,7 +72,7 @@ pub fn scenes() -> Vec<Scene> {
         seconds: 2.0,
         events,
     };
-    vec![tone, synth]
+    vec![tone, synth, sampler_legacy::scene()]
 }
 
 /// Renders a scene as interleaved stereo, calling the engine `callback` frames at a time.
@@ -80,6 +81,15 @@ pub fn render(scene: &Scene, callback: usize) -> Vec<f32> {
         sample_rate: SAMPLE_RATE as f32,
     };
     let frames = (scene.seconds * SAMPLE_RATE as f32).round() as usize;
+    if scene.name == sampler_legacy::NAME {
+        return grooviq_engine::render_offline_with(
+            config,
+            sampler_legacy::state(),
+            &scene.events,
+            frames,
+            callback,
+        );
+    }
     render_offline(config, &scene.events, frames, callback)
 }
 

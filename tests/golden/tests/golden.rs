@@ -32,6 +32,45 @@ fn each_scene_is_identical_at_block_sizes_64_and_512() {
     }
 }
 
+#[test]
+fn sampler_legacy_detects_a_one_bit_change_and_a_moved_loop_edge() {
+    use grooviq_dsp::sampler::PARAM_IDS;
+    use grooviq_engine::Command;
+
+    let mut scene = scenes()
+        .into_iter()
+        .find(|scene| scene.name == "sampler_legacy")
+        .unwrap();
+    let reference = render(&scene, 512);
+    assert!(reference.iter().all(|v| v.is_finite()));
+    // Both windows are past a full trimmed pass (1536 frames) and any previous release.
+    for frames in [3300..4900, 8500..9500] {
+        let held = &reference[frames.start * 2..frames.end * 2];
+        assert!(
+            held.chunks(128)
+                .all(|block| block.iter().any(|v| v.abs() > 0.01))
+        );
+    }
+    let mut changed = render(&scene, 64);
+    compare_exact(&changed, &reference).unwrap();
+    let sample = changed[6600..9800]
+        .iter_mut()
+        .find(|v| v.abs() > 0.01)
+        .unwrap();
+    *sample = f32::from_bits(sample.to_bits() ^ 1);
+    assert!(compare_exact(&changed, &reference).is_err());
+
+    for (_, event) in &mut scene.events {
+        if let Command::SetSamplerParam { index, value, .. } = event
+            && PARAM_IDS[*index as usize] == "loop_start"
+        {
+            *value += 1.0 / 1536.0;
+        }
+    }
+    let shifted = render(&scene, 512);
+    assert!(compare_exact(&shifted[6600..9800], &reference[6600..9800]).is_err());
+}
+
 /// "Init" and every factory preset, straight from the synth: the audio tests below do not go
 /// through the library's own `preset_names()`, so a helper that drops a preset cannot drop coverage.
 fn every_preset() -> impl Iterator<Item = &'static str> {
