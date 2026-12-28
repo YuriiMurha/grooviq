@@ -298,7 +298,7 @@ fn continuous(
                 } else {
                     start + distance
                 };
-                let (x, y) = resample::read(source, &voice);
+                let (x, y) = resample::read_voice::<true>(source, &voice);
                 let mut gain = s.gain;
                 if s.fade_out > 0 {
                     gain *= (voice.distance_to_edge() / s.fade_out as f64).clamp(0.0, 1.0) as f32;
@@ -386,7 +386,7 @@ impl Device for RegionSampler {
         events: &[NoteEvent],
     ) {
         self.sampler
-            .render_bank::<false>(l, r, events, Some(&self.bank));
+            .render_bank::<false, true>(l, r, events, Some(&self.bank));
     }
     fn reset(&mut self) {
         self.sampler.reset();
