@@ -298,7 +298,7 @@ fn mono_and_legato_return_to_the_held_pitch_on_the_new_bank() {
         })
         .unwrap();
         let old = Arc::new(
-            RegionBank::new(pcm(0.25), &[Region::new(1, 60, 0..8192)], KeyMode::Whole).unwrap(),
+            RegionBank::new(pcm(0.25), &[Region::new(1, 60, 0..8192)], KeyMode::One(1)).unwrap(),
         );
         c.set_sampler_revision(ID, old).unwrap();
         c.send(note(48, true)).unwrap();
