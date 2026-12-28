@@ -91,6 +91,7 @@ export function FilterDisplay({ type, cutoff, res, drive, envAmount, group }: Fi
   const nx = fx(cutoff.value);
   const ny = Math.max(top, yd(db(cutoff.value)));
   const y0 = Math.round(yd(0)) + 0.5;
+  const zeroLabel = zeroDbLabel(w, bandTop, nx, y0);
   const sweep = Math.abs(envAmount) > 0.02 ? fx(Math.min(20000, Math.max(20, cutoff.value * Math.pow(2, envAmount * ENV_OCTAVES)))) : null;
   const ya = Math.min(bandTop - 4, Math.max(top + 3, ny - 14));
   const dir = sweep === null ? 1 : Math.sign(sweep - nx) || 1;
@@ -136,7 +137,9 @@ export function FilterDisplay({ type, cutoff, res, drive, envAmount, group }: Fi
             <path className="dw-sweep" d={`M${nx} ${ya}L${sweep - dir * 3} ${ya}M${sweep - dir * 6} ${ya - 3.5}L${sweep} ${ya}L${sweep - dir * 6} ${ya + 3.5}`} />
           )}
           <PlotPoint className="dw-node" x={nx} y={ny} r={5} />
-          <text className="dw-axis" {...zeroDbLabel(w, bandTop, nx, y0)}>
+          <rect className="dw-zero-back" x={zeroLabel.textAnchor === "end" ? w - 32 : 1}
+            y={zeroLabel.y - 10} width={31} height={13} rx={2} fill="none" />
+          <text className="dw-axis" {...zeroLabel}>
             0 dB
           </text>
         </svg>
