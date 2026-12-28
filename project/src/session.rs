@@ -1231,48 +1231,52 @@ impl Session {
         now: Instant,
     ) -> Result<crate::arrangement_edit::HistoryAck, crate::arrangement_edit::ArrangementRefusal>
     {
+        self.step_checked_history(generation, revision, undo, None, now)
+    }
+
+    /// The labelled action requires the token that named the edit. Keyboard
+    /// history instead resolves the current entry when its queue turn arrives.
+    pub fn step_history_head(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        undo: bool,
+        token: &str,
+        now: Instant,
+    ) -> Result<crate::arrangement_edit::HistoryAck, crate::arrangement_edit::ArrangementRefusal>
+    {
+        self.step_checked_history(generation, revision, undo, Some(token), now)
+    }
+
+    fn step_checked_history(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        undo: bool,
+        token: Option<&str>,
+        now: Instant,
+    ) -> Result<crate::arrangement_edit::HistoryAck, crate::arrangement_edit::ArrangementRefusal>
+    {
         use crate::arrangement_edit::{ArrangementRefusal, HistoryAck, HistoryEffect};
+        use history_head::Target;
         let mut clip_change = None;
         let result = (|| -> Result<HistoryEffect, String> {
             self.arrangement_stamp(generation, revision)?;
-            let note = std::iter::once((self.project.current_pattern, &self.history))
-                .chain(self.pattern_histories.iter().map(|(id, h)| (*id, h)))
-                .filter_map(|(id, h)| h.next_order(undo).map(|o| (o, Some(id))));
-            let arr = if undo {
-                self.arrangement_history.undo.last()
-            } else {
-                self.arrangement_history.redo.last()
-            };
-            let mut choices: Vec<_> = note.chain(arr.map(|s| (s.order, None))).collect();
-            choices.sort_by_key(|x| x.0);
-            let chosen = if undo {
-                choices.last()
-            } else {
-                choices.first()
-            };
-            let trim = if undo {
-                self.trim_history.undo.last()
-            } else {
-                self.trim_history.redo.last()
-            };
-            if let Some(trim) = trim
-                && chosen.is_none_or(|(order, _)| {
-                    if undo {
-                        trim.order > *order
-                    } else {
-                        trim.order < *order
-                    }
-                })
+            let chosen = self.next_entry(undo);
+            if let Some(expected) = token
+                && chosen.is_none_or(|entry| self.history_token(undo, entry) != expected)
             {
-                let channel = trim.channel;
-                self.step_trim_history(channel, trim.order, undo, now)
+                return Err("The next history action changed. Refresh and try again.".into());
+            }
+            let Some(entry) = chosen else {
+                return Ok(HistoryEffect::Empty);
+            };
+            if let Target::Trim(channel) = entry.target {
+                self.step_trim_history(channel, entry.order, undo, now)
                     .map_err(|e| e.to_string())?;
                 return Ok(HistoryEffect::SamplerTrim { channel });
             }
-            let Some((_, target)) = chosen else {
-                return Ok(HistoryEffect::Empty);
-            };
-            if let Some(id) = *target {
+            if let Target::Notes(id) = entry.target {
                 if id == self.project.current_pattern {
                     if self
                         .step_history(undo, now)
@@ -4375,6 +4379,8 @@ mod dirty_tests {
 }
 
 mod channel_history;
+mod history_head;
+pub use history_head::HistoryHead;
 mod media;
 mod mixer;
 pub use media::{MediaIntent, MediaTarget};

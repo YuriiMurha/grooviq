@@ -128,6 +128,10 @@ impl ChannelSnapshot {
         Ok(())
     }
 
+    pub fn name(&self) -> &str {
+        &self.channel.name
+    }
+
     pub fn channel(&self) -> u32 {
         self.channel.id
     }
@@ -318,6 +322,57 @@ impl MixerChange {
 }
 
 impl Change {
+    pub(crate) fn label(&self) -> String {
+        if let Some((_, after)) = self.time_signature {
+            return format!("Time signature {}/{}", after.beats, after.unit);
+        }
+        if let [clip] = self.clips.as_slice() {
+            match (&clip.before, &clip.after) {
+                (None, Some((_, c))) => return format!("Place {}", c.name),
+                (Some((_, c)), None) => return format!("Remove {}", c.name),
+                (Some((_, a)), Some((_, b)))
+                    if a.track != b.track || a.start_tick != b.start_tick =>
+                {
+                    return format!("Move {}", b.name);
+                }
+                _ => {}
+            }
+        }
+        if !self.clips.is_empty() {
+            return "Edit Playlist clips".into();
+        }
+        if !self.tracks.is_empty() {
+            return "Edit Playlist tracks".into();
+        }
+        if self.region.is_some() {
+            return "Change loop region".into();
+        }
+        if let Some(mixer) = &self.mixer {
+            if !mixer.sources.is_empty() {
+                return "Change mixer assignment".into();
+            }
+            if !mixer.sends.is_empty() {
+                return "Change send".into();
+            }
+            if !mixer.sidechains.is_empty() {
+                return "Change sidechain".into();
+            }
+            if let [track] = mixer.tracks.as_slice() {
+                match (&track.before, &track.after) {
+                    (None, Some((_, t))) => return format!("Add mixer track {}", t.name),
+                    (Some((_, t)), None) => return format!("Remove mixer track {}", t.name),
+                    (_, Some((_, t))) => return format!("Change mixer track {}", t.name),
+                    _ => {}
+                }
+            }
+            return "Change mixer routing".into();
+        }
+        if !self.patterns.is_empty() {
+            return "Change patterns".into();
+        }
+        "Change Playlist audio".into()
+    }
+
     pub fn clip_change(
         &self,
         base: crate::arrangement_edit::ArrangementStamp,

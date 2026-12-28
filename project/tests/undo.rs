@@ -1925,3 +1925,100 @@ fn recovery_exhaustion_preserves_accepted_notes_with_a_full_recording_fifo() {
     undo(&mut session);
     assert_eq!(notes(&session), before);
 }
+
+#[test]
+fn history_head_refuses_stale_wrong_direction_and_replayed_actions() {
+    use grooviq_project::arrangement_edit::HistoryEffect;
+    let (mut s, _, _) = rig();
+    let now = Instant::now();
+    assert!(s.history_head(true).is_none());
+    let channel = add_synth(&mut s);
+    let add = s.history_head(true).unwrap();
+    s.apply(Edit::ToggleStep { channel, step: 4 }, now).unwrap();
+    let note = s.history_head(true).unwrap();
+    assert_eq!((note.pattern, note.channel), (Some(0), Some(channel)));
+    assert_ne!(add.token, note.token);
+    let step = |s: &mut Session, undo, token: &str| {
+        let v = s.arrangement_version();
+        s.step_history_head(v.generation, v.revision, undo, token, now)
+    };
+    let before = (
+        s.project().clone(),
+        s.history_usage(),
+        s.arrangement_version(),
+    );
+    assert!(step(&mut s, true, &add.token).is_err());
+    assert!(step(&mut s, false, &note.token).is_err());
+    assert_eq!(
+        (
+            s.project().clone(),
+            s.history_usage(),
+            s.arrangement_version()
+        ),
+        before
+    );
+    assert!(matches!(
+        step(&mut s, true, &note.token).unwrap().effect,
+        HistoryEffect::Notes { pattern: 0 }
+    ));
+    let redo = s.history_head(false).unwrap();
+    assert_eq!(redo.label, note.label);
+    assert_ne!(redo.token, note.token);
+    assert!(step(&mut s, true, &note.token).is_err());
+    assert!(step(&mut s, false, &note.token).is_err());
+    step(&mut s, false, &redo.token).unwrap();
+    assert!(step(&mut s, true, &note.token).is_err());
+    assert_eq!(notes(&s).len(), 1);
+    let previous = s.history_head(true).unwrap();
+    s.new_project().unwrap();
+    assert!(step(&mut s, true, &previous.token).is_err());
+    assert!(s.history_head(true).is_none());
+}
+
+#[test]
+fn history_head_and_keyboard_choose_the_same_inactive_pattern_in_both_directions() {
+    use grooviq_project::{arrangement_edit::HistoryEffect, pattern_edit::PatternEdit};
+    let (mut s, _, _) = rig();
+    let now = Instant::now();
+    let channel = add_synth(&mut s);
+    let patterns = s.patterns();
+    let created = s
+        .edit_patterns(
+            patterns.generation,
+            patterns.revision,
+            PatternEdit::Create { name: "B".into() },
+            now,
+        )
+        .unwrap();
+    let other = created.patterns.last().unwrap().id;
+    s.apply(Edit::ToggleStep { channel, step: 1 }, now).unwrap();
+    let patterns = s.patterns();
+    s.edit_patterns(
+        patterns.generation,
+        patterns.revision,
+        PatternEdit::Select { pattern: other },
+        now,
+    )
+    .unwrap();
+    s.apply(Edit::SetTimeSignature { beats: 3, unit: 4 }, now)
+        .unwrap();
+    assert_eq!(s.history_head(true).unwrap().pattern, None);
+    let v = s.arrangement_version();
+    s.step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert_eq!(s.history_head(true).unwrap().pattern, Some(0));
+    let v = s.arrangement_version();
+    let ack = s
+        .step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    let redo = s.history_head(false).unwrap();
+    assert_eq!(redo.pattern, Some(0));
+    let v = s.arrangement_version();
+    let ack = s
+        .step_history_head(v.generation, v.revision, false, &redo.token, now)
+        .unwrap();
+    assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!(notes(&s).len(), 1);
+    assert_eq!(s.history_head(false).unwrap().pattern, None);
+}

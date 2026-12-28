@@ -56,6 +56,10 @@ impl Growth {
 }
 
 impl NoteChange {
+    pub(crate) fn notes(&self) -> (&[Note], &[Note]) {
+        (&self.before, &self.after)
+    }
+
     pub(crate) fn added(mut notes: Vec<Note>) -> Self {
         notes.shrink_to_fit();
         Self {
