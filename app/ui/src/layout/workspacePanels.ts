@@ -100,8 +100,10 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
   const compact = width <= 900;
   const size = compact ? small : large;
   const collapsed = state.open !== null && (width <= 640 || state.full);
-  const minimum = collapsed ? size.playlistStrip : state.open ? size.editing : size.lower;
   const area = Math.floor(height);
+  // Keep the mixer tools, fader, level and pan in view when the rack can spare the room.
+  const lower = state.lower === "mixer" ? Math.max(size.lower, Math.min(280, area - 80)) : size.lower;
+  const minimum = collapsed ? size.playlistStrip : state.open ? size.editing : lower;
   return { area, compact, collapsed, maxRack: Math.max(0, area - minimum) };
 }
 
@@ -110,4 +112,25 @@ export function fitWorkspace(budget: ReturnType<typeof workspaceBudget>, content
   const content = Math.ceil(contentHeight);
   const rack = budget.collapsed ? budget.maxRack : Math.min(budget.maxRack, content);
   return { rack, lower: budget.area - rack, scroll: content > rack };
+}
+
+/** Before notes move inside a row, keep at least one rack row and the usable
+ * note area. Only a viewport too short for both needs a shared scroll range. */
+export function fitEditors(
+  budget: ReturnType<typeof workspaceBudget>,
+  rackContent: number,
+  minimum: { rack: number; roll: number } | null,
+) {
+  if (!minimum) {
+    const fit = fitWorkspace(budget, rackContent);
+    return { ...fit, channels: fit.rack, notes: 0, collapsed: false };
+  }
+  // Preserve the old half-window editor until the in-row roll has its own sizing.
+  const roll = Math.max(minimum.roll, Math.ceil(budget.area / 2));
+  const collapsed = budget.collapsed || budget.compact || budget.maxRack - Math.ceil(rackContent) < roll;
+  const lower = collapsed ? (budget.compact ? small : large).playlistStrip : budget.area - budget.maxRack;
+  const rack = Math.max(0, budget.area - lower);
+  const channels = Math.max(minimum.rack, Math.min(Math.ceil(rackContent), rack - roll));
+  return { rack, lower: budget.area - rack, collapsed, scroll: rackContent > channels,
+    channels, notes: Math.max(roll, rack - channels) };
 }

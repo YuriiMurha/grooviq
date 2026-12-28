@@ -304,36 +304,26 @@ input[type="checkbox"] {
   font-size: 14px;
 }
 
-.workspace {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
 .workspace-viewport {
-  flex: 1;
+  flex: 0 0 auto;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  scrollbar-gutter: stable;
   scrollbar-color: var(--line) var(--panel);
 }
 
-.workspace-viewport > .workspace {
-  flex: none;
-  width: 100%;
-  height: var(--workspace-content-height);
+.workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
 }
 
 .panel {
-  flex: 1 1 0;
+  flex: none;
   min-height: 0;
   overflow: auto;
-}
-
-.panel-rack.split {
-  flex: 0 0 var(--rack-height, var(--split));
+  scrollbar-color: var(--line) var(--panel);
 }
 
 .panel-roll {
@@ -342,28 +332,30 @@ input[type="checkbox"] {
   background: var(--bg);
 }
 
-.splitter {
-  flex: none;
-  height: 6px;
+.workspace-playlist:not([hidden]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-playlist > .playlist {
+  flex: 1;
+}
+
+.playlist-restore {
+  flex: 1;
+  padding: 0 12px;
+  color: var(--text);
   background: var(--panel);
-  border-block: 1px solid var(--line);
-  cursor: ns-resize;
-  touch-action: none;
+  border: 0;
+  text-align: left;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.splitter:hover {
-  background: var(--raised);
-}
-
-.splitter:focus-visible {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 2px var(--select);
-  outline: none;
-}
-
-.workspace-empty {
-  margin: auto;
-  color: var(--faint);
+.playlist-restore:focus-visible {
+  outline-offset: -2px;
 }
 
 /* ---------------- piano roll ---------------- */
@@ -525,6 +517,19 @@ input[type="checkbox"] {
   min-width: 0;
   position: relative;
   overflow: hidden;
+}
+
+.roll-wrap:focus-visible {
+  outline: none;
+}
+
+.roll-wrap:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
 }
 
 .roll-canvas {

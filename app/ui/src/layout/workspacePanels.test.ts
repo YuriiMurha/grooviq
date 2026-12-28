@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type WorkspacePanels } from "./workspacePanels";
+import { changePanels, escapeAction, fitEditors, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type WorkspacePanels } from "./workspacePanels";
 
 const key = (state: WorkspacePanels, input: string, selected = 2) =>
   changePanels(state, panelShortcut(input, selected)!);
@@ -64,6 +64,32 @@ describe("workspace actions", () => {
 });
 
 describe("workspace height", () => {
+  it("keeps a full fader in the small window and at least one rack row at higher zoom", () => {
+    const mixer = key(notes, "F9");
+    const normal = workspaceBudget(mixer, 900, 472);
+    expect(fitEditors(normal, 640, null)).toMatchObject({ channels: 192, lower: 280, notes: 0 });
+    expect(fitEditors(normal, 114, null).lower).toBe(358);
+    expect(fitEditors(workspaceBudget(mixer, 640, 288), 640, null)).toMatchObject({ channels: 80, lower: 208 });
+  });
+
+  it("reserves the roll floor and scrolls the editors together only when their minima cannot fit", () => {
+    const minimum = { rack: 88, roll: 320 };
+    const compact = fitEditors(workspaceBudget(notes, 900, 472), 350, minimum);
+    expect(compact).toMatchObject({ rack: 446, channels: 126, notes: 320, lower: 26, collapsed: true });
+    const zoom = fitEditors(workspaceBudget(notes, 640, 288), 350, minimum);
+    expect(zoom).toMatchObject({ rack: 262, channels: 88, notes: 320, lower: 26 });
+  });
+
+  it("folds the Playlist only when the full rack would cost note space on a desktop", () => {
+    const minimum = { rack: 84, roll: 298 };
+    const normal = workspaceBudget(notes, 1280, 712);
+    expect(fitEditors(normal, 342, minimum)).toMatchObject({ notes: 356, lower: 30, collapsed: true });
+    expect(fitEditors(normal, 238, minimum)).toMatchObject({ notes: 356, lower: 118, collapsed: false });
+    expect(fitEditors(workspaceBudget(notes, 1680, 962), 342, minimum)).toMatchObject({
+      notes: 502, lower: 118, collapsed: false,
+    });
+  });
+
   it.each([[1280, 716, 246, 118], [900, 488, 170, 62]])(
     "rule 8: at width %i the lower area gets the remaining height and only the rack scrolls",
     (width, height, normal, editing) => {

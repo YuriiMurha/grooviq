@@ -2,10 +2,8 @@ import { useRef, type CSSProperties, type KeyboardEvent } from "react";
 import { useVerticalDrag, type ParamControl } from "../devices/controls/gesture";
 import { keyValue, toNorm, type ParamRange } from "../devices/controls/paramDrag";
 
-/** The fader's travel in CSS px: a drag follows the pointer one to one. */
-export const FADER_PX = 148;
-
 interface FaderProps {
+  travel: number;
   control: ParamControl;
   param: ParamRange;
   value: number;
@@ -17,9 +15,9 @@ interface FaderProps {
 
 /** A vertical channel fader with the device controls' gestures: drag (Shift for fine), wheel,
  * arrow keys, Page keys, Home/End and a double-click for the default. */
-export function Fader({ control, param, value, name, format, disabled }: FaderProps) {
+export function Fader({ travel, control, param, value, name, format, disabled }: FaderProps) {
   const el = useRef<HTMLDivElement>(null);
-  const range = { ...param, dragPixels: FADER_PX };
+  const range = { ...param, dragPixels: travel };
   const { dragging, pointer } = useVerticalDrag(range, value, control, el);
   const n = toNorm(param, value);
 

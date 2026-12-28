@@ -19,6 +19,7 @@ type MixerHostState = Readonly<{
 }>;
 
 type MixerHostAdapter = Readonly<{
+  openingChannel?: number | null;
   stamp: () => ProjectStamp;
   blocked: () => boolean;
   replacing: () => boolean;
@@ -126,8 +127,15 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     });
     // translate resolves both opaque IDs against the current generation and track.
     const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert } : null;
-    const selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
+    let selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
       ? state.selectedId : binding.props.master.id;
+    // The rack supplies the opening selection only. Later reads belong to the mixer.
+    if (!before && initialAdapter.openingChannel != null) {
+      const destination = snapshot.mixer.sources.find(({ source }) => source.channel === initialAdapter.openingChannel)?.destination;
+      if (destination !== undefined) {
+        selectedId = binding.props.tracks.find(({ id }) => binding.resolveTrack(id) === destination)?.id ?? selectedId;
+      }
+    }
     update({ binding, selectedId, insert, error });
     if (insert && reopened?.kind === "openInsert") void openChecked(insert, reopened.target);
     return true;

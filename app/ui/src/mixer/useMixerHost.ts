@@ -10,6 +10,7 @@ import { createMixerMeterDriver, MIXER_METER_POLL_MS } from "./mixerMeterDriver"
 import type { MeterSource, MixerProps } from "./mixerModel";
 
 type MixerHostOptions = Readonly<{
+  openingChannel?: number | null;
   latestLive?: RefObject<LiveFrame | null>;
   meters?: MeterSource;
   clearClip?: (nodeId: string) => void;
@@ -25,6 +26,7 @@ export function useMixerHost(options: MixerHostOptions = {}) {
   const clearClip = mountedMeters ? meterDriver.clearClip : options.clearClip;
   const latestView = useRef(view);
   const [host] = useState(() => createMixerHost({
+    openingChannel: options.openingChannel,
     stamp,
     runFor,
     blocked: isProjectReplacing,
