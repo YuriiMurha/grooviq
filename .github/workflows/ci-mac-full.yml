@@ -1,69 +1,149 @@
-name: Full macOS Rust verification
+# Temporary workflow for the diagnostic/1187-workspace-compile ref.
+name: Workspace compile attribution (#1187)
 
 on:
-  schedule:
-    - cron: '07 8 * * *'
   workflow_dispatch:
     inputs:
-      force_full:
-        description: Request full main verification (all dispatches run the full body)
-        type: boolean
-        default: false
+      reviewed_workflow_sha:
+        description: Full SHA of the independently reviewed diagnostic commit
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-env:
-  PYTHONUTF8: '1'
-
 concurrency:
-  group: ci-mac-full-${{ github.event_name }}-${{ github.ref }}
+  group: diagnostic-1187-workspace-compile
   cancel-in-progress: false
 
+env:
+  PYTHONUTF8: '1'
+  SOURCE_SHA: cd0760663875eb5bb1443e3e9e30abe3d37bf515
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
-  # The policy test compares this full body with ci.yml's ordinary macOS Rust job.
-  rust-macos-full:
-    name: rust (macos-latest) (full verification)
-    if: github.repository_id == '1459356589' && github.ref == 'refs/heads/main'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  measure:
+    name: Workspace compile (${{ matrix.image }})
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'YuriiMurha/grooviq' &&
+      github.ref == 'refs/heads/diagnostic/1187-workspace-compile' &&
+      github.run_attempt == '1'
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 33
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: windows-latest
+            platform: Windows
+            arch: X64
+            host: x86_64-pc-windows-msvc
+            baseline: 287
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Record full macOS Rust source
+      - name: Gate dispatch before checkout
+        timeout-minutes: 1
         shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_workflow_sha }}
+          EXPECTED_OS: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
-          sha=$(git rev-parse --verify 'HEAD^{commit}')
-          tree=$(git rev-parse --verify 'HEAD^{tree}')
-          if [ "$sha" != "$GITHUB_SHA" ]; then
-            echo '::error::Checkout does not match the workflow event commit.'
+          repo=YuriiMurha/grooviq
+          ref=refs/heads/diagnostic/1187-workspace-compile
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_REPOSITORY" != "$repo" || "$GITHUB_REF" != "$ref" ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ||
+                "$GITHUB_WORKFLOW_REF" != "$repo/.github/workflows/ci-mac-full.yml@$ref" ||
+                ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$GITHUB_SHA" != "$REVIEWED_SHA" || "$GITHUB_WORKFLOW_SHA" != "$REVIEWED_SHA" ||
+                "$RUNNER_ENVIRONMENT" != github-hosted ||
+                "$RUNNER_OS" != "$EXPECTED_OS" || "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
+            echo '::error::Rejected diagnostic dispatch or hosted runner'
             exit 1
           fi
-          printf '### Full macOS Rust verification\n\n- Commit: %s\n- Tree: %s\n' "$sha" "$tree" >> "$GITHUB_STEP_SUMMARY"
-      - name: Windows Python UTF-8 workflow policy
-        run: make test-windows-python-policy
-      # rust-cache keys on Cargo.toml dependency sections only, so a [profile] change would reuse
-      # dependencies built with the old profile and rebuild them on every PR. Key it on the root manifest.
-      - name: Key the Rust cache on the root manifest
+      - name: Check out the reviewed diagnostic helpers
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 as used in required CI
+        timeout-minutes: 2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workspace-compile-1187
+          persist-credentials: false
+      - name: Extract the helpers into runner temp
+        id: prepare
+        timeout-minutes: 1
         shell: bash
-        run: echo "RUST_CACHE_ROOT_MANIFEST=${{ hashFiles('Cargo.toml') }}" >> "$GITHUB_ENV"
+        env:
+          EXPECTED_IMAGE: ${{ matrix.image }}
+        run: |
+          actual=$(git -C workspace-compile-1187 rev-parse --verify HEAD)
+          [[ "$actual" == "$GITHUB_WORKFLOW_SHA" ]]
+          runner_temp=$RUNNER_TEMP
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            runner_temp=$(cygpath -au "$runner_temp")
+          fi
+          probe_dir=$(mktemp -d "$runner_temp/grooviq-1187-XXXXXX")
+          mkdir "$probe_dir/evidence"
+          for file in workspace-compile-rustc.rs workspace-compile.py; do
+            git -C workspace-compile-1187 show "HEAD:.github/diagnostics/$file" > "$probe_dir/$file"
+          done
+          # The frozen checkout must be clean and use the ordinary workspace and cache paths.
+          rm -rf workspace-compile-1187
+          {
+            printf 'workflow_sha=%s\nsource_sha_expected=%s\nrepository=%s\nref=%s\nrun_id=%s\nattempt=%s\n' \
+              "$actual" "$SOURCE_SHA" "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'runner_class=%s\nrunner_environment=%s\nrunner_os=%s\nrunner_arch=%s\nimage=%s\nimage_version=%s\n' \
+              "$EXPECTED_IMAGE" "$RUNNER_ENVIRONMENT" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:-}" "${ImageVersion:-}"
+          } | tee "$probe_dir/evidence/provenance.txt"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            probe_dir=$(cygpath -am "$probe_dir")
+          fi
+          printf 'G1187_DIR=%s\n' "$probe_dir" >> "$GITHUB_ENV"
+      - name: Check out the frozen main revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 as used in required CI
+        timeout-minutes: 2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify source and key the Rust cache on the root manifest
+        timeout-minutes: 1
+        shell: bash
+        env:
+          ROOT_MANIFEST_HASH: ${{ hashFiles('Cargo.toml') }}
+        run: |
+          actual=$(git rev-parse --verify HEAD)
+          changes=$(git status --porcelain --untracked-files=all)
+          if [[ "$actual" != "$SOURCE_SHA" || -n "$changes" || -z "$ROOT_MANIFEST_HASH" ]]; then
+            echo '::error::Expected a clean checkout at the frozen source SHA with a root Cargo manifest'
+            exit 1
+          fi
+          printf 'RUST_CACHE_ROOT_MANIFEST=%s\n' "$ROOT_MANIFEST_HASH" >> "$GITHUB_ENV"
+          printf 'source_sha_verified=%s\nroot_manifest_hash=%s\n' "$actual" "$ROOT_MANIFEST_HASH" \
+            | tee -a "$G1187_DIR/evidence/provenance.txt"
       - run: rustup toolchain install
-      # The ordinary main-push workflow owns cache writes.
-      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 5
+      - name: Restore Rust cache without saving
         id: rust_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           shared-key: rust
           save-if: false
-      # `tauri-build` needs the built UI (`frontendDist`) to compile the app crate.
+      - name: Require an exact Rust cache match
+        if: ${{ !cancelled() && steps.rust_cache.outcome != 'skipped' }}
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+          CACHE_OUTCOME: ${{ steps.rust_cache.outcome }}
+        run: |
+          printf 'rust_cache_exact_match=%s\nrust_cache_outcome=%s\n' "$CACHE_HIT" "$CACHE_OUTCOME" \
+            | tee -a "$G1187_DIR/evidence/provenance.txt" "$GITHUB_STEP_SUMMARY"
+          if [[ "$CACHE_HIT" != true || "$CACHE_OUTCOME" != success ]]; then
+            echo '::error::Outside the warm cohort. The cache step log identifies fallback, miss or restore failure.'
+            exit 1
+          fi
       - uses: ./.github/actions/setup-ui-node
-        id: ui_node
-      - name: macOS Rust batch receipt policy tests
-        run: make ci-mac-rust-shadow-test
       - run: npm ci
         working-directory: app/ui
       - run: npm run build
@@ -79,39 +159,34 @@ jobs:
           python-version: '3.12'
       - name: Test the replay report verifier
         run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
-      - name: Run workspace tests
+      - name: Run unfiltered workspace tests and time compilation
         id: nextest
+        timeout-minutes: 19
         shell: bash
-        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
-      # Unlike the package-scoped local replay command, the workspace unifies features across
-      # members, enabling engine profiling for the project replay. Both run the same transcript
-      # assertions, which do not test feature absence.
-      # Verify here before the default-feature no_alloc run replaces the workspace JUnit report.
+        env:
+          EXPECTED_HOST: ${{ matrix.host }}
+          CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+          BASELINE_SECONDS: ${{ matrix.baseline }}
+        run: python -B "$G1187_DIR/workspace-compile.py" run
       - name: Verify native semantic replays in the workspace Nextest report
-        id: nextest_replays
+        id: replays
+        if: ${{ !cancelled() && steps.nextest.outcome == 'success' }}
         run: python scripts/verify_nextest_replays.py target/nextest/ci/junit.xml
-      # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
-      # Add a separate -p lint for any crate that gains a test-only feature.
-      - name: Default-feature engine test lint
-        run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
-      - name: Default-feature no_alloc run
-        id: default_no_alloc
-        run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
-      - name: Upload failed Rust test results
-        if: >-
-          failure() && (steps.default_no_alloc.outcome == 'failure' ||
-          steps.nextest.outcome == 'failure' || steps.nextest_replays.outcome == 'failure')
+      - name: Collect and verify timing, test and dependency evidence
+        if: ${{ !cancelled() && (steps.nextest.outcome == 'success' || steps.nextest.outcome == 'failure') }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          EXPECTED_HOST: ${{ matrix.host }}
+          REPLAY_OUTCOME: ${{ steps.replays.outcome }}
+          BASELINE_SECONDS: ${{ matrix.baseline }}
+        run: python -B "$G1187_DIR/workspace-compile.py" collect
+      - name: Upload the diagnostic evidence
+        if: ${{ always() && steps.prepare.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 2
         with:
-          name: rust-junit-${{ runner.os }}-${{ github.run_attempt }}
-          path: target/nextest/ci/junit.xml
+          name: workspace-compile-1187-${{ matrix.image }}-${{ github.run_id }}
+          path: ${{ env.G1187_DIR }}/evidence/
+          if-no-files-found: error
           retention-days: 7
-      - name: Run workspace doctests
-        run: cargo test --workspace --all-features --doc
-      - name: Note-edit budget runner tests
-        run: node --test scripts/notes-edit-budget.test.mjs
-      - name: Optimized 10,000-note edit budget
-        run: node scripts/notes-edit-budget.mjs
-
-      - name: Optimized 8-second export budget
-        run: node scripts/export-budget.mjs
