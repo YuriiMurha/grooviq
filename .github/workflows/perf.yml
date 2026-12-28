@@ -1,4 +1,4 @@
-name: Compare the first visible frame when Notes opens
+name: Inspect partial overlap of the editor and rendered surfaces
 on:
   workflow_dispatch:
 permissions:
@@ -10,8 +10,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - stage: layers
+          - stage: main
+            revision: d4926ab7895e0b1bcd2d73e49e89c36330a37a2f
+          - stage: opacity
             revision: 74ffe4f2e96e6668551e3e865f813c6a6cdc5e70
+          - stage: cutout
+            revision: 658758be8f8905c14b5a84f692be5d36bc4f5362
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
@@ -36,6 +40,7 @@ jobs:
         run: |
           export PROOF="$PWD/frame-proof"
           mkdir -p "$PROOF"
+          if [ "$STAGE" = main ]; then
           cat > e2e/zz-note-frame.e2e.ts <<'END'
           import {test, expect, project, soundsFor, presetValues} from "./fixture";
           const names=["Kick","Snare","Closed hat","Open hat","Clap","Percussion","Bass"];
@@ -52,59 +57,182 @@ jobs:
           import {mkdirSync, writeFileSync} from "node:fs";
           import {settled, nextFrame} from "./rollHelpers";
 
-          const variants={
-            control: "",
-            editor: ".inline-notes.panel-roll{isolation:isolate;contain:paint}",
-            grid: ".rack-grid {isolation:isolate;contain:paint}",
-            editorLayer: ".inline-notes.panel-roll{transform:translateZ(0)}",
-            gridLayer: ".rack-grid{transform:translateZ(0)}",
-            noFill: ".inline-notes.panel-roll{background:transparent}",
-            layerOrder: ".rack-grid{position:relative;z-index:1}",
-            canvas: ".step-grid-canvas{transform:translateZ(0)}",
-            noOverlay: ".inline-notes.panel-roll{visibility:hidden}",
-            clipped: ".rack-grid{position:relative; z-index:1; clip-path: polygon(0 0,100% 0,100% 230px,0 230px,0 478px,100% 478px,100% 100%,0 100%)}",
-          };
+          const stage=process.env.STAGE!;
           const dest=process.env.PROOF!;
           mkdirSync(dest,{recursive:true});
-          for (const [mode, css] of Object.entries(variants)) {
+          const shot=async(app:any, name:string)=>{await nextFrame(app);await nextFrame(app);await app.screenshot({path:dest+"/"+name+".png",scale:"css"})};
+          const box=(el:any)=>el.evaluate((node:HTMLElement)=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height]});
+
+          for (const mode of ["device","rackMenu","dialog","tooltip","rollMenu","playlistMenu"]) {
            test(mode, async({app})=>{
-            if(css)await app.addStyleTag({content:css});
             await app.setViewportSize({width:1280,height:800});
             await app.evaluate(()=>document.fonts.ready.then(()=>true));
-            await app.getByRole("button",{name:/^Bass Sub Bass/}).focus();
-            await nextFrame(app);
-            const target=await app.context().newCDPSession(app);
-            const frames:Buffer[]=[];
-            target.on("Page.screencastFrame", ev=>{
-              void target.send("Page.screencastFrameAck",{sessionId:ev.sessionId}).catch(()=>undefined);
-              if(frames.length<14)frames.push(Buffer.from(ev.data,"base64"));
-            });
-            await target.send("Page.startScreencast",{format:"png",everyNthFrame:1,maxWidth:1280,maxHeight:800});
-            await nextFrame(app);
-            await app.keyboard.press("F7");
-            await app.locator(".roll-wrap").waitFor({state:"attached"});
-            for(let i=0;i<8;i++)await nextFrame(app);
-            const details=await app.evaluate(()=>{
-              const box=(e:Element)=>{const r=e.getBoundingClientRect();return [e.className,r.x,r.y,r.width,r.height]};
-              return {hits:document.elementsFromPoint(748,146).map(box),
-                layers:Array.from(document.querySelectorAll(".rack-body,.rack-grid,.step-grid-canvas,.inline-notes,.roll-wrap,.roll-canvas")).map(box)};
-            });
-            console.log(mode,JSON.stringify(details));
-            await app.screenshot({path:dest+"/"+mode+"-idle.png",scale:"css"});
-            await target.send("Page.stopScreencast");
-            await target.detach();
-            if(mode==="control"){
-              await app.addStyleTag({content:".inline-notes.panel-roll{visibility:hidden}"});
-              await nextFrame(app);
-              await app.screenshot({path:dest+"/control-hidden.png",scale:"css"});
-              await app.addStyleTag({content:".inline-notes.panel-roll{visibility:visible}"});
-              await nextFrame(app);
-              await app.screenshot({path:dest+"/control-restored.png",scale:"css"});
+            const bass=app.getByRole("button",{name:/^Bass Sub Bass/});
+            await bass.focus();
+            let grid=app.getByLabel("Step grid",{exact:true});
+            if(mode==="rollMenu"){
+             await app.keyboard.press("F7");
+             await settled(app);
+             grid=app.getByLabel("Piano roll notes",{exact:true});
             }
-            frames.forEach((f,i)=>writeFileSync(dest+"/"+mode+"-frame-"+i+".png",f));
+            if(mode==="playlistMenu"){
+             await app.keyboard.press("F5");
+             grid=app.getByRole("application",{name:"Playlist clips"});
+             await expect(grid).toHaveAttribute("aria-disabled","false");
+            }
+            if(mode==="tooltip"){
+             await app.evaluate((names)=>{
+              const wire=window.__TAURI_INTERNALS__;const invoke=wire.invoke.bind(wire);
+              const tracks=["Master",...names].map((name,id)=>({id,name,output:id?0:null,inserts:[],mute:false,solo:false,pan:0,level:{db:id?-id:0}}));
+              const state={generation:window.__grooviqMock.state.generation,revision:0,routeInputs:tracks.map(t=>({track:t.id,from:t.id?[]:tracks.slice(1).map(x=>x.id)})),
+              mixer:{mode:"routed",tracks,sources:names.map((name,i)=>({source:{channel:i+1},destination:i+1})),sends:[],sidechains:[],nextTrackId:9,nextInsertId:1,nextSendId:1},
+              sources:names.map((name,i)=>({source:{channel:i+1},name,instrument:i===6?"synth":"sampler"})),effects:["eq","comp","half_time"],
+              unsupported:{mute:"Mute unavailable.",solo:"Solo unavailable.",bypass:"Bypass unavailable.",detector:"Detector unavailable."}};
+              wire.invoke=(cmd,...args)=>cmd==="mixer_view"?Promise.resolve(structuredClone(state)):invoke(cmd,...args);
+            },names);
+             await app.keyboard.press("F9");
+             await expect(app.getByRole("button",{name:"Add track",exact:true})).toBeVisible();
+            }
+            await expect(grid).toBeVisible();
+            await shot(app,mode+"-pre");
+            let overlay;
+            if(mode==="device"){
+             await app.getByRole("button",{name:"Edit the Bass synth",exact:true}).click();
+             overlay=app.locator(".device-window");
+            }else if(mode==="dialog"){
+             await bass.press("Delete");
+             overlay=app.locator("dialog[open]");
+            }else if(mode==="tooltip"){
+             await app.locator(".mx-unsupported button").first().focus();
+             overlay=app.locator(".mx-tooltip:visible").first();
+            }else if(mode==="rollMenu"){
+             await app.getByRole("button",{name:/^Snap:/}).click();
+             overlay=app.getByRole("listbox",{name:"Snap"});
+            }else if(mode==="rackMenu"){
+             await app.getByRole("button",{name:"Solo Snare",exact:true}).click({button:"right"});
+             overlay=app.getByRole("menu",{name:"Snare channel"});
+            }else{
+             await app.getByRole("button",{name:"After Hours",exact:true}).click();
+             overlay=app.getByRole("menu",{name:"Project"});
+            }
+            await expect(overlay).toBeVisible();
+            await shot(app,mode+"-native");
+            const area=await box(grid);
+            const original=await box(overlay);
+            const move=async(where:"out"|"over"|"back")=>{
+             await overlay.evaluate((el:HTMLElement,{area,where})=>{
+              const [x,y,w,h]=area;
+              const rect=el.getBoundingClientRect();
+              const offset=Math.min(Math.floor(h*.37),Math.floor(rect.height*.9));
+              const left=Math.round(Math.max(8,Math.min(x+4,innerWidth-rect.width-8)));
+              const top=Math.round(y+h-(where==="over"?offset:-14));
+              el.style.setProperty("position","fixed","important");
+              el.style.setProperty("inset",top+"px auto auto "+left+"px","important");
+              el.style.setProperty("margin","0px","important");
+              el.style.setProperty("width",rect.width+"px","important");
+              el.style.setProperty("z-index","500","important");
+             },{area,where});
+             await shot(app,mode+"-"+where);
+             return await box(overlay);
+            };
+            const away=await move("out"),over=await move("over");
+            const state=await grid.evaluate((el:HTMLCanvasElement)=>{
+              const gl=el.getContext("webgl2");
+              return {agent:navigator.userAgent,renderer:gl?"webgl2":"2d",buffer:el.toDataURL("image/png").split(",")[1]};
+            });
+            const back=await move("back");
+            const {buffer,...info}=state;
+            writeFileSync(dest+"/"+mode+"-canvas.png",Buffer.from(buffer,"base64"));
+            writeFileSync(dest+"/"+mode+".json",JSON.stringify({area,original,away,over,back,info}));
+            expect(over[1]).toBeLessThan(area[1]+area[3]);
+            expect(over[1]+over[3]).toBeGreaterThan(area[1]);
            });
           }
           END
+          else
+          cat > e2e/zz-note-frame.e2e.ts <<'END'
+          import {test, expect, project, soundsFor, presetValues} from "./fixture";
+          const names=["Kick","Snare","Closed hat","Open hat","Clap","Percussion","Bass"];
+          const beat=project(names,{1:[0,6,8,11],2:[4,12],3:[0,2,4,6,8,10,12,14],4:[2,10],5:[12],6:[3,7,10,15]},{
+            name:"After Hours",nextId:120,bpm:116,playMode:"pattern",
+            arrangement:{tracks:["Drums","Bass","Breaks"].map((name,i)=>({id:40+i,name,mute:false,color:i})),audioAssets:[],loopRegion:null,
+              clips:[0,1,2,3,5,6].map((n,i)=>({id:50+i,track:40+(n>3?1:0),name:n>3?"Bass":"Main beat",muted:false,startTick:(n%4)*3840,content:{type:"pattern",pattern:0,offsetTick:0,lengthTicks:3840}}))}
+          });
+          beat.pattern.name="Main beat";
+          Object.assign(beat.channels[6],{kind:"synth",sample:null,preset:"Sub Bass",synth:presetValues("Sub Bass")});
+          beat.pattern.notes.push({channel:7,tick:0,length:800,velocity:0.65,key:48},{channel:7,tick:1440,length:360,velocity:0.72,key:44});
+          test.use({seed:{project:beat,files:soundsFor(names),audioLog:[]},reducedMotion:"reduce"});
+
+          import {mkdirSync, writeFileSync} from "node:fs";
+          import {settled, nextFrame} from "./rollHelpers";
+
+          const stage=process.env.STAGE!;
+          const dest=process.env.PROOF!;
+          mkdirSync(dest,{recursive:true});
+          const shot=async(app:any, name:string)=>{await nextFrame(app);await nextFrame(app);await app.screenshot({path:dest+"/"+name+".png",scale:"css"})};
+          const box=(el:any)=>el.evaluate((node:HTMLElement)=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height]});
+
+          for(const [width,height,place] of [[1280,800,0],[1280,800,3],[1280,800,6],[900,560,6]]){
+           const clone=structuredClone(beat);
+           const [bass]=clone.channels.splice(6,1);
+           clone.channels.splice(place,0,bass);
+           test.describe("Row "+place+" at "+width,()=>{
+            test.use({seed:{project:clone,files:soundsFor(names),audioLog:[]}});
+            test("all frames through opening and drag", async({app})=>{
+             const base=stage+"-"+width+"-"+place;
+             await app.setViewportSize({width,height});
+             if(stage==="opacity")await app.addStyleTag({content:".inline-notes.panel-roll{opacity:.999}"});
+             await app.evaluate(()=>document.fonts.ready.then(()=>true));
+             await app.getByRole("button",{name:/^Bass Sub Bass/}).focus();
+             await nextFrame(app);
+             const times:any[]=[];
+             const stamp=async(label:string)=>times.push([label,await app.evaluate(()=>performance.timeOrigin+performance.now())]);
+             const session=await app.context().newCDPSession(app);
+             const frames:{stamp:number; data:string}[]=[];
+             session.on("Page.screencastFrame",({sessionId,data,metadata})=>{
+              void session.send("Page.screencastFrameAck",{sessionId}).catch(()=>undefined);
+              if(frames.length<70)frames.push({stamp:metadata.timestamp!*1000,data});
+             });
+             await session.send('Page.startScreencast',{format:"png", everyNthFrame:1, maxWidth:width,maxHeight:height});
+             await nextFrame(app);
+             await stamp("F7");
+             await app.keyboard.press("F7");
+             await expect(app.getByLabel("Piano roll notes",{exact:true})).toBeVisible();
+             await settled(app);
+             const editor=app.locator(".inline-notes");
+             const info=await editor.evaluate(el=>({opacity:getComputedStyle(el).opacity,agent:navigator.userAgent}));
+             const sizes=[await box(editor)];
+             await stamp("ready");
+             const grip=app.getByRole("separator",{name:"Notes height"});
+             await expect(grip).toBeVisible();
+             const [x,y,w,h]=await box(grip);
+             await app.mouse.move(x+w/2,y+h/2);await app.mouse.down();
+             await stamp("drag");
+             for(const dy of (width===900?[-2,1,-1]:[8,26,52,68,31,0,-12,28])){
+               await app.mouse.move(x+w/2,y+h/2+dy);
+               await nextFrame(app);sizes.push(await box(editor));
+             }
+             await app.mouse.up();
+             await stamp("release");
+             await shot(app,base+"-final");
+             await session.send("Page.stopScreencast");await session.detach();
+             const timestamps=frames.map((f,i)=>{
+              writeFileSync(dest+"/"+base+"-f"+i+".png",Buffer.from(f.data,"base64"));
+              return f.stamp;
+             });
+             const checks=await app.evaluate(()=>[".roll-canvas",".roll-lane-canvas",".editor-resize"].map(selector=>{
+               const node=document.querySelector(selector)!;const r=node.getBoundingClientRect();
+               return node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+             }));
+             writeFileSync(dest+"/"+base+".json",JSON.stringify({info,times,timestamps,sizes,checks}));
+             expect(frames.length).toBeGreaterThan(2);
+             expect(new Set(sizes.map(r=>r[3])).size).toBeGreaterThan(1);
+             expect(checks).toEqual([true,true,true]);
+            });
+           });
+          }
+          END
+          fi
           npm run e2e -- zz-note-frame.e2e.ts --project=chromium --workers=1
       - uses: actions/upload-artifact@v4
         if: always()
