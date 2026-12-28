@@ -585,6 +585,23 @@ impl Controller {
         Ok(())
     }
 
+    /// Restore the original in the control mirror only after the edited bank
+    /// was admitted. A plain SetSample would cut held notes and discard the map.
+    pub fn relink_sampler_revision(
+        &mut self,
+        channel: ChannelId,
+        source: Arc<SampleBuf>,
+        bank: Arc<RegionBank>,
+    ) -> Result<(), ControlError> {
+        let index = self.channel_index(channel)?;
+        self.set_sampler_revision(channel, bank)?;
+        if let Instrument::EditedSampler { sample, .. } = &mut self.state.channels[index].instrument
+        {
+            *sample = Some(source);
+        }
+        Ok(())
+    }
+
     /// Replaces the pattern. Velocities are clamped and notes sorted by tick, then channel;
     /// a length outside 1 tick..=256 steps, a key above 127 or a velocity that is not a number
     /// is `Rejected`.

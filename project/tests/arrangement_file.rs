@@ -221,6 +221,7 @@ fn bounded_tracks_refused_during_read() {
 fn all_automation_targets_and_modes_roundtrip() {
     let mut p = song();
     p.channels.push(Channel {
+        sampler_edit: None,
         id: 10,
         name: "Synth".into(),
         color: 0,
@@ -318,6 +319,7 @@ fn all_automation_targets_and_modes_roundtrip() {
 fn sliced_priority_is_saved_and_siblings_must_be_disjoint() {
     let mut p = song();
     p.channels.push(Channel {
+        sampler_edit: None,
         id: 10,
         name: "C".into(),
         color: 0,

@@ -194,6 +194,11 @@ impl ChannelSnapshot {
                 Some(ChannelStrip::Detached(_, name, _)) => name.capacity(),
                 None => 0,
             }
+            + self
+                .channel
+                .sampler_edit
+                .as_ref()
+                .map_or(0, |edit| edit.retained_bytes())
             + self.channel.name.capacity()
             + self.channel.preset.as_ref().map_or(0, String::capacity)
             + self.channel.sample.as_ref().map_or(0, |sample| {
