@@ -1,0 +1,139 @@
+//! The native library owns this table under its state lock. Nothing here
+//! waits for a worker or performs disk I/O.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+const MAX_WORKERS: usize = 4;
+const SILENT_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Busy {
+    Folder,
+    AllWorkers,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Activity {
+    Idle,
+    Working,
+    NotAnswering,
+}
+
+#[derive(Default)]
+pub(super) struct Workers(Vec<Slot>);
+
+struct Slot {
+    owner: Weak<PathBuf>,
+    last_report: Instant,
+    cancelled: bool,
+}
+
+// Only the running worker holds this strong reference. In particular,
+// cancellation does not free capacity while a system call is still blocked.
+pub(super) struct Worker(Arc<PathBuf>);
+
+impl Workers {
+    pub(super) fn start(&mut self, root: &Path, now: Instant) -> Result<Worker, Busy> {
+        self.0.retain(|slot| slot.owner.strong_count() > 0);
+        if self.slot(root).is_some() {
+            return Err(Busy::Folder);
+        }
+        if self.0.len() >= MAX_WORKERS {
+            return Err(Busy::AllWorkers);
+        }
+        let worker = Worker(Arc::new(root.to_owned()));
+        self.0.push(Slot {
+            owner: Arc::downgrade(&worker.0),
+            last_report: now,
+            cancelled: false,
+        });
+        Ok(worker)
+    }
+
+    fn slot(&self, root: &Path) -> Option<&Slot> {
+        self.0
+            .iter()
+            .find(|slot| slot.owner.upgrade().is_some_and(|p| p.as_path() == root))
+    }
+
+    pub(super) fn activity(&self, root: &Path, now: Instant) -> Activity {
+        match self.slot(root) {
+            Some(slot) if !slot.cancelled => {
+                if now.saturating_duration_since(slot.last_report) >= SILENT_AFTER {
+                    Activity::NotAnswering
+                } else {
+                    Activity::Working
+                }
+            }
+            _ => Activity::Idle,
+        }
+    }
+
+    pub(super) fn cancel(&mut self, root: &Path) {
+        for slot in &mut self.0 {
+            if slot.owner.upgrade().is_some_and(|p| p.as_path() == root) {
+                slot.cancelled = true;
+            }
+        }
+    }
+
+    /// Check under the same lock as installing progress or a result. Removing
+    /// and re-adding a folder cannot make an earlier job current again.
+    pub(super) fn report(&mut self, worker: &Worker, now: Instant) -> bool {
+        let lease = Arc::downgrade(&worker.0);
+        let Some(slot) = self.0.iter_mut().find(|slot| slot.owner.ptr_eq(&lease)) else {
+            return false;
+        };
+        if slot.cancelled {
+            return false;
+        }
+        slot.last_report = now;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_silent_drive_does_not_stall_a_second() {
+        let a = Path::new("one");
+        let b = Path::new("two");
+        let mut jobs = Workers::default();
+        let now = Instant::now();
+        let first = jobs.start(a, now).unwrap();
+        let second = jobs.start(b, now).unwrap();
+        let later = now + SILENT_AFTER;
+        assert!(jobs.report(&second, later));
+        assert_eq!(jobs.activity(a, later), Activity::NotAnswering);
+        assert_eq!(jobs.activity(b, later), Activity::Working);
+        assert!(jobs.report(&first, later));
+        assert_eq!(jobs.activity(a, later), Activity::Working);
+        drop(first);
+        assert_eq!(jobs.activity(a, later), Activity::Idle);
+    }
+
+    #[test]
+    fn cancelled_work_cannot_publish_or_grow_the_pool_while_blocked() {
+        let mut jobs = Workers::default();
+        let now = Instant::now();
+        let mut blocked = Vec::new();
+        for n in 0..MAX_WORKERS {
+            let path = PathBuf::from(n.to_string());
+            let job = jobs.start(&path, now).unwrap();
+            jobs.cancel(&path);
+            assert!(!jobs.report(&job, now));
+            assert_eq!(jobs.activity(&path, now), Activity::Idle);
+            assert!(matches!(jobs.start(&path, now), Err(Busy::Folder)));
+            blocked.push(job);
+        }
+        let other = Path::new("new");
+        assert!(matches!(jobs.start(other, now), Err(Busy::AllWorkers)));
+        blocked.pop();
+        let next = jobs.start(other, now).unwrap();
+        assert!(jobs.report(&next, now));
+    }
+}
