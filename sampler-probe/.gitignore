@@ -1,0 +1,6 @@
+/deps
+/build/
+/target/
+/output/
+/windows/
+/__pycache__/

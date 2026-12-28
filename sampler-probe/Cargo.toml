@@ -1,0 +1,11 @@
+[workspace]
+exclude = ["deps/timestretch-rs"]
+
+[package]
+name = "sampler-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+timestretch = { path = "deps/timestretch-rs", default-features = false }

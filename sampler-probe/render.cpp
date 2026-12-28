@@ -1,0 +1,114 @@
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "bungee/Bungee.h"
+#include "rubberband/RubberBandStretcher.h"
+#include "signalsmith-stretch.h"
+
+using R = RubberBand::RubberBandStretcher;
+using Audio = std::vector<std::vector<float>>;
+using Pointers = std::vector<float *>;
+
+static Pointers channels(Audio &x, int offset = 0) {
+    Pointers ptrs;
+    for (auto &row : x) ptrs.push_back(row.data() + offset);
+    return ptrs;
+}
+
+static void bungee(Audio &x, Audio &y, double pitch) {
+    int c = x.size(), n = x[0].size(), m = y[0].size();
+    Bungee::Stretcher<Bungee::Basic> engine({48000, 48000}, c);
+    Bungee::Request request{};
+    request.position = 0;
+    request.speed = double(n) / m;
+    request.pitch = pitch;
+    engine.preroll(request);
+    int written = 0;
+    const int stride = engine.maxInputFrameCount();
+    std::vector<float> buf(c * stride);
+    for (int grain = 0; grain < 4000 && written < m; ++grain) {
+        auto in = engine.specifyGrain(request);
+        if (in.end - in.begin > stride) throw std::runtime_error("grain too large");
+        for (int k = 0; k < c; ++k)
+            for (int i = in.begin; i < in.end; ++i)
+                buf[k * stride + i - in.begin] = i >= 0 && i < n ? x[k][i] : 0;
+        engine.analyseGrain(buf.data(), stride, std::max(0, -in.begin), std::max(0, in.end - n));
+        Bungee::OutputChunk out{};
+        engine.synthesiseGrain(out);
+        double start = out.request[0]->position, end = out.request[1]->position;
+        if (std::isfinite(start) && end > start) {
+            int skip = std::round(std::max(0., -start) * out.frameCount / (end - start));
+            int take = std::min(out.frameCount - skip, m - written);
+            if (take > 0) {
+                for (int k = 0; k < c; ++k)
+                    std::copy_n(out.data + k * out.channelStride + skip, take, y[k].data() + written);
+                written += take;
+            }
+        }
+        engine.next(request);
+    }
+    if (written != m) throw std::runtime_error("incomplete Bungee output");
+}
+
+static void render(const std::string &name, Audio &x, Audio &y, double pitch, bool vocal) {
+    int c = x.size(), n = x[0].size(), m = y[0].size();
+    if (name == "bungee") return bungee(x, y, pitch);
+    if (name == "ss") {
+        signalsmith::stretch::SignalsmithStretch<float> s(42);
+        s.presetDefault(c, 48000);
+        s.setTransposeFactor(pitch);
+        if (vocal) { s.setFormantBase(200.f / 48000); s.setFormantFactor(1, true); }
+        auto input = channels(x), output = channels(y);
+        if (!s.exact(input, n, output, m)) throw std::runtime_error("too short");
+        return;
+    }
+    if (name != "r2" && name != "r3") throw std::runtime_error("unknown method");
+    R r(48000, c, R::OptionThreadingNever | (name == "r3" ? R::OptionEngineFiner : 0) |
+        (vocal ? R::OptionFormantPreserved : 0), double(m) / n, pitch);
+    r.setExpectedInputDuration(n);
+    r.setMaxProcessSize(1024);
+    int pos = 0;
+    for (int i = 0; i < n; i += 1024)
+        r.study(channels(x, i).data(), std::min(1024, n-i), i + 1024 >= n);
+    for (int i = 0; i < n; i += 1024) {
+        r.process(channels(x, i).data(), std::min(1024, n-i), i + 1024 >= n);
+        while (r.available() > 0) {
+            if (pos + r.available() > m) throw std::runtime_error("excess Rubber Band frames");
+            pos += r.retrieve(channels(y, pos).data(), r.available());
+        }
+    }
+    if (pos != m) throw std::runtime_error("incomplete Rubber Band output");
+}
+
+int main(int argc, char **argv) {
+    if (argc != 9) return 1;
+    int c = std::stoi(argv[4]), count = std::stoi(argv[8]);
+    std::ifstream input(argv[2], std::ios::binary | std::ios::ate);
+    if (!input || input.tellg() != 96000 * c * 4) return 2;
+    int n = 96000, m = std::round(n * std::stod(argv[5]));
+    double pitch = std::stod(argv[6]);
+    std::vector<float> data(n * c);
+    input.seekg(0);
+    if (!input.read(reinterpret_cast<char *>(data.data()), data.size() * 4)) return 3;
+    Audio x(c, std::vector<float>(n));
+    for (int i = 0; i < n; ++i) for (int k = 0; k < c; ++k) x[k][i] = data[i*c+k];
+    std::vector<float> first;
+    for (int j = 0; j < count; ++j) {
+        using Clock = std::chrono::steady_clock;
+        auto t = count > 1 ? Clock::now() : Clock::time_point{};
+        Audio y(c, std::vector<float>(m));
+        render(argv[1], x, y, pitch, argv[7][0] == '1');
+        if (count > 1) std::cout << std::chrono::duration<double, std::milli>(Clock::now()-t).count() << '\n';
+        data.resize(m*c);
+        for (int i = 0; i < m; ++i) for (int k = 0; k < c; ++k) data[i*c+k] = y[k][i];
+        if (!j) first = data;
+        else if (first != data) throw std::runtime_error("local repeat differs");
+    }
+    std::ofstream out(argv[3], std::ios::binary);
+    return out.write(reinterpret_cast<char *>(first.data()), first.size()*4) ? 0 : 4;
+}
