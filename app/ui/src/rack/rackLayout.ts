@@ -41,8 +41,7 @@ export function rackFooterHeight(rowSize: RowSize, isCompact: boolean) {
 }
 
 export function openRowMinimum(isCompact: boolean) {
-  const heights = isCompact ? compact : normal;
-  return { plate: heights.full, editor: isCompact ? 170 : 215, other: heights.thin };
+  return isCompact ? { plate: compact.full, editor: 170 } : { plate: normal.full, editor: 215 };
 }
 
 /** The lower edge can displace the other rows down to thin, never into strips. */

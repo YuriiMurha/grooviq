@@ -13,7 +13,7 @@ import { ProjectContext, useProject } from "../project/context";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
-import { playlistMinimum, shortTransport } from "./panelLayout";
+import { playlistMinimum } from "./panelLayout";
 import { fitRowEditor, revealRow } from "./inlineRack";
 import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
 import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
@@ -24,7 +24,7 @@ import { SelectionContext, type Selection } from "./selection";
 
 type PanelMeasurement = Readonly<{
   width: number; height: number; rack: number;
-  playlist: number; short: boolean;
+  playlist: number;
 }>;
 
 /** Watch intrinsic content and the outer viewport, never the panels being sized. */
@@ -33,7 +33,6 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
   useLayoutEffect(() => {
     const area = root.current;
     if (!area) return;
-    const toolbar = area.closest(".app")?.querySelector<HTMLElement>(".toolbar");
     let last: PanelMeasurement | undefined;
     const height = (selector: string) => area.querySelector(selector)?.getBoundingClientRect().height ?? 0;
     const measure = (beforePaint: boolean) => {
@@ -43,14 +42,12 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
       const playlistChrome = tracks ? height(".playlist-tools") + height(".playlist-error") +
         height(".playlist-seek-ruler") + height(".playlist-ruler:not(.playlist-seek-ruler)") +
         tracks.offsetHeight - tracks.clientHeight + 1 : 0;
-      const playlist = playlistMinimum(playlistChrome);
       const next = {
         width: window.innerWidth, height: area.clientHeight, rack: editing ? 0 : height(".rack"),
-        playlist, short: editing && !!toolbar && shortTransport(window.innerWidth, area.clientHeight, playlist,
-          toolbar.offsetHeight, parseFloat(getComputedStyle(toolbar).getPropertyValue("--toolbar-h"))),
+        playlist: playlistMinimum(playlistChrome),
       };
       if (last && last.width === next.width && last.height === next.height &&
-          last.rack === next.rack && last.playlist === next.playlist && last.short === next.short) return;
+          last.rack === next.rack && last.playlist === next.playlist) return;
       last = next;
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
@@ -284,7 +281,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
 
   return (
     <SelectionContext.Provider value={selection}>
-      <div className="pattern-workspace" data-short-transport={editing && size?.short || undefined}>
+      <div className="pattern-workspace">
         <div className="mx-workspace-rail">
           {picker}
           <div className="mx-workspace-tools">

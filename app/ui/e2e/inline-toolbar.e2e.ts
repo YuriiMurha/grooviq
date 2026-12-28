@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, presetValues, project, soundsFor, test } from "./fixture";
+import { colourDistance, expect, pixelsAt, presetValues, project, soundsFor, test } from "./fixture";
 import { nextFrame, settled } from "./rollHelpers";
 
 const names = ["Kick", "Snare", "Closed hat", "Open hat", "Clap", "Percussion", "Bass"];
@@ -17,6 +17,20 @@ async function openNotes(page: Page, width: number, height: number) {
   await page.getByRole("button", { name: /^Bass Sub Bass/ }).press("F7");
   await expect(page.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
   await settled(page);
+}
+
+// The roll and step grid have separate paint queues. Check real pixels without
+// scrolling the rack to bring the entire canvas into a locator screenshot.
+async function snareContrast(page: Page) {
+  const snare = await page.getByRole("button", { name: /^Snare Snare/ }).boundingBox();
+  const grid = await page.getByLabel("Piano roll notes", { exact: true }).boundingBox();
+  if (!snare || !grid) throw new Error("Missing Snare or note grid");
+  const point = (step: number) => ({
+    x: grid.x + (step + 0.5) * (grid.width + 5) / 16 - 2.5,
+    y: snare.y + snare.height / 2,
+  });
+  const [hit, rest] = await pixelsAt(page, page.locator(".app"), [point(4), point(5)]);
+  return colourDistance(hit, rest);
 }
 
 const geometry = (page: Page) => page.evaluate(() => {
@@ -38,9 +52,19 @@ const geometry = (page: Page) => page.evaluate(() => {
 for (const [width, height] of [[900, 560], [1280, 800]]) {
   test(`all transport controls remain reachable at ${width} × ${height}`, async ({ app }, info) => {
     await openNotes(app, width, height);
-    await app.screenshot({ path: info.outputPath(`transport-${width}.png`), scale: "css" });
+    const first = await snareContrast(app);
+    await info.attach("Snare contrast after resize", { body: String(first), contentType: "text/plain" });
+    try {
+      await expect.poll(() => snareContrast(app), { message: "the painted Snare hit must be visible beside its rest" })
+        .toBeGreaterThan(80);
+    } finally {
+      await app.screenshot({ path: info.outputPath(`transport-${width}.png`), scale: "css" });
+    }
     await info.attach("workspace geometry", { body: JSON.stringify(await geometry(app)), contentType: "application/json" });
     const bar = app.locator(".toolbar");
+    const clipped = await bar.locator(".project-name-text, .save-state, .chip-name").evaluateAll(elements =>
+      elements.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
+    expect(clipped, "the current project, save state and short device name should fit").toEqual([]);
     const controls = bar.locator("button:enabled, input:enabled");
     const count = await controls.count();
     expect(count).toBeGreaterThanOrEqual(12);
@@ -68,6 +92,7 @@ test("seven channels and one full track fit throughout playback and resizing", a
   expect(initial.scroll).toBe(0);
   expect(initial.notes[3]).toBeGreaterThanOrEqual(112);
   expect(initial.visibleTrack).toBeGreaterThanOrEqual(64);
+  await expect.poll(() => snareContrast(app)).toBeGreaterThan(80);
   await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeInViewport({ ratio: 0.99 });
   await expect(app.getByRole("button", { name: /^Bass Sub Bass/ })).toBeInViewport({ ratio: 0.99 });
   await app.keyboard.press("Space");
