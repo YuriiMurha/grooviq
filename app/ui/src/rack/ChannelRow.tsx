@@ -22,6 +22,7 @@ interface Props {
   onError: (message: string) => void;
   selected: boolean;
   onSelect: () => void;
+  onDuplicate: () => void;
   /** Asks whether to remove the channel. */
   onRemove: () => void;
 }
@@ -32,13 +33,14 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemove }: Props) {
+export function ChannelRow({ channel, onMix, onError, selected, onSelect, onDuplicate, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
   const keyboard = useRef(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const menuItem = useRef<HTMLButtonElement>(null);
+  const duplicateItem = useRef<HTMLButtonElement>(null);
+  const removeItem = useRef<HTMLButtonElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
@@ -81,9 +83,9 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
 
   useEffect(() => {
     if (!menu) return;
-    menuItem.current?.focus();
+    duplicateItem.current?.focus();
     const close = (e: Event) => {
-      if (!(e.target instanceof Node && menuItem.current?.contains(e.target))) setMenu(null);
+      if (!(e.target instanceof Node && duplicateItem.current?.parentElement?.contains(e.target))) setMenu(null);
     };
     window.addEventListener("pointerdown", close);
     window.addEventListener("blur", close);
@@ -95,7 +97,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
 
   const onContextMenu = (e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (menuItem.current?.contains(e.target as Node)) return;
+    if (duplicateItem.current?.parentElement?.contains(e.target as Node)) return;
     menuTrigger.current = (e.target as Element).closest<HTMLElement>("button, [tabindex]") ??
       e.currentTarget.querySelector<HTMLElement>(".channel-name");
     onSelect();
@@ -105,7 +107,26 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
     setMenu(null);
     menuTrigger.current?.focus();
   };
+  const menuKeys = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.stopPropagation();
+      e.preventDefault();
+      closeMenu();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      const first = e.key === "Home" || (e.key !== "End" && e.target === removeItem.current);
+      (first ? duplicateItem : removeItem).current?.focus();
+    }
+  };
   const onRowKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (menu) return;
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      menuTrigger.current = e.target as HTMLElement;
+      const rect = menuTrigger.current.getBoundingClientRect();
+      setMenu({ x: rect.left, y: rect.bottom });
+      return;
+    }
     if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !isTypingTarget(e.target)) {
       e.preventDefault();
       onRemove();
@@ -235,20 +256,27 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
         S
       </button>
       {menu && (
-        <RackMenu kind="row" anchor={menu} label={`${name} channel`}>
+        <RackMenu kind="row" anchor={menu} label={`${name} channel`} onKeyDown={menuKeys}>
           <button
-            ref={menuItem}
+            ref={duplicateItem}
             type="button"
             role="menuitem"
             className="menu-item"
-            data-hint={`Removes ${name} with its steps and notes. It asks first.`}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" || e.key === "Tab") {
-                e.stopPropagation();
-                e.preventDefault();
-                closeMenu();
-              }
+            data-hint="Copies the instrument and its mixer assignment without notes."
+            onClick={() => {
+              closeMenu();
+              onDuplicate();
             }}
+          >
+            Duplicate channel
+          </button>
+          <button
+            ref={removeItem}
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            tabIndex={-1}
+            data-hint={`Removes ${name} with its steps and notes. It asks first.`}
             onClick={() => {
               closeMenu();
               onRemove();
