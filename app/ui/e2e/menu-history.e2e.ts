@@ -166,12 +166,41 @@ test.describe("a replacement instrument in global history", () => {
     expect(authored).toHaveLength(1);
     const clips = () => mock.eval("m => m.state.project.arrangement.clips");
     const internal = await clips();
-
-    await mock.emit("edit-history", false);
+    // Pattern creation and deletion now occupy their own places around the
+    // Playlist edits. The temporary clip and its deletion remain reversible.
+    const step = async (redo: boolean) => {
+      const revision = () => mock.eval<number>("m => m.workspaceSnapshot().revision");
+      const before = await revision();
+      await mock.emit("edit-history", redo);
+      await expect.poll(revision).toBe(before + 1);
+    };
+    const hasSpare = () => mock.eval<boolean>("m => m.patterns().some(p => p.name === 'Spare')");
+    await step(false); // Delete the spare pattern.
+    expect(await hasSpare()).toBe(true);
+    await step(false); // Delete its temporary clip.
+    expect(await clips()).toHaveLength(2);
+    await step(false); // Place that clip.
+    expect(await clips()).toEqual(internal);
+    await step(false); // Place the automation.
+    expect(await clips()).toEqual([]);
+    await step(false); // Create the Playlist track.
+    await step(false); // Create the spare pattern.
+    expect(await hasSpare()).toBe(false);
+    await step(false); // Add the instrument.
     await expect(added).toHaveCount(0);
     expect(await clips()).toEqual([]);
-    await mock.emit("edit-history", true);
+    await step(true);
     await expect(added).toBeVisible();
+    await step(true);
+    expect(await hasSpare()).toBe(true);
+    await step(true);
+    await step(true);
+    expect(await clips()).toEqual(internal);
+    await step(true);
+    expect(await clips()).toHaveLength(2);
+    await step(true);
+    await step(true);
+    expect(await hasSpare()).toBe(false);
     expect(await clips()).toEqual(internal);
   });
 });
