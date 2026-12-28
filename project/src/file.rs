@@ -522,6 +522,7 @@ fn plan_with_missing(
         )));
     }
     project.validate_arrangement().map_err(too_big)?;
+    project.validate_sampler_edits(samples)?;
     let mut project = project.clone();
     let mut entries: Vec<Entry> = Vec::new();
     let mut total = 0u64;
@@ -953,6 +954,7 @@ fn load_inner(
             asset.sample.file = None;
         }
     }
+    project.quarantine_sampler_edits(&samples, &mut warnings);
     // Advisory only: a failed read or mismatch just keeps the session dirty, never fails the load.
     let unchanged = check_unchanged
         && version == VERSION
@@ -1114,6 +1116,9 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {
     let version = checked_version(Some(u64::from(version)))?;
+    if version < crate::model::CHOP_VERSION {
+        project.sampler_edits = Default::default();
+    }
     if version < 3 {
         project.play_mode = crate::PlayMode::Pattern;
         project.arrangement = crate::Arrangement::default();

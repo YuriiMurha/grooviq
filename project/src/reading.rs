@@ -149,6 +149,30 @@ fn file_version() -> Option<u32> {
     CONTEXT.with(|c| c.borrow().as_ref().and_then(|c| c.file_version))
 }
 
+/// Parse recipes separately so an unsupported edit cannot consume the next
+/// channel or prevent the rest of the project from opening.
+pub(crate) fn sampler_edits<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<crate::sampler_edit::SamplerEdits, D::Error> {
+    if file_version().is_some_and(|v| v < crate::model::CHOP_VERSION) {
+        IgnoredAny::deserialize(d)?;
+        return Ok(Default::default());
+    }
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    match serde_json::from_str(raw.get()) {
+        Ok(edits) => Ok(edits),
+        Err(error) => CONTEXT.with(|c| {
+            let context = c.borrow();
+            let Some(context) = context.as_ref() else {
+                return Err(serde::de::Error::custom(error));
+            };
+            Ok(crate::sampler_edit::SamplerEdits::quarantine_all(
+                context.channels.iter().copied(),
+            ))
+        }),
+    }
+}
+
 /// A source identity is meaningful only when reading a linked-curve project file.
 pub(crate) fn automation_source_id<'de, D: Deserializer<'de>>(
     d: D,

@@ -113,6 +113,7 @@ pub fn nested_notes_project(samples_dir: &Path) -> (Project, SampleFiles) {
     }
     let next_note_id = notes.len() as u32 + 1;
     let project = Project {
+        sampler_edits: Default::default(),
         play_mode: Default::default(),
         arrangement: Default::default(),
         mixer: Default::default(),
