@@ -77,7 +77,10 @@ impl Session {
     }
 
     pub fn history_head(&self, undo: bool) -> Option<HistoryHead> {
-        let entry = self.next_entry(undo)?;
+        self.describe_entry(undo, self.next_entry(undo)?)
+    }
+
+    pub(super) fn describe_entry(&self, undo: bool, entry: Entry) -> Option<HistoryHead> {
         let name = |id| {
             self.project
                 .channels
@@ -105,9 +108,9 @@ impl Session {
                     history.next_redo()?
                 };
                 let (before, after) = change.notes();
+                channel = change.single_channel();
                 match (before, after) {
                     ([], [n]) | ([n], []) => {
-                        channel = Some(n.channel);
                         let verb = if before.is_empty() { "Add" } else { "Remove" };
                         if is_plain_step(n) {
                             format!(
@@ -123,7 +126,6 @@ impl Session {
                     ([], notes) => format!("Add {} notes", notes.len()),
                     (notes, []) => format!("Remove {} notes", notes.len()),
                     ([a], [b]) if a.id == b.id => {
-                        channel = Some(b.channel);
                         let verb = if a.tick != b.tick || a.key != b.key {
                             "Move note"
                         } else if a.length != b.length {
@@ -173,12 +175,16 @@ impl Session {
                 }
             }
         };
-        let mut label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some((at, _)) = label.char_indices().nth(40) {
-            label.truncate(at);
-            label.pop();
-            label.push('…');
+        let mut text = String::new();
+        let mut chars = label
+            .split_whitespace()
+            .flat_map(|word| word.chars().chain(std::iter::once(' ')));
+        text.extend(chars.by_ref().take(40));
+        if chars.nth(1).is_some() {
+            text.pop();
+            text.push('…');
         }
+        let label = text.trim_end().to_owned();
         Some(HistoryHead {
             token: self.history_token(undo, entry),
             label,

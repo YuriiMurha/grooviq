@@ -599,3 +599,42 @@ fn dedicated_inverse_and_global_note_history_share_order_without_clobbering_note
     ));
     assert_eq!(s.project().channels[0].sampler["start"], 0.0);
 }
+
+#[test]
+fn shared_undo_restores_the_reset_after_an_intervening_marker_edit_without_reviving_old_tokens() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    reset_trim(&mut s, id);
+    let stale = s.sampler_trim_view(id).unwrap();
+    s.apply(
+        Edit::SetInstrumentParam {
+            channel: id,
+            param: "start".into(),
+            value: 0.3,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(s.sampler_trim_view(id).unwrap().undo.is_none());
+    for (undo, expected) in [
+        (true, [0.0, 1.0]),
+        (true, [0.2, 0.7]),
+        (false, [0.0, 1.0]),
+        (false, [0.3, 1.0]),
+    ] {
+        let v = s.arrangement_version();
+        let head = s.history_head(undo).unwrap();
+        assert_eq!(head.channel, Some(id));
+        s.step_history_head(v.generation, v.revision, undo, &head.token, Instant::now())
+            .unwrap();
+        assert_trim_region(&s, expected);
+        assert!(
+            s.sampler_trim_undo(
+                id,
+                &stale.stamp,
+                stale.undo.as_deref().unwrap(),
+                Instant::now()
+            )
+            .is_err()
+        );
+    }
+}

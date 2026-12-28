@@ -1326,3 +1326,38 @@ fn confirmed_pattern_deletion_checks_the_clip_revision_and_restores_order_and_id
         step(&mut s, false);
     }
 }
+
+#[test]
+fn renaming_a_pattern_never_resurrects_a_locally_undone_note() {
+    let mut s = session();
+    let now = Instant::now();
+    let ch = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    s.apply(
+        Edit::ToggleStep {
+            channel: ch,
+            step: 0,
+        },
+        now,
+    )
+    .unwrap();
+    let p = s.patterns();
+    let original = p.patterns[0].name.clone();
+    s.edit_patterns(
+        p.generation,
+        p.revision,
+        PatternEdit::Rename {
+            pattern: 0,
+            name: "Renamed".into(),
+        },
+        now,
+    )
+    .unwrap();
+    assert!(s.undo_notes(now).unwrap().is_some());
+    let v = s.arrangement_version();
+    let ack = s
+        .step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert_eq!(ack.pattern, Some(0));
+    assert_eq!(s.current_pattern().name, original);
+    assert!(s.current_pattern().notes.is_empty());
+}

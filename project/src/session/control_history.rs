@@ -16,6 +16,7 @@ pub(crate) enum Control {
     Preset(u32, [Patch; 2]),
     Choke(u32, [u8; 2]),
     Tempo([f32; 2]),
+    Rename(u32, [String; 2]),
     Swing(u32, [f32; 2]),
     Length(u32, [u32; 2], (u64, bool)),
     Key([Option<ProjectKey>; 2]),
@@ -25,7 +26,7 @@ pub(crate) enum Control {
 impl Control {
     pub(crate) fn pattern(&self) -> Option<u32> {
         match self {
-            Self::Swing(id, _) | Self::Length(id, ..) => Some(*id),
+            Self::Swing(id, _) | Self::Length(id, ..) | Self::Rename(id, _) => Some(*id),
             _ => None,
         }
     }
@@ -51,6 +52,7 @@ impl Control {
                         })
                         .sum::<usize>()
             }
+            Self::Rename(_, names) => names.iter().map(String::capacity).sum(),
             Self::Key(keys) => keys.iter().flatten().map(|k| k.scale.capacity()).sum(),
             _ => 0,
         };
@@ -100,6 +102,7 @@ impl Control {
             Self::Length(_, [_, steps], _) => {
                 return (format!("Pattern length {steps} steps"), None);
             }
+            Self::Rename(_, _) => return ("Rename pattern".into(), None),
             Self::Key(_) => return ("Project key".into(), None),
         };
         let name = project
@@ -257,6 +260,18 @@ impl Session {
                 lock(&self.controller).set_timeline(Self::timeline(&candidate, song.clone()))?;
                 self.compiled_song = song;
                 self.song_error = None;
+            }
+            Control::Rename(id, names) => {
+                let pattern = candidate
+                    .patterns
+                    .iter_mut()
+                    .find(|p| p.id == *id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidValue("The pattern no longer exists.".into())
+                    })?;
+                pattern.name.clone_from(&names[side]);
+                self.admit(&candidate)?;
+                self.patterns_revision += 1;
             }
             Control::Tempo(values) => {
                 candidate.bpm = values[side];

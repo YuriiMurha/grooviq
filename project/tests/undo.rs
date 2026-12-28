@@ -2019,6 +2019,7 @@ fn history_head_and_keyboard_choose_the_same_inactive_pattern_in_both_directions
         .step_project_history(v.generation, v.revision, true, now)
         .unwrap();
     assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!((ack.pattern, ack.channel), (Some(0), Some(channel)));
     let redo = s.history_head(false).unwrap();
     assert_eq!(redo.pattern, Some(0));
     let v = s.arrangement_version();

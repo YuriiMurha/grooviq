@@ -1269,6 +1269,7 @@ impl Session {
         use crate::arrangement_edit::{ArrangementRefusal, HistoryAck, HistoryEffect};
         use history_head::Target;
         let mut clip_change = None;
+        let mut location = (None, None);
         let result = (|| -> Result<HistoryEffect, String> {
             self.arrangement_stamp(generation, revision)?;
             let chosen = self.next_entry(undo);
@@ -1280,6 +1281,10 @@ impl Session {
             let Some(entry) = chosen else {
                 return Ok(HistoryEffect::Empty);
             };
+            let head = self
+                .describe_entry(undo, entry)
+                .ok_or("Missing history entry")?;
+            location = (head.pattern, head.channel);
             if let Target::Trim(channel) = entry.target {
                 self.step_trim_history(channel, entry.order, undo, now)
                     .map_err(|e| e.to_string())?;
@@ -1428,6 +1433,7 @@ impl Session {
                 }
                 let selection_changed = candidate.current_pattern != self.project.current_pattern;
                 if selection_changed {
+                    self.settle_recording().map_err(|e| e.to_string())?;
                     let selected = histories
                         .patterns
                         .remove(&candidate.current_pattern)
@@ -1460,8 +1466,7 @@ impl Session {
                     histories.arrangement.undo.push(change)
                 };
                 histories.floors = floors;
-                self.admit_histories(&mut histories)
-                    .map_err(|e| e.to_string())?;
+                histories.admit(self.history_limits, candidate.current_pattern)?;
                 if media.is_empty() {
                     self.publish_candidate(&candidate)
                         .map_err(|e| e.to_string())?;
@@ -1483,6 +1488,12 @@ impl Session {
         })();
         result
             .map(|effect| HistoryAck {
+                pattern: location
+                    .0
+                    .filter(|id| self.project.patterns.iter().any(|p| p.id == *id)),
+                channel: location
+                    .1
+                    .filter(|id| self.project.channels.iter().any(|c| c.id == *id)),
                 effect,
                 clip_change,
                 state: self.arrangement_version(),
@@ -1733,14 +1744,36 @@ impl Session {
         self.arrangement_stamp(generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let mut candidate = self.project.clone();
-        crate::pattern_edit::apply(&mut candidate, edit).map_err(SessionError::Pattern)?;
+        let rename = matches!(edit, PatternEdit::Rename { .. });
+        let target =
+            crate::pattern_edit::apply(&mut candidate, edit).map_err(SessionError::Pattern)?;
         if candidate == self.project {
             return Ok(self.patterns());
         }
         self.admit(&candidate)?;
         let mut histories = self.staged_histories();
         if let Some(action) = action {
-            let mut change = crate::arrangement_history::Change::between(&self.project, &candidate);
+            // Renaming must never overwrite notes edited through the pattern-local route.
+            let mut change = if rename {
+                let at = candidate
+                    .patterns
+                    .iter()
+                    .position(|p| p.id == target)
+                    .unwrap();
+                crate::arrangement_history::Change {
+                    control: Some(Arc::new(Control::Rename(
+                        target,
+                        [
+                            self.project.patterns[at].name.clone(),
+                            candidate.patterns[at].name.clone(),
+                        ],
+                    ))),
+                    order: crate::undo::next_order(),
+                    ..Default::default()
+                }
+            } else {
+                crate::arrangement_history::Change::between(&self.project, &candidate)
+            };
             change.pattern_action = Some(action);
             histories.clear_redo();
             histories.protected.insert(change.order);
@@ -1774,8 +1807,6 @@ impl Session {
                         "Pattern revisions exhausted. Reopen the project.".into(),
                     )
                 })?;
-        }
-        if old != selected {
             let history = histories.patterns.remove(&selected).unwrap_or_default();
             let previous = std::mem::replace(&mut histories.current, history);
             if previous.can_undo() || previous.can_redo() {

@@ -56,6 +56,12 @@ impl Growth {
 }
 
 impl NoteChange {
+    pub(crate) fn single_channel(&self) -> Option<u32> {
+        let mut notes = self.before.iter().chain(&self.after);
+        let id = notes.next()?.channel;
+        notes.all(|n| n.channel == id).then_some(id)
+    }
+
     pub(crate) fn notes(&self) -> (&[Note], &[Note]) {
         (&self.before, &self.after)
     }
