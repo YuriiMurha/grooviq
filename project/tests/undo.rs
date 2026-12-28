@@ -324,16 +324,20 @@ fn step_edits_undo_one_by_one() {
     undo(&mut session);
     assert_eq!(cells(&session), empty);
     assert!(!session.view().can_undo);
-    // Tempo and swing do not add note changes.
-    session.apply(Edit::SetSwing { swing: 0.5 }, now).unwrap();
-    session.apply(Edit::SetTempo { bpm: 99.0 }, now).unwrap();
-    assert!(!session.view().can_undo);
     // Redo walks forward through all four.
     for _ in 0..4 {
         redo(&mut session);
     }
     assert_eq!(cells(&session), last);
     assert!(step(&mut session, false, Instant::now()).unwrap().is_none());
+    let before = session.project().bpm;
+    session.apply(Edit::SetTempo { bpm: 99.0 }, now).unwrap();
+    let v = session.arrangement_version();
+    session
+        .step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert_eq!(session.project().bpm, before);
+    assert_eq!(cells(&session), last);
 }
 
 #[test]
@@ -1678,6 +1682,7 @@ fn growth_keeps_the_bar_of_its_time_through_signature_changes() {
     redo(&mut s);
     assert_eq!(s.view().pattern.steps, 36);
     undo(&mut s);
+    undo(&mut s); // tempo
     assert_eq!(undo(&mut s).time_signature.beats, 4);
     undo(&mut s);
     assert_eq!(s.view().pattern.steps, 16);
@@ -1985,4 +1990,443 @@ fn recovery_exhaustion_preserves_accepted_notes_with_a_full_recording_fifo() {
     assert!(session.settle_recording().is_ok(), "R5: take must settle");
     undo(&mut session);
     assert_eq!(notes(&session), before);
+}
+
+#[test]
+fn history_head_binds_the_project_direction_and_next_step() {
+    use grooviq_project::arrangement_edit::HistoryEffect;
+    let (mut s, _, _) = rig();
+    let now = Instant::now();
+    assert!(s.history_head(true).is_none());
+    let channel = add_synth(&mut s);
+    let add = s.history_head(true).unwrap();
+    s.apply(Edit::ToggleStep { channel, step: 4 }, now).unwrap();
+    let note = s.history_head(true).unwrap();
+    assert_eq!((note.pattern, note.channel), (Some(0), Some(channel)));
+    assert_ne!(add.token, note.token);
+    let step = |s: &mut Session, undo, token: &str| {
+        let v = s.arrangement_version();
+        s.step_history_head(v.generation, undo, token, now)
+    };
+    let before = (
+        s.project().clone(),
+        s.history_usage(),
+        s.arrangement_version(),
+    );
+    assert!(step(&mut s, true, &add.token).is_err());
+    assert!(step(&mut s, false, &note.token).is_err());
+    assert_eq!(
+        (
+            s.project().clone(),
+            s.history_usage(),
+            s.arrangement_version()
+        ),
+        before
+    );
+    assert!(matches!(
+        step(&mut s, true, &note.token).unwrap().effect,
+        HistoryEffect::Notes { pattern: 0 }
+    ));
+    let redo = s.history_head(false).unwrap();
+    assert_eq!(redo.label, note.label);
+    assert_ne!(redo.token, note.token);
+    assert!(step(&mut s, true, &note.token).is_err());
+    assert!(step(&mut s, false, &note.token).is_err());
+    step(&mut s, false, &redo.token).unwrap();
+    assert_eq!(s.history_head(true).unwrap().token, note.token);
+    assert_eq!(notes(&s).len(), 1);
+    let previous = s.history_head(true).unwrap();
+    s.new_project().unwrap();
+    assert!(step(&mut s, true, &previous.token).is_err());
+    assert!(s.history_head(true).is_none());
+}
+
+#[test]
+fn history_head_and_keyboard_choose_the_same_inactive_pattern_in_both_directions() {
+    use grooviq_project::{arrangement_edit::HistoryEffect, pattern_edit::PatternEdit};
+    let (mut s, _, _) = rig();
+    let now = Instant::now();
+    let channel = add_synth(&mut s);
+    let patterns = s.patterns();
+    let created = s
+        .edit_patterns(
+            patterns.generation,
+            patterns.revision,
+            PatternEdit::Create { name: "B".into() },
+            now,
+        )
+        .unwrap();
+    let other = created.patterns.last().unwrap().id;
+    s.apply(Edit::ToggleStep { channel, step: 1 }, now).unwrap();
+    let patterns = s.patterns();
+    s.edit_patterns(
+        patterns.generation,
+        patterns.revision,
+        PatternEdit::Select { pattern: other },
+        now,
+    )
+    .unwrap();
+    s.apply(Edit::SetTimeSignature { beats: 3, unit: 4 }, now)
+        .unwrap();
+    assert_eq!(s.history_head(true).unwrap().pattern, None);
+    let v = s.arrangement_version();
+    s.step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert_eq!(s.history_head(true).unwrap().pattern, Some(0));
+    let v = s.arrangement_version();
+    let ack = s
+        .step_project_history(v.generation, v.revision, true, now)
+        .unwrap();
+    assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!((ack.pattern, ack.channel), (Some(0), Some(channel)));
+    let redo = s.history_head(false).unwrap();
+    assert_eq!(redo.pattern, Some(0));
+    let v = s.arrangement_version();
+    let ack = s
+        .step_history_head(v.generation, false, &redo.token, now)
+        .unwrap();
+    assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!(notes(&s).len(), 1);
+    assert_eq!(s.history_head(false).unwrap().pattern, None);
+}
+
+#[test]
+fn sampler_gesture_cannot_undo_an_older_note() {
+    use grooviq_engine::SampleBuf;
+    use grooviq_project::SampleFile;
+    let (mut session, controller, mut processor) = rig();
+    let now = Instant::now();
+    let channel = session
+        .add_channel(
+            Path::new("Kick.wav"),
+            SampleFile {
+                name: "Kick.wav".into(),
+                bytes: Arc::new(vec![1, 2, 3]),
+            },
+            Arc::new(SampleBuf {
+                rate: 48000.0,
+                l: vec![0.2; 128],
+                r: vec![0.2; 128],
+            }),
+            now,
+        )
+        .unwrap()
+        .channels[0]
+        .id;
+    session
+        .apply(Edit::ToggleStep { channel, step: 4 }, now)
+        .unwrap();
+    let note = session.history_head(true).unwrap();
+    let original = session.project().clone();
+    for i in 1..=64 {
+        session
+            .param_live(channel, "tune", i as f32 / 16.0)
+            .unwrap();
+        render(&mut processor, 1);
+    }
+    assert_eq!(session.history_head(true), Some(note.clone()));
+    let steps = session.history_usage().0;
+    session
+        .apply(
+            Edit::SetInstrumentParam {
+                channel,
+                param: "tune".into(),
+                value: 4.0,
+            },
+            now + std::time::Duration::from_secs(90),
+        )
+        .unwrap();
+    assert_eq!(session.history_usage().0, steps + 1);
+    let knob = session.history_head(true).unwrap();
+    assert_eq!(knob.channel, Some(channel));
+    let stamp = session.arrangement_version();
+    assert!(
+        session
+            .step_history_head(stamp.generation, true, &note.token, now)
+            .is_err()
+    );
+    session
+        .step_history_head(stamp.generation, true, &knob.token, now)
+        .unwrap();
+    assert_eq!(session.project(), &original);
+    let stamp = session.arrangement_version();
+    session
+        .step_project_history(stamp.generation, stamp.revision, false, now)
+        .unwrap();
+    assert_eq!(session.project().channels[0].sampler["tune"], 4.0);
+    let original_sample = session.sample(channel).unwrap();
+    let replacement = Arc::new(SampleBuf {
+        rate: 48000.0,
+        l: vec![0.4; 256],
+        r: vec![0.4; 256],
+    });
+    session
+        .set_channel_sample(
+            channel,
+            Path::new("Snare.wav"),
+            SampleFile {
+                name: "Snare.wav".into(),
+                bytes: Arc::new(vec![4, 5, 6]),
+            },
+            replacement.clone(),
+            now,
+        )
+        .unwrap();
+    let old = session.history_head(true).unwrap();
+    session.apply(Edit::SetTempo { bpm: 112.0 }, now).unwrap();
+    let stamp = session.arrangement_version();
+    assert!(
+        session
+            .step_history_head(stamp.generation, true, &old.token, now)
+            .is_err()
+    );
+    assert_eq!(session.project().bpm, 112.0);
+    assert_eq!(session.project().patterns[0].notes.len(), 1);
+    assert!(Arc::ptr_eq(&session.sample(channel).unwrap(), &replacement));
+    for (undo, expected) in [
+        (true, &replacement),
+        (true, &original_sample),
+        (false, &replacement),
+        (false, &replacement),
+    ] {
+        let v = session.arrangement_version();
+        session
+            .step_project_history(v.generation, v.revision, undo, now)
+            .unwrap();
+        assert!(Arc::ptr_eq(&session.sample(channel).unwrap(), expected));
+        let engine = controller.lock().unwrap();
+        assert_eq!(engine.state().bpm, session.project().bpm);
+        assert!(Arc::ptr_eq(
+            engine.state().channels[0].instrument.sample().unwrap(),
+            expected
+        ));
+        assert_eq!(session.project().patterns[0].notes.len(), 1);
+    }
+}
+
+#[test]
+fn shared_control_history_restores_exact_mix_preset_and_saved_parameters() {
+    let (mut s, c, mut p) = rig();
+    let id = add_synth(&mut s);
+    let mix = |volume, pan, mute, solo| Edit::SetChannelMix {
+        channel: id,
+        volume,
+        pan,
+        mute,
+        solo,
+    };
+    let edits = [
+        mix(0.75, 0.0, false, false),
+        mix(0.75, 0.4, false, false),
+        mix(0.75, 0.4, true, false),
+        mix(0.75, 0.4, true, true),
+        Edit::SetInstrumentParam {
+            channel: id,
+            param: "filter_cutoff".into(),
+            value: 1234.0,
+        },
+        Edit::LoadSynthPreset {
+            channel: id,
+            preset: "Pluck".into(),
+        },
+        Edit::SetChoke {
+            channel: id,
+            group: 3,
+        },
+    ];
+    let now = Instant::now();
+    let snapshot = |s: &Session| {
+        (
+            s.project().channels[0].clone(),
+            c.lock().unwrap().state().channels[0].clone(),
+        )
+    };
+    let mut states = vec![snapshot(&s)];
+    for edit in edits {
+        s.apply(edit, now).unwrap();
+        render(&mut p, 1);
+        states.push(snapshot(&s));
+    }
+    for (undo, target) in (0..states.len() - 1)
+        .rev()
+        .map(|i| (true, i))
+        .chain((1..states.len()).map(|i| (false, i)))
+    {
+        let v = s.arrangement_version();
+        let head = s.history_head(undo).unwrap();
+        assert_eq!(head.channel, Some(id));
+        assert!(head.label.chars().count() <= 40);
+        s.step_history_head(v.generation, undo, &head.token, now)
+            .unwrap();
+        render(&mut p, 1);
+        assert_eq!(snapshot(&s), states[target]);
+    }
+}
+
+#[test]
+fn shared_history_keeps_manual_length_between_earlier_and_later_growth() {
+    let (mut s, controller, _, ch, _) = three_notes();
+    let now = Instant::now();
+    add_notes(&mut s, vec![melodic(ch, 240, 73), melodic(ch, 4_000, 72)]);
+    assert_eq!(s.current_pattern().steps, 32);
+    s.apply(Edit::SetPatternLength { steps: 20 }, now).unwrap();
+    s.apply(Edit::SetSwing { swing: 0.75 }, now).unwrap();
+    add_notes(&mut s, vec![melodic(ch, 8_000, 74)]);
+    assert_eq!(s.current_pattern().steps, 48);
+    for (undo, length, swing) in [
+        (true, 20, 0.75),
+        (true, 20, 0.0),
+        (true, 32, 0.0),
+        (true, 16, 0.0),
+        (false, 32, 0.0),
+        (false, 20, 0.0),
+        (false, 20, 0.75),
+        (false, 48, 0.75),
+    ] {
+        let v = s.arrangement_version();
+        let head = s.history_head(undo).unwrap();
+        assert_eq!(head.pattern, Some(0));
+        s.step_history_head(v.generation, undo, &head.token, now)
+            .unwrap();
+        assert_eq!(
+            controller.lock().unwrap().state().pattern,
+            compile_pattern(s.project(), &s.current_pattern())
+        );
+        assert_eq!(
+            (s.current_pattern().steps, s.current_pattern().swing),
+            (length, swing)
+        );
+    }
+}
+
+#[test]
+fn one_filter_drag_is_atomic_in_the_engine_and_the_project() {
+    use grooviq_project::session::{HistoryValue, InstrumentParam};
+    let (mut s, c, _) = rig();
+    let channel = add_synth(&mut s);
+    let now = Instant::now();
+    let snapshot = |s: &Session| {
+        (
+            s.project().clone(),
+            c.lock().unwrap().state().clone(),
+            s.history_usage(),
+            s.arrangement_version(),
+        )
+    };
+    let original = snapshot(&s);
+    let value = |param: &str, value| InstrumentParam {
+        param: param.into(),
+        value,
+    };
+    let cutoff = value("filter_cutoff", 2400.);
+    let resonance = value("filter_res", 0.6);
+    let edit = |values| Edit::SetInstrumentParams { channel, values };
+    for values in [
+        vec![],
+        vec![cutoff.clone(), cutoff.clone()],
+        vec![cutoff.clone(), value("unknown", 0.1)],
+        vec![cutoff.clone(), value("filter_res", 1.1)],
+        vec![cutoff.clone(), value("filter_res", f32::NAN)],
+        grooviq_dsp::synth::PARAM_IDS
+            .iter()
+            .take(9)
+            .enumerate()
+            .map(|(i, id)| value(id, grooviq_dsp::synth::SPEC[i].2))
+            .collect(),
+    ] {
+        if values.is_empty() || values.len() > 8 || values[0].param == values[1].param {
+            let bytes = serde_json::to_vec(&edit(values.clone())).unwrap();
+            assert!(serde_json::from_slice::<Edit>(&bytes).is_err());
+        }
+        assert!(s.apply(edit(values), now).is_err());
+        assert_eq!(snapshot(&s), original);
+    }
+    let changes = vec![cutoff, resonance];
+    let wire = serde_json::to_vec(&edit(changes.clone())).unwrap();
+    s.apply(serde_json::from_slice(&wire).unwrap(), now)
+        .unwrap();
+    let edited = snapshot(&s);
+    assert_eq!(edited.2.0, original.2.0 + 1);
+    assert_ne!(edited.1, original.1);
+    let label = s.history_head(true).unwrap();
+    let Some(HistoryValue::Instrument { values, .. }) = &label.value else {
+        panic!("missing parameter targets")
+    };
+    assert_eq!(values.len(), 2);
+    for v in values {
+        assert_eq!(v.value, original.0.channels[0].synth[&v.param]);
+    }
+    s.step_history_head(s.generation(), true, &label.token, now)
+        .unwrap();
+    assert_eq!(s.project(), &original.0);
+    assert_eq!(c.lock().unwrap().state(), &original.1);
+    assert!(
+        matches!(s.history_head(false).unwrap().value, Some(HistoryValue::Instrument {values, ..}) if values == changes)
+    );
+    redo(&mut s);
+    assert_eq!(s.project(), &edited.0);
+    assert_eq!(c.lock().unwrap().state(), &edited.1);
+}
+
+#[test]
+fn tempo_preview_never_changes_the_project_or_survives_cancellation() {
+    let (mut s, c, _) = rig();
+    let initial = s.view();
+    let generation = s.generation();
+    for bpm in 90..=140 {
+        s.tempo_live(generation, Some(bpm as f32)).unwrap();
+        assert_eq!(c.lock().unwrap().state().bpm, bpm as f32);
+    }
+    assert_eq!(s.view(), initial);
+    assert_eq!(s.history_usage().0, 0);
+    s.tempo_live(generation, None).unwrap();
+    assert_eq!(c.lock().unwrap().state().bpm, initial.bpm);
+    s.tempo_live(generation, Some(114.)).unwrap();
+    s.apply(Edit::SetTempo { bpm: 115. }, Instant::now())
+        .unwrap();
+    assert_eq!(s.history_usage().0, 1);
+    assert_eq!(c.lock().unwrap().state().bpm, 115.);
+    assert_eq!(undo(&mut s).bpm, initial.bpm);
+    assert_eq!(c.lock().unwrap().state().bpm, initial.bpm);
+    assert_eq!(redo(&mut s).bpm, 115.);
+    assert_eq!(c.lock().unwrap().state().bpm, 115.);
+    s.new_project().unwrap();
+    let new = s.view();
+    assert!(s.tempo_live(generation, Some(99.)).is_err());
+    assert_eq!(c.lock().unwrap().state().bpm, new.bpm);
+}
+
+#[test]
+fn a_new_poll_of_the_same_take_keeps_the_labelled_action_valid() {
+    let (mut s, c, mut p, ch, before) = three_notes();
+    s.set_recording(true).unwrap();
+    start_take(&mut s, &c, &mut p);
+    inject(&mut s, ch, 90, 70, 1);
+    let first = s.history_head(true).unwrap();
+    let stamp = s.arrangement_version();
+    inject(&mut s, ch, 90, 71, 2);
+    assert_ne!(s.arrangement_version(), stamp);
+    assert_eq!(first.token, s.history_head(true).unwrap().token);
+    s.step_history_head(stamp.generation, true, &first.token, Instant::now())
+        .unwrap();
+    assert_eq!(notes(&s), before);
+}
+
+#[test]
+fn project_key_round_trips_without_changing_the_playback_state() {
+    let (mut s, c, _) = rig();
+    let sound = c.lock().unwrap().state().clone();
+    let old = s.project().key.clone();
+    let key = Some(grooviq_project::ProjectKey {
+        root: 5,
+        scale: "dorian".into(),
+    });
+    s.apply(Edit::SetProjectKey { key: key.clone() }, Instant::now())
+        .unwrap();
+    for (back, expected) in [(true, old), (false, key)] {
+        step(&mut s, back, Instant::now()).unwrap().unwrap();
+        assert_eq!(s.project().key, expected);
+        assert_eq!(s.view().key, expected);
+        assert_eq!(c.lock().unwrap().state(), &sound);
+    }
 }

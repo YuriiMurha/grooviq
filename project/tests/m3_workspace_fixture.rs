@@ -481,7 +481,7 @@ fn noop_trim_reset_and_empty_undo_preserve_replacement_project() {
     assert_eq!(r.s.project(), &before);
 }
 #[test]
-fn ordinary_trim_and_relink_retire_shared_stacks_but_observation_does_not() {
+fn ordinary_trim_and_relink_expire_local_tokens_but_keep_shared_history() {
     let mut r = rig();
     let b = r.channels[1];
     r.reset(b);
@@ -501,7 +501,9 @@ fn ordinary_trim_and_relink_retire_shared_stacks_but_observation_does_not() {
         param: "start".into(),
         value: 0.0,
     });
-    assert!(matches!(r.step(true), HistoryEffect::Empty));
+    assert!(r.s.sampler_trim_view(b).unwrap().undo.is_none());
+    assert!(matches!(r.step(true), HistoryEffect::Arrangement));
+    assert_eq!(r.s.sampler_trim_view(b).unwrap().start, 0.2);
     assert!(
         r.s.sampler_trim_undo(b, &old.stamp, old.undo.as_ref().unwrap(), Instant::now())
             .is_err()
@@ -513,6 +515,7 @@ fn ordinary_trim_and_relink_retire_shared_stacks_but_observation_does_not() {
     });
     r.reset(b);
     let capability = r.s.sampler_trim_view(b).unwrap();
+    let original = r.s.sample(b).unwrap();
     r.s.set_channel_sample(
         b,
         Path::new("generated-1.wav"),
@@ -526,7 +529,19 @@ fn ordinary_trim_and_relink_retire_shared_stacks_but_observation_does_not() {
     .unwrap();
     r.drain();
     assert_ne!(r.s.sampler_trim_view(b).unwrap().stamp, capability.stamp);
-    assert!(matches!(r.step(true), HistoryEffect::Empty));
+    assert!(
+        r.s.sampler_trim_undo(
+            b,
+            &capability.stamp,
+            capability.undo.as_deref().unwrap(),
+            Instant::now()
+        )
+        .is_err()
+    );
+    assert!(matches!(r.step(true), HistoryEffect::Arrangement));
+    assert!(Arc::ptr_eq(&r.s.sample(b).unwrap(), &original));
+    assert!(matches!(r.step(true), HistoryEffect::SamplerTrim { channel } if channel == b));
+    assert_eq!(r.s.sampler_trim_view(b).unwrap().start, 0.3);
 }
 #[test]
 fn mode_roundtrip_new_open_and_failed_admission_do_not_play_or_rebind_held_results() {

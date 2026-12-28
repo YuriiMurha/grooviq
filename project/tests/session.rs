@@ -2699,7 +2699,11 @@ fn time_signature_history_interleaves_with_notes_and_branches_over_project_redo(
     let add_history = session.history_usage();
     assert_eq!(add_history.0, 1);
     session.apply(Edit::SetTempo { bpm: 123.0 }, now).unwrap();
-    assert_eq!(session.history_usage(), add_history);
+    assert_eq!(session.history_usage().0, add_history.0 + 1);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().bpm, 140.0);
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(session.project().bpm, 123.0);
     for edit in [
         Edit::ToggleStep { channel, step: 0 },
         Edit::SetTimeSignature { beats: 7, unit: 4 },
@@ -2836,6 +2840,10 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
     assert_eq!(session.view().time_signature.beats, 7);
     assert!(step_signature_history(&mut session, true));
     assert_eq!(session.view().time_signature.beats, 4);
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(session.view().time_signature.beats, 7);
+    assert!(step_signature_history(&mut session, false));
+    assert!(session.project().channels.is_empty());
     session
         .edit_patterns(
             patterns.generation,
@@ -2844,10 +2852,13 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
             now,
         )
         .unwrap();
-    assert!(step_signature_history(&mut session, false));
-    assert_eq!(session.view().time_signature.beats, 7);
-    assert!(step_signature_history(&mut session, false));
-    assert!(session.project().channels.is_empty());
+    assert!(!step_signature_history(&mut session, false));
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().patterns[1].id, other);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().channels[0].id, channel);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.view().time_signature.beats, 4);
 }
 
 #[test]

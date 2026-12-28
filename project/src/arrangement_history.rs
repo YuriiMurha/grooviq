@@ -128,6 +128,10 @@ impl ChannelSnapshot {
         Ok(())
     }
 
+    pub fn name(&self) -> &str {
+        &self.channel.name
+    }
+
     pub fn channel(&self) -> u32 {
         self.channel.id
     }
@@ -185,6 +189,8 @@ fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
     pub single_clip_edit: bool,
+    pub pattern_action: Option<&'static str>,
+    pub control: Option<Arc<crate::session::control_history::Control>>,
     pub channel: Option<ChannelChange>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
@@ -318,6 +324,60 @@ impl MixerChange {
 }
 
 impl Change {
+    pub(crate) fn label(&self) -> String {
+        if let Some(action) = self.pattern_action {
+            return action.into();
+        }
+        if let Some((_, after)) = self.time_signature {
+            return format!("Time signature {}/{}", after.beats, after.unit);
+        }
+        if let [clip] = self.clips.as_slice() {
+            match (&clip.before, &clip.after) {
+                (None, Some((_, c))) => return format!("Place {}", c.name),
+                (Some((_, c)), None) => return format!("Remove {}", c.name),
+                (Some((_, a)), Some((_, b)))
+                    if a.track != b.track || a.start_tick != b.start_tick =>
+                {
+                    return format!("Move {}", b.name);
+                }
+                _ => {}
+            }
+        }
+        if !self.clips.is_empty() {
+            return "Edit Playlist clips".into();
+        }
+        if !self.tracks.is_empty() {
+            return "Edit Playlist tracks".into();
+        }
+        if self.region.is_some() {
+            return "Change loop region".into();
+        }
+        if let Some(mixer) = &self.mixer {
+            if !mixer.sources.is_empty() {
+                return "Change mixer assignment".into();
+            }
+            if !mixer.sends.is_empty() {
+                return "Change send".into();
+            }
+            if !mixer.sidechains.is_empty() {
+                return "Change sidechain".into();
+            }
+            if let [track] = mixer.tracks.as_slice() {
+                match (&track.before, &track.after) {
+                    (None, Some((_, t))) => return format!("Add mixer track {}", t.name),
+                    (Some((_, t)), None) => return format!("Remove mixer track {}", t.name),
+                    (_, Some((_, t))) => return format!("Change mixer track {}", t.name),
+                    _ => {}
+                }
+            }
+            return "Change mixer routing".into();
+        }
+        if !self.patterns.is_empty() {
+            return "Change patterns".into();
+        }
+        "Change Playlist audio".into()
+    }
+
     pub fn clip_change(
         &self,
         base: crate::arrangement_edit::ArrangementStamp,
@@ -381,6 +441,8 @@ impl Change {
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
             single_clip_edit: false,
+            pattern_action: None,
+            control: None,
             channel: None,
             assets: diff(
                 &a.arrangement.audio_assets,
@@ -471,6 +533,7 @@ impl Change {
     }
     pub fn bytes(&self, curves: &mut HashMap<usize, usize>) -> usize {
         let mut n = std::mem::size_of::<Self>()
+            + self.control.as_deref().map_or(0, |control| control.bytes())
             + self.mixer.as_deref().map_or(0, MixerChange::bytes)
             + self
                 .channel
@@ -790,13 +853,28 @@ impl Histories {
                 Some((order, None))
                     if self.arrangement.redo.iter().any(|step| {
                         step.order == order
-                            && matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                            && (matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                                || step.patterns.iter().any(|d| d.before.is_none()))
                     }) =>
                 {
-                    // Everything later on the redo branch was authored with this instrument live.
+                    // Later redo steps may require the instrument or pattern that was added here.
                     self.discard_redo_from(order)?;
                 }
                 Some((order, None)) => {
+                    // Once the last inverse of a deletion leaves the budget, the
+                    // pattern is permanently absent. Retire only dependent snapshots.
+                    let removed = self
+                        .arrangement
+                        .undo
+                        .iter()
+                        .find(|step| step.order == order)
+                        .and_then(|step| step.patterns.iter().find(|delta| delta.after.is_none()))
+                        .and_then(|delta| delta.before.as_ref())
+                        .map(|(_, p)| p.id);
+                    if let Some(id) = removed {
+                        self.patterns.remove(&id);
+                        self.arrangement.forget_pattern(id, None, &mut self.floors);
+                    }
                     self.trim.undo.retain(|c| c.order != order);
                     self.trim.redo.retain(|c| c.order != order);
                     self.trim.undo.shrink_to_fit();
