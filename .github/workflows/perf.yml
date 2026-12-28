@@ -14,12 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 5
+          fetch-depth: 7
           persist-credentials: false
-      - name: Confirm the public base and three patches
+      - name: Confirm the public base and sampler test follow-up
         run: |
-          git log --oneline -5
-          test "$(git rev-parse HEAD~4)" = dc0669c850c4c17dfa600c96221e8c25ea8ccd69
+          git log --oneline -7
+          test "$(git rev-parse HEAD~6)" = dc0669c850c4c17dfa600c96221e8c25ea8ccd69
           test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/perf.yml
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev valgrind
       - run: rustup toolchain install
@@ -59,8 +59,10 @@ jobs:
           cargo clippy --locked -p grooviq-golden --test golden --bench instructions -- -D warnings
           git diff --exit-code
       - name: Install matching Callgrind runner
+        if: success() || failure()
         run: cargo install gungraun-runner --version 0.20.0 --locked
       - name: Compare one second of 64 active channels with and without neutral strips
+        if: success() || failure()
         shell: bash
         run: |
           set -euo pipefail
