@@ -133,6 +133,28 @@ impl Storage {
         Ok(folders)
     }
 
+    fn move_damaged(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        // Reserve a fresh name without replacing a previous recovery copy.
+        let (file, backup) = tempfile::Builder::new()
+            .prefix("folders-v1.damaged-")
+            .suffix(".json")
+            .tempfile_in(&self.directory)?
+            .keep()
+            .map_err(|e| e.error)?;
+        drop(file);
+        match fs::rename(path, &backup) {
+            Ok(()) => Ok(Some(backup)),
+            Err(error) => {
+                let _ = fs::remove_file(backup);
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     pub(super) fn save(&self, folders: &Folders, damaged: bool) -> io::Result<()> {
         if !self.writable() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -152,16 +174,19 @@ impl Storage {
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
         let path = self.directory.join(NAME);
-        let backup = self.directory.join("folders-v1.damaged.json");
-        if damaged {
-            fs::rename(&path, &backup)?;
-        }
+        let backup = if damaged {
+            self.move_damaged(&path)?
+        } else {
+            None
+        };
         if let Err(failure) = tmp.persist(&path) {
-            if damaged {
+            if let Some(backup) = backup {
                 let _ = fs::rename(backup, &path);
             }
             return Err(failure.error);
         }
+        #[cfg(unix)]
+        File::open(&self.directory)?.sync_all()?;
         Ok(())
     }
 }

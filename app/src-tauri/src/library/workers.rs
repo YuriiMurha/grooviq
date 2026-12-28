@@ -22,6 +22,7 @@ pub(super) enum Busy {
 pub(super) enum Activity {
     Idle,
     Working,
+    Waiting,
     NotAnswering,
 }
 
@@ -32,6 +33,7 @@ struct Slot {
     owner: Weak<PathBuf>,
     last_report: Instant,
     cancelled: bool,
+    waiting: bool,
 }
 
 // Only the running worker holds this strong reference. In particular,
@@ -52,6 +54,7 @@ impl Workers {
             owner: Arc::downgrade(&worker.0),
             last_report: now,
             cancelled: false,
+            waiting: false,
         });
         Ok(worker)
     }
@@ -69,9 +72,20 @@ impl Workers {
 
     // A drive returning while all four replacement jobs are busy must
     // reacquire capacity at its next progress or completion boundary.
-    pub(super) fn must_wait(&self, worker: &Worker, now: Instant) -> bool {
-        self.activity(&worker.0, now) == Activity::NotAnswering
-            && self.answering(now) >= MAX_ANSWERING
+    pub(super) fn must_wait(&mut self, worker: &Worker, now: Instant) -> bool {
+        let full = self.answering(now) >= MAX_ANSWERING;
+        let Some(slot) = self.lease(worker) else {
+            return false;
+        };
+        slot.waiting = full
+            && !slot.cancelled
+            && now.saturating_duration_since(slot.last_report) >= SILENT_AFTER;
+        slot.waiting
+    }
+
+    fn lease(&mut self, worker: &Worker) -> Option<&mut Slot> {
+        let lease = Arc::downgrade(&worker.0);
+        self.0.iter_mut().find(|slot| slot.owner.ptr_eq(&lease))
     }
 
     pub(super) fn needs_timer(&self, now: Instant) -> bool {
@@ -86,6 +100,7 @@ impl Workers {
 
     pub(super) fn activity(&self, root: &Path, now: Instant) -> Activity {
         match self.slot(root) {
+            Some(slot) if !slot.cancelled && slot.waiting => Activity::Waiting,
             Some(slot) if !slot.cancelled => {
                 if now.saturating_duration_since(slot.last_report) >= SILENT_AFTER {
                     Activity::NotAnswering
@@ -108,13 +123,13 @@ impl Workers {
     /// Check under the same lock as installing progress or a result. Removing
     /// and re-adding a folder cannot make an earlier job current again.
     pub(super) fn report(&mut self, worker: &Worker, now: Instant) -> bool {
-        let lease = Arc::downgrade(&worker.0);
-        let Some(slot) = self.0.iter_mut().find(|slot| slot.owner.ptr_eq(&lease)) else {
+        let Some(slot) = self.lease(worker) else {
             return false;
         };
         if slot.cancelled {
             return false;
         }
+        slot.waiting = false;
         slot.last_report = now;
         true
     }

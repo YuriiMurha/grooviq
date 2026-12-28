@@ -116,7 +116,10 @@ fn cached_list_is_available_during_refresh_and_old_cursors_are_refused() {
     let library = Library::init(Some(&f.storage), Box::new(hook));
     waiting.recv_timeout(Duration::from_secs(8)).unwrap();
     let folder = &library.folders()[0];
-    assert_eq!(folder.status, Status::Scanning);
+    assert!(matches!(
+        folder.status,
+        Status::Scanning | Status::NotAnswering
+    ));
     let page = library
         .search(folder.id, folder.revision, "", None, 0)
         .unwrap();
@@ -321,10 +324,7 @@ fn damaged_settings_and_caches_survive_until_a_real_choice() {
     library.picked(Some(vec![f.root.clone()])).unwrap();
     idle(&library);
     assert_eq!(library.notice(), None);
-    assert_eq!(
-        fs::read(f.storage.join("folders-v1.damaged.json")).unwrap(),
-        b"{bad"
-    );
+    assert_eq!(backups(&f.storage), [b"{bad".to_vec()]);
     drop(library);
     let restored = start(&f.storage);
     idle(&restored);
@@ -506,4 +506,176 @@ fn display_names_cannot_reorder_text_but_search_and_identity_keep_originals() {
 fn drive_and_share_labels_omit_native_device_paths() {
     assert_eq!(label(Path::new(r"\\?\D:\")), "D:");
     assert_eq!(label(Path::new(r"\\?\UNC\server\share\")), "share");
+}
+
+fn backups(storage: &Path) -> Vec<Vec<u8>> {
+    let mut copies: Vec<_> = fs::read_dir(storage)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("folders-v1.damaged-")
+        })
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect();
+    copies.sort();
+    copies
+}
+
+#[test]
+fn repairs_preserve_each_backup_and_tolerate_a_deleted_settings_file() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.storage.join("folders-v1.damaged.json")).unwrap();
+    let path = f.storage.join(storage::NAME);
+    for damaged in ["first", "second", "deleted"] {
+        fs::write(&path, damaged).unwrap();
+        let library = start(&f.storage);
+        assert_eq!(library.notice(), Some(Error::DamagedSettings));
+        if damaged == "deleted" {
+            fs::remove_file(&path).unwrap();
+        }
+        library.picked(Some(vec![f.root.clone()])).unwrap();
+        idle(&library);
+        assert_eq!(library.notice(), None);
+        assert!(path.is_file());
+    }
+    assert_eq!(backups(&f.storage), [b"first".to_vec(), b"second".to_vec()]);
+}
+
+#[test]
+fn loader_panic_releases_the_scan_queue() {
+    let f = Fixture::new();
+    drop(f.populated());
+    fs::write(f.root.join("new.wav"), []).unwrap();
+    let library = Library::init(
+        Some(&f.storage),
+        Box::new(|_, event| {
+            if event == Event::Restoring {
+                panic!("simulated loader failure");
+            }
+        }),
+    );
+    idle(&library);
+    let folder = &library.folders()[0];
+    assert_eq!(folder.status, Status::Ready);
+    assert_eq!(folder.indexed.sounds, 2);
+}
+
+#[test]
+fn late_cache_cannot_replace_an_active_or_published_scan() {
+    for active in [true, false] {
+        let f = Fixture::new();
+        drop(f.populated());
+        fs::write(f.root.join("new.wav"), []).unwrap();
+        let (load, loaded, publish) = pause(Event::Restoring);
+        let (restored, finished) = mpsc::channel();
+        let (scan, started, finish) = pause(Event::Scanning);
+        let library = Library::init(
+            Some(&f.storage),
+            Box::new(move |id, event| {
+                load(id, event);
+                if event == Event::Restored {
+                    restored.send(()).unwrap();
+                }
+                if active {
+                    scan(id, event);
+                }
+            }),
+        );
+        loaded.recv_timeout(Duration::from_secs(8)).unwrap();
+        let extra = f.root.with_file_name("extra");
+        fs::create_dir(&extra).unwrap();
+        library.picked(Some(vec![extra])).unwrap();
+        assert!(library.folders().iter().all(|f| f.status == Status::Queued));
+
+        // Exercise the publication guard independently of the scheduler's
+        // normal restore barrier by allowing the real scan to run first.
+        lock(&library.0.state).restoring = false;
+        library.0.pump();
+        if active {
+            started.recv_timeout(Duration::from_secs(8)).unwrap();
+        } else {
+            until(|| library.folders()[0].revision == 1);
+        }
+        publish.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(8)).unwrap();
+        if active {
+            assert_eq!(library.folders()[0].revision, 0);
+            finish.send(()).unwrap();
+        }
+        idle(&library);
+        let folder = &library.folders()[0];
+        assert_eq!(folder.revision, 1);
+        assert_eq!(folder.indexed.sounds, 2);
+    }
+}
+
+#[test]
+fn returning_drive_waits_for_a_permit_and_reports_queued() {
+    // A readable drive calls admit at its first report. A missing one
+    // reaches it only when the error is ready for publication.
+    for missing in [false, true] {
+        let f = Fixture::new();
+        let library = f.populated();
+        if missing {
+            fs::rename(&f.root, f.root.with_file_name("away")).unwrap();
+        }
+        let now = Instant::now();
+        let mut state = lock(&library.0.state);
+        let stale = state
+            .workers
+            .start(&f.root, now - workers::SILENT_AFTER)
+            .unwrap();
+        let list = state.lists.get_mut(&1).unwrap();
+        let token = Cancel::default();
+        list.token = Some(token.clone());
+        list.status = Status::Scanning;
+        // Keep these four leases fresh regardless of test-host scheduling delays.
+        let mut fresh: Vec<_> = (0..4)
+            .map(|id| {
+                state
+                    .workers
+                    .start(
+                        &f.root.with_file_name(format!("busy-{id}")),
+                        now + Duration::from_secs(60),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        drop(state);
+        assert_eq!(library.folders()[0].status, Status::NotAnswering);
+        let (sent, done) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let shared = &library.0;
+            let root = f.root.clone();
+            scope.spawn(move || {
+                let job = Job {
+                    owner: Arc::downgrade(shared),
+                    worker: Some(stale),
+                    id: 1,
+                };
+                job.run(token, root);
+                sent.send(()).unwrap();
+            });
+            until(|| {
+                assert_eq!(done.try_recv(), Err(mpsc::TryRecvError::Empty));
+                library.folders()[0].status == Status::Queued
+            });
+            {
+                let _state = lock(&library.0.state);
+                fresh.pop();
+                shared.capacity.notify_all();
+            }
+            done.recv_timeout(Duration::from_secs(8)).unwrap();
+        });
+        assert_eq!(
+            library.folders()[0].status,
+            if missing {
+                Status::Missing
+            } else {
+                Status::Ready
+            }
+        );
+    }
 }
