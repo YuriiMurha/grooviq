@@ -7,6 +7,8 @@ import {
   projectExportCancel,
   type ExportFormat,
 } from "../api/project";
+import { useProject } from "./context";
+import { exportLoops, readExportTarget, sameTarget, type ExportTarget } from "./exportTarget";
 import { exportMessage } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
 import { Modal } from "./Modal";
@@ -29,6 +31,11 @@ type Phase =
 
 /** Export WAV: format, rate and loops, then a file prompt, a progress bar and the result. */
 export function ExportDialog({ name, onClose }: Props) {
+  const { view } = useProject();
+  const [target, setTarget] = useState<ExportTarget | null>(null);
+  const [retry, setRetry] = useState(0);
+  const last = useRef<ExportTarget | undefined>(undefined);
+  const readId = useRef(0);
   const [format, setFormat] = useState<ExportFormat>("pcm24");
   const [rate, setRate] = useState<number>(DEFAULT_RATE);
   const [loops, setLoops] = useState("1");
@@ -49,30 +56,67 @@ export function ExportDialog({ name, onClose }: Props) {
     };
   }, []);
 
+  const options = phase.kind === "options";
+  const updateTarget = (next: ExportTarget) => {
+    const changed = last.current && !sameTarget(last.current, next);
+    last.current = next;
+    setTarget(next);
+    if (changed) setPhase({ kind: "options", error: "The export target changed. Check the selection and export again." });
+    return !changed;
+  };
+  const failedRead = (error: unknown) => {
+    setTarget(null);
+    setPhase({ kind: "options", error: `${errorText(error)} Check the project and try again.` });
+  };
+
+  useEffect(() => {
+    if (!options || !view) return;
+    const id = ++readId.current;
+    let active = true;
+    const current = () => active && readId.current === id && !isProjectReplacing();
+    void readExportTarget(current, last.current).then((next) => {
+      if (current()) updateTarget(next);
+    }, (error) => { if (current()) failedRead(error); });
+    return () => { active = false; };
+  }, [options, view, retry]);
+
   const start = async () => {
-    if (prompting.current || isProjectReplacing()) return;
+    if (!target || prompting.current || isProjectReplacing()) return;
     prompting.current = true;
     const generation = projectGeneration();
     const current = () => alive.current && generation === projectGeneration() && !isProjectReplacing();
+    const id = ++readId.current;
+    const checking = () => current() && readId.current === id;
     let path: string | null;
     try {
-      path = await saveDialog({
-        title: "Export WAV",
-        defaultPath: `${name}.wav`,
-        filters: [{ name: "WAV audio", extensions: ["wav"] }],
-      });
-    } catch (e) {
-      if (current()) setPhase({ kind: "options", error: errorText(e) });
+      // The file picker can outlive a change of playback mode. Never write a different
+      // target on the strength of the earlier confirmation.
+      const before = await readExportTarget(checking, target);
+      if (!checking() || !updateTarget(before)) return;
+      try {
+        path = await saveDialog({
+          title: "Export WAV",
+          defaultPath: `${name}.wav`,
+          filters: [{ name: "WAV audio", extensions: ["wav"] }],
+        });
+      } catch (error) {
+        if (checking()) setPhase({ kind: "options", error: errorText(error) });
+        return;
+      }
+      if (!checking()) return;
+      const after = await readExportTarget(checking, before);
+      if (!checking() || !updateTarget(after)) return;
+      if (!path) {
+        setPhase({ kind: "options", error: null });
+        return;
+      }
+    } catch (error) {
+      if (checking()) failedRead(error);
       return;
     } finally {
       prompting.current = false;
     }
-    if (!current()) return;
-    if (!path) {
-      setPhase({ kind: "options", error: null });
-      return;
-    }
-    const count = Math.min(LOOPS_MAX, Math.max(1, Math.round(Number(loops)) || 1));
+    const count = exportLoops(target, loops);
     cancelled.current = false;
     setPhase({ kind: "running", progress: 0 });
     try {
@@ -126,6 +170,13 @@ export function ExportDialog({ name, onClose }: Props) {
         </>
       ) : (
         <>
+          <p className="modal-message export-target" aria-live="polite">
+            {target?.mode === "pattern" ? <>Pattern · <strong>{target.name}</strong></>
+              : target?.mode === "song" ? <>
+                <strong>Whole song</strong> · {target.extent.bars} {target.extent.bars === 1 ? "bar" : "bars"}
+                {" · "}{target.extent.seconds.toLocaleString(undefined, { maximumFractionDigits: 2 })} s before effect tails
+              </> : phase.error ? "Export target unavailable" : "Checking playback mode…"}
+          </p>
           <fieldset className="field">
             <legend>Format</legend>
             <label data-hint="Whole-number samples, 24 bits each: what most programs and mastering chains expect.">
@@ -146,7 +197,7 @@ export function ExportDialog({ name, onClose }: Props) {
               </label>
             ))}
           </fieldset>
-          <label className="field row" data-hint="How many times the pattern plays in the file, from 1 to 16.">
+          {target?.mode === "pattern" && <label className="field row" data-hint="How many times the pattern plays in the file, from 1 to 16.">
             <span>Loops</span>
             <input
               type="number"
@@ -157,16 +208,24 @@ export function ExportDialog({ name, onClose }: Props) {
               onChange={(e) => setLoops(e.target.value)}
               aria-label="Loops"
             />
-          </label>
+          </label>}
           {phase.error && (
             <p className="modal-message warn" role="alert">
               {phase.error}
             </p>
           )}
           <div className="modal-actions">
-            <button type="button" className="btn primary" data-autofocus data-hint="Asks where to save the file, then exports." onClick={start}>
-              Export…
-            </button>
+            {!target && phase.error ? (
+              <button type="button" className="btn primary" data-autofocus onClick={() => {
+                setPhase({ kind: "options", error: null });
+                setRetry((value) => value + 1);
+              }}>Try again</button>
+            ) : (
+              <button type="button" className="btn primary" data-autofocus aria-disabled={!target}
+                data-hint="Asks where to save the file, then exports." onClick={start}>
+                Export…
+              </button>
+            )}
             <button type="button" className="btn" data-hint="Closes this window without exporting." onClick={onClose}>
               Close
             </button>

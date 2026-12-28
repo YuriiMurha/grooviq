@@ -1382,3 +1382,20 @@ label.field {
 
 .roll-key.in-scale { box-shadow: inset 3px 0 var(--roll-key-scale), inset 0 0 0 100px color-mix(in srgb, var(--roll-key-scale) 12%, transparent); }
 .roll-key.root { box-shadow: inset 6px 0 var(--roll-key-scale); }
+
+.modal:has(.export-target) {
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.export-target strong {
+  color: var(--text);
+}
+
+.modal:has(.export-target) .btn[aria-disabled="true"] {
+  cursor: wait;
+  background: var(--raised);
+  border-color: var(--line);
+  color: var(--muted);
+}
