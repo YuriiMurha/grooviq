@@ -63,7 +63,7 @@ WAITING_BATCH = re.compile(
     rf"Waiting for batch ([a-f0-9]{{40}}) \({MEMBER_LIST}\)(?:: PR checks on {MEMBER_LIST})?\."
 )
 # The child prints a check name when the check has no URL.
-RERUN_BATCH = re.compile(r"Held batch ([a-f0-9]{40}): re-run \S.*\.")
+HELD_BATCH = re.compile(r"Held batch ([a-f0-9]{40}): (?:re-run|unproven Mac skip:) \S.*\.")
 STOP_INSTRUCTIONS = "\n".join((
     "touch ~/.grooviq-train/STOP",
     "make merge-train-agent-disable",
@@ -216,7 +216,7 @@ def ordinary_batch_hold(record):
     # Any other output makes this an ambiguous observation.
     lines = [line for line in record["stdout"] if line]
     if lines:
-        hold = WAITING_BATCH.fullmatch(lines[-1]) or RERUN_BATCH.fullmatch(lines[-1])
+        hold = WAITING_BATCH.fullmatch(lines[-1]) or HELD_BATCH.fullmatch(lines[-1])
         if hold and hold[1] == tips["batch"] and all(NO_APPROVED_HEAD.fullmatch(line) for line in lines[:-1]):
             return lines[-1]
     return None

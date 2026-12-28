@@ -196,14 +196,18 @@ def reject(repo, number, head, reason):
         print(f"Held #{number}: the failed head {head} is no longer current.")
 
 
-def main_check_hold(repo, git, base):
+def main_check_hold(repo, git, base, failed_checks=""):
     failures, _, pending = check_status(repo, base, scope="main", git=git)
     if failures:
         return f"main is red ({failures})"
     if pending:
         return f"main is pending at {base}"
-    full_failure = repo.full_mac_failure()
-    return f"main is red ({full_failure})" if full_failure else None
+    if RUST[0] not in failed_checks:
+        return None
+    full_failure = repo.full_mac_failure(git, base)
+    if full_failure:
+        return f"main is red ({full_failure}). Dispatch ci-mac-full.yml on main to verify the current tip."
+    return None
 
 
 def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
@@ -215,7 +219,7 @@ def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
         return False
     failures, cancelled, pending = check_status(repo, head, scope="pr")
     if failures:
-        main_hold = main_check_hold(repo, git, base)
+        main_hold = main_check_hold(repo, git, base, failures)
         if main_hold:
             print(f"Held #{number}: {main_hold}.")
         else:
@@ -555,7 +559,7 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                 if agent_deadline is not None:
                     raise RuntimeError(f"Held batch {active}: failed required checks ({failures}). "
                                        f"{FAILED_TRAIN_GUIDANCE}")
-                main_hold = main_check_hold(repo, git, base)
+                main_hold = main_check_hold(repo, git, base, failures)
                 if main_hold:
                     print(f"Waiting on batch {active}: {main_hold}.")
                     return
@@ -569,7 +573,18 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                 reject(repo, number, head, f"batch {active}: {failures}")
                 order = {n: sha for n, sha in order.items() if n != number}
             elif cancelled:
-                print(batch_hold(active, cancelled))
+                if cancelled.startswith("unproven Mac skip:") and not batch.mac_required:
+                    # No squash has landed. Reissue the exact verified tree once,
+                    # preserving the prefix commits, member order and suspects.
+                    git.verify_chain(active, batch)
+                    batch.mac_required = True
+                    head = git.commit(git.tree(active), git.parent(active), batch.message())
+                    if git.refs() != (base, active):
+                        raise RuntimeError("Train refs moved before the required Mac rebuild")
+                    git.publish(head, active)
+                    print(f"Pushed batch {head} ({numbers(batch.members)}) with Mac required: {cancelled}.")
+                else:
+                    print(batch_hold(active, cancelled))
                 return
             elif pending:
                 print(f"Waiting for batch {active} ({numbers(batch.members)}).")
@@ -671,36 +686,45 @@ class GitHub:
                 checks["e2e"] = "cancelled", run
         return checks
 
-    def full_mac_failure(self):
-        # A failed daily run can predate today's tip. An acquisition loss can
-        # also mark the workflow failed even though no native code ran.
-        page = self.api("actions/workflows/ci-mac-full.yml/runs?branch=main&status=completed&per_page=1")
-        if not page["workflow_runs"]:
-            return None
-        run, = page["workflow_runs"]
-        if (run["path"] != ".github/workflows/ci-mac-full.yml" or run["head_branch"] != "main"
-                or run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed"):
-            raise RuntimeError("Unexpected full Mac verification run")
-        if run["conclusion"] == "success":
-            return None
-        run_id, attempt = run["id"], run["run_attempt"]
-        if not all(type(n) is int and n > 0 for n in (run_id, attempt)):
-            raise RuntimeError("Invalid full Mac verification attempt")
-        url = f"{ACTIONS_RUN_URL}{run_id}/attempts/{attempt}"
-        if run["conclusion"] == "cancelled":
-            print(f"Note: full Mac verification cancelled at {url}.")
-            return None
-        page = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-        if page["total_count"] != 1 or len(page["jobs"]) != 1:
-            raise RuntimeError(f"Unproven full Mac verification at {url}")
-        job = page["jobs"][0]
-        if (job["run_id"] != run_id or job["run_attempt"] != attempt or job["head_sha"] != run["head_sha"]
-                or job["name"] != RUST[0] + " (full verification)" or job["status"] != "completed"):
-            raise RuntimeError(f"Mismatched full Mac verification at {url}")
-        if job["conclusion"] == "cancelled" or (job["runner_id"] in (None, 0) and job["steps"] == []):
-            print(f"Note: full Mac verification cancelled or unassigned at {url}.")
-            return None
-        return f"full Mac verification {job['conclusion']} at {url}"
+    def full_mac_failure(self, git, base):
+        # Only the newest completed full verification can implicate main.
+        # Unclear evidence holds this rejection without latching the whole tick.
+        reason = "unproven full Mac verification"
+        try:
+            page = self.api("actions/workflows/ci-mac-full.yml/runs?branch=main&status=completed&per_page=1")
+            runs = page["workflow_runs"]
+            if runs == []:
+                return None
+            run, = runs
+            run_id, attempt, revision = run["id"], run["run_attempt"], run["head_sha"]
+            if (not all(type(n) is int and n > 0 for n in (run_id, attempt)) or not SHA.fullmatch(revision)
+                    or run["path"] != ".github/workflows/ci-mac-full.yml" or run["head_branch"] != "main"
+                    or run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed"):
+                return reason
+            url = f"{ACTIONS_RUN_URL}{run_id}/attempts/{attempt}"
+            reason += f" at {url}"
+            if run["conclusion"] == "success":
+                return None
+            if run["conclusion"] == "cancelled":
+                print(f"Note: full Mac verification cancelled at {url}.")
+                return None
+            if revision != base and not git.is_ancestor(revision, base):
+                return None
+            page = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+            if page["total_count"] != 1 or len(page["jobs"]) != 1:
+                return reason
+            job = page["jobs"][0]
+            if (job["run_id"] != run_id or job["run_attempt"] != attempt or job["head_sha"] != revision
+                    or job["name"] != RUST[0] + " (full verification)" or job["status"] != "completed"):
+                return reason
+            if job["conclusion"] == "cancelled" or (job["runner_id"] in (None, 0) and job["steps"] == []):
+                print(f"Note: full Mac verification cancelled or unassigned at {url}.")
+                return None
+            if job["conclusion"] in ("failure", "timed_out"):
+                return f"full Mac verification {job['conclusion']} at {url}"
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            return reason
+        return reason
 
     def confirm_mac_skip(self, sha, scope, checks):
         # A same-name GitHub Actions check from another workflow is not evidence.
@@ -868,6 +892,16 @@ class Git:
         finally:
             self.run("update-ref", "-d", local)
 
+    def parent(self, head):
+        return self.run("--no-replace-objects", "rev-parse", "--verify", head + "^").stdout.strip()
+
+    def is_ancestor(self, revision, base):
+        result = self.run("--no-replace-objects", "merge-base", "--is-ancestor", revision, base, check=False)
+        if result.returncode == 1:
+            return False
+        result.check_returncode()
+        return True
+
     def mac_decision(self, head, batch_base):
         # The agent has no checkout. Never execute the candidate's selector or
         # resolve the policy through a mutable ref or an unverified batch trailer.
@@ -876,7 +910,7 @@ class Git:
                 return "run-mac (invalid commit)"
             ref = BATCH_REF if batch_base is not None else MAIN_REF
             if batch_base is None:
-                batch_base = self.run("--no-replace-objects", "rev-parse", "--verify", head + "^").stdout.strip()
+                batch_base = self.parent(head)
             if not SHA.fullmatch(batch_base):
                 return "run-mac (invalid base)"
             source = self.run("--no-replace-objects", "cat-file", "blob",

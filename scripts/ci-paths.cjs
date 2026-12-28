@@ -166,11 +166,7 @@ function pushCanSkipMac(ref, head, before, cwd = process.cwd(), report = () => {
     }
     const message = git("show", "-s", "--format=%B", head).trimEnd();
     const [title, blank, trailer, ...lines] = message.split("\n");
-    // A train-side failure or veto requires Mac even when this runner could skip.
-    if (trailer === "Train-Mac: required") {
-      report(trailer);
-      return false;
-    }
+    // A Train-Mac: required paragraph here deliberately displaces Train-Base.
     const base = /^Train-Base: ([0-9a-f]{40})$/.exec(trailer)?.[1];
     if (title !== "Merge train batch" || blank !== "" || !base || (before && before !== base)) return false;
     const members = [], seen = new Set();

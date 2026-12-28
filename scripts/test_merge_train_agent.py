@@ -379,6 +379,37 @@ class AgentTests(unittest.TestCase):
             self.agent.tick()
             self.assertEqual(self.tick_rows()[-1].get("hold_streak"), count)
 
+    def test_disputed_mac_skip_from_real_train_tick_raises_held_stuck(self):
+        from test_merge_train import FakeGit, Repo, GREEN, BASE, ACTIVE, sha
+
+        repo = Repo()
+        repo.prs = {10: repo.prs[10]}
+        repo.states[ACTIVE] = {**GREEN, "changes": ("success", ""), merge_train.RUST[0]: ("skipped", "")}
+        repo.confirm_mac_skip = Mock(return_value=True)
+        git = FakeGit(repo)
+        git.active = ACTIVE
+        git.description = merge_train.Batch(BASE, [(10, sha(10))], [], mac_required=True).message()
+        git.mac_decision = Mock(return_value="run-mac (selector unavailable)")
+        self.agent.set_order(f"10={sha(10)}\n")
+        self.agent.remote_tips.return_value = {"main": BASE, "batch": ACTIVE}
+
+        def run_tick(*args, **kwargs):
+            with redirect_stdout(io.StringIO()) as output:
+                merge_train.tick(repo, git, {10: sha(10)}, agent_deadline=float("inf"))
+            return subprocess.CompletedProcess([], 0, output.getvalue(), "")
+
+        self.agent.run_tick.side_effect = run_tick
+        with patch.object(agent_module, "HOLD_OBSERVATIONS", 2), \
+                patch.object(sys, "argv", ["agent", "tick", "--quiet"]), \
+                patch.object(sys, "platform", "darwin"), patch.object(agent_module, "Agent", return_value=self.agent):
+            for count in (1, 2):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(agent_module.main(), 0)
+                self.assertEqual(self.tick_rows()[-1].get("hold_streak"), count)
+            self.assertIn("HELD-STUCK", out.getvalue())
+            self.assertIn("selector unavailable", out.getvalue())
+        self.assertFalse(git.writes or repo.merged or repo.rejected)
+
     def test_batch_rerun_hold_counts_when_the_required_check_has_no_link(self):
         self.agent.set_order(ORDER)
         checks = {name: ("success", "") for name in merge_train.REQUIRED}
