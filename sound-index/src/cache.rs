@@ -1,9 +1,10 @@
 use super::*;
+use std::collections::HashSet;
 use std::io::{Read, Write};
 
 const VERSION: &[u8] = b"GQSI\x02";
 const HEADER: usize = VERSION.len() + 32 + 3 * 4 + 1;
-const DIGEST: usize = 32;
+const DIGEST: usize = 4;
 // UTF-16 takes at most twice the encoded OS string length.
 const MAX_CACHE: usize = HEADER + MAX_SOUNDS * 22 + MAX_TEXT_BYTES * 2 + DIGEST;
 #[derive(Debug, Eq, PartialEq)]
@@ -56,23 +57,20 @@ impl Index {
     fn read_cache(&self, storage: &Path, cancel: &Cancel) -> io::Result<Self> {
         let path = self.cache_path(storage)?;
         let parent = platform::root(storage)?;
-        self.clean_temps(storage, &path)?;
+        // A locked orphan must not hide a valid cache when its drive is away.
+        let _ = self.clean_temps(storage, &path);
         let file = platform::child(&parent, path.file_name().ok_or_else(invalid)?, false)?;
         let meta = file.metadata()?;
         if meta.len() > MAX_CACHE as u64 {
             return Err(invalid());
         }
-        let mut bytes = vec![0; meta.len() as usize];
-        let mut file = file;
-        file.read_exact(&mut bytes)?;
-        if file.read(&mut [0])? != 0 {
-            return Err(invalid());
-        }
-        if bytes.len() < HEADER + DIGEST || bytes.len() > MAX_CACHE {
+        let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+        file.take(meta.len() + 1).read_to_end(&mut bytes)?;
+        if bytes.len() < HEADER + DIGEST || bytes.len() as u64 != meta.len() {
             return Err(invalid());
         }
         let (body, digest) = bytes.split_at(bytes.len() - DIGEST);
-        if &Sha256::digest(body)[..] != digest {
+        if crc32fast::hash(body).to_le_bytes() != digest {
             return Err(invalid());
         }
         let mut data = body;
@@ -97,6 +95,7 @@ impl Index {
             sounds: 0,
         };
         index.entries.reserve_exact(count);
+        let mut parents = HashSet::new();
         for _ in 0..count {
             cancel.check().map_err(|_| io::ErrorKind::Interrupted)?;
             let id = SoundId(take(&mut data, 16)?.try_into().unwrap());
@@ -104,11 +103,19 @@ impl Index {
             let native = take(&mut data, 1)?[0];
             let path = field(&mut data)?;
             let relative = match native {
-                0 => PathBuf::from(std::str::from_utf8(path).map_err(|_| invalid())?),
-                1 => platform::decode(path)?,
+                0 => {
+                    let text = std::str::from_utf8(path).map_err(|_| invalid())?;
+                    let relative = Path::new(text);
+                    validate(relative, &mut parents)?;
+                    relative.to_owned()
+                }
+                1 => {
+                    let relative = platform::decode(path)?;
+                    validate(&relative, &mut HashSet::new())?;
+                    relative
+                }
                 _ => return Err(invalid()),
             };
-            validate(&relative)?;
             let key = std::str::from_utf8(field(&mut data)?).map_err(|_| invalid())?;
             if key.len() > MAX_PATH_BYTES * 12 || categories & !31 != 0 {
                 return Err(invalid());
@@ -207,16 +214,17 @@ impl Index {
                 write_field(&mut data, path.as_bytes());
             } else {
                 data.push(1);
-                write_field(&mut data, platform::encode(&entry.relative).as_ref());
+                write_field(&mut data, platform::encode(&entry.relative));
             }
             write_field(&mut data, entry.key.as_bytes());
         }
-        data.extend_from_slice(&Sha256::digest(&data));
+        data.extend_from_slice(&crc32fast::hash(&data).to_le_bytes());
         data
     }
 }
 
-fn write_field(data: &mut Vec<u8>, field: &[u8]) {
+fn write_field(data: &mut Vec<u8>, field: impl AsRef<[u8]>) {
+    let field = field.as_ref();
     data.extend_from_slice(&u16::try_from(field.len()).unwrap().to_le_bytes());
     data.extend_from_slice(field);
 }
@@ -234,21 +242,30 @@ fn number(input: &mut &[u8]) -> io::Result<usize> {
     Ok(u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize)
 }
 
-fn validate(path: &Path) -> io::Result<()> {
-    if path.as_os_str().len() > MAX_PATH_BYTES || !path.file_name().is_some_and(names::audio) {
+// A pack often has thousands of files under the same prefix. Check each
+// distinct native parent once per load. The set borrows the cache buffer.
+fn validate<'a>(path: &'a Path, parents: &mut HashSet<&'a std::ffi::OsStr>) -> io::Result<()> {
+    let name = path.file_name().ok_or_else(invalid)?;
+    if path.as_os_str().len() > MAX_PATH_BYTES
+        || name.len() > MAX_NAME_BYTES
+        || !names::visible(name)
+        || !names::audio(name)
+    {
         return Err(invalid());
     }
-    let mut parts = path.components().enumerate().peekable();
-    while let Some((depth, part)) = parts.next() {
-        let Component::Normal(name) = part else {
-            return Err(invalid());
-        };
-        if depth > MAX_DEPTH
-            || name.len() > MAX_NAME_BYTES
-            || !names::visible(name)
-            || (parts.peek().is_some() && names::package(name))
-        {
-            return Err(invalid());
+    let parent = path.parent().ok_or_else(invalid)?;
+    if parents.insert(parent.as_os_str()) {
+        for (depth, part) in parent.components().enumerate() {
+            let Component::Normal(name) = part else {
+                return Err(invalid());
+            };
+            if depth >= MAX_DEPTH
+                || name.len() > MAX_NAME_BYTES
+                || !names::visible(name)
+                || names::package(name)
+            {
+                return Err(invalid());
+            }
         }
     }
     Ok(())
@@ -311,7 +328,7 @@ mod tests {
         ] {
             let mut bytes = original[..HEADER].to_vec();
             bytes[at] ^= 255;
-            bytes.extend_from_slice(&Sha256::digest(&bytes));
+            bytes.extend_from_slice(&crc32fast::hash(&bytes).to_le_bytes());
             cases.push(bytes);
         }
         for bytes in cases {

@@ -12,7 +12,9 @@ description = "Bounded, read-only discovery of sounds in a chosen folder"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # Compile each substring search just once per query (MIT OR Unlicense).
 memchr = "2"
-# Stable IDs and cache integrity, independent of Rust's Hash implementation (MIT OR Apache-2.0).
+# Detect accidental cache corruption on load (MIT OR Apache-2.0).
+crc32fast = "1"
+# Stable IDs independent of Rust's Hash implementation (MIT OR Apache-2.0).
 sha2 = "0.10"
 # Exclusive sibling temporary files and atomic replacement on both platforms (MIT OR Apache-2.0).
 tempfile = "3"
