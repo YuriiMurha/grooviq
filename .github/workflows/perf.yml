@@ -460,6 +460,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Key the Rust cache on the root manifest
+        run: echo "RUST_CACHE_ROOT_MANIFEST=${{ hashFiles('Cargo.toml') }}" >> "$GITHUB_ENV"
       - run: rustup toolchain install
         timeout-minutes: 3
       - uses: actions/setup-node@v5
@@ -474,8 +476,10 @@ jobs:
         run: |
           report="$RUNNER_TEMP/limits.txt"
           echo "Source: $GITHUB_SHA, $RUNNER_ARCH, $(sysctl -n hw.ncpu) logical cores, $(rustc --version)" | tee "$report"
-          make --silent bench-song-resources | tee -a "$report"
-          make --silent bench-capacity | tee -a "$report"
+          # Hosted Macs can install rustup outside ~/.cargo/bin.
+          cargo_path=$(command -v cargo)
+          make --silent CARGO="$cargo_path" bench-song-resources | tee -a "$report"
+          make --silent CARGO="$cargo_path" bench-capacity | tee -a "$report"
       - name: Build the release bundle with the hidden QA driver
         run: make qa-driver-build
       - name: Observe readiness with null audio and private homes
