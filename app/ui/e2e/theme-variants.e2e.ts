@@ -52,13 +52,6 @@ function nearestVelocityShadeDistance(primary: number[], slide: number[]) {
 }
 
 async function reloadWithTheme(app: Page, id: string) {
-  // An idle import may not have started when the network goes quiet. Open
-  // the project menu once so a reload cannot interrupt its first preload.
-  const menu = app.getByRole("menu", { name: "Project" });
-  await app.getByRole("button", { name: beat.name, exact: true }).click();
-  await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  await app.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
   await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
   await app.reload();
   await workspaceReady(app);
