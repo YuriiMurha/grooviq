@@ -115,6 +115,10 @@ describe("dense playlist work budgets", () => {
     expect(hit?.edge).toBeNull();
     expect(work.check("miss candidates", clipScanBudget, () => hitClip(clips, 0, 8, view))).toBeNull();
 
+    const occupied = work.check("draw candidates", clipScanBudget, () => hitClip(clips, 0, 8, view, hit?.clip));
+    expect(occupied?.snappedOnly).toBe(true);
+    expect(occupied?.clip.id).toBe(visibleIds[0]);
+
     const rect = marqueeRect({ x: 768, y: 384 }, { x: 0, y: 0 });
     expect(work.check("marquee candidates", clipScanBudget, () => marqueeSelection(clips, rect, view))).toEqual(visibleIds);
 

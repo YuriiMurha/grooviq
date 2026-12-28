@@ -38,5 +38,9 @@ it("projects the timeline extents of all clip kinds", () => {
   expect(hitClip(clips, 50, 30, v)?.clip.id).toBe(12);
   expect(hitClip(clips, 140, 30, v)?.clip.id).toBe(11);
   expect(hitClip(clips, 144, 30, v)).toBeNull();
+  const placement = { trackIndex: 0, startTick: 960 };
+  expect(hitClip(clips, 144, 30, v, placement)).toMatchObject({ clip: { id: 12 }, snappedOnly: true });
+  expect(hitClip(clips, 140, 30, v, placement)).toEqual({ clip: clips[1], edge: "end" });
+  expect(hitClip(clips, 144, 30, v, { trackIndex: 0, startTick: 2880 })).toBeNull();
   expect(hitClip(clips, 800, 30, v)).toBeNull();
 });

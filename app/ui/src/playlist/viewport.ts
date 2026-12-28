@@ -36,15 +36,23 @@ export function extent(clips: readonly RenderClip[], tracks: number, view: Playl
   const end = clips.reduce((max, clip) => Math.max(max, clip.startTick + clip.lengthTicks), cursorTick);
   return { width: Math.max(view.width, Math.min(MAX_SONG_TICKS, end + 16 * barTicks) * view.tickWidth), height: Math.max(view.height, Math.min(256, tracks + 1) * view.rowHeight) };
 }
-export function hitClip(clips: readonly RenderClip[], x: number, y: number, view: PlaylistView): { clip: RenderClip; edge: "start" | "end" | null } | null {
+export function hitClip(
+  clips: readonly RenderClip[], x: number, y: number, view: PlaylistView,
+  placement?: Pick<RenderClip, "trackIndex" | "startTick"> | null,
+): { clip: RenderClip; edge: "start" | "end" | null; snappedOnly?: boolean } | null {
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= view.width || y >= view.height) return null;
+  let occupied: RenderClip | undefined;
   for (let i = clips.length - 1; i >= 0; i--) {
-    const clip = clips[i], left = (clip.startTick - view.scrollTick) * view.tickWidth, top = (clip.trackIndex - view.scrollTrack) * view.rowHeight + 18;
+    const clip = clips[i];
+    // Prefer a direct hit, but remember an occupied snapped start without scanning twice.
+    if (!occupied && placement && clip.trackIndex === placement.trackIndex &&
+        clip.startTick <= placement.startTick && placement.startTick < clip.startTick + clip.lengthTicks) occupied = clip;
+    const left = (clip.startTick - view.scrollTick) * view.tickWidth, top = (clip.trackIndex - view.scrollTrack) * view.rowHeight + 18;
     const width = Math.max(1, clip.lengthTicks * view.tickWidth);
     if (x < left || x >= left + width || y < top || y >= top + 42) continue;
     const before = x - left, after = left + width - x;
     const edge = Math.min(before, after) <= Math.min(6, width / 2) ? before <= after ? "start" : "end" : null;
     return { clip, edge };
   }
-  return null;
+  return occupied ? { clip: occupied, edge: null, snappedOnly: true } : null;
 }
