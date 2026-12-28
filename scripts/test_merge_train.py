@@ -84,7 +84,7 @@ class Repo:
     def batch_runs_complete(self, head):
         return True
 
-    def confirm_mac_skip(self, head, scope, checks):
+    def confirm_mac_skip(self, head, checks):
         return False
 
     def failed_e2e_run(self, head):
@@ -740,7 +740,7 @@ class MergeTrainTests(unittest.TestCase):
                 self.run_tick((10, 20))
             self.assertFalse(self.git.writes or self.repo.merged or self.repo.rejected)
 
-    def test_rebuild_waits_for_both_push_runs_on_the_current_batch(self):
+    def test_rebuild_waits_for_all_push_runs_on_the_current_batch(self):
         from merge_train_agent import ordinary_batch_hold
 
         self.mac_skip(REQUIRED)
@@ -750,7 +750,7 @@ class MergeTrainTests(unittest.TestCase):
         self.repo.batch_runs_complete.assert_called_once_with(ACTIVE)
         self.assertFalse(self.git.writes or self.repo.merged or self.repo.rejected)
         tips = {"main": BASE, "batch": ACTIVE}
-        self.assertIn("CI and RTSan", ordinary_batch_hold(
+        self.assertIn("waiting for this batch's push runs to finish", ordinary_batch_hold(
             {"before": tips, "after": tips, "status": "completed", "stdout": output.splitlines()}))
         self.repo.batch_runs_complete.return_value = True
         self.run_tick((10, 20))
@@ -783,6 +783,7 @@ class MergeTrainTests(unittest.TestCase):
     def test_non_mac_failures_ignore_old_canary_for_batch_and_pr(self):
         for name in (REQUIRED[1], "ui"):
             self.setUp()
+            self.repo.states[BASE] = {**GREEN, REQUIRED[0]: ("skipped", "")}
             self.repo.full_mac_failure = Mock(return_value="old failure")
             self.git.batch([10, 20])
             self.repo.states[ACTIVE] = {**GREEN, name: ("failure", "")}
@@ -821,19 +822,17 @@ class MergeTrainTests(unittest.TestCase):
             self.git.mac_decision.return_value = "skip-mac"
             self.assertIn("Recovered landed prefix", self.run_tick((10, 20)))
 
-    def test_main_health_requires_proof_for_a_mac_skip(self):
+    def test_main_mac_skip_neither_proves_health_nor_blocks_an_exact_full_pass(self):
         self.mac_skip(REQUIRED)
         self.repo.states[BASE] = self.repo.states[ACTIVE]
-        self.assertIsNone(train.main_check_hold(self.repo, self.git, BASE))
-        self.git.mac_decision.assert_called_once_with(BASE, None)
-        del self.repo.states[BASE]["ui"]
-        self.assertIn("unproven", train.main_check_hold(self.repo, self.git, BASE))
-        self.repo.states[BASE]["ui"] = ("success", E2E_RUN)
-        self.repo.states[BASE][REQUIRED[1]] = ("cancelled", E2E_RUN)
-        self.assertIn("unproven", train.main_check_hold(self.repo, self.git, BASE))
-        self.repo.states[BASE][REQUIRED[1]] = ("success", E2E_RUN)
+        self.repo.confirm_mac_skip.return_value = False
         self.git.mac_decision.return_value = "run-mac"
-        self.assertIn("unproven", train.main_check_hold(self.repo, self.git, BASE))
+        self.repo.full_mac_failure = Mock(side_effect=["Mac state of main unverified", None])
+        self.assertEqual(train.check_status(self.repo, BASE, scope="main"), ("", "", False))
+        self.assertIn("Mac state of main unverified", train.main_check_hold(self.repo, self.git, BASE, REQUIRED[0]))
+        self.assertIsNone(train.main_check_hold(self.repo, self.git, BASE, REQUIRED[0]))
+        self.repo.confirm_mac_skip.assert_not_called()
+        self.git.mac_decision.assert_not_called()
 
     def test_any_skipped_required_batch_check_holds_even_with_successful_selector(self):
         for name in REQUIRED:
@@ -1983,15 +1982,22 @@ class GitHubTests(unittest.TestCase):
                    steps=[{"name": name, "conclusion": "success"}
                           for name in ("Run workspace tests", "Run workspace doctests")])
 
-        def check(run_patch, job_patch):
+        def check(run_patch, job_patch, count=1):
             repo.api = Mock(side_effect=[{"workflow_runs": [{**run, **run_patch}]},
-                                         {"total_count": 1, "jobs": [{**job, **job_patch}]}])
+                                         {"total_count": count, "jobs": [{**job, **job_patch}]}])
             return repo.full_mac_failure(git, BASE)
 
         self.assertIsNone(check({}, {}))
         self.assertIsNone(check({"event": "workflow_dispatch"}, {}))
+        self.assertEqual(check({}, {}, count=2), "Mac state of main unverified")
         for run_patch, job_patch in [
             ({"head_sha": sha(90)}, {"head_sha": sha(90)}), ({"event": "pull_request"}, {}),
+            ({"head_sha": "bad", "conclusion": "failure"}, {"head_sha": "bad", "conclusion": "failure"}),
+            ({"id": 0}, {"run_id": 0}), ({"run_attempt": True}, {"run_attempt": True}),
+            ({"head_branch": "other"}, {}), ({"path": ".github/workflows/ci.yml"}, {}),
+            ({"status": "in_progress"}, {}), ({"conclusion": "failure"}, {}),
+            ({}, {"status": "queued"}), ({}, {"run_id": 20}), ({}, {"runner_id": True}),
+            ({"conclusion": "cancelled"}, {"conclusion": "failure"}),
             ({}, {"runner_id": 0}), ({}, {"steps": []}), ({}, {"head_sha": sha(90)}),
             ({}, {"steps": job["steps"][:1]}), ({}, {"steps": [*job["steps"], job["steps"][0]]}),
             ({}, {"steps": [job["steps"][0], {**job["steps"][1], "conclusion": "skipped"}]}),
@@ -2029,7 +2035,7 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(repo.full_mac_failure(layer, BASE), "Mac state of main unverified")
         for bad in (None, {}, {"workflow_runs": []}, {"workflow_runs": [None]}, {"workflow_runs": [run, run]},
                     {"workflow_runs": [{**run, "event": "pull_request"}]}):
-            repo.api = Mock(side_effect=[bad])
+            repo.api = Mock(side_effect=[bad, {"total_count": 1, "jobs": [job]}])
             self.assertEqual(repo.full_mac_failure(git, BASE), "Mac state of main unverified")
         for bad in (None, {}, {"total_count": 0, "jobs": []}, {"total_count": 2, "jobs": [job, job]},
                     {"total_count": 1, "jobs": [{**job, "head_sha": BASE}]},
@@ -2037,23 +2043,28 @@ class GitHubTests(unittest.TestCase):
             repo.api = Mock(side_effect=[page, bad])
             self.assertEqual(repo.full_mac_failure(git, BASE), "Mac state of main unverified")
 
-    def test_replacement_requires_complete_unambiguous_ci_and_rtsan_on_active_sha(self):
+    def test_replacement_waits_for_every_batch_push_and_requires_ci(self):
         repo = GitHub()
-        ci = {**E2E_WORKFLOW, "workflow_id": 419584594, "status": "completed", "conclusion": "success"}
-        rt = {**ci, "id": 777, "workflow_id": 420659651, "path": ".github/workflows/rtsan.yml"}
+        ci = {**E2E_WORKFLOW, "status": "completed", "conclusion": "success"}
+        other = {**ci, "id": 777, "path": ".github/workflows/extra.yml", "conclusion": "cancelled"}
+
         def ready(runs, count=None):
             repo.api = Mock(return_value={"total_count": len(runs) if count is None else count, "workflow_runs": runs})
-            return repo.batch_runs_complete(E2E_BATCH)
-        self.assertTrue(ready([rt, ci]))
-        self.assertFalse(ready([rt, {**ci, "id": rt["id"]}]))
-        self.assertFalse(ready([rt, ci], 3))
-        for rows in ([], [ci], [rt], [ci, ci], [rt, rt], [ci, rt, rt], [ci, None]):
+            complete = repo.batch_runs_complete(E2E_BATCH)
+            repo.api.assert_called_once_with("actions/runs?branch=merge-train%2Fbatch&event=push"
+                                             f"&head_sha={E2E_BATCH}&per_page=100")
+            return complete
+
+        self.assertTrue(ready([ci]))
+        self.assertTrue(ready([other, ci]))
+        self.assertTrue(ready([other, ci, {**other, "id": 778, "path": ".github/workflows/third.yml"}]))
+        self.assertFalse(ready([ci, other], 3))
+        for rows in ([], [other], [ci, ci], [ci, None]):
             self.assertFalse(ready(rows))
         for patch_run in ({"head_sha": BASE}, {"head_branch": "main"}, {"event": "pull_request"},
-                          {"status": "queued"}, {"status": "in_progress"}, {"conclusion": None},
-                          {"path": "other"}, {"workflow_id": 9}):
-            self.assertFalse(ready([{**ci, **patch_run}, rt]))
-            self.assertFalse(ready([ci, {**rt, **patch_run}]))
+                          {"status": "queued"}, {"status": "in_progress"}, {"conclusion": None}):
+            self.assertFalse(ready([{**ci, **patch_run}, other]))
+            self.assertFalse(ready([ci, {**other, **patch_run}]))
         repo.api = Mock(side_effect=OSError("unavailable"))
         self.assertFalse(repo.batch_runs_complete(E2E_BATCH))
 

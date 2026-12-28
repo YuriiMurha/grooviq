@@ -447,6 +447,10 @@ class AgentTests(unittest.TestCase):
         end = "No eligible PRs in the merge train."
         record = dict(status="completed", before=tips, after=tips, stdout=[held, end], stderr=[])
         self.assertEqual(agent_module.ordinary_batch_hold(record), held)
+        no_head = "Held #13: no approved head."
+        for lines in ([no_head, held, end], [held, no_head, end]):
+            self.assertEqual(agent_module.ordinary_batch_hold({**record, "stdout": lines}), held)
+        self.assertIsNone(agent_module.ordinary_batch_hold({**record, "stdout": [no_head, end]}))
         for change in (dict(stderr=["noise"]), dict(before=None), dict(after={"main": NEXT, "batch": None}),
                        dict(after={"main": HEAD, "batch": TESTED}), dict(stdout=[held, "noise", end]),
                        dict(stdout=[held, f"Pushed batch {TESTED} (#12).", end]), dict(stdout=[held])):

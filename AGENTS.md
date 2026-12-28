@@ -54,7 +54,8 @@ Read the code; it is the documentation. `make help` lists the supported commands
 - Enrol a PR with the `merge-train` label after cross-family approval, once `e2e` and the other
   three required checks (`rust (macos-latest)`, `rust (windows-latest)`, `ui`) pass on its head.
   On PRs, a required check skipped by the successful path selector counts as passed.
-  On batch and main pushes, only Mac Rust can skip, with independent train verification.
+  On batch and main pushes, only Mac Rust can skip. The train independently verifies batch skips.
+  A skip on main never proves Mac health.
   Send Quality the full approved head SHA.
 - Only Quality's merge train merges to main. Never merge, use `--admin`, arm GitHub auto-merge,
   or update an enrolled branch yourself.

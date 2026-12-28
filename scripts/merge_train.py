@@ -169,18 +169,14 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
             raise RuntimeError(f"Unexpected required check state for {name} on {head}: {state}")
     # A failed peer is actionable independently of the Mac skip. Never allow
     # a missing selector or disputed skip to turn that failure into a retry.
-    if mac_skipped and not (failures or pending) and (scope == "main" or not cancelled):
+    if scope == "batch" and mac_skipped and not (failures or pending or cancelled):
         decision = "CI evidence missing or inconsistent"
-        if (selected and git is not None and (scope == "main" or batch_base)
+        if (selected and git is not None and batch_base
                 and all(checks.get(name, (None,))[0] == "success" for name in (RUST[1], "ui"))
-                and repo.confirm_mac_skip(head, scope, checks)):
+                and repo.confirm_mac_skip(head, checks)):
             decision = git.mac_decision(head, batch_base)
         if decision != "skip-mac":
-            reason = f"unproven Mac skip: {decision[:300]}"
-            if scope == "main":
-                failures.append(reason)
-            else:
-                cancelled.append(reason)
+            cancelled.append(f"unproven Mac skip: {decision[:300]}")
     return ", ".join(failures), ", ".join(cancelled), pending
 
 
@@ -198,7 +194,7 @@ def reject(repo, number, head, reason):
 
 def main_check_hold(repo, git, base, failed_checks=""):
     checks = repo.checks(base)
-    failures, _, pending = check_status(repo, base, scope="main", git=git, checks=checks)
+    failures, _, pending = check_status(repo, base, scope="main", checks=checks)
     if failures:
         return f"main is red ({failures})"
     if pending:
@@ -581,7 +577,7 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                     batch.mac_required = True
                     head = git.commit(git.tree(active), git.parent(active), batch.message())
                     if not repo.batch_runs_complete(active):
-                        print(batch_hold(active, "unproven Mac skip: waiting for completed CI and RTSan push runs"))
+                        print(batch_hold(active, "unproven Mac skip: waiting for this batch's push runs to finish"))
                         return
                     if git.refs() != (base, active):
                         raise RuntimeError("Train refs moved before the required Mac rebuild")
@@ -722,33 +718,28 @@ class GitHub:
         return unknown
 
     def batch_runs_complete(self, sha):
-        # Both workflows cancel earlier work on a push to the same batch ref.
-        expected = {".github/workflows/ci.yml": 419584594, ".github/workflows/rtsan.yml": 420659651}
+        # The workflows triggered by a push depend on the batch revision.
         query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 100})
         try:
             page = self.api(f"actions/runs?{query}")
             runs = page["workflow_runs"]
-            if (page["total_count"] != len(runs) or len(runs) != len(expected)
-                    or len({run["id"] for run in runs}) != len(expected)):
+            if page["total_count"] != len(runs) or len({run["id"] for run in runs}) != len(runs):
                 return False
-            for run in runs:
-                if (run["head_sha"] != sha or run["head_branch"] != BATCH_BRANCH or run["event"] != "push"
-                        or run["status"] != "completed" or not run["conclusion"]
-                        or expected.pop(run["path"]) != run["workflow_id"]):
-                    return False
-            return not expected
+            if any(run["head_sha"] != sha or run["head_branch"] != BATCH_BRANCH or run["event"] != "push"
+                   or run["status"] != "completed" or not run["conclusion"] for run in runs):
+                return False
+            return any(run["path"] == ".github/workflows/ci.yml" for run in runs)
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
             return False
 
-    def confirm_mac_skip(self, sha, scope, checks):
+    def confirm_mac_skip(self, sha, checks):
         # A same-name GitHub Actions check from another workflow is not evidence.
-        branch = BATCH_BRANCH if scope == "batch" else "main"
-        query = urlencode({"branch": branch, "event": "push", "head_sha": sha, "per_page": 1})
+        query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 1})
         page = self.api(f"actions/workflows/ci.yml/runs?{query}")
         if page["total_count"] != 1 or len(page["workflow_runs"]) != 1:
             return False
         run = page["workflow_runs"][0]
-        if (run.get("head_sha") != sha or run.get("head_branch") != branch
+        if (run.get("head_sha") != sha or run.get("head_branch") != BATCH_BRANCH
                 or run.get("event") != "push" or run.get("path") != ".github/workflows/ci.yml"):
             return False
         run_id, suite, attempt = run["id"], run["check_suite_id"], run["run_attempt"]
