@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
-import { TempoCommit } from "./tempoCommit";
-import { registerProjectDraft } from "../project/pending";
-import { isProjectReplacing, onProjectReplaced } from "../project/replacement";
+import { TempoCommit, type TempoCommands } from "./tempoCommit";
+import { useKeyAdjustment } from "../project/keyAdjustment";
+import { registerGestureCancellation, registerProjectDraft } from "../project/pending";
+import { isProjectReplacing, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { BPM_MAX, BPM_MIN } from "../api/project";
 
 /** Pixels of dragging for one BPM; a wheel notch is about this many `deltaY` units. */
@@ -14,15 +15,19 @@ const clamp = (n: number) => Math.min(BPM_MAX, Math.max(BPM_MIN, n));
 interface Props {
   bpm: number;
   /** Called with a new tempo (clamped, two decimals) when it differs from `bpm`. */
-  onCommit: (bpm: number) => Promise<boolean>;
+  onCommit: TempoCommands["commit"];
+  onPreview?: TempoCommands["live"];
 }
 
 /** The tempo: type it (Enter or leaving the field sets it, and Enter leaves it; Escape gives up),
  * scroll over it, drag it up or down, or use the arrow keys. Shift makes the steps 0.1. */
-export function BpmField({ bpm, onCommit }: Props) {
+export function BpmField({ bpm, onCommit, onPreview }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   // What the tempo is meant to be right now: `bpm` lags a round trip behind drags and scrolls.
-  const tempo = useRef(new TempoCommit(bpm));
+  const [shown, show] = useState<number | null>(null);
+  const [tempo] = useState(() => new TempoCommit(bpm, show));
+  const keys = useKeyAdjustment();
+  const commands = { commit: onCommit, live: onPreview ?? (async () => true) };
   const draftRef = useRef<string | null>(null);
   const updateDraft = (value: string | null) => { draftRef.current = value; setDraft(value); };
   const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
@@ -30,11 +35,12 @@ export function BpmField({ bpm, onCommit }: Props) {
   // Set when the field is left on purpose without keeping what was typed (Escape, a drag).
   const discard = useRef(false);
 
-  useEffect(() => { tempo.current.observe(bpm); }, [bpm]);
+  useLayoutEffect(() => { tempo.observe(bpm); }, [tempo, bpm]);
 
   const send = (value: number) => {
     if (isProjectReplacing()) return;
-    void tempo.current.send(round2(clamp(value)), onCommit);
+    void tempo.finish();
+    void tempo.send(round2(clamp(value)), onCommit, onPreview);
   };
 
   const commitText = (text: string) => {
@@ -53,12 +59,38 @@ export function BpmField({ bpm, onCommit }: Props) {
     const value = Number(text.replace(",", "."));
     return Number.isFinite(value) && round2(clamp(value)) !== bpm;
   }));
+  useEffect(() => {
+    const cancel = () => {
+      keys.cancel();
+      tempo.cancel();
+      drag.current = null;
+      wheel.current = 0;
+    };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && (tempo.moving || drag.current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      }
+    };
+    const off = registerGestureCancellation(cancel);
+    const stop = onProjectReplacing(cancel);
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", cancel);
+      off();
+      stop();
+      cancel();
+    };
+  }, [keys, tempo]);
   useEffect(() => onProjectReplaced(() => {
-    tempo.current.reset(bpm);
+    tempo.reset(bpm);
     updateDraft(null);
     drag.current = null;
     wheel.current = 0;
-  }), [bpm]);
+  }), [bpm, tempo]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const step = e.shiftKey ? 0.1 : 1;
@@ -74,21 +106,34 @@ export function BpmField({ bpm, onCommit }: Props) {
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       updateDraft(null);
-      send(tempo.current.target + (e.key === "ArrowUp" ? step : -step));
+      if (isProjectReplacing() || drag.current) return;
+      if (!e.repeat) void tempo.finish();
+      const next = round2(clamp(tempo.target + (e.key === "ArrowUp" ? step : -step)));
+      if (next === tempo.target) return;
+      keys.input(e.key, e.repeat, next, () => ({
+        alive: () => tempo.moving,
+        input: (value) => { tempo.preview(value, commands); return true; },
+        commit: () => void tempo.finish(),
+        cancel: () => tempo.cancel(),
+      }));
     }
   };
 
   const onWheel = (e: WheelEvent<HTMLInputElement>) => {
+    if (isProjectReplacing() || drag.current) return;
     wheel.current += e.deltaY;
     const notches = Math.trunc(wheel.current / WHEEL_UNITS);
     if (notches === 0) return;
     wheel.current -= notches * WHEEL_UNITS;
     // Scrolling up raises the tempo.
-    send(tempo.current.target - notches * (e.shiftKey ? 0.1 : 1));
+    updateDraft(null);
+    tempo.preview(round2(clamp(tempo.target - notches * (e.shiftKey ? 0.1 : 1))), commands, true);
   };
 
   const onPointerDown = (e: PointerEvent<HTMLInputElement>) => {
-    drag.current = { y: e.clientY, start: tempo.current.target, moved: false };
+    if (e.button !== 0 || isProjectReplacing()) return;
+    void tempo.finish();
+    drag.current = { y: e.clientY, start: tempo.target, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -108,10 +153,14 @@ export function BpmField({ bpm, onCommit }: Props) {
       e.currentTarget.blur();
     }
     const unit = e.shiftKey ? 0.1 : 1;
-    send(d.start + Math.round(dy / DRAG_PX) * unit);
+    tempo.preview(round2(clamp(d.start + Math.round(dy / DRAG_PX) * unit)), commands);
   };
-  const endDrag = () => {
+  const endDrag = (cancel: boolean) => {
+    const d = drag.current;
     drag.current = null;
+    if (!d?.moved) return;
+    if (cancel) tempo.cancel();
+    else void tempo.finish();
   };
 
   return (
@@ -121,19 +170,21 @@ export function BpmField({ bpm, onCommit }: Props) {
       inputMode="decimal"
       aria-label="BPM"
       data-hint={`The tempo in beats per minute, ${BPM_MIN} to ${BPM_MAX}. Type it, scroll over it, or drag it up and down. Hold Shift for fine steps.`}
-      value={draft ?? bpm.toFixed(2)}
+      value={draft ?? (shown ?? bpm).toFixed(2)}
       onFocus={(e) => e.currentTarget.select()}
-      onChange={(e) => updateDraft(e.target.value)}
+      onChange={(e) => { void tempo.finish(); updateDraft(e.target.value); }}
       onBlur={(e) => {
         if (discard.current) discard.current = false;
         else if (draft !== null) commitText(e.currentTarget.value);
       }}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => keys.release(e.key)}
       onWheel={onWheel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerUp={() => endDrag(false)}
+      onPointerCancel={() => endDrag(true)}
+      onLostPointerCapture={() => endDrag(true)}
     />
   );
 }

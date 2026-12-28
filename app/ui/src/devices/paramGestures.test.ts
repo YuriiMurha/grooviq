@@ -5,6 +5,8 @@ import { ParamGestures, type GestureSink } from "./paramGestures";
 function harness(stored: Record<string, number>, suspended: () => boolean = () => false) {
   const log: string[] = [];
   const edits: { id: string; v: number; resolve: (ok: boolean) => void }[] = [];
+  const groups: { param: string; value: number }[][] = [];
+  const replies: ((ok: boolean) => void)[] = [];
   let shown: Record<string, number> = {};
   const sink: GestureSink = {
     stored: (id) => stored[id],
@@ -23,17 +25,25 @@ function harness(stored: Record<string, number>, suspended: () => boolean = () =
           },
         });
       }),
+    editGroup: (values) => new Promise<boolean>((resolve) => {
+      groups.push(values);
+      replies.push((ok) => {
+        if (ok) for (const { param, value } of values) stored[param] = value;
+        resolve(ok);
+      });
+    }),
     shown: (m) => {
       shown = { ...m };
     },
   };
   const g = new ParamGestures(sink, suspended);
   const settle = async (ok = true) => {
+    for (const reply of replies.splice(0)) reply(ok);
     for (const e of edits.splice(0)) e.resolve(ok);
     await Promise.resolve();
     await Promise.resolve();
   };
-  return { g, log, shown: () => shown, settle, stored };
+  return { g, log, groups, shown: () => shown, settle, stored };
 }
 
 describe("parameter gestures", () => {
@@ -208,21 +218,83 @@ describe("gesture groups (one pointer drag over several parameters)", () => {
     ]);
   });
 
-  it("a_group_commits_each_member_once_and_cancels_together", async () => {
-    const { g, log, settle } = harness({ cutoff: 650, res: 0.05 });
+  it("a group commits all changed members in one edit and cancels together", async () => {
+    const { g, log, settle, groups, stored } = harness({ cutoff: 650, res: 0.05 });
     const drag = g.group();
+    drag.input("cutoff", 800);
     drag.input("cutoff", 900);
     drag.input("res", 0.3);
     drag.commit();
     drag.commit();
     drag.cancel();
-    expect(log.filter((l) => l.startsWith("edit"))).toEqual(["edit cutoff 900", "edit res 0.3"]);
+    expect(groups).toEqual([[{ param: "cutoff", value: 900 }, { param: "res", value: 0.3 }]]);
+    expect(log.filter((l) => l.startsWith("edit"))).toEqual([]);
     await settle();
+    expect(stored).toEqual({ cutoff: 900, res: 0.3 });
     const other = g.group();
     other.input("cutoff", 1000);
     other.cancel();
     expect(other.alive()).toBe(false);
     expect(log.slice(-2)).toEqual(["drop cutoff", "restore cutoff 900"]);
+  });
+
+  it("a refused group restores both previews without overwriting a newer drag", async () => {
+    const { g, log, settle, groups, shown } = harness({ decay: 4500, sustain: 0.12 });
+    const change = () => {
+      const drag = g.group();
+      drag.input("decay", 3000);
+      drag.input("sustain", 0.5);
+      drag.commit();
+    };
+    change();
+    await settle(false);
+    expect(groups).toHaveLength(1);
+    expect(log.slice(-2)).toEqual(["restore decay 4500", "restore sustain 0.12"]);
+    expect(shown()).toEqual({});
+    change();
+    const next = g.begin("decay");
+    next.input(2000);
+    await settle(false);
+    expect(log.slice(-2)).toEqual(["live decay 2000", "restore sustain 0.12"]);
+    expect(shown()).toEqual({ decay: 2000 });
+    next.cancel();
+    expect(log.at(-1)).toBe("restore decay 4500");
+  });
+
+  it("a following one-shot refusal cannot strand part of a refused group in the engine", async () => {
+    const { g, log, settle, shown } = harness({ cutoff: 650, res: 0.05 });
+    const drag = g.group();
+    drag.input("cutoff", 900);
+    drag.input("res", 0.3);
+    drag.commit();
+    g.set("cutoff", 1200);
+    await settle(false);
+    expect(log.filter((line) => line.startsWith("restore")).sort()).toEqual(["restore cutoff 650", "restore res 0.05"]);
+    expect(shown()).toEqual({});
+  });
+
+  it("replacing a project drops both sides of an outstanding group", async () => {
+    const { g, log, settle } = harness({ decay: 4500, sustain: 0.12 });
+    const drag = g.group();
+    drag.input("decay", 3000);
+    drag.input("sustain", 0.5);
+    drag.commit();
+    g.abandon();
+    await settle(false);
+    expect(log.some((line) => line.startsWith("restore"))).toBe(false);
+  });
+
+  it("a group ending at its starting point restores previews and adds no history", () => {
+    const { g, log, groups, shown } = harness({ decay: 4500, sustain: 0.12 });
+    const drag = g.group();
+    drag.input("decay", 3000);
+    drag.input("sustain", 0.5);
+    drag.input("decay", 4500);
+    drag.input("sustain", 0.12);
+    drag.commit();
+    expect(groups).toEqual([]);
+    expect(log.filter((line) => line.startsWith("restore"))).toEqual(["restore decay 4500", "restore sustain 0.12"]);
+    expect(shown()).toEqual({});
   });
 
   it("a_closed_owner_hands_out_dead_groups", () => {

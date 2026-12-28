@@ -1,3 +1,4 @@
+import { useKeyAdjustment } from "../../project/keyAdjustment";
 import { useRef, type CSSProperties, type KeyboardEvent } from "react";
 import { useVerticalDrag, type ParamControl } from "./gesture";
 import { keyValue, toNorm, type ParamRange } from "./paramDrag";
@@ -47,12 +48,13 @@ export interface KnobProps {
 }
 
 /** A device control: drag vertically (Shift fine), wheel, arrow keys, Home/End, double-click for
- * the default. Drags and wheel turns are gestures of the editor's owner; keys and the
- * double-click are one-shot changes. */
+ * the default. Drags, wheel turns and held keys are gestures of the editor's owner.
+ * Double-click is a one-shot change. */
 export function Knob({ id, param, value, label, name, format, does, variant = "knob", row, size, control, disabled = false, onContextAction }: KnobProps) {
   const el = useRef<HTMLDivElement>(null);
   const { dragging, pointer } = useVerticalDrag(param, value, control, el, disabled);
 
+  const keys = useKeyAdjustment();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!disabled && onContextAction && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
       e.preventDefault();
@@ -63,10 +65,11 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       }
       return;
     }
-    const next = keyValue(param, value, e.key, e.shiftKey);
+    const current = keys.current(e.key, value);
+    const next = keyValue(param, current, e.key, e.shiftKey);
     if (next === null) return;
     e.preventDefault();
-    if (!disabled && next !== value) control.set(next);
+    if (!disabled && next !== current) keys.input(e.key, e.repeat, next, () => control.begin());
   };
 
   const text = format(value);
@@ -93,6 +96,8 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       data-hint={`${does} ${GESTURES}`}
       style={size ? ({ "--ks": `${size}px` } as CSSProperties) : undefined}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => keys.release(e.key)}
+      onBlur={keys.cancel}
       onContextMenu={!disabled && onContextAction ? (event => {
         event.preventDefault();
         event.stopPropagation();

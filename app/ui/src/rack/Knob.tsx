@@ -1,3 +1,4 @@
+import { useKeyAdjustment } from "../project/keyAdjustment";
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 /** Pixels of vertical drag for the knob's whole range. */
@@ -37,21 +38,34 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     return v !== value ? onCommit(v) : null;
   };
 
+  const keys = useKeyAdjustment();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") { keys.cancel(); return; }
+    const current = keys.current(e.key, value);
     const moves: Record<string, number> = {
-      ArrowUp: value + step,
-      ArrowRight: value + step,
-      ArrowDown: value - step,
-      ArrowLeft: value - step,
-      PageUp: value + step * 4,
-      PageDown: value - step * 4,
+      ArrowUp: current + step,
+      ArrowRight: current + step,
+      ArrowDown: current - step,
+      ArrowLeft: current - step,
+      PageUp: current + step * 4,
+      PageDown: current - step * 4,
       Home: min,
       End: max,
     };
     const next = moves[e.key];
     if (next === undefined) return;
     e.preventDefault();
-    void commit(next);
+    if (clamp(next) === current) return;
+    keys.input(e.key, e.repeat, clamp(next), () => ({
+      alive: () => true,
+      input: (v) => { setDragged(v); return true; },
+      commit: (v) => {
+        const sent = commit(v);
+        if (sent) void sent.finally(() => setDragged((shown) => shown === v ? null : shown));
+        else setDragged(null);
+      },
+      cancel: () => setDragged(null),
+    }));
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -93,6 +107,8 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
       data-hint={hint}
       style={{ "--v": String(fraction) } as CSSProperties}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => keys.release(e.key)}
+      onBlur={keys.cancel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
