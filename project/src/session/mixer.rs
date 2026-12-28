@@ -29,7 +29,7 @@ impl Session {
                 .filter(|c| !before.contains(&c.id.0))
                 .collect()
         };
-        crate::compile::prepare_samplers(candidate, &mut add, Some(&self.media_budget))
+        crate::compile::prepare_samplers(candidate, &mut add, Some(&self.media_budget), None)
             .map_err(mixer_error)?;
         {
             let mut controller = lock(&self.controller);

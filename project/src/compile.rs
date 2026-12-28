@@ -31,8 +31,8 @@ pub fn sampler_values(channel: &Channel) -> Vec<f32> {
                 (trim.end as f64 / frames) as f32,
             )
         });
-        params[3] = start;
-        params[4] = end;
+        params[sampler::START] = start;
+        params[sampler::END] = end;
     }
     params
 }
@@ -115,9 +115,18 @@ pub(crate) fn engine_state_with_budget(
     samples: &HashMap<u32, Arc<SampleBuf>>,
     budget: Option<&MediaBudget>,
 ) -> Result<EngineState, MixerError> {
+    build_state(project, samples, budget, None)
+}
+
+pub(crate) fn build_state(
+    project: &Project,
+    samples: &HashMap<u32, Arc<SampleBuf>>,
+    budget: Option<&MediaBudget>,
+    failed: Option<&mut Vec<u32>>,
+) -> Result<EngineState, MixerError> {
     let mix = crate::mixer_compile::compile_mix(project)?;
     let mut channels = channel_setups(project, samples);
-    prepare_samplers(project, &mut channels, budget)?;
+    prepare_samplers(project, &mut channels, budget, failed)?;
 
     let pattern = project
         .patterns
@@ -150,7 +159,7 @@ pub fn compile_channels(
 ) -> Result<Vec<ChannelSetup>, MixerError> {
     crate::mixer::require_runtime_support(project)?;
     let mut channels = channel_setups(project, samples);
-    prepare_samplers(project, &mut channels, None)?;
+    prepare_samplers(project, &mut channels, None, None)?;
     Ok(channels)
 }
 
@@ -160,6 +169,7 @@ pub(crate) fn prepare_samplers(
     project: &Project,
     channels: &mut [ChannelSetup],
     budget: Option<&MediaBudget>,
+    mut failed: Option<&mut Vec<u32>>,
 ) -> Result<(), MixerError> {
     if project.channels.iter().all(|c| c.sampler_edit.is_none()) {
         return Ok(());
@@ -187,10 +197,19 @@ pub(crate) fn prepare_samplers(
         let Some(edit) = row.recipe() else {
             continue;
         };
-        let pcm = sample
-            .as_ref()
-            .ok_or_else(|| MixerError::Graph(format!("Sampler {id} needs its original audio")))?;
-        let bank = prepare_bank(edit, pcm, budget)?;
+        let bank = match sample.as_ref() {
+            Some(pcm) => prepare_bank(edit, pcm, budget)?,
+            None => None,
+        };
+        let Some(bank) = bank else {
+            // Only project open can retain an unplayable recipe as silent text.
+            let Some(rejected) = failed.as_deref_mut() else {
+                return Err(MixerError::Graph(format!("Could not prepare sampler {id}")));
+            };
+            rejected.push(id);
+            *sample = None;
+            continue;
+        };
         channel.instrument = Instrument::EditedSampler {
             sample: sample.take(),
             bank,
@@ -204,20 +223,21 @@ pub(crate) fn prepare_bank(
     edit: &crate::sampler_edit::SamplerEdit,
     pcm: &Arc<SampleBuf>,
     budget: &MediaBudget,
-) -> Result<Arc<sampler::RegionBank>, MixerError> {
+) -> Result<Option<Arc<sampler::RegionBank>>, MixerError> {
     let budget_error =
         |e: grooviq_engine::media_budget::MediaLimit| MixerError::Graph(e.to_string());
     budget.sample(pcm).map_err(budget_error)?;
     let reservation = budget.reserve(edit.buffer_bytes()).map_err(budget_error)?;
-    let bank = crate::sampler_edit::compile_edit(edit, pcm.clone())
-        .map_err(|_| MixerError::Graph("Could not prepare sampler edit".into()))?;
+    let Ok(bank) = crate::sampler_edit::compile_edit(edit, pcm.clone()) else {
+        return Ok(None);
+    };
     if !Arc::ptr_eq(bank.audio(), pcm) {
         let bytes = (bank.audio().l.capacity() + bank.audio().r.capacity()) * size_of::<f32>();
         reservation
             .bind(1, bank.audio(), bytes)
             .map_err(budget_error)?;
     }
-    Ok(Arc::new(bank))
+    Ok(Some(Arc::new(bank)))
 }
 
 /// Base channel settings, before sampler audio preparation.
@@ -244,8 +264,8 @@ pub(crate) fn channel_setups(
                     let mut params = sampler_values(c);
                     if c.sampler_edit.is_some() {
                         // Only the bank supplies trim in the engine, including on relink.
-                        params[3] = 0.;
-                        params[4] = 1.;
+                        params[sampler::START] = 0.;
+                        params[sampler::END] = 1.;
                     }
                     ChannelSetup::sampler(id, samples.get(&c.id).cloned(), params, mix)
                 }
