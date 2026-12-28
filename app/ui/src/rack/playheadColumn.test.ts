@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GridLayout } from "./gridModel";
-import { columnHasHit, createRepaint, flashAt } from "./playheadColumn";
+import { createRepaint, flashAt, hitOnset, silentRows, type PlayedRows } from "./playheadColumn";
 
 describe("flashAt", () => {
   it("is nearly white on the hit and settles before the next step", () => {
@@ -22,11 +22,37 @@ describe("flashAt", () => {
   });
 });
 
-describe("columnHasHit", () => {
-  it("finds a lit step, even a silent one, but not in a roll row or past a row's end", () => {
-    const cells = [[null, 0.5], [null, null, 0], [1, 1, 1, 1]];
-    const roll = [null, null, new Float32Array(7)];
-    expect([0, 1, 2, 3].map((step) => columnHasHit(cells, roll, step))).toEqual([false, true, true, false]);
+describe("silentRows", () => {
+  const row = (mute: boolean, solo: boolean) => ({ mute, solo });
+
+  it("follows the engine: a solo silences the other channels, even while it is muted itself", () => {
+    expect(silentRows([row(false, false), row(true, false)])).toEqual([false, true]);
+    expect(silentRows([row(false, false), row(false, true), row(false, true)])).toEqual([true, false, false]);
+    expect(silentRows([row(false, false), row(true, true)])).toEqual([true, true]);
+  });
+});
+
+describe("hitOnset", () => {
+  const scene: PlayedRows = { cells: [[1, 1, 1, 1]], roll: [null], silent: [false], swing: 0, song: false };
+  const onsets = (change: Partial<PlayedRows>) => [0, 1, 2, 3].map((step) => hitOnset({ ...scene, ...change }, step));
+
+  it("finds a lit step, even at velocity 0, but not in a roll row, a silent row or past a row's end", () => {
+    const cells = [[null, 0.5], [null, null, 0], [1, 1, 1, 1], [1, 1, 1, 1]];
+    const roll = [null, null, new Float32Array(7), null];
+    expect(onsets({ cells, roll, silent: [false, false, false, true] })).toEqual([null, 0, 0, null]);
+  });
+
+  it("starts every second step as late as the engine's swing plays it", () => {
+    expect(onsets({ swing: 0.5 })).toEqual([0, 60, 0, 60]);
+    // The nearest whole tick: 80.4 and 81.6.
+    expect(onsets({ swing: 0.67 })).toEqual([0, 80, 0, 80]);
+    expect(onsets({ swing: 0.68 })).toEqual([0, 82, 0, 82]);
+    expect(onsets({ swing: 1.5 })).toEqual([0, 120, 0, 120]);
+    for (const swing of [-1, NaN, Infinity]) expect(onsets({ swing }), `swing ${swing}`).toEqual([0, 0, 0, 0]);
+  });
+
+  it("finds nothing in Song mode, which does not play the pattern on screen", () => {
+    expect(onsets({ song: true })).toEqual([null, null, null, null]);
   });
 });
 

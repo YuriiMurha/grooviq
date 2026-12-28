@@ -1,12 +1,12 @@
-import { flashAt } from "./playheadColumn";
+import { TICKS_PER_STEP, flashAt } from "./playheadColumn";
 
 /** The playhead as the grid reads it, every frame while the transport plays. */
 interface PlayheadSource {
-  /** What is heard now, in steps from the pattern's start (2.5: halfway through the third step),
-   * or `null` while stopped. */
+  /** What is heard now, in ticks from the pattern's start, or `null` while stopped. Negative until
+   * the start of playback is heard: the column waits on the first step. */
   read: () => number | null;
-  /** Whether this step's column has a hit to flash. */
-  hit: (step: number) => boolean;
+  /** How many ticks into this step its hits sound, or `null` when nothing in its column flashes. */
+  onset: (step: number) => number | null;
   /** Whether the person asked for reduced motion. */
   still: () => boolean;
 }
@@ -34,8 +34,9 @@ export function createGridWake(
     let flash = 0;
     if (position !== null) {
       schedule();
-      step = Math.floor(position);
-      if (playhead.hit(step)) flash = flashAt(position - step, playhead.still());
+      step = Math.max(0, Math.floor(position / TICKS_PER_STEP));
+      const since = position - step * TICKS_PER_STEP - (playhead.onset(step) ?? Infinity);
+      if (since >= 0) flash = flashAt(since / TICKS_PER_STEP, playhead.still());
     }
     if ((dirty || step !== shownStep || flash !== shownFlash) && draw(step, flash, dirty)) {
       dirty = false;

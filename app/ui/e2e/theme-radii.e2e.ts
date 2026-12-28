@@ -115,17 +115,19 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       expect.soft(colourDistance(shadowCorner, await token(app, "--ink-1b")), "offset second ink reaches its corner").toBeLessThan(8);
       await offset.evaluate((style) => { style.parentNode?.removeChild(style); });
 
-      // The playhead's band behind step 2: its top edge, its corner, and the same edge off the column.
-      const band = [{ x, y: 0 }, { x: x - 17, y: 0 }, { x: x + 68, y: 0 }];
-      const bandCorner = async () => {
-        const [edge, corner, clear] = await pixelsAt(app, rack, band);
-        return { painted: colourDistance(edge, clear), cut: colourDistance(edge, corner) };
+      // The playhead's band behind step 2: its top and bottom edges with a corner of each, and the
+      // top edge off the column.
+      const band = [{ x, y: 0 }, { x: x - 17, y: 0 }, { x, y: 69 }, { x: x - 17, y: 69 }, { x: x + 68, y: 0 }];
+      const bandCorners = async () => {
+        const [top, topCorner, bottom, bottomCorner, clear] = await pixelsAt(app, rack, band);
+        const cuts = [colourDistance(top, topCorner), colourDistance(bottom, bottomCorner)];
+        return { painted: colourDistance(top, clear), least: Math.min(...cuts), most: Math.max(...cuts) };
       };
       await mock.eval("(m) => { m.hold(250); m.state.transport.playing = true; }");
-      await expect.poll(async () => (await bandCorner()).painted, { message: "the playhead's band is painted" }).toBeGreaterThan(20);
-      expect.soft((await bandCorner()).cut, "Industrial playhead band reaches its corner").toBeLessThan(8);
+      await expect.poll(async () => (await bandCorners()).painted, { message: "the playhead's band is painted" }).toBeGreaterThan(20);
+      expect.soft((await bandCorners()).most, "Industrial playhead band reaches its corners").toBeLessThan(8);
       await setTheme(app, "riso");
-      await expect.poll(async () => (await bandCorner()).cut, { message: "Riso playhead band corner is rounded" }).toBeGreaterThan(20);
+      await expect.poll(async () => (await bandCorners()).least, { message: "Riso playhead band corners are rounded" }).toBeGreaterThan(20);
       await mock.eval("(m) => { m.state.transport.playing = false; }");
 
       await expect.poll(pixels).toEqual(before);

@@ -1,5 +1,5 @@
 import { RING_GAP, RING_WIDTH } from "./glRenderer";
-import { EDGE, FLAG_BAR, FLAG_BEAT_B, FLAG_FOCUS, STRIDE, fillHeight, type GridLayout } from "./gridModel";
+import { EDGE, FLAG_BAR, FLAG_BEAT_B, FLAG_FOCUS, FLAG_SILENT, STRIDE, fillHeight, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette, Rgba } from "./palette";
 import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 
@@ -110,7 +110,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
             const fill = fillHeight(h, velocity);
             ctx.fillStyle = css(ink);
             ctx.fillRect(x, y + h - fill, w, fill);
-            if (inBand) {
+            if (inBand && !(flags & FLAG_SILENT)) {
               lighten(ctx, flash * TOP_SHARE, x, y, w, h - fill);
               lighten(ctx, flash, x, y + h - fill, w, fill);
             }

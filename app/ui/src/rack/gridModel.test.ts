@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FLAG_BEAT_B,
   FLAG_FOCUS,
+  FLAG_SILENT,
   STRIDE,
   backingScale,
   buildInstances,
@@ -108,6 +109,14 @@ describe("buildInstances", () => {
     // Without focus, no cell is marked.
     const plain = buildInstances(layout, cells, [0, 1], null);
     for (let i = 0; i < 16; i++) expect(record(plain, i).flags & FLAG_FOCUS).toBe(0);
+  });
+
+  it("marks_the_steps_of_a_channel_that_is_not_heard", () => {
+    const cells = [[1, null, 1, 1], [1, null, 1, 1]];
+    const data = buildInstances(LAYOUT, cells, [0, 1], { row: 0, step: 0 }, [], [true, false]);
+    const silent = Array.from({ length: 8 }, (_, i) => (record(data, i).flags & FLAG_SILENT) !== 0);
+    expect(silent).toEqual([true, true, true, true, false, false, false, false]);
+    expect(record(data, 0).flags & FLAG_FOCUS, "beside the other flags").toBe(FLAG_FOCUS);
   });
 
   it("the_largest_grid_reads_each_cell_once", () => {

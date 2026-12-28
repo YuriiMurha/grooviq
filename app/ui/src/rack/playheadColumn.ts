@@ -4,6 +4,9 @@ import { EDGE, type GridLayout } from "./gridModel";
 // on each hit. It is all white mixed in, so no theme colour can clash with it. Both renderers
 // take their numbers from here.
 
+/** A step is a sixteenth: 240 ticks. */
+export const TICKS_PER_STEP = 240;
+
 /** The band: white at this opacity. */
 export const BAND_ALPHA = 0.1;
 /** How much white an empty step takes, and a roll row's well inside the band. */
@@ -20,20 +23,45 @@ export const bandHeight = (layout: GridLayout) => layout.rows * (layout.cell + l
 /** Its corners run parallel to the cells' corners; square cells have a square band. */
 export const bandRadius = (cellRadius: number) => (cellRadius === 0 ? 0 : cellRadius + BAND_SIDE);
 
-/** How much white a lit step takes, `progress` (0..1) of the way through its step: almost all on
- * the hit, settling before the next step. It moves in steps of 1/255, the least a pixel can show,
- * so an unchanged value needs no new frame. `still` (reduced motion) holds one level. */
+/** How much white a lit step takes, `progress` (0..1) of a step after its hit sounds: almost all
+ * on the hit, settling before the next step. It moves in steps of 1/255, the least a pixel can
+ * show, so an unchanged value needs no new frame. `still` (reduced motion) holds one level. */
 export function flashAt(progress: number, still: boolean): number {
   return still ? 0.6 : Math.round((0.45 + 0.5 * Math.exp(-5 * progress)) * 255) / 255;
 }
 
-/** Whether a column has a lit step to flash. The notes of a roll row (one with records in `roll`)
- * do not flash. */
-export function columnHasHit(cells: (number | null)[][], roll: (Float32Array | null)[], step: number): boolean {
+/** Which channels are not heard. As in the engine (`audible` in engine/src/state.rs), a solo
+ * silences the other channels even while it is muted itself. */
+export function silentRows(channels: { mute: boolean; solo: boolean }[]): boolean[] {
+  const anySolo = channels.some(({ solo }) => solo);
+  return channels.map(({ mute, solo }) => mute || (anySolo && !solo));
+}
+
+/** What the grid shows, and how it plays. */
+export interface PlayedRows {
+  /** Per row, each step's velocity, or `null` without a hit. */
+  cells: (number | null)[][];
+  /** Per row, the roll preview's records, or `null` for a step row. */
+  roll: (Float32Array | null)[];
+  /** Per row, whether its channel is not heard. */
+  silent: boolean[];
+  /** The pattern's swing, 0..1. */
+  swing: number;
+  /** Song mode plays the arrangement, which may not have this pattern here. */
+  song: boolean;
+}
+
+/** How many ticks into its step a column's hits sound, or `null` when it has none to hear. Swing
+ * plays every second step late, as `compile_pattern` does (project/src/compile.rs). The notes of a
+ * roll row do not flash, so they do not count. */
+export function hitOnset({ cells, roll, silent, swing, song }: PlayedRows, step: number): number | null {
+  if (song) return null;
   for (let row = 0; row < cells.length; row++) {
-    if (!roll[row] && cells[row][step] != null) return true;
+    if (roll[row] || silent[row] || cells[row][step] == null) continue;
+    if (step % 2 === 0 || !Number.isFinite(swing)) return 0;
+    return Math.round(Math.min(1, Math.max(0, swing)) * (TICKS_PER_STEP / 2));
   }
-  return false;
+  return null;
 }
 
 /** Tells a renderer what a draw has to repaint, in whole device pixels from the canvas's left

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayTicks, formatPosition } from "./position";
+import { displayTicks, formatPosition, heardTicks } from "./position";
 
 const FOUR_FOUR = { beats: 4, unit: 4 };
 const SEVEN_EIGHT = { beats: 7, unit: 8 };
@@ -30,6 +30,16 @@ describe("formatPosition", () => {
 
   it("copes with a zero signature instead of dividing by zero", () => {
     expect(formatPosition(100n, { beats: 0, unit: 0 })).toBe("1.1.01");
+  });
+});
+
+describe("heardTicks", () => {
+  it("stays_negative_until_the_start_of_playback_is_heard", () => {
+    // 480 frames at 48 kHz are 10 ms, and 19 ticks at 120 BPM.
+    expect([0n, 18n, 19n, 1000n].map((ticks) => heardTicks(ticks, 480, 120, 48_000))).toEqual([-19n, -1n, 0n, 981n]);
+    // Without a latency, or a rate to divide by, the start is heard at once.
+    expect(heardTicks(0n, 0, 120, 48_000)).toBe(0n);
+    expect(heardTicks(0n, 480, 120, 0)).toBe(0n);
   });
 });
 

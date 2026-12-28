@@ -79,6 +79,7 @@ void main() {
   float velocity = v_cell.y;
   int flags = int(v_cell.z + 0.5);
   bool focus = (flags & 1) != 0;
+  bool silent = (flags & 2) != 0;
   bool beatB = (flags & 4) != 0;
   bool bar = (flags & 8) != 0;
 
@@ -103,7 +104,7 @@ void main() {
     float fromBottom = v_cellSize.y - v_local.y;
     bool filled = fromBottom <= v_cellSize.y * clamp(velocity, 0.0, 1.0);
     c = filled ? u_inks[ink] : u_stepLit;
-    light = filled ? u_flash : u_flash * ${TOP_SHARE.toFixed(2)};
+    if (!silent) light = filled ? u_flash : u_flash * ${TOP_SHARE.toFixed(2)};
   }
   // Only inside the band: a roll row's well is lit where the band crosses it.
   float side = abs(v_x - u_band.x - u_band.z * 0.5) - u_band.z * 0.5;

@@ -1,10 +1,12 @@
 // What the playhead's column costs: a hit draws only while its flash changes and uploads no cells,
 // and repainting just the columns it touches leaves the same pixels as repainting the whole grid.
+// And when a hit flashes: only while it is heard.
 import type { Page } from "@playwright/test";
-import { expect, grid, project, soundsFor, test } from "./fixture";
+import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { choosePickerOption } from "./listPickerHelpers";
 import { nextFrame } from "./rollHelpers";
 
-const beat = project(["Kick", "Bass", "Snare"], { 1: [4, 8], 3: [4, 12] });
+const beat = project(["Kick", "Bass", "Snare"], { 1: [4, 8, 13], 3: [4, 12, 13] });
 Object.assign(beat.channels[1], { kind: "synth", sample: null, preset: "Init" });
 beat.pattern.notes.push(
   { id: 10, channel: 2, tick: 480, length: 960, key: 60, velocity: 1 },
@@ -108,6 +110,44 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
         for (let frame = 0; frame < 8; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
       });
       expect(await counts(app), "Stop clears the column in one draw, and no cell was uploaded").toEqual({ draws: playing.draws + 1, uploads });
+    });
+
+    test("a hit flashes only while it is heard", async ({ app, mock }) => {
+      await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
+      /** Which rows of step 14 are lighter than elsewhere: the two hits, and the roll row's well. */
+      const lighter = async () => {
+        const pixels = await pixelsAt(app, grid(app), [0, 2, 1].flatMap((row) => [cellPoint(row, 13), cellPoint(row, row === 1 ? 8 : 4)]));
+        const [kick, snare, column] = [0, 2, 4].map((i) => colourDistance(pixels[i], pixels[i + 1]) > 20);
+        return { kick, snare, column };
+      };
+      const toggle = (name: string) => app.getByRole("button", { name, exact: true }).click();
+      const step = 13 * 240;
+      await playThrough(app, [step + 30]);
+      await expect.poll(lighter, "on time without swing").toEqual({ kick: true, snare: true, column: true });
+
+      // Each change shows at once, with the position standing still.
+      const swing = app.getByRole("slider", { name: "Swing" });
+      await swing.fill("50");
+      await swing.blur();
+      await expect.poll(lighter, "half swing plays it 60 ticks late").toEqual({ kick: false, snare: false, column: true });
+      expect(await playThrough(app, [step, step + 59, step + 60, step + 84])).toEqual([0, 0, 1, 1]);
+      await expect.poll(lighter, "from then on it flashes").toEqual({ kick: true, snare: true, column: true });
+
+      await toggle("Mute Kick");
+      await expect.poll(lighter, "a muted channel").toEqual({ kick: false, snare: true, column: true });
+      await toggle("Solo Kick");
+      await expect.poll(lighter, "a muted solo silences the rest too").toEqual({ kick: false, snare: false, column: true });
+      expect(await playThrough(app, [2880, 2940, step, step + 60, step + 84]), "one draw a step").toEqual([1, 0, 1, 0, 0]);
+      await toggle("Mute Kick");
+      await expect.poll(lighter, "the solo").toEqual({ kick: true, snare: false, column: true });
+      await toggle("Solo Kick");
+      await expect.poll(lighter, "both again").toEqual({ kick: true, snare: true, column: true });
+
+      await choosePickerOption(app, "Playback mode", "Song");
+      await expect.poll(lighter, "Song mode").toEqual({ kick: false, snare: false, column: true });
+      expect(await playThrough(app, [2880, 2940, step, step + 60, step + 84]), "one draw a step").toEqual([1, 0, 1, 0, 0]);
+      await choosePickerOption(app, "Playback mode", "Pattern");
+      await expect.poll(lighter, "Pattern mode").toEqual({ kick: true, snare: true, column: true });
     });
 
     test("the playhead leaves no trace where it has been", async ({ app, mock }) => {

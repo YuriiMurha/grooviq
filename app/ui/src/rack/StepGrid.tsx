@@ -11,11 +11,12 @@ import {
   type PointerEvent,
   type RefObject,
 } from "react";
+import type { PlayMode } from "../api/generated/contract";
 import type { WireNote } from "../api/notes";
 import type { ChannelView, Edit, PatternView } from "../api/project";
 import type { LiveFrame } from "../live/decode";
 import { useProject } from "../project/context";
-import { displayTicks } from "../transport/position";
+import { heardTicks } from "../transport/position";
 import {
   CELL,
   EDGE,
@@ -37,11 +38,9 @@ import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange
 import { createCanvasRenderer } from "./canvasRenderer";
 import { createGlRenderer } from "./glRenderer";
 import { createGridWake } from "./gridWake";
-import { columnHasHit } from "./playheadColumn";
+import { TICKS_PER_STEP, hitOnset, silentRows, type PlayedRows } from "./playheadColumn";
 import { rollInstances } from "./rollPreview";
 
-/** A step is a sixteenth: 240 ticks. */
-const TICKS_PER_STEP = 240;
 /** Pixels a press must move before it counts as a velocity drag. */
 const DRAG_START_PX = 3;
 /** What Alt+Up and Alt+Down change the velocity by. */
@@ -72,6 +71,8 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
+  /** No step flashes in Song mode, which plays the arrangement. `null` while the mode loads. */
+  playMode: PlayMode | null;
   /** The pattern's notes: roll channels (`ChannelView.roll`) show them instead of steps. */
   notes?: WireNote[];
   /** A roll channel's row was clicked (or Enter pressed on it): open the piano roll there. */
@@ -101,10 +102,7 @@ interface Press {
 }
 
 /** What the draw loop reads; React keeps it current without restarting the loop. */
-interface Scene {
-  cells: (number | null)[][];
-  /** Per row, the roll preview's records, or `null` for a step row. */
-  roll: (Float32Array | null)[];
+interface Scene extends PlayedRows {
   inks: number[];
   layout: GridLayout;
   focus: Cell | null;
@@ -120,6 +118,7 @@ export function StepGrid({
   bpm,
   latest,
   sampleRate,
+  playMode,
   notes = NO_NOTES,
   onOpenRoll = () => {},
   createRenderer = createGlRenderer,
@@ -183,6 +182,9 @@ export function StepGrid({
     scene.current = {
       cells: channels.map((c) => pattern.cells[c.id] ?? []),
       roll: channels.map((c, i) => (c.roll ? rollInstances(sceneLayout, i, notes, c.id, c.color, focusRow === i) : null)),
+      silent: silentRows(channels),
+      swing: pattern.swing,
+      song: playMode === "song",
       inks: channels.map((c) => c.color),
       layout: sceneLayout,
       focus: focusRow >= 0 ? { row: focusRow, step: focusStep } : null,
@@ -190,7 +192,7 @@ export function StepGrid({
       sampleRate,
     };
     markDirty();
-  }, [channels, pattern, notes, scale, focusRow, focusStep, bpm, sampleRate, markDirty]);
+  }, [channels, pattern, notes, scale, focusRow, focusStep, bpm, sampleRate, playMode, markDirty]);
 
   useEffect(() => {
     if (!reveal.current || !hasFocus) return;
@@ -255,10 +257,11 @@ export function StepGrid({
         const frame = latest.current;
         const s = scene.current;
         if (!frame?.playing || !s || s.layout.steps <= 0) return null;
-        const ticks = displayTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate);
-        return (Number(ticks) / TICKS_PER_STEP) % s.layout.steps;
+        const ticks = Number(heardTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate));
+        // Not wrapped before the start: a loop shorter than the latency would come round to it early.
+        return ticks < 0 ? ticks : ticks % (s.layout.steps * TICKS_PER_STEP);
       },
-      hit: (step: number) => !!scene.current && columnHasHit(scene.current.cells, scene.current.roll, step),
+      onset: (step: number) => scene.current && hitOnset(scene.current, step),
       still: () => motion?.matches ?? false,
     };
     let instances: Float32Array = new Float32Array(0);
@@ -277,7 +280,7 @@ export function StepGrid({
               return copy;
             })
           : s.cells;
-        instances = buildInstances(s.layout, shownCells, s.inks, s.focus, s.roll);
+        instances = buildInstances(s.layout, shownCells, s.inks, s.focus, s.roll, s.silent);
       }
       r.draw(instances, s.layout, p, step, flash);
       return true;

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGridWake } from "./gridWake";
 
-function setup(hits: number[] = []) {
+/** `onsets`: per step with a hit, how many ticks late it sounds. */
+function setup(onsets: Record<number, number> = {}) {
   let nextId = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const request = (callback: FrameRequestCallback) => {
@@ -18,24 +19,23 @@ function setup(hits: number[] = []) {
   let position: number | null = null;
   let still = false;
   const draw = vi.fn<(step: number | null, flash: number, changed: boolean) => boolean>(() => true);
-  const playhead = { read: () => position, hit: (step: number) => hits.includes(step), still: () => still };
+  const playhead = { read: () => position, onset: (step: number) => onsets[step] ?? null, still: () => still };
   const wake = createGridWake(playhead, draw, request, cancel);
   return {
     frames, advance, draw, wake,
-    setPosition: (steps: number | null) => { position = steps; },
     setStill: (on: boolean) => { still = on; },
-    /** One frame at each position. */
+    /** One frame at each position, in ticks. */
     play: (positions: (number | null)[]) => {
-      for (const steps of positions) {
-        position = steps;
+      for (const ticks of positions) {
+        position = ticks;
         advance();
       }
     },
   };
 }
 
-/** A step at 60 Hz and 30 BPM: 30 frames. */
-const throughStep = (step: number) => Array.from({ length: 30 }, (_, frame) => step + frame / 30);
+/** A step (240 ticks) at 60 Hz and 30 BPM: 30 frames. */
+const throughStep = (step: number) => Array.from({ length: 30 }, (_, frame) => step * 240 + frame * 8);
 
 describe("grid wake", () => {
   it("coalesces dirty changes and returns to rest after painting", () => {
@@ -64,7 +64,7 @@ describe("grid wake", () => {
   });
 
   it("draws while a hit fades, without rebuilding the cells, and stops when the change is too small to see", () => {
-    const { draw, wake, play } = setup([4]);
+    const { draw, wake, play } = setup({ 4: 0 });
     wake.startPlayback();
     play(throughStep(4));
     const fade = draw.mock.calls.map(([, flash]) => flash);
@@ -76,36 +76,65 @@ describe("grid wake", () => {
     expect(fade.length).toBeGreaterThan(15);
     expect(fade.length).toBeLessThan(27);
     draw.mockClear();
-    play([4.9, 4.95, 4.99]);
+    play([1176, 1188, 1198]);
     expect(draw).not.toHaveBeenCalled();
     // The next step has no hit: one draw, and nothing left to fade.
     play(throughStep(5));
     expect(draw.mock.calls).toEqual([[5, 0, false]]);
   });
 
-  it("with reduced motion a hit draws once, and a change of the setting shows on the next frame", () => {
-    const { draw, wake, play, setStill } = setup([4]);
+  it("a swung hit flashes when it sounds, in every loop, until the next step cuts it off", () => {
+    // Step 15 sounds 80 ticks late; step 0 has a hit on time.
+    const { draw, wake, play } = setup({ 15: 80, 0: 0 });
+    wake.startPlayback();
+    for (const loop of ["first", "second"]) {
+      draw.mockClear();
+      play([3600, 3640, 3679]);
+      expect(draw.mock.calls, `the column waits in the ${loop} loop`).toEqual([[15, 0, false]]);
+      play([3680, 3680 + 24, 3839, 0]);
+      const flashes = draw.mock.calls.slice(1);
+      expect(flashes.map(([step]) => step)).toEqual([15, 15, 15, 0]);
+      // The whole curve from the onset: 0.95 on the hit, 0.753 a tenth of a step later.
+      [0.95, 0.753, 0.468, 0.95].forEach((white, i) => expect(flashes[i][1]).toBeCloseTo(white, 2));
+    }
+  });
+
+  it("the column waits on the first step, without a flash, until the start of playback is heard", () => {
+    const { draw, wake, play } = setup({ 0: 0 });
+    wake.startPlayback();
+    play([-500, -192, -1]);
+    expect(draw.mock.calls).toEqual([[0, 0, false]]);
+    play([0]);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(draw.mock.calls[1][1]).toBeCloseTo(0.95, 2);
+  });
+
+  it("with reduced motion a hit draws once, when it sounds, and a change of the setting shows on the next frame", () => {
+    const { draw, wake, play, setStill } = setup({ 4: 0, 5: 60 });
     setStill(true);
     wake.startPlayback();
     play(throughStep(4));
     expect(draw.mock.calls).toEqual([[4, 0.6, false]]);
     setStill(false);
-    play([4.99]);
+    play([1198]);
     expect(draw.mock.calls.at(-1)![1]).toBeCloseTo(0.455, 2);
     setStill(true);
-    play([4.99]);
+    play([1198]);
     expect(draw.mock.calls.at(-1)).toEqual([4, 0.6, false]);
     expect(draw).toHaveBeenCalledTimes(3);
+    draw.mockClear();
+    play(throughStep(5));
+    expect(draw.mock.calls).toEqual([[5, 0, false], [5, 0.6, false]]);
   });
 
   it("says when the cells changed, until a draw has shown it", () => {
-    const { draw, wake, play } = setup([4]);
+    const { draw, wake, play } = setup({ 4: 0 });
     wake.startPlayback();
-    play([4]);
+    play([960]);
     draw.mockClear();
     draw.mockReturnValueOnce(false);
     wake.markDirty();
-    play([4, 4, 4]);
+    play([960, 960, 960]);
     expect(draw.mock.calls.map(([, , changed]) => changed)).toEqual([true, true]);
   });
 
