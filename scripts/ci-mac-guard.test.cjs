@@ -544,17 +544,6 @@ test("a missed rerun on page two supersedes the producer despite its old creatio
   assert.equal(await f.approve(), false);
 });
 
-test("an unsuccessful batch delivery cannot borrow the previous guard artifact", async () => {
-  for (const conclusion of ["skipped", "success"]) {
-    const f = fixture();
-    f.publish(await f.produce());
-    const newer = { ...f.guard, id: 51, created_at: at("12:30:00"), updated_at: at("12:30:02"), conclusion };
-    f.routes[guards] = list([newer, f.guard]);
-    f.routes["actions/runs/51/artifacts?name=mac-audit-51-1&per_page=2"] = { total_count: 0, artifacts: [] };
-    assert.equal(await f.approve(), false);
-  }
-});
-
 test("the guard run expires at exactly one hour while its audit remains fresh", async () => {
   const f = fixture();
   f.publish(await f.produce());
@@ -657,17 +646,15 @@ test("a later unrelated batch does not displace proof for an active main tree", 
 
 test("six busy hours audit only relevant trees and still detect older conflicts", async () => {
   const f = fixture();
-  // Three batches of eight per hour. Retries update one CI row in place,
-  // but each attempt and each main push can create another guard run.
-  const batches = 6 * 3, restarts = 25;
+  // Three batches of eight per hour, with one retry for each batch.
+  const batches = 6 * 3;
   const prior = olderRuns(f.run, batches * 9, at("11:59:00")).map((run, i) => {
     const sha = run.id.toString(16).padStart(40, "0");
     const isBatch = i % 9 === 8;
     return { ...run, head_branch: isBatch ? "merge-train/batch" : "main",
-      run_attempt: isBatch ? restarts + 1 : 1, head_sha: sha, head_commit: { id: sha, tree_id: sha } };
+      run_attempt: isBatch ? 2 : 1, head_sha: sha, head_commit: { id: sha, tree_id: sha } };
   });
-  const older = [...olderRuns(f.guard, batches * (9 + restarts), at("11:59:00")),
-    ...olderRuns(f.guard, 2400).map(run => ({ ...run, id: run.id + 1000 }))];
+  const older = olderRuns(f.guard, batches * 10);
   f.routes[guards] = list([f.guard, ...older]);
   f.routes[ci] = list([f.run, ...prior]);
   f.routes[`actions/runs/${prior[0].id}/attempts/1/jobs?per_page=30`] = { total_count: 0, jobs: [] };
@@ -790,7 +777,7 @@ test("unbounded, shifted or reordered history cannot prove a complete snapshot",
   for (const problem of ["overflow", "duplicate", "order", "count", "short"]) {
     const f = fixture();
     f.publish(await f.produce());
-    const older = olderRuns(f.guard, problem === "overflow" ? 4800 : 100);
+    const older = olderRuns(f.guard, problem === "overflow" ? 2400 : 100);
     f.routes[guards] = list([f.guard, ...older]);
     const get = f.api.get;
     let reads = 0;
@@ -805,7 +792,7 @@ test("unbounded, shifted or reordered history cannot prove a complete snapshot",
       return result;
     };
     assert.equal(await f.approve(), false, problem);
-    assert.equal(reads, problem === "overflow" ? 48 : 2);
+    assert.equal(reads, problem === "overflow" ? 24 : 2);
   }
 });
 

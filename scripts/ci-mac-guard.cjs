@@ -13,8 +13,7 @@ const FULL = 440145410;
 const MAX_MAIN_ATTEMPT = 4;
 const HOUR = 3600_000;
 const TTL = HOUR;
-const MAX_FULL_PAGES = 24;
-const MAX_GUARD_PAGES = 48;
+const MAX_HISTORY_PAGES = 24;
 const MAX_PUSH_PAGES = 10;
 const ZIP_LIMIT = 128 * 1024;
 
@@ -117,8 +116,7 @@ function stamp(run) {
 async function history(get, workflow, now) {
   const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
   const pushes = workflow === WORKFLOW_ID;
-  // Guard creation time cannot bound a later rerun of an old producer.
-  const limit = pushes ? MAX_PUSH_PAGES : workflow === FULL ? MAX_FULL_PAGES : MAX_GUARD_PAGES;
+  const limit = pushes ? MAX_PUSH_PAGES : MAX_HISTORY_PAGES;
   const path = `actions/workflows/${workflow}/runs?${pushes ? "event=push&" : ""}per_page=100`;
   const runs = [];
   const seen = new Set();

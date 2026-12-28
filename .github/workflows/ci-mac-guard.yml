@@ -14,14 +14,11 @@ permissions:
 
 jobs:
   reconcile:
-    # An unsuccessful batch cannot be reused. Its guard run has no artifact,
-    # so authorization stays blocked until a newer audit proves the live state.
     if: >-
       github.repository_id == '1459356589' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.event.workflow_run.head_repository.id == 1459356589 &&
-        ((github.event.workflow_run.workflow_id == 419584594 && github.event.workflow_run.event == 'push' &&
-          (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.conclusion == 'success')) ||
+        ((github.event.workflow_run.workflow_id == 419584594 && github.event.workflow_run.event == 'push') ||
          (github.event.workflow_run.workflow_id == 440145410 && github.event.workflow_run.head_branch == 'main' &&
           contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event)))))
     runs-on: ubuntu-latest

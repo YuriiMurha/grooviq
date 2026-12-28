@@ -249,24 +249,6 @@ test("the guard's push-only history covers all non-PR CI triggers", () => {
   assert.deepEqual(triggers.push, { branches: ["main", "merge-train/batch"] });
 });
 
-test("only successful batch completions produce an audit, while main and canary failures remain visible", () => {
-  const expression = readWorkflow("ci-mac-guard.yml").jobs.reconcile.if;
-  for (const [workflow_id, event, head_branch, conclusion, expected] of [
-    [419584594, "push", "merge-train/batch", "success", true],
-    [419584594, "push", "merge-train/batch", "failure", false],
-    [419584594, "push", "merge-train/batch", "cancelled", false],
-    [419584594, "push", "main", "failure", true],
-    [419584594, "push", "main", "cancelled", true],
-    [440145410, "schedule", "main", "failure", true],
-    [440145410, "workflow_dispatch", "main", "failure", true],
-  ]) {
-    const workflow_run = { workflow_id, event, head_branch, conclusion, head_repository: { id: repo } };
-    const github = { repository_id: String(repo), ref: "refs/heads/main", event_name: "workflow_run",
-      event: { workflow_run } };
-    assert.equal(evaluate(expression, { github, fromJSON: JSON.parse, contains: (a, x) => a.includes(x) }), expected);
-  }
-});
-
 test("push and PR check names are literal, including the path-skipped Rust jobs", () => {
   const workflow = readWorkflow();
   const trainJobs = ["changes", "rust-macos", "rust-windows", "ui", "e2e"];
