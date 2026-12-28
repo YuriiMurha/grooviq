@@ -57,6 +57,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../../NOTICE": "NOTICE",
+      "../../LICENSE": "LICENSE",
+      "../ui/src/theme/identity/fonts/licences/*-OFL.txt": "licences/"
+    },
     "license": "GPL-3.0-or-later",
     "macOS": {
       "signingIdentity": "-"

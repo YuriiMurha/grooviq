@@ -1,0 +1,33 @@
+.kit-menu-position {
+  z-index: var(--z-overlay);
+}
+
+.menu.kit-menu {
+  position: static;
+  max-height: var(--available-height);
+  overflow-y: auto;
+}
+
+.kit-menu .menu-item {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.kit-menu .menu-item kbd {
+  margin-left: auto;
+  padding-left: 16px;
+}
+
+.kit-menu .menu-item[data-highlighted] {
+  background: var(--raised);
+}
+
+.kit-menu .menu-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.kit-menu .menu-item[data-disabled] {
+  color: var(--muted);
+  cursor: not-allowed;
+  background: none;
+}

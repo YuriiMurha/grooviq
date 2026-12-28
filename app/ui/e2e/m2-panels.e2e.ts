@@ -290,7 +290,7 @@ test.describe("synth channels", () => {
     const menu = app.getByRole("menu", { name: "Kick channel" });
     await expect(menu).toBeInViewport({ ratio: 1 });
     await shot(app, info, "row-compact");
-    await menu.getByRole("menuitem", { name: "Remove channel…" }).click();
+    await menu.getByRole("menuitem").click();
     await expect(app.getByRole("dialog", { name: "Remove Kick?" })).toBeVisible();
   });
 
@@ -545,8 +545,6 @@ test.describe("removing a channel (#69)", () => {
     // The context menu: Escape on the dialog keeps it, Remove removes it.
     await nameButton(app, "Kick").click({ button: "right" });
     const menu = app.getByRole("menu", { name: "Kick channel" });
-    await expect(menu.getByRole("menuitem", { name: "Duplicate channel" })).toBeFocused();
-    await app.keyboard.press("ArrowDown");
     await expect(menu.getByRole("menuitem", { name: "Remove channel…" })).toBeFocused();
     await shot(app, info, "row-menu");
     await menu.getByRole("menuitem", { name: "Remove channel…" }).click();

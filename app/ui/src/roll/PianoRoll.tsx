@@ -9,7 +9,6 @@ import { useProject } from "../project/context";
 import { setRollHistory } from "../project/noteHistory";
 import { isProjectReplacing, onProjectReplaceFailed, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
-import type { SongReader } from "../transport/songPlayhead";
 import { displayTicks } from "../transport/position";
 import { createCanvasRoll } from "./canvasRoll";
 import { CommitQueue, type NotesApi } from "./commitQueue";
@@ -48,7 +47,6 @@ interface Props {
   channel: number | null;
   /** The live stream's latest frame, read every animation frame for the playhead. */
   latest?: RefObject<LiveFrame | null>;
-  songReader?: SongReader;
   sampleRate?: number;
   /** The typing keyboard is on: the tools' letter shortcuts are off. */
   keyboard?: boolean;
@@ -61,7 +59,7 @@ interface Props {
 
 /** The piano roll: the channel's notes on a WebGL2 canvas (2D without it), edited with five
  * tools, beside a column of keys that plays the channel. */
-export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
+export function PianoRoll({ channel, latest, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
   const { view: project, setView, apply } = useProject();
   const store = useMemo(() => new NoteStore(), []);
   const queue = useMemo(() => new CommitQueue(store, api), [store, api]);
@@ -126,7 +124,6 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   const lastLength = useRef(STEP_TICKS);
   const tempId = useRef(0);
   useEffect(() => registerGestureCancellation(() => {
-    if (!gesture.current && !gestureOrigin.current) return;
     if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
     gesture.current = null; gestureOrigin.current = null; invalidate();
   }), [invalidate, queue, store]);
@@ -457,18 +454,14 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
         // A stopped frame falls through to clear the playhead without queuing a successor.
         schedule();
         if (live !== seenFrame) {
-          // In Song mode extrapolate elapsed ticks first. A clip may end before the next packet.
-          const origin = songReader ? 0 : Number(displayTicks(live.positionTicks, live.outputLatencyFrames,
-            s.bpm, s.sampleRate) % BigInt(Math.max(1, loop)));
-          playhead.observe(origin, live.receivedAt ?? now, (s.bpm * 16) / 1000);
+          const heard = displayTicks(live.positionTicks, live.outputLatencyFrames, s.bpm, s.sampleRate);
+          playhead.observe(Number(heard % BigInt(Math.max(1, loop))), live.receivedAt ?? now, (s.bpm * 16) / 1000);
           seenFrame = live;
         }
       } else {
         playhead.stop();
       }
-      const at = songReader && live?.playing
-        ? songReader.read(live, s.bpm, s.sampleRate, playhead.at(now, 0) ?? 0)?.tick ?? null
-        : playhead.at(now, loop);
+      const at = playhead.at(now, loop);
       if (!dirty.current && at === shownPlayhead) return;
 
       const g = gesture.current;
@@ -511,14 +504,13 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
       invalidate();
     });
     const unsubscribePlayback = latest ? subscribePlaybackStart(schedule) : undefined;
-    if (latest?.current?.playing) schedule();
     return () => {
       drawFrame.current = null;
       unsubscribeDpr();
       unsubscribePlayback?.();
       if (raf !== null) cancelAnimationFrame(raf);
     };
-  }, [invalidate, latest, refreshFocus, setRollView, songReader, store]);
+  }, [invalidate, latest, refreshFocus, setRollView, store]);
 
   // Wheel: scroll; Shift scrolls time; Cmd/Ctrl (and a pinch) zooms time about the pointer.
   useEffect(() => {

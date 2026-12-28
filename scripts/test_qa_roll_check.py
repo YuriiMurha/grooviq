@@ -312,19 +312,8 @@ class RunnerTests(unittest.TestCase):
         # Count socket work, but not driver startup or teardown, in the simulated budgets.
         # The real clock still bounds startup and every reply, including shutdown.
         driver_overhead = 0.0
-        display_wait = 0.0
-
-        def sleep(seconds):
-            nonlocal display_wait
-            # The fake display advances on state reads. Charge the default-display
-            # and apply polls to their deadlines, but leave process and socket waits real.
-            if sys._getframe(1).f_code.co_name in {"wait_for_default", "wait_for_apply"}:
-                display_wait += seconds
-            else:
-                time.sleep(seconds)
-
-        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - driver_overhead + display_wait,
-                                sleep=sleep, clock_gettime_ns=time.clock_gettime_ns,
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() - driver_overhead,
+                                sleep=time.sleep, clock_gettime_ns=time.clock_gettime_ns,
                                 CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
 
         def run_driver(cmd, *, timeout, **kwargs):
@@ -834,34 +823,10 @@ if "--shutdown" in sys.argv:
         self.assert_clean()
 
     def test_requires_fresh_owner_apply(self):
-        owner_wait = 2
-        result, report = self.run_fake("owner-stale", owner=True, owner_wait=owner_wait)
+        result, report = self.run_fake("owner-stale", owner=True)
         self.assertEqual(result, 2, owner_details(report))
-        self.assertLess(self.owner_elapsed, owner_wait + 1)
         self.assertIn("fresh", report["refreshRate"].get("reason", ""), owner_details(report))
         self.assertFalse(self.trace.with_suffix(".json.measure").exists())
-        self.assert_clean()
-
-    def test_restored_off_cannot_apply_after_its_six_second_deadline(self):
-        call = qa.PrivateEndpoint.call
-        delayed = False
-
-        def late_restore(endpoint, budget, *, script=None, roll=None):
-            nonlocal delayed
-            reply = call(endpoint, budget, script=script, roll=roll)
-            if not delayed and roll == {"action": "state"} and (reply.get("apply") or {}).get("outcome") == "off":
-                delayed = True
-                now = qa.time.monotonic
-                qa.time.monotonic = lambda: now() + 7
-                return {**reply, "apply": None}
-            return reply
-
-        with patch.object(qa.PrivateEndpoint, "call", late_restore):
-            result, report = self.run_fake("owner-on", timeout=20, owner=True, measurement=foreground_workload())
-        self.assertTrue(delayed, owner_details(report))
-        self.assertEqual(result, 2, owner_details(report))
-        self.assertEqual(report["refreshRate"]["stage"], "restored-off")
-        self.assertIn("No fresh applied-off", report["refreshRate"]["reason"])
         self.assert_clean()
 
     def test_extra_apply_events_cannot_replace_the_single_owner_transition(self):

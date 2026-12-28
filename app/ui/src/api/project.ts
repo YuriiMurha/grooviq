@@ -29,8 +29,6 @@ export const projectEdit = (edit: Edit, generation: number, stamp?: PatternStamp
 /** Adds a channel playing the file at `path` to the project of `generation`. */
 export const channelAdd = (path: string, generation: number) =>
   invokeCommand("channel_add", { path, generation });
-export const channelDuplicate = (channel: number, generation: number) =>
-  invokeCommand("channel_duplicate", { generation, channel });
 /** Points a channel at another sample (relinking a missing one). */
 export const channelSetSample = (channel: number, path: string, generation: number) =>
   invokeCommand("channel_set_sample", { channel, path, generation });

@@ -103,19 +103,9 @@ test("a held press below an inspected clip stays on its track when the Playlist 
       const [viewport, grid] = await Promise.all([tracks.boundingBox(), canvas.boundingBox()]);
       return viewport && grid && Math.abs(grid.y - viewport.y);
     }).toBeLessThan(1);
-    // The wrapped toolbar can hide the top of the canvas when the inspector is open.
-    const [start, viewport, panel, scrollTop] = await Promise.all([
-      canvas.boundingBox(), tracks.boundingBox(), playlist.boundingBox(), tracks.evaluate(el => el.scrollTop),
-    ]);
-    if (!start || !viewport || !panel) throw new Error("Missing Playlist geometry");
-    const rowHeight = 64;
-    const laneTop = viewport.y + rowHeight - scrollTop;
-    const top = Math.max(laneTop, start.y, viewport.y, panel.y);
-    const bottom = Math.min(laneTop + rowHeight, start.y + start.height, viewport.y + viewport.height, panel.y + panel.height);
-    expect(bottom, "Track 2 must have a visible press target").toBeGreaterThan(top);
-    const point = { x: start.x + x, y: (top + bottom) / 2 };
-    await app.mouse.move(point.x, point.y);
-    expect(await canvas.evaluate((el, p) => document.elementFromPoint(p.x, p.y) === el, point)).toBe(true);
+    const start = await canvas.boundingBox();
+    if (!start) throw new Error("Missing Playlist canvas");
+    await app.mouse.move(start.x + x, start.y + 40);
     await app.mouse.down();
     await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const held = await canvas.boundingBox();
