@@ -2,7 +2,7 @@ import { useRef, useState, type PointerEvent } from "react";
 import { drawnScale, useBoxSize, useVerticalDrag, type ParamControl } from "../controls/gesture";
 import type { GestureGroup } from "../paramGestures";
 import { quantize, type ParamRange } from "../controls/paramDrag";
-import { filterAxis, zeroDbLabel } from "./filterLabels";
+import { filterAxis, frequencyAxis, zeroDbLabel } from "./filterLabels";
 import { filterDb, lfoWave, randomSteps } from "./waveShapes";
 
 import { DisplayInk, PlotPoint } from "../controls/DisplayInk";
@@ -10,9 +10,6 @@ import { inkVars, useInkId } from "../controls/inkPaint";
 
 const path = (pts: [number, number][]) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("");
 
-/** The display's frequency axis: 20 Hz to 20 kHz, three decades. */
-const F_LO = 20;
-const DECADES = 3;
 /** Pixels of vertical drag for the whole resonance range. */
 const RES_PX = 160;
 /** Octaves the filter envelope sweeps at full amount (display only). */
@@ -38,8 +35,7 @@ export function FilterDisplay({ type, cutoff, res, drive, envAmount, group }: Fi
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ x: number; y: number; cutoff: number; res: number; scale: number; gestures: GestureGroup } | null>(null);
   const { top, bandTop, tickBaseline, yd } = filterAxis(h);
-  const fx = (f: number) => (Math.log10(f / F_LO) / DECADES) * w;
-  const xf = (x: number) => F_LO * Math.pow(10, (Math.min(w, Math.max(0, x)) / Math.max(1, w)) * DECADES);
+  const { fx, xf } = frequencyAxis(w);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
