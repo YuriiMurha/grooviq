@@ -1392,9 +1392,21 @@ impl PreparedMixer {
                     })
             }
             TransitionKind::Reroute(route) => {
-                let old_feeds = span(&old.audible, old.nodes[route.previous_node].audible);
-                let departing = old_feeds[route.departing_offset].delay;
-                let arriving = self.audible[route.arriving_feed].delay;
+                let Some(node) = old.nodes.get(route.previous_node) else {
+                    return false;
+                };
+                let (start, end) = node.audible;
+                let Some(departing) = old
+                    .audible
+                    .get(start as usize..end as usize)
+                    .and_then(|feeds| feeds.get(route.departing_offset))
+                else {
+                    return false;
+                };
+                let Some(arriving) = self.audible.get(route.arriving_feed) else {
+                    return false;
+                };
+                let (arriving, departing) = (arriving.delay, departing.delay);
                 self.master_latency == old.master_latency
                     && self
                         .delays

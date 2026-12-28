@@ -213,6 +213,11 @@ pub struct Controller {
     /// The revision of the mix the queued messages lead to; never reused (a loaded state
     /// takes a new one), so an install prepared against any other revision is stale.
     mix_revision: u64,
+    /// Present only when the last admitted kernel contains extra retiring strips.
+    /// Collecting the voice does not change that kernel's node indices.
+    prepared_override: Option<crate::mixer::MixSetup>,
+    #[cfg(feature = "test-hooks")]
+    refuse_strip: bool,
     master_ramp: Option<MasterRamp>,
     mix_transition: Option<TransitionTicket>,
     /// Counts `reconfigure` calls. Every graph carries the generation it was built in, and the
@@ -278,6 +283,9 @@ impl Controller {
             last_seek_id: 0,
             generation: 0,
             mix_revision: 0,
+            prepared_override: None,
+            #[cfg(feature = "test-hooks")]
+            refuse_strip: false,
             master_ramp: None,
             mix_transition: None,
             fades: Vec::new(),
@@ -636,11 +644,15 @@ impl Controller {
             )
         }))
         .map_err(|_| ControlError::BuildFailed)??;
-        let install = self.prepare_mix_install(&mix, prepared, || true)?;
+        let install = self.prepare_mix_install(&prepared_mix, prepared, || true)?;
         let revision = install.revision;
         let ticket = install.transition_ticket();
         self.push(Msg::SetMix(Box::new(install)))?;
         self.mix_transition = ticket;
+        self.prepared_override = match prepared_mix {
+            std::borrow::Cow::Owned(setup) => Some(setup),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
         self.mirror_mix(mix, revision);
         Ok(revision)
     }
@@ -659,12 +671,25 @@ impl Controller {
         self.admit_sources(edit, false)
     }
 
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn refuse_next_strip_for_budget(&mut self) {
+        self.refuse_strip = true;
+    }
+
     /// As in [`Self::set_sources_and_mix`], but a newly created or removed instrument
     /// owns a neutral strip in this same edit. Preserve the old instance through its fade.
     pub fn set_sources_with_channel_strips(
         &mut self,
         edit: SourceEdit,
     ) -> Result<u64, ControlError> {
+        #[cfg(feature = "test-hooks")]
+        if std::mem::take(&mut self.refuse_strip) {
+            return Err(ControlError::MixerBudget {
+                rate_bits: self.sample_rate.to_bits(),
+                largest_insert: "utility",
+            });
+        }
         self.admit_sources(edit, true)
     }
 
@@ -827,7 +852,7 @@ impl Controller {
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let (adds, prepared) = built;
-        let install = self.prepare_mix_install(&mix, prepared, || {
+        let install = self.prepare_mix_install(&prepared_mix, prepared, || {
             remove.is_empty()
                 && adds.is_empty()
                 && (timeline.is_none()
@@ -882,6 +907,10 @@ impl Controller {
             self.state.playback_mode = mode;
             self.state.song_loop = region;
         }
+        self.prepared_override = match prepared_mix {
+            std::borrow::Cow::Owned(setup) => Some(setup),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
         self.mirror_mix(mix, revision);
         Ok(revision)
     }
@@ -895,7 +924,8 @@ impl Controller {
         use crate::mixer::live;
         let revision = self.mix_revision + 1;
         let generation = self.generation;
-        let changes = live::plan(&self.state.mix, mix, self.sample_rate, &self.mixer_memory)?;
+        let before = self.prepared_override.as_ref().unwrap_or(&self.state.mix);
+        let changes = live::plan(before, mix, self.sample_rate, &self.mixer_memory)?;
         let mut install = live::MixInstall {
             base: self.mix_revision,
             generation,
@@ -906,7 +936,7 @@ impl Controller {
             installed_at: None,
         };
         install.prepare_transition(
-            &self.state.mix,
+            before,
             mix,
             self.sample_rate,
             &self.mixer_memory,
@@ -1041,6 +1071,7 @@ impl Controller {
             }
         };
         self.master_ramp = None;
+        self.prepared_override = None;
         self.next_instance = next_instance;
         if self.state.playback_mode == crate::PlaybackMode::Song {
             self.recording_armed = false;
@@ -1366,6 +1397,7 @@ impl Controller {
                         if let Ok(graph) = result {
                             if self.commands.push(Msg::ReplaceGraph(graph)).is_ok() {
                                 self.master_ramp = None;
+                                self.prepared_override = None;
                                 self.seen_faults = faults;
                                 self.restart_owed = true;
                             }
@@ -1529,6 +1561,7 @@ impl Controller {
         self.workers = workers;
         self.finish_mix_transition(retired_transition);
         self.master_ramp = None;
+        self.prepared_override = None;
         // The old graph, and every channel fading in it, is gone; the queue no longer
         // holds a transition (see `rebuilt_queue`).
         self.fades.clear();

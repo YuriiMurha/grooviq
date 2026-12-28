@@ -1236,3 +1236,130 @@ fn controlled_mix_adopts_and_retires_with_no_callback_allocation() {
     }
     assert_eq!(output, [0.0; BLOCK * 2]);
 }
+
+fn strip_route(owner: bool, rerouted: bool) -> MixSetup {
+    let mut mix = neutral_master(if owner { vec![1, 2] } else { vec![2] });
+    for source in &mut mix.mixer.sources {
+        if let SourceId::Channel(id) = source.id {
+            source.destination = MixerTrackId(id);
+        }
+    }
+    if owner {
+        mix.mixer.tracks.push(track(1, Some(0), &[]));
+    }
+    mix.mixer.tracks.extend([
+        track(2, Some(0), &[]),
+        track(30, Some(if rerouted { 40 } else { 0 }), &[]),
+        track(40, Some(0), &[]),
+    ]);
+    MixSetup::Routed(mix)
+}
+
+#[test]
+fn rerouting_a_bus_uses_the_prepared_indices_during_and_after_strip_retirement() {
+    let render = |after_collection: bool, reroute: bool| {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: vec![synth(1), synth(2)],
+                mix: strip_route(true, false),
+                ..Default::default()
+            },
+        );
+        c.send(start_note(1, 1)).unwrap();
+        c.send(start_note(2, 2)).unwrap();
+        realtime_process(&mut p, &mut [0.0; 8 * BLOCK * 2]);
+        c.set_sources_with_channel_strips(SourceEdit {
+            mix: strip_route(false, false),
+            ..edit(vec![1], vec![])
+        })
+        .unwrap();
+        let mut block = [0.0; BLOCK * 2];
+        realtime_process(&mut p, &mut block);
+        if after_collection {
+            realtime_process(&mut p, &mut [0.0; 8 * BLOCK * 2]);
+            let _ = c.check_health();
+        }
+        if reroute {
+            c.set_mix(strip_route(false, true)).unwrap();
+        }
+        realtime_process(&mut p, &mut block);
+        assert!(block.iter().any(|v| v.abs() > 0.001));
+        block.map(f32::to_bits)
+    };
+    for collected in [false, true] {
+        assert_eq!(render(collected, true), render(collected, false));
+    }
+}
+
+#[test]
+fn undo_during_a_strip_fade_keeps_the_old_voice_in_the_first_block() {
+    let mut mix = neutral_master([1]);
+    mix.mixer.tracks.push(track(1, Some(0), &[]));
+    mix.mixer.sources[0].destination = MixerTrackId(1);
+    let mix = MixSetup::Routed(mix);
+    let render = |restore: bool| {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: vec![synth(1)],
+                mix: mix.clone(),
+                ..Default::default()
+            },
+        );
+        c.send(start_note(1, 1)).unwrap();
+        realtime_process(&mut p, &mut [0.0; BLOCK * 16]);
+        c.set_sources_with_channel_strips(edit(vec![1], vec![]))
+            .unwrap();
+        if restore {
+            c.set_sources_with_channel_strips(SourceEdit {
+                mix: mix.clone(),
+                ..edit(vec![], vec![1])
+            })
+            .unwrap();
+        }
+        let mut block = [0.0; BLOCK * 2];
+        realtime_process(&mut p, &mut block);
+        assert!(block.iter().any(|v| v.abs() > 0.001));
+        block.map(f32::to_bits)
+    };
+    assert_eq!(render(true), render(false));
+}
+
+#[test]
+fn removing_a_duplicate_then_its_owner_hands_both_fades_to_master() {
+    let mut mix = neutral_master([1, 2]);
+    mix.mixer.tracks.push(track(1, Some(0), &[]));
+    for source in &mut mix.mixer.sources[..2] {
+        source.destination = MixerTrackId(1);
+    }
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            channels: vec![synth(1), synth(2)],
+            mix: MixSetup::Routed(mix.clone()),
+            ..Default::default()
+        },
+    );
+    c.send(start_note(1, 1)).unwrap();
+    c.send(start_note(2, 2)).unwrap();
+    realtime_process(&mut p, &mut [0.0; BLOCK * 16]);
+    mix.mixer.sources.remove(1);
+    c.set_sources_and_mix(SourceEdit {
+        mix: MixSetup::Routed(mix),
+        ..edit(vec![2], vec![])
+    })
+    .unwrap();
+    c.set_sources_with_channel_strips(edit(vec![1], vec![]))
+        .unwrap();
+    let mut block = [0.0; BLOCK * 16];
+    realtime_process(&mut p, &mut block);
+    assert!(block[..BLOCK * 2].iter().any(|v| v.abs() > 0.001));
+    assert!(block[BLOCK * 8..].iter().all(|v| *v == 0.0));
+}
