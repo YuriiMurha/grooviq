@@ -2,8 +2,23 @@ import { isMac, isTypingTarget, printedShortcutLetter, type ShortcutEvent } from
 
 export type RollAction = "selectAll" | "copy" | "paste" | "duplicate" | "remove" | "quantize";
 
-export function rollShortcutFor(event: ShortcutEvent, platform: string): RollAction | null {
-  if (event.repeat || isTypingTarget(event.target) || event.shiftKey) return null;
+type RollKey = ShortcutEvent & { defaultPrevented?: boolean; isComposing?: boolean };
+
+type Place = { closest(selector: string): unknown };
+
+export function inOtherEditor(place: Place): boolean {
+  if (place.closest("[role=menu], [role=listbox], [role=alertdialog], [role=dialog]:not([data-device-window])")) return false;
+  return !!place.closest(".panel, .playlist, .pattern-rail, .mx-workspace-mixer, [data-device-window]");
+}
+
+/** Window capture sees the physical panel first. React then delivers the
+ * same press or focus to Notes, including its tools in a portal. */
+export function ownsNoteEdits(previous: boolean, place: Place | "notes"): boolean {
+  return place === "notes" || (previous && !inOtherEditor(place));
+}
+
+export function rollShortcutFor(event: RollKey, platform: string): RollAction | null {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || isTypingTarget(event.target)) return null;
   const mod = isMac(platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (mod && !event.altKey) {
     return ({ a: "selectAll", c: "copy", v: "paste", b: "duplicate" } as Record<string, RollAction>)[printedShortcutLetter(event)] ?? null;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rollShortcutFor } from "./shortcuts";
+import { ownsNoteEdits, rollShortcutFor } from "./shortcuts";
 import type { ShortcutEvent } from "../project/shortcuts";
 
 const event = (key: string, code?: string, rest: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
@@ -7,6 +7,36 @@ const event = (key: string, code?: string, rest: Partial<ShortcutEvent> = {}): S
 });
 
 describe("roll edit shortcuts", () => {
+  it.each([
+    ["note grid", [".panel", ".panel-roll"], true],
+    ["note tools in the rack title", [".panel", ".panel-rack", ".roll-tools"], true],
+    ["top bar", [".toolbar"], null],
+    ["status bar", [".status"], null],
+    ["empty page", [], null],
+    ["menu in a panel", [".panel", "[role=menu]"], null],
+    ["dialog", [".panel", "[role=dialog]:not([data-device-window])"], null],
+    ["Playlist ruler", [".playlist", ".playlist-ruler"], false],
+    ["empty Playlist space", [".playlist"], false],
+    ["rack", [".panel", ".panel-rack"], false],
+    ["pattern picker", [".pattern-rail"], false],
+    ["mixer", [".mx-workspace-mixer", ".mx-panel"], false],
+    ["device window", ["[data-device-window]"], false],
+  ] as const)("routes a press or focus in the %s", (_, ancestors, expected) => {
+    const target = { closest: (selector: string) => selector.split(",").some(s => ancestors.some(a => a === s.trim())) };
+    for (const previous of [true, false]) {
+      const captured = ownsNoteEdits(previous, target);
+      const next = ancestors.some(a => a === ".panel-roll" || a === ".roll-tools") ? ownsNoteEdits(captured, "notes") : captured;
+      expect(next).toBe(expected ?? previous);
+    }
+  });
+
+  it("ignores handled keys and composition while Notes owns edits", () => {
+    const remove = event("Delete", "Delete", { ctrlKey: false });
+    expect(rollShortcutFor({ ...remove, target: { tagName: "BODY" } }, "Win32")).toBe("remove");
+    expect(rollShortcutFor({ ...remove, defaultPrevented: true }, "Win32")).toBeNull();
+    expect(rollShortcutFor({ ...remove, isComposing: true }, "Win32")).toBeNull();
+  });
+
   for (const platform of ["Win32", "MacIntel"]) {
     const mod = platform === "MacIntel" ? { metaKey: true, ctrlKey: false } : { ctrlKey: true };
     for (const [letter, code, action] of [["a", "KeyQ", "selectAll"], ["c", "KeyI", "copy"], ["v", "Period", "paste"], ["b", "KeyX", "duplicate"]] as const) {

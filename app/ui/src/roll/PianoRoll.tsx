@@ -23,7 +23,7 @@ import { useTransformAmounts } from "./useTransformAmounts";
 import { RollToolbar } from "./RollToolbar";
 import { scaleMask } from "./scales";
 import { DEFAULT_GRID, GRIDS, barTicks, gridTicks, snapTick } from "./snap";
-import { rollShortcutFor } from "./shortcuts";
+import { inOtherEditor, ownsNoteEdits, rollShortcutFor } from "./shortcuts";
 import { rollStats } from "./stats";
 import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes, type Gesture, type Pointer, type Step, type Tool, type ToolContext } from "./tools";
 import { changed, humanize, quantize, strum } from "./transforms";
@@ -96,6 +96,8 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
+  const ownsEdits = useRef(true);
+  const pointerFocus = useRef(false);
   const strip = useRef<HTMLDivElement>(null);
   const renderer = useRef<RollRenderer | null>(null);
   const palette = useRef<RollPalette | null>(null);
@@ -707,18 +709,44 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     run.current = actions;
   });
 
-  // Edit chords follow printed letters; Option+Q deliberately follows its physical position.
+  const claimEdits = () => { ownsEdits.current = ownsNoteEdits(ownsEdits.current, "notes"); };
+  const pressInNotes = (event: PointerEvent<HTMLDivElement>) => {
+    claimEdits();
+    // Canvas gestures cancel native focus. An old Playlist canvas would
+    // otherwise handle Delete before the window can route it to Notes.
+    const active = document.activeElement;
+    if (!active || event.currentTarget.contains(active) || !(inOtherEditor(active) || isTypingTarget(active))) return;
+    pointerFocus.current = true;
+    try { wrap.current?.focus({ preventScroll: true }); }
+    finally { pointerFocus.current = false; }
+  };
+
+  // WebKit can leave the keyboard on the previous control after a click.
   useEffect(() => {
+    const rememberEditor = (event: Event) => {
+      if (event.target instanceof Element) ownsEdits.current = ownsNoteEdits(ownsEdits.current, event.target);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || modalIsOpen()) return;
-      if ((e.target as Element | null)?.closest?.(".panel-rack")) return;
+      if (modalIsOpen()) return;
+      if (!ownsEdits.current) {
+        // While Notes is open, a declined Backspace on a ruler or button
+        // must not navigate away from the editor in a WebKit history.
+        if (e.key === "Backspace" && !e.isComposing && !isTypingTarget(e.target)) e.preventDefault();
+        return;
+      }
       const action = rollShortcutFor(e, navigator.platform);
       if (!action) return;
       e.preventDefault();
       run.current[action]();
     };
+    window.addEventListener("pointerdown", rememberEditor, true);
+    window.addEventListener("focusin", rememberEditor, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", rememberEditor, true);
+      window.removeEventListener("focusin", rememberEditor, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   const onDrawGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -753,7 +781,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   };
 
   const onGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing ||
+    if (!ownsEdits.current || e.target !== e.currentTarget || e.defaultPrevented || e.nativeEvent.isComposing ||
       e.altKey || e.ctrlKey || e.metaKey || gesture.current || modalIsOpen() || isProjectReplacing()) return;
     if (e.key === "Escape" && !e.shiftKey) {
       // Feel and Settings can still be open with focus outside their controls.
@@ -796,7 +824,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   const reportKey = useCallback((m: string) => report.current(m), []);
 
   return (
-    <div className="roll">
+    <div className="roll" onPointerDownCapture={pressInNotes} onFocusCapture={claimEdits}>
       <RollToolbar
         amounts={amounts}
         tool={tool}
@@ -826,6 +854,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
         <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"
           aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
           onFocus={() => {
+            if (pointerFocus.current) { drawInput.current = "pointer"; return; }
             if (!gesture.current) drawInput.current = "cursor";
             refreshFocus("always");
           }}

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixture";
-import { at, openRoll, sessionNotes, twoChannels } from "./rollHelpers";
+import { at, boxSelect, drag, openRoll, sessionNotes, settled, tool, twoChannels } from "./rollHelpers";
 
 // Synthetic events verify delivered-event routing, not OS layout delivery.
 async function delivered(page: Page, key: string, code: string, mod = true, altKey = false) {
@@ -42,17 +42,107 @@ for (const fallback of [false, true]) {
   });
 }
 
+test("the Playlist loop ruler keeps edit keys away from the selected note without a selected clip", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 1440, height: 1000 });
+  await app.keyboard.press("F7");
+  await app.keyboard.press("F5");
+  const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
+  await expect(ruler).toBeVisible();
+  await settled(app);
+  const before = await sessionNotes(mock);
+  await boxSelect(app, 0, 61, 460, 59);
+  const select = tool(app, "Select");
+  await select.focus();
+  await app.keyboard.press("ControlOrMeta+KeyC");
+  await ruler.focus();
+  for (const key of ["Delete", "ControlOrMeta+KeyA", "ControlOrMeta+KeyV", "Backspace"]) {
+    await app.keyboard.press(key);
+    await expect(ruler).toBeFocused();
+  }
+  expect(await mock.calls("notes_edit")).toHaveLength(0);
+  expect(await sessionNotes(mock)).toEqual(before);
+
+  // The original selection and clipboard must both still work back in Notes.
+  await select.focus();
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual(before.slice(1));
+  await app.keyboard.press("ControlOrMeta+KeyV");
+  await expect.poll(async () => (await sessionNotes(mock)).length).toBe(before.length);
+});
+
+async function selectWithPlaylist(app: Page) {
+  await app.setViewportSize({ width: 1440, height: 1000 });
+  await app.keyboard.press("F7");
+  await app.keyboard.press("F5");
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  await expect(playlist).toHaveAttribute("aria-busy", "false");
+  await settled(app);
+  await boxSelect(app, 0, 61, 460, 59);
+  await app.keyboard.press("ControlOrMeta+KeyC");
+  return playlist;
+}
+
+test("clicking a Playlist tool or an empty spot protects notes even if the click leaves focus behind", async ({ app, mock }) => {
+  const playlist = await selectWithPlaylist(app);
+  const before = await sessionNotes(mock);
+  const select = tool(app, "Select");
+  const empty = playlist.getByRole("heading");
+  for (const target of [playlist.getByRole("button", { name: "Select", exact: true }), empty]) {
+    await target.click();
+    if (target === empty) await app.getByRole("button", { name: "Stop", exact: true }).click();
+    for (const key of ["Delete", "ControlOrMeta+KeyA", "ControlOrMeta+KeyV"]) await app.keyboard.press(key);
+    await settled(app);
+    expect(await mock.calls("notes_edit")).toHaveLength(0);
+    expect(await sessionNotes(mock)).toEqual(before);
+    await select.click();
+  }
+  await app.getByRole("button", { name: "Stop", exact: true }).click();
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual(before.slice(1));
+  await app.keyboard.press("ControlOrMeta+KeyV");
+  await expect.poll(async () => (await sessionNotes(mock)).length).toBe(before.length);
+});
+
+for (const target of ["note tool", "note grid"]) test(`a click back on the ${target} leaves the focused Playlist clip intact`, async ({ app, mock }) => {
+  const playlist = await selectWithPlaylist(app);
+  const before = await sessionNotes(mock);
+  const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+  await canvas.click({ position: { x: 48, y: 32 } });
+  await expect(playlist.getByRole("button", { name: /^Duplicate clip/ })).toBeEnabled();
+  await expect(canvas).toBeFocused();
+  const edits = await mock.calls("arrangement_edit");
+  if (target === "note tool") await tool(app, "Select").click();
+  else await drag(app, await at(app, 0, 61), await at(app, 460, 59));
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual(before.slice(1));
+  expect(await mock.calls("arrangement_edit")).toEqual(edits);
+});
+
+test("the rack leaves tool letters available without giving edit keys back to Notes", async ({ app, mock }) => {
+  const typing = app.getByRole("button", { name: "Typing keyboard", exact: true });
+  if ((await typing.getAttribute("aria-pressed")) === "true") await typing.click();
+  await app.keyboard.press("F7");
+  await settled(app);
+  await app.getByRole("region", { name: "Channel rack" }).getByRole("button", { name: /^Bass / }).click();
+  await app.keyboard.press("e");
+  await expect(tool(app, "Select")).toHaveAttribute("aria-pressed", "true");
+  await app.keyboard.press("ControlOrMeta+KeyA");
+  await app.keyboard.press("Delete");
+  expect(await sessionNotes(mock)).toHaveLength(3);
+});
+
 test("editing exclusions leave note selection unchanged", async ({ app, mock }) => {
   await openRoll(app);
   for (const kind of ["input", "editable", "dialog", "rack"]) {
     const prevented = await app.evaluate((kind) => {
       const container = document.createElement("div");
       if (kind === "dialog") { container.setAttribute("role", "dialog"); container.setAttribute("aria-modal", "true"); }
-      if (kind === "rack") container.className = "panel-rack";
+      if (kind === "rack") container.className = "panel panel-rack";
       const target = document.createElement(kind === "input" ? "input" : "div");
       if (kind === "editable") target.contentEditable = "true";
       container.append(target);
       document.body.append(container);
+      if (kind === "rack") target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       const mac = /^mac/i.test(navigator.platform);
       const event = new KeyboardEvent("keydown", { key: "a", code: "KeyQ", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
       target.dispatchEvent(event);
@@ -63,6 +153,7 @@ test("editing exclusions leave note selection unchanged", async ({ app, mock }) 
     await app.keyboard.press("Delete");
     expect(await sessionNotes(mock)).toHaveLength(3);
   }
+  await tool(app, "Select").click();
   await delivered(app, "a", "KeyQ");
   await app.keyboard.press("Delete");
   await expect.poll(() => sessionNotes(mock)).toEqual([[2, 100, 240, 70]]);
