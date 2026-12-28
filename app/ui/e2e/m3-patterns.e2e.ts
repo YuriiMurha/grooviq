@@ -179,7 +179,7 @@ test("canonical pattern replies preserve independent notes, undo and monotonic i
   const back = await edit(app, cleared, { kind: "select", pattern: initial.selected });
   expect(back.state.view.pattern.cells["1"][0]).toBe(0.8);
   const again = await edit(app, back.state, { kind: "select", pattern: b });
-  await invoke(app, "notes_undo", { stamp: { generation: again.state.generation, patternId: b, revision: again.state.view.notesRevision } });
+  await invoke(app, "arrangement_history", { generation: again.state.generation, revision: again.state.arrangementRevision, undo: true });
   const undone = await list(app);
   expect(undone.view.pattern.cells["1"][0]).toBe(0.8);
   const refused = await edit(app, initial, { kind: "rename", pattern: initial.selected, name: "stale" });
