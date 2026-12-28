@@ -47,6 +47,14 @@ impl<S> SliceMap<S> {
         })
     }
 
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    pub fn trim_range(&self) -> Range<u64> {
+        self.trim.clone()
+    }
+
     pub fn slices(&self) -> &[Slice<S>] {
         &self.slices
     }
@@ -118,14 +126,15 @@ impl<S: Clone> SliceMap<S> {
     /// Starts include zero and exclude the terminal frame. Supply all keys currently
     /// used by this channel across all patterns, including unmapped notes (bit 0 = C4).
     pub fn recut(&self, starts: &[u64], used_keys: u64) -> Result<Self, MapError> {
-        if starts.len() > CAPACITY {
-            return Err(MapError::TooManySlices);
-        }
         if starts.first() != Some(&0)
             || starts.windows(2).any(|p| p[0] >= p[1])
             || starts[starts.len() - 1] >= self.frames
         {
             return Err(MapError::InvalidBoundary);
+        }
+
+        if starts.len() > CAPACITY {
+            return Err(MapError::TooManySlices);
         }
 
         // Claim every survivor before splitting: an early cut cannot take a later key.

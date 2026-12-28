@@ -35,6 +35,7 @@ fn reserves_survivors_before_assigning_new_keys_in_source_order() {
         [60, 64, 65, 62]
     );
     assert_eq!(recut.slices()[2].settings, "left");
+    assert_eq!(map.split(50, 0).unwrap().slices()[1].settings, "left");
     assert_eq!(recut.slices()[3], map.slices()[2]);
     assert_eq!(recut.recut(&[0, 50, 150, 200], u64::MAX).unwrap(), recut);
 }
@@ -45,6 +46,7 @@ fn split_copies_settings_move_keeps_identity_and_join_keeps_left() {
     let right = map.slices()[1].id;
     assert_eq!(map.slices()[1].settings, 123);
     let edited = map.with_settings(right, -200).unwrap();
+    assert_eq!(edited.split(200, 0).unwrap().slices()[2].settings, -200);
     let moved = edited.move_start(right, 299).unwrap();
     assert_eq!(moved.slices()[1].id, right);
     assert_eq!(moved.slices()[1].settings, -200);
@@ -53,6 +55,7 @@ fn split_copies_settings_move_keeps_identity_and_join_keeps_left() {
     let joined = moved.join(299).unwrap();
     assert_eq!(joined.slices(), &map.slices()[..1]);
     assert_eq!(joined.range_for_key(60), Some(0..300));
+    assert_eq!(joined.split(200, 0).unwrap().slices()[1].id, 2);
     assert!(joined.move_start(right, 150).is_err());
     assert!(joined.with_settings(right, 100).is_err());
 }
@@ -87,6 +90,9 @@ fn all_64_one_frame_slices_fit_and_include_the_last_key() {
     assert_eq!(full.range_for_key(59), None);
     assert_eq!(full.range_for_key(124), None);
     assert_eq!(source.recut(&starts, 0), Err(MapError::TooManySlices));
+    for invalid in [0, 1, 65, 66] {
+        assert_eq!(full.split(invalid, 0), Err(MapError::InvalidBoundary));
+    }
     assert_eq!(full.split(64, 0), Err(MapError::TooManySlices));
     assert_eq!(
         source.split(64, !(1 << 63)).unwrap().range_for_key(123),
@@ -101,6 +107,8 @@ fn trim_intersects_each_slice_and_restores_hidden_assignments() {
         .recut(&[0, 100, 200], 0)
         .unwrap();
     let trimmed = map.trim(100..201).unwrap();
+    assert_eq!(trimmed.frames(), 300);
+    assert_eq!(trimmed.trim_range(), 100..201);
     assert_eq!(trimmed.range_for_key(60), None);
     assert_eq!(trimmed.range_for_key(61), Some(100..200));
     assert_eq!(trimmed.range_for_key(62), Some(200..201));
@@ -113,6 +121,13 @@ fn trim_intersects_each_slice_and_restores_hidden_assignments() {
         Some(150..200)
     );
     assert_eq!(trimmed.trim(0..300).unwrap(), map);
+    let hidden_split = SliceMap::new(300, ())
+        .unwrap()
+        .trim(100..200)
+        .unwrap()
+        .split(250, 0)
+        .unwrap();
+    assert_eq!(hidden_split.range_for_key(60), Some(100..200));
 }
 
 #[test]
