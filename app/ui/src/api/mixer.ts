@@ -23,6 +23,8 @@ export type MixerInsert = Readonly<{
 export type MixerTrack = Readonly<{
   id: number;
   name: string;
+  color?: number;
+  autoChannel?: number;
   output: number | null;
   inserts: readonly MixerInsert[];
   level: MixerLevel;
@@ -154,6 +156,8 @@ function isInsert(raw: unknown): raw is MixerInsert {
 
 function isTrack(raw: unknown): raw is MixerTrack {
   return isRecord(raw) && isId(raw.id) && isString(raw.name) && (raw.output === null || isId(raw.output))
+    && (raw.color === undefined || (isNatural(raw.color) && raw.color < 6))
+    && (raw.autoChannel === undefined || isId(raw.autoChannel))
     && isArrayOf(raw.inserts, isInsert) && isLevel(raw.level) && isFiniteNumber(raw.pan)
     && typeof raw.mute === "boolean" && typeof raw.solo === "boolean";
 }
