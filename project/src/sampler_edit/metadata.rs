@@ -283,10 +283,13 @@ fn signal_tempo(
     measured: Option<f32>,
 ) -> Option<Proposal<f32>> {
     let distance = |b: f32| (b - song).abs();
-    // When the quarter reading is nearest, treat pairs of sixteenths
-    // as one pulse before testing the half, nominal and double readings.
+    // Keep a triplet pulse that already fits the song. Otherwise group
+    // sixteenths in pairs when the quarter reading is nearer.
     let pulse = measured.map(|p| {
-        if valid_bpm(p * 0.25) && distance(p * 0.25) < distance(p * 0.5) {
+        if valid_bpm(p * 0.25)
+            && distance(p * 0.25) < distance(p * 0.5)
+            && distance(p / 3.) > song * 0.01
+        {
             p * 0.5
         } else {
             p
@@ -320,8 +323,8 @@ fn signal_tempo(
         .into_iter()
         .filter(|&v| valid_bpm(v))
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
-    // Compare triplets against the measured rate, before grouping sixteenths.
-    let triplets = measured? / 3.;
+    // With no matching whole bars, do not force a binary reading.
+    let triplets = p / 3.;
     if valid_bpm(triplets) && distance(triplets) <= distance(value) {
         return None;
     }

@@ -43,7 +43,7 @@ jobs:
           for old,new,test in [
               ("&& !meter.beats.is_multiple_of(3)", "", "groups_of_three_are_interpreted_in_the_written_meter"),
               ("if evidence.accented_threes", "if false", "groups_of_three_are_interpreted_in_the_written_meter"),
-              ("measured? / 3.", "p / 3.", "groups_of_three_are_interpreted_in_the_written_meter"),
+              ("&& distance(p / 3.) > song * 0.01", "", "groups_of_three_are_interpreted_in_the_written_meter"),
               ("distance(triplets) <= distance(value)", "distance(triplets) < distance(value)", "groups_of_three_are_interpreted_in_the_written_meter"),
               ("8, 16, 32", "8, 32", "long_loops_require_a_pulse"),
               ("8, 16, 32", "8, 16", "long_loops_require_a_pulse"),
