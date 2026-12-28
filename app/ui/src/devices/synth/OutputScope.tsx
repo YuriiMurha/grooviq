@@ -1,10 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { decodeSynthMeter, readSynthMeter } from "../../api/synthMeter";
 import { isProjectReplacing, onProjectReplacing } from "../../project/replacement";
-import { subscribeThemeChange } from "../../theme/changes";
+import { subscribePixelRatioChange, subscribeThemeChange } from "../../ui/signals";
 
 import { envelopeMeter, lfoMeter } from "./meterGeometry";
-import { SILENT_SCOPE_DISPLAY, scopeDisplayChanged, scopeSample, scopeStatus } from "./scopeWake";
+import { useDeviceScale } from "../deviceScale";
+import { drawScope, fitScope, readScopeLook } from "./scopeDrawing";
+import { SILENT_SCOPE_DISPLAY, scopeDisplayChanged, scopeStatus } from "./scopeWake";
 import "./meterMotion.css";
 
 const POLL_MS = 33;
@@ -25,12 +27,30 @@ function setMeterVisibility(element: SVGElement, visible: boolean) {
 export function OutputScope({ channel, active, generation }: { channel: number; active: boolean; generation: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const status = useRef<HTMLSpanElement>(null);
+  const ratio = useRef(1);
+  const scale = useDeviceScale();
+
+  // The frame scales by transform, which ResizeObserver does not see. Moving
+  // to a different display can change pixel density without changing either box.
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    const fit = () => { ratio.current = fitScope(node, scale); };
+    const observer = new ResizeObserver(fit);
+    observer.observe(node);
+    const stopWatching = subscribePixelRatioChange(fit);
+    return () => {
+      observer.disconnect();
+      stopWatching();
+    };
+  }, [scale]);
+
   useEffect(() => {
     const scopeCanvas = canvas.current;
     if (!scopeCanvas) return;
     const ctx = scopeCanvas.getContext("2d");
     const dialog = scopeCanvas.closest('[role="dialog"]');
-    let strokeColour = getComputedStyle(scopeCanvas).color;
+    let look = readScopeLook(scopeCanvas);
     let disposed = false;
     let frame: number | undefined;
     let pollTimer: number | undefined;
@@ -43,19 +63,7 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
     const draw = () => {
       frame = undefined;
       const { scope, levels, motion } = display;
-      const { width, height } = scopeCanvas;
-      if (ctx) {
-        ctx.clearRect(0, 0, width, height);
-        ctx.strokeStyle = strokeColour;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        scope.forEach((sample, index) => {
-          const x = index * width / 255;
-          const y = height / 2 - scopeSample(sample) * (height / 2 - 5);
-          if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        });
-        ctx.stroke();
-      }
+      if (ctx) drawScope(ctx, scope, look, ratio.current);
       dialog?.querySelectorAll<SVGEllipseElement>("[data-synth-meter]").forEach((dot) => {
         const kind = dot.dataset.synthMeter;
         const box = {
@@ -152,7 +160,7 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
     document.addEventListener("visibilitychange", onVisibility);
     const unsubscribeReplacement = onProjectReplacing(reset);
     const unsubscribeTheme = subscribeThemeChange(() => {
-      strokeColour = getComputedStyle(scopeCanvas).color;
+      look = readScopeLook(scopeCanvas);
       wake();
     });
     const geometry = new MutationObserver(wake);
@@ -177,5 +185,5 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
       geometry.disconnect();
     };
   }, [channel, active, generation]);
-  return <section className="dwell synth-output" aria-label="Live synth output"><div className="dcard-head"><b className="dcard-title">Output</b><span ref={status} className="synth-output-status" /></div><canvas ref={canvas} width={660} height={48} style={{ width: "100%", height: 48, color: "var(--kc, var(--accent))" }} aria-label="Synth output waveform" /></section>;
+  return <section className="dwell synth-output" aria-label="Live synth output"><div className="dcard-head"><b className="dcard-title">Output</b><span ref={status} className="synth-output-status" /></div><canvas ref={canvas} className="synth-scope" style={{ width: "100%", height: 48 }} aria-label="Synth output waveform" /></section>;
 }

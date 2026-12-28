@@ -7,18 +7,16 @@ const ARC_START = 135;
 const ARC_SWEEP = 270;
 const R = 26;
 
-const polar = (deg: number): [number, number] => {
-  const a = (deg * Math.PI) / 180;
-  return [32 + R * Math.cos(a), 32 + R * Math.sin(a)];
-};
-function arc(a0: number, a1: number): string {
-  const [lo, hi] = a0 <= a1 ? [a0, a1] : [a1, a0];
-  const end = Math.max(hi, lo + 0.5);
-  const [x0, y0] = polar(lo);
-  const [x1, y1] = polar(end);
-  return `M${x0.toFixed(2)} ${y0.toFixed(2)}A${R} ${R} 0 ${end - lo > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+function polar(degrees: number, radius: number) {
+  const angle = degrees * Math.PI / 180;
+  return `${(32 + radius * Math.cos(angle)).toFixed(2)} ${(32 + radius * Math.sin(angle)).toFixed(2)}`;
 }
-const TRACK = arc(ARC_START, ARC_START + ARC_SWEEP);
+
+const TRACK = `M${polar(ARC_START, R)}A${R} ${R} 0 1 1 ${polar(ARC_START + ARC_SWEEP, R)}`;
+const SCALE = Array.from({ length: 11 }, (_, i) => {
+  const angle = ARC_START + ARC_SWEEP * i / 10;
+  return `M${polar(angle, i % 5 ? 29.5 : 28.5)}L${polar(angle, i % 5 ? 32 : 33)}`;
+}).join("");
 
 const GESTURES = "Drag up or down (Shift for fine), scroll or use the arrow keys; double-click resets it.";
 
@@ -72,7 +70,8 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
   const text = format(value);
   const n = toNorm(param, value);
   const bipolar = param.curve === "lin" && param.min < 0 && param.max > 0;
-  const from = ARC_START + ARC_SWEEP * (bipolar ? toNorm(param, 0) : 0);
+  const zero = bipolar ? toNorm(param, 0) : 0;
+  const from = ARC_START + ARC_SWEEP * zero;
   const to = ARC_START + ARC_SWEEP * n;
 
   return (
@@ -91,7 +90,12 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       aria-keyshortcuts={onContextAction ? "Shift+F10" : undefined}
       data-param={id}
       data-hint={`${does} ${GESTURES}`}
-      style={size ? ({ "--ks": `${size}px` } as CSSProperties) : undefined}
+      style={{
+        "--ks": size ? `${size}px` : undefined,
+        "--n": n.toFixed(4),
+        "--zero": zero.toFixed(4),
+        "--home": toNorm(param, param.default).toFixed(4),
+      } as CSSProperties}
       onKeyDown={onKeyDown}
       onContextMenu={!disabled && onContextAction ? (event => {
         event.preventDefault();
@@ -104,12 +108,16 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       {...pointer}
     >
       {variant === "knob" && (
-        <svg viewBox="0 0 64 64" aria-hidden="true">
-          <path className="dk-track" d={TRACK} />
-          {Math.abs(to - from) >= 0.8 && <path className="dk-arc" d={arc(from, to)} />}
-          <circle className="dk-body" cx="32" cy="32" r="19" />
-          <line className="dk-ptr" x1="32" y1="25" x2="32" y2="15" transform={`rotate(${(to - 270).toFixed(2)} 32 32)`} />
-        </svg>
+        <span className="dk-dial" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <path className="dk-scale" d={SCALE} />
+            <path className="dk-track" d={TRACK} />
+            {Math.abs(to - from) >= 0.8 && <path className="dk-arc" d={TRACK} pathLength={ARC_SWEEP} />}
+            <circle className="dk-body" cx="32" cy="32" r="19" />
+            <line className="dk-ptr" x1="32" y1="25" x2="32" y2="15" transform={`rotate(${(to - 270).toFixed(2)} 32 32)`} />
+          </svg>
+          <i className="dk-cap" />
+        </span>
       )}
       <span className="dk-label">{label}</span>
       <span className="dk-value">{text}</span>

@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import "../devices.css";
+import "../styles";
 import "./insertEditor.css";
 
 type ShellProps = {

@@ -4,6 +4,9 @@ import { drawnScale, useBoxSize } from "./gesture";
 import { dragHandle, envCurve, envPoints, handleAt, type EnvBox, type EnvHandle, type EnvShape } from "./envelope";
 import { fromNorm, toNorm, type ParamRange } from "./paramDrag";
 
+import { DisplayInk, PlotPoint } from "./DisplayInk";
+import { inkVars, useInkId } from "./inkPaint";
+
 /** Pixels from a point that still grab it. */
 const REACH = 14;
 const PAD = 9;
@@ -38,6 +41,7 @@ const HANDLES: Record<EnvHandle, ("attack" | "decay" | "sustain" | "release")[]>
 export function EnvelopeGraph({ meter, name, attack, decay, sustain, release, group }: EnvelopeGraphProps) {
   const host = useRef<HTMLDivElement>(null);
   const { w, h } = useBoxSize(host);
+  const ink = useInkId();
   const [hot, setHot] = useState<EnvHandle | null>(null);
   // `dx`, `dy`: where the pointer grabbed the point, from its centre, so a grab never moves it.
   const drag = useRef<{ handle: EnvHandle; dx: number; dy: number; gestures: GestureGroup } | null>(null);
@@ -108,7 +112,7 @@ export function EnvelopeGraph({ meter, name, attack, decay, sustain, release, gr
   const line = curve.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("");
   const fill = curve.length ? `${line}L${p.xR.toFixed(1)} ${p.yBottom}L${box.left} ${p.yBottom}Z` : "";
   const point = (k: EnvHandle, x: number, y: number) => (
-    <circle key={k} className={`env-pt${hot === k ? " hot" : ""}`} cx={x} cy={y} r={hot === k ? 4.6 : 3.4} />
+    <PlotPoint key={k} className={`env-pt${hot === k ? " hot" : ""}`} x={x} y={y} r={hot === k ? 4.6 : 3.4} />
   );
 
   return (
@@ -126,12 +130,14 @@ export function EnvelopeGraph({ meter, name, attack, decay, sustain, release, gr
       }}
     >
       {w > 0 && (
-        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={name}>
+        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={name} style={inkVars(ink)}>
+          <DisplayInk id={ink} h={h} base={p.yBottom} top={box.top} bottom={p.yBottom} />
           <line className="dw-grid" x1={0} x2={w} y1={p.yBottom + 0.5} y2={p.yBottom + 0.5} />
           {[p.xA, p.xD, p.xS].map((x, i) => (
             <line key={i} className="dw-grid dash" x1={Math.round(x) + 0.5} x2={Math.round(x) + 0.5} y1={box.top - 2} y2={p.yBottom} />
           ))}
           <path className="dw-fill" d={fill} />
+          <path className="dw-plate" d={line} />
           <path className="dw-line" d={line} />
           {meter && <rect className="synth-meter-stage" data-synth-stage={meter} x={0} y={box.top} width={0} height={box.height} style={{ visibility: "hidden" }} />}
           {meter && <ellipse className="dw-node" data-synth-meter={meter} data-meter-left={box.left} data-meter-attack={p.xA} data-meter-decay={p.xD} data-meter-sustain={p.xS} data-meter-right={p.xR} data-meter-top={box.top} data-meter-bottom={p.yBottom} cx={w - 8} cy={p.yBottom} rx={3} ry={3} style={{ visibility: "hidden" }} />}
