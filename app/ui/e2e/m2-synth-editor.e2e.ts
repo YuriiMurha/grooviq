@@ -287,6 +287,31 @@ test.describe("the synth editor", () => {
     await expect.poll(async () => (await curve.screenshot()).equals(short)).toBe(false);
   });
 
+  test("knob arcs paint from their own zero in the synth and standalone mixer", async ({ app }) => {
+    const arc = (knob: Locator) => knob.locator(".dk-arc").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [parseFloat(style.strokeDasharray), parseFloat(style.strokeDashoffset)];
+    });
+
+    await open(app);
+    const depth = control(app, "filter_env_amt");
+    await depth.press("Home");
+    await expect.poll(() => arc(depth)).toEqual([135, 0]);
+    await depth.press("End");
+    await expect.poll(() => arc(depth)).toEqual([135, -135]);
+
+    // The standalone mixer loads only the shared device styles.
+    await app.goto("/mixer-fixture.html");
+    const snare = app.getByRole("region", { name: "Snare", exact: true });
+    const send = snare.getByRole("slider", { name: "Send to Room amount" });
+    await send.press("Home");
+    await expect.poll(() => arc(send)).toEqual([0, 0]);
+    for (let step = 0; step < 5; step++) await send.press("PageUp");
+    await expect.poll(() => arc(send)).toEqual([135, 0]);
+    await send.press("End");
+    await expect.poll(() => arc(send)).toEqual([270, 0]);
+  });
+
   test("a_knob_drag_previews_live_and_commits_once", async ({ app, mock }) => {
     await open(app);
     const knob = control(app, "filter_cutoff");

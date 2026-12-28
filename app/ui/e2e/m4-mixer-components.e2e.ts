@@ -296,28 +296,6 @@ test("sidechain feed controls address one source and tap on the soloed destinati
   ]);
 });
 
-test("send and pan arcs paint the amount from their own zero", async ({ fixture }) => {
-  const page = await fixture();
-  const snare = strip(page, "Snare");
-  const send = snare.getByRole("slider", { name: "Send to Room amount" });
-  const pan = snare.getByRole("slider", { name: "Snare pan" });
-  const arc = (knob: Locator) => knob.locator(".dk-arc").evaluate((element) => {
-    const style = getComputedStyle(element);
-    return [parseFloat(style.strokeDasharray), parseFloat(style.strokeDashoffset)];
-  });
-
-  await send.press("Home");
-  await expect.poll(() => arc(send)).toEqual([0, 0]);
-  for (let step = 0; step < 5; step++) await send.press("PageUp");
-  await expect.poll(() => arc(send)).toEqual([135, 0]);
-  await send.press("End");
-  await expect.poll(() => arc(send)).toEqual([270, 0]);
-  await pan.press("Home");
-  await expect.poll(() => arc(pan)).toEqual([135, 0]);
-  await pan.press("End");
-  await expect.poll(() => arc(pan)).toEqual([135, -135]);
-});
-
 test("visible sends use host options and send their own pre/post, amount and remove commands", async ({ fixture }) => {
   const page = await fixture();
   const snare = strip(page, "Snare");
