@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MixerMeterCapture, MixerMeterRequest } from "../api/mixerMeter";
 import type { LiveFrame } from "../live/decode";
-import { createMixerMeterDriver, meterWindowNodes } from "./mixerMeterDriver";
+import { createMixerMeterDriver, meterWindowNodes, publishMixerMaster } from "./mixerMeterDriver";
 import { createMixerMeters } from "./mixerMeters";
 
 const scope = (generation: number, revision: number) => {
@@ -20,15 +20,17 @@ function setup() {
     replies.push(resolve);
   }), () => time);
   const driver = createMixerMeterDriver(cache, () => time);
+  const stream = { get current() { liveReads++; return latest; } };
   const out = new Float32Array(2);
   return {
     driver, requests,
     advance: (ms: number) => { time += ms; },
-    publish(frames: bigint, peak: [number, number], receivedAt = time) {
-      latest = { frames, receivedAt, peak, playing: false, tone: false, faults: 0, guardHits: 0, outputLatencyFrames: 0, positionTicks: 0n, appliedSeekId: 0n };
+    publish(frames: bigint, peak: [number, number], receivedAt = time, playing = false) {
+      latest = { frames, receivedAt, peak, playing, tone: false, faults: 0, guardHits: 0, outputLatencyFrames: 0, positionTicks: 0n, appliedSeekId: 0n };
+      publishMixerMaster(stream, latest);
     },
     open() {
-      driver.start(() => { liveReads++; return latest; });
+      driver.start(stream);
     },
     liveReads: () => liveReads,
     read: (id: string) => driver.source.read(id, out, time) ? [...out] : null,
@@ -42,6 +44,52 @@ function setup() {
 }
 
 describe("mounted mixer meter driver", () => {
+  it("observes every playing packet before a poll, including a clip and rearm at the same clock reading", () => {
+    const { driver, open, advance, publish, requests, read } = setup();
+    open();
+    driver.setScope(scope(1, 1));
+    driver.source.setVisible(["1:track"]);
+    const events: (string | undefined)[] = [];
+    driver.source.subscribePeaks(id => events.push(id));
+    advance(1);
+    publish(1n, [1.25, 0], 101, true);
+    expect(read("1:master")).toEqual([1.25, 0]);
+    expect(driver.source.isClipped("1:master")).toBe(true);
+    driver.clearClip("1:master");
+    publish(2n, [0, 0], 101, true);
+    publish(3n, [0, 1.5], 101, true);
+    publish(4n, [0.25, 0.125], 101, true);
+    expect(driver.source.isClipped("1:master")).toBe(true);
+    expect(read("1:master")).toEqual([0.25, 0.125]);
+    expect(events).toEqual(Array(4).fill("1:master"));
+    expect(requests).toEqual([]);
+    driver.stop();
+  });
+
+  it("does not wake other Mixers, stopped or detached panels, or accept a retired project's packet", () => {
+    const a = setup(), b = setup();
+    for (const host of [a, b]) {
+      host.open();
+      host.driver.setScope(scope(1, 1));
+      host.advance(10);
+    }
+    let wakes = 0;
+    a.driver.source.subscribePeaks(() => { wakes++; });
+    a.publish(1n, [0, 0]);
+    b.publish(1n, [1, 1], 110, true);
+    expect(wakes).toBe(0);
+    a.publish(2n, [0, 0.5], 110, true);
+    expect(wakes).toBe(1);
+    a.driver.setScope(scope(2, 0));
+    a.advance(1);
+    a.publish(2n, [2, 2], 111, true);
+    expect(a.read("2:master")).toBeNull();
+    a.driver.stop();
+    const stopped = wakes;
+    a.publish(3n, [1, 1], 111, true);
+    expect(wakes).toBe(stopped);
+    b.driver.stop();
+  });
   it("keeps pinned and visible nodes ahead of overscan under the native cap", () => {
     const tracks = Array.from({ length: 90 }, (_, index) => ({ id: `node-${index}` }));
     const indices = [...tracks.slice(0, 80).map((_, index) => index), 88];

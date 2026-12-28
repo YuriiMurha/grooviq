@@ -182,6 +182,51 @@ test("unchanged stopped toolbar stays idle while silent live packets arrive", as
 test.describe("generated observations", () => {
   test.use({ seed: { project: project([]) } });
 
+  test("Mixer Master keeps peaks between paints and leaves closed-panel clips behind", async ({ app, mock }) => {
+    await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
+    await app.evaluate(generation => {
+      const { __TAURI_INTERNALS__: shell } = window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, ...args: unknown[]) => Promise<unknown> };
+      };
+      const invoke = shell.invoke.bind(shell);
+      shell.invoke = async (cmd, ...args) => cmd === "mixer_view" ? {
+        generation, revision: 0, routeInputs: [{ track: 0, from: [] }], sources: [], effects: [], unsupported: {},
+        mixer: {
+          mode: "legacyDirect", sends: [], sidechains: [], sources: [], nextTrackId: 1, nextInsertId: 1, nextSendId: 1,
+          tracks: [{ id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] }],
+        },
+      } : invoke(cmd, ...args);
+    }, (await mock.view()).generation);
+    const toggle = app.getByRole("button", { name: "Mixer", exact: true });
+    const meter = app.getByRole("img", { name: "Master meter", exact: true });
+    const clear = app.getByRole("button", { name: "Clear Master clip" });
+    await toggle.click();
+    await expect(meter).toBeVisible();
+    const heights = await meter.evaluate(async el => {
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const read = () => Array.from(el.children, bar => bar.getBoundingClientRect().height);
+      await frame();
+      window.toolbarLive.send({ playing: true, left: 1.2 });
+      window.toolbarLive.send({ playing: true, right: 0.1 });
+      window.toolbarLive.send({ playing: true });
+      await frame();
+      const peak = read();
+      await frame();
+      return { peak, quiet: read() };
+    });
+    expect(heights.peak[0]).toBeGreaterThan(0);
+    expect(heights.peak[1] / heights.peak[0]).toBeCloseTo(2 / 3, 2);
+    expect(heights.quiet).toEqual([0, 0]);
+    await clear.press("Enter");
+    await expect(clear).toHaveCount(0);
+    await toggle.click();
+    await expect(meter).toHaveCount(0);
+    await app.evaluate(() => window.toolbarLive.send({ playing: true, right: 1.5 }));
+    await toggle.click();
+    await expect(meter).toBeVisible();
+    await expect(app.getByRole("button", { name: "Master has not clipped" })).toBeDisabled();
+  });
+
   test("delayed peaks paint and expire without packets and reconnect clears the meter", async ({ app }) => {
     const bars = app.getByRole("img", { name: "Master level meter" }).locator(".meter-bar");
     const widths = () => bars.evaluateAll((elements) => elements.map((bar) => bar.getBoundingClientRect().width));

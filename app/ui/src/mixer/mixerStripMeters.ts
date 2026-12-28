@@ -8,7 +8,10 @@ function barLength(peak: number): number {
 }
 
 type Paint = (left: number, right: number, clips: number) => void;
-type Strip = { paint: Paint; left: number; right: number; clips: number };
+type Strip = {
+  paint: Paint; left: number; right: number; clips: number;
+  peakL: number; peakR: number; untilL: number; untilR: number;
+};
 
 export function createMixerStripMeters() {
   const strips = new Map<string, Strip>();
@@ -20,21 +23,37 @@ export function createMixerStripMeters() {
   let wake: ReturnType<typeof setTimeout> | null = null;
   let wakeAt = Infinity;
 
-  function inspect(id: string, strip: Strip, time: number, paint: boolean): number {
+  function inspect(id: string, strip: Strip, time: number, paint: boolean, packet = false): number {
     const expiresAt = source?.read(id, peaks, time) ?? null;
-    const left = expiresAt === null ? 0 : barLength(peaks[0]);
-    const right = expiresAt === null ? 0 : barLength(peaks[1]);
-    const clips = expiresAt === null ? 0 : Number(peaks[0] >= 1) | (Number(peaks[1] >= 1) << 1);
+    if (expiresAt === null || time >= strip.untilL) strip.peakL = 0;
+    if (expiresAt === null || time >= strip.untilR) strip.peakR = 0;
+    const currentL = expiresAt === null ? 0 : peaks[0];
+    const currentR = expiresAt === null ? 0 : peaks[1];
+    const l = Math.max(currentL, strip.peakL);
+    const r = Math.max(currentR, strip.peakR);
+    const left = barLength(l);
+    const right = barLength(r);
+    const clips = Number(l >= 1) | (Number(r >= 1) << 1);
     const changed = left !== strip.left || right !== strip.right || clips !== strip.clips;
     if (paint) {
+      // If the last packet was quieter, settle to it next frame even if the stream stalls.
+      strip.peakL = strip.peakR = 0;
+      if (l === currentL && r === currentR) dirty.delete(id);
       if (changed) {
         strip.paint(left, right, clips);
         strip.left = left;
         strip.right = right;
         strip.clips = clips;
       }
-    } else if (changed) dirty.add(id);
-    else dirty.delete(id);
+    } else if (changed) {
+      dirty.add(id);
+      // Only a targeted update contributes a peak. A track-cache refresh can reread
+      // Master, but must never renew the deadline of an earlier high channel.
+      if (packet && expiresAt !== null) {
+        if (currentL >= strip.peakL) { strip.peakL = currentL; strip.untilL = expiresAt; }
+        if (currentR >= strip.peakR) { strip.peakR = currentR; strip.untilR = expiresAt; }
+      }
+    }
     return left > 0 || right > 0 ? expiresAt ?? Infinity : Infinity;
   }
 
@@ -46,7 +65,7 @@ export function createMixerStripMeters() {
       const strip = strips.get(id);
       if (strip) inspect(id, strip, time, true);
     }
-    dirty.clear();
+    if (dirty.size > 0) frame = requestAnimationFrame(draw);
   }
 
   function invalidate(id?: string) {
@@ -57,7 +76,7 @@ export function createMixerStripMeters() {
       for (const [nodeId, strip] of strips) expiresAt = Math.min(expiresAt, inspect(nodeId, strip, time, false));
     } else {
       const strip = strips.get(id);
-      if (strip) expiresAt = inspect(id, strip, time, false);
+      if (strip) expiresAt = inspect(id, strip, time, false, true);
     }
     // Leave an earlier wake in place when an identical sample extends its lifetime.
     if (expiresAt < wakeAt) {
@@ -75,7 +94,7 @@ export function createMixerStripMeters() {
   return {
     setStrip(id: string, paint: Paint | null) {
       if (paint) {
-        strips.set(id, { paint, left: -1, right: -1, clips: -1 });
+        strips.set(id, { paint, left: -1, right: -1, clips: -1, peakL: 0, peakR: 0, untilL: 0, untilR: 0 });
         invalidate(id);
       } else {
         strips.delete(id);
@@ -95,6 +114,7 @@ export function createMixerStripMeters() {
         if (wake !== null) clearTimeout(wake);
         frame = wake = null;
         wakeAt = Infinity;
+        for (const strip of strips.values()) strip.peakL = strip.peakR = 0;
         dirty.clear();
       };
     },

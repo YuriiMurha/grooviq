@@ -37,6 +37,7 @@ import {
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
 import { MeterHistory, type MeterContext } from "./meter/history";
+import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
 import type { LiveFrame } from "./live/decode";
 import { Meter } from "./meter/Meter";
@@ -391,6 +392,7 @@ export function App() {
               before.playing !== frame.playing) {
             positionChangedRef.current?.();
           }
+          if (!document.hidden) publishMixerMaster(latest, frame);
           if (!isProjectReplacementPending()) {
             rulerPosition.current = Number(frame.positionTicks);
             const live = rulerLive.current;
