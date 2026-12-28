@@ -15,6 +15,7 @@
     "bench": "GROOVIQ_BENCH=1 playwright test --project bench"
   },
   "dependencies": {
+    "@base-ui/react": "1.10.0",
     "@fontsource-variable/manrope": "5.3.0",
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-dialog": "2.8.4",
