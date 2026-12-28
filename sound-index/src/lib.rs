@@ -33,6 +33,35 @@ pub const MAX_QUERY_BYTES: usize = 256;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SoundId(pub [u8; 16]);
 
+/// Online-only entries remain searchable. The host can offer a download
+/// separately without treating a placeholder as an empty audio file.
+#[derive(Debug)]
+pub enum OpenError {
+    OnlineOnly,
+    Io(io::Error),
+}
+
+impl From<io::Error> for OpenError {
+    fn from(error: io::Error) -> Self {
+        #[cfg(windows)]
+        if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_OFFLINE as i32) {
+            return Self::OnlineOnly;
+        }
+        Self::Io(error)
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OnlineOnly => f.write_str("This sound is only in the cloud. Download it first."),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
     Visits,
@@ -167,8 +196,9 @@ impl Index {
         Ok(())
     }
 
-    /// The cursor belongs to this snapshot and filter. Only materialize a
-    /// bounded page of display strings, even for an empty query.
+    /// The cursor belongs to this snapshot and filter. The host checks the
+    /// folder revision before and after each search, as it does for listening.
+    /// Only materialize a bounded page, even for an empty query.
     pub fn search(
         &self,
         query: &str,
@@ -218,38 +248,38 @@ impl Index {
 
     /// Rewalk from a directory handle, even on a cache hit. Do not turn the
     /// result back into a path and reopen it in a decoder.
-    pub fn open(&self, id: SoundId) -> io::Result<File> {
+    pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
         let entry = self
             .entries
             .iter()
             .find(|e| e.id == id)
-            .ok_or(io::ErrorKind::NotFound)?;
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         // A cached ID is a lookup hint. Bind it to the native spelling again
         // before opening anything, even for a well-formed cache.
         if self.id(platform::encode(&entry.relative)) != id {
-            return Err(invalid());
+            return Err(invalid().into());
         }
         let mut parent = platform::root(&self.root)?;
         let mut parts = entry.relative.components().peekable();
         while let Some(part) = parts.next() {
             let Component::Normal(name) = part else {
-                return Err(invalid());
+                return Err(invalid().into());
             };
             if !names::visible(name) {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             if parts.peek().is_none() {
                 if !names::audio(name) {
-                    return Err(invalid());
+                    return Err(invalid().into());
                 }
-                return platform::child(&parent, name, false);
+                return platform::sound(&parent, name);
             }
             if names::package(name) {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             parent = platform::child(&parent, name, true)?;
         }
-        Err(invalid())
+        Err(invalid().into())
     }
 }
 

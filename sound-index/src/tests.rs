@@ -442,6 +442,7 @@ fn words_across_folders_and_decomposed_unicode_survive_restart() {
             assert_eq!(index.search(query, None, 0).unwrap().hits.len(), 1);
         }
         assert!(index.search("808 short", None, 0).unwrap().hits.is_empty());
+        assert!(index.search("long zz", None, 0).unwrap().hits.is_empty());
     }
 }
 
@@ -543,4 +544,66 @@ fn hidden_attribute_excludes_a_previous_hit_from_scan_and_open() {
 #[test]
 fn an_empty_drive_is_a_successful_scan() {
     assert_eq!(Fixture::new().scan().progress().sounds, 0);
+}
+
+#[test]
+fn parent_components_are_not_native_roots() {
+    #[cfg(unix)]
+    let path = Path::new("/a/../b");
+    #[cfg(windows)]
+    let path = Path::new(r"C:\a\..\b");
+    assert!(path.is_absolute());
+    assert!(Index::new(path).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn offline_sound_stays_listed_and_returns_the_cloud_error() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("cloud.wav"), b"local fixture").unwrap();
+    let index = f.scan();
+    let id = first(&index);
+    let set = |flag| {
+        let result = std::process::Command::new("attrib")
+            .args([flag, "cloud.wav"])
+            .current_dir(&f.folder)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    };
+    set("+o");
+    assert_eq!(first(&f.scan()), id);
+    assert!(matches!(index.open(id), Err(OpenError::OnlineOnly)));
+    set("-o");
+    assert!(index.open(id).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn filter_compressed_sound_opens_as_original_bytes() {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let f = Fixture::new();
+    let path = f.folder.join("compressed.wav");
+    let bytes: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(&path, &bytes).unwrap();
+    let result = std::process::Command::new("compact")
+        .args(["/c", "/exe:xpress4k", "compressed.wav"])
+        .current_dir(&f.folder)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_ne!(
+        fs::symlink_metadata(&path).unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
+        0
+    );
+    let index = f.scan();
+    let mut actual = Vec::new();
+    index
+        .open(first(&index))
+        .unwrap()
+        .read_to_end(&mut actual)
+        .unwrap();
+    assert_eq!(actual.len(), bytes.len());
+    assert!(actual == bytes);
 }
