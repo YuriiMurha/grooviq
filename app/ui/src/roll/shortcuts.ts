@@ -2,8 +2,19 @@ import { isMac, isTypingTarget, printedShortcutLetter, type ShortcutEvent } from
 
 export type RollAction = "selectAll" | "copy" | "paste" | "duplicate" | "remove" | "quantize";
 
-export function rollShortcutFor(event: ShortcutEvent, platform: string): RollAction | null {
-  if (event.repeat || isTypingTarget(event.target) || event.shiftKey) return null;
+type RollKey = ShortcutEvent & { defaultPrevented?: boolean; isComposing?: boolean };
+
+/** Unhandled keys in another editor still belong there, even with no selection.
+ * The note tools can live in the rack header, outside the roll itself. */
+export function acceptsRollShortcut(event: RollKey): boolean {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || isTypingTarget(event.target)) return false;
+  const target = event.target as Element | null;
+  return !target || target.tagName === "BODY" || target.tagName === "HTML" ||
+    !!target.closest?.(".roll, .roll-tools, .toolbar");
+}
+
+export function rollShortcutFor(event: RollKey, platform: string): RollAction | null {
+  if (!acceptsRollShortcut(event)) return null;
   const mod = isMac(platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (mod && !event.altKey) {
     return ({ a: "selectAll", c: "copy", v: "paste", b: "duplicate" } as Record<string, RollAction>)[printedShortcutLetter(event)] ?? null;

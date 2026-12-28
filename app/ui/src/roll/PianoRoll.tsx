@@ -23,7 +23,7 @@ import { useTransformAmounts } from "./useTransformAmounts";
 import { RollToolbar } from "./RollToolbar";
 import { scaleMask } from "./scales";
 import { DEFAULT_GRID, GRIDS, barTicks, gridTicks, snapTick } from "./snap";
-import { rollShortcutFor } from "./shortcuts";
+import { acceptsRollShortcut, rollShortcutFor } from "./shortcuts";
 import { rollStats } from "./stats";
 import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes, type Gesture, type Pointer, type Step, type Tool, type ToolContext } from "./tools";
 import { changed, humanize, quantize, strum } from "./transforms";
@@ -549,7 +549,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   useEffect(() => {
     if (keyboard) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || modalIsOpen() || isTypingTarget(e.target)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || modalIsOpen() || !acceptsRollShortcut(e)) return;
       const t = TOOL_BUTTONS.find((x) => x.key === e.code);
       if (!t) return;
       e.preventDefault();
@@ -710,10 +710,13 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   // Edit chords follow printed letters; Option+Q deliberately follows its physical position.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || modalIsOpen()) return;
-      if ((e.target as Element | null)?.closest?.(".panel-rack")) return;
+      if (e.defaultPrevented || e.isComposing || modalIsOpen()) return;
       const action = rollShortcutFor(e, navigator.platform);
-      if (!action) return;
+      if (!action) {
+        // An unhandled Backspace on a ruler or button navigates away in WebKit.
+        if (e.key === "Backspace" && !isTypingTarget(e.target)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       run.current[action]();
     };

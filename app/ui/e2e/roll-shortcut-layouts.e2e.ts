@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixture";
-import { at, openRoll, sessionNotes, twoChannels } from "./rollHelpers";
+import { at, boxSelect, openRoll, sessionNotes, settled, tool, twoChannels } from "./rollHelpers";
 
 // Synthetic events verify delivered-event routing, not OS layout delivery.
 async function delivered(page: Page, key: string, code: string, mod = true, altKey = false) {
@@ -41,6 +41,34 @@ for (const fallback of [false, true]) {
     await expect.poll(() => sessionNotes(mock).then((n) => n.length)).toBe(5);
   });
 }
+
+test("the Playlist loop ruler keeps edit keys away from the selected note without a selected clip", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 1440, height: 1000 });
+  await app.keyboard.press("F7");
+  await app.keyboard.press("F5");
+  const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
+  await expect(ruler).toBeVisible();
+  await settled(app);
+  const before = await sessionNotes(mock);
+  await boxSelect(app, 0, 61, 460, 59);
+  const select = tool(app, "Select");
+  await select.focus();
+  await app.keyboard.press("ControlOrMeta+KeyC");
+  await ruler.focus();
+  for (const key of ["Delete", "ControlOrMeta+KeyA", "ControlOrMeta+KeyV", "Backspace"]) {
+    await app.keyboard.press(key);
+    await expect(ruler).toBeFocused();
+  }
+  expect(await mock.calls("notes_edit")).toHaveLength(0);
+  expect(await sessionNotes(mock)).toEqual(before);
+
+  // The original selection and clipboard must both still work back in Notes.
+  await select.focus();
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual(before.slice(1));
+  await app.keyboard.press("ControlOrMeta+KeyV");
+  await expect.poll(async () => (await sessionNotes(mock)).length).toBe(before.length);
+});
 
 test("editing exclusions leave note selection unchanged", async ({ app, mock }) => {
   await openRoll(app);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rollShortcutFor } from "./shortcuts";
+import { acceptsRollShortcut, rollShortcutFor } from "./shortcuts";
 import type { ShortcutEvent } from "../project/shortcuts";
 
 const event = (key: string, code?: string, rest: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
@@ -7,6 +7,18 @@ const event = (key: string, code?: string, rest: Partial<ShortcutEvent> = {}): S
 });
 
 describe("roll edit shortcuts", () => {
+  it("allows neutral focus but leaves another control's unhandled keys alone", () => {
+    const remove = event("Delete", "Delete", { ctrlKey: false });
+    expect(rollShortcutFor({ ...remove, target: { tagName: "BODY" } }, "Win32")).toBe("remove");
+    for (const target of [{ tagName: "BUTTON" }, { tagName: "CANVAS" }, { tagName: "DIV" }]) {
+      expect(rollShortcutFor({ ...remove, target }, "Win32")).toBeNull();
+      expect(rollShortcutFor(event("v", "KeyV", { target }), "Win32")).toBeNull();
+      expect(acceptsRollShortcut(event("e", "KeyE", { target, ctrlKey: false }))).toBe(false);
+    }
+    expect(rollShortcutFor({ ...remove, defaultPrevented: true }, "Win32")).toBeNull();
+    expect(rollShortcutFor({ ...remove, isComposing: true }, "Win32")).toBeNull();
+  });
+
   for (const platform of ["Win32", "MacIntel"]) {
     const mod = platform === "MacIntel" ? { metaKey: true, ctrlKey: false } : { ctrlKey: true };
     for (const [letter, code, action] of [["a", "KeyQ", "selectAll"], ["c", "KeyI", "copy"], ["v", "Period", "paste"], ["b", "KeyX", "duplicate"]] as const) {
