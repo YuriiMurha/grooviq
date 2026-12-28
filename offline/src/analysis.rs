@@ -62,7 +62,7 @@ fn accented_threes(hits: &[Hit]) -> bool {
         return false;
     }
     let mut energy = [0.; 3];
-    for group in hits.chunks_exact(3) {
+    for group in hits.as_chunks::<3>().0 {
         for (sum, hit) in energy.iter_mut().zip(group) {
             *sum += f64::from(hit.strength);
         }
