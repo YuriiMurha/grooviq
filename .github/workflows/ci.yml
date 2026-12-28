@@ -168,7 +168,8 @@ jobs:
         if: *full_rust_body
         id: nextest
         shell: bash
-        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
+        # CI workspace tests and doctests override engine and project from opt-level 2 to 1.
+        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
       # Unlike the package-scoped local replay command, the workspace unifies features across
       # members, enabling engine profiling for the project replay. Both run the same transcript
       # assertions, which do not test feature absence.
@@ -202,7 +203,7 @@ jobs:
           retention-days: 7
       - name: Run workspace doctests
         if: *full_rust_body
-        run: cargo test --workspace --all-features --doc
+        run: cargo test --workspace --all-features --doc --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
       - name: Note-edit budget runner tests
         if: *full_rust_body
         run: node --test scripts/notes-edit-budget.test.mjs
