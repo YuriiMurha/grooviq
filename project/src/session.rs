@@ -24,7 +24,7 @@ use crate::model::{
 use crate::notes::{self, NewNote, NotesAck, NotesEdit, encode_notes};
 use crate::recorder::Recorder;
 use crate::undo::{Growth, NoteChange, NoteHistory};
-use grooviq_dsp::sampler::{self, PARAM_IDS, SPEC, SampleBuf};
+use grooviq_dsp::sampler::{self, PARAM_IDS, SampleBuf};
 use grooviq_dsp::synth;
 use grooviq_engine::{
     ChannelId, ChannelMix, Command, ControlError, Controller, EngineState, InstrumentKind,
@@ -1345,6 +1345,18 @@ impl Session {
                     histories.arrangement.redo.pop()
                 }
                 .ok_or("History empty")?;
+                if let Some(control) = change.control.clone() {
+                    histories.protected.insert(change.order);
+                    if undo {
+                        histories.arrangement.redo.push(change);
+                    } else {
+                        histories.arrangement.undo.push(change);
+                    }
+                    self.publish_control(&control, undo, histories)
+                        .map_err(|e| e.to_string())?;
+                    self.changed(matches!(control.as_ref(), Control::Sample(..)), now);
+                    return Ok(HistoryEffect::Arrangement);
+                }
                 if change.channel.is_some() {
                     self.step_channel_history(change, histories, undo)
                         .map_err(|e| e.to_string())?;
@@ -2025,35 +2037,13 @@ impl Session {
     pub fn apply(&mut self, edit: Edit, now: Instant) -> Result<ProjectView, SessionError> {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
-        let invalidates = match &edit {
-            Edit::SetSamplerParam { channel, param, .. }
-            | Edit::SetInstrumentParam { channel, param, .. }
-                if param == "start" || param == "end" =>
-            {
-                Some(*channel)
-            }
-            _ => None,
-        };
-        if invalidates.is_some() {
-            self.next_trim_epoch()?;
-        }
         let structural = edit.structural();
-        let undoable = matches!(
-            edit,
-            Edit::RemoveChannel { .. }
-                | Edit::ToggleStep { .. }
-                | Edit::SetStepVelocity { .. }
-                | Edit::ClearStep { .. }
-                | Edit::SetTimeSignature { .. }
-        );
+        let outside_history = matches!(edit, Edit::SetPatternLength { .. } | Edit::SetSwing { .. });
         if self.apply_inner(edit)? {
-            if let Some(channel) = invalidates {
-                self.invalidate_trim(channel, false);
-            }
-            if undoable {
-                self.changed(structural, now);
-            } else {
+            if outside_history {
                 self.changed_outside_history(structural, now);
+            } else {
+                self.changed(structural, now);
             }
         }
         Ok(self.view())
@@ -2081,48 +2071,19 @@ impl Session {
                 if (c.volume, c.pan, c.mute, c.solo) == (mix.volume, mix.pan, mute, solo) {
                     return Ok(false);
                 }
-                let mut candidate = self.project.clone();
-                let c = &mut candidate.channels[index];
-                (c.volume, c.pan, c.mute, c.solo) = (mix.volume, mix.pan, mute, solo);
-                self.admit(&candidate)?;
-                self.send(Command::SetChannelMix {
-                    channel: ChannelId(channel),
-                    mix,
-                })?;
-                let c = &mut self.project.channels[index];
-                (c.volume, c.pan, c.mute, c.solo) = (mix.volume, mix.pan, mute, solo);
-                Ok(true)
+                let old = ChannelMix {
+                    volume: c.volume,
+                    pan: c.pan,
+                    mute: c.mute,
+                    solo: c.solo,
+                };
+                self.commit_control(Control::Mix(channel, [old, mix]))
             }
             Edit::SetSamplerParam {
                 channel,
                 param,
                 value,
-            } => {
-                let index = self.channel_index(channel)?;
-                let Some(at) = PARAM_IDS.iter().position(|p| *p == param) else {
-                    return Err(SessionError::UnknownParam {
-                        device: "sampler",
-                        param,
-                    });
-                };
-                let (min, max, _) = SPEC[at];
-                let value = finite(value, "sampler value")?.clamp(min, max);
-                if self.project.channels[index].sampler.get(&param) == Some(&value) {
-                    return Ok(false);
-                }
-                let mut candidate = self.project.clone();
-                candidate.channels[index]
-                    .sampler
-                    .insert(param.clone(), value);
-                self.admit(&candidate)?;
-                self.send(Command::SetSamplerParam {
-                    channel: ChannelId(channel),
-                    index: at as u32,
-                    value,
-                })?;
-                self.project.channels[index].sampler.insert(param, value);
-                Ok(true)
-            }
+            } => self.commit_parameter(channel, param, value, true),
             Edit::ToggleStep { channel, step } => {
                 let tick = self.step_tick(channel, step)?;
                 self.edit_pattern(|p| {
@@ -2190,19 +2151,7 @@ impl Session {
                 if self.project.bpm == bpm {
                     return Ok(false);
                 }
-                let mut candidate = self.project.clone();
-                candidate.bpm = bpm;
-                crate::file::validate_scalar_edit(&candidate, &self.files)
-                    .map_err(SessionError::Save)?;
-                if let Some(validate) = &self.precommit {
-                    validate(&candidate).map_err(SessionError::InvalidValue)?;
-                }
-                let song = self.prepare_song(&candidate)?;
-                lock(&self.controller).set_timeline(Self::timeline(&candidate, song.clone()))?;
-                self.compiled_song = song;
-                self.song_error = None;
-                self.project = candidate;
-                Ok(true)
+                self.commit_control(Control::Tempo([self.project.bpm, bpm]))
             }
             Edit::SetTimeSignature { beats, unit } => {
                 if !(1..=16).contains(&beats) || !matches!(unit, 2 | 4 | 8 | 16) {
@@ -2232,77 +2181,15 @@ impl Session {
                 channel,
                 param,
                 value,
-            } => {
-                let index = self.channel_index(channel)?;
-                let kind = self.project.channels[index].instrument;
-                let at = param_index(kind, &param)?;
-                let (min, max, _) = kind.spec()[at];
-                let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
-                let c = &self.project.channels[index];
-                let values = match kind {
-                    InstrumentKind::Sampler => &c.sampler,
-                    InstrumentKind::Synth => &c.synth,
-                };
-                if values.get(&param) == Some(&value) {
-                    return Ok(false);
-                }
-                let mut candidate = self.project.clone();
-                match kind {
-                    InstrumentKind::Sampler => candidate.channels[index]
-                        .sampler
-                        .insert(param.clone(), value),
-                    InstrumentKind::Synth => {
-                        candidate.channels[index].synth.insert(param.clone(), value)
-                    }
-                };
-                self.admit(&candidate)?;
-                self.send(Command::SetChannelParam {
-                    channel: ChannelId(channel),
-                    index: at as u32,
-                    value,
-                })?;
-                let c = &mut self.project.channels[index];
-                match kind {
-                    InstrumentKind::Sampler => c.sampler.insert(param, value),
-                    InstrumentKind::Synth => c.synth.insert(param, value),
-                };
-                Ok(true)
-            }
-            Edit::LoadSynthPreset { channel, preset } => {
-                let index = self.channel_index(channel)?;
-                let c = &self.project.channels[index];
-                if c.instrument != InstrumentKind::Synth {
-                    return Err(SessionError::InvalidValue(format!(
-                        "{} is not a synth channel.",
-                        c.name
-                    )));
-                }
-                let values = synth_preset(&preset)?;
-                let mut candidate = self.project.clone();
-                candidate.channels[index].synth = by_param_id(&values);
-                candidate.channels[index].preset = Some(preset.clone());
-                self.admit(&candidate)?;
-                lock(&self.controller).set_channel_params(ChannelId(channel), &values)?;
-                let c = &mut self.project.channels[index];
-                c.synth = by_param_id(&values);
-                c.preset = Some(preset);
-                Ok(true)
-            }
+            } => self.commit_parameter(channel, param, value, false),
+            Edit::LoadSynthPreset { channel, preset } => self.commit_preset(channel, preset),
             Edit::SetChoke { channel, group } => {
-                let index = self.channel_index(channel)?;
+                let old = self.project.channels[self.channel_index(channel)?].choke;
                 let group = group.min(MAX_CHOKE_GROUP);
-                if self.project.channels[index].choke == group {
+                if old == group {
                     return Ok(false);
                 }
-                let mut candidate = self.project.clone();
-                candidate.channels[index].choke = group;
-                self.admit(&candidate)?;
-                self.send(Command::SetChoke {
-                    channel: ChannelId(channel),
-                    group,
-                })?;
-                self.project.channels[index].choke = group;
-                Ok(true)
+                self.commit_control(Control::Choke(channel, [old, group]))
             }
             Edit::SetProjectKey { key } => {
                 if let Some(k) = &key
@@ -2316,11 +2203,7 @@ impl Session {
                 if self.project.key == key {
                     return Ok(false);
                 }
-                let mut candidate = self.project.clone();
-                candidate.key = key.clone();
-                self.admit(&candidate)?;
-                self.project.key = key;
-                Ok(true)
+                self.commit_control(Control::Key([self.project.key.clone(), key]))
             }
         }
     }
@@ -3214,35 +3097,27 @@ impl Session {
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
+        self.arrangement_stamp(self.generation, self.arrangement_revision)
+            .map_err(SessionError::InvalidValue)?;
         let index = self.channel_index(channel)?;
-        self.next_trim_epoch()?;
-        let mut candidate = self.project.clone();
-        candidate.channels[index].sample = Some(SampleRef {
-            path: path.to_path_buf(),
-            file: None,
-        });
-        let mut files = self.files.clone();
-        files.insert(channel, file.clone());
-        self.media_budget
-            .original(&file.bytes)
-            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
-        self.media_budget
-            .sample(&sample)
-            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
-        crate::validate_save(&candidate, &files).map_err(SessionError::Save)?;
-        if let Some(validate) = &self.precommit {
-            validate(&candidate).map_err(SessionError::InvalidValue)?;
-        }
-        self.prepare_song(&candidate)?;
-        lock(&self.controller).set_channel_sample(ChannelId(channel), Some(Arc::clone(&sample)))?;
-        self.project.channels[index].sample = Some(SampleRef {
-            path: path.to_path_buf(),
-            file: None,
-        });
-        self.files.insert(channel, file);
-        self.decoded.insert(channel, sample);
-        self.invalidate_trim(channel, true);
-        self.changed_outside_history(true, now);
+        let before = (
+            self.project.channels[index].sample.clone(),
+            self.media_version(channel),
+        );
+        let after = (
+            Some(SampleRef {
+                path: path.to_path_buf(),
+                file: None,
+            }),
+            crate::arrangement_history::MediaVersion {
+                id: channel,
+                file: Some(file),
+                decoded: Some(sample),
+                peaks: None,
+            },
+        );
+        self.commit_control(Control::Sample(channel, Box::new([before, after])))?;
+        self.changed(true, now);
         Ok(self.view())
     }
 
@@ -4379,6 +4254,8 @@ mod dirty_tests {
 }
 
 mod channel_history;
+pub(crate) mod control_history;
+use control_history::Control;
 mod history_head;
 pub use history_head::HistoryHead;
 mod media;

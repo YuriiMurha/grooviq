@@ -189,6 +189,7 @@ fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
     pub single_clip_edit: bool,
+    pub control: Option<Arc<crate::session::control_history::Control>>,
     pub channel: Option<ChannelChange>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
@@ -436,6 +437,7 @@ impl Change {
     pub fn between(a: &Project, b: &Project) -> Self {
         Self {
             single_clip_edit: false,
+            control: None,
             channel: None,
             assets: diff(
                 &a.arrangement.audio_assets,
@@ -526,6 +528,7 @@ impl Change {
     }
     pub fn bytes(&self, curves: &mut HashMap<usize, usize>) -> usize {
         let mut n = std::mem::size_of::<Self>()
+            + self.control.as_deref().map_or(0, |control| control.bytes())
             + self.mixer.as_deref().map_or(0, MixerChange::bytes)
             + self
                 .channel

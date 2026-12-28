@@ -1,0 +1,300 @@
+//! Small exact inverses for committed controls. A running parameter gesture
+//! reaches the engine via param_live and contributes only its final edit here.
+use super::*;
+use crate::arrangement_history::{Change, Histories, MediaVersion};
+
+#[derive(Debug)]
+pub(crate) struct Patch {
+    name: Option<String>,
+    values: Vec<(String, f32)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Control {
+    Mix(u32, [ChannelMix; 2]),
+    Param(u32, InstrumentKind, usize, [Option<f32>; 2]),
+    Preset(u32, [Patch; 2]),
+    Choke(u32, [u8; 2]),
+    Tempo([f32; 2]),
+    Key([Option<ProjectKey>; 2]),
+    Sample(u32, Box<[(Option<SampleRef>, MediaVersion); 2]>),
+}
+
+impl Control {
+    pub(crate) fn bytes(&self) -> usize {
+        let extra = match self {
+            Self::Preset(_, patches) => patches
+                .iter()
+                .map(|p| {
+                    p.name.as_ref().map_or(0, String::capacity)
+                        + p.values.capacity() * std::mem::size_of::<(String, f32)>()
+                        + p.values.iter().map(|(k, _)| k.capacity()).sum::<usize>()
+                })
+                .sum(),
+            Self::Sample(_, versions) => {
+                std::mem::size_of_val(versions.as_ref())
+                    + versions
+                        .iter()
+                        .map(|(reference, v)| {
+                            reference.as_ref().map_or(0, |r| {
+                                r.path.capacity() + r.file.as_ref().map_or(0, String::capacity)
+                            }) + v.file.as_ref().map_or(0, |f| f.name.capacity())
+                        })
+                        .sum::<usize>()
+            }
+            Self::Key(keys) => keys.iter().flatten().map(|k| k.scale.capacity()).sum(),
+            _ => 0,
+        };
+        std::mem::size_of::<Self>() + extra
+    }
+
+    pub(crate) fn label(&self, project: &Project) -> (String, Option<u32>) {
+        let (id, what) = match self {
+            Self::Mix(id, [old, new]) => (
+                *id,
+                match (
+                    old.volume != new.volume,
+                    old.pan != new.pan,
+                    old.mute != new.mute,
+                    old.solo != new.solo,
+                ) {
+                    (true, false, false, false) => "Volume",
+                    (false, true, false, false) => "Pan",
+                    (false, false, true, false) => {
+                        if new.mute {
+                            "Mute"
+                        } else {
+                            "Unmute"
+                        }
+                    }
+                    (false, false, false, true) => {
+                        if new.solo {
+                            "Solo"
+                        } else {
+                            "Unsolo"
+                        }
+                    }
+                    _ => "Mix",
+                }
+                .to_owned(),
+            ),
+            Self::Param(id, kind, at, _) => {
+                let mut name = parameter(*kind, *at).replace('_', " ");
+                name[..1].make_ascii_uppercase();
+                (*id, name)
+            }
+            Self::Sample(id, _) => (*id, "Sample".into()),
+            Self::Preset(id, _) => (*id, "Preset".into()),
+            Self::Choke(id, _) => (*id, "Choke group".into()),
+            Self::Tempo([_, bpm]) => return (format!("Tempo {bpm}"), None),
+            Self::Key(_) => return ("Project key".into(), None),
+        };
+        let name = project
+            .channels
+            .iter()
+            .find(|c| c.id == id)
+            .map_or("channel", |c| c.name.as_str());
+        let label = if matches!(what.as_str(), "Mute" | "Unmute" | "Solo" | "Unsolo") {
+            format!("{what} {name}")
+        } else {
+            format!("{what} of {name}")
+        };
+        (label, Some(id))
+    }
+}
+
+fn parameter(kind: InstrumentKind, index: usize) -> &'static str {
+    match kind {
+        InstrumentKind::Synth => synth::PARAM_IDS[index],
+        InstrumentKind::Sampler => PARAM_IDS[index],
+    }
+}
+
+impl Session {
+    pub(super) fn commit_control(&mut self, control: Control) -> Result<bool, SessionError> {
+        let control = Arc::new(control);
+        let mut histories = self.staged_histories();
+        histories.clear_redo_preserving_takes();
+        let order = crate::undo::next_order();
+        histories.protected.insert(order);
+        histories.arrangement.undo.push(Change {
+            control: Some(control.clone()),
+            order,
+            ..Change::default()
+        });
+        self.publish_control(&control, false, histories)?;
+        Ok(true)
+    }
+
+    pub(super) fn publish_control(
+        &mut self,
+        control: &Control,
+        undo: bool,
+        mut histories: Histories,
+    ) -> Result<(), SessionError> {
+        self.admit_histories(&mut histories)?;
+        let side = usize::from(!undo);
+        let mut candidate = self.project.clone();
+        let mut trim = None;
+        match control {
+            Control::Mix(id, values) => {
+                let mix = values[side];
+                let c = &mut candidate.channels[self.channel_index(*id)?];
+                (c.volume, c.pan, c.mute, c.solo) = (mix.volume, mix.pan, mix.mute, mix.solo);
+                self.admit(&candidate)?;
+                self.send(Command::SetChannelMix {
+                    channel: ChannelId(*id),
+                    mix,
+                })?;
+            }
+            Control::Param(id, kind, at, values) => {
+                let c = &mut candidate.channels[self.channel_index(*id)?];
+                if c.instrument != *kind {
+                    return Err(SessionError::UnknownChannel(*id));
+                }
+                let params = match kind {
+                    InstrumentKind::Sampler => &mut c.sampler,
+                    InstrumentKind::Synth => &mut c.synth,
+                };
+                let key = parameter(*kind, *at);
+                if let Some(value) = values[side] {
+                    params.insert(key.into(), value);
+                } else {
+                    params.remove(key);
+                }
+                if *kind == InstrumentKind::Sampler && matches!(key, "start" | "end") {
+                    self.next_trim_epoch()?;
+                    trim = Some(*id);
+                }
+                self.admit(&candidate)?;
+                self.send(Command::SetChannelParam {
+                    channel: ChannelId(*id),
+                    index: *at as u32,
+                    value: values[side].unwrap_or(kind.spec()[*at].2),
+                })?;
+            }
+            Control::Choke(id, values) => {
+                let group = values[side];
+                candidate.channels[self.channel_index(*id)?].choke = group;
+                self.admit(&candidate)?;
+                self.send(Command::SetChoke {
+                    channel: ChannelId(*id),
+                    group,
+                })?;
+            }
+            Control::Preset(id, patches) => {
+                let c = &mut candidate.channels[self.channel_index(*id)?];
+                let patch = &patches[side];
+                c.synth = patch.values.iter().cloned().collect();
+                c.preset.clone_from(&patch.name);
+                let values: Vec<_> = (0u32..).zip(synth_values(c)).collect();
+                self.admit(&candidate)?;
+                lock(&self.controller).set_channel_params(ChannelId(*id), &values)?;
+            }
+            Control::Sample(id, versions) => {
+                let (reference, media) = &versions[side];
+                self.next_trim_epoch()?;
+                candidate.channels[self.channel_index(*id)?]
+                    .sample
+                    .clone_from(reference);
+                let mut files = self.files.clone();
+                let mut decoded = self.decoded.clone();
+                let mut peaks = self.media_peaks.clone();
+                media.install(&mut files, &mut decoded, &mut peaks);
+                // Both sides stay charged while this history entry holds their Arcs.
+                self.admit_media(&self.files, &self.decoded)?;
+                self.admit_media(&files, &decoded)?;
+                crate::validate_save(&candidate, &files).map_err(SessionError::Save)?;
+                if let Some(validate) = &self.precommit {
+                    validate(&candidate).map_err(SessionError::InvalidValue)?;
+                }
+                self.prepare_song_with(&candidate, &decoded)?;
+                lock(&self.controller).set_channel_sample(ChannelId(*id), media.decoded.clone())?;
+                self.files = files;
+                self.decoded = decoded;
+                self.media_peaks = peaks;
+                trim = Some(*id);
+            }
+            Control::Tempo(values) => {
+                candidate.bpm = values[side];
+                crate::file::validate_scalar_edit(&candidate, &self.files)
+                    .map_err(SessionError::Save)?;
+                if let Some(validate) = &self.precommit {
+                    validate(&candidate).map_err(SessionError::InvalidValue)?;
+                }
+                let song = self.prepare_song(&candidate)?;
+                lock(&self.controller).set_timeline(Self::timeline(&candidate, song.clone()))?;
+                self.compiled_song = song;
+                self.song_error = None;
+            }
+            Control::Key(values) => {
+                candidate.key.clone_from(&values[side]);
+                self.admit(&candidate)?;
+            }
+        }
+        self.project = candidate;
+        self.install_histories(histories);
+        if let Some(id) = trim {
+            self.invalidate_trim(id, matches!(control, Control::Sample(..)));
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit_parameter(
+        &mut self,
+        channel: u32,
+        param: String,
+        value: f32,
+        sampler_only: bool,
+    ) -> Result<bool, SessionError> {
+        let c = &self.project.channels[self.channel_index(channel)?];
+        let kind = c.instrument;
+        if sampler_only && kind != InstrumentKind::Sampler {
+            return Err(SessionError::Engine(ControlError::WrongInstrument));
+        }
+        let at = param_index(kind, &param)?;
+        let (min, max, _) = kind.spec()[at];
+        let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
+        let old = match kind {
+            InstrumentKind::Sampler => &c.sampler,
+            InstrumentKind::Synth => &c.synth,
+        }
+        .get(&param)
+        .copied();
+        if old == Some(value) {
+            return Ok(false);
+        }
+        self.commit_control(Control::Param(channel, kind, at, [old, Some(value)]))
+    }
+
+    pub(super) fn commit_preset(
+        &mut self,
+        channel: u32,
+        preset: String,
+    ) -> Result<bool, SessionError> {
+        let c = &self.project.channels[self.channel_index(channel)?];
+        if c.instrument != InstrumentKind::Synth {
+            return Err(SessionError::InvalidValue(format!(
+                "{} is not a synth channel.",
+                c.name
+            )));
+        }
+        let values = by_param_id(&synth_preset(&preset)?);
+        if c.synth == values && c.preset.as_ref() == Some(&preset) {
+            return Ok(false);
+        }
+        self.commit_control(Control::Preset(
+            channel,
+            [
+                Patch {
+                    name: c.preset.clone(),
+                    values: c.synth.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+                },
+                Patch {
+                    name: Some(preset),
+                    values: values.into_iter().collect(),
+                },
+            ],
+        ))
+    }
+}
