@@ -93,6 +93,7 @@ test("the synth scope repaints at display resolution across theme and window cha
     return { width: canvas.width, height: canvas.height, drawnWidth: rect.width, drawnHeight: rect.height };
   });
   const initial = await size();
+  const density = await app.evaluate(() => devicePixelRatio);
   await app.setViewportSize({ width: 780, height: 470 });
   await expect.poll(async () => (await size()).drawnHeight).toBeLessThan(initial.drawnHeight);
   const scaled = await size();
@@ -100,11 +101,11 @@ test("the synth scope repaints at display resolution across theme and window cha
     const { width, height, drawnWidth, drawnHeight } = await size();
     return width === Math.round(drawnWidth * ratio) && height === Math.round(drawnHeight * ratio);
   };
-  await expect.poll(() => matchesDisplay(1)).toBe(true);
+  await expect.poll(() => matchesDisplay(density)).toBe(true);
   await expect.poll(async () => (await strokePixel(scope))[3]).toBeGreaterThan(100);
   await app.setViewportSize({ width: 1280, height: 800 });
   await expect.poll(async () => (await size()).drawnWidth).toBeGreaterThan(scaled.drawnWidth);
-  await expect.poll(() => matchesDisplay(1)).toBe(true);
+  await expect.poll(() => matchesDisplay(density)).toBe(true);
   if (browserName === "chromium") {
     // A monitor change can leave both the viewport and canvas CSS boxes unchanged.
     const cdp = await app.context().newCDPSession(app);
