@@ -877,6 +877,11 @@ test.describe("edits while a replacement is on its way", () => {
     },
   });
 
+  async function discardRecovery(page: Page) {
+    await page.getByRole("dialog", { name: "Restore your project?" }).getByRole("button", { name: "Discard" }).click();
+    await page.getByRole("button", { name: "Delete autosave" }).click();
+  }
+
   /** Opens the editor past the recovery prompt (it stays up behind) and presses keys on cutoff. */
   async function openUnderPrompt(page: Page) {
     await opener(page).evaluate((b: HTMLElement) => b.click());
@@ -899,7 +904,7 @@ test.describe("edits while a replacement is on its way", () => {
     await openUnderPrompt(page);
     await mock.eval(`(m) => m.holdCommand("${cmd}")`);
     if (start) {
-      await page.getByRole("button", { name: "Discard" }).click();
+      await discardRecovery(page);
       await openUnderPrompt(page);
       await mock.eval("(m) => m.queueDialog('/qa/projects/Other.grooviq')");
       await page.keyboard.press(start);
@@ -913,7 +918,7 @@ test.describe("edits while a replacement is on its way", () => {
     const cutoff = "filter_cutoff";
     const originalCutoff = presetValues("808 Glide")[cutoff];
     const nextPath = "/qa/projects/Other.grooviq";
-    await app.getByRole("dialog", { name: "Restore your project?" }).getByRole("button", { name: "Discard" }).click();
+    await discardRecovery(app);
     await open(app);
     const { generation, path } = await mock.view();
     const knob = control(app, cutoff);
@@ -995,7 +1000,7 @@ test.describe("edits while a replacement is on its way", () => {
   }
 
   test("a_failed_open_leaves_the_editor_usable", async ({ app, mock }) => {
-    await app.getByRole("button", { name: "Discard" }).click();
+    await discardRecovery(app);
     await open(app);
     await mock.eval("(m) => m.queueDialog('/qa/projects/Missing.grooviq')");
     await app.keyboard.press("ControlOrMeta+o");

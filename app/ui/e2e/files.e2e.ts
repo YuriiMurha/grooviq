@@ -378,9 +378,43 @@ test.describe("recovery (check 8, the UI's part)", () => {
     expect(await mock.eval<boolean>("(m) => m.files.get('/qa/projects/Beat.grooviq')?.kind === 'project'")).toBe(true);
   });
 
-  test("Discard throws the autosave away", async ({ app, mock }) => {
+  test("backing out of deletion leaves the autosave available to Restore", async ({ app, mock }, info) => {
+    const discard = app.getByRole("button", { name: "Discard" });
+    const restore = app.getByRole("button", { name: "Restore", exact: true });
+    const cancel = app.getByRole("button", { name: "Cancel deletion" });
+    await discard.click();
+    expect(await mock.calls("recovery_discard")).toHaveLength(0);
+    await expect(cancel).toBeFocused();
+    await app.screenshot({ path: info.outputPath("confirm-discard.png") });
+    await app.keyboard.press("Escape");
+    await expect(restore).toBeFocused();
+    await app.keyboard.press("Tab");
+    await app.keyboard.press("Enter");
+    await expect(cancel).toBeFocused();
+    await app.keyboard.press("Enter");
+    await expect(restore).toBeFocused();
+    await discard.click();
+    await app.getByRole("dialog").evaluate((node: HTMLDialogElement) => node.close());
+    await expect(restore).toBeFocused();
+    expect(await mock.calls("recovery_discard")).toHaveLength(0);
+    await restore.click();
+    await expect.poll(() => mock.view().then((v) => [v.path, v.dirty])).toEqual(["/qa/projects/Beat.grooviq", true]);
+  });
+
+  test("a second click at Discard cannot delete the autosave", async ({ app, mock }) => {
+    await app.setViewportSize({ width: 900, height: 560 });
+    await app.getByRole("button", { name: "Discard" }).dblclick();
+    await expect(app.getByRole("dialog")).toBeVisible();
+    expect(await mock.calls("recovery_discard")).toHaveLength(0);
+    expect(await mock.calls("recovery_restore")).toHaveLength(0);
+  });
+
+  test("only explicit confirmation deletes the autosave", async ({ app, mock }) => {
     await app.getByRole("button", { name: "Discard" }).click();
+    await app.getByRole("button", { name: "Delete autosave" }).click();
     await expect.poll(() => mock.calls("recovery_discard").then((c) => c.length)).toBe(1);
+    await expect(app.getByRole("dialog")).toHaveCount(0);
+    expect(await mock.calls("recovery_restore")).toHaveLength(0);
     expect((await mock.view()).path).toBeNull();
   });
 });

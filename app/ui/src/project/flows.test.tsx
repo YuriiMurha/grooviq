@@ -418,11 +418,13 @@ describe("recovery_is_offered_at_start", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("Discard throws the autosave away", async () => {
+  it("deletes the autosave only after confirmation", async () => {
     reply("recovery_discard", null);
     const user = await start();
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+    await user.click(within(dialog).getByRole("button", { name: /^Discard/ }));
+    expect(called("recovery_discard")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Delete autosave" }));
     await waitFor(() => expect(called("recovery_discard")).toHaveLength(1));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(names()).not.toContain("recovery_restore");

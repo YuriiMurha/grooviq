@@ -19,7 +19,7 @@ import {
   type ProjectView,
   type RecoveryStatus,
 } from "../api/project";
-import { formatClock } from "./ago";
+import { RecoveryDialog } from "./RecoveryDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExportDialog } from "./ExportDialog";
 import { projectReplaceFailed, projectReplaced, projectReplacing } from "./replacement";
@@ -271,16 +271,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
 
   const dialogs: ReactNode = (
     <>
-      {recovery && (
-        <ConfirmDialog
-          title="Restore your project?"
-          message={`Grooviq closed unexpectedly. Restore the project autosaved at ${formatClock(recovery.savedAt)}?`}
-          actions={[
-            { label: "Restore", hint: "Opens the autosaved project, with its unsaved changes.", primary: true, onSelect: restore },
-            { label: "Discard", hint: "Throws the autosave away.", onSelect: discard },
-          ]}
-        />
-      )}
+      {recovery && <RecoveryDialog savedAt={recovery.savedAt} restore={restore} discard={discard} />}
       {exporting && view && <ExportDialog name={view.name} onClose={() => setExporting(false)} />}
       {pending && (
         <ConfirmDialog
