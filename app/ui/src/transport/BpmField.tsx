@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import { TempoCommit, type TempoCommands } from "./tempoCommit";
-import { useKeyAdjustment } from "../project/keyAdjustment";
+import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
 import { registerGestureCancellation, registerProjectDraft } from "../project/pending";
 import { isProjectReplacing, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { BPM_MAX, BPM_MIN } from "../api/project";
@@ -95,6 +95,7 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
   }), [bpm, tempo]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (modifiedKey(e)) return;
     const step = e.shiftKey ? 0.1 : 1;
     if (e.key === "Enter") {
       commitText(e.currentTarget.value);
@@ -127,14 +128,22 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
     const notches = Math.trunc(wheel.current / WHEEL_UNITS);
     if (notches === 0) return;
     wheel.current -= notches * WHEEL_UNITS;
+    keys.finish();
     // Scrolling up raises the tempo.
     updateDraft(null);
     tempo.preview(round2(clamp(tempo.target - notches * (e.shiftKey ? 0.1 : 1))), commands, true);
   };
 
   const onPointerDown = (e: PointerEvent<HTMLInputElement>) => {
-    if (e.button !== 0 || !(e.buttons & 1) || isProjectReplacing()) return;
+    if (drag.current || e.button !== 0 || !(e.buttons & 1) || isProjectReplacing()) return;
+    keys.finish();
     void tempo.finish();
+    // Chromium can drag the selected text and cancel the tempo pointer.
+    // Focus explicitly on first press. Later clicks still position the caret.
+    if (e.currentTarget !== document.activeElement) {
+      e.preventDefault();
+      e.currentTarget.focus();
+    }
     drag.current = { pointer: e.pointerId, y: e.clientY, start: tempo.target, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -177,12 +186,13 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
       onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => { void tempo.finish(); updateDraft(e.target.value); }}
       onBlur={(e) => {
+        keys.finish();
         if (discard.current) discard.current = false;
         else if (draft !== null) commitText(e.currentTarget.value);
       }}
       onKeyDown={onKeyDown}
-      onKeyUp={(e) => keys.release(e.key)}
       onWheel={onWheel}
+      onDragStart={(e) => e.preventDefault()}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => endDrag(e, false)}

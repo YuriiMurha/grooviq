@@ -1,4 +1,4 @@
-import { useKeyAdjustment } from "../project/keyAdjustment";
+import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 /** Pixels of vertical drag for the knob's whole range. */
@@ -41,6 +41,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   const keys = useKeyAdjustment();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") { keys.cancel(); return; }
+    if (modifiedKey(e)) return;
     const current = keys.current(e.key, value);
     const moves: Record<string, number> = {
       ArrowUp: current + step,
@@ -107,8 +108,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
       data-hint={hint}
       style={{ "--v": String(fraction) } as CSSProperties}
       onKeyDown={onKeyDown}
-      onKeyUp={(e) => keys.release(e.key)}
-      onBlur={keys.cancel}
+      onBlur={keys.finish}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

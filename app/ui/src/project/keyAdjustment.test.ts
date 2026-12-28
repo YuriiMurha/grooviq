@@ -34,6 +34,7 @@ it("a pause settles repeats, with no second commit on release", () => {
   vi.advanceTimersByTime(299);
   expect(commit).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
+  expect(commit.mock.calls).toEqual([[12]]);
   keys.release("ArrowUp");
   expect(commit.mock.calls).toEqual([[12]]);
 });

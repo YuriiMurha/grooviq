@@ -1,4 +1,4 @@
-import { beginProjectTransition, hasProjectDraft } from "./pending";
+import { beginProjectTransition, finishAdjustments, hasProjectDraft } from "./pending";
 import { settlePattern } from "../api/patterns";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -186,6 +186,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
 
   /** Runs `proceed` now if nothing is unsaved, else after the "Save changes?" prompt. */
   const guarded = useCallback((why: Why, proceed: () => Promise<void>) => {
+    finishAdjustments();
     const current = viewRef.current;
     // An edit still on its way may make it dirty: ask, rather than drop it unasked.
     if (current?.dirty === false && !unsettledRef.current() && !hasProjectDraft()) {
@@ -198,6 +199,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   const perform = useCallback(
     (action: MenuAction) => {
       if (action === "export") {
+        finishAdjustments();
         setExporting(true);
         return;
       }
@@ -232,6 +234,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   // The window was closed, or the app asked to quit, with unsaved changes.
   useEffect(() => {
     const unlisten = onCloseRequested(() => {
+      finishAdjustments();
       setPending({
         why: "close",
         name: viewRef.current?.name ?? "this project",

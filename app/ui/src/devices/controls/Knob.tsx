@@ -1,4 +1,4 @@
-import { useKeyAdjustment } from "../../project/keyAdjustment";
+import { modifiedKey, useKeyAdjustment } from "../../project/keyAdjustment";
 import { useRef, type CSSProperties, type KeyboardEvent } from "react";
 import { useVerticalDrag, type ParamControl } from "./gesture";
 import { keyValue, toNorm, type ParamRange } from "./paramDrag";
@@ -65,6 +65,7 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       }
       return;
     }
+    if (modifiedKey(e)) return;
     const current = keys.current(e.key, value);
     const next = keyValue(param, current, e.key, e.shiftKey);
     if (next === null) return;
@@ -96,8 +97,7 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
       data-hint={`${does} ${GESTURES}`}
       style={size ? ({ "--ks": `${size}px` } as CSSProperties) : undefined}
       onKeyDown={onKeyDown}
-      onKeyUp={(e) => keys.release(e.key)}
-      onBlur={keys.cancel}
+      onBlur={keys.finish}
       onContextMenu={!disabled && onContextAction ? (event => {
         event.preventDefault();
         event.stopPropagation();

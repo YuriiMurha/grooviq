@@ -1,4 +1,5 @@
 import { useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
 import { useVerticalDrag, type ParamControl } from "../devices/controls/gesture";
 import { keyValue, toNorm, type ParamRange } from "../devices/controls/paramDrag";
 
@@ -23,11 +24,14 @@ export function Fader({ control, param, value, name, format, disabled }: FaderPr
   const { dragging, pointer } = useVerticalDrag(range, value, control, el);
   const n = toNorm(param, value);
 
+  const keys = useKeyAdjustment();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const next = keyValue(param, value, e.key, e.shiftKey);
+    if (disabled || modifiedKey(e)) return;
+    const current = keys.current(e.key, value);
+    const next = keyValue(param, current, e.key, e.shiftKey);
     if (next === null) return;
     e.preventDefault();
-    if (next !== value) control.set(next);
+    if (next !== current) keys.input(e.key, e.repeat, next, () => control.begin());
   };
 
   return (
@@ -46,6 +50,7 @@ export function Fader({ control, param, value, name, format, disabled }: FaderPr
       style={{ "--n": n } as CSSProperties}
       data-hint="Drag up or down (Shift for fine), scroll or use the arrow keys; double-click resets it to 0 dB."
       onKeyDown={onKeyDown}
+      onBlur={keys.finish}
       onDoubleClick={() => {
         if (value !== param.default) control.set(param.default);
       }}

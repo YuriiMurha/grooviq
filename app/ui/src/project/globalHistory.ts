@@ -1,3 +1,4 @@
+import { finishAdjustments } from "./pending";
 import type { ArrangementStamp, ProjectHistoryReply } from "../api/arrangement";
 import type { PatternsView, PatternStamp } from "../api/patterns";
 import type { ProjectView } from "../api/project";
@@ -14,6 +15,7 @@ export type GlobalHistoryAdapter = Readonly<{
   ordered: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   stamp: () => ArrangementStamp | Promise<ArrangementStamp>;
   invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<ProjectHistoryReply>;
+  recordingInterrupted?: () => void;
   invokeHead?: (generation: number, undo: boolean, token: string) => Promise<ProjectHistoryReply>;
   /** Read-only, exact target; asynchronous observations must retain the origin fence. */
   refresh?: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
@@ -24,6 +26,7 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
   const captured = { ...origin };
   if (!adapter.isCurrent(captured)) return { status: "stale" };
   if (adapter.blocked()) return { status: "blocked" };
+  finishAdjustments();
   if (!await adapter.settle()) return { status: "unsettled" };
   return adapter.ordered(async () => {
     if (!adapter.isCurrent(captured)) return { status: "stale" };
@@ -51,7 +54,10 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
       selected = reply.token;
       await new Promise<void>((resolve) => setTimeout(resolve, 16));
       if (!adapter.isCurrent(captured)) return { status: "stale" };
-      if (adapter.blocked()) return { status: "blocked" };
+      if (adapter.blocked()) {
+        adapter.recordingInterrupted?.();
+        return { status: "blocked" };
+      }
       if (performance.now() >= until) break;
     }
     if (reply.status === "applied" && (((reply.effect.kind === "notes" || reply.effect.kind === "patternList") && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||

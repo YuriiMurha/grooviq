@@ -7,7 +7,7 @@
 import type { TrimAction, TrimReply } from "../api/samplerTrim";
 import type { ProjectContextValue } from "../project/context";
 import type { Edit } from "../api/project";
-import { isProjectReplacing, projectGeneration } from "../project/replacement";
+import { isProjectReplacing, isProjectReplacementPending, projectGeneration } from "../project/replacement";
 import { LiveCoalescer } from "./controls/paramDrag";
 import type { GestureSink } from "./paramGestures";
 
@@ -41,7 +41,9 @@ export function editorSink(d: SinkDeps): {
   const current = () => ours() && !isProjectReplacing();
   const report = (e: unknown) => d.onError(e instanceof Error ? e.message : String(e));
   // Checked now and again when the queue runs it (it may wait behind an Open).
-  const send = (edit: Edit) => (current() ? d.apply(edit, current) : Promise.resolve(false));
+  const send = (edit: Edit) => current()
+    ? d.apply(edit, () => ours() && !isProjectReplacementPending())
+    : Promise.resolve(false);
   const live = new LiveCoalescer(
     (id, v) => {
       if (current()) d.sendLive(id, v).catch(report);
