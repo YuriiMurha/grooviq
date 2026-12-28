@@ -29,17 +29,16 @@ import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } fro
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
 import { visibleClipLabels } from "./visibleClipLabels";
 import { patternDropPosition } from "./patternDrop";
-import { seekReceiptSettled, type SeekReceipt } from "./seekReceipt";
+import { seekReceiptSettled, type RulerLive, type SeekReceipt } from "./seekReceipt";
 import "./playlist.css";
 
-type RulerLive = { readonly appliedSeekId: bigint };
 type SeekPreview = {
   tick: number;
   stamp: ArrangementStamp;
-  live: RulerLive;
+  live: RulerLive["current"];
   receipt: SeekReceipt | null;
 };
-type Props = Readonly<{ rulerPosition: { readonly current: number | null }; rulerLive: { readonly current: RulerLive }; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
+type Props = Readonly<{ rulerLive: RulerLive; model: PlaylistModel; patterns: PatternsView | null; bpm: number; beats: number; unit: number; notifyAudioDrop: (message: string) => void }>;
 type Active = { gesture: PatternGesture | AudioEditGesture | AutomationEditGesture | ClipGroupGesture; start: Point; moved: boolean; clickId: number | null; pointerId: number; stamp: ArrangementStamp; kind: GestureInput["kind"] };
 type Tool = "draw" | "select" | "slice";
 type DrawInput = "pointer" | "dismissed" | { cell: DrawCell; generation: number };
@@ -47,7 +46,7 @@ type ClipTiming = Omit<GestureInput, "kind" | "clip" | "sourceTicks">;
 const SEEK_APPLICATION_TIMEOUT_MS = 1500;
 const DEFAULT_VIEW: PlaylistView = { width: 1, height: 1, scrollTick: 0, scrollTrack: 0, tickWidth: 0.05, rowHeight: 64 };
 
-export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rulerLive, notifyAudioDrop }: Props) {
+export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyAudioDrop }: Props) {
   const { state, mutate, reload, seek } = model;
   const snapshot = state.snapshot;
   const barTicks = Math.max(1, Math.floor(3840 / Math.max(1, unit))) * Math.max(1, beats);
@@ -94,9 +93,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const ruler = useRef<HTMLDivElement>(null);
   const loopActive = useRef<{ gesture: LoopGesture; pointerId: number; stamp: ArrangementStamp } | null>(null);
   const seekRuler = useRef<HTMLDivElement>(null);
-  const seekActive = useRef<(GestureGuard & { live: RulerLive }) | null>(null);
+  const seekActive = useRef<(GestureGuard & { live: RulerLive["current"] }) | null>(null);
   const seekPreview = useRef<SeekPreview | null>(null);
   const seekPlayhead = useRef<HTMLDivElement>(null);
+  const requestPlayhead = useRef<(() => void) | null>(null);
   const [previewIndex, setPreviewIndex] = useState(-1);
   const [sliceGuide, setSliceGuide] = useState<{ tick: number; trackIndex: number } | null>(null);
   const [rendererKind, setRendererKind] = useState<string>("Loading display");
@@ -153,7 +153,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (dropPreview.current) { dropPreview.current = null; draw.current(); }
     const loop = loopActive.current; loopActive.current = null; loop?.gesture.cancel(); setLoopPreview(null);
     if (loop && ruler.current?.hasPointerCapture(loop.pointerId)) ruler.current.releasePointerCapture(loop.pointerId);
-    const seeking = seekActive.current; seekActive.current = null; seekPreview.current = null;
+    const seeking = seekActive.current; seekActive.current = null;
+    if (seekPreview.current) { seekPreview.current = null; requestPlayhead.current?.(); }
     if (seeking && seekRuler.current?.hasPointerCapture(seeking.pointerId)) seekRuler.current.releasePointerCapture(seeking.pointerId);
     const owned = active.current;
     const pointerId = owned?.pointerId ?? marquee.current?.pointerId;
@@ -188,26 +189,40 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   useEffect(() => {
     const element = seekPlayhead.current;
     if (!element) return;
-    let frame: number;
+    let frame: number | undefined;
+    let timeout: number | undefined;
     let previousX: number | undefined;
+    const schedule = () => {
+      if (frame === undefined) frame = requestAnimationFrame(drawPlayhead);
+    };
     const drawPlayhead = () => {
+      frame = undefined;
+      window.clearTimeout(timeout);
       const preview = seekPreview.current;
       if (preview && preview.live !== rulerLive.current) cancel();
       const receipt = seekPreview.current?.receipt;
-      if (receipt && seekReceiptSettled(receipt, rulerLive.current.appliedSeekId, performance.now())) {
-        seekPreview.current = null;
+      if (receipt) {
+        const now = performance.now();
+        if (seekReceiptSettled(receipt, rulerLive.current.appliedSeekId, now)) seekPreview.current = null;
+        else timeout = window.setTimeout(schedule, Math.ceil(receipt.deadline - now));
       }
-      const tick = seekPreview.current?.tick ?? rulerPosition.current;
+      const tick = seekPreview.current?.tick ?? rulerLive.position.current;
       const x = tick === null ? -4 : (tick - view.scrollTick) * view.tickWidth;
       if (x !== previousX) {
         element.style.transform = `translateX(${x}px)`;
         previousX = x;
       }
-      frame = requestAnimationFrame(drawPlayhead);
     };
-    drawPlayhead();
-    return () => cancelAnimationFrame(frame);
-  }, [cancel, rulerLive, rulerPosition, view.scrollTick, view.tickWidth]);
+    const unsubscribe = rulerLive.subscribe(schedule);
+    requestPlayhead.current = schedule;
+    schedule();
+    return () => {
+      unsubscribe();
+      requestPlayhead.current = null;
+      window.clearTimeout(timeout);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [cancel, rulerLive, view.scrollTick, view.tickWidth]);
   useEffect(() => {
     const element = canvas.current; if (!element) return;
     const display = createPlaylistRenderer(element); renderer.current = display;
@@ -710,6 +725,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       return;
     }
     seekPreview.current = { tick: seekTarget(tickAtRuler(event), quantum), stamp: snapshot, live, receipt: null };
+    requestPlayhead.current?.();
   };
   const seekMove = (event: PointerEvent<HTMLDivElement>, release = false) => {
     const owned = seekActive.current;
@@ -726,14 +742,17 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     };
     if (!release) {
       seekPreview.current = position;
+      requestPlayhead.current?.();
       return;
     }
     cancel();
     seekPreview.current = position;
+    requestPlayhead.current?.();
     void seek(owned.stamp, position.tick).catch(() => undefined).then(id => {
       if (seekPreview.current !== position) return;
       if (id === undefined) seekPreview.current = null;
       else position.receipt = { id, deadline: performance.now() + SEEK_APPLICATION_TIMEOUT_MS };
+      requestPlayhead.current?.();
     });
   };
   const seekCaptureLost = (event: PointerEvent<HTMLDivElement>) => {
@@ -743,7 +762,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const seekKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-    const target = keyboardSeek(event.key, rulerPosition.current, quantum);
+    const target = keyboardSeek(event.key, rulerLive.position.current, quantum);
     if (target === null) return;
     event.preventDefault();
     event.stopPropagation();
