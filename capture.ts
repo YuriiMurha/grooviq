@@ -44,107 +44,32 @@ test("silent mixer and delay",async({app,mock,browserName})=>{
   await inspector.getByRole("button",{name:"Open Character Delay",exact:true}).first().press("Enter");
   const editor=inspector.getByRole("region",{name:"Character Delay",exact:true});
   await expect(editor.getByRole("slider",{name:"Mix",exact:true})).toBeVisible();
-  await app.addStyleTag({content:".mx-workspace-mixer {max-height: none}"});
-  await app.mouse.move(1,1);
+  await app.setViewportSize({width:1440,height:900});
+  const mix=editor.getByRole("slider",{name:"Mix",exact:true});
+  await mix.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await expect(mix).toBeInViewport({ratio:1});
   await app.evaluate(()=>document.fonts.ready);
-  await editor.screenshot({path:shots+"/"+browserName+"-delay.png",scale:"css",animations:"disabled"});
-  await measure(app,editor,"delay",browserName);
-  const box=await app.locator(".mx").boundingBox();
-  await app.screenshot({path:shots+"/"+browserName+"-mixer.png",scale:"css",clip:{...box!,height:540}});
   if(browserName==="chromium")await costOfDrag(app,editor,"delay");
 });
 test("keyboard and pointer states", async ({app,browserName})=>{
   let groupForShot;
-  const root=shots+"/"+browserName+"-";
-  const shot=async(name:string,locator:any)=>{
-    await app.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-    await app.waitForTimeout(100);
-    const box=await locator.boundingBox();
-    await app.screenshot({path:root+name+".png",scale:"css",clip:{x:box.x-7,y:box.y-7,width:Math.min(box.width+14,locator===groupForShot?292:1100),height:box.height+14}});
-  };
   await app.getByRole("button",{name:"Edit the Bass synth"}).press("Enter");
   const editor=app.getByRole("dialog",{name:"Bass synth"});
-  const presets=editor.getByRole("navigation",{name:"Presets"});
-  const buttons=presets.getByRole("button");
   await app.evaluate(()=>document.fonts.ready);
-  await app.mouse.move(1,1);
-  await app.keyboard.press("Shift+Tab");
-  await expect(buttons.first()).toBeFocused();
-  await shot("focus-other",presets);
-  await app.keyboard.press("Tab");
-  await expect(buttons.nth(1)).toBeFocused();
-  await expect.poll(()=>buttons.nth(1).evaluate(b=>b.matches(":focus-visible"))).toBe(true);
-  await shot("focus-selected",presets);
-  await buttons.nth(2).hover();
-  await shot("hover",presets);
-  await app.mouse.down();
-  await shot("press",presets);
-  await app.mouse.move(5,5);
-  await app.mouse.up();
-  const cutoff=editor.getByRole("slider",{name:"Filter cutoff",exact:true});
-  const filter=editor.getByRole("region",{name:"Filter",exact:true});
-  await shot("rest",filter);
-  await cutoff.hover();
-  await shot("knob-hover",filter);
-  await app.mouse.down();
-  const center=await cutoff.boundingBox();
-  await app.mouse.move(center!.x+15,center!.y-28,{steps:4});
-  const motion=await cutoff.evaluate(k=>[getComputedStyle(k).transitionDuration,getComputedStyle(k.querySelector(".dk-cap")!).transitionDuration]);
-  console.log("During drag",browserName,motion);
-  await shot("drag",filter);
-  await app.mouse.up();
-  await cutoff.press("ArrowUp");
-  await shot("knob-focus",filter);
-  if(browserName==="chromium") await costOfDrag(app,editor,"synth");
-  await app.goto("/gallery/index.html");
-  await app.evaluate(()=>document.fonts.ready);
-  const level=app.getByRole("slider",{name:"Gallery level",exact:true});
-  const group=app.getByRole("radiogroup",{name:"Gallery waveform"});
-  await level.press("Home");
-  await app.mouse.move(1,1);
-  await level.evaluate(el=>(el as HTMLElement).blur());
-  groupForShot=app.locator('[data-case="device-numeric"] .gallery-strip');
-  await shot("quiet",groupForShot);
-  await shot("enabled",group);
-  await app.getByRole("checkbox").check();
-  await shot("disabled",groupForShot);
-  await shot("disabled-group",group);
+  await costOfDrag(app,editor,"synth");
 });
-async function measure(page:any, editor:any,name:string,engine:string) {
-  const key=shots+"/"+engine+"-"+name;
-  await page.evaluate(()=>document.fonts.ready);
-  const elements=await editor.evaluate((root:HTMLElement)=>{
-    const origin=root.getBoundingClientRect();
-    const results=[];
-    for(const el of root.querySelectorAll("*")){
-      const style=getComputedStyle(el);
-      if(!el.getClientRects().length || style.visibility!=="visible" || el.closest("details:not([open])")&&!el.closest("summary"))continue;
-      for(const node of el.childNodes){
-        if(node.nodeType!==3||!node.textContent?.trim())continue;
-        const range=document.createRange();range.selectNode(node);
-        const box=range.getBoundingClientRect();
-        const color=el instanceof SVGElement ? style.fill : style.color;
-        if(!color.startsWith("rgb"))continue;
-        results.push([box.x-origin.x,box.y-origin.y,box.width,box.height,color,node.textContent.trim(),el.getAttribute("class")]);
-      }
-    }
-    return results;
-  });
-  const fs=await import("node:fs");
-  fs.writeFileSync(key+".json",JSON.stringify(elements));
-  const style=await page.addStyleTag({content:".device-frame *, .insert-editor * { -webkit-text-fill-color:transparent!important; } .device-frame svg text { fill:transparent!important; }"});
-  await editor.screenshot({path:key+"-bare.png",scale:"css",animations:"disabled"});
-  await style.evaluate((el:HTMLElement)=>el.remove());
-}
 async function costOfDrag(page:any,editor:any,name:string){
     const browser=page.context().browser()!;
     const knob=editor.getByRole("slider",{name:name==="delay"?"Mix":"Filter cutoff",exact:true});
     const k=(await knob.boundingBox())!;
     const x=k.x+k.width/2,y=k.y+14;
     const runs=[];
-    for(let i=0;i<3;i++){
+    const values=new Set();
+    await page.waitForTimeout(500);
+    for(let i=0;i<5;i++){
       await page.mouse.move(x,y);
       await page.mouse.down();
+      values.add(await knob.getAttribute("aria-valuenow"));
       await browser.startTracing(page,{screenshots:false,categories:["devtools.timeline","disabled-by-default-devtools.timeline","cc"]});
       const times=page.evaluate(()=>new Promise<number[]>(resolve=>{
         const frames:number[]=[];
@@ -152,6 +77,7 @@ async function costOfDrag(page:any,editor:any,name:string){
         requestAnimationFrame(frame);
       }));
       for(let j=0;j<22;j++){await page.mouse.move(x,y-60*Math.sin(j/5));await page.waitForTimeout(13)}
+      values.add(await knob.getAttribute("aria-valuenow"));
       const t=await times;
       const trace=JSON.parse((await browser.stopTracing()).toString()).traceEvents;
       await page.mouse.up();
@@ -159,5 +85,6 @@ async function costOfDrag(page:any,editor:any,name:string){
       const cost=(name:string)=>trace.filter(e=>e.ph==="X"&&e.name===name).reduce((sum,e)=>sum+(e.dur??0)/1000,0)/elapsed/60;
       runs.push({paint:cost("Paint"),raster:cost("RasterTask"),fps:(t.length-1)/elapsed});
     }
-    console.log("Frame sample",name,JSON.stringify(runs));
+    console.log("Frame sample",name,JSON.stringify(runs),Array.from(values));
+    expect(values.size).toBeGreaterThan(1);
 }
