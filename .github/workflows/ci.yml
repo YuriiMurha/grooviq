@@ -33,12 +33,14 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.select.outputs.rust }}
+      mac: ${{ steps.select.outputs.mac }}
       wasm: ${{ steps.select.outputs.wasm }}
       e2e: ${{ steps.select.outputs.e2e }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         id: select
         with:
@@ -58,7 +60,9 @@ jobs:
   rust-macos:
     name: rust (macos-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' ||
+      needs.changes.result != 'success' || needs.changes.outputs.mac != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -174,13 +178,16 @@ jobs:
       # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
       # Add a separate -p lint for any crate that gains a test-only feature.
       - name: Default-feature engine test lint
-        if: &full_mac_rust_body >-
-          ${{ runner.os == 'macOS' &&
-          (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}
+        if: &default_engine_checks >-
+          ${{ (runner.os == 'macOS' &&
+          (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1')) ||
+          (runner.os == 'Windows' && github.event_name == 'pull_request' &&
+          needs.changes.result == 'success' && needs.changes.outputs.mac == 'false') }}
         run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
       - name: Default-feature no_alloc run
-        if: *full_mac_rust_body
+        if: *default_engine_checks
         id: default_no_alloc
+        shell: bash
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
       - name: Upload failed Rust test results
         if: >-

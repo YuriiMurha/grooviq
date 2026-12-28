@@ -182,9 +182,12 @@ test("the receipt's ordered step names agree with ci.yml", () => {
 
 // Evaluate the workflow's simple boolean expression subset against GitHub context values.
 // Status checks and absent outputs are provided by the fixtures below.
-function evaluate(expression, context) {
+function evaluate(expression, context, jobCondition = false) {
   const js = expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "")
     .replace(/\bneeds\.([\w-]+-[\w-]+)\b/g, 'needs["$1"]');
+  // Actions adds success() to job conditions with no explicit status function.
+  if (jobCondition && !/\b(?:always|success|failure|cancelled)\s*\(/.test(js) &&
+      Object.values(context.needs ?? {}).some(job => job.result !== "success")) return false;
   return runInNewContext(js, context);
 }
 
@@ -193,6 +196,45 @@ const trainChecks = ["changes", "rust (macos-latest)", "rust (windows-latest)", 
 function expand(expression, context) {
   return expression.replace(/\$\{\{(.*?)\}\}/g, (_, part) => evaluate(part, context));
 }
+
+test("every native PR exemption has a required UI test command", () => {
+  const { UI_TESTED_SCRIPTS, classifyFiles } = require("./ci-paths.cjs");
+  const { ui } = readWorkflow().jobs;
+  assert.equal(ui.if, undefined);
+  assert.ok(!ui["continue-on-error"]);
+  const covered = new Set();
+  function requireTests(target, command, ...files) {
+    const step = ui.steps.find(step => step.run === `make ${target}`);
+    assert.ok(step && !step.if && !step["continue-on-error"] && step["working-directory"] === ".", target);
+    const plan = execFileSync("make", ["-n", "REFRESH_PYTHON=python3", target], {
+      cwd: join(__dirname, ".."), encoding: "utf8", timeout: 5000,
+    });
+    assert.ok(plan.split("\n").includes(command), `${target} must execute ${command}`);
+    for (const file of files) covered.add(`scripts/${file}`);
+  }
+  const python = "PYTHONDONTWRITEBYTECODE=1 python3";
+  requireTests("test-merge-train", "python3 -B -m unittest discover -s scripts -p test_merge_train.py -v",
+    "merge_train.py", "test_merge_train.py");
+  requireTests("test-merge-train-agent", "python3 -B scripts/test_merge_train_agent.py -v",
+    "merge_train_agent.py", "test_merge_train_agent.py");
+  requireTests("test-refresh-app", `${python} scripts/test_refresh_agent.py`, "refresh_agent.py", "test_refresh_agent.py");
+  requireTests("test-refresh-app", `${python} scripts/test_refresh_install.py`, "refresh_install.py", "test_refresh_install.py");
+  requireTests("test-qa-driver", `${python} -m unittest discover -s scripts -p 'test_qa_driver*.py' -v`,
+    "qa-driver.py", "qa-driver-smoke.py", "test_qa_driver.py", "test_qa_driver_smoke.py");
+  requireTests("test-qa-driver", "node --test scripts/qa-driver-frame-stepper.test.cjs", "qa-driver-frame-stepper.test.cjs");
+  requireTests("test-qa-roll", "python3 -B -m unittest discover -s scripts -p test_qa_roll_check.py -v",
+    "qa-roll-check.py", "qa-roll-probe.js", "test_qa_roll_check.py");
+  requireTests("test-instruction-profiles", `${python} scripts/test_capture_instruction_profiles.py`,
+    "capture-instruction-profiles.py", "test_capture_instruction_profiles.py");
+  requireTests("test-quiet-host", "python3 -B scripts/test_quiet_host.py", "quiet_host.py", "test_quiet_host.py");
+  requireTests("test-pre-commit", `${python} -m unittest discover -s scripts -p test_pre_commit.py -v`, "test_pre_commit.py");
+  assert.deepEqual(UI_TESTED_SCRIPTS, covered);
+  for (const filename of covered) {
+    assert.ok(readFileSync(join(__dirname, "..", filename)).length, filename);
+    assert.deepEqual(classifyFiles([{ filename, status: "modified" }]),
+      { rust: "false", wasm: "false", e2e: "false" }, filename);
+  }
+});
 
 test("the guard's push-only history covers all non-PR CI triggers", () => {
   const workflow = readWorkflow();
@@ -208,10 +250,11 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
   assert.deepEqual(trainJobs.map(id => workflow.jobs[id].name ?? id), trainChecks);
 
   const all = Object.keys(workflow.jobs);
-  for (const [event, ref, expected, pathSelection = "true"] of [
-    ["push", "refs/heads/main", all],
-    ["push", "refs/heads/merge-train/batch", all],
+  for (const [event, ref, expected, pathSelection = "true", mac = pathSelection] of [
+    ["push", "refs/heads/main", all, "true", "false"],
+    ["push", "refs/heads/merge-train/batch", all, "true", "false"],
     ["pull_request", "refs/pull/42/merge", all],
+    ["pull_request", "refs/pull/42/merge", all.filter(id => id !== "rust-macos"), "true", "false"],
     ["pull_request", "refs/pull/42/merge", ["changes", "ui"], "false"],
   ]) {
     const github = { event_name: event, ref, repository_id: String(repo), workflow: "ci",
@@ -220,16 +263,52 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
     const context = { github, needs, cancelled: () => false, always: () => true };
     const selected = [];
     for (const [id, job] of Object.entries(workflow.jobs)) {
-      const run = !job.if || evaluate(job.if, context);
+      const run = !job.if || evaluate(job.if, context, true);
       if (run) selected.push(id);
       needs[id] = { result: run ? "success" : "skipped" };
       if (id === "changes") needs.changes.outputs =
-        Object.fromEntries(["rust", "wasm", "e2e"].map(key => [key, run ? pathSelection : ""]));
+        { rust: pathSelection, wasm: pathSelection, e2e: pathSelection, mac };
     }
     assert.deepEqual(selected, expected, `${event}/${ref}/${pathSelection}`);
     assert.equal(expand(workflow.concurrency.group, context), `ci-ci-${event === "pull_request" ? 42 : ref}`);
     assert.equal(evaluate(workflow.concurrency["cancel-in-progress"], context),
       event === "pull_request" || ref === "refs/heads/merge-train/batch");
+  }
+});
+
+test("Mac selector fallback requires an explicit successful PR decision", () => {
+  const { jobs } = readWorkflow();
+  const github = { event_name: "pull_request" };
+  assert.equal(jobs.changes.outputs.mac, "${{ steps.select.outputs.mac }}");
+  assert.equal(jobs.changes.steps.find(step => step.uses === "actions/checkout@v5").with["fetch-depth"], 2);
+  const selected = { changes: { result: "success", outputs: { mac: "true" } } };
+  assert.equal(evaluate(jobs["rust-macos"].if, { needs: selected, github, cancelled: () => true }, true), false);
+  for (const [result, mac, run] of [
+    ["success", "false", false], ["success", undefined, true], ["success", "", true],
+    ["failure", "false", true], ["skipped", "false", true], ["cancelled", "false", true],
+  ]) {
+    const needs = { changes: { result, outputs: { mac } } };
+    assert.equal(evaluate(jobs["rust-macos"].if, { needs, github, cancelled: () => false }, true), run);
+  }
+});
+
+test("Windows takes both default engine checks only for a selector-approved Mac skip", () => {
+  const { jobs } = readWorkflow();
+  const steps = jobs["rust-windows"].steps.filter(s => s.name?.startsWith("Default-feature"));
+  assert.equal(steps.length, 2);
+  assert.equal(steps[1].shell, "bash");
+  for (const [event, result, mac, expected] of [
+    ["pull_request", "success", "false", true],
+    ["pull_request", "success", "true", false],
+    ["pull_request", "success", undefined, false],
+    ["pull_request", "failure", "false", false],
+    ["push", "success", "false", false],
+  ]) {
+    const context = {
+      github: { event_name: event }, runner: { os: "Windows" },
+      needs: { changes: { result, outputs: { mac } } },
+    };
+    for (const step of steps) assert.equal(evaluate(step.if, context), expected, step.name);
   }
 });
 
@@ -303,7 +382,6 @@ test("the full Mac job matches every native CI step, command and build setting",
   const macBodyConditions = new Set([
     "runner.os == 'macOS'",
     "${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}",
-    "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
   ]);
   const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && step.id !== "windows_shadow" && ![
     "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
@@ -313,7 +391,7 @@ test("the full Mac job matches every native CI step, command and build setting",
       return { ...step, with: { ...step.with, ref: "${{ github.sha }}", "persist-credentials": false } };
     }
     if (step.id === "rust_cache") return { ...step, with: { ...step.with, "save-if": false } };
-    return macBodyConditions.has(condition) ? unconditional : step;
+    return macBodyConditions.has(condition) || step.name?.startsWith("Default-feature") ? unconditional : step;
   });
   assert.equal(fullJob.steps[1].name, "Record full macOS Rust source");
   assert.deepEqual([fullJob.steps[0], ...fullJob.steps.slice(2)], expected);
@@ -363,8 +441,8 @@ test("only successful observer approval skips the Mac body and Windows keeps the
   const body = steps.slice(steps.findIndex(step => step.run === "npm ci"));
   const junit = body.find(step => step.name === "Upload failed Rust test results");
   const windowsProbe = body.find(step => step.name === "Verify Windows Python UTF-8 stdout and stderr");
-  const macOnly = body.filter(step => step.name?.startsWith("Default-feature"));
-  const common = body.filter(step => step !== junit && step !== windowsProbe && !macOnly.includes(step));
+  const defaultChecks = body.filter(step => step.name?.startsWith("Default-feature"));
+  const common = body.filter(step => step !== junit && step !== windowsProbe && !defaultChecks.includes(step));
 
   const context = {
     runner: { os: "macOS" }, github: { event_name: "push", ref: "refs/heads/main", repository_id: String(repo) },
@@ -397,7 +475,7 @@ test("only successful observer approval skips the Mac body and Windows keeps the
     context.runner.os = os;
     context.steps.mac_receipt = { outcome, conclusion: "success", outputs: { reuse } };
     for (const step of common) assert.equal(step.if ? evaluate(step.if, context) : true, full, step.name ?? step.run);
-    for (const step of macOnly) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
+    for (const step of defaultChecks) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
     assert.equal(evaluate(windowsProbe.if, context), os === "Windows");
     const audit = steps.find(step => step.name === "Report macOS Rust body mode");
     const auditEnv = Object.fromEntries(Object.entries(audit.env)

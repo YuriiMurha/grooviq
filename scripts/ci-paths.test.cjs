@@ -1,17 +1,17 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { selectJobs } = require("./ci-paths.cjs");
+const { selectJobs, gitReader } = require("./ci-paths.cjs");
 
-const all = { rust: "true", wasm: "true", e2e: "true" };
-const uiOnly = { rust: "false", wasm: "false", e2e: "true" };
-const rustOnly = { rust: "true", wasm: "true", e2e: "false" };
-const inertOnly = { rust: "false", wasm: "false", e2e: "false" };
+const all = { mac: "true", rust: "true", wasm: "true", e2e: "true" };
+const uiOnly = { mac: "false", rust: "false", wasm: "false", e2e: "true" };
+const rustOnly = { mac: "false", rust: "true", wasm: "true", e2e: "false" };
+const inertOnly = { mac: "false", rust: "false", wasm: "false", e2e: "false" };
 const file = (filename) => ({ filename, status: "modified" });
 
 function request(files) {
   const pullRequest = { number: 1, changed_files: files.length, head: { sha: "head" }, base: { sha: "base" } };
   return {
-    eventName: "pull_request",
+    eventName: "pull_request", read: () => "portable",
     pullRequest,
     repo: { owner: "o", repo: "r" },
     rest: { pulls: { listFiles: Symbol("listFiles"), get: async () => ({ data: pullRequest }) } },
@@ -25,11 +25,11 @@ const check = async (expected, ...paths) =>
 test("UI, Rust, and inert paths skip only unrelated checks", async () => {
   await check(uiOnly, "app/ui/src/App.tsx", "app/ui/public/icon.svg", "README.md");
   for (const path of ["dsp/src/lib.rs", "engine/tests/data/blip.mp3", "project/src/lib.rs",
-    "tests/golden/src/lib.rs", "app/src-tauri/tauri.conf.json", "tools/qa-fixture/src/main.rs"]) {
+    "tests/golden/src/lib.rs", "tools/qa-fixture/src/main.rs"]) {
     await check(rustOnly, path, "docs/images/banner.png");
   }
   await check(inertOnly, "README.md", "docs/design.md", "LICENSE");
-  await check(all, "engine/src/lib.rs", "app/ui/src/App.tsx");
+  await check({ ...all, mac: "false" }, "engine/src/lib.rs", "app/ui/src/App.tsx");
 });
 
 test("shared inputs, tooling and unknown paths retain all checks", async () => {
@@ -47,12 +47,14 @@ test("shared inputs, tooling and unknown paths retain all checks", async () => {
 test("both sides of a rename inform coverage", async () => {
   const renamed = (filename, previous_filename) => ({ filename, previous_filename, status: "renamed" });
   for (const entry of [
-    renamed("app/ui/example.ts", "dsp/src/example.rs"),
-    renamed("dsp/src/example.rs", "app/ui/example.ts"),
     renamed("app/ui/e2e/new.ts", "app/ui/e2e/mockTauri.ts"),
     renamed("docs/example.md", undefined),
   ]) {
     assert.deepEqual(await selectJobs(request([entry])), all);
+  }
+  for (const entry of [renamed("app/ui/example.ts", "dsp/src/example.rs"),
+    renamed("dsp/src/example.rs", "app/ui/example.ts")]) {
+    assert.deepEqual(await selectJobs(request([entry])), { ...all, mac: "false" });
   }
   assert.deepEqual(await selectJobs(request([renamed("docs/new.md", "docs/old.md")])), inertOnly);
 });
@@ -97,5 +99,180 @@ test("non-PR events, API exceptions and malformed responses run everything", asy
     if (api === "list") args.paginate = denied;
     else args.rest.pulls.get = denied;
     assert.deepEqual(await selectJobs(args), all);
+  }
+});
+
+test("only edits to named UI-tested tools skip native PR jobs", async () => {
+  const script = "scripts/test_qa_roll_check.py";
+  await check(inertOnly, script, "scripts/merge_train.py", "docs/note.md");
+  await check(uiOnly, script, "app/ui/src/App.tsx");
+  await check(rustOnly, script, "engine/src/lib.rs");
+  for (const other of ["scripts/test_qa_roll_future.py", "scripts/sub/merge_train.py", "scripts/merge_train.py.bak",
+    "scripts/verify_nextest_replays.py", "scripts/ci-paths.cjs", "scripts/ci-mac-guard.cjs",
+    "scripts/export-budget.mjs", "scripts/is-main.mjs", "scripts/e2e-browser-results.mjs", "Makefile", ".github/workflows/ci.yml"]) {
+    await check(all, script, other);
+  }
+  for (const status of ["added", "removed", "renamed", "copied"]) {
+    const entry = { filename: script, status, previous_filename: "scripts/qa-roll-check.py" };
+    assert.deepEqual(await selectJobs(request([entry])), all, status);
+  }
+  const moved = { filename: "docs/old.md", status: "renamed", previous_filename: script };
+  assert.deepEqual(await selectJobs(request([moved])), all);
+  assert.deepEqual(await selectJobs({ ...request([file(script)]), eventName: "push" }), all);
+});
+
+test("Mac checks inspect complete old and new files independently of Windows selection", async () => {
+  const change = file("engine/src/lib.rs");
+  assert.deepEqual(await selectJobs({ ...request([change]), read: () => "times.windows(2) // Unix seconds" }), rustOnly);
+  for (const source of ["// 1 ms windows", "/// Onset windows.", "let windows = frames.windows(2);"]) {
+    assert.deepEqual(await selectJobs({ ...request([change]), read: () => source }), rustOnly, source);
+  }
+  const comparison = request([file("scripts/refresh_agent.py")]);
+  comparison.read = () => "determinism (macOS vs Windows)";
+  assert.deepEqual(await selectJobs(comparison), inertOnly);
+  for (const marker of [
+    'use wide::f32x4;', 'use wide::CmpEq;', 'f32x4', 'f64x2', 'u32x4', 'i16x8', 'u8x16', 'core::arch', 'std::arch',
+    'target_os = "linux"', 'target_vendor = "unknown"', 'target_family = "wasm"', 'target_arch = "arm"',
+    'target_feature = "neon"', 'target_env = "msvc"', 'aarch64', '::unix', '::windows',
+    'cfg('.repeat(80), 'cfg(' + ' '.repeat(300) + 'unix)',
+    'cfg!(windows)', '#[cfg_attr(windows, allow(unused))]', '#[cfg(all(test, windows))]',
+    'macos', 'darwin', 'apple', 'core_audio', '#[cfg(target_os = "macos")]', '#[cfg( unix )]', '#[cfg(not(windows))]',
+    '#[cfg(any(feature = "x", not(\n windows )))]', 'use objc2_foundation::NSString;',
+    'use coreaudio_sys::*;', 'use std::os::unix::fs;', '#[cfg(target_vendor="apple")]',
+    '#[cfg(target_arch="aarch64")]', 'cfg!(not(target_os = "windows"))']) {
+    for (const revision of ["head", "base"]) {
+      const args = request([{ ...change, patch: "only this portable line" }]);
+      args.read = sha => sha === revision ? "portable\n".repeat(400) + marker : "";
+      assert.deepEqual(await selectJobs(args), { ...rustOnly, mac: "true" }, marker);
+    }
+  }
+  for (const [status, previous_filename, expected] of [
+    ["added", undefined, ["head/new.rs"]],
+    ["removed", undefined, ["base/new.rs"]],
+    ["renamed", "engine/old.rs", ["head/new.rs", "base/old.rs"]],
+  ]) {
+    const seen = [];
+    const args = request([{ filename: "engine/new.rs", status, previous_filename }]);
+    args.read = (sha, path) => { seen.push(sha + "/" + path.split("/").at(-1)); return sha === "base" ? "cfg(unix)" : ""; };
+    assert.deepEqual(await selectJobs(args), { ...rustOnly, mac: String(status !== "added") });
+    assert.deepEqual(seen, expected);
+  }
+});
+
+test("Mac build inputs, unreadable content and ambiguous changes keep Mac coverage", async () => {
+  for (const name of ["dsp/Cargo.toml", "engine/Cargo.lock", "app/src-tauri/build.rs",
+    "project/.cargo/config.toml", "tools/qa-fixture/rust-toolchain.toml", "engine/rust-toolchain",
+    "engine/src/output/macos.rs", "engine/src/darwin.rs", "engine/unix/mod.rs", "engine/apple_thing.rs",
+    "engine/src/DARWIN.rs", "app/src-tauri/INFO.PLIST",
+    "app/src-tauri/tauri.conf.json", "app/src-tauri/tauri.macos.conf.json", "app/src-tauri/tauri.windows.conf.json",
+    "app/src-tauri/Tauri.toml", "app/src-tauri/tauri.conf.json5", "app/src-tauri/Info.plist",
+    "app/src-tauri/app.entitlements", "app/src-tauri/icons/icon.icns", "app/src-tauri/src/bridge.m",
+    "app/src-tauri/src/bridge.mm", "app/src-tauri/src/bridge.swift", "engine/src/rt_workers/workgroup.rs",
+    "engine/src/rt_workers/native_workgroup.rs",
+    "app/src-tauri/src/qa_driver/frame_stepper.js", "app/src-tauri/src/qa_driver/roll.rs"]) {
+    await check({ ...rustOnly, mac: "true" }, name);
+  }
+  for (const name of [".github/workflows/ci.yml", ".github/workflows/ci-mac-full.yml",
+    "scripts/ci-paths.test.cjs", "scripts/ci-mac-guard.cjs", "scripts/ci-mac-rust-shadow.cjs"]) await check(all, name);
+  for (const read of [() => { throw Error("missing blob"); }, () => null, () => Buffer.from("data"), () => "binary\0file"]) {
+    assert.deepEqual(await selectJobs({ ...request([file("engine/lib.rs")]), read }), { ...rustOnly, mac: "true" });
+  }
+  for (const status of ["copied", "changed", "unchanged"]) {
+    assert.equal((await selectJobs(request([{ ...file("engine/lib.rs"), status }]))).mac, "true");
+  }
+});
+
+test("Git reads the pinned blob and rejects missing, linked and non-UTF8 inputs", t => {
+  const { execFileSync } = require("node:child_process");
+  const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+  const { tmpdir } = require("node:os");
+  const { join } = require("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "selector-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  writeFileSync(join(dir, "a file.rs"), "cfg(unix)");
+  writeFileSync(join(dir, "bytes"), Buffer.from([255]));
+  symlinkSync("a file.rs", join(dir, "link"));
+  writeFileSync(join(dir, "large"), Buffer.alloc(1024 * 1024 + 1, 97));
+  writeFileSync(join(dir, "limit"), Buffer.alloc(1024 * 1024, 97));
+  git("add", "a file.rs", "bytes", "link", "large", "limit");
+  git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-qm", "fixture");
+  const head = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "a file.rs"), "portable");
+  git("replace", git("rev-parse", "HEAD:a file.rs"), git("hash-object", "-w", "a file.rs"));
+  const read = gitReader(dir);
+  assert.equal(read(head, "a file.rs"), "cfg(unix)");
+  assert.throws(() => read(head, "large"));
+  const budget = gitReader(dir);
+  for (let i = 0; i < 8; i++) assert.equal(budget(head, "limit").length, 1024 * 1024);
+  assert.throws(() => budget(head, "a file.rs"));
+  for (const path of ["missing", "link", "bytes", "../a file.rs"]) assert.throws(() => read(head, path));
+  assert.throws(() => read("HEAD", "a file.rs"));
+});
+
+test("UI and docs never need a native content read, but uncertain Rust inputs run on Mac", async t => {
+  let reads = 0;
+  const read = () => { reads++; throw Error("binary image"); };
+  for (const [filename, expected] of [["docs/plot.png", inertOnly], ["app/ui/public/icon.png", uiOnly]]) {
+    assert.deepEqual(await selectJobs({ ...request([file(filename)]), read }), expected);
+  }
+  assert.equal(reads, 0);
+  const files = Array.from({ length: 129 }, (_, i) => file(`engine/src/a${i}.rs`));
+  assert.equal((await selectJobs(request(files.slice(0, 128)))).mac, "false");
+  assert.equal((await selectJobs(request(files))).mac, "true");
+  let time = 0;
+  t.mock.method(Date, "now", () => time);
+  const slow = request([file("engine/src/lib.rs")]);
+  slow.read = () => { time += 16000; return "portable"; };
+  assert.equal((await selectJobs(slow)).mac, "true");
+});
+
+// A child need not mention the platform gate on its parent. Check the literal
+// module, path and embedded-source forms used in this workspace.
+test("Mac-gated modules and embedded files select Mac when edited on their own", async () => {
+  const { globSync, readFileSync, existsSync, readdirSync } = require("node:fs");
+  const { dirname, join, posix, relative } = require("node:path");
+  const root = dirname(__dirname);
+  const gated = new Set();
+  function addModule(path) {
+    gated.add(path);
+    // Both pool.rs and pool/mod.rs can declare children in pool/.
+    const children = join(root, path.replace(/(?:\/mod)?\.rs$/, ""));
+    if (!existsSync(children)) return;
+    for (const entry of readdirSync(children, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) gated.add(relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
+    }
+  }
+  for (const file of globSync("{engine,dsp,project,app/src-tauri,tests/golden,tools/qa-fixture}/**/*.rs", { cwd: root })) {
+    const source = readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
+    const path = file.replaceAll("\\", "/");
+    const dir = posix.dirname(path);
+    for (const match of source.matchAll(/^([ \t]*)((?:#\[[^\]]+\]\s*)+)([^;{]+[;{])/gm)) {
+      const [, indent, attrs, declaration] = match;
+      // Include architecture and vendor gates even when they never name the OS.
+      // The instruction benches also have Linux-only workload modules.
+      const gates = attrs.replace(/#\[cfg\(\s*target_os\s*=\s*"linux"\s*\)\]/g, "");
+      if (!/cfg\s*\([^\]]*\b(?:macos|unix|windows|apple|aarch64|target_\w+)\b/.test(gates)) continue;
+      const module = declaration.match(/\bmod\s+(\w+)\s*;/)?.[1];
+      const explicit = attrs.match(/\bpath\s*=\s*"([^"]+)"/)?.[1];
+      if (explicit) addModule(posix.join(dir, explicit));
+      else if (module) {
+        const parent = /\/(mod|lib|main)\.rs$/.test(path) ? dir : path.slice(0, -3);
+        const child = posix.join(parent, module);
+        addModule(existsSync(join(root, child + ".rs")) ? child + ".rs" : child + "/mod.rs");
+      }
+      const end = declaration.endsWith("{") ? source.indexOf("\n" + indent + "}", match.index) : match.index + match[0].length;
+      for (const [, asset] of source.slice(match.index, end).matchAll(/include_str!\s*\(\s*"([^"]+)"/g)) {
+        gated.add(posix.join(dir, asset));
+      }
+    }
+  }
+  assert.ok(gated.has("engine/src/rt_workers/workgroup.rs"));
+  assert.ok(gated.has("app/src-tauri/src/qa_driver/frame_stepper.js"));
+  for (const path of gated) {
+    const text = readFileSync(join(root, path), "utf8");
+    assert.equal((await selectJobs({ ...request([file(path)]), read: () => text })).mac, "true", path);
   }
 });
