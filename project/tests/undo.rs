@@ -1656,10 +1656,13 @@ fn a_hundred_thousand_lengths_set_by_hand_keep_the_log_small() {
         "the log holds {} entries for one step",
         s.history_log_len()
     );
-    // The last length set by hand is what undo leaves.
+    // Manual edits also respect the shared step limit.
+    assert_eq!(s.history_usage().0, 200);
     let last = s.view().pattern.steps;
-    undo(&mut s);
-    assert_eq!(s.view().pattern.steps, last);
+    let v = s.arrangement_version();
+    s.step_project_history(v.generation, v.revision, true, Instant::now())
+        .unwrap();
+    assert_eq!(s.view().pattern.steps, last - 1);
 }
 
 #[test]
@@ -2190,5 +2193,37 @@ fn shared_control_history_restores_exact_mix_preset_and_saved_parameters() {
             .unwrap();
         render(&mut p, 1);
         assert_eq!(snapshot(&s), states[target]);
+    }
+}
+
+#[test]
+fn shared_history_keeps_manual_length_between_earlier_and_later_growth() {
+    let (mut s, _, _, ch, _) = three_notes();
+    let now = Instant::now();
+    add_notes(&mut s, vec![melodic(ch, 4_000, 72)]);
+    assert_eq!(s.current_pattern().steps, 32);
+    s.apply(Edit::SetPatternLength { steps: 20 }, now).unwrap();
+    s.apply(Edit::SetSwing { swing: 0.75 }, now).unwrap();
+    add_notes(&mut s, vec![melodic(ch, 8_000, 74)]);
+    assert_eq!(s.current_pattern().steps, 48);
+    for (undo, length, swing) in [
+        (true, 20, 0.75),
+        (true, 20, 0.0),
+        (true, 32, 0.0),
+        (true, 16, 0.0),
+        (false, 32, 0.0),
+        (false, 20, 0.0),
+        (false, 20, 0.75),
+        (false, 48, 0.75),
+    ] {
+        let v = s.arrangement_version();
+        let head = s.history_head(undo).unwrap();
+        assert_eq!(head.pattern, Some(0));
+        s.step_history_head(v.generation, v.revision, undo, &head.token, now)
+            .unwrap();
+        assert_eq!(
+            (s.current_pattern().steps, s.current_pattern().swing),
+            (length, swing)
+        );
     }
 }

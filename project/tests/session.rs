@@ -2697,7 +2697,11 @@ fn time_signature_history_interleaves_with_notes_and_branches_over_project_redo(
     let add_history = session.history_usage();
     assert_eq!(add_history.0, 1);
     session.apply(Edit::SetTempo { bpm: 123.0 }, now).unwrap();
-    assert_eq!(session.history_usage(), add_history);
+    assert_eq!(session.history_usage().0, add_history.0 + 1);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().bpm, 140.0);
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(session.project().bpm, 123.0);
     for edit in [
         Edit::ToggleStep { channel, step: 0 },
         Edit::SetTimeSignature { beats: 7, unit: 4 },

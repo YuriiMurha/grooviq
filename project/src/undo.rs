@@ -409,7 +409,42 @@ impl NoteHistory {
         self.grew(id, growth);
     }
 
-    /// The pattern's length was set by hand to `steps`: no undo takes it back.
+    /// Consecutive manual edits share one compact length-log entry. Keep the
+    /// previous boundary so project Undo can reveal the growth that preceded it.
+    pub(crate) fn length_boundary(&self) -> (u64, bool) {
+        (
+            self.next_id,
+            matches!(self.log.last(), Some(Length::Set(_))),
+        )
+    }
+
+    pub(crate) fn restore_length(&mut self, boundary: (u64, bool), steps: u32, undo: bool) {
+        if self.empty() {
+            return;
+        }
+        // Growth belonging to a later, undone note stays in the log for Redo.
+        // Restore this manual boundary before that growth, never after it.
+        let (next_id, replaced_set) = boundary;
+        let mut at = self
+            .log
+            .iter()
+            .position(
+                |entry| matches!(entry, Length::Grew { owner: Some(id), .. } if *id >= next_id),
+            )
+            .unwrap_or(self.log.len());
+        if at > 0 && matches!(self.log[at - 1], Length::Set(_)) {
+            at -= 1;
+            self.log.remove(at);
+        }
+        if at == 0 {
+            self.base = steps;
+        } else if !undo || replaced_set {
+            self.log.insert(at, Length::Set(steps));
+        }
+    }
+
+    /// The note-only commands keep manual length edits in effect. Shared Undo
+    /// also records the inverse in the chronological control history.
     pub(crate) fn set_length(&mut self, steps: u32) {
         if !self.empty() {
             append(&mut self.log, Length::Set(steps));

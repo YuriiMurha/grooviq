@@ -154,7 +154,9 @@ impl Session {
                         format!("Remove channel {}", snapshot.name())
                     }
                     None if change.control.is_some() => {
-                        let (label, id) = change.control.as_ref()?.label(&self.project);
+                        let control = change.control.as_ref()?;
+                        pattern = control.pattern();
+                        let (label, id) = control.label(&self.project);
                         channel = id;
                         label
                     }

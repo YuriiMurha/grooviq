@@ -1354,8 +1354,15 @@ impl Session {
                     }
                     self.publish_control(&control, undo, histories)
                         .map_err(|e| e.to_string())?;
-                    self.changed(matches!(control.as_ref(), Control::Sample(..)), now);
-                    return Ok(HistoryEffect::Arrangement);
+                    self.changed(
+                        matches!(control.as_ref(), Control::Sample(..) | Control::Length(..)),
+                        now,
+                    );
+                    return Ok(control
+                        .pattern()
+                        .map_or(HistoryEffect::Arrangement, |pattern| HistoryEffect::Notes {
+                            pattern,
+                        }));
                 }
                 if change.channel.is_some() {
                     self.step_channel_history(change, histories, undo)
@@ -2038,13 +2045,8 @@ impl Session {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let structural = edit.structural();
-        let outside_history = matches!(edit, Edit::SetPatternLength { .. } | Edit::SetSwing { .. });
         if self.apply_inner(edit)? {
-            if outside_history {
-                self.changed_outside_history(structural, now);
-            } else {
-                self.changed(structural, now);
-            }
+            self.changed(structural, now);
         }
         Ok(self.view())
     }
@@ -2134,17 +2136,21 @@ impl Session {
                     self.install_histories(histories);
                     return Ok(false);
                 }
-                self.edit_pattern(|p| {
-                    p.steps = steps;
-                    Ok(())
-                })
+                self.commit_control(Control::Length(
+                    self.current().id,
+                    [self.current().steps, steps],
+                    self.history.length_boundary(),
+                ))
             }
             Edit::SetSwing { swing } => {
                 let swing = finite(swing, "swing")?.clamp(0.0, 1.0);
-                self.edit_pattern(|p| {
-                    p.swing = swing;
-                    Ok(())
-                })
+                if self.current().swing == swing {
+                    return Ok(false);
+                }
+                self.commit_control(Control::Swing(
+                    self.current().id,
+                    [self.current().swing, swing],
+                ))
             }
             Edit::SetTempo { bpm } => {
                 let bpm = finite(bpm, "tempo")?.clamp(BPM.0, BPM.1);

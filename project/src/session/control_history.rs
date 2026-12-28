@@ -16,11 +16,20 @@ pub(crate) enum Control {
     Preset(u32, [Patch; 2]),
     Choke(u32, [u8; 2]),
     Tempo([f32; 2]),
+    Swing(u32, [f32; 2]),
+    Length(u32, [u32; 2], (u64, bool)),
     Key([Option<ProjectKey>; 2]),
     Sample(u32, Box<[(Option<SampleRef>, MediaVersion); 2]>),
 }
 
 impl Control {
+    pub(crate) fn pattern(&self) -> Option<u32> {
+        match self {
+            Self::Swing(id, _) | Self::Length(id, ..) => Some(*id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         let extra = match self {
             Self::Preset(_, patches) => patches
@@ -87,6 +96,10 @@ impl Control {
             Self::Preset(id, _) => (*id, "Preset".into()),
             Self::Choke(id, _) => (*id, "Choke group".into()),
             Self::Tempo([_, bpm]) => return (format!("Tempo {bpm}"), None),
+            Self::Swing(_, [_, swing]) => return (format!("Swing {:.0}%", swing * 100.0), None),
+            Self::Length(_, [_, steps], _) => {
+                return (format!("Pattern length {steps} steps"), None);
+            }
             Self::Key(_) => return ("Project key".into(), None),
         };
         let name = project
@@ -132,8 +145,16 @@ impl Session {
         undo: bool,
         mut histories: Histories,
     ) -> Result<(), SessionError> {
-        self.admit_histories(&mut histories)?;
         let side = usize::from(!undo);
+        if let Control::Length(id, values, boundary) = control {
+            let history = if *id == self.project.current_pattern {
+                &mut histories.current
+            } else {
+                histories.patterns.entry(*id).or_default()
+            };
+            history.restore_length(*boundary, values[side], undo);
+        }
+        self.admit_histories(&mut histories)?;
         let mut candidate = self.project.clone();
         let mut trim = None;
         match control {
@@ -214,6 +235,28 @@ impl Session {
                 self.decoded = decoded;
                 self.media_peaks = peaks;
                 trim = Some(*id);
+            }
+            Control::Length(id, ..) | Control::Swing(id, _) => {
+                let pattern = candidate
+                    .patterns
+                    .iter_mut()
+                    .find(|p| p.id == *id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidValue("The pattern no longer exists.".into())
+                    })?;
+                if let Control::Length(_, values, _) = control {
+                    pattern.steps = values[side];
+                }
+                if let Control::Swing(_, values) = control {
+                    pattern.swing = values[side];
+                }
+                pattern.revision = pattern.revision.checked_add(1).ok_or_else(|| {
+                    SessionError::InvalidValue("Pattern revisions exhausted".into())
+                })?;
+                let song = self.admit(&candidate)?;
+                lock(&self.controller).set_timeline(Self::timeline(&candidate, song.clone()))?;
+                self.compiled_song = song;
+                self.song_error = None;
             }
             Control::Tempo(values) => {
                 candidate.bpm = values[side];

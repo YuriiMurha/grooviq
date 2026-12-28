@@ -504,6 +504,7 @@ fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
     drain();
     let replacement = session.project().channels.last().unwrap().id;
     assert_eq!(replacement, cap as u32 + 1);
+    let before_mix = session.project().channels.clone();
     session
         .apply(
             Edit::SetChannelMix {
@@ -518,6 +519,9 @@ fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
         .unwrap();
     drain();
     let full_with_replacement = session.project().channels.clone();
+    history(&mut session, true);
+    drain();
+    assert_eq!(session.project().channels, before_mix);
 
     assert!(matches!(
         history(&mut session, true),
@@ -569,6 +573,8 @@ fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
         history(&mut session, false),
         HistoryEffect::Arrangement
     ));
+    assert_eq!(session.project().channels, before_mix);
+    history(&mut session, false);
     assert_eq!(session.project().channels, full_with_replacement);
     assert_eq!(session.project().next_id, replacement + 1);
     if add_sampler {
@@ -851,6 +857,8 @@ fn note_branch_expires_added_instrument_trim(record: bool) {
         matches!(history(&mut session, true), HistoryEffect::SamplerTrim { channel } if channel == sample)
     );
     history(&mut session, true);
+    assert!(!session.project().channels[1].sampler.contains_key("start"));
+    history(&mut session, true);
     drain();
     assert_eq!(session.project().channels.len(), 1);
     assert!(session.view().project_can_redo);
@@ -1035,6 +1043,7 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
         )
         .unwrap();
     let duplicate = duplicated.patterns[1].id;
+    let before_trim = session.project().channels.clone();
     session
         .apply(
             Edit::SetSamplerParam {
@@ -1058,6 +1067,8 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
         .unwrap();
     let mut drain = || processor.process(&mut [0.0; 1024], 2);
     drain();
+    history(&mut session, true);
+    assert_eq!(session.project().channels, before_trim);
 
     assert!(
         matches!(history(&mut session, true), HistoryEffect::Notes { pattern } if pattern == selected.selected)
@@ -1082,7 +1093,7 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
         HistoryEffect::Arrangement
     ));
     drain();
-    assert_eq!(session.project().channels, before.channels);
+    assert_eq!(session.project().channels, before_trim);
     assert_eq!(session.project().patterns[1].id, duplicate);
     assert_eq!(
         session.project().patterns[1].notes,
@@ -1106,6 +1117,8 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
         matches!(history(&mut session, false), HistoryEffect::Notes { pattern } if pattern == selected.selected)
     );
     drain();
+    history(&mut session, false);
+    assert_eq!(session.project().channels, before.channels);
     assert_eq!(session.project().next_id, before.next_id);
     assert!(!session.view().dirty);
     assert_eq!(sound(&session), rendered);
@@ -1611,6 +1624,23 @@ fn redoing_instrument_removal_captures_current_channel_settings() {
         )
         .unwrap();
     let changed = session.project().channels[0].clone();
+    // Changing the restored instrument starts a new branch. The previous
+    // removal must not be redone against these new settings.
+    assert!(!session.view().project_can_redo);
+    assert!(matches!(
+        history(&mut session, false),
+        grooviq_project::arrangement_edit::HistoryEffect::Empty
+    ));
+    assert_eq!(
+        session.project().channels.as_slice(),
+        std::slice::from_ref(&changed)
+    );
+    session.apply(Edit::RemoveChannel { channel }, now).unwrap();
+    history(&mut session, true);
+    assert_eq!(
+        session.project().channels.as_slice(),
+        std::slice::from_ref(&changed)
+    );
     history(&mut session, false);
     assert!(session.project().channels.is_empty());
     history(&mut session, true);
