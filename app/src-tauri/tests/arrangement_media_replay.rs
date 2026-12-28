@@ -280,6 +280,14 @@ fn steps() -> Vec<Value> {
         ),
         history(0, 16, true),
         view(),
+        // A single pattern move and both inverses carry authoritative row patches.
+        edit(
+            0,
+            17,
+            r#"[{"kind":"move","clip":5,"track":4,"startTick":1920}]"#,
+        ),
+        history(0, 18, true),
+        history(0, 19, false),
         step("project_save_as", json!({"path": "/qa/media.grooviq"})),
         step("project_new", json!({})),
         step("project_open", json!({"path": "/qa/media.grooviq"})),

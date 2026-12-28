@@ -4,7 +4,7 @@ import type { ProjectView } from "../api/project";
 import type { ProjectStamp } from "./context";
 
 export type HistoryEffect = Extract<ProjectHistoryReply, { status: "applied" }>["effect"];
-export type HistoryResult = ProjectHistoryReply | { status: "blocked" | "stale" | "unsettled" };
+export type HistoryResult = (ProjectHistoryReply & { requested?: ArrangementStamp }) | { status: "blocked" | "stale" | "unsettled" };
 export type GlobalHistoryAdapter = Readonly<{
   isCurrent: (origin: ProjectStamp) => boolean;
   blocked: () => boolean;
@@ -15,7 +15,7 @@ export type GlobalHistoryAdapter = Readonly<{
   stamp: () => ArrangementStamp | Promise<ArrangementStamp>;
   invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<ProjectHistoryReply>;
   /** Read-only, exact target; asynchronous observations must retain the origin fence. */
-  refresh: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
+  refresh?: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
 }>;
 
 export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter): Promise<HistoryResult> {
@@ -35,8 +35,12 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
     if (!adapter.isCurrent(captured) || reply.generation !== captured.generation || reply.revision < stamp.revision) return { status: "stale" };
     if (reply.status === "applied" && ((reply.effect.kind === "notes" && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||
       (reply.effect.kind === "samplerTrim" && (!Number.isSafeInteger(reply.effect.channel) || reply.effect.channel < 0)))) throw new Error("Invalid native history target");
-    if (reply.status === "applied" && reply.effect.kind !== "empty") await adapter.refresh(reply.effect, reply, captured);
-    return adapter.isCurrent(captured) ? reply : { status: "stale" };
+    if (reply.status === "applied" && reply.effect.kind !== "empty") await adapter.refresh?.(reply.effect, reply, captured);
+    if (!adapter.isCurrent(captured)) return { status: "stale" };
+    if (reply.status === "applied" && reply.effect.kind === "arrangement") {
+      return { ...reply, requested: { generation: stamp.generation, revision: stamp.revision } };
+    }
+    return reply;
   });
 }
 
@@ -47,6 +51,8 @@ class HistoryOutcome extends Error {
 export type HistoryLaneAdapter = Readonly<{
   enqueueMutation: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   current: () => boolean;
+  publishArrangement?: (origin: ProjectStamp, request: ArrangementStamp,
+    reply: Extract<ProjectHistoryReply, { status: "applied" }>, current: () => boolean) => Promise<boolean>;
   readView: () => Promise<ProjectView>;
   readPatterns: () => Promise<PatternsView>;
   adopt: (view: ProjectView) => void;
@@ -64,6 +70,12 @@ export async function runHistoryLane(origin: ProjectStamp, command: () => Promis
       requireCurrent();
       if (reply.status !== "applied" && reply.status !== "refused") throw new HistoryOutcome(reply);
       if (reply.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });
+      if (reply.status === "applied" && reply.effect.kind === "arrangement" && reply.requested && adapter.publishArrangement) {
+        const published = await adapter.publishArrangement(captured, reply.requested, reply, adapter.current);
+        requireCurrent();
+        if (!published) throw new HistoryOutcome({ status: "stale" });
+        return reply;
+      }
       const view = await adapter.readView();
       requireCurrent();
       if (view.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });

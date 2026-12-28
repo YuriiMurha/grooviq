@@ -44,6 +44,10 @@ fn measured<T>(read: impl FnOnce() -> T) -> (T, usize) {
 }
 
 fn open(session: &Mutex<Session>, count: u32) {
+    open_with_channels(session, count, 0)
+}
+
+fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
     let mut project = Project::new();
     project.arrangement.tracks.push(PlaylistTrack {
         id: 1,
@@ -65,7 +69,15 @@ fn open(session: &Mutex<Session>, count: u32) {
             },
         });
     }
-    project.next_id = count + 2;
+    for id in 20_000..20_000 + channels {
+        project.channels.push(
+            serde_json::from_value(json!({
+                "id":id, "name":format!("Synth {id}"), "color":1, "instrument":"synth"
+            }))
+            .unwrap(),
+        );
+    }
+    project.next_id = 20_000 + channels;
     let loaded = Loaded {
         project,
         samples: Default::default(),
@@ -141,6 +153,122 @@ fn unrelated_clips_do_not_increase_page_or_refusal_allocations() {
     );
     assert_eq!(
         dense, small,
-        "requested bytes for page, reply and stale curve"
+        "requested bytes for page, parse refusal, stale curve, stale edit and empty Undo"
     );
+}
+
+#[test]
+fn single_pattern_changes_reconstruct_the_native_rows_in_both_directions() {
+    let (controller, mut processor) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
+    open(&session, 3);
+    let read = || json!(arrangement_view(&session, 0, 10).unwrap());
+    let mut before = read();
+    let generation = before["generation"].as_u64().unwrap();
+    let pattern = json!({"type":"pattern","pattern":0,"offsetTick":0,"lengthTicks":1920});
+    for op in [
+        json!({"kind":"move","clip":3,"track":1,"startTick":4800}),
+        json!({"kind":"resize","clip":3,"startTick":4800,"content":pattern}),
+        json!({"kind":"deleteClip","clip":3}),
+        json!({"kind":"createClip","track":1,"startTick":0,"name":"New","muted":false,"content":pattern}),
+    ] {
+        for undo in [None, Some(true), Some(false)] {
+            processor.process(&mut [0.; 128], 2);
+            let revision = before["revision"].as_u64().unwrap();
+            let reply = match undo {
+                None => json!(arrangement_edit(
+                    &session,
+                    generation,
+                    revision,
+                    &json!([op]).to_string()
+                )),
+                Some(undo) => json!(arrangement_history(&session, generation, revision, undo)),
+            };
+            assert_eq!(reply["status"], "applied", "{reply}");
+            let patch = &reply["patch"];
+            let after = read();
+            assert_eq!(patch["baseGeneration"], generation);
+            assert_eq!(patch["baseRevision"], revision);
+            assert_eq!(reply["revision"], revision + 1);
+            assert_eq!(reply["revision"], after["revision"]);
+            assert_eq!(patch["view"], json!(session.lock().unwrap().view()));
+            assert_eq!(patch["previousTotal"], before["total"]);
+            assert_eq!(patch["total"], after["total"]);
+            assert_eq!(patch["rows"].as_array().unwrap().len(), 1);
+            let row = &patch["rows"][0];
+            let index = row["index"].as_u64().unwrap() as usize;
+            let mut reconstructed = before["clips"].as_array().unwrap().clone();
+            if !row["previousId"].is_null() {
+                assert_eq!(reconstructed.remove(index)["id"], row["previousId"]);
+            }
+            if !row["replacement"].is_null() {
+                reconstructed.insert(index, row["replacement"].clone());
+            }
+            assert_eq!(json!(reconstructed), after["clips"]);
+            before = after;
+        }
+    }
+}
+
+#[test]
+fn ambiguous_commands_and_their_history_require_a_full_read() {
+    let (controller, mut processor) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
+    open(&session, 3);
+    let generation = session.lock().unwrap().generation();
+    let command = |rev, ops| json!(arrangement_edit(&session, generation, rev, ops));
+    let noop = command(0, r#"[{"kind":"move","clip":2,"track":1,"startTick":0}]"#);
+    assert_eq!(noop["changed"], false);
+    assert!(noop.get("patch").is_none());
+    let stale = command(1, r#"[{"kind":"deleteClip","clip":2}]"#);
+    assert_eq!(stale["status"], "refused");
+    assert!(stale.get("patch").is_none());
+    let multi = command(
+        0,
+        r#"[{"kind":"move","clip":2,"track":1,"startTick":0},{"kind":"deleteClip","clip":3}]"#,
+    );
+    assert_eq!(multi["changed"], true);
+    assert!(multi.get("patch").is_none());
+    processor.process(&mut [0.; 128], 2);
+    let undo = json!(arrangement_history(&session, generation, 1, true));
+    assert_eq!(undo["status"], "applied");
+    assert!(undo.get("patch").is_none());
+}
+
+#[test]
+fn patch_size_only_grows_by_the_extra_count_digits() {
+    let size = |count, channels| {
+        let (controller, _processor) = engine(EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
+        open_with_channels(&session, count, channels);
+        let generation = session.lock().unwrap().generation();
+        let reply = arrangement_edit(
+            &session,
+            generation,
+            0,
+            r#"[{"kind":"resize","clip":2,"startTick":0,"content":{"type":"pattern","pattern":0,"offsetTick":0,"lengthTicks":1920}}]"#,
+        );
+        let wire = serde_json::to_vec(&reply).unwrap();
+        let patch = &json!(reply)["patch"];
+        assert_eq!(patch["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            patch["view"]["channels"].as_array().unwrap().len(),
+            channels as usize
+        );
+        assert_eq!(patch["total"], count);
+        eprintln!("{count} clips, {channels} channels: {} bytes", wire.len());
+        wire.len()
+    };
+    for channels in [1, 64] {
+        let small = size(100, channels);
+        let dense = size(10_000, channels);
+        // previousTotal and total each grow by two decimal digits.
+        assert_eq!(dense, small + 4);
+    }
 }

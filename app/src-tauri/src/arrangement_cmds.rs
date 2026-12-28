@@ -7,7 +7,7 @@ use crate::{
     lock,
 };
 use grooviq_project::{
-    arrangement_edit::{self, ArrangementAck},
+    arrangement_edit::{self, ArrangementAck, ArrangementStamp},
     session::MediaTarget,
 };
 use std::time::Instant;
@@ -138,13 +138,14 @@ pub fn arrangement_mode(
     mode: grooviq_project::PlayMode,
 ) -> Reply {
     let mut s = lock(&audio.session);
-    let before = s.arrangement_version();
+    let before: ArrangementStamp = s.arrangement_version();
     let result = s
         .set_play_mode_in(generation, revision, mode, Instant::now())
         .map(|_| {
             let state = s.arrangement_version();
             ArrangementAck {
                 state,
+                clip_change: None,
                 created_ids: vec![],
                 changed: state.revision != before.revision,
             }

@@ -328,7 +328,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   ] : [];
   type AddedPattern = { initial: Project["pattern"]; dormant?: PatternEntry };
   type AudioSource = { bytes: number[]; data: DataView; rate: number; frames: number; channels: number; fromWorker: boolean };
-  type ClipChange = { order: number; before: Arrangement; after: Arrangement; addedPatterns: AddedPattern[];
+  type ClipChange = { order: number; patchIndex?: number; before: Arrangement; after: Arrangement; addedPatterns: AddedPattern[];
     media?: { asset: number; before: AudioSource | undefined; after: AudioSource } };
   type ChannelAddition = { order: number; addedChannel: number };
   type ChannelSnapshot = {
@@ -1633,6 +1633,17 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     }
     return [];
   });
+  const clipPatch = (index: number | undefined, previousTotal: number, previousId: number | null) => {
+    const clips = s.project.arrangement?.clips;
+    if (index === undefined || !clips) return {};
+    const replacement = clips.length < previousTotal ? null : clips[index];
+    if (replacement && replacement.content.type !== "pattern") return {};
+    return { patch: {
+      baseGeneration: s.generation, baseRevision: arrangementRevision - 1, previousTotal, total: clips.length,
+      rows: [{ index, previousId, replacement: replacement ? { ...replacement, content: replacement.content as PatternContent } : null }],
+      view: view(), songError: null, pendingRequests: Array.from(pendingMedia.values(), intent => intent.request), warnings: mediaWarnings(),
+    } };
+  };
   const arrangementReply = (request: number | null, changed: boolean, createdIds: number[], message: string | null = null): ArrangementReply => ({
     status: message === null ? "applied" : "refused", generation: s.generation, revision: arrangementRevision,
     request, createdIds, changed, reload: message !== null, message, warnings: mediaWarnings(),
@@ -1705,6 +1716,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           changed();
           return { status: "applied", generation: s.generation, revision: arrangementRevision, effect: { kind: "arrangement" } };
         }
+        const previous = s.project.arrangement ?? emptyArrangement();
         const candidate: Project = { ...s.project, arrangement: cloneArrangement(undo ? clip.before : clip.after) };
         const bank = new Map(patternBank);
         for (const added of clip.addedPatterns) {
@@ -1743,6 +1755,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         arrangementSource.pop();
         arrangementDestination.push(clip);
         changed(); effect = { kind: "arrangement" };
+        if (clip.patchIndex !== undefined) {
+          const prior = previous.clips.length < candidate.arrangement!.clips.length ? null : previous.clips[clip.patchIndex].id;
+          return { status: "applied", generation: s.generation, revision: arrangementRevision, effect,
+            ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
+        }
       } else if (trim && (!note || earlier(trim.order, note.change.order ?? 0))) {
         admitTrimInverse(trim, undo); moveTrimHistory(trim, undo); effect = { kind: "samplerTrim", channel: trim.channel };
       } else if (note) {
@@ -2248,11 +2265,19 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       candidate.nextId = next;
       workspaceAdmit(candidate, true, [...allPatterns(), ...Array.from(addedPatterns.values(), entry => entry.pattern)]);
       clearWorkspaceRedo();
-      arrangementUndo.push({ order: historyOrder++, before, after: arrangement, addedPatterns: Array.from(addedPatterns.values(), entry => ({ initial: clone(entry.pattern) })) });
+      const only = decoded.length === 1 ? decoded[0] : null;
+      let patchIndex: number | undefined;
+      if (only?.kind === "createClip" && only.content.type === "pattern") patchIndex = before.clips.length;
+      else if (only?.kind === "move" || only?.kind === "resize" || only?.kind === "deleteClip") {
+        const index = before.clips.findIndex(item => item.id === only.clip);
+        if (before.clips[index]?.content.type === "pattern") patchIndex = index;
+      }
+      arrangementUndo.push({ order: historyOrder++, patchIndex, before, after: arrangement, addedPatterns: Array.from(addedPatterns.values(), entry => ({ initial: clone(entry.pattern) })) });
       for (const [id, entry] of addedPatterns) patternBank.set(id, entry);
       if (addedPatterns.size) patternsRevision++;
       s.project.arrangement = arrangement; s.project.nextId = next; pruneWorkspaceHistory(); changed();
-      return arrangementReply(null, true, ids);
+      return { ...arrangementReply(null, true, ids),
+        ...clipPatch(patchIndex, before.clips.length, patchIndex === undefined ? null : before.clips[patchIndex]?.id ?? null) };
     } catch (error) { return arrangementReply(null, false, [], String(error)); }
   };
   // Canonical RIFF/WAVE only: 44-byte header, 16-byte PCM fmt, then mono or stereo PCM16 data.

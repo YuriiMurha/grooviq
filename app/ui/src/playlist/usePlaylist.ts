@@ -35,12 +35,13 @@ class SessionPlaylistBinding {
       publishProject: (view, at) => {
         if (!current(at) || view.generation !== at.generation) return false;
         this.session.adopt(view);
-        return true;
+        return this.session.latest.current.view === view;
       },
       changed: next => { if (this.mounted) changed(next); },
     });
   }
   update(session: SessionAdapter): void { this.session = session; }
+  historyStamp = () => this.controller.historyStamp(this.session.latest.current.view) ?? arrangementView(0, 1);
   automationContext = () => ({
     sessionView: this.session.unsettled() ? null : this.session.latest.current.view,
     state: this.controller.state,
@@ -71,6 +72,6 @@ export function usePlaylist(session: SessionAdapter) {
   return { state, reload: controller.reload, mutate: controller.mutate, seek: controller.seek, unsettled: controller.unsettled,
     automationContext: binding.automationContext,
     importAudio: controller.importAudio, relinkAudio: controller.relinkAudio, cancelMedia: controller.cancelMedia, settleMedia: controller.settleMedia,
-    invalidateWaveforms: controller.invalidateWaveforms };
+    historyStamp: binding.historyStamp, publishHistory: controller.publishHistory };
 }
 export type PlaylistModel = ReturnType<typeof usePlaylist>;

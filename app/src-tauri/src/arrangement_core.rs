@@ -26,6 +26,9 @@ pub enum ArrangementStatus {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    patch: Option<Box<ClipPatch>>,
     pub(crate) status: ArrangementStatus,
     /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
     #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
@@ -245,6 +248,9 @@ pub enum ProjectHistoryReply {
         #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         revision: u64,
         effect: HistoryEffect,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        patch: Option<Box<ClipPatch>>,
     },
     Refused {
         /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
@@ -259,6 +265,73 @@ pub enum ProjectHistoryReply {
     },
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPatchRow {
+    index: u32,
+    previous_id: Option<u32>,
+    replacement: Option<ClipSummary>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPatch {
+    /// JSON range: 0 through 2^53 - 1 project replacements.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    base_generation: u64,
+    /// JSON range: 0 through 2^53 - 1 arrangement changes.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    base_revision: u64,
+    previous_total: u32,
+    total: u32,
+    rows: Vec<ClipPatchRow>,
+    view: grooviq_project::session::ProjectView,
+    song_error: Option<String>,
+    pending_requests: Vec<MediaRequestId>,
+    warnings: Vec<String>,
+}
+
+fn clip_patch(
+    s: &Session,
+    change: Option<arrangement_edit::ClipRowChange>,
+) -> Option<Box<ClipPatch>> {
+    let change = change?;
+    let stamp = s.arrangement_version();
+    if stamp.generation != change.base.generation
+        || stamp.revision != change.base.revision.checked_add(1)?
+    {
+        return None;
+    }
+    let clips = &s.project().arrangement.clips;
+    let replacement = match change.replacement_id {
+        Some(id) => Some(ClipSummary::from(
+            clips.get(change.index).filter(|c| c.id == id)?,
+        )),
+        None => None,
+    };
+    Some(Box::new(ClipPatch {
+        base_generation: change.base.generation,
+        base_revision: change.base.revision,
+        previous_total: change.previous_total.try_into().ok()?,
+        total: clips.len().try_into().ok()?,
+        rows: vec![ClipPatchRow {
+            index: change.index.try_into().ok()?,
+            previous_id: change.previous_id,
+            replacement,
+        }],
+        view: s.view(),
+        song_error: s.song_error().map(str::to_owned),
+        pending_requests: s
+            .pending_media_requests()
+            .into_iter()
+            .map(MediaRequestId)
+            .collect(),
+        warnings: s.media_warnings(),
+    }))
+}
+
 pub(crate) fn reply(
     s: &Session,
     result: Result<ArrangementAck, String>,
@@ -267,6 +340,7 @@ pub(crate) fn reply(
     let stamp = s.arrangement_version();
     match result {
         Ok(ack) => Reply {
+            patch: clip_patch(s, ack.clip_change),
             status: ArrangementStatus::Applied,
             generation: stamp.generation,
             revision: stamp.revision,
@@ -278,6 +352,7 @@ pub(crate) fn reply(
             warnings: s.media_warnings(),
         },
         Err(message) => Reply {
+            patch: None,
             status: ArrangementStatus::Refused,
             generation: stamp.generation,
             revision: stamp.revision,
@@ -388,6 +463,7 @@ pub fn arrangement_history(
     let mut s = lock(session);
     match s.step_project_history(generation, revision, undo, Instant::now()) {
         Ok(ack) => ProjectHistoryReply::Applied {
+            patch: clip_patch(&s, ack.clip_change),
             generation: ack.state.generation,
             revision: ack.state.revision,
             effect: ack.effect,
