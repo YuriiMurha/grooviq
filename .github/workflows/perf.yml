@@ -4,7 +4,43 @@ on:
 permissions:
   contents: read
 jobs:
+  theme:
+    if: github.ref == 'refs/heads/diagnostic/1246-workspace'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --init --ipc=host
+    defaults:
+      run:
+        working-directory: app/ui
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-fund --no-audit
+      - name: Check both renderers and every theme before the full suite
+        env:
+          GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/theme-check/report.json
+        run: |
+          mkdir -p theme-check
+          npm run e2e -- --project=webkit --project=chromium --workers=2 theme-variants.e2e.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theme-check
+          path: |
+            app/ui/theme-check/report.json
+            app/ui/e2e-results/**/error-context.md
+            app/ui/e2e-results/**/trace.zip
+          retention-days: 7
+          if-no-files-found: warn
   browser:
+    needs: theme
     if: github.ref == 'refs/heads/diagnostic/1246-workspace'
     strategy:
       fail-fast: false
