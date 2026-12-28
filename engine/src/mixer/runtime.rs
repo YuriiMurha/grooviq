@@ -1457,6 +1457,22 @@ impl PreparedMixer {
         self.master_latency
     }
 
+    /// Copy only the prepared timing facts into the controller mirror, before
+    /// ownership of this kernel passes to the processor.
+    pub(crate) fn prepared_latency(&self) -> super::PreparedLatency {
+        super::PreparedLatency {
+            master_frames: self.master_latency_frames().unwrap_or(0),
+            inserts: self
+                .inserts
+                .iter()
+                .map(|slot| ActualLatency {
+                    insert: slot.id,
+                    frames: slot.latency,
+                })
+                .collect(),
+        }
+    }
+
     pub(super) fn insert_latency_frames(&self, insert: InsertId) -> Option<u32> {
         let slot = find(&self.keys, insert).ok()?;
         Some(self.inserts[slot].latency)
