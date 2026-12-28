@@ -39,9 +39,12 @@ jobs:
           s = p.read_text()
           signal = "        self.work.store(true, Release);"
           assert s.count(signal) == 1
-          s = s.replace(signal, "").replace("        queue_boundary();\n        if control.send.push", signal + "\n        queue_boundary();\n        if control.send.push")
+          offer = "        if !control.offer(voice)"
+          assert s.count(offer) == 1
+          s = s.replace(signal, "").replace(offer, signal + "\n" + offer)
           assert s.count(signal) == 1
           p.write_text(s)
           PY
-          if RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo test --locked -p grooviq-engine --lib output::backend::loom::publication_racing > mutation.txt 2>&1; then exit 1; fi
+          if RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo test --locked -p grooviq-engine --lib output::backend::loom::publication_paused > mutation.txt 2>&1; then cat mutation.txt; exit 1; fi
+          grep -F 'queued voice lost its wakeup' mutation.txt
           grep -F '1 failed' mutation.txt
