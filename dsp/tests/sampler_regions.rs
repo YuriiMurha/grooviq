@@ -127,7 +127,10 @@ fn off_and_tape_keep_the_next_hit_fixed() {
         assert_eq!(x[0], 0.25);
         assert!(x[100] > 0. && x[100] < 0.25);
         assert_eq!(x[127], 0.);
-        assert_eq!(x[128..256], [-0.5; 128]);
+        assert_eq!(x[128], 0.);
+        assert_eq!(x[176], -0.25);
+        assert_eq!(x[224..256], [-0.5; 32]);
+        assert!(x[127..256].windows(2).all(|p| (p[1] - p[0]).abs() < 0.006));
         assert_eq!(x[303], -0.25);
         assert_eq!(x[351..417], [0.; 66]);
         assert_eq!(&x[417..], &[0.75, 0.]);
@@ -433,7 +436,8 @@ fn exact_tape_fit_does_not_fade_a_tail_due_to_rounding() {
         if mode == KeyMode::Whole {
             assert!(x[81] > 0.24);
             assert!(x[120] > 0. && x[120] < 0.15);
-            assert_eq!(x[160..], [0.; 2]);
+            assert!((x[160] - 0.25 * 16. / 96.).abs() < 0.0001);
+            assert_eq!(x[161], 0.);
         } else {
             assert_eq!(x[81..], [0.; 81]);
         }
@@ -720,4 +724,90 @@ fn accepts_old_rates_but_rejects_an_oversized_build_before_allocating() {
         RegionBank::new(x, &[slot], KeyMode::Whole).err(),
         Some(RegionError::Capacity)
     );
+}
+
+#[test]
+fn short_gaps_carry_the_runout_over_the_next_attack() {
+    for gap in [1, 17, 95, 96] {
+        let mut mute = Region::new(1, 61, 128..128 + gap);
+        mute.muted = true;
+        let mut pcm = vec![0.5; 256 + gap];
+        pcm[128..128 + gap].fill(42.);
+        pcm[128 + gap..].fill(-0.25);
+        let mut d = instrument(
+            pcm,
+            &[
+                Region::new(0, 60, 0..128),
+                mute,
+                Region::new(2, 62, 128 + gap..256 + gap),
+            ],
+            KeyMode::Whole,
+        );
+        let x = play(&mut d, 256 + gap, &[on(60, 1)]);
+        assert_eq!(x[127], 0.5);
+        assert!((x[128] - 0.5 * 95. / 96.).abs() < 1e-6);
+        assert_eq!(x[224 + gap], -0.25);
+        assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.009));
+    }
+}
+
+#[test]
+fn a_short_tail_and_following_mute_share_one_gap() {
+    let mut slot = Region::new(0, 60, 0..2000);
+    slot.cents = 1;
+    let mut mute = Region::new(1, 61, 2000..2002);
+    mute.muted = true;
+    let mut pcm = vec![0.5; 2200];
+    pcm[2000..2002].fill(42.);
+    pcm[2002..].fill(-0.25);
+    let mut d = instrument(
+        pcm,
+        &[slot, mute, Region::new(2, 62, 2002..2200)],
+        KeyMode::Whole,
+    );
+    let x = play(&mut d, 2200, &[on(60, 1)]);
+    assert_eq!(x[1998], 0.5);
+    assert!(x[1999] < 0.5 && x[1999] > 0.49);
+    assert_eq!(x[2098], -0.25);
+    assert!(x.windows(2).all(|p| (p[1] - p[0]).abs() < 0.009));
+}
+
+#[test]
+fn muted_poly_hit_preserves_other_voices_and_a_trimmed_one_hit_cuts_mono() {
+    let mut muted = Region::new(1, 61, 256..512);
+    muted.muted = true;
+    let slots = [Region::new(0, 60, 0..256), muted];
+    let mut poly = instrument(vec![0.25; 512], &slots, KeyMode::Slices);
+    set(&mut poly, "loop", 1.);
+    play(&mut poly, 64, &[on(60, 1)]);
+    assert_eq!(play(&mut poly, 256, &[on(61, 2)]), [0.25; 256]);
+    assert_eq!(poly.active_voices(), 1);
+    for mode in [1., 2.] {
+        let mut one = instrument(vec![0.25; 512], &slots, KeyMode::One(0));
+        set(&mut one, "voice_mode", mode);
+        set(&mut one, "loop", 1.);
+        play(&mut one, 64, &[on(60, 1)]);
+        set(&mut one, "start", 0.5);
+        let x = play(&mut one, 160, &[on(61, 2)]);
+        assert_eq!(x[71], 0.125);
+        assert_eq!(x[143..], [0.; 17]);
+    }
+}
+
+#[test]
+fn full_level_refuses_zero_and_nonfinite_gains() {
+    for level in [0., f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            RegionBank::prepare(
+                source(vec![0.25; 8]),
+                &[Region::new(0, 60, 0..8)],
+                KeyMode::Whole,
+                0,
+                0,
+                level
+            )
+            .err(),
+            Some(RegionError::Settings)
+        );
+    }
 }

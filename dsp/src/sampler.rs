@@ -787,7 +787,9 @@ impl Voices {
         let glide = p[GLIDE];
         let v = self.v[0];
         let sounding = self.mono && v.stage != Stage::Off;
-        let held = sounding && v.gate_open() && had_keys;
+        // Preserve key priority across an edit, but start the new attack on
+        // the current bank instead of gliding a voice from the old revision.
+        let held = sounding && v.revision == self.current && v.gate_open() && had_keys;
         let ms = if slide { slide_ms(p) } else { glide };
         if held && (legato || slide) {
             let order = self.counter;
@@ -899,9 +901,10 @@ impl Voices {
             None => None,
         };
         let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
-            if slices && mode != 0 {
+            if mode != 0 {
                 self.park(self.v[0]);
                 self.v[0] = Voice::OFF;
+                self.stack_len = 0;
                 self.mono = false;
             }
             return;
@@ -1067,9 +1070,10 @@ impl Sampler {
         let slot = pool.pinned().trailing_ones() as usize;
         pool.current = Some(slot as u8);
         pool.occupied |= 1u128 << slot;
-        // A held mono key from another map cannot become the fallback of a new hit.
-        pool.stack_len = 0;
-        pool.last_pitch = None;
+        // Only Slices has no last-key fallback.
+        if bank.mode == KeyMode::Slices {
+            pool.stack_len = 0;
+        }
         pool.banks[slot].replace(bank)
     }
 
