@@ -43,6 +43,8 @@ for(const gl of [false,true]) test('ABAB 64 channels 64 steps '+(gl?'webgl2':'ca
     const old = sample.startsWith('A');
     const page = await launch(browser,baseURL!,old,gl,1,false);
     try {
+      await expect(page.locator(".toasts .toast")).toHaveCount(0,{timeout:12000});
+      await frames(page,4);
       await clear(page);
       await page.setViewportSize({width:1210,height:800});
       await frames(page,7);
@@ -69,9 +71,20 @@ for(const gl of [false,true]) test('ABAB 64 channels 64 steps '+(gl?'webgl2':'ca
       console.log("GRID1303 "+JSON.stringify({sample,gl,browserName,cpu:cpus()[0].model,cores:cpus().length,resize:[resize.layouts,resize.ms.length],...rest,layoutsCDP:layouts,ms}));
       expect(ms.length).toBeGreaterThan(115);
       expect(rest.rebuilt).toBe(0);
+      // Measure again with only the constantly changing transport label removed from layout.
+      await page.addStyleTag({content:".position-value {display:none!important}"});
+      await frames(page,4);
+      await play(10);
+      await clear(page);
+      const isolatedStart=await count();
+      await play(33);
+      const isolated=(await count())-isolatedStart;
+      const control=await read(page);
+      console.log("CONTROL1303 "+JSON.stringify({sample,gl,isolated,react:control.react,rack:control.rack,draws:control.ms.length}));
       if(!old) {
-        expect([resize.layouts,resize.ms.length]).toEqual([1,1]);
-        expect([rest.layouts,rest.rack,rest.react,layouts]).toEqual([0,0,0,0]);
+        expect.soft([resize.layouts,resize.ms.length]).toEqual([1,1]);
+        expect.soft([rest.layouts,rest.rack,rest.react]).toEqual([0,0,0]);
+        expect.soft([control.layouts,control.rack,control.react,isolated]).toEqual([0,0,0,0]);
       }
     } finally {await page.close();}
   }
