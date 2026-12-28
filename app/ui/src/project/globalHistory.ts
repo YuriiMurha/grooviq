@@ -5,6 +5,11 @@ import type { ProjectStamp } from "./context";
 
 export type HistoryEffect = Extract<ProjectHistoryReply, { status: "applied" }>["effect"];
 export type HistoryResult = (ProjectHistoryReply & { requested?: ArrangementStamp }) | { status: "blocked" | "stale" | "unsettled" };
+/** Only a recording barrier may return a capability to retry the same entry. */
+type HistoryReply = ProjectHistoryReply | (Extract<ProjectHistoryReply, { status: "refused" }> & {
+  reason: "recordingSettling";
+  token: string;
+});
 export type GlobalHistoryAdapter = Readonly<{
   isCurrent: (origin: ProjectStamp) => boolean;
   blocked: () => boolean;
@@ -13,12 +18,13 @@ export type GlobalHistoryAdapter = Readonly<{
   /** Existing open-roll barrier THEN session queue, never a newly created parallel queue. */
   ordered: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   stamp: () => ArrangementStamp | Promise<ArrangementStamp>;
-  invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<ProjectHistoryReply>;
+  invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<HistoryReply>;
+  invokeHead?: (generation: number, undo: boolean, token: string) => Promise<HistoryReply>;
   /** Read-only, exact target; asynchronous observations must retain the origin fence. */
   refresh?: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
 }>;
 
-export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter): Promise<HistoryResult> {
+export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter, token?: string): Promise<HistoryResult> {
   // Copy before awaiting: an adapter cannot rebind this intent to the replacement project.
   const captured = { ...origin };
   if (!adapter.isCurrent(captured)) return { status: "stale" };
@@ -31,8 +37,28 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
     if (!adapter.isCurrent(captured)) return { status: "stale" };
     if (adapter.blocked()) return { status: "blocked" };
     if (stamp.generation !== captured.generation) return { status: "stale" };
-    const reply = await adapter.invoke(stamp, !redo);
-    if (!adapter.isCurrent(captured) || reply.generation !== captured.generation || reply.revision < stamp.revision) return { status: "stale" };
+    const until = performance.now() + 2000;
+    let selected = token;
+    let reply: HistoryReply;
+    for (;;) {
+      if (selected === undefined) {
+        reply = await adapter.invoke(stamp, !redo);
+      } else {
+        if (!adapter.invokeHead || !selected) return { status: "blocked" };
+        reply = await adapter.invokeHead(captured.generation, !redo, selected);
+      }
+      if (!adapter.isCurrent(captured) || reply.generation !== captured.generation || reply.revision < stamp.revision) return { status: "stale" };
+      // The final recording poll can change the next step. Never resolve a
+      // second unlabelled Undo after the first command disarmed recording.
+      if (reply.status !== "refused" || !("reason" in reply) || reply.reason !== "recordingSettling"
+        || !adapter.invokeHead || !reply.token || (selected !== undefined && selected !== reply.token)
+        || performance.now() >= until) break;
+      selected = reply.token;
+      await new Promise<void>((resolve) => setTimeout(resolve, 16));
+      if (!adapter.isCurrent(captured)) return { status: "stale" };
+      if (adapter.blocked()) return { status: "blocked" };
+      if (performance.now() >= until) break;
+    }
     if (reply.status === "applied" && ((reply.effect.kind === "notes" && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||
       (reply.effect.kind === "samplerTrim" && (!Number.isSafeInteger(reply.effect.channel) || reply.effect.channel < 0)))) throw new Error("Invalid native history target");
     if (reply.status === "applied" && reply.effect.kind !== "empty") await adapter.refresh?.(reply.effect, reply, captured);
