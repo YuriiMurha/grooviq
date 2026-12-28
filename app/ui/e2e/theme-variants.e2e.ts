@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { boxSelect, canvas, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
@@ -50,11 +51,22 @@ function nearestVelocityShadeDistance(primary: number[], slide: number[]) {
   return colourDistance(primary.map((channel) => channel * strength), slide);
 }
 
+async function reloadWithTheme(app: Page, id: string) {
+  // An idle import may not have started when the network goes quiet. Open
+  // the project menu once so a reload cannot interrupt its first preload.
+  const menu = app.getByRole("menu", { name: "Project" });
+  await app.getByRole("button", { name: beat.name, exact: true }).click();
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await app.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+  await app.reload();
+  await workspaceReady(app);
+}
+
 for (const { id } of themes) {
   test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }, info) => {
-    await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
-    await app.reload();
-    await workspaceReady(app);
+    await reloadWithTheme(app, id);
     await expect(app.locator("html")).toHaveAttribute("data-theme", id);
 
     const values = await app.locator("html").evaluate((root) => {
@@ -163,9 +175,7 @@ for (const { id } of themes) {
           return context;
         } as typeof get;
       }, renderer === "canvas2d");
-      await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
-      await app.reload();
-      await workspaceReady(app);
+      await reloadWithTheme(app, id);
       await expect(app.locator("html")).toHaveAttribute("data-theme", id);
 
       const { values, missingOverrides } = await app.evaluate(({ names, id }) => {
