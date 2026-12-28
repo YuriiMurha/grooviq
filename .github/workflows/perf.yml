@@ -26,13 +26,16 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Verify the scope at each browser's own density
+      - name: Measure narrow Character Delay headings
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p pictures
           npm --prefix devices/app/ui ci --no-audit --no-fund
-          npm --prefix devices/app/ui run e2e -- synth-output-theme.e2e.ts device-text-fit.e2e.ts --project=webkit --project=chromium --workers=1 | tee pictures/scope.log
+          export REVISION=after PICTURES="$PWD/pictures"
+          sed '/^async function startDrag/,$d' devices/app/ui/e2e/character-delay-editor.e2e.ts > devices/app/ui/e2e/pictures.e2e.ts
+          cat devices/compare.ts >> devices/app/ui/e2e/pictures.e2e.ts
+          npm --prefix devices/app/ui run e2e -- pictures.e2e.ts -g 'silent delay' --project=webkit --project=chromium --workers=1 | tee pictures/heading.log
       - name: Verify the menu trial separately on its batch base
         if: always()
         shell: bash

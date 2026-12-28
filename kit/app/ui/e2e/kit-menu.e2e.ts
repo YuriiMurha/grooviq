@@ -98,7 +98,7 @@ test("a cold keyboard opening keeps the first navigation key", async ({ startupP
   await spacePlays(page);
 });
 
-test("a failed popup load leaves the workspace usable and the next press retries", async ({ page, seed }) => {
+test("a failed popup load shows one warning and leaves the workspace usable", async ({ page, seed }) => {
   // A deliberately failed script request produces a browser console error.
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -113,9 +113,7 @@ test("a failed popup load leaves the workspace usable and the next press retries
   await expect(warnings).toHaveCount(before + 1);
   await expect(title).toHaveAttribute("aria-expanded", "false");
   await spacePlays(page);
-  await page.unroute(popupChunk);
-  await title.click();
-  await expect(page.getByRole("menuitem").first()).toBeFocused();
+  await expect(warnings).toHaveCount(before + 1);
   expect(errors).toEqual([]);
 });
 

@@ -4,8 +4,10 @@ import { Icon, type IconName } from "./icons";
 
 type Popup = typeof import("./MenuPopup").default;
 
+let popupFile: Promise<Popup> | undefined;
+
 function loadPopup() {
-  return import("./MenuPopup").then((module) => module.default);
+  return popupFile ??= import("./MenuPopup").then((module) => module.default);
 }
 
 export interface MenuEntry<Action extends string> {
@@ -42,10 +44,10 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
       loadPopup().then((component) => {
         if (!cancelled) setPopup(() => component);
       }, () => {
-        // A failed idle load is silent. A real press reports it and can retry.
+        // A failed idle load is silent. Only a press should show a warning.
         if (cancelled || !button) return;
         setButton(null);
-        onError?.("Couldn’t open the menu. Try again.");
+        onError?.("Couldn’t open the project menu. Keyboard shortcuts still work.");
       });
     };
     let cancelIdle: (() => void) | undefined;

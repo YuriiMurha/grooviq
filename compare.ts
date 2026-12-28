@@ -15,6 +15,17 @@ async function capture(page:Page, editor:Locator, name:string, engine:string) {
     await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},look);
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     await editor.screenshot({path:shots+"/"+revision+"-"+engine+"-"+name+"-"+look+".png",scale:"css",animations:"disabled",timeout:6000});
+    if (name==="delay") {
+      const measurement=await editor.getByRole("heading",{name:/feedback filters/i}).evaluate(el=>{
+        const text=document.createRange();
+        text.selectNodeContents(el);
+        const box=el.getBoundingClientRect(), ink=text.getBoundingClientRect();
+        return {width:box.width,ink:ink.width,room:box.right-ink.right,spacing:getComputedStyle(el).wordSpacing,lines:text.getClientRects().length};
+      });
+      console.log(engine,look,JSON.stringify(measurement));
+      expect.soft(measurement.lines).toBe(1);
+      expect.soft(measurement.room).toBeGreaterThanOrEqual(-0.5);
+    }
     boxes[look]=await editor.evaluate(el=>{
       const root=el.getBoundingClientRect();
       return [...el.querySelectorAll('button,[role=slider],[role=switch],[role=radio],canvas')].map(e=>{
