@@ -1,3 +1,4 @@
+import type { PlayMode } from "../api/generated/contract";
 import { EDGE, type GridLayout } from "./gridModel";
 
 // How the playhead's column looks: a light band behind it, its empty steps lighter, and a flash
@@ -47,15 +48,15 @@ export interface PlayedRows {
   silent: boolean[];
   /** The pattern's swing, 0..1. */
   swing: number;
-  /** Song mode plays the arrangement, which may not have this pattern here. */
-  song: boolean;
+  /** Only Pattern mode guarantees that the displayed pattern is playing. */
+  playMode: PlayMode | null;
 }
 
 /** How many ticks into its step a column's hits sound, or `null` when it has none to hear. Swing
  * plays every second step late, as `compile_pattern` does (project/src/compile.rs). The notes of a
  * roll row do not flash, so they do not count. */
-export function hitOnset({ cells, roll, silent, swing, song }: PlayedRows, step: number): number | null {
-  if (song) return null;
+export function hitOnset({ cells, roll, silent, swing, playMode }: PlayedRows, step: number): number | null {
+  if (playMode !== "pattern") return null;
   for (let row = 0; row < cells.length; row++) {
     if (roll[row] || silent[row] || cells[row][step] == null) continue;
     if (step % 2 === 0 || !Number.isFinite(swing)) return 0;
@@ -65,8 +66,8 @@ export function hitOnset({ cells, roll, silent, swing, song }: PlayedRows, step:
 }
 
 /** Tells a renderer what a draw has to repaint, in whole device pixels from the canvas's left
- * edge: everything for new cells or a resized (so cleared) canvas, else only the columns the
- * playhead left and entered. The rings and shadows of the cells beside a band end where it starts.
+ * edge: everything for new cells or a resized (so cleared) canvas, else the span between the old
+ * and new columns, inclusive. The rings and shadows of the cells beside a band end where it starts.
  * The span returned is reused, so that a frame allocates nothing. */
 export function createRepaint(canvas: { readonly width: number; readonly height: number }) {
   const span = { from: 0, to: 0 };

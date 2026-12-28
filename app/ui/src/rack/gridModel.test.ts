@@ -112,10 +112,13 @@ describe("buildInstances", () => {
   });
 
   it("marks_the_steps_of_a_channel_that_is_not_heard", () => {
-    const cells = [[1, null, 1, 1], [1, null, 1, 1]];
-    const data = buildInstances(LAYOUT, cells, [0, 1], { row: 0, step: 0 }, [], [true, false]);
-    const silent = Array.from({ length: 8 }, (_, i) => (record(data, i).flags & FLAG_SILENT) !== 0);
-    expect(silent).toEqual([true, true, true, true, false, false, false, false]);
+    const layout = { ...LAYOUT, steps: 16 };
+    const bar = Array.from({ length: layout.steps }, (_, step) => step % 4 === 1 ? null : 1);
+    const data = buildInstances(layout, [bar, bar], [0, 1], { row: 0, step: 0 }, [], [true, false]);
+    for (let step = 0; step < layout.steps; step++) {
+      expect(record(data, step).flags & FLAG_SILENT).toBe(FLAG_SILENT);
+      expect(record(data, layout.steps + step).flags & FLAG_SILENT).toBe(0);
+    }
     expect(record(data, 0).flags & FLAG_FOCUS, "beside the other flags").toBe(FLAG_FOCUS);
   });
 

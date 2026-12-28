@@ -33,7 +33,7 @@ describe("silentRows", () => {
 });
 
 describe("hitOnset", () => {
-  const scene: PlayedRows = { cells: [[1, 1, 1, 1]], roll: [null], silent: [false], swing: 0, song: false };
+  const scene: PlayedRows = { cells: [[1, 1, 1, 1]], roll: [null], silent: [false], swing: 0, playMode: "pattern" };
   const onsets = (change: Partial<PlayedRows>) => [0, 1, 2, 3].map((step) => hitOnset({ ...scene, ...change }, step));
 
   it("finds a lit step, even at velocity 0, but not in a roll row, a silent row or past a row's end", () => {
@@ -47,12 +47,15 @@ describe("hitOnset", () => {
     // The nearest whole tick: 80.4 and 81.6.
     expect(onsets({ swing: 0.67 })).toEqual([0, 80, 0, 80]);
     expect(onsets({ swing: 0.68 })).toEqual([0, 82, 0, 82]);
+    expect(onsets({ swing: 1 })).toEqual([0, 120, 0, 120]);
     expect(onsets({ swing: 1.5 })).toEqual([0, 120, 0, 120]);
     for (const swing of [-1, NaN, Infinity]) expect(onsets({ swing }), `swing ${swing}`).toEqual([0, 0, 0, 0]);
   });
 
-  it("finds nothing in Song mode, which does not play the pattern on screen", () => {
-    expect(onsets({ song: true })).toEqual([null, null, null, null]);
+  it("flashes only when the mode is known to be Pattern", () => {
+    expect(onsets({ playMode: null })).toEqual([null, null, null, null]);
+    expect(onsets({ playMode: "song" })).toEqual([null, null, null, null]);
+    expect(onsets({ playMode: "pattern" })).toEqual([0, 0, 0, 0]);
   });
 });
 
@@ -60,7 +63,7 @@ describe("createRepaint", () => {
   const layout = (dpr: number): GridLayout => ({ rows: 2, steps: 16, cell: 28, gap: 6, dpr });
   const cells = new Float32Array(7);
 
-  it("repaints everything for new cells, and then only the columns the playhead left and entered", () => {
+  it("repaints everything for new cells, then the span from the old column to the new one", () => {
     const canvas = { width: 1092, height: 140 };
     const repaint = createRepaint(canvas);
     const all = { from: 0, to: 1092 };

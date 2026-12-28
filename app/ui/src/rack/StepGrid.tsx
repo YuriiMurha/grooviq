@@ -71,7 +71,7 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
-  /** No step flashes in Song mode, which plays the arrangement. `null` while the mode loads. */
+  /** Only Pattern mode flashes. The mode can be unknown while loading or after a failed Open. */
   playMode: PlayMode | null;
   /** The pattern's notes: roll channels (`ChannelView.roll`) show them instead of steps. */
   notes?: WireNote[];
@@ -184,7 +184,7 @@ export function StepGrid({
       roll: channels.map((c, i) => (c.roll ? rollInstances(sceneLayout, i, notes, c.id, c.color, focusRow === i) : null)),
       silent: silentRows(channels),
       swing: pattern.swing,
-      song: playMode === "song",
+      playMode,
       inks: channels.map((c) => c.color),
       layout: sceneLayout,
       focus: focusRow >= 0 ? { row: focusRow, step: focusStep } : null,
