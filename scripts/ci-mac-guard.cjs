@@ -5,7 +5,7 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { isDeepStrictEqual: equal } = require("node:util");
 const {
-  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
+  MAC, WINDOWS, acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
 } = require("./ci-mac-rust-shadow.cjs");
 
 const GUARD = "ci-mac-guard.yml";
@@ -177,7 +177,7 @@ function producer(run, id) {
   return { id: run.id, attempt: run.run_attempt, sha: run.head_sha, workflow: id, event: run.event };
 }
 
-function macJob(page, name) {
+function matchingJob(page, name) {
   requireProof(Array.isArray(page.jobs) && page.total_count === page.jobs.length && page.total_count <= 30);
   const matches = page.jobs.filter(job => job.name === name);
   return matches.length === 1 ? matches[0] : null;
@@ -190,22 +190,25 @@ function failedRecord(run, job) {
   };
 }
 
-async function assess(get, run) {
+function assess(page, run, policy) {
   const kind = source(run);
-  const name = kind === "full" ? `${MAC_JOB} (full verification)` : MAC_JOB;
-  const page = await get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`);
-  const job = macJob(page, name);
+  const name = kind === "full" ? `${MAC_JOB} (full verification)` : policy.name;
+  const job = matchingJob(page, name);
   const record = failedRecord(run, job);
   if (!success(run) || !isId(job?.id) || job.head_sha !== run.head_sha ||
       job.run_id !== run.id || job.run_attempt !== run.run_attempt || !success(job) ||
       timestamp(job.completed_at) > timestamp(run.updated_at)) return record;
-  if (acquiredJob(page, run, run.run_attempt, name)) record.result = "full";
-  else if (kind === "main" && ["Run workspace tests", "Run workspace doctests"].every(step =>
+  if (acquiredJob(page, run, run.run_attempt, policy, name)) record.result = "full";
+  else if (policy === MAC && kind === "main" && ["Run workspace tests", "Run workspace doctests"].every(step =>
     job.steps?.filter(s => s.name === step && s.conclusion === "skipped").length === 1)) {
     // A reused main job is recorded, never a new native proof.
     record.result = "reused";
   }
   return record;
+}
+
+function attemptJobs(get, run) {
+  return get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`);
 }
 
 async function settleCompletion(get, runs, upstream, pause) {
@@ -278,11 +281,23 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   const queue = await stage("source selection", () => selectRuns(runs, trigger, now));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
+  // Share the immutable run stamps and the same API snapshot. Keep the existing Mac
+  // records intact so either side of a rollout can verify the other's Mac proof.
+  const windows = {};
   for (let i = 0; i < queue.length; i += 6) {
-    records.push(...await stage("job evidence", () =>
-      Promise.all(queue.slice(i, i + 6).map(run => assess(get, run)))));
+    const group = queue.slice(i, i + 6);
+    await stage("job evidence", async () => {
+      const pages = await Promise.all(group.map(run => attemptJobs(get, run)));
+      for (const [index, run] of group.entries()) {
+        records.push(assess(pages[index], run, MAC));
+        if (source(run) !== "full") {
+          const { job, jobConclusion, result } = assess(pages[index], run, WINDOWS);
+          windows[run.id] = { job, jobConclusion, result };
+        }
+      }
+    });
   }
-  return { version: 1, repo: REPO_ID, producer: owner, auditedAt: now, records };
+  return { version: 1, repo: REPO_ID, producer: owner, auditedAt: now, records, windows };
 }
 
 async function latestGuard(get, workflow, now, landing) {
@@ -311,7 +326,7 @@ async function readAudit({ get, download }, run, now) {
   requireProof(zip.length === file.size_in_bytes &&
     file.digest === `sha256:${createHash("sha256").update(zip).digest("hex")}`);
   // Read one bounded JSON member in memory. Never extract paths or run downloaded code.
-  const raw = execFileSync("python3", ["-I", "-c", `
+  const raw = execFileSync(process.platform === "win32" ? "python" : "python3", ["-I", "-c", `
 import io, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     entry, = archive.infolist()
@@ -335,16 +350,16 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
   return audit;
 }
 
-async function lostMacAttempt(get, mainRun, tree, attempt) {
+async function lostAttempt(get, mainRun, tree, attempt, policy) {
   const path = `actions/runs/${mainRun.id}/attempts/${attempt}`;
   const [prior, page] = await Promise.all([get(path), get(`${path}/jobs?per_page=30`)]);
   requireProof(canonicalRun(prior, "main") && prior.id === mainRun.id && prior.run_attempt === attempt &&
     prior.head_sha === mainRun.head_sha && prior.head_commit?.id === mainRun.head_sha &&
     prior.head_commit.tree_id === tree && prior.check_suite_id === mainRun.check_suite_id &&
     prior.status === "completed" && ["failure", "cancelled"].includes(prior.conclusion));
-  const job = macJob(page, MAC_JOB);
+  const job = matchingJob(page, policy.name);
   requireProof(isId(job?.id) && job.run_id === mainRun.id && job.run_attempt === attempt &&
-    job.head_sha === mainRun.head_sha && equal(job.labels, ["macos-latest"]) &&
+    job.head_sha === mainRun.head_sha && equal(job.labels, [policy.label]) &&
     job.status === "completed" && job.conclusion === "cancelled" &&
     (job.runner_id === 0 || job.runner_id === null) && (job.runner_name == null || job.runner_name === "") &&
     Array.isArray(job.steps) && job.steps.length === 0);
@@ -356,7 +371,18 @@ function cancellationEvidence({ updated, ...evidence }) {
   return evidence;
 }
 
-async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now) {
+function policyRecords(audit, policy) {
+  if (policy === MAC) return audit.records;
+  // A Mac-only canary is never Windows evidence. Old audits have no Windows proof.
+  requireProof(policy === WINDOWS && audit.windows && !Array.isArray(audit.windows));
+  return audit.records.filter(record => record.workflow === WORKFLOW_ID).map(record => {
+    const { job, jobConclusion, result } = audit.windows[record.id];
+    requireProof(["full", "fail"].includes(result));
+    return { ...record, job, jobConclusion, result };
+  });
+}
+
+async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now, policy = MAC) {
   try {
     const attempt = mainRun.run_attempt;
     requireProof(canonicalRun(mainRun, "main") && attempt <= MAX_ATTEMPT);
@@ -369,10 +395,11 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     // The guard can record a cancellation before GitHub starts the retry, or
     // omit it after supersession. Prove every earlier attempt in either case.
     const lost = await Promise.all(Array.from({ length: attempt - 1 }, (_, i) =>
-      lostMacAttempt(get, mainRun, tree, i + 1)));
-    const own = audit.records.find(record => record.id === mainRun.id);
+      lostAttempt(get, mainRun, tree, i + 1, policy)));
+    const audited = policyRecords(audit, policy);
+    const own = audited.find(record => record.id === mainRun.id);
     if (own) requireProof(lost.some(record => equal(cancellationEvidence(record), cancellationEvidence(own))));
-    const records = audit.records.filter(record => record !== own && record.tree === tree);
+    const records = audited.filter(record => record !== own && record.tree === tree);
     const batch = records.filter(record => record.branch === BATCH);
     requireProof(batch.length === 1 && batch[0].id === run.id && batch[0].attempt === run.run_attempt &&
       batch[0].job === job.id && batch[0].result === "full");
@@ -382,13 +409,14 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
       const current = runs.find(r => r.id === mainRun.id);
       requireProof(current?.status === "in_progress" && source(current) === "main" && current.run_attempt === attempt &&
         current.head_sha === mainRun.head_sha && current.head_commit.tree_id === tree);
-      const matching = runs.filter(r => r !== current && r.head_commit.tree_id === tree);
+      const matching = runs.filter(r => r !== current && r.head_commit.tree_id === tree &&
+        (policy === MAC || source(r) !== "full"));
       requireProof(matching.length === records.length && matching.length <= 12 &&
         matching.every(r => success(r) && timestamp(r.updated_at) <= audit.auditedAt));
       return matching.sort((a, b) => a.id - b.id);
     }
     const before = applicable(initial);
-    const verified = await Promise.all(before.map(r => assess(get, r)));
+    const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy)));
     requireProof(verified.every(r => r.result === "full") &&
       equal(records.sort((a, b) => a.id - b.id), verified));
     const [after, latest, direct] = await Promise.all([

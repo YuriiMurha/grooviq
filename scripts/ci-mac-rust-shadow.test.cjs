@@ -5,7 +5,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
 const { runInNewContext } = require("node:vm");
-const { decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
+const { decideWindowsRustShadow, decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS } =
   require("./ci-mac-rust-shadow.cjs");
 
 const repo = 1459356589;
@@ -269,7 +269,7 @@ test("the full Mac job matches every native CI step, command and build setting",
     "${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}",
     "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
   ]);
-  const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && ![
+  const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && step.id !== "windows_shadow" && ![
     "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
   ].includes(step.name)).map(step => {
     const { if: condition, ...unconditional } = step;
@@ -378,7 +378,8 @@ test("only successful observer approval skips the Mac body and Windows keeps the
 function runObserver(t, { env: overrides = {}, summary = "file", output = "file", network = "ok" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "grooviq-receipt-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const f = fixture();
+  const windows = overrides.RUNNER_OS === "Windows";
+  const f = windows ? windowsFixture() : fixture();
   withRerun(f, true);
   const payload = join(dir, "event.json");
   const summaryPath = join(dir, "summary");
@@ -435,7 +436,7 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
       if (network === "no-guard") return new Response(null, { status: 404 });
       if (!guard) {
         const { fixture } = require(${JSON.stringify(join(__dirname, "ci-mac-guard-fixture.cjs"))});
-        guard = fixture();
+        guard = fixture({ windows: ${windows} });
         zip = guard.produce().then(audit => guard.publish(audit));
       }
       await zip;
@@ -467,10 +468,11 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
     { env, encoding: "utf8", timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
-  const decision = result.stdout.split("\n").find(line => line.startsWith("Mac Rust shadow: "));
+  const prefix = windows ? "Windows Rust shadow: " : "Mac Rust shadow: ";
+  const decision = result.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(decision, result.stderr);
   return {
-    status: result.status, decision: JSON.parse(decision.slice("Mac Rust shadow: ".length)),
+    status: result.status, decision: JSON.parse(decision.slice(prefix.length)),
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -776,4 +778,46 @@ test("empty, malformed, oversized or unavailable evidence fails closed", async (
     input.get = (path) => get(path, read);
     assert.deepEqual(await decideMacRustShadow(input), wouldRun(reason));
   }
+});
+
+function windowsFixture() {
+  const f = fixture();
+  f.input.runnerOs = "Windows";
+  Object.assign(f.job, require("./ci-mac-guard-fixture.cjs").windowsJob(f.job));
+  return f;
+}
+
+test("Windows proof rejects a different OS, missing cache, or incomplete native work", async () => {
+  const f = windowsFixture();
+  assert.deepEqual(await decideWindowsRustShadow(f.input), receipt(1, 31));
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("outside-main-macos-push"));
+  for (const patch of [{ runnerOs: "macOS" }, { rustCacheHit: "false" }, { npmCacheHit: "" },
+    { checkoutTree: otherTree }, { ref: "refs/heads/merge-train/batch" }]) {
+    assert.equal((await decideWindowsRustShadow({ ...f.input, ...patch })).decision, "would-run");
+  }
+  for (const name of ["Run workspace tests", "Run workspace doctests", "Verify Windows Python UTF-8 stdout and stderr",
+    "Optimized 8-second export budget", "Optimized 10,000-note edit budget", "Run npm run build"]) {
+    const step = f.job.steps.find(s => s.name === name);
+    step.conclusion = "skipped";
+    assert.deepEqual(await decideWindowsRustShadow(f.input), wouldRun("windows-job-unproven"), name);
+    step.conclusion = "success";
+  }
+  withRerun(f, true);
+  assert.deepEqual(await decideWindowsRustShadow(f.input), receipt(2, 32, 1));
+  f.jobs[1].jobs[0].labels = ["macos-latest"];
+  assert.deepEqual(await decideWindowsRustShadow(f.input), wouldRun("windows-job-unproven"));
+});
+
+test("Windows CLI observes a proven carried execution but never publishes a skip", t => {
+  const env = { RUNNER_OS: "Windows", GROOVIQ_WINDOWS_RUST_RECEIPT_REUSE: "true" };
+  for (const network of ["ok", "no-guard"]) {
+    const result = runObserver(t, { env, network });
+    assert.equal(result.status, 0);
+    assert.deepEqual(result.decision, { ...receipt(2, 32, 1), eligible: network === "ok", appliedMode: "full" });
+    assert.equal(result.output, "");
+    assert.match(result.summary, /Windows Rust shadow/);
+  }
+  const failed = runObserver(t, { env: { ...env, RECEIPT_REUSE_READY: "false" } });
+  assert.equal(failed.decision.eligible, false);
+  assert.equal(failed.output, "");
 });

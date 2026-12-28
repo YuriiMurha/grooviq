@@ -91,6 +91,21 @@ jobs:
       - name: macOS Rust batch receipt policy tests
         if: runner.os == 'macOS'
         run: make ci-mac-rust-shadow-test
+      - name: Observe Windows Rust batch receipt
+        id: windows_shadow
+        if: >-
+          ${{ !cancelled() && runner.os == 'Windows' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && github.repository_id == '1459356589' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RECEIPT_REUSE_READY: ${{ job.status == 'success' }}
+          RUST_CACHE_HIT: >-
+            ${{ steps.rust_cache.outcome != 'success' && steps.rust_cache.outcome || steps.rust_cache.outputs.cache-hit }}
+          NPM_CACHE_HIT: >-
+            ${{ steps.ui_node.outcome != 'success' && steps.ui_node.outcome || steps.ui_node.outputs.npm-cache-hit }}
+        run: node scripts/ci-mac-rust-shadow.cjs
       - name: Observe macOS Rust batch receipt
         id: mac_receipt
         if: >-
@@ -195,6 +210,10 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     timeout-minutes: 30
     env: *rust_env
     steps: *rust_steps

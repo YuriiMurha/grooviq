@@ -16,15 +16,15 @@ test("a completed batch on the previous main tip can authorize the first landing
   assert.equal(await f.approve(), true);
 });
 
-async function mainRetry(attempt = 2, recordedAttempt = attempt - 1) {
-  const f = fixture();
+async function mainRetry(attempt = 2, recordedAttempt = attempt - 1, options) {
+  const f = fixture(options);
   const prior = [];
   for (let n = 1; n < attempt; n++) {
     const path = `actions/runs/11/attempts/${n}`;
     const run = { ...f.mainRun, run_attempt: n, status: "completed", conclusion: "failure",
       created_at: at("12:22:01"), updated_at: at(`12:22:0${n + 1}`) };
     const job = { id: 100 + n, name: f.job.name, run_id: 11, run_attempt: n, head_sha: run.head_sha,
-      labels: ["macos-latest"], status: "completed", conclusion: "cancelled", runner_id: 0,
+      labels: f.job.labels, status: "completed", conclusion: "cancelled", runner_id: 0,
       runner_name: "", steps: [] };
     const page = { total_count: 1, jobs: [job] };
     f.routes[path] = run;
@@ -738,5 +738,63 @@ test("unbounded, shifted or reordered history cannot prove a complete snapshot",
     };
     assert.equal(await f.approve(), false, problem);
     assert.equal(reads, problem === "overflow" ? 24 : 2);
+  }
+});
+
+test("Windows needs its own full guard record and matching live execution", async () => {
+  const f = fixture({ windows: true });
+  f.routes[full] = list([f.canary]);
+  const audit = await f.produce();
+  assert.equal(audit.records.find(r => r.id === 12).result, "fail", "no Mac job");
+  assert.deepEqual(audit.windows, { 12: { job: 32, jobConclusion: "success", result: "full" } });
+  f.publish(audit);
+  assert.equal(await f.approve(), true);
+  for (const windows of [undefined, {}, { 12: { ...audit.windows[12], job: 31 } },
+    { 12: { ...audit.windows[12], result: "fail" } }]) {
+    f.publish({ ...audit, windows });
+    assert.equal(await f.approve(), false);
+  }
+  // Change the live job independently of the observer's earlier receipt. Even
+  // if the audit agrees with the replacement, the old receipt cannot qualify.
+  const page = f.routes["actions/runs/12/attempts/2/jobs?per_page=30"];
+  page.jobs = [{ ...f.job, id: 33 }];
+  f.publish({ ...audit, windows: { 12: { ...audit.windows[12], job: 33 } } });
+  assert.equal(await f.approve(), false);
+  f.publish(audit);
+  assert.equal(await f.approve(), false, "live job differs from both receipt and audit");
+  page.jobs = [f.job];
+  f.job.steps.find(s => s.name === "Verify native semantic replays in the workspace Nextest report").conclusion = "skipped";
+  assert.equal(await f.approve(), false);
+});
+
+test("Windows proof never substitutes for the Mac job, including across guard upgrades", async () => {
+  const f = fixture();
+  const page = f.routes["actions/runs/12/attempts/2/jobs?per_page=30"];
+  page.jobs.push({ ...fixture({ windows: true }).job, id: 33 });
+  page.total_count++;
+  const audit = await f.produce();
+  assert.equal(audit.windows[12].job, 33);
+  for (const windows of [undefined, audit.windows]) {
+    f.publish({ ...audit, windows });
+    assert.equal(await f.approve(), true);
+  }
+  page.jobs.shift();
+  page.total_count--;
+  assert.equal(await f.approve(), false);
+});
+
+test("Windows retries must prove every prior Windows runner was lost", async () => {
+  const f = await mainRetry(3, 1, { windows: true });
+  assert.equal(await f.approve(), true);
+  for (const { job } of f.prior) {
+    job.steps = [{}];
+    assert.equal(await f.approve(), false);
+    job.steps = [];
+    job.labels = ["macos-latest"];
+    assert.equal(await f.approve(), false);
+    job.labels = ["windows-latest"];
+    job.runner_id = 42;
+    assert.equal(await f.approve(), false);
+    job.runner_id = 0;
   }
 });
