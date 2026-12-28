@@ -2,7 +2,7 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 import type { MixerSnapshot } from "../src/api/mixer";
 import { themes, type ThemeId } from "../src/theme/preference";
 import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
-import { canvas, local, nextFrame, sessionNotes, settled, stats, token } from "./rollHelpers";
+import { canvas, local, nextFrame, sessionNotes, settled, stats, token, tool } from "./rollHelpers";
 
 const generated = project(["Kick", "Bass"]);
 generated.channels[0].frames = 48_000;
@@ -138,6 +138,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await app.keyboard.press("F6");
       await expect(rackRegion(app)).toBeHidden();
       await settled(app);
+      await tool(app, "Select").click();
       const noteGrid = app.getByRole("group", { name: "Piano roll note grid" });
       const status = app.getByRole("status", { name: "Focused piano roll note" });
       await noteGrid.focus();
