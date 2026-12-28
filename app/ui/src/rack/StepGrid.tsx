@@ -401,7 +401,7 @@ export function StepGrid({
     const ch = channelAt(p.cell);
     if (!ch) return;
     if (ch.roll) {
-      onOpenRoll(ch.id);
+      if (cellFrom(e)?.row === p.cell.row) onOpenRoll(ch.id);
       return;
     }
     if (p.moved && override.current) {
