@@ -241,6 +241,30 @@ test("every native PR exemption has a required UI test command", () => {
   }
 });
 
+test("main browser reuse keeps the aggregate and late selector failures return to shard receipts", () => {
+  const { jobs } = readWorkflow();
+  const aggregate = jobs.e2e;
+  const confirm = aggregate.steps.find(step => step.env?.BROWSER_RUN);
+  const receipts = aggregate.steps.filter(step => ["download-receipts", "verify-receipts"].includes(step.id));
+  assert.equal(receipts.length, 2);
+  for (const [result, e2e, browser_run, shards, gate, reuse] of [
+    ["success", "true", "123", false, true, true],
+    ["success", "true", "", true, true, false],
+    ["success", "false", "", false, false, false],
+    ["failure", "false", "123", true, true, false],
+    ["cancelled", "true", "123", true, true, false],
+  ]) {
+    const needs = { changes: { result, outputs: { e2e, browser_run } },
+      "e2e-browser": { result: shards ? "success" : "skipped" } };
+    const context = { needs, cancelled: () => false, always: () => true };
+    assert.equal(evaluate(jobs["e2e-browser"].if, context, true), shards);
+    assert.equal(evaluate(aggregate.if, context, true), gate);
+    if (!gate) continue;
+    assert.equal(Boolean(evaluate(confirm.if, context)), reuse);
+    for (const step of receipts) assert.equal(evaluate(step.if, context), !reuse);
+  }
+});
+
 test("the guard's push-only history covers all non-PR CI triggers", () => {
   const workflow = readWorkflow();
   const triggers = workflow.on ?? workflow.true; // Psych's YAML 1.1 resolver reads unquoted on as true.
