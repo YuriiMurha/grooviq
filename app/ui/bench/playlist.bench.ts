@@ -29,7 +29,10 @@ type EditSample = {
   pageMs: number;
   readbackEnd: number | null;
   enabled: number | null;
+  uploads: { start: number; end: number; bytes: number }[];
+  drawEntry: number | null;
   submitted: number | null;
+  instances: number | null;
 };
 type FrameWindow = {
   edits: EditSample[];
@@ -46,6 +49,8 @@ type FrameWindow = {
 declare global {
   interface Window {
     playlistPassUniform: (location: WebGLUniformLocation) => PassUniform | undefined;
+    finishReadbackProbe: () => Promise<{ separateTasks: boolean; edits: number; pages: number; patterns: number;
+      projectViews: number; pagesAfterProjectView: number; pagesAfterEnabled: number; enabled: number }>;
     playlistTiming: {
       start: () => void;
       stop: () => FrameWindow;
@@ -86,7 +91,7 @@ async function instrument(canvas: Locator) {
       const start = performance.now();
       if (name === "arrangement_edit") {
         active.edits.push({ released, invoked: start, replied: null, pages: 0, pageMs: 0,
-          readbackEnd: null, enabled: null, submitted: null });
+          readbackEnd: null, enabled: null, uploads: [], drawEntry: null, submitted: null, instances: null });
       }
       const edit = active.edits.at(-1);
       const result = invoke(name, ...args);
@@ -112,6 +117,27 @@ async function instrument(canvas: Locator) {
         edit.enabled = performance.now();
       }
     }).observe(element, { attributes: true, attributeFilter: ["aria-disabled"] });
+
+    // A clip instance contains eight floats. Match the size against the submitted count
+    // afterwards, since the renderer can upload before the canvas is re-enabled.
+    gl.bufferData = new Proxy(gl.bufferData, {
+      apply(target, context, args) {
+        const edit = active?.edits.at(-1);
+        const [binding, data, usage] = args;
+        if (!edit || edit.replied === null || edit.submitted !== null || binding !== gl.ARRAY_BUFFER ||
+            usage !== gl.STATIC_DRAW || !(data instanceof Float32Array)) return Reflect.apply(target, context, args);
+        const start = performance.now();
+        const result = Reflect.apply(target, context, args);
+        edit.uploads.push({ start, end: performance.now(), bytes: data.byteLength });
+        return result;
+      },
+    });
+    const viewport = gl.viewport.bind(gl);
+    gl.viewport = (...args) => {
+      const edit = active?.edits.at(-1);
+      if (edit && edit.enabled !== null && edit.submitted === null) edit.drawEntry = performance.now();
+      viewport(...args);
+    };
 
     let mainClipPassPending = false, waveform = false, copy = false;
     // Only the playlist context. No synchronous readbacks or per-frame GL queries.
@@ -144,7 +170,10 @@ async function instrument(canvas: Locator) {
         if (!active) return;
         // First primary clip submission after re-enable, not GPU completion or presentation.
         const edit = active.edits.at(-1);
-        if (edit && edit.enabled !== null && edit.submitted === null) edit.submitted = performance.now();
+        if (edit && edit.enabled !== null && edit.submitted === null) {
+          edit.submitted = performance.now();
+          edit.instances = instances;
+        }
         active.draws++;
         active.minClipInstances = Math.min(active.minClipInstances ?? instances, instances);
         active.maxClipInstances = Math.max(active.maxClipInstances, instances);
@@ -185,15 +214,21 @@ async function instrument(canvas: Locator) {
 function editSummary(samples: EditSample[], expected: number) {
   expect(samples).toHaveLength(expected);
   const completed = samples.map(edit => {
-    const { released, invoked, replied, readbackEnd, enabled, submitted } = edit;
+    const { released, invoked, replied, readbackEnd, enabled, drawEntry, submitted, instances } = edit;
     if (!released || replied === null || released > invoked || invoked > replied) throw new Error("Missing edit receipt");
     const lastRead = readbackEnd ?? replied;
     if (lastRead < replied || (enabled !== null && lastRead > enabled) ||
-        (submitted !== null && (enabled === null || submitted < enabled))) throw new Error("Out-of-order edit observations");
+        (submitted !== null && (enabled === null || drawEntry === null || drawEntry < enabled || submitted < drawEntry))) {
+      throw new Error("Out-of-order edit observations");
+    }
+    const upload = instances === null ? undefined : edit.uploads.find(item => item.bytes === instances * 32);
     return { beforeInvoke: invoked - released, command: replied - invoked, readback: lastRead - replied,
-      publication: enabled === null ? null : enabled - lastRead,
+      lastReadToEnabled: enabled === null ? null : enabled - lastRead,
+      replyToUpload: upload ? upload.start - replied : null,
+      uploadCall: upload ? upload.end - upload.start : null,
       releaseToEnabled: enabled === null ? null : enabled - released,
-      enabledToSubmit: submitted === null || enabled === null ? null : submitted - enabled,
+      enabledToDrawEntry: drawEntry === null || enabled === null || submitted === null ? null : drawEntry - enabled,
+      drawEntryToSubmit: submitted === null || drawEntry === null ? null : submitted - drawEntry,
       releaseToSubmit: submitted === null ? null : submitted - released,
       pages: edit.pages, pageMs: edit.pageMs };
   });
@@ -205,8 +240,71 @@ function editSummary(samples: EditSample[], expected: number) {
   };
   return { beforeInvokeMs: stats("beforeInvoke"), mockCommandMs: stats("command"),
     readbackMs: stats("readback"), pages: stats("pages"), mockPageMsWithinReadback: stats("pageMs"),
-    lastReadToEnabledMs: stats("publication"), releaseToEnabledMs: stats("releaseToEnabled"),
-    enabledToSubmitMs: stats("enabledToSubmit"), releaseToSubmitMs: stats("releaseToSubmit") };
+    lastReadToEnabledMs: stats("lastReadToEnabled"), releaseToEnabledMs: stats("releaseToEnabled"),
+    replyToUploadMs: stats("replyToUpload"), instanceUploadCallMs: stats("uploadCall"),
+    enabledToDrawEntryMs: stats("enabledToDrawEntry"), drawEntryToSubmitMs: stats("drawEntryToSubmit"),
+    releaseToSubmitMs: stats("releaseToSubmit") };
+}
+
+// Separate from the frame series: do not pace the main workload or change its replies.
+async function probeReadbacks(canvas: Locator, separateTasks: boolean) {
+  return canvas.evaluate((element, separate) => {
+    const shell = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (name: string, ...args: unknown[]) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    let pending = 0, activity = 0, edits = 0, pages = 0, patterns = 0, projectViews = 0;
+    let pagesAfterProjectView = 0, pagesAfterEnabled = 0, enabled = 0;
+    const observer = new MutationObserver(() => {
+      activity++;
+      if (edits && element.getAttribute("aria-disabled") === "false") enabled++;
+    });
+    observer.observe(element, { attributes: true, attributeFilter: ["aria-disabled"] });
+    const channel = new MessageChannel();
+    const deliveries: (() => void)[] = [];
+    channel.port1.onmessage = () => deliveries.shift()!();
+    shell.invoke = (name, ...args) => {
+      if (!["arrangement_edit", "arrangement_view", "pattern_list", "project_view"].includes(name)) return invoke(name, ...args);
+      if (name === "arrangement_edit") edits++;
+      if (name === "arrangement_view") {
+        pages++;
+        if (projectViews) pagesAfterProjectView++;
+        if (enabled) pagesAfterEnabled++;
+      }
+      if (name === "pattern_list") patterns++;
+      pending++;
+      activity++;
+      const reply = invoke(name, ...args);
+      const delivered = separate ? reply.then(value => new Promise(resolve => {
+        deliveries.push(() => resolve(value));
+        channel.port2.postMessage(null);
+      })) : reply;
+      void delivered.then(() => {
+        if (name === "project_view") projectViews++;
+        pending--;
+        activity++;
+      }, () => { pending--; activity++; });
+      return delivered;
+    };
+    window.finishReadbackProbe = async () => {
+      try {
+        let stable = 0;
+        const deadline = performance.now() + 10_000;
+        while (stable < 4) {
+          if (performance.now() > deadline) throw new Error("Playlist did not settle");
+          const at = activity;
+          await new Promise(requestAnimationFrame);
+          stable = edits && !pending && at === activity && element.getAttribute("aria-disabled") === "false" ? stable + 1 : 0;
+        }
+        return { separateTasks: separate, edits, pages, patterns, projectViews, pagesAfterProjectView, pagesAfterEnabled, enabled };
+      } finally {
+        observer.disconnect();
+        shell.invoke = invoke;
+        channel.port1.close();
+        channel.port2.close();
+      }
+    };
+  }, separateTasks);
 }
 
 async function afterPaint(page: Page) {
@@ -525,12 +623,32 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
       withinBudget: frames.p95Ms <= 1.05 * intervalMs && frames.maxMs <= 2 * intervalMs }];
   }));
   const editTiming = { resize: editSummary(resize.edits, resizeClips.length), draw: editSummary(draw.edits, drawTargets.length) };
-  const report = { schemaVersion: 2, cpu: cpus()[0]?.model, editTiming, mode, gpuRequested: gpu, namedHardware, configuration: testInfo.config.metadata,
+  const final = await geometry(canvas, zoom, last.clips);
+  const readbackProbe = [];
+  for (const [index, separate] of [false, true, true, false, false, true].entries()) {
+    await scrollToEditRow(DRAW_ROWS + Math.floor(index / 2));
+    await afterPaint(app);
+    const point = editPoint(EDIT_START + (index % 2 + 1) * BAR, 6);
+    await probeReadbacks(canvas, separate);
+    await app.mouse.click(point.x, point.y);
+    const sample = await app.evaluate(() => window.finishReadbackProbe());
+    expect(sample.edits).toBe(1);
+    readbackProbe.push(sample);
+    await expect(playlist.getByRole("status")).toHaveText(`${last.clips.length + index + 1} clips`);
+  }
+  const limitations = [
+    "Main series uses same-task mock replies. It ends readback at first re-enable and can miss a reload after adoption.",
+    "Six additional draws count reads through four idle frames. MessageChannel delivery models separate tasks, not native processing time.",
+    "Upload timestamps overlap other intervals. They measure bufferData only, excluding packing.",
+    "Draw entry is viewport. Submission ends at the primary clip pass, before presentation.",
+    ...(gpu ? [] : ["Hosted Chromium uses SwiftShader software WebGL."]),
+  ];
+  const report = { schemaVersion: 2, limitations, readbackProbe, cpu: cpus()[0]?.model, editTiming, mode, gpuRequested: gpu, namedHardware, configuration: testInfo.config.metadata,
     browser: { version: browser.version(), ...identity },
     phases, budgets,
     layoutOverrides: { automationPreview: automationLayout, tallTimeline: tallLayout },
     geometry: { regular, scrolled, zoomed, automation: automationPreview.result, tallViewport, tall, afterGroup, editGeometry,
-      final: await geometry(canvas, zoom, last.clips) },
+      final },
     operations: { tracks: tracks.length, initialClips: before.clips.length, finalClips: last.clips.length,
       scrollWheelEvents: 4, zoomPixelsPerBar: zoomSteps.map(([, value]) => value), selected: expectedMoves.length,
       moved: expectedMoves.length, moveTicks, requestedHoldMs,
