@@ -102,18 +102,20 @@ test("a failed popup load shows one warning and leaves the workspace usable", as
   // A deliberately failed script request produces a browser console error.
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(installMockTauri, mockSeed(seed));
+  await page.addInitScript(installMockTauri, mockSeed({ ...seed, audioLog: [] }));
+  const failed = page.waitForEvent("requestfailed", (request) => popupChunk.test(request.url()));
   await page.route(popupChunk, (route) => route.abort());
   await page.goto("/");
   await workspaceReady(page);
   const title = page.getByRole("button", { name: "QA beat" });
   const warnings = page.getByRole("status", { name: "Messages" }).getByRole("button", { name: "Dismiss" });
-  const before = await warnings.count();
+  await failed;
+  await expect(warnings).toHaveCount(0);
   await title.click();
-  await expect(warnings).toHaveCount(before + 1);
+  await expect(warnings).toHaveCount(1);
   await expect(title).toHaveAttribute("aria-expanded", "false");
   await spacePlays(page);
-  await expect(warnings).toHaveCount(before + 1);
+  await expect(warnings).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 
@@ -148,6 +150,17 @@ test("Escape during the opening press and after navigation restores the trigger"
 test("pointer and keyboard choices run once and return Space to playback", async ({ app, mock }) => {
   const title = app.getByRole("button", { name: "QA beat" });
   const dialogs = () => mock.eval<string[]>("m => m.state.dialogCalls.map(call => call.kind)");
+  await title.focus();
+  await app.keyboard.down("Enter");
+  await expect(app.getByRole("menuitem").first()).toBeFocused();
+  await app.keyboard.down("Enter");
+  await app.keyboard.down("Enter");
+  await app.keyboard.up("Enter");
+  await expect(app.getByRole("menu")).toBeVisible();
+  expect(await mock.calls("project_new")).toHaveLength(0);
+  await app.keyboard.press("Escape");
+  await expect(title).toBeFocused();
+
   await title.click();
   await app.getByRole("menuitem", { name: /^Open/ }).click();
   await expect.poll(dialogs).toEqual(["open"]);

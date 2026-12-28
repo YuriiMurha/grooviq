@@ -47,7 +47,7 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
         // A failed idle load is silent. Only a press should show a warning.
         if (cancelled || !button) return;
         setButton(null);
-        onError?.("Couldn’t open the project menu. Keyboard shortcuts still work.");
+        onError?.(`Couldn’t open the ${label} menu. Keyboard shortcuts still work.`);
       });
     };
     let cancelIdle: (() => void) | undefined;
@@ -60,7 +60,7 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
       cancelIdle = () => window.clearTimeout(timer);
     }
     return () => { cancelled = true; cancelIdle?.(); };
-  }, [Popup, button, onError]);
+  }, [Popup, button, label, onError]);
 
   function open(trigger: HTMLButtonElement, index = 0) {
     setInitialIndex(index);
