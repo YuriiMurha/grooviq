@@ -47,7 +47,7 @@ pub const STRUCTURAL_DELAY: Duration = Duration::from_secs(2);
 /// Rolling backups kept per project (and recovered files kept).
 pub const MAX_BACKUPS: usize = 10;
 /// Inks in the UI's channel palette (`--ink-1` .. `--ink-6`).
-const INKS: u8 = 6;
+pub(crate) const INKS: u8 = 6;
 /// The length of a hit added with a click: one step.
 const HIT_TICKS: u32 = STEP_TICKS;
 /// The most points [`Session::waveform`] draws (a wide screen's pixels, twice over).
@@ -151,6 +151,10 @@ impl Edit {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
+    /// Only on a successful fresh addition when the mixer has no room for a strip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub mixer_fallback: Option<u32>,
     /// The file's name without its extension, or the project's own name while untitled.
     pub name: String,
     pub path: Option<String>,
@@ -221,6 +225,13 @@ pub enum SampleNameBasis {
 pub struct ChannelView {
     pub id: u32,
     pub name: String,
+    /// Absent for Master. The stable id is independent of the displayed strip number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub mixer_track: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub mixer_number: Option<u32>,
     /// An index into the palette (0 = `--ink-1`).
     pub color: u8,
     /// The available file name, falling back to the stored reference basename.
@@ -1849,7 +1860,29 @@ impl Session {
             |s| s.to_string_lossy().into_owned(),
         );
         let roll = roll_channels(pattern);
+        let numbers: HashMap<_, _> = self
+            .project
+            .mixer
+            .tracks
+            .iter()
+            .filter(|t| t.id != crate::mixer::MASTER)
+            .enumerate()
+            .map(|(i, t)| (t.id, (i + 1) as u32))
+            .collect();
+        let routes: HashMap<_, _> = self
+            .project
+            .mixer
+            .sources
+            .iter()
+            .filter_map(|a| {
+                let crate::mixer::SourceKey::Channel(id) = a.source else {
+                    return None;
+                };
+                Some((id, (a.destination, *numbers.get(&a.destination)?)))
+            })
+            .collect();
         ProjectView {
+            mixer_fallback: None,
             name,
             path: self.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
             dirty: self.dirty(),
@@ -1859,7 +1892,7 @@ impl Session {
                 .project
                 .channels
                 .iter()
-                .map(|c| self.channel_view(c, roll.contains(&c.id)))
+                .map(|c| self.channel_view(c, roll.contains(&c.id), routes.get(&c.id).copied()))
                 .collect(),
             pattern: PatternView {
                 id: pattern.id,
@@ -1887,7 +1920,7 @@ impl Session {
         }
     }
 
-    fn channel_view(&self, c: &Channel, roll: bool) -> ChannelView {
+    fn channel_view(&self, c: &Channel, roll: bool, route: Option<(u32, u32)>) -> ChannelView {
         let sample_name = self.files.get(&c.id).map(|f| f.name.clone()).or_else(|| {
             c.sample
                 .as_ref()
@@ -1915,6 +1948,8 @@ impl Session {
         ChannelView {
             id: c.id,
             name: c.name.clone(),
+            mixer_track: route.map(|(id, _)| id),
+            mixer_number: route.map(|(_, number)| number),
             color: c.color,
             sample_name,
             sample_name_basis: if self.files.contains_key(&c.id) {
@@ -2657,10 +2692,9 @@ impl Session {
             solo: false,
             choke: 0,
         };
-        candidate.channels.push(channel);
-        self.publish_channel_addition(
+        self.publish_new_instrument(
             candidate,
-            id,
+            channel,
             Some(crate::arrangement_history::MediaVersion {
                 id,
                 file: Some(file),
@@ -2709,8 +2743,7 @@ impl Session {
             solo: false,
             choke: 0,
         };
-        candidate.channels.push(channel);
-        self.publish_channel_addition(candidate, id, None, now)
+        self.publish_new_instrument(candidate, channel, None, now)
     }
 
     /// Applies a note edit to the current pattern (see [`NotesEdit`] and [`notes`]): all of it,

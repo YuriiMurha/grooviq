@@ -310,33 +310,51 @@ impl MixSetup {
             .is_some_and(|mix| mix.mixer.tracks.iter().any(|t| t.id == track))
     }
 
+    /// An isolated dry strip can be kept for just its departing instance. In particular
+    /// this excludes buses, detector feeds, and strips with their own control targets.
+    pub(crate) fn isolated_strip(&self, id: MixerTrackId, channel: SourceId) -> bool {
+        let Some(mix) = self.routed() else {
+            return false;
+        };
+        id != MASTER
+            && mix
+                .mixer
+                .tracks
+                .iter()
+                .any(|t| t.id == id && t.output == Some(MASTER) && t.inserts.is_empty())
+            && !mix.mixer.tracks.iter().any(|t| t.output == Some(id))
+            && !mix
+                .mixer
+                .sources
+                .iter()
+                .any(|s| s.destination == id && s.id != channel)
+            && !mix.mixer.sends.iter().any(|s| s.from == id || s.to == id)
+            && !mix.mixer.sidechains.iter().any(|s| s.from == id)
+            && mix
+                .gains
+                .iter()
+                .all(|g| g.track != id || (g.left == 1.0 && g.right == 1.0))
+            && !matches!(self, Self::Controlled { controls, .. }
+                if controls.muted_tracks.contains(&id) || controls.soloed_tracks.contains(&id))
+    }
+
     /// Whether the admitted routing and targets are a dry unity sum, once any carried
     /// fader or gate ramps finish. The caller also checks coverage of the live sources.
     pub(crate) fn has_neutral_master(&self) -> bool {
         let Some(mix) = self.routed() else {
             return false;
         };
-        let [master] = mix.mixer.tracks.as_slice() else {
-            return false;
-        };
-        master.id == MASTER
-            && master.output.is_none()
-            && master.inserts.is_empty()
+        mix.mixer
+            .tracks
+            .iter()
+            .all(|t| t.inserts.is_empty() && t.output == (t.id != MASTER).then_some(MASTER))
             && mix.devices.is_empty()
             && mix.mixer.sends.is_empty()
             && mix.mixer.sidechains.is_empty()
-            && mix
-                .mixer
-                .sources
-                .iter()
-                .all(|source| source.destination == MASTER)
             && [SystemSource::Tone, SystemSource::Synth]
                 .into_iter()
                 .all(|id| self.destination(SourceId::System(id)) == Some(MASTER))
-            && mix
-                .gains
-                .iter()
-                .all(|g| g.track == MASTER && g.left == 1.0 && g.right == 1.0)
+            && mix.gains.iter().all(|g| g.left == 1.0 && g.right == 1.0)
             && !matches!(self, Self::Controlled { controls, .. } if *controls != MixerControls::default())
     }
 }

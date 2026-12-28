@@ -141,6 +141,11 @@ pub struct Track {
     pub id: u32,
     #[serde(default, deserialize_with = "name")]
     pub name: String,
+    /// A channel-created strip follows its owner, independently of later routing edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_channel: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
     #[serde(default)]
     pub output: Option<u32>,
     /// Signal order.
@@ -158,11 +163,19 @@ pub struct Track {
 }
 
 impl Track {
+    pub(crate) fn follow(&mut self, channel: &crate::Channel) {
+        let end = channel.name.floor_char_boundary(Limits::DEFAULT.name_bytes);
+        self.name = channel.name[..end].to_owned();
+        self.color = Some(channel.color % crate::session::INKS);
+    }
+
     /// The master track: neutral and empty.
     pub fn master() -> Self {
         Self {
             id: MASTER,
             name: "Master".into(),
+            auto_channel: None,
+            color: None,
             output: None,
             inserts: Vec::new(),
             level: Level::default(),
@@ -345,6 +358,21 @@ fn neutral(t: &Track) -> bool {
 }
 
 impl Mixer {
+    /// Called after removing the owner's assignment. Never discard work on a strip,
+    /// including routing that does not currently feed it any audible signal.
+    pub(crate) fn unused_strip(&self, t: &Track) -> bool {
+        t.output == Some(MASTER)
+            && t.inserts.is_empty()
+            && t.level == Level::Db(0.0)
+            && t.pan == 0.0
+            && !t.mute
+            && !t.solo
+            && !self.sources.iter().any(|a| a.destination == t.id)
+            && !self.tracks.iter().any(|other| other.output == Some(t.id))
+            && !self.sends.iter().any(|s| s.from == t.id || s.to == t.id)
+            && !self.sidechains.iter().any(|s| s.from == t.id)
+    }
+
     /// The neutral master alone, with nothing sent, sidechained or assigned.
     pub fn is_identity(&self) -> bool {
         matches!(self.tracks.as_slice(), [master] if neutral(master))
@@ -504,8 +532,19 @@ impl Mixer {
         }
 
         let mut tracks = HashSet::new();
+        let mut owners = HashSet::new();
         let mut insert_ids = HashSet::new();
         for t in &self.tracks {
+            if let Some(owner) = t.auto_channel
+                && (t.id == MASTER || !channels.contains(&owner) || !owners.insert(owner))
+            {
+                return Err(MixerError::InvalidId("track owner", owner));
+            }
+            if let Some(color) = t.color
+                && color >= crate::session::INKS
+            {
+                return Err(MixerError::InvalidId("track color", color.into()));
+            }
             if !tracks.insert(t.id) {
                 return Err(MixerError::DuplicateTrack(t.id));
             }
