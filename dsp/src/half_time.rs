@@ -1,4 +1,5 @@
 //! Causal, grid-locked slowdown. Every wet read is at or behind the input just captured.
+use crate::insert_memory::Payload;
 use crate::util::{Smooth, clamp_param, flush_output_subnormal, sane};
 use crate::{Device, HostDomain, HostTransport, NoteEvent, db_to_gain};
 
@@ -40,6 +41,18 @@ pub fn preset(name: &str) -> Option<Vec<(u32, f32)>> {
 const PPQ: f64 = 960.0;
 const SECONDS_PER_WINDOW_AT_MIN_BPM: f64 = 24.0;
 
+fn capture_len(sr: f32) -> usize {
+    // At 1/2 speed a 24-second window can only read the first 12 seconds.
+    // The extra frame allows the upper tap of the fractional read.
+    libm::ceil(f64::from(sr) * SECONDS_PER_WINDOW_AT_MIN_BPM * 0.5) as usize + 1
+}
+
+pub(crate) fn memory_payload(sr: f32) -> Payload {
+    let mut payload = Payload::boxed::<HalfTime>();
+    payload.array::<[f32; 2]>(capture_len(sr), 1);
+    payload
+}
+
 pub struct HalfTime {
     sr: f32,
     capture: Box<[[f32; 2]]>,
@@ -70,12 +83,9 @@ impl HalfTime {
         } else {
             48_000.0
         };
-        // At 1/2 speed a 24-second window can only read the first 12 seconds.
-        // The extra frame allows the upper tap of the fractional read.
-        let capacity = libm::ceil(f64::from(sr) * SECONDS_PER_WINDOW_AT_MIN_BPM * 0.5) as usize + 1;
         Self {
             sr,
-            capture: vec![[0.0; 2]; capacity].into_boxed_slice(),
+            capture: vec![[0.0; 2]; capture_len(sr)].into_boxed_slice(),
             elapsed: 0,
             speed: SPEC[0].2 as usize,
             window: SPEC[1].2 as usize,

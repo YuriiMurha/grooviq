@@ -3273,6 +3273,74 @@ fn over_budget_export_keeps_the_target_and_stale_part() {
 }
 
 #[test]
+fn half_time_edits_undo_and_reopen_with_the_same_audio() {
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(controller)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow.grooviq");
+    let loaded = audio_fixture(true);
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session.open(&path, loaded, decoded).unwrap();
+    let dry = sound(&session);
+    mixer(
+        &mut session,
+        vec![Op::AddInsert {
+            track: IdRef::Id(0),
+            index: 0,
+            device: "half_time".into(),
+            params: grooviq_dsp::half_time::SPEC.map(|s| s.2).to_vec(),
+            preset: None,
+        }],
+    );
+    let initial = sound(&session);
+    assert_ne!(initial, dry);
+    let slot = session.project().mixer.tracks[0].inserts[0].id;
+    let mut params: Vec<_> = grooviq_dsp::preset("half_time", "Low Orbit")
+        .unwrap()
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    let set = |params, preset| Op::SetInsert {
+        insert: IdRef::Id(slot),
+        params,
+        preset,
+    };
+    mixer(
+        &mut session,
+        vec![set(params.clone(), Some("Low Orbit".into()))],
+    );
+    let orbit = sound(&session);
+    assert_ne!(orbit, initial);
+    params[3] = 0.4;
+    mixer(&mut session, vec![set(params, None)]);
+    let custom = sound(&session);
+    assert_ne!(custom, orbit);
+    let saved = session.project().mixer.tracks[0].inserts[0].clone();
+    for (undo, expected) in [
+        (true, &orbit),
+        (true, &initial),
+        (true, &dry),
+        (false, &initial),
+        (false, &orbit),
+        (false, &custom),
+    ] {
+        processor.process(&mut [0.0; engine::BLOCK * 16], 2);
+        history(&mut session, undo);
+        assert_eq!(&sound(&session), expected);
+    }
+    let job = session.begin_save(Some(&path)).unwrap();
+    let result = job.write(&dir.path().join("backups"));
+    session.end_save(&job, result).unwrap();
+    let loaded = grooviq_project::load(&path).unwrap();
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session.open(&path, loaded, decoded).unwrap();
+    assert_eq!(session.project().mixer.tracks[0].inserts[0], saved);
+    assert_eq!(sound(&session), custom);
+}
+
+#[test]
 fn reverb_seeds_survive_insert_undo_redo_and_exact_reopen_export() {
     let (c, mut processor) = engine::engine(engine::EngineConfig {
         sample_rate: 48_000.0,
