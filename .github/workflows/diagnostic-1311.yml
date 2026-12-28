@@ -1,0 +1,23 @@
+name: Starter renders 1311
+on:
+  push:
+    branches: [diagnostic/1311-render-linux]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v5
+      - run: make starter-sounds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starter-wavs
+          path: target/starter-sounds/
+          if-no-files-found: error
+          retention-days: 2
+      - run: cargo test --locked -p grooviq-starter-sounds
+      - run: cargo clippy --locked -p grooviq-starter-sounds --all-targets -- -D warnings

@@ -390,3 +390,7 @@ bench-rt-workers: ## Worker pool timings (ARGS=--wake-latency or --idle-cpu=2, l
 .PHONY: test-qa-driver-native
 test-qa-driver-native: ## Manual hidden macOS transport smoke (build with make qa-driver-build first)
 	python3 -I scripts/qa-driver-smoke.py
+
+.PHONY: starter-sounds
+starter-sounds: ## Render original one-shots to target/starter-sounds
+	$(CARGO) run --locked --quiet -p grooviq-starter-sounds -- target/starter-sounds
