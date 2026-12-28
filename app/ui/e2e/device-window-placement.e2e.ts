@@ -153,7 +153,10 @@ test("resizing three editors keeps each title bar reachable", async ({ app }, in
   await openEditor(app, "Kick sampler");
   await openEditor(app, "Bass synth");
   await openEditor(app, "Lead synth");
-  await expectReachableEditors(app, "Kick sampler", "Bass synth", "Lead synth");
+  for (const name of ["Kick sampler", "Bass synth", "Lead synth"]) {
+    await openEditor(app, name);
+    await expectReachableEditors(app, "Kick sampler", "Bass synth", "Lead synth");
+  }
 
   await app.setViewportSize({ width: 900, height: 560 });
   await expectAboveHintBar(app, dialogFor(app, "Lead synth"));
