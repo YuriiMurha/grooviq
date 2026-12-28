@@ -3,7 +3,9 @@ import type { ProjectView } from "../api/project";
 import { ListPicker } from "../layout/ListPicker";
 import type { LiveFrame } from "../live/decode";
 import { BpmField } from "./BpmField";
-import { PositionReadout } from "./PositionReadout";
+import { PositionReadout as Digits } from "./PositionReadout";
+import { PositionReadout as Text } from "./UncontainedPosition";
+const PositionReadout = location.search.includes("digits") ? Digits : Text;
 
 const UNITS = [2, 4, 8, 16];
 const BEATS_MAX = 16;

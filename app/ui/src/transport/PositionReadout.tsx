@@ -1,6 +1,8 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type RefObject } from "react";
 import type { LiveFrame } from "../live/decode";
 import { displayTicks, formatPosition, type Signature } from "./position";
+
+import "./position.css";
 
 interface Props {
   latest: RefObject<LiveFrame | null>;
@@ -16,12 +18,37 @@ const IDLE = "1.1.01";
 
 /** Coalesces live position changes into one DOM update per frame. */
 export function PositionReadout({ latest, positionChangedRef, bpm, signature, sampleRate, playMode }: Props) {
+  const valueId = useId();
   const text = useRef<HTMLSpanElement>(null);
+  const digits = useRef<HTMLSpanElement>(null);
   const { beats, unit } = signature;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const label = text.current;
-    if (!label) return;
+    const display = digits.current;
+    if (!label || !display) return;
+    let previous = "";
+    const show = (next: string) => {
+      if (next === previous) return;
+      // Only a change in the number of characters needs new slots. Transform
+      // the changed digits in place and expose the exact string to the timer.
+      if (next.length !== previous.length || next.indexOf(".") !== previous.indexOf(".")) {
+        display.replaceChildren(...Array.from(next, character => {
+          const slot = document.createElement("span");
+          slot.className = character === "." ? "position-dot" : "position-digit";
+          return slot;
+        }));
+        previous = "";
+      }
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] === "." || next[i] === previous[i]) continue;
+        const slot = display.children[i] as HTMLElement;
+        slot.style.transform = `translateY(-${next[i]}00%)`;
+      }
+      label.textContent = next;
+      previous = next;
+    };
+    show(label.textContent || IDLE);
     let raf: number | null = null;
     const draw = () => {
       raf = null;
@@ -32,7 +59,7 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
             { beats, unit },
           )
         : IDLE;
-      if (label.textContent !== next) label.textContent = next;
+      show(next);
     };
     const schedule = () => {
       if (raf === null) raf = requestAnimationFrame(draw);
@@ -47,8 +74,9 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
 
   return (
     <div className="position" data-hint={playMode ? `Where the ${playMode} is now: bar, beat and step (a sixteenth).` : "Current playback position: bar, beat and step (a sixteenth)."}>
-      <span ref={text} className="position-value" role="timer" aria-label="Position">
-        {IDLE}
+      <span className="position-value" role="timer" aria-label="Position" aria-describedby={valueId}>
+        <span ref={text} id={valueId} hidden>{IDLE}</span>
+        <span ref={digits} className="position-digits" aria-hidden="true" />
       </span>
       <span className="field-caption">Bar, beat, step</span>
     </div>
