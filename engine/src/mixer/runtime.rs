@@ -1252,7 +1252,7 @@ impl PreparedMixer {
     pub(crate) fn channel_taps(
         &mut self,
         channels: impl ExactSizeIterator<Item = Option<crate::ChannelId>>,
-    ) -> Option<impl Iterator<Item = &mut [[f32; crate::BLOCK]; 2]>> {
+    ) -> Option<&mut [[[f32; crate::BLOCK]; 2]]> {
         if !self.channel_strips
             || channels.len() + 1 != self.nodes.len()
             || self.gates.as_ref().is_some_and(Gates::active)
@@ -1276,7 +1276,7 @@ impl PreparedMixer {
         let (blocks, _) =
             self.buffers[..count * 4 * crate::BLOCK].as_chunks_mut::<{ crate::BLOCK }>();
         let (stereo, _) = blocks.as_chunks_mut::<2>();
-        Some(stereo.iter_mut().skip(1).step_by(2))
+        Some(stereo)
     }
 
     /// Call after a successful render of `frames` samples, whose taps the guard has checked.

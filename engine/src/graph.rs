@@ -799,8 +799,9 @@ impl Graph {
                     l.fill(0.0);
                     r.fill(0.0);
                     let chokes = collect_chokes(&self.channels, &mut self.chokes);
-                    for (channel, tap) in self.channels.iter_mut().zip(taps) {
-                        let [left, right] = tap;
+                    // Each compiled strip has one stereo pre and one post tap.
+                    let post = taps.iter_mut().skip(1).step_by(2);
+                    for (channel, [left, right]) in self.channels.iter_mut().zip(post) {
                         let splits = splits_for(channel, chokes, &mut self.splits);
                         channel.set_host(self.host);
                         if !channel.render(left, right, splits) {
