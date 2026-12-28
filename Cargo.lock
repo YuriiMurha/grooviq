@@ -1565,6 +1565,9 @@ dependencies = [
 name = "grooviq-sound-index"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "icu_normalizer",
+ "memchr",
  "rustix",
  "sha2",
  "tempfile",

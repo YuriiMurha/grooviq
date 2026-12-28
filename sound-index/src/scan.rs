@@ -69,6 +69,14 @@ impl Index {
     pub fn scan(
         &self,
         cancel: &Cancel,
+        report: impl FnMut(Progress),
+    ) -> Result<Pending, ScanError> {
+        self.scan_bounded::<MAX_VISITS, MAX_PATH_BYTES>(cancel, report)
+    }
+
+    pub(super) fn scan_bounded<const VISITS: usize, const PATH: usize>(
+        &self,
+        cancel: &Cancel,
         mut report: impl FnMut(Progress),
     ) -> Result<Pending, ScanError> {
         cancel.check()?;
@@ -80,9 +88,14 @@ impl Index {
         };
         let root = open_root()?;
         let mut next = Self::new(&self.root).map_err(|_| ScanError::Unreadable)?;
-        next.walk(&root, Path::new(""), 0, cancel, &mut report)?;
+        next.walk::<VISITS, PATH>(&root, Path::new(""), 0, cancel, &mut report)?;
         cancel.check()?;
         report(next.progress);
+        cancel.check()?;
+        next.entries.sort_unstable_by(|a, b| {
+            names::compare(&a.key, &b.key)
+                .then_with(|| a.relative.as_os_str().cmp(b.relative.as_os_str()))
+        });
         cancel.check()?;
         // A removed volume may end enumeration as if the folder were empty.
         open_root()?;
@@ -95,7 +108,7 @@ impl Index {
 
     // Depth-first traversal holds at most MAX_DEPTH directory iterators and
     // short prefixes. Never collect a whole directory before checking limits.
-    fn walk(
+    fn walk<const VISITS: usize, const PATH: usize>(
         &mut self,
         dir: &File,
         prefix: &Path,
@@ -114,8 +127,8 @@ impl Index {
         };
         for item in entries {
             cancel.check()?;
-            if self.progress.visited == MAX_VISITS {
-                self.progress.first_limit.get_or_insert(Limit::Visits);
+            if self.progress.visited == VISITS {
+                self.progress.limits.insert(Limit::Visits);
                 return Ok(false);
             }
             self.progress.visited += 1;
@@ -140,23 +153,29 @@ impl Index {
                 continue;
             }
             if name.len() > MAX_NAME_BYTES {
-                self.progress.first_limit.get_or_insert(Limit::Name);
+                self.progress.limits.insert(Limit::Name);
                 continue;
             }
             let path = prefix.join(&name);
-            if path.as_os_str().len() > MAX_PATH_BYTES {
-                self.progress.first_limit.get_or_insert(Limit::Path);
+            if path.as_os_str().len() > PATH {
+                self.progress.limits.insert(Limit::Path);
                 continue;
             }
             match kind {
                 Kind::Directory if !names::package(&name) => {
                     if depth == MAX_DEPTH {
-                        self.progress.first_limit.get_or_insert(Limit::Depth);
+                        self.progress.limits.insert(Limit::Depth);
                         continue;
                     }
                     match platform::child(dir, &name, true) {
                         Ok(child) => {
-                            if !self.walk(&child, &path, depth + 1, cancel, report)? {
+                            if !self.walk::<VISITS, PATH>(
+                                &child,
+                                &path,
+                                depth + 1,
+                                cancel,
+                                report,
+                            )? {
                                 return Ok(false);
                             }
                         }
@@ -165,7 +184,7 @@ impl Index {
                 }
                 Kind::SoundCandidate if names::audio(&name) => {
                     if let Err(limit) = self.push(path) {
-                        self.progress.first_limit.get_or_insert(limit);
+                        self.progress.limits.insert(limit);
                         return Ok(false);
                     }
                 }

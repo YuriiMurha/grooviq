@@ -8,7 +8,13 @@ repository.workspace = true
 description = "Bounded, read-only discovery of sounds in a chosen folder"
 
 [dependencies]
-# Stable IDs and cache integrity, independent of Rust's Hash implementation (MIT OR Apache-2.0).
+# NFC for text search (Unicode-3.0). No UTF-16 iterator or extra data providers.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# Compile each substring search just once per query (MIT OR Unlicense).
+memchr = "2"
+# Detect accidental cache corruption on load (MIT OR Apache-2.0).
+crc32fast = "1"
+# Stable IDs independent of Rust's Hash implementation (MIT OR Apache-2.0).
 sha2 = "0.10"
 # Exclusive sibling temporary files and atomic replacement on both platforms (MIT OR Apache-2.0).
 tempfile = "3"

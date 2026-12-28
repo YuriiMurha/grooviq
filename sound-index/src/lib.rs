@@ -25,7 +25,7 @@ pub const MAX_VISITS: usize = 500_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_NAME_BYTES: usize = 1024;
 pub const MAX_PATH_BYTES: usize = 4096;
-pub const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_TEXT_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_PAGE: usize = 128;
 pub const MAX_QUERY_BYTES: usize = 256;
 
@@ -48,7 +48,33 @@ pub struct Progress {
     pub visited: usize,
     pub sounds: usize,
     pub unreadable: usize,
-    pub first_limit: Option<Limit>,
+    pub limits: Limits,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits(u8);
+
+impl Limits {
+    fn insert(&mut self, limit: Limit) {
+        self.0 |= 1 << limit as u8;
+    }
+
+    pub fn contains(self, limit: Limit) -> bool {
+        self.0 & (1 << limit as u8) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Limit> {
+        [
+            Limit::Visits,
+            Limit::Sounds,
+            Limit::Depth,
+            Limit::Name,
+            Limit::Path,
+            Limit::Memory,
+        ]
+        .into_iter()
+        .filter(move |&limit| self.contains(limit))
+    }
 }
 
 struct Entry {
@@ -61,6 +87,8 @@ struct Entry {
 pub struct Hit<'a> {
     pub id: SoundId,
     pub name: std::borrow::Cow<'a, str>,
+    /// Display only, relative to the selected folder.
+    pub folder: std::borrow::Cow<'a, str>,
 }
 
 pub struct Page<'a> {
@@ -71,7 +99,6 @@ pub struct Page<'a> {
 pub struct Index {
     root: PathBuf,
     folder_key: [u8; 32],
-    folder_categories: u8,
     entries: Vec<Entry>,
     text_bytes: usize,
     progress: Progress,
@@ -82,7 +109,7 @@ fn invalid() -> io::Error {
 }
 
 impl Index {
-    /// Supply the absolute, physical path from the native picker or its saved
+    /// The host supplies the canonical path from the native picker or its saved
     /// settings. Construction does no I/O, even when the disk has gone away.
     pub fn new(root: &Path) -> io::Result<Self> {
         if !root.is_absolute()
@@ -96,9 +123,6 @@ impl Index {
         Ok(Self {
             root: root.into(),
             folder_key: Sha256::digest(platform::encode(root)).into(),
-            folder_categories: root.file_name().map_or(0, |name| {
-                names::categories(&name.to_string_lossy().to_lowercase())
-            }),
             entries: Vec::new(),
             text_bytes: 0,
             progress: Progress::default(),
@@ -119,25 +143,25 @@ impl Index {
 
     fn push(&mut self, relative: PathBuf) -> Result<(), Limit> {
         let id = self.id(platform::encode(&relative));
-        self.insert(relative, id)
+        let key = names::key(&relative.to_string_lossy());
+        let categories = names::categories(&key);
+        self.insert(Entry {
+            relative,
+            id,
+            key,
+            categories,
+        })
     }
 
-    fn insert(&mut self, relative: PathBuf, id: SoundId) -> Result<(), Limit> {
+    fn insert(&mut self, entry: Entry) -> Result<(), Limit> {
         if self.entries.len() >= MAX_SOUNDS {
             return Err(Limit::Sounds);
         }
-        let key = relative.to_string_lossy().to_lowercase();
-        let size = relative.as_os_str().len() + key.len();
+        let size = entry.relative.as_os_str().len() + entry.key.len();
         if self.text_bytes + size > MAX_TEXT_BYTES {
             return Err(Limit::Memory);
         }
-        let categories = names::categories(&key) | self.folder_categories;
-        self.entries.push(Entry {
-            id,
-            relative,
-            key,
-            categories,
-        });
+        self.entries.push(entry);
         self.text_bytes += size;
         self.progress.sounds += 1;
         Ok(())
@@ -154,11 +178,18 @@ impl Index {
         if query.len() > MAX_QUERY_BYTES || start > self.entries.len() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let query = query.trim().to_lowercase();
+        let query = names::key(query);
+        let mut words: Vec<_> = query
+            .split_whitespace()
+            .map(memchr::memmem::Finder::new)
+            .collect();
+        words.sort_unstable_by_key(|word| std::cmp::Reverse(word.needle().len()));
         let mut hits = Vec::new();
         for (i, entry) in self.entries.iter().enumerate().skip(start) {
             if category.is_some_and(|c| entry.categories & (1 << c as u8) == 0)
-                || !entry.key.contains(&query)
+                || words
+                    .iter()
+                    .any(|word| word.find(entry.key.as_bytes()).is_none())
             {
                 continue;
             }
@@ -170,6 +201,11 @@ impl Index {
             }
             hits.push(Hit {
                 id: entry.id,
+                folder: entry
+                    .relative
+                    .parent()
+                    .ok_or_else(invalid)?
+                    .to_string_lossy(),
                 name: entry
                     .relative
                     .file_name()
@@ -188,6 +224,11 @@ impl Index {
             .iter()
             .find(|e| e.id == id)
             .ok_or(io::ErrorKind::NotFound)?;
+        // A cached ID is a lookup hint. Bind it to the native spelling again
+        // before opening anything, even for a well-formed cache.
+        if self.id(platform::encode(&entry.relative)) != id {
+            return Err(invalid());
+        }
         let mut parent = platform::root(&self.root)?;
         let mut parts = entry.relative.components().peekable();
         while let Some(part) = parts.next() {

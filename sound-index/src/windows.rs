@@ -15,8 +15,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    UNICODE_STRING,
+    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+    RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -125,12 +125,34 @@ fn relative(parent: &File, name: &OsStr, directory: bool, trusted_root: bool) ->
     // SAFETY: success transferred a new owned handle to this caller.
     let file = unsafe { File::from_raw_handle(handle) };
     let attrs = file.metadata()?.file_attributes();
-    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (!trusted_root && attrs & FILE_ATTRIBUTE_HIDDEN != 0)
-    {
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: the live file handle and the writable structure remain valid for this call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if redirects(attrs, info.ReparseTag) {
+            return Err(invalid());
+        }
+    }
+    if !trusted_root && attrs & FILE_ATTRIBUTE_HIDDEN != 0 {
         return Err(invalid());
     }
     Ok(file)
+}
+
+// Unix walks mounted filesystems. Windows mount points, like junctions,
+// are name surrogates and must be skipped. Cloud placeholders are not.
+fn redirects(attrs: u32, tag: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && (tag == 0 || tag & 0x2000_0000 != 0)
 }
 
 #[repr(align(8))]
@@ -140,6 +162,7 @@ pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
     let mut buf = Box::new(Buffer([0; 16 * 1024]));
     let mut offset = 0;
     let mut done = false;
+    let mut first = true;
     Ok(std::iter::from_fn(move || {
         if done {
             return None;
@@ -150,7 +173,7 @@ pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
             let ok = unsafe {
                 GetFileInformationByHandleEx(
                     dir.as_raw_handle(),
-                    FileIdBothDirectoryInfo,
+                    FileFullDirectoryInfo,
                     buf.0.as_mut_ptr().cast(),
                     buf.0.len() as u32,
                 )
@@ -158,9 +181,16 @@ pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
             if ok == 0 {
                 done = true;
                 let err = io::Error::last_os_error();
-                return (err.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32))
-                    .then_some(Err(err));
+                let code = err.raw_os_error();
+                // Empty FAT roots don't contain dot entries.
+                if code == Some(ERROR_NO_MORE_FILES as i32)
+                    || (first && code == Some(ERROR_FILE_NOT_FOUND as i32))
+                {
+                    return None;
+                }
+                return Some(Err(err));
             }
+            first = false;
         }
         let result = parse(&buf.0[offset..], &mut offset);
         done = result.is_err();
@@ -169,7 +199,7 @@ pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
 }
 
 fn parse(bytes: &[u8], offset: &mut usize) -> Item {
-    type Info = FILE_ID_BOTH_DIR_INFO;
+    type Info = FILE_FULL_DIR_INFO;
     let field = |at: usize| -> io::Result<u32> {
         Ok(u32::from_le_bytes(
             bytes
@@ -191,7 +221,10 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
     } else {
         return Err(invalid());
     };
-    let kind = if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+    // For reparse points, EaSize holds the tag. Never open a file to
+    // classify it while scanning, as that can hydrate an online-only file.
+    let tag = field(offset_of!(Info, EaSize))?;
+    let kind = if attrs & FILE_ATTRIBUTE_HIDDEN != 0 || redirects(attrs, tag) {
         Kind::Skip
     } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
         Kind::Directory
@@ -199,4 +232,28 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
         Kind::SoundCandidate
     };
     Ok((name, kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_cloud_placeholders_but_never_junctions_or_links() {
+        type Info = FILE_FULL_DIR_INFO;
+        let mut buf = [0; size_of::<Info>()];
+        let mut set = |pos: usize, n: u32| buf[pos..pos + 4].copy_from_slice(&n.to_le_bytes());
+        set(
+            offset_of!(Info, FileAttributes),
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE,
+        );
+        set(offset_of!(Info, FileNameLength), 2);
+        buf[offset_of!(Info, FileName)] = b'x';
+        for tag in [0x9000_001a_u32, 0xA000_0003, 0xA000_000C] {
+            let at = offset_of!(Info, EaSize);
+            buf[at..at + 4].copy_from_slice(&tag.to_le_bytes());
+            let (_, kind) = parse(&buf, &mut 0).unwrap();
+            assert_eq!(matches!(kind, Kind::SoundCandidate), tag == 0x9000_001a);
+        }
+    }
 }

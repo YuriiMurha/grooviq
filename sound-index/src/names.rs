@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -10,17 +11,44 @@ pub enum Category {
     Effects,
 }
 
+pub(crate) fn key(text: &str) -> String {
+    let folded = text.to_lowercase();
+    let folded = if folded.contains('\\') {
+        folded.replace('\\', "/")
+    } else {
+        folded
+    };
+    if folded.is_ascii() {
+        return folded;
+    }
+    match icu_normalizer::ComposingNormalizer::new_nfc().normalize(&folded) {
+        std::borrow::Cow::Borrowed(_) => folded,
+        std::borrow::Cow::Owned(s) => s,
+    }
+}
+
 pub(crate) fn categories(text: &str) -> u8 {
-    let mut bits = 0;
+    let mut bits = if text
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|n| n == "808")
+    {
+        1 << Category::Bass as u8
+    } else {
+        0
+    };
     for word in text.split(|c: char| !c.is_alphabetic()) {
         let kind = match word {
             "drum" | "drums" | "kick" | "kicks" | "snare" | "snares" | "clap" | "claps" | "hat"
             | "hats" | "hihat" | "hihats" | "perc" | "percussion" | "cymbal" | "cymbals"
-            | "tom" | "toms" | "rim" | "shaker" => Category::Drums,
-            "bass" | "basses" | "sub" | "subbass" => Category::Bass,
-            "loop" | "loops" | "breaks" => Category::Loops,
-            "voice" | "voices" | "vocal" | "vocals" | "vox" | "choir" => Category::Voices,
-            "fx" | "sfx" | "effect" | "effects" | "riser" | "sweep" => Category::Effects,
+            | "tom" | "toms" | "rim" | "shaker" | "bd" | "sd" | "hh" | "oh" | "ch" | "cp"
+            | "snr" | "crash" | "ride" | "rimshot" | "cowbell" | "conga" | "bongo" | "tamb"
+            | "kickdrum" | "snap" => Category::Drums,
+            "bass" | "basses" | "sub" | "subbass" | "reese" => Category::Bass,
+            "loop" | "loops" | "breaks" | "break" => Category::Loops,
+            "voice" | "voices" | "vocal" | "vocals" | "vox" | "choir" | "acapella" | "adlib"
+            | "chant" => Category::Voices,
+            "fx" | "sfx" | "effect" | "effects" | "riser" | "sweep" | "impact" | "downlifter"
+            | "whoosh" | "uplifter" => Category::Effects,
             _ => continue,
         };
         bits |= 1 << kind as u8;
@@ -80,6 +108,40 @@ pub(crate) fn visible(name: &OsStr) -> bool {
         && (!cfg!(windows) || !bytes.iter().any(|b| matches!(b, b'\\' | b':')))
 }
 
+// Keys are already lowercased for search. Compare digit runs by significant
+// length and bytes so even a number too large for u64 has a defined order.
+fn natural(mut a: &[u8], mut b: &[u8]) -> Ordering {
+    fn number<'a>(input: &mut &'a [u8]) -> &'a [u8] {
+        let n = input.iter().take_while(|c| c.is_ascii_digit()).count();
+        let digits = input.split_off(..n).unwrap();
+        let zeroes = digits.iter().take_while(|&&d| d == b'0').count();
+        &digits[zeroes..]
+    }
+    while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        let order = if x.is_ascii_digit() && y.is_ascii_digit() {
+            let (left, right) = (number(&mut a), number(&mut b));
+            left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+        } else {
+            a = &a[1..];
+            b = &b[1..];
+            x.cmp(y)
+        };
+        if !order.is_eq() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+pub(crate) fn compare(a: &str, b: &str) -> Ordering {
+    fn split(key: &str) -> (&str, &str) {
+        key.rsplit_once('/').unwrap_or(("", key))
+    }
+    let ((a_dir, a_name), (b_dir, b_name)) = (split(a), split(b));
+    natural(a_name.as_bytes(), b_name.as_bytes())
+        .then_with(|| natural(a_dir.as_bytes(), b_dir.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +153,36 @@ mod tests {
             assert_eq!(categories(name), 1 << i);
         }
         assert_eq!(categories("loops/hats-02.aiff"), 0b101);
+    }
+
+    #[test]
+    fn short_codes_and_numbered_sounds() {
+        for word in [
+            "bd", "sd", "hh", "oh", "ch", "cp", "snr", "crash", "ride", "rimshot", "cowbell",
+            "conga", "bongo", "tamb", "kickdrum", "snap",
+        ] {
+            assert_eq!(categories(&format!("{word}02.wav")), 1);
+        }
+        assert_eq!(categories("808_reese"), 2);
+        assert_eq!(categories("808"), 2);
+        assert_eq!(categories("18080"), 0);
+        assert_eq!(categories("break"), 4);
+        assert_eq!(categories("acapella"), 8);
+        assert_eq!(categories("impact"), 16);
+        for word in ["whoosh", "uplifter", "downlifter"] {
+            assert_eq!(categories(word), 16);
+        }
+        for word in ["adlib", "chant"] {
+            assert_eq!(categories(word), 8);
+        }
+    }
+
+    #[test]
+    fn numeric_order_handles_zeroes_and_very_long_runs() {
+        assert!(compare("kick 2.wav", "kick 10.wav").is_lt());
+        assert_eq!(compare("kick 002.wav", "kick 2.wav"), Ordering::Equal);
+        assert!(compare("kick 000.wav", "kick 1.wav").is_lt());
+        assert!(compare("n9999999999999999999999", "n10000000000000000000000").is_lt());
     }
 
     #[test]

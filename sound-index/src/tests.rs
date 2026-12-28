@@ -240,7 +240,7 @@ fn bounds_depth_storage_and_query() {
     }
     fs::write(dir.join("deep.wav"), []).unwrap();
     let mut index = f.scan();
-    assert_eq!(index.progress().first_limit, Some(Limit::Depth));
+    assert!(index.progress().limits.contains(Limit::Depth));
     assert_eq!(index.progress().sounds, 0);
     index.text_bytes = MAX_TEXT_BYTES - 1;
     assert_eq!(index.push("x.wav".into()), Err(Limit::Memory));
@@ -254,35 +254,53 @@ fn bounds_depth_storage_and_query() {
 
 #[test]
 fn generated_catalogue() {
-    let f = Fixture::new();
-    let mut index = f.empty();
-    for n in 0..MAX_SOUNDS {
-        index
-            .push(PathBuf::from("Drums").join(format!("Kick {n:05}.wav")))
+    for length in [100, 190] {
+        let f = Fixture::new();
+        let mut index = f.empty();
+        for n in 0..MAX_SOUNDS {
+            let pack = if n % 8 == 0 { "Café" } else { "Studio" };
+            let mut path = PathBuf::from(format!("{pack} Sessions {:03}", n % 120))
+                .join("Drums")
+                .join("One Shots")
+                .join("Acoustic Kicks");
+            let name = format!("Kick {n:05} Long Room Take.wav");
+            let pad = length - path.as_os_str().len() - name.len() - 2;
+            path.push(format!("Volume {:0pad$}", n % 10, pad = pad - 7));
+            path.push(name);
+            assert_eq!(path.as_os_str().len(), length);
+            index.push(path).unwrap();
+        }
+        index.progress.visited = MAX_SOUNDS;
+        assert_eq!(index.push("overflow.wav".into()), Err(Limit::Sounds));
+        index.save(&f.storage).unwrap();
+        drop(index);
+        let now = Instant::now();
+        let index = f.load(Source::Cache);
+        let page = index.search("", None, 0).unwrap();
+        let startup = now.elapsed();
+        assert_eq!(page.hits.len(), MAX_PAGE);
+        assert_eq!(page.next, Some(MAX_PAGE));
+        let next = index.search("", None, page.next.unwrap()).unwrap();
+        assert_eq!(next.hits[0].id, index.entries[MAX_PAGE].id);
+        let now = Instant::now();
+        let last = index
+            .search("99999 long", Some(Category::Drums), 0)
             .unwrap();
+        let search = now.elapsed();
+        assert_eq!(last.hits[0].id, index.entries[MAX_SOUNDS - 1].id);
+        let now = Instant::now();
+        assert!(index.search("missing", None, 0).unwrap().hits.is_empty());
+        let miss = now.elapsed();
+        let heap = index.entries.capacity() * size_of::<Entry>()
+            + index
+                .entries
+                .iter()
+                .map(|e| e.key.capacity() + e.relative.capacity())
+                .sum::<usize>();
+        eprintln!(
+            "100k {length} bytes cache+page {startup:?}, last {search:?}, miss {miss:?}, retained {heap} bytes"
+        );
     }
-    index.progress.visited = MAX_SOUNDS;
-    assert_eq!(index.push("overflow.wav".into()), Err(Limit::Sounds));
-    index.save(&f.storage).unwrap();
-    drop(index);
-    let now = Instant::now();
-    let index = f.load(Source::Cache);
-    let page = index.search("", None, 0).unwrap();
-    let startup = now.elapsed();
-    assert_eq!(page.hits.len(), MAX_PAGE);
-    assert_eq!(page.next, Some(MAX_PAGE));
-    let next = index.search("", None, page.next.unwrap()).unwrap();
-    assert_eq!(next.hits[0].id, index.entries[MAX_PAGE].id);
-    let now = Instant::now();
-    let last = index.search("99999", Some(Category::Drums), 0).unwrap();
-    let search = now.elapsed();
-    assert_eq!(last.hits[0].id, index.entries[MAX_SOUNDS - 1].id);
-    let now = Instant::now();
-    assert!(index.search("missing", None, 0).unwrap().hits.is_empty());
-    eprintln!(
-        "100k cache + first page {startup:?}, last match {search:?}, miss {:?}",
-        now.elapsed()
-    );
 }
 
 #[cfg(windows)]
@@ -367,4 +385,162 @@ fn two_files_with_the_same_lossy_name_open_their_own_bytes() {
     }
     read.sort_unstable();
     assert_eq!(read, [0x80, 0x81]);
+}
+
+#[test]
+fn scans_in_natural_order_with_relative_folder_hints() {
+    let f = Fixture::new();
+    let pack = f.folder.join("Drum and Bass Pack");
+    for folder in ["Set 9", "Set 2"] {
+        let dir = pack.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Kick 02.wav"), []).unwrap();
+    }
+    fs::write(pack.join("kick 10.wav"), []).unwrap();
+    fs::write(pack.join("KICK 1.wav"), []).unwrap();
+    fs::write(pack.join("other.wav"), []).unwrap();
+    let index = Index::new(&pack)
+        .unwrap()
+        .scan(&Cancel::default(), |_| {})
+        .unwrap()
+        .accept()
+        .unwrap();
+    assert!(
+        index
+            .search("", Some(Category::Bass), 0)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    let page = index.search("", Some(Category::Drums), 0).unwrap();
+    let hints: Vec<_> = page
+        .hits
+        .iter()
+        .map(|h| (h.name.as_ref(), h.folder.as_ref()))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            ("KICK 1.wav", ""),
+            ("Kick 02.wav", "Set 2"),
+            ("Kick 02.wav", "Set 9"),
+            ("kick 10.wav", "")
+        ]
+    );
+}
+
+#[test]
+fn words_across_folders_and_decomposed_unicode_survive_restart() {
+    let f = Fixture::new();
+    let mut list = f.empty();
+    list.push(PathBuf::from("Cafe\u{301}").join("Long 808.wav"))
+        .unwrap();
+    list.progress.visited = 1;
+    list.save(&f.storage).unwrap();
+    for index in [&list, &f.load(Source::Cache)] {
+        for query in ["808 LONG", "café/long", "808  café", "long\tCAFE\u{301}"] {
+            assert_eq!(index.search(query, None, 0).unwrap().hits.len(), 1);
+        }
+        assert!(index.search("808 short", None, 0).unwrap().hits.is_empty());
+    }
+}
+
+#[test]
+fn limit_set_keeps_earlier_warnings_and_survives_restart() {
+    let f = Fixture::new();
+    for i in 0..20 {
+        fs::write(f.folder.join(format!("long-file-name-{i}.wav")), []).unwrap();
+    }
+    let limited = f
+        .empty()
+        .scan_bounded::<10, 8>(&Cancel::default(), |_| {})
+        .unwrap()
+        .accept()
+        .unwrap();
+    assert_eq!(limited.progress().visited, 10);
+    assert_eq!(limited.progress().sounds, 0);
+    assert_eq!(
+        limited.progress().limits.iter().collect::<Vec<_>>(),
+        [Limit::Visits, Limit::Path]
+    );
+    limited.save(&f.storage).unwrap();
+    assert_eq!(f.load(Source::Cache).progress(), limited.progress());
+}
+
+#[test]
+fn another_thread_can_cancel_an_in_progress_walk() {
+    use std::sync::mpsc::sync_channel;
+    let f = Fixture::new();
+    for n in 0..256 {
+        fs::write(f.folder.join(format!("hat{n}.wav")), []).unwrap();
+    }
+    let job = f.empty();
+    let cancel = Cancel::default();
+    let token = cancel.clone();
+    let (progress, waiting) = sync_channel(0);
+    let (resume, paused) = sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        job.scan(&token, |p| {
+            if p.visited == 128 {
+                progress.send(p).unwrap();
+                paused.recv().unwrap();
+            } else {
+                panic!("unexpected progress after cancellation")
+            }
+        })
+    });
+    assert!(waiting.recv().unwrap().sounds > 0);
+    assert!(cancel.cancel());
+    resume.send(()).unwrap();
+    assert!(matches!(worker.join().unwrap(), Err(ScanError::Cancelled)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_swapped_for_a_sound_is_refused_without_waiting_for_a_writer() {
+    let f = Fixture::new();
+    let path = f.folder.join("a.wav");
+    fs::write(&path, []).unwrap();
+    let index = f.scan();
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(index.open(first(&index)).is_err()).unwrap());
+    assert_eq!(received.recv_timeout(Duration::from_secs(3)), Ok(true));
+    assert_eq!(f.scan().progress().sounds, 0);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn hidden_attribute_excludes_a_previous_hit_from_scan_and_open() {
+    let f = Fixture::new();
+    let file = f.folder.join("test.wav");
+    fs::write(&file, []).unwrap();
+    let index = f.scan();
+    #[cfg(windows)]
+    let args = ["attrib", "+h"];
+    #[cfg(target_os = "macos")]
+    let args = ["chflags", "hidden"];
+    assert!(
+        std::process::Command::new(args[0])
+            .arg(args[1])
+            .arg("test.wav")
+            .current_dir(&f.folder)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(index.open(first(&index)).is_err());
+    assert_eq!(f.scan().progress().sounds, 0);
+}
+
+#[test]
+fn an_empty_drive_is_a_successful_scan() {
+    assert_eq!(Fixture::new().scan().progress().sounds, 0);
 }
