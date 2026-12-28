@@ -248,7 +248,7 @@ pub fn sound(parent: &File, name: &OsStr) -> Result<File, OpenError> {
     reopen_filtered(parent, name, &raw)
 }
 
-fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
+pub(super) fn reopen_filtered(parent: &File, name: &OsStr, raw: &File) -> Result<File, OpenError> {
     let filtered = nt_open(parent, name, false, false, true)?;
     if identity(raw)? != identity(&filtered)? {
         return Err(invalid().into());
