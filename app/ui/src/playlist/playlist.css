@@ -18,6 +18,20 @@
 .playlist-space { position: relative; }
 .playlist-camera { position: absolute; }
 .playlist canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.playlist-placement-edge {
+  position: absolute;
+  z-index: 1;
+  right: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--select);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+  color: var(--text);
+  pointer-events: none;
+}
+.playlist-placement-edge span { color: var(--select); }
+.playlist-placement-edge.below { bottom: 4px; }
+.playlist-placement-edge.above { top: 4px; }
 .playlist-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .playlist-labels span { position: absolute; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--text); }
 .playlist-labels .playlist-track-name { color: var(--muted); max-width: 150px; }

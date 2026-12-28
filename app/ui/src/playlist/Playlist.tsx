@@ -59,7 +59,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const tabFocus = useRef(false);
   const drawButtonHandoff = useRef(false);
   const [placementNotice, setPlacementNotice] = useState<(ArrangementStamp & {
-    text: string; target?: DrawCell; id?: number;
+    text: string; target?: DrawCell;
   }) | null>(null);
   const [selectedState, setSelected] = useState<{ generation: number; ids: number[] } | null>(null);
   // Keep the original inspector mounted until release. Closing it during capture can
@@ -91,7 +91,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const [groupPreview, setGroupPreview] = useState<GroupPreview | null>(null);
   const [capturedMembers, setCapturedMembers] = useState<ReadonlySet<number> | null>(null);
   const previewMembers = capturedMembers ?? selection;
-  const [preview, setPreview] = useState<RenderClip | null>(null);
+  const [preview, setPreview] = useState<(RenderClip & { placing?: boolean }) | null>(null);
   const [loopPreview, setLoopPreview] = useState<LoopRegion | null>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const loopActive = useRef<{ gesture: LoopGesture; pointerId: number; stamp: ArrangementStamp } | null>(null);
@@ -105,7 +105,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const [rendererKind, setRendererKind] = useState<string>("Loading display");
   const dropPreview = useRef<RenderClip | null>(null);
   const patternDropPreview = useRef<RenderClip | null>(null);
-  const [patternDropVisible, setPatternDropVisible] = useState(false);
+  const [dropTrack, setDropTrack] = useState<number | null>(null);
   const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -343,7 +343,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     const renderClip: RenderClip = "content" in clip
       ? { ...clip, kind: "pattern", lengthTicks: clip.content.lengthTicks, ink: snapshot?.tracks[clip.trackIndex]?.color ?? 0 }
       : clip;
-    setPreview(renderClip);
+    setPreview(active.current?.kind === "place" ? { ...renderClip, placing: true } : renderClip);
     setSliceGuide(gesture.sliceTick === null ? null : { tick: gesture.sliceTick, trackIndex: clip.trackIndex });
   };
   const begin = (gesture: Active["gesture"], input: GestureGuard & { kind: Active["kind"] }, index: number, start: Point, clickId: number | null) => {
@@ -371,14 +371,13 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         text: "No room for this pattern on this track or below. The Playlist already has 256 tracks." });
       return;
     }
-    setPlacementNotice(null);
     const result = await commit(stamp, batch);
     if (result.status !== "applied") return;
     const id = result.reply.createdIds.at(-1);
     const { trackIndex, startTick } = gesture.preview;
     if (id === undefined || trackIndex === gesture.requestedTrack) return;
     const target = { tick: startTick, trackIndex };
-    setPlacementNotice({ generation: result.reply.generation, revision: result.reply.revision, id, target,
+    setPlacementNotice({ generation: result.reply.generation, revision: result.reply.revision, target,
       text: `No room on Track ${gesture.requestedTrack + 1}. Placed on Track ${trackIndex + 1}.` });
     if (keyboard && document.activeElement === canvas.current) setDrawInput({ generation: stamp.generation, cell: target });
   };
@@ -456,7 +455,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     focusFromPointer();
     const { point, tick, row } = coordinates(event);
     const preview = tool === "draw" ? placementAt(snapshot, tick, row) : null;
-    setPlacementNotice(null);
     const hit = hitClip(lanes[preview?.requestedTrack ?? row] ?? [], point.x, point.y, view,
       preview && { trackIndex: preview.requestedTrack, startTick: preview.startTick });
     if (hit) {
@@ -544,7 +542,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const clearPatternDrop = useCallback(() => {
     if (!patternDropPreview.current) return;
     patternDropPreview.current = null;
-    setPatternDropVisible(false);
+    setDropTrack(null);
     draw.current();
   }, []);
   useLayoutEffect(() => {
@@ -591,7 +589,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (previous?.startTick === startTick && previous.trackIndex === trackIndex &&
         previous.lengthTicks === lengthTicks && previous.ink === ink) return;
     patternDropPreview.current = { id: null, kind: "pattern", name: source.name, startTick, trackIndex, lengthTicks, ink, muted: false };
-    if (!previous) setPatternDropVisible(true);
+    if (previous?.trackIndex !== trackIndex) setDropTrack(trackIndex);
     draw.current();
   };
   const drop = (event: DragEvent<HTMLCanvasElement>) => {
@@ -611,7 +609,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   };
   const chooseTool = (next: Tool, pointerActivation = false) => {
     cancel();
-    setPlacementNotice(null);
     const handoff = pointerActivation && drawButtonHandoff.current;
     drawButtonHandoff.current = false;
     if (tool === next) return;
@@ -634,7 +631,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (deltaY) container.scrollTop += deltaY;
   };
   const notice = placementNotice && placementNotice.generation === snapshot?.generation &&
-    placementNotice.revision === snapshot.revision && (placementNotice.id === undefined || placementNotice.id === selected)
+    placementNotice.revision === snapshot.revision
     ? placementNotice : null;
   const revealPlacement = useEffectEvent(revealCell);
   useLayoutEffect(() => {
@@ -660,7 +657,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     const pressed = event.key;
     if (pressed === "Escape") {
       event.preventDefault(); cancel();
-      setPlacementNotice(null);
       if (tool === "draw" && drawInput !== "pointer") setDrawInput("dismissed");
       return;
     }
@@ -675,7 +671,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       event.preventDefault(); event.stopPropagation();
       if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
       if (navigate) {
-        setPlacementNotice(null);
         if (active.current || marquee.current) cancel();
         const cell = moveDrawCell(drawCell ?? startDrawCell(view, trackCount, quantum), navigate, trackCount, quantum);
         if (!drawCell || cell.tick !== drawCell.tick || cell.trackIndex !== drawCell.trackIndex) {
@@ -843,6 +838,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const pickerValue = selectedIds.length === 0 ? "" : selected?.toString() ?? null;
   const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? displayError ?? projection.error;
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
+  const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);
+  const targetRect = targetTrack === null ? null : drawCellRect({ trackIndex: targetTrack, tick: 0 }, view, quantum);
+  const edge = targetRect && (targetRect.y + targetRect.height <= 0 ? "above" : targetRect.y >= view.height ? "below" : null);
   const cursorStatus = drawCell ? [
     snapshot?.tracks[drawCell.trackIndex]?.name ?? `New track ${drawCell.trackIndex + 1}`,
     `bar ${Math.floor(drawCell.tick / barTicks) + 1}, snap ${Math.floor((drawCell.tick % barTicks) / quantum) + 1}`,
@@ -895,6 +893,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <canvas ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
           onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} onFocus={focusGrid} onBlur={blurGrid} />
+        {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`} aria-live="polite">
+          <span aria-hidden="true">{edge === "above" ? "↑" : "↓"}</span> Place on Track {targetTrack + 1}
+        </div>}
         <div className="playlist-labels" aria-hidden="true">{cursorRect && <div className="playlist-draw-cursor" style={{
           left: cursorRect.x, top: cursorRect.y, width: cursorRect.width, height: cursorRect.height,
         }} />}{selectionRect && <span className="playlist-marquee" style={{ position: "absolute", left: selectionRect.x, top: selectionRect.y, width: selectionRect.width, height: selectionRect.height, border: "1px solid var(--select)", background: "color-mix(in srgb, var(--select) 15%, transparent)" }} />}{snapshot?.tracks.map((track, index) => <span className="playlist-track-name" key={track.id} style={{ left: 4, top: (index - view.scrollTrack) * view.rowHeight + 1 }}>{track.name}</span>)}{visibleLabels.map((clip, index) => <span key={clip.id ?? `preview-${index}`} style={{ left: Math.max(0, (clip.startTick - view.scrollTick) * view.tickWidth) + 6, top: (clip.trackIndex - view.scrollTrack) * view.rowHeight + 21,
@@ -923,7 +924,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         disabled={state.busy || state.media !== null}
         onCommit={id => {
           cancel();
-          setPlacementNotice(null);
           setSelected(id ? { generation: snapshot?.generation ?? 0, ids: [Number(id)] } : null);
         }}
       />
@@ -941,6 +941,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
-    {!state.busy && state.media === null && snapshot?.total === 0 && !patternDropVisible && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
+    {!state.busy && state.media === null && snapshot?.total === 0 && dropTrack === null && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;
 }
