@@ -5,7 +5,7 @@ import { Knob } from "../controls/Knob";
 import { Segmented } from "../controls/Segmented";
 import { InsertEditorSection, InsertEditorShell } from "../insert-editor/InsertEditorShell";
 import { useInsertBank } from "../insert-editor/useInsertBank";
-import { INIT, PARAMS, WINDOWS, timing, validBank } from "./halfTime";
+import { INIT, PARAMS, timing, validBank, windowUnits } from "./halfTime";
 import { Signal, TimingDiagram } from "./HalfTimeDisplay";
 import "./halfTime.css";
 
@@ -18,7 +18,7 @@ const knobs = [
     format: (v: number) => `${v >= 0.05 ? "+" : ""}${Number(v.toFixed(1))} dB` },
 ];
 
-export function HalfTimeEditor({ editor, trackName, bpm, latestLive }: InsertEditorContext & { editor: MixerPanelInsertEditor }) {
+export function HalfTimeEditor({ editor, trackName, bpm, timeSignature, latestLive }: InsertEditorContext & { editor: MixerPanelInsertEditor }) {
   const { detail, close } = editor;
   const [view, setView] = useState(0);
   const valid = validBank(detail.params);
@@ -26,6 +26,7 @@ export function HalfTimeEditor({ editor, trackName, bpm, latestLive }: InsertEdi
   if (!valid) return <p role="status">Half-time settings unavailable.</p>;
   const params = detail.params.map((v, i) => bank.shown?.index === i ? bank.shown.value : v);
   const model = timing(params, bpm);
+  const units = windowUnits(timeSignature);
   const selected = detail.preset ?? (INIT.every((v, i) => v === detail.params[i]) ? "Init" : null);
   const actions = ["Init", ...detail.factoryPresets].map(name => (
     <button type="button" className="ht-preset" key={name} aria-pressed={name === selected}
@@ -42,9 +43,9 @@ export function HalfTimeEditor({ editor, trackName, bpm, latestLive }: InsertEdi
         <Segmented name="View" min={0} value={view} options={["Timing", "Signal"]} onChange={setView}
           does="Switch between a timing model and live insert peaks." />
       </div>
-      {view === 0 ? <TimingDiagram model={model} /> :
-        <Signal key={detail.revision} seconds={model.seconds} latestLive={latestLive}
-          target={!bank.locked && detail.active ? detail : null} />}
+      {view === 0 ? <TimingDiagram model={model} windowLabel={units.labels[model.window]} /> :
+        !detail.active ? <div className="ht-plot ht-empty" role="status">Bypassed</div> :
+        <Signal seconds={model.seconds} latestLive={latestLive} target={detail} pending={bank.locked} />}
       <div className="ht-legend">
         <span>{view === 0 ? "Recording at full speed" : "Input peak"}</span>
         <span>{view === 0 ? `Playing back at ${model.speed ? "quarter" : "half"} speed` : "Output peak"}</span>
@@ -65,8 +66,8 @@ export function HalfTimeEditor({ editor, trackName, bpm, latestLive }: InsertEdi
             icons={["½", "¼"]} does="Choose the playback rate of the captured slice."
             disabled={bank.locked} onChange={v => bank.set(0, v)} />
         </InsertEditorSection>
-        <InsertEditorSection title="Window">
-          <Segmented id="window" name="Window length" min={0} value={model.window} options={WINDOWS}
+        <InsertEditorSection title={units.counts ? "Window · quarter notes" : "Window"}>
+          <Segmented id="window" name="Window length" min={0} value={model.window} options={units.labels} icons={units.counts}
             does="Restart capture every one, two, four or eight quarter notes."
             disabled={bank.locked} onChange={v => bank.set(1, v)} />
         </InsertEditorSection>
@@ -78,7 +79,7 @@ export function HalfTimeEditor({ editor, trackName, bpm, latestLive }: InsertEdi
           ))}
         </div>
       </InsertEditorShell>
-      <div role="status">{bank.refused ? "Change wasn’t applied." : !detail.active ? "Bypassed" : null}</div>
+      <div role="status">{bank.refused ? "Change wasn’t applied." : !detail.active && view === 0 ? "Bypassed" : null}</div>
     </div>
   );
 }

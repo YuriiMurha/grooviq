@@ -137,7 +137,7 @@
   background: var(--well);
   border-radius: var(--radius-m);
   padding: 12px 14px 6px;
-  height: clamp(132px, 28vh, 170px);
+  height: clamp(132px, 100dvh - 428px, 170px);
   color: var(--muted);
 }
 
@@ -279,6 +279,12 @@
 
 .half-time > [role="status"]:not(:empty) {
   padding: 0 12px 10px;
+}
+
+@media (max-height: 620px) {
+  .mx-panel-insert:has(.half-time) {
+    top: calc(50% - 7px);
+  }
 }
 
 @media (max-width: 880px) {

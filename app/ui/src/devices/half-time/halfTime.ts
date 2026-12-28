@@ -1,8 +1,17 @@
 import type { MixerInsertMeterCapture } from "../../api/mixerMeter";
+import type { TimeSignature } from "../../api/project";
 import type { LiveFrame } from "../../live/decode";
 
 export const EFFECT = "half_time";
-export const WINDOWS = ["¼ bar", "½ bar", "1 bar", "2 bars"];
+const bars = ["¼ bar", "½ bar", "1 bar", "2 bars"];
+const quarters = [1, 2, 4, 8];
+const notes = quarters.map(n => `${n} quarter note${n === 1 ? "" : "s"}`);
+
+export function windowUnits(signature?: TimeSignature) {
+  return signature?.beats === 4 && signature.unit === 4
+    ? { labels: bars, counts: undefined }
+    : { labels: notes, counts: quarters };
+}
 export const PARAMS = [
   { id: "speed", min: 0, max: 1, default: 0, stepped: true },
   { id: "window", min: 0, max: 3, default: 2, stepped: true },
@@ -23,17 +32,17 @@ export function timing(params: readonly number[], hostBpm: number) {
   const speed = Math.round(Math.fround(params[0]));
   const window = Math.round(Math.fround(params[1]));
   const ratio = speed === 0 ? 0.5 : 0.25;
-  const beats = 2 ** window;
+  const quarterNotes = quarters[window];
   const bpm = hostBpm >= 20 && hostBpm <= 400 ? hostBpm : params[5];
-  const seconds = beats * 60 / bpm;
-  return { speed, window, ratio, beats, seconds, sourceSeconds: seconds * ratio };
+  const seconds = quarterNotes * 60 / bpm;
+  return { speed, window, ratio, quarterNotes, seconds, sourceSeconds: seconds * ratio };
 }
 
 export type Timing = ReturnType<typeof timing>;
 
 // Each tick marks a sixteenth note of the source. The same ticks spread out during replay.
 export function ticks(model: Timing, playback: boolean) {
-  const count = model.beats * 4 * (playback ? model.ratio : 1);
+  const count = model.quarterNotes * 4 * (playback ? model.ratio : 1);
   return Array.from({ length: count }, (_, i) => ({ x: i / count, beat: i % 4 === 0 }));
 }
 

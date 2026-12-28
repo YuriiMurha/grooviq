@@ -1,10 +1,12 @@
 import type { ReactElement, RefObject } from "react";
+import type { TimeSignature } from "../api/project";
 import type { LiveFrame } from "../live/decode";
 import type { MixerPanelInsertEditor } from "./MixerPanel";
 
 export type InsertEditorContext = Readonly<{
   trackName: string;
   bpm: number;
+  timeSignature?: TimeSignature;
   sampleRate: number;
   latestLive?: RefObject<LiveFrame | null>;
 }>;

@@ -5,15 +5,15 @@ import type { InsertEditorContext } from "../../mixer/insertEditorRegistry";
 import { openMixerInsertMeter } from "../../mixer/mixerInsertMeter";
 import { MIXER_METER_POLL_MS } from "../../mixer/mixerMeterDriver";
 import { isProjectReplacementPending, onProjectReplacing } from "../../project/replacement";
-import { sample, signalPlot, ticks, transport, WINDOWS, type Point, type Timing } from "./halfTime";
+import { sample, signalPlot, ticks, transport, type Point, type Timing } from "./halfTime";
 
 const duration = (s: number) => `${Number(s.toFixed(3))} s`;
 
-export function TimingDiagram({ model }: { model: Timing }) {
-  const { seconds, sourceSeconds, ratio, window } = model;
+export function TimingDiagram({ model, windowLabel }: { model: Timing; windowLabel: string }) {
+  const { seconds, sourceSeconds, ratio } = model;
   return (
     <div className="ht-plot" role="img"
-      aria-label={`Timing model. The first ${duration(sourceSeconds)} of each ${duration(seconds)} recording fills the playback window.`}>
+      aria-label={`Timing model. The first ${duration(sourceSeconds)} of each ${duration(seconds)} recording fills the playback window of ${windowLabel}.`}>
       <div className="ht-grid" style={{ "--cycle": `${Math.max(3, seconds * 2)}s` } as CSSProperties}>
         {[false, true].map(playback => (
           <div className="ht-lane" key={String(playback)}>
@@ -28,25 +28,28 @@ export function TimingDiagram({ model }: { model: Timing }) {
       <div className="ht-axis">
         <span>Timing model</span>
         <span>First {duration(sourceSeconds)} stretched to {duration(seconds)}</span>
-        <span>{WINDOWS[window]}</span>
+        <span>{windowLabel}</span>
       </div>
     </div>
   );
 }
 
 type SignalProps = Pick<InsertEditorContext, "latestLive"> & {
-  target: MixerInsertTarget | null;
+  target: MixerInsertTarget;
+  pending: boolean;
   seconds: number;
 };
-type Reading = { plot: ReturnType<typeof signalPlot>; point: Point } | "Playback stopped" | "Levels unavailable";
+type Reading = { plot: ReturnType<typeof signalPlot>; point: Point; seconds: number; held: boolean }
+  | "Playback stopped" | "Levels unavailable";
 
-function useSignal({ target, latestLive, seconds }: SignalProps) {
+function useSignal({ target, latestLive, seconds, pending }: SignalProps) {
   const [reading, setReading] = useState<Reading>("Levels unavailable");
   useLayoutEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let meter: ReturnType<typeof openMixerInsertMeter> | null = null;
     let previous: MixerInsertMeterCapture | null = null;
     let lastPaint = -Infinity;
+    const resumeUntil = performance.now() + 250;
     const history: Point[] = [];
     function clear() {
       history.length = 0;
@@ -65,9 +68,15 @@ function useSignal({ target, latestLive, seconds }: SignalProps) {
     function tick() {
       const now = performance.now();
       const state = transport(latestLive?.current, now);
-      if (!target || document.hidden || isProjectReplacementPending() || state !== "playing") {
+      if (document.hidden || isProjectReplacementPending() || state !== "playing") {
         close();
         setReading(state === "stopped" ? "Playback stopped" : "Levels unavailable");
+        return;
+      }
+      // Retire the old lease during a write. Keep only the labelled snapshot until
+      // the new revision supplies its first pair, never joining the two histories.
+      if (pending) {
+        setReading(last => typeof last === "object" && !last.held ? { ...last, held: true } : last);
         return;
       }
       meter ??= openMixerInsertMeter(target);
@@ -75,7 +84,7 @@ function useSignal({ target, latestLive, seconds }: SignalProps) {
       void meter.poll();
       if (!capture) {
         clear();
-        setReading("Levels unavailable");
+        setReading(last => typeof last === "object" && last.held && now < resumeUntil ? last : "Levels unavailable");
         return;
       }
       if (previous === capture) return;
@@ -86,7 +95,7 @@ function useSignal({ target, latestLive, seconds }: SignalProps) {
       while (history[0].time < now - seconds * 1000) history.shift();
       if (reduced.matches && now - lastPaint < 500) return;
       lastPaint = now;
-      setReading({ point, plot: signalPlot(history, seconds) });
+      setReading({ point, plot: signalPlot(history, seconds), seconds, held: false });
     }
     const off = onProjectReplacing(suspend);
     document.addEventListener("visibilitychange", tick);
@@ -98,7 +107,7 @@ function useSignal({ target, latestLive, seconds }: SignalProps) {
       window.clearInterval(timer);
       close();
     };
-  }, [target, latestLive, seconds]);
+  }, [target, latestLive, seconds, pending]);
   return reading;
 }
 
@@ -109,10 +118,10 @@ function db(peak: number) {
 export function Signal(props: SignalProps) {
   const reading = useSignal(props);
   if (typeof reading === "string") return <div className="ht-plot ht-empty" role="status">{reading}</div>;
-  const { plot, point } = reading;
+  const { plot, point, seconds, held } = reading;
   const last = plot[plot.length - 1];
   return (
-    <div className="ht-plot" role="img" aria-label={`Input ${db(point.before)}, output ${db(point.after)}`}>
+    <div className="ht-plot" role="img" aria-label={`${held ? "Last reading. " : ""}Input ${db(point.before)}, output ${db(point.after)}`}>
       <div className="ht-levels">
         <div className="ht-scale"><span>+12</span><span>0 dB</span><span>−24</span><span>−48</span></div>
         <svg viewBox="0 0 400 60" preserveAspectRatio="none" aria-hidden="true">
@@ -126,9 +135,9 @@ export function Signal(props: SignalProps) {
         </svg>
       </div>
       <div className="ht-axis">
-        <span>{duration(props.seconds)} ago</span>
+        <span>{held ? duration(seconds) : `${duration(seconds)} ago`}</span>
         <span>In {db(point.before)} · Out {db(point.after)}</span>
-        <span>Now</span>
+        <span>{held ? "Last reading" : "Now"}</span>
       </div>
     </div>
   );

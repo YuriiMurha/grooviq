@@ -6,25 +6,31 @@ import { expect, project, soundsFor, test } from "./fixture";
 
 const load = (name: string) => JSON.parse(readFileSync(
   new URL(`../../../tests/fixtures/effect-${name}.json`, import.meta.url), "utf8",
-)).half_time;
-const init = load("params").map((p: { default: number }) => p.default) as number[];
-const presets = load("presets") as Record<string, number[]>;
+));
+const params = load("params") as Record<string, { default: number }[]>;
+const init = params.half_time.map(p => p.default);
+const presets = load("presets").half_time as Record<string, number[]>;
 
 type Shell = Window & {
   __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
-  __grooviqMock: { calls: { cmd: string; args: Record<string, unknown>; at: number }[]; stale: boolean };
+  __grooviqMock: {
+    calls: { cmd: string; args: Record<string, unknown>; at: number }[];
+    stale: boolean;
+    holdWrite?: boolean;
+    releaseWrite?: () => void;
+  };
 };
 
 // Replace only the native Mixer requests. The transport runs through the fixture's live stream.
 async function install(page: Page, generation: number) {
-  await page.evaluate(({ init, presets, generation }) => {
+  await page.evaluate(({ init, presets, generation, effects }) => {
     const { __TAURI_INTERNALS__: shell, __grooviqMock: mock } = window as unknown as Shell;
     const invoke = shell.invoke.bind(shell);
     let revision = 0;
     let frames = 0;
     let slot: MixerInsert | undefined;
     const state = (): MixerSnapshot => ({
-      generation, revision, sources: [], effects: ["half_time"], unsupported: {}, routeInputs: [{ track: 0, from: [] }],
+      generation, revision, sources: [], effects, unsupported: {}, routeInputs: [{ track: 0, from: [] }],
       mixer: {
         mode: "routed", sends: [], sidechains: [], sources: [], nextTrackId: 1, nextInsertId: slot ? 2 : 1, nextSendId: 1,
         tracks: [{ id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false,
@@ -43,7 +49,7 @@ async function install(page: Page, generation: number) {
           before: [0.25, 0.5], after: [0.1, 0.05] };
       }
       if (cmd === "mixer_insert_detail" && slot && args.insert === slot.id && args.revision === revision) {
-        return { status: "applied", detail: { ...args, effectId: slot.device, params: slot.params, active: true,
+        return { status: "applied", detail: { ...args, effectId: slot.device, params: slot.params, active: !slot.bypass,
           preset: slot.preset, factoryPresets: Object.keys(presets) } };
       }
       if (cmd !== "mixer_edit") throw new Error("Unexpected mixer command");
@@ -57,13 +63,16 @@ async function install(page: Page, generation: number) {
       } else if (edit.kind === "applyPreset" && slot && slot.id === edit.insert) {
         slot = { ...slot, params: presets[edit.preset], preset: edit.preset };
       } else if (edit.kind === "setInsert" && slot && slot.id === edit.insert) {
+        if (mock.holdWrite) await new Promise<void>(resolve => { mock.releaseWrite = resolve; });
         slot = { ...slot, params: edit.params, preset: null };
+      } else if (edit.kind === "setInsertBypass" && slot && slot.id === edit.insert) {
+        slot = { ...slot, bypass: edit.bypass };
       } else throw new Error("Unexpected insert change");
       revision++;
       return { status: "applied", state: state(), changed: true, message: null,
         createdIds: edit.kind === "addInsert" ? [{ kind: "insert", id: 1 }] : [] };
     };
-  }, { generation, init, presets });
+  }, { generation, init, presets, effects: Object.keys(params) });
 }
 
 test.use({ seed: { project: project(["Kick"], {}, { bpm: 96 }), files: soundsFor(["Kick"]) } });
@@ -71,11 +80,11 @@ test.use({ seed: { project: project(["Kick"], {}, { bpm: 96 }), files: soundsFor
 test("Half-time edits a Mixer slot and shows only fresh, playing insert peaks", async ({ app, mock }, info) => {
   await install(app, (await mock.view()).generation);
   const notice = app.locator(".toast").filter({ hasText: "no audio device" });
-  if (await notice.isVisible()) await notice.getByRole("button", { name: "Dismiss" }).click();
   await app.getByRole("button", { name: "Mixer", exact: true }).click();
   const inspector = app.getByRole("complementary", { name: "Selected mixer track" });
   await inspector.getByRole("button", { name: /Insert chain/ }).press("Enter");
-  await app.getByRole("option", { name: "Half-time", exact: true }).press("Enter");
+  await app.keyboard.press("h");
+  await app.keyboard.press("Enter");
   const open = inspector.getByRole("button", { name: "Open Half-time", exact: true });
   await open.press("Enter");
   const editor = inspector.getByRole("region", { name: "Half-time", exact: true });
@@ -90,6 +99,12 @@ test("Half-time edits a Mixer slot and shows only fresh, playing insert peaks", 
   await app.screenshot({ path: info.outputPath("desktop.png"), scale: "css" });
   await app.setViewportSize({ width: 900, height: 560 });
   await app.emulateMedia({ reducedMotion: "reduce" });
+  await inspector.getByRole("button", { name: /Insert chain/ }).press("Enter");
+  const picker = app.getByRole("listbox", { name: "Insert chain" });
+  await expect(picker).toBeFocused();
+  await app.screenshot({ path: info.outputPath("overlays.png"), scale: "css" });
+  await picker.press("Escape");
+  if (await notice.isVisible()) await notice.getByRole("button", { name: "Dismiss" }).click();
   for (const { id } of themes) {
     await app.evaluate(id => { document.documentElement.dataset.theme = id; }, id);
     const box = await editor.boundingBox();
@@ -98,6 +113,12 @@ test("Half-time edits a Mixer slot and shows only fresh, playing insert peaks", 
     await app.screenshot({ path: info.outputPath(`narrow-${id}.png`), scale: "css" });
   }
   await app.evaluate(() => { document.documentElement.dataset.theme = "riso"; });
+  await app.getByRole("button", { name: /^Beats per bar:/ }).press("Enter");
+  await app.keyboard.press("ArrowUp");
+  await app.keyboard.press("Enter");
+  await expect(editor.getByRole("radio", { name: "4 quarter notes" })).toBeChecked();
+  await expect(editor.getByRole("img", { name: /2\.5 s.*4 quarter notes/ })).toBeVisible();
+  await app.screenshot({ path: info.outputPath("three-four.png"), scale: "css" });
   await editor.getByRole("button", { name: "Low Orbit" }).press("Enter");
   await expect(editor.getByRole("radio", { name: "Quarter speed" })).toBeChecked();
   await expect(smooth).toHaveAttribute("aria-valuetext", "13.5 ms");
@@ -139,6 +160,31 @@ test("Half-time edits a Mixer slot and shows only fresh, playing insert peaks", 
   await signal.press("ArrowLeft");
   await expect(timing).toBeChecked();
   expect(await writes()).toEqual(edits);
-  await timing.press("Escape");
+  await timing.press("ArrowRight");
+  await app.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(peaks).toBeVisible();
+  await mock.eval("m => { m.holdWrite = true; }");
+  await mix.press("ArrowDown");
+  await expect(editor.getByRole("img", { name: /^Last reading.*-6\.0 dB.*-20\.0 dB/ })).toBeVisible();
+  await app.screenshot({ path: info.outputPath("pending.png"), scale: "css" });
+  await expect.poll(() => mock.eval("m => !!m.releaseWrite")).toBe(true);
+  await mock.eval("m => { m.holdWrite = false; m.releaseWrite(); }");
+  await expect(editor.getByRole("img", { name: /^Input -6\.0 dB/ })).toBeVisible();
+  const active = inspector.getByRole("switch", { name: "On", exact: true });
+  await active.press("Enter");
+  await expect(editor.getByText("Bypassed")).toBeVisible();
+  await expect(peaks).toHaveCount(0);
+  await app.screenshot({ path: info.outputPath("bypass.png"), scale: "css" });
+  await active.press("Enter");
+  await expect(peaks).toBeVisible();
+  const requests = () => mock.calls("mixer_insert_meter");
+  const last = (await requests()).at(-1)?.args;
+  expect(last?.active).toBe(true);
+  await signal.press("Escape");
   await expect(open).toBeFocused();
+  await expect.poll(async () => (await requests()).at(-1)?.args).toMatchObject({ active: false, lease: last?.lease });
+  const released = (await requests()).length;
+  // Leave playback running for four more meter periods to catch an orphaned timer.
+  await app.waitForTimeout(200);
+  expect(await requests()).toHaveLength(released);
 });

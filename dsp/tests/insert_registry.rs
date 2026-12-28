@@ -102,15 +102,17 @@ fn half_time_registry_exposes_the_approved_contract() {
     );
     assert_eq!(param_spec(id), Some(&half_time::SPEC[..]));
     assert_eq!(presets(id), ["Pocket Shift", "Low Orbit"]);
-    for name in ["Init", "Default", "Pocket Shift", "Low Orbit"] {
-        assert_eq!(preset(id, name), half_time::preset(name));
+    let init = [0.0, 2.0, 25.0, 1.0, 0.0, 120.0];
+    assert_eq!(defaults(id), init);
+    for (name, values) in [
+        ("Init", init),
+        ("Default", init),
+        ("Pocket Shift", [0.0, 1.0, 20.0, 0.7, 0.0, 120.0]),
+        ("Low Orbit", [1.0, 3.0, 45.0, 1.0, -2.0, 120.0]),
+    ] {
+        let expected = (0_u32..).zip(values).collect::<Vec<_>>();
+        assert_eq!(preset(id, name), Some(expected), "{name}");
     }
-    let init: Vec<_> = defaults(id)
-        .into_iter()
-        .enumerate()
-        .map(|(i, value)| (i as u32, value))
-        .collect();
-    assert_eq!(preset(id, "Init"), Some(init));
     assert_eq!(sample_rate_range(id), Some(half_time::SAMPLE_RATE_RANGE));
     for rate in [
         half_time::SAMPLE_RATE_RANGE.0,
