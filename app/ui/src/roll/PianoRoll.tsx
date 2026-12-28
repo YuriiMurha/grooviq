@@ -71,7 +71,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   const focusedNote = useRef<WireNote | null>(null);
   const focusBounds = useRef<NoteBounds | null>(null);
   const drawCell = useRef<DrawCell | null>(null);
-  const drawInput = useRef<"cursor" | "dismissed" | "pointer">("dismissed");
+  const drawInput = useRef<"cursor" | "dismissed" | "selection">("dismissed");
   // The project the roll edits now: every edit carries it, and the engine refuses one made for a
   // project that was replaced since.
   const generation = project?.generation ?? 0;
@@ -597,16 +597,20 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     return step.gesture;
   };
 
+  // Pointer edits and selection commands hand Delete to the selection until the
+  // next arrow key. An explicitly dismissed cursor still ignores Delete.
+  const editSelection = () => {
+    if (drawInput.current === "selection") return;
+    drawInput.current = "selection";
+    if (scene.current.tool === "draw") refreshFocus("never");
+  };
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     const ctx = context();
     // While a New, Open or Restore is on its way the old project shows, but takes no edits: a
     // gesture begun now would end in the project that replaces it.
     if (!ctx || gesture.current || isProjectReplacing()) return;
     e.preventDefault();
-    if (drawInput.current !== "pointer") {
-      drawInput.current = "pointer";
-      if (ctx.tool === "draw") showDrawFocus("never");
-    }
+    editSelection();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -661,13 +665,14 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     const edit = changed(before, run(before));
     if (edit) queue.commit(edit);
   };
-  const select = (notes: WireNote[]) => {
-    store.setSelection(notes.map((n) => n.id));
+  const select = (ids: number[]) => {
+    editSelection();
+    store.setSelection(ids);
   };
   const add = (notes: WireNote[]) => {
     if (!notes.length) return;
     queue.commit({ add: notes, update: [], delete: [] });
-    select(notes);
+    select(notes.map((n) => n.id));
   };
   const actions = {
     quantize: () => transform((ns) => quantize(ns, scene.current.grid)),
@@ -675,7 +680,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     humanize: () => transform((ns) => humanize(ns, amounts.values.timing, amounts.values.velocity, humanizeSeed.current++)),
     selectAll: () => {
       const ch = scene.current.channel;
-      if (ch !== null) store.setSelection(store.channelNotes(ch));
+      if (ch !== null) select(store.channelNotes(ch));
     },
     copy: () => {
       const ch = scene.current.channel;
@@ -758,8 +763,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     else if (!e.shiftKey && e.key === "Enter") action = "enter";
     else if (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) action = "remove";
     if (!move && !action) return;
-    // Pointer selection uses the existing window-level delete shortcut.
-    if (action === "remove" && drawInput.current === "pointer") return;
+    if (action === "remove" && drawInput.current === "selection") return;
     e.preventDefault();
     const ctx = context();
     const origin = queue.stamp();
@@ -786,10 +790,11 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     if (e.key === "Escape" && !e.shiftKey) {
       // Feel and Settings can still be open with focus outside their controls.
       if (document.querySelector(".roll-feel[open], [role='dialog']:not([data-device-window])")) return;
-      if (tool === "draw" ? drawInput.current !== "cursor" : store.selectedIds().length === 0) return;
+      const cursor = tool === "draw" && drawInput.current === "cursor";
+      if (!cursor && store.selectedIds().length === 0) return;
       e.preventDefault();
       if (e.repeat) return;
-      if (tool === "draw") {
+      if (cursor) {
         drawInput.current = "dismissed";
         showDrawFocus("never");
       } else {
