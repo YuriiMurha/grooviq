@@ -1,6 +1,7 @@
 import { IPC_LIMITS } from "./generated/contract";
 import type { Edit, ExportRequest, OpenReport, PatternStamp } from "./generated/contract";
 import { invokeCommand, listenEvent } from "./ipc";
+import { arrangementView } from "./arrangement";
 import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
@@ -29,6 +30,12 @@ export const projectEdit = (edit: Edit, generation: number, stamp?: PatternStamp
 /** Adds a channel playing the file at `path` to the project of `generation`. */
 export const channelAdd = (path: string, generation: number) =>
   invokeCommand("channel_add", { path, generation });
+/** Duplicate under the same arrangement stamp as the source route. Only the header is needed. */
+export async function channelDuplicate(channel: number, generation: number) {
+  const stamp = await arrangementView(0, 1);
+  if (stamp.generation !== generation) throw new Error("The project changed. Select the channel again.");
+  return invokeCommand("channel_duplicate", { generation, revision: stamp.revision, channel });
+}
 /** Points a channel at another sample (relinking a missing one). */
 export const channelSetSample = (channel: number, path: string, generation: number) =>
   invokeCommand("channel_set_sample", { channel, path, generation });

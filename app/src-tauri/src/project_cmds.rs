@@ -268,6 +268,26 @@ pub async fn channel_add(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DuplicatedChannel {
+    pub id: u32,
+    pub view: ProjectView,
+}
+
+#[tauri::command]
+pub async fn channel_duplicate(
+    audio: State<'_, Audio>,
+    generation: u64,
+    revision: u64,
+    channel: u32,
+) -> Result<DuplicatedChannel, String> {
+    session(&audio)
+        .duplicate_instrument(generation, revision, channel, Instant::now())
+        .map(|(id, view)| DuplicatedChannel { id, view })
+        .map_err(|e| e.to_string())
+}
+
 /// Gives `channel` the sample file at `path` (relinking a missing sample, or replacing it), in
 /// the project of `generation` (see [`channel_add`]).
 #[tauri::command]
