@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AutosaveStatus } from "../api/project";
-import { autosaveHealth } from "./autosaveHealth";
+import { autosaveHealth, autosaveProblem } from "./autosaveHealth";
 
 function monitor() {
   const updates: AutosaveStatus[] = [];
@@ -37,13 +37,12 @@ describe("autosave health", () => {
     expect(notices).toEqual([]);
   });
 
-  it("keeps a window-wide disablement across success without announcing it again", () => {
-    const { health, updates, notices } = monitor();
-    health.failed("disk");
-    health.initial({ disabled: "locked", failure: "disk" });
-    health.succeeded();
-    health.succeeded();
-    expect(updates.at(-1)).toEqual({ disabled: "locked", failure: null });
-    expect(notices).toEqual(["disk", "locked"]);
+  it("shows a failure only for unsaved edits, and a disabled window even when clean", () => {
+    const failed = { disabled: null, failure: "disk" };
+    const disabled = { disabled: "locked", failure: null };
+    expect(autosaveProblem(failed, true)).toBe("disk");
+    expect(autosaveProblem(failed, false)).toBeNull();
+    expect(autosaveProblem(disabled, true)).toBe("locked");
+    expect(autosaveProblem(disabled, false)).toBe("locked");
   });
 });
