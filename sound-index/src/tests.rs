@@ -563,6 +563,8 @@ fn parent_components_are_not_native_roots() {
 #[cfg(windows)]
 #[test]
 fn offline_sound_stays_listed_and_returns_the_cloud_error() {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE;
+
     let f = Fixture::new();
     fs::write(f.folder.join("cloud.wav"), b"local fixture").unwrap();
     let index = f.scan();
@@ -576,6 +578,9 @@ fn offline_sound_stays_listed_and_returns_the_cloud_error() {
         assert!(result.status.success());
     };
     set("+o");
+    let parent = platform::root(&f.folder).unwrap();
+    let attrs = platform::listed_attributes(&parent, "cloud.wav".as_ref()).unwrap();
+    assert_ne!(attrs & FILE_ATTRIBUTE_OFFLINE, 0);
     assert_eq!(first(&f.scan()), id);
     assert!(matches!(index.open(id), Err(OpenError::OnlineOnly)));
     set("-o");
@@ -586,6 +591,7 @@ fn offline_sound_stays_listed_and_returns_the_cloud_error() {
 #[test]
 fn filter_compressed_sound_opens_as_original_bytes() {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{WOF_PROVIDER_FILE, WofIsExternalFile};
     let f = Fixture::new();
     let path = f.folder.join("compressed.wav");
@@ -614,13 +620,23 @@ fn filter_compressed_sound_opens_as_original_bytes() {
     assert_eq!(status, 0);
     assert_ne!(external, 0);
     assert_eq!(provider, WOF_PROVIDER_FILE);
+    let parent = platform::root(&f.folder).unwrap();
+    let name = std::ffi::OsStr::new("compressed.wav");
+    let raw = platform::child(&parent, name, false).unwrap();
+    // WOF can mask the tag even on the raw handle. Exercise the guarded
+    // reopen directly as well as the path chosen by the index.
+    eprintln!(
+        "XPRESS4K raw flags {:#x}",
+        raw.metadata().unwrap().file_attributes()
+    );
     let index = f.scan();
-    let mut actual = Vec::new();
-    index
-        .open(first(&index))
-        .unwrap()
-        .read_to_end(&mut actual)
-        .unwrap();
-    assert_eq!(actual.len(), bytes.len());
-    assert!(actual == bytes);
+    for mut file in [
+        index.open(first(&index)).unwrap(),
+        platform::reopen_filtered(&parent, name, &raw).unwrap(),
+    ] {
+        let mut actual = Vec::new();
+        file.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual.len(), bytes.len());
+        assert!(actual == bytes);
+    }
 }
