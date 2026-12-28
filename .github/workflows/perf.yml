@@ -15,39 +15,48 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ed742b4b79140a93bbc0e18306d3500b63381bc9
-          path: before
+          path: devices
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          path: after
+          ref: dc0669c850c4c17dfa600c96221e8c25ea8ccd69
+          path: menu
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Capture the device editors and check the new build
+      - name: Verify the scope at each browser's own density
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pictures
+          npm --prefix devices/app/ui ci --no-audit --no-fund
+          npm --prefix devices/app/ui run e2e -- synth-output-theme.e2e.ts device-text-fit.e2e.ts --project=webkit --project=chromium --workers=1 | tee pictures/scope.log
+      - name: Verify the menu trial separately on its batch base
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pictures
+          npm --prefix menu/app/ui ci --no-audit --no-fund
+          npm --prefix menu/app/ui run build -- --outDir dist-baseline
+          cp -R devices/kit/. menu/
+          npm --prefix menu/app/ui ci --no-audit --no-fund
+          npm --prefix menu/app/ui run e2e -- kit-menu.e2e.ts --project=webkit --project=chromium --workers=1 | tee pictures/menu.log
+      - name: Measure the production menu start
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
           export PICTURES="$PWD/pictures"
-          mkdir -p "$PICTURES"
-          result=0
-          for revision in after before; do
-            export REVISION="$revision"
-            ui="$revision/app/ui"
-            npm --prefix "$ui" ci --no-audit --no-fund
-            sed '/^async function startDrag/,$d' "$ui/e2e/character-delay-editor.e2e.ts" > "$ui/e2e/pictures.e2e.ts"
-            cat after/compare.ts >> "$ui/e2e/pictures.e2e.ts"
-            specs=(pictures.e2e.ts)
-            if [ "$revision" = after ]; then specs+=(device-text-fit.e2e.ts synth-output-theme.e2e.ts); fi
-            npm --prefix "$ui" run e2e -- "${specs[@]}" --project=webkit --project=chromium --workers=1 | tee "$PICTURES/$revision.log" || result=1
-          done
-          exit "$result"
+          cp devices/start.mjs menu/app/ui/
+          cd menu/app/ui
+          node start.mjs "$PICTURES" | tee "$PICTURES/timing.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: editor-comparison
+          name: menu-and-scope
           path: pictures/
           retention-days: 7
           if-no-files-found: error
