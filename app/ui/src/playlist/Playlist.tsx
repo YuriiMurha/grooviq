@@ -114,23 +114,17 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   }, [state.media]);
   const renderer = useRef<PlaylistRenderer | null>(null), active = useRef<Active | null>(null);
   const draw = useRef<() => void>(() => {});
-  const projection = useMemo(() => {
-    if (!snapshot) return { clips: [] as RenderClip[], error: null };
-    try { return { clips: projectClips(snapshot, bpm), error: null }; }
-    catch (error) { return { clips: [] as RenderClip[], error: String(error) }; }
+  const projection = useMemo<ReturnType<typeof projectClips> & { error: string | null }>(() => {
+    if (!snapshot) return { clips: [], lanes: [], error: null };
+    try { return { ...projectClips(snapshot, bpm), error: null }; }
+    catch (error) { return { clips: [], lanes: [], error: String(error) }; }
   }, [snapshot, bpm]);
-  const clips = projection.clips;
-  const trackCount = snapshot?.tracks.length ?? 0;
-  // Keep the paint order within each track. Dragover can then skip unrelated tracks.
-  const lanes = useMemo(() => {
-    const rows = Array.from({ length: trackCount }, () => [] as RenderClip[]);
-    for (const clip of clips) rows[clip.trackIndex].push(clip);
-    return rows;
-  }, [clips, trackCount]);
+  const { clips, lanes } = projection;
+  const trackCount = lanes.length;
   const storedCell = typeof drawInput === "object" && drawInput.generation === snapshot?.generation ? drawInput.cell : null;
   const drawCell = useMemo(() => tool === "draw" && storedCell
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
-  const cursorClip = useMemo(() => drawCell && clipAtDrawCell(clips, drawCell), [clips, drawCell]);
+  const cursorClip = useMemo(() => drawCell && clipAtDrawCell(lanes[drawCell.trackIndex] ?? [], drawCell), [lanes, drawCell]);
   const clipSummaries = useMemo(() => new Map(snapshot?.clips.map(clip => [clip.id, clip])), [snapshot]);
   const audioAssets = useMemo(() => new Map(snapshot?.audioAssets.map(asset => [asset.id, asset])), [snapshot]);
   const selectedClip = selected === null ? null : clipSummaries.get(selected);
@@ -348,7 +342,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     batch: Parameters<typeof mutate>[1] | null, keyboard = false) => {
     if (!batch) return;
     if (gesture.blocked) {
-      setPlacementNotice({ ...stamp, text: "No room for this pattern on this track or below. The Playlist already has 256 tracks." });
+      setPlacementNotice({ generation: stamp.generation, revision: stamp.revision,
+        text: "No room for this pattern on this track or below. The Playlist already has 256 tracks." });
       return;
     }
     setPlacementNotice(null);
@@ -674,14 +669,15 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
         if (cursorTarget) {
           setSelected({ generation: snapshot.generation, ids: [cursorTarget.id] });
         } else {
-          const clip = placementAt(snapshot, drawCell.tick, drawCell.trackIndex);
-          if (!clip || !drawSource) return;
-          const occupied = clip.startTick !== drawCell.tick && clipAtDrawCell(clips, { ...drawCell, tick: clip.startTick });
+          const position = placementAt(snapshot, drawCell.tick, drawCell.trackIndex);
+          if (!position || !drawSource) return;
+          const occupied = position.startTick !== drawCell.tick && clipAtDrawCell(lanes[drawCell.trackIndex] ?? [],
+            { ...drawCell, tick: position.startTick });
           if (occupied) {
             setSelected({ generation: snapshot.generation, ids: [occupied.id] });
             return;
           }
-          const { gesture } = makePlacement(snapshot, 0, drawCell.tick, drawSource, clip);
+          const { gesture } = makePlacement(snapshot, 0, drawCell.tick, drawSource, position);
           void commitPlacement(snapshot, gesture, gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() }), true);
         }
         return;

@@ -83,9 +83,13 @@ describe("dense playlist work budgets", () => {
   it("projects the full arrangement and derives its extent with one pass per input", () => {
     const page = densePage(), work = entryWork();
     const projectionBudget = page.clips.length + page.tracks.length + page.audioAssets.length;
-    const projected = work.check("projection entries", projectionBudget, () => projectClips({
+    const { clips: projected, lanes } = work.check("projection entries", projectionBudget, () => projectClips({
       ...page, clips: work.observe(page.clips), tracks: work.observe(page.tracks), audioAssets: work.observe(page.audioAssets),
     }, 120));
+    expect(lanes).toHaveLength(TRACKS);
+    for (let i = 0; i < projected.length; i++) {
+      if (lanes[i % TRACKS][Math.floor(i / TRACKS)] !== projected[i]) throw new Error(`Wrong lane or paint order at clip ${i}`);
+    }
     expect(projected.map(({ id, kind, trackIndex, lengthTicks }) => ({ id, kind, trackIndex, lengthTicks }))).toEqual(
       page.clips.map((clip, index) => ({ id: clip.id, kind: clip.content.type, trackIndex: index % TRACKS, lengthTicks: 480 })),
     );
@@ -101,7 +105,7 @@ describe("dense playlist work budgets", () => {
     { camera: "zoomed", column: 12, row: 8, zoom: 384, columns: 8, bins: 47 },
   ])("bounds labels, picking, marquee and waveform preparation in the $camera viewport", ({ column, row, zoom, columns, bins }) => {
     const page = densePage(), work = entryWork();
-    const clips = work.observe(projectClips(page, 120));
+    const clips = work.observe(projectClips(page, 120).clips);
     const view = viewport(768, 384, column * zoom / 4, row * 64, zoom, BAR_TICKS);
     const visible = grid(column, row, columns, 6);
     const visibleIds = visible.map(({ id }) => id);
@@ -134,7 +138,7 @@ describe("dense playlist work budgets", () => {
 
   it("stops visiting candidates once the label limit is reached", () => {
     const work = entryWork();
-    const clips = work.observe(projectClips(densePage(), 120));
+    const clips = work.observe(projectClips(densePage(), 120).clips);
     const view = viewport(80 * 48, TRACKS * 64, 0, 0, 192, BAR_TICKS);
     const labels = work.check("fully visible label entries", LABEL_LIMIT, () => visibleClipLabels({ ...noPreview, clips, view }));
     expect(labels.map(clip => clip.id)).toEqual(Array.from({ length: LABEL_LIMIT }, (_, index) => index + 1));
@@ -142,7 +146,7 @@ describe("dense playlist work budgets", () => {
 
   it("captures and releases a thousand members once while pointer updates read no members", () => {
     const page = densePage(), work = entryWork();
-    const clips = projectClips(page, 120);
+    const { clips } = projectClips(page, 120);
     const selectionView = viewport(25 * 48, 40 * 64, 3 * 48, 8 * 64, 192, BAR_TICKS);
     const selectedIds = work.check("large marquee candidates", clips.length, () => marqueeSelection(work.observe(clips),
       marqueeRect({ x: 0, y: 0 }, { x: selectionView.width, y: selectionView.height }), selectionView));
