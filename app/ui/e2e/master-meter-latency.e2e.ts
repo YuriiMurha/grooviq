@@ -282,16 +282,33 @@ test.describe("generated observations", () => {
     const timer = position(app);
     const show = async (ticks: number, value: string) => {
       await app.evaluate(ticks => window.toolbarLive.send({ ticks }), ticks);
-      await expect(timer).toHaveAccessibleDescription(value);
-      return timer.screenshot({ scale: "css" });
+      await expect(timer).toHaveAccessibleName(`Position ${value}`);
+      const slots = await timer.locator(".position-digit").evaluateAll(digits => digits.map(digit => {
+        const transform = new DOMMatrixReadOnly(getComputedStyle(digit).transform);
+        return Math.abs(transform.m42) / digit.getBoundingClientRect().height;
+      }));
+      expect(slots, `painted digits for ${value}`).toEqual(Array.from(value.replaceAll(".", ""), Number));
     };
-    const start = await show(0, "1.1.01");
-    expect((await show(240, "1.1.02")).equals(start)).toBe(false);
-    const nine = await show(8 * 3840, "9.1.01");
-    expect((await show(9 * 3840, "10.1.01")).equals(nine)).toBe(false);
+    await show(0, "1.1.01");
+    await show(8 * 3840, "9.1.01");
+    await show(9 * 3840, "10.1.01");
     await show(9999 * 3840, "10000.1.01");
-    expect(await timer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect((await show(0, "1.1.01")).equals(start)).toBe(true);
+    const box = (await timer.boundingBox())!;
+    const output = (await app.locator(".toolbar-audio").boundingBox())!;
+    expect(box.x + box.width).toBeLessThan(output.x);
+    await show(0, "1.1.01");
+
+    // A real text reference in the same slot catches a wrong glyph strip even
+    // when the translation distances and accessible name are correct.
+    const picture = await timer.screenshot({ scale: "css" });
+    await timer.locator(".position-digits").evaluate(display => {
+      display.replaceChildren(...Array.from("1.1.01", glyph => {
+        const span = document.createElement("span");
+        span.textContent = glyph;
+        return span;
+      }));
+    });
+    expect((await timer.screenshot({ scale: "css" })).equals(picture)).toBe(true);
   });
 
   test("tempo and signature changes update a stopped position without another live packet", async ({ app }) => {
