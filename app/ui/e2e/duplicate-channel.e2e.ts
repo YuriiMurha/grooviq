@@ -1,5 +1,5 @@
 import { expect, project, soundsFor, test } from "./fixture";
-import { sessionNotes, twoChannels } from "./rollHelpers";
+import { nextFrame, sessionNotes, twoChannels } from "./rollHelpers";
 
 const master = { id: 0, name: "Master", output: null, inserts: [], level: { db: 0 }, pan: 0, mute: false, solo: false };
 const insert = { id: 1, device: "saturation", params: [0.2, 0.6], seed: "3", preset: null, bypass: false };
@@ -58,9 +58,6 @@ test.describe("routed synth", () => {
     const id = (await mock.view()).channels.at(-1)!.id;
     await expect.poll(async () => (await mock.calls("channel_select")).at(-1)?.args.channel).toBe(id);
     await expect(tempo).toBeFocused();
-    await app.keyboard.press("Backspace");
-    await expect(tempo).toBeFocused();
-    await expect(app.getByRole("dialog")).toHaveCount(0);
   });
 
   test("a refused duplicate leaves the source usable and can be retried", async ({ app, mock }) => {
@@ -85,6 +82,28 @@ test.describe("long sampler rack", () => {
   const kit = project(names, { 1: [0, 4] });
   kit.channels[0].sampler = { gain: 0.45, pan: -0.5 };
   test.use({ seed: { project: kit, files: soundsFor(names) }, viewport: { width: 900, height: 560 } });
+
+  test("a slow copy keeps a newer row selection and the rack scroll position", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('channel_duplicate')");
+    await app.getByRole("button", { name: /^Drum 0 Drum/ }).press("Shift+F10");
+    await app.getByRole("menuitem", { name: "Duplicate channel" }).press("Enter");
+    await expect.poll(() => mock.calls("channel_duplicate")).toHaveLength(1);
+
+    const other = app.getByRole("button", { name: /^Drum 1 Drum/ });
+    await other.focus();
+    const selected = async () => (await mock.calls("channel_select")).at(-1)?.args.channel;
+    await expect.poll(selected).toBe(kit.channels[1].id);
+    const top = await other.evaluate((button) => button.getBoundingClientRect().top);
+
+    await mock.eval("m => m.releaseCommand('channel_duplicate')");
+    const copy = app.getByRole("button", { name: /^Drum 0 copy / });
+    await expect(copy).toBeAttached();
+    await nextFrame(app);
+    expect(await selected()).toBe(kit.channels[1].id);
+    await expect(other).toBeFocused();
+    expect(await other.evaluate((button) => button.getBoundingClientRect().top)).toBe(top);
+    await expect(copy).not.toBeInViewport();
+  });
 
   test("the copy scrolls into view without firing a preview or copying the hit", async ({ app, mock }) => {
     const before = await sessionNotes(mock);

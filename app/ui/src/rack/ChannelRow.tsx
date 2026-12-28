@@ -189,8 +189,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onDupl
         type="button"
         className="channel-name"
         aria-current={selected ? "true" : undefined}
-        aria-haspopup="menu"
-        aria-keyshortcuts="Shift+F10"
+        aria-keyshortcuts="Shift+F10 ContextMenu"
         data-hint={`Press and hold to hear ${name}. Release to stop. The typing keyboard plays the selected channel; Delete removes it.`}
         onPointerDown={onPointerDown}
         onPointerUp={onPointerEnd}

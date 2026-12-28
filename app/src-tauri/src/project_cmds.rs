@@ -14,7 +14,7 @@ use grooviq_engine::{
 };
 use grooviq_project::SampleFile;
 use grooviq_project::recovery::Recovery;
-use grooviq_project::session::{OpenReport, ProjectView, SaveJob, Session};
+use grooviq_project::session::{OpenReport, ProjectView, SaveJob, Session, SessionError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -283,7 +283,10 @@ pub async fn channel_duplicate(
 ) -> Result<DuplicatedChannel, String> {
     // Recording can advance the revision between IPC calls. Read and copy under one lock.
     let mut session = session(&audio);
-    let revision = session.mixer_stamp().1;
+    let (current, revision) = session.mixer_stamp();
+    if generation != current {
+        return Err(SessionError::ProjectReplaced.to_string());
+    }
     session
         .duplicate_instrument(generation, revision, channel, Instant::now())
         .map(|(id, view)| DuplicatedChannel { id, view })
