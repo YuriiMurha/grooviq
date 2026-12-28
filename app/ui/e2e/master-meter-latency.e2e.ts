@@ -151,7 +151,8 @@ test("unchanged stopped toolbar stays idle while silent live packets arrive", as
   await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
   await app.evaluate(() => {
     window.toolbarLive.observeToolbar();
-    window.toolbarLive.send({ ticks: 960, left: 1.2 });
+    // Identify the playback frame callback before returning to stopped packets.
+    window.toolbarLive.send({ ticks: 960, left: 1.2, playing: true });
   });
   await expect(position(app)).toHaveText("1.2.01");
   await expect(meter.locator(".meter-bar").first()).toHaveClass(/clip/);
