@@ -347,9 +347,10 @@ fn failures_identify_the_affected_interval_and_preserve_the_last_map() {
         Some(TimingError::Stretch { interval: 1 })
     );
     assert_eq!(pending.boundaries(), valid.boundaries());
-    let legal = cuts(96000, &[0, 25, 75, 125]);
+    // An odd end tick keeps the final interval exactly at half its length.
+    let legal = cuts(96025, &[0, 25, 75, 125]);
     let half = resolve_timing(&legal, &fit, 240., 48000).unwrap();
-    assert_eq!(half.boundaries()[1], 13);
+    assert_eq!(half.boundaries(), [0, 13, 38, 63, 48013]);
     let tiny = legal.trim(124..125).unwrap();
     assert_eq!(
         resolve_timing(&tiny, &fit, 240., 48000),
