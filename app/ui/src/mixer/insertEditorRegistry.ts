@@ -1,7 +1,13 @@
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
+import type { LiveFrame } from "../live/decode";
 import type { MixerPanelInsertEditor } from "./MixerPanel";
 
-type InsertEditorContext = Readonly<{ trackName: string; bpm: number; sampleRate: number }>;
+export type InsertEditorContext = Readonly<{
+  trackName: string;
+  bpm: number;
+  sampleRate: number;
+  latestLive?: RefObject<LiveFrame | null>;
+}>;
 
 export type InsertEditorRegistration = Readonly<{
   effectId: string;
