@@ -124,4 +124,14 @@ describe("list picker placement", () => {
     const menu = { width: 220, height: 40 };
     expect(placePopup(point, menu, viewport, { gap: 0 })).toEqual({ left: 172, bottom: 8, maxHeight: 284 });
   });
+
+  test("a preset menu fits beside a central trigger when it is too tall for either vertical side", () => {
+    const button = { left: 204, right: 320, top: 255, bottom: 283 };
+    const menu = { width: 220, height: 312 };
+    const bounds = { width: 900, height: 560 };
+    expect(placePopup(button, menu, bounds, { allowSide: true })).toEqual({ left: 326, top: 8, maxHeight: 544 });
+    expect(placePopup({ ...button, left: 760, right: 876 }, menu, bounds, { allowSide: true }))
+      .toEqual({ left: 534, top: 8, maxHeight: 544 });
+    expect(placePopup(button, menu, { width: 450, height: 560 }, { allowSide: true }).maxHeight).toBe(263);
+  });
 });

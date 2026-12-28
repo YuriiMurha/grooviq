@@ -227,7 +227,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
         S
       </button>
       {menu && (
-        <RackMenu anchor={menu} label={`${name} channel`}>
+        <RackMenu kind="row" anchor={menu} label={`${name} channel`}>
           <button
             ref={menuItem}
             type="button"

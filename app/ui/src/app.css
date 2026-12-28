@@ -825,7 +825,7 @@ input[type="checkbox"] {
   scroll-padding-block: 4px;
   overscroll-behavior: contain;
   color: var(--text);
-  z-index: var(--z-overlay);
+  z-index: calc(var(--z-overlay) + 2); /* Keep the last preset above a toast in a short window. */
 }
 
 .menu-group {

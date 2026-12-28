@@ -1,24 +1,26 @@
 import { useLayoutEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { placePopup } from "../layout/listPickerState";
 
-interface Props {
-  anchor: RefObject<HTMLButtonElement | null> | { x: number; y: number };
+type Props = {
   label: string;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   children: ReactNode;
-}
+} & (
+  | { kind: "add"; anchor: RefObject<HTMLButtonElement | null> }
+  | { kind: "row"; anchor: { x: number; y: number } }
+);
 
-export function RackMenu({ anchor, label, onKeyDown, children }: Props) {
+export function RackMenu({ kind, anchor, label, onKeyDown, children }: Props) {
   const popup = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const menu = popup.current!;
     const position = () => {
-      const rect = "current" in anchor ? anchor.current?.getBoundingClientRect()
+      const rect = kind === "add" ? anchor.current?.getBoundingClientRect()
         : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
       if (!rect) return;
       const { clientWidth: width, clientHeight: height } = document.documentElement;
       const size = { width: menu.offsetWidth, height: menu.scrollHeight + menu.offsetHeight - menu.clientHeight };
-      const placement = placePopup(rect, size, { width, height }, "current" in anchor ? {} : { gap: 0 });
+      const placement = placePopup(rect, size, { width, height }, kind === "add" ? { allowSide: true } : { gap: 0 });
       menu.style.left = `${placement.left}px`;
       menu.style.top = placement.top === undefined ? "" : `${placement.top}px`;
       menu.style.bottom = placement.bottom === undefined ? "" : `${placement.bottom}px`;
@@ -32,10 +34,10 @@ export function RackMenu({ anchor, label, onKeyDown, children }: Props) {
     position();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [anchor]);
+  }, [anchor, kind]);
 
   return (
-    <div ref={popup} className={`menu ${"current" in anchor ? "add-menu" : "row-menu"}`} role="menu" aria-label={label} onKeyDown={onKeyDown}>
+    <div ref={popup} className={`menu ${kind}-menu`} role="menu" aria-label={label} onKeyDown={onKeyDown}>
       {children}
     </div>
   );

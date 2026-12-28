@@ -66,7 +66,7 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
         + Add channel
       </button>
       {open && (
-        <RackMenu anchor={trigger} label="Add channel" onKeyDown={onKeyDown}>
+        <RackMenu kind="add" anchor={trigger} label="Add channel" onKeyDown={onKeyDown}>
           <button
             ref={(el) => {
               items.current[0] = el;
