@@ -3392,7 +3392,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     /** Live notes sounding now, as "channel:key". */
     live: () => [...s.live.keys()],
     autosave: () => {
-      if (!dirty() || s.autosave.disabled !== null) return;
       // autosave_notice.rs `succeeded`: the trouble is over.
       s.autosave.failure = null;
       s.autosavedAt = Math.floor(Date.now() / 1000);
