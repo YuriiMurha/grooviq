@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-const MAX_WORKERS: usize = 4;
-const SILENT_AFTER: Duration = Duration::from_secs(5);
+const MAX_ANSWERING: usize = 4;
+const MAX_WORKERS: usize = 8;
+#[cfg(not(test))]
+pub(super) const SILENT_AFTER: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub(super) const SILENT_AFTER: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Busy {
@@ -40,7 +44,17 @@ impl Workers {
         if self.slot(root).is_some() {
             return Err(Busy::Folder);
         }
-        if self.0.len() >= MAX_WORKERS {
+        if self.0.len() >= MAX_WORKERS
+            || self
+                .0
+                .iter()
+                .filter(|slot| {
+                    !slot.cancelled
+                        && now.saturating_duration_since(slot.last_report) < SILENT_AFTER
+                })
+                .count()
+                >= MAX_ANSWERING
+        {
             return Err(Busy::AllWorkers);
         }
         let worker = Worker(Arc::new(root.to_owned()));
@@ -114,6 +128,32 @@ mod tests {
         assert_eq!(jobs.activity(a, later), Activity::Working);
         drop(first);
         assert_eq!(jobs.activity(a, later), Activity::Idle);
+    }
+
+    #[test]
+    fn four_stalled_scans_keep_their_leases_but_yield_capacity() {
+        let mut jobs = Workers::default();
+        let now = Instant::now();
+        let mut leases = Vec::new();
+        for n in 0..4 {
+            leases.push(jobs.start(Path::new(&n.to_string()), now).unwrap());
+        }
+        assert!(matches!(
+            jobs.start(Path::new("other"), now),
+            Err(Busy::AllWorkers)
+        ));
+        let later = now + SILENT_AFTER;
+        for n in 4..8 {
+            leases.push(jobs.start(Path::new(&n.to_string()), later).unwrap());
+        }
+        assert!(matches!(
+            jobs.start(Path::new("1"), later),
+            Err(Busy::Folder)
+        ));
+        assert!(matches!(
+            jobs.start(Path::new("other"), later + SILENT_AFTER),
+            Err(Busy::AllWorkers)
+        ));
     }
 
     #[test]

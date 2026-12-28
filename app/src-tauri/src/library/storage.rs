@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_SETTINGS: u64 = 256 * 1024;
-const NAME: &str = "folders-v1.json";
+pub(super) const NAME: &str = "folders-v1.json";
 
 #[cfg(unix)]
 type Unit = u8;
@@ -48,6 +48,7 @@ fn decode(units: Vec<Unit>) -> PathBuf {
 
 pub(super) struct Storage {
     directory: PathBuf,
+    writer: Option<File>,
     pub(super) cache: PathBuf,
 }
 
@@ -64,7 +65,26 @@ impl Storage {
         if cache.parent() != Some(&directory) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(Self { directory, cache })
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("folders.lock"))?;
+        let writer = match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => None,
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        };
+        Ok(Self {
+            directory,
+            cache,
+            writer,
+        })
+    }
+
+    pub(super) fn writable(&self) -> bool {
+        self.writer.is_some()
     }
 
     fn check(&self, root: &Path) -> Result<(), FolderError> {
@@ -113,7 +133,10 @@ impl Storage {
         Ok(folders)
     }
 
-    pub(super) fn save(&self, folders: &Folders) -> io::Result<()> {
+    pub(super) fn save(&self, folders: &Folders, damaged: bool) -> io::Result<()> {
+        if !self.writable() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let saved = Saved {
             issued: folders.issued(),
             roots: folders
@@ -128,8 +151,17 @@ impl Storage {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.directory)?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(self.directory.join(NAME))
-            .map_err(|e| e.error)?;
+        let path = self.directory.join(NAME);
+        let backup = self.directory.join("folders-v1.damaged.json");
+        if damaged {
+            fs::rename(&path, &backup)?;
+        }
+        if let Err(failure) = tmp.persist(&path) {
+            if damaged {
+                let _ = fs::rename(backup, &path);
+            }
+            return Err(failure.error);
+        }
         Ok(())
     }
 }
@@ -160,7 +192,7 @@ mod tests {
         let name = decode(vec![0xd800]);
         let missing = temp.path().canonicalize().unwrap().join(name);
         let folders = Folders::restore(9, [(9, missing)]).unwrap();
-        store.save(&folders).unwrap();
+        store.save(&folders, false).unwrap();
         assert_eq!(store.load().unwrap(), folders);
     }
 }

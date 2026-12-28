@@ -2,10 +2,9 @@
 //! passed to this module come from the system picker or the saved grants.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const MAX_FOLDERS: usize = 8;
-const MAX_ROOT_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Folders {
@@ -21,12 +20,8 @@ pub(super) enum FolderError {
 }
 
 fn valid(root: &Path) -> bool {
-    root.is_absolute()
-        && root.as_os_str().len() <= MAX_ROOT_BYTES
-        && !root.as_os_str().as_encoded_bytes().contains(&0)
-        && !root
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    !root.as_os_str().as_encoded_bytes().contains(&0)
+        && grooviq_sound_index::Index::new(root).is_ok()
 }
 
 impl Folders {
