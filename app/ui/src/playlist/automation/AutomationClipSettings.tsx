@@ -63,6 +63,9 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   const choice = catalog.flatMap(group => group.targets).find(option => option.id === key);
   const next = /^[0-9]+$/.test(text) ? Number(text) : NaN;
   const valid = Number.isSafeInteger(next) && next <= 0xffffffff;
+  const error = !text || valid ? "" : next > 0xffffffff
+    ? "That number is too high."
+    : "Enter a whole number, 0 or higher.";
   const changed = key !== currentKey || next !== priority;
   const canApply = active && !revalidating && choice && valid && changed;
 
@@ -115,13 +118,13 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
       </select>
     </label>
     <label>Overlap priority
-      <input aria-label="Overlap priority" inputMode="numeric" aria-invalid={!valid || undefined} value={text}
-        aria-describedby={valid ? undefined : priorityError}
+      <input aria-label="Overlap priority" inputMode="numeric" aria-invalid={error ? true : undefined} value={text}
+        aria-describedby={error ? priorityError : undefined}
         disabled={!active || revalidating} onChange={event => stage(key, event.currentTarget.value)} />
     </label>
     <button ref={applyButton} type="submit" aria-disabled={!canApply}>Apply settings</button>
     <span className="automation-priority-error" id={priorityError} aria-live="polite">
-      {!valid && "Enter a whole number from 0 to 4,294,967,295. Project limits also apply."}
+      {error}
     </span>
   </form>;
 }
