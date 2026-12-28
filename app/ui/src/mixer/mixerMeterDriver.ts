@@ -13,7 +13,6 @@ type MasterListener = (frame: LiveFrame) => void;
 const listeners = new WeakMap<LiveSource, Set<MasterListener>>();
 
 export function publishMixerMaster(stream: LiveSource, frame: LiveFrame) {
-  if (!frame.playing) return;
   listeners.get(stream)?.forEach(listener => listener(frame));
 }
 
@@ -51,7 +50,6 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
 
   let master: LiveFrame | null = null;
   let lastMasterFrame = 0n;
-  let lastMasterArrival = -Infinity;
   let masterAbove = false;
   let masterClip = false;
   const clipListeners = new Set<() => void>();
@@ -78,9 +76,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       windowIds.clear();
       cache.close();
       // Live frames carry no project generation. Leave the retained frame behind.
-      const retained = next ? latest?.current : null;
-      lastMasterFrame = retained?.frames ?? 0n;
-      lastMasterArrival = next ? Math.max(clock(), retained?.receivedAt ?? -Infinity) : -Infinity;
+      lastMasterFrame = next ? latest?.current?.frames ?? 0n : 0n;
       master = null;
       masterAbove = false;
       setMasterClip(false);
@@ -107,31 +103,21 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     return arrival !== undefined && time >= arrival && time < arrival + MASTER_MAX_AGE_MS;
   }
 
-  function observeMaster(frame: LiveFrame | null, latch = true) {
-    if (!latest || !scope) return;
-    const masterId = scope.masterId;
-    // Consecutive packets may share a browser timestamp. The sample counter orders
-    // them, but the first packet must still be newer than the project fence.
-    if (freshMaster(frame, clock()) && frame.frames > lastMasterFrame
-      && (frame.receivedAt > lastMasterArrival || (master !== null && frame.receivedAt === lastMasterArrival))
-      && frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) {
-      lastMasterFrame = frame.frames;
-      lastMasterArrival = frame.receivedAt;
-      master = frame;
-      const above = frame.peak[0] >= 1 || frame.peak[1] >= 1;
-      if (latch && above && !masterAbove) setMasterClip(true);
-      masterAbove = above;
-      notifyPeaks(masterId);
-    }
+  function observeMaster(frame: LiveFrame) {
+    if (!scope || frame.frames <= lastMasterFrame || !freshMaster(frame, clock())
+      || !frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) return;
+    lastMasterFrame = frame.frames;
+    const [left, right] = frame.peak;
+    if (!frame.playing && !left && !right && !master?.peak[0] && !master?.peak[1]) return;
+    master = frame;
+    const above = left >= 1 || right >= 1;
+    if (above && !masterAbove) setMasterClip(true);
+    masterAbove = above;
+    notifyPeaks(scope.masterId);
   }
 
   function tick(): Promise<void> | null {
     if (!latest || !scope) return null;
-    // Keep stopped previews and their return to silence on the existing track poll.
-    const frame = latest.current;
-    if (frame && !frame.playing && (frame.peak[0] || frame.peak[1] || master?.peak[0] || master?.peak[1])) {
-      observeMaster(frame);
-    }
     return cache.poll();
   }
 
@@ -193,8 +179,6 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     },
     clearClip(nodeId: string) {
       if (nodeId === scope?.masterId) {
-        // Consume the currently retained observation, even between ticks, without latching it.
-        observeMaster(latest?.current ?? null, false);
         setMasterClip(false);
       } else {
         const id = windowIds.get(nodeId);

@@ -44,9 +44,9 @@ function feed() {
   return {
     source,
     listeners,
-    publish(id: string, left: number, right: number, expiresAt: number) {
+    publish(id: string, left: number, right: number, expiresAt: number, wholeCache = false) {
       values.set(id, { left, right, expiresAt });
-      for (const listener of listeners) listener(id);
+      for (const listener of listeners) listener(wholeCache ? undefined : id);
     },
   };
 }
@@ -126,6 +126,22 @@ it("keeps each channel's highest packet for one paint even if the latest packet 
   expect(paint).toHaveBeenCalledTimes(2);
 });
 
+it("uses the latest polled track snapshot while keeping a pending Master peak", () => {
+  const { meters, flush } = setup();
+  const { source, publish } = feed();
+  const track = vi.fn(), master = vi.fn();
+  meters.setStrip("track", track);
+  meters.setStrip("master", master);
+  meters.connect(source);
+  publish("master", 1, 0, 250);
+  publish("master", 0, 0, 251);
+  publish("track", 1, 1, 252, true);
+  publish("track", 0, 0, 253, true);
+  flush();
+  expect(track).toHaveBeenLastCalledWith(0, 0, 0);
+  expect(master).toHaveBeenLastCalledWith(1, 0, 1);
+});
+
 it("does not extend an earlier peak with a quieter packet or a new connection", () => {
   const { meters, flush } = setup();
   const { source, publish } = feed();
@@ -140,7 +156,10 @@ it("does not extend an earlier peak with a quieter packet or a new connection", 
   expect(paint).toHaveBeenLastCalledWith(0, 1, 2);
   publish("master", 2, 2, 500);
   disconnect();
-  meters.connect(feed().source);
+  const replacement = feed();
+  replacement.publish("master", 0.1, 0, 510);
+  meters.connect(replacement.source);
   flush();
-  expect(paint).toHaveBeenLastCalledWith(0, 0, 0);
+  expect(paint.mock.calls.at(-1)?.[0]).toBeCloseTo(2 / 3);
+  expect(paint.mock.calls.at(-1)?.slice(1)).toEqual([0, 0]);
 });

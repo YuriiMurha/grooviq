@@ -392,7 +392,7 @@ export function App() {
               before.playing !== frame.playing) {
             positionChangedRef.current?.();
           }
-          if (!document.hidden) publishMixerMaster(latest, frame);
+          publishMixerMaster(latest, frame);
           if (!isProjectReplacementPending()) {
             rulerPosition.current = Number(frame.positionTicks);
             const live = rulerLive.current;

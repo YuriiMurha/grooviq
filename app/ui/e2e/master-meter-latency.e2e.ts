@@ -219,6 +219,19 @@ test.describe("generated observations", () => {
     expect(heights.quiet).toEqual([0, 0]);
     await clear.press("Enter");
     await expect(clear).toHaveCount(0);
+    await app.evaluate(() => {
+      // Simulate a hidden window with the panel still mounted and no intervening paint.
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      try {
+        window.toolbarLive.send({ playing: true, right: 1.5 });
+        window.toolbarLive.send({ playing: true });
+      } finally {
+        Reflect.deleteProperty(document, "hidden");
+      }
+    });
+    await expect(clear).toBeEnabled();
+    await clear.press("Enter");
+    await expect(clear).toHaveCount(0);
     await toggle.click();
     await expect(meter).toHaveCount(0);
     await app.evaluate(() => window.toolbarLive.send({ playing: true, right: 1.5 }));
