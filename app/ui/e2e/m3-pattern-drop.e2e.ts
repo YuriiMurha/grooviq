@@ -181,3 +181,108 @@ test("refuses a held pattern payload during and after project replacement", asyn
   await transfer.dispose();
   await current.dispose();
 });
+
+function crowdedSong(rows: number) {
+  const song = project(["Kick"], {}, {
+    nextId: 1000,
+    arrangement: {
+      tracks: Array.from({ length: rows }, (_, i) => ({ id: i + 2, name: "Lane " + (i + 1), color: 1, mute: false })),
+      clips: Array.from({ length: rows }, (_, i) => ({
+        id: i + 300, track: i + 2, name: "Neighbour " + (i + 1), startTick: 4800, muted: false,
+        content: { type: "pattern" as const, pattern: 0, offsetTick: 0, lengthTicks: 3840 },
+      })),
+      audioAssets: [], loopRegion: null,
+    },
+  });
+  song.pattern.steps = 17;
+  return song;
+}
+
+test.describe("a gap shorter than the pattern", () => {
+  test.use({ seed: { project: crowdedSong(1), files: soundsFor(["Kick"]) } });
+
+  test("Enter, click and drop keep the full pattern on a free track with one Undo each", async ({ app, mock }) => {
+    const { canvas, point } = await openPlaylist(app);
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const status = playlist.getByRole("status");
+    const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+    const arrangement = () => mock.eval("m => m.state.project.arrangement");
+    const original = await arrangement();
+    const points = samplePoints.map(p => ({ ...p, y: p.y + 64 }));
+    const pixels = () => pixelsAt(app, canvas, points);
+    const background = await pixels();
+    const twoBars = () => expect.poll(async () => (await pixels()).map((p, i) =>
+      colourDistance(p, background[i]) > 5)).toEqual([false, true, true, false]);
+
+    for (const action of ["Enter", "click", "drop"] as const) {
+      const before = (await mock.calls("arrangement_edit")).length;
+      if (action === "Enter") {
+        await canvas.focus();
+        await app.keyboard.press("ArrowRight");
+        await app.keyboard.press("Enter");
+      } else {
+        const transfer = action === "drop" ? await transferFrom(app) : null;
+        if (transfer) await protectedHover(app, canvas, point);
+        else {
+          await app.mouse.move(point.x, point.y);
+          await app.mouse.down();
+        }
+        await twoBars();
+        expect(await mock.calls("arrangement_edit")).toHaveLength(before);
+        if (transfer) {
+          await canvas.dispatchEvent("drop", { dataTransfer: transfer, clientX: point.x, clientY: point.y });
+          await transfer.dispose();
+        } else await app.mouse.up();
+      }
+      await expect(status).toContainText("No room on Track 1. Placed on Track 2.");
+      await expect(selection).toHaveAccessibleName("Selected playlist clip: Pattern 1 · Track 2 · 960 ticks");
+      await twoBars();
+      const calls = await mock.calls("arrangement_edit");
+      expect(calls).toHaveLength(before + 1);
+      expect(JSON.parse(String(calls.at(-1)!.args.editsJson))).toMatchObject([
+        { kind: "createTrack" },
+        { kind: "createClipOnCreatedTrack", trackOperation: 0, startTick: 960, content: { lengthTicks: 7680 } },
+      ]);
+      await app.keyboard.press("ControlOrMeta+z");
+      await expect(status).toHaveText("1 clips");
+      expect(await arrangement()).toEqual(original);
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    }
+  });
+
+  test("dragging from the gap stays on the clicked track and stops at the next clip", async ({ app, mock }) => {
+    const { canvas, point } = await openPlaylist(app);
+    await app.mouse.move(point.x, point.y);
+    await app.mouse.down();
+    await app.mouse.move(point.x + 300, point.y, { steps: 4 });
+    await app.mouse.up();
+    await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+    expect(JSON.parse(String((await mock.calls("arrangement_edit"))[0].args.editsJson))).toMatchObject([
+      { kind: "createClip", track: 2, startTick: 960, content: { lengthTicks: 3840 } },
+    ]);
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  });
+});
+
+for (const rows of [8, 256]) test.describe(`a crowded Playlist with ${rows} tracks`, () => {
+  test.use({ seed: { project: crowdedSong(rows), files: soundsFor(["Kick"]) } });
+
+  test("the preview never scrolls and the result is revealed or explained", async ({ app, mock }) => {
+    const { point } = await openPlaylist(app);
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const scroller = playlist.locator(".playlist-scroll");
+    await app.mouse.move(point.x, point.y);
+    await app.mouse.down();
+    await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+    await app.mouse.up();
+    if (rows === 256) {
+      await expect(playlist.getByRole("status")).toContainText("256 tracks");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+      expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+    } else {
+      await expect(playlist.getByRole("status")).toContainText("Placed on Track 9");
+      await expect.poll(() => scroller.evaluate(el => el.scrollTop + el.clientHeight)).toBeGreaterThanOrEqual(rows * 64 + 60);
+    }
+  });
+});

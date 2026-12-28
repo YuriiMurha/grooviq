@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
 import { dropNotice } from "./audio/media";
@@ -18,7 +18,7 @@ import { ListPicker } from "../layout/ListPicker";
 import { isProjectReplacing, onProjectReplacing, projectGeneration } from "../project/replacement";
 import { registerGestureCancellation } from "../project/pending";
 import { modalIsOpen } from "../project/shortcuts";
-import { localPoint, tickAtX, type PatternPreview, type PlaylistView, type Point, type Rect } from "./geometry";
+import { localPoint, tickAtX, type PlaylistView, type Point, type Rect } from "./geometry";
 import { clipAtDrawCell, drawCellRect, drawPlacement, moveDrawCell, startDrawCell, type DrawCell } from "./drawCursor";
 import { PatternGesture, type GestureGuard, type GestureInput } from "./gesture";
 import { createPlaylistRenderer, readPlaylistPalette, type PlaylistRenderer, type PlaylistScene } from "./renderer";
@@ -28,7 +28,7 @@ import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, togg
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
 import { visibleClipLabels } from "./visibleClipLabels";
-import { patternDropPosition } from "./patternDrop";
+import { patternDropPosition, patternPlacement, type PatternPlacement } from "./patternDrop";
 import { seekReceiptSettled, type SeekReceipt } from "./seekReceipt";
 import "./playlist.css";
 
@@ -59,6 +59,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const pointerFocus = useRef(false);
   const tabFocus = useRef(false);
   const drawButtonHandoff = useRef(false);
+  const [placementNotice, setPlacementNotice] = useState<(ArrangementStamp & {
+    text: string; target?: DrawCell; id?: number;
+  }) | null>(null);
   const [selectedState, setSelected] = useState<{ generation: number; ids: number[] } | null>(null);
   const liveIds = useMemo(() => new Set(snapshot?.clips.map(clip => clip.id)), [snapshot]);
   // Only live IDs the user selected (or the copies a duplicate just made) are ever selected.
@@ -118,6 +121,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   }, [snapshot, bpm]);
   const clips = projection.clips;
   const trackCount = snapshot?.tracks.length ?? 0;
+  // Keep the paint order within each track. Dragover can then skip unrelated tracks.
+  const lanes = useMemo(() => {
+    const rows = Array.from({ length: trackCount }, () => [] as RenderClip[]);
+    for (const clip of clips) rows[clip.trackIndex].push(clip);
+    return rows;
+  }, [clips, trackCount]);
   const storedCell = typeof drawInput === "object" && drawInput.generation === snapshot?.generation ? drawInput.cell : null;
   const drawCell = useMemo(() => tool === "draw" && storedCell
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
@@ -308,6 +317,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     return { point, tick: tickAtX(point.x, view), row: Math.max(0, Math.floor(point.y / view.rowHeight + view.scrollTrack)) };
   };
   const showClipPreview = (gesture: PatternGesture | AudioEditGesture | AutomationEditGesture) => {
+    if (gesture instanceof PatternGesture && gesture.blocked) {
+      setPreview(null);
+      return;
+    }
     const clip = gesture.preview;
     const renderClip: RenderClip = "content" in clip
       ? { ...clip, kind: "pattern", lengthTicks: clip.content.lengthTicks, ink: snapshot?.tracks[clip.trackIndex]?.color ?? 0 }
@@ -329,6 +342,25 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       const id = result.reply.createdIds.at(-1);
       if (id !== undefined) setSelected({ generation: result.reply.generation, ids: result.reply.createdIds.slice(-createdCount) });
     }
+    return result;
+  };
+  const commitPlacement = async (stamp: ArrangementStamp, gesture: PatternGesture,
+    batch: Parameters<typeof mutate>[1] | null, keyboard = false) => {
+    if (!batch) return;
+    if (gesture.blocked) {
+      setPlacementNotice({ ...stamp, text: "No room for this pattern on this track or below. The Playlist already has 256 tracks." });
+      return;
+    }
+    setPlacementNotice(null);
+    const result = await commit(stamp, batch);
+    if (result.status !== "applied") return;
+    const id = result.reply.createdIds.at(-1);
+    const { trackIndex, startTick } = gesture.preview;
+    if (id === undefined || trackIndex === gesture.requestedTrack) return;
+    const target = { tick: startTick, trackIndex };
+    setPlacementNotice({ generation: result.reply.generation, revision: result.reply.revision, id, target,
+      text: `No room on Track ${gesture.requestedTrack + 1}. Placed on Track ${trackIndex + 1}.` });
+    if (keyboard && document.activeElement === canvas.current) setDrawInput({ generation: stamp.generation, cell: target });
   };
   const selectedAction = async (action: ClipAction | "makeUnique", target?: ClipSummary) => {
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen()) return;
@@ -384,13 +416,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     }) : null;
   };
   const drawSource = useMemo(() => patterns?.patterns.find(pattern => pattern.id === patterns.selected), [patterns]);
-  const placementAt = (stamp: NonNullable<typeof snapshot>, tick: number, row: number) =>
+  const placementAt = (stamp: ArrangementStamp, tick: number, row: number) =>
     drawSource && patterns?.generation === stamp.generation
-      ? drawPlacement(drawSource, tick, row, stamp.tracks.length, quantum, barTicks) : null;
-  const makePlacement = (stamp: NonNullable<typeof snapshot>, pointerId: number, tick: number, row: number, clip: PatternPreview) => {
+      ? patternPlacement(tick, row, lanes, quantum, barTicks, drawSource.steps) : null;
+  const makePlacement = (stamp: NonNullable<typeof snapshot>, pointerId: number, tick: number,
+    source: { id: number; name: string }, placement: PatternPlacement) => {
     const input: GestureInput = {
-      kind: "place", pointerId, stamp, replacements: projectGeneration(), originTick: tick, originTrack: row, quantum, tracks: stamp.tracks,
-      clip,
+      kind: "place", pointerId, stamp, replacements: projectGeneration(), originTick: tick, originTrack: placement.requestedTrack,
+      quantum, tracks: stamp.tracks, placement, clip: drawPlacement(source, placement),
     };
     return { input, gesture: new PatternGesture(input) };
   };
@@ -403,7 +436,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     focusFromPointer();
     const { point, tick, row } = coordinates(event);
     const preview = tool === "draw" ? placementAt(snapshot, tick, row) : null;
-    const hit = hitClip(clips, point.x, point.y, view, preview);
+    setPlacementNotice(null);
+    const hit = hitClip(lanes[preview?.requestedTrack ?? row] ?? [], point.x, point.y, view,
+      preview && { trackIndex: preview.requestedTrack, startTick: preview.startTick });
     if (hit) {
       const { id } = hit.clip;
       if (id === null) return;
@@ -438,8 +473,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { cancel(); }
       return;
     }
-    if (!preview) return;
-    const placement = makePlacement(snapshot, event.pointerId, tick, row, preview);
+    if (!preview || !drawSource) return;
+    const placement = makePlacement(snapshot, event.pointerId, tick, drawSource, preview);
     begin(placement.gesture, placement.input, -1, { x: event.clientX, y: event.clientY }, null);
   };
   const isDrag = (owned: Active, event: PointerEvent<HTMLCanvasElement>) => owned.moved || crossedThreshold(owned.start, {
@@ -478,7 +513,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     }
     const batch = owned.gesture.take({ pointerId: event.pointerId, stamp: snapshot, replacements: projectGeneration() });
     const stamp = owned.stamp; cancel();
-    // Slice keeps the original left fragment selected; copy/place select their new ID.
+    if (owned.kind === "place" && owned.gesture instanceof PatternGesture) {
+      void commitPlacement(stamp, owned.gesture, batch);
+      return;
+    }
+    // Slice keeps the original left fragment selected; copy selects its new ID.
     if (batch?.length) void commit(stamp, batch, owned.kind !== "slice", owned.gesture instanceof ClipGroupGesture ? batch.length : 1);
   };
   const clearPatternDrop = useCallback(() => {
@@ -511,8 +550,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const patternSource = (generation: unknown, patternId: unknown) =>
     generation === snapshot?.generation && generation === patterns?.generation
       ? patterns?.patterns.find(pattern => pattern.id === patternId) : undefined;
-  const patternPosition = (event: DragEvent<HTMLCanvasElement>, trackCount: number, steps: number) =>
-    patternDropPosition({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), view, trackCount, quantum, barTicks, steps);
+  const patternPosition = (event: DragEvent<HTMLCanvasElement>, steps: number) =>
+    patternDropPosition({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), view, lanes, quantum, barTicks, steps);
   const dragOver = (event: DragEvent<HTMLCanvasElement>) => {
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen() || !event.dataTransfer.types.includes(PATTERN_DRAG_TYPE)) {
       clearPatternDrop();
@@ -524,7 +563,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     const source = drag?.element.isConnected && drag.replacements === projectGeneration()
       ? patternSource(drag.payload.generation, drag.payload.pattern) : undefined;
     if (!source) { clearPatternDrop(); return; }
-    const { startTick, trackIndex, lengthTicks } = patternPosition(event, snapshot.tracks.length, source.steps);
+    const { startTick, trackIndex, lengthTicks } = patternPosition(event, source.steps);
+    if (trackIndex === null) { clearPatternDrop(); return; }
     const ink = snapshot.tracks[trackIndex]?.color ?? 0;
     const previous = patternDropPreview.current;
     if (previous?.startTick === startTick && previous.trackIndex === trackIndex &&
@@ -544,10 +584,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (!payload || typeof payload !== "object" || !("generation" in payload) || !("pattern" in payload)) return;
     const source = patternSource(payload.generation, payload.pattern); if (!source) return;
     event.preventDefault();
-    const { startTick, trackIndex, lengthTicks } = patternPosition(event, snapshot.tracks.length, source.steps);
-    const gesture = new PatternGesture({ kind: "place", pointerId: 0, stamp: snapshot, replacements, originTick: startTick, originTrack: trackIndex, quantum, tracks: snapshot.tracks,
-      clip: { id: null, name: source.name, trackIndex, startTick, muted: false, content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks } } });
-    const batch = gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() }); if (batch) void commit(snapshot, batch);
+    const position = patternPosition(event, source.steps);
+    const { gesture } = makePlacement(snapshot, 0, position.startTick, source, position);
+    void commitPlacement(snapshot, gesture, gesture.take({ pointerId: 0, stamp: snapshot, replacements }));
   };
   const chooseTool = (next: Tool, pointerActivation = false) => {
     cancel();
@@ -572,6 +611,13 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (deltaX) container.scrollLeft += deltaX;
     if (deltaY) container.scrollTop += deltaY;
   };
+  const notice = placementNotice && placementNotice.generation === snapshot?.generation &&
+    placementNotice.revision === snapshot.revision && (placementNotice.id === undefined || placementNotice.id === selected)
+    ? placementNotice : null;
+  const revealPlacement = useEffectEvent(revealCell);
+  useLayoutEffect(() => {
+    if (notice?.target) revealPlacement(notice.target);
+  }, [notice]);
   const trackTab = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) return;
     tabFocus.current = true;
@@ -629,15 +675,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
           setSelected({ generation: snapshot.generation, ids: [cursorTarget.id] });
         } else {
           const clip = placementAt(snapshot, drawCell.tick, drawCell.trackIndex);
-          if (!clip) return;
+          if (!clip || !drawSource) return;
           const occupied = clip.startTick !== drawCell.tick && clipAtDrawCell(clips, { ...drawCell, tick: clip.startTick });
           if (occupied) {
             setSelected({ generation: snapshot.generation, ids: [occupied.id] });
             return;
           }
-          const placement = makePlacement(snapshot, 0, drawCell.tick, drawCell.trackIndex, clip);
-          const batch = placement.gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() });
-          if (batch?.length) void commit(snapshot, batch);
+          const { gesture } = makePlacement(snapshot, 0, drawCell.tick, drawSource, clip);
+          void commitPlacement(snapshot, gesture, gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() }), true);
         }
         return;
       }
@@ -779,6 +824,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   if (state.media === "import") status = "Importing audio…";
   else if (state.media === "relink") status = "Relinking audio…";
   else if (state.busy) status = "Updating playlist…";
+  else if (notice) status = notice.text;
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
