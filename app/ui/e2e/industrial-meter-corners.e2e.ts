@@ -152,6 +152,7 @@ test("the mounted Snare well, lit clip light and pan marker go square in Industr
   await clip.click();
   await expect(snare.getByRole("button", { name: "Snare has not clipped" })).toBeDisabled();
   expect(await page.evaluate(() => window.mixerFixture.log)).toEqual([
+    { type: "param", phase: "live", target: { kind: "pan", nodeId: "n-snare" }, value: -1 },
     { type: "param", phase: "commit", target: { kind: "pan", nodeId: "n-snare" }, value: -1 },
     { type: "clearClip", nodeId: "n-snare" },
   ]);

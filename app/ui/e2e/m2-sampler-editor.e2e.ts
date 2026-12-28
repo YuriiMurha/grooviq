@@ -60,8 +60,15 @@ const stored = async (mock: Mock, id = KICK) =>
   (await mock.eval<{ channels: { id: number; sampler: Record<string, number>; choke: number }[] }>("(m) => m.view()")).channels.find((c) => c.id === id)!;
 const edits = async (mock: Mock) =>
   (await mock.calls("project_edit")).map((c) => c.args.edit as { kind: string; channel: number; param?: string; value?: number; group?: number });
+const paramGestures = async (mock: Mock) =>
+  (await mock.calls("project_edit")).flatMap(({ args }) => {
+    const edit = args.edit as import("../src/api/project").Edit;
+    if (edit.kind === "setInstrumentParams") return [edit.values];
+    if (edit.kind === "setInstrumentParam") return [[{ param: edit.param, value: edit.value }]];
+    return [];
+  });
 const paramEdits = async (mock: Mock) =>
-  (await edits(mock)).filter((e) => e.kind === "setInstrumentParam").map((e) => [e.param, e.value] as const);
+  (await paramGestures(mock)).flatMap(group => group.map(e => [e.param, e.value] as const));
 const liveValue = (mock: Mock, param: string) => mock.eval<number | undefined>(`(m) => m.state.liveParams.get("${KICK}:${param}")`);
 const waveformCalls = async (mock: Mock, channel: number) => (await mock.calls("channel_waveform")).filter((c) => c.args.channel === channel);
 
@@ -344,6 +351,7 @@ test.describe("the sampler editor", () => {
     expect(await paramEdits(mock)).toEqual([]);
     await app.mouse.up();
     await expect.poll(async () => (await paramEdits(mock)).length).toBe(2);
+    expect((await paramGestures(mock)).map(group => group.length)).toEqual([2]);
     const edits1 = Object.fromEntries(await paramEdits(mock));
     expect(Object.keys(edits1).sort()).toEqual(["decay", "sustain"]);
     expect(edits1.decay).toBeGreaterThan(500);
@@ -357,8 +365,10 @@ test.describe("the sampler editor", () => {
     await app.mouse.down();
     await app.mouse.move(pt.x + 30, pt.y, { steps: 6 });
     await expect.poll(() => liveValue(mock, "flt_release")).toBeGreaterThan(40);
+    expect(await paramGestures(mock)).toHaveLength(1);
     await app.mouse.up();
     await expect.poll(async () => (await paramEdits(mock)).length).toBe(3);
+    expect((await paramGestures(mock)).map(group => group.length)).toEqual([2, 1]);
     const [param, value] = (await paramEdits(mock))[2];
     expect(param).toBe("flt_release");
     expect(value).toBeGreaterThan(40);
@@ -388,6 +398,7 @@ test.describe("the sampler editor", () => {
     expect(await paramEdits(mock)).toEqual([]);
     await app.mouse.up();
     await expect.poll(async () => (await paramEdits(mock)).length).toBe(2);
+    expect((await paramGestures(mock)).map(group => group.length)).toEqual([2]);
     const sent = Object.fromEntries(await paramEdits(mock));
     expect(Object.keys(sent).sort()).toEqual(["cutoff", "res"]);
     expect(sent.cutoff).toBeGreaterThan(2000);
