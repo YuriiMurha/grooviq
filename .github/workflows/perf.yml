@@ -42,7 +42,15 @@ jobs:
             await app.getByRole("button",{name:"Mute Hat"}).press("Enter");
             const dialog=app.getByRole("dialog",{name:"Export WAV"});
             for(const mode of (revision==="export"?["song","pattern","empty"]:["song"])){
-              await mock.eval("m => {m.state.project.playMode='"+(mode==='pattern'?'pattern':'song')+"';"+(mode==='empty'?'m.state.project.arrangement.clips=[];':'')+"}");
+              await app.setViewportSize({width:1280,height:800});
+              if(mode!=="song"){
+                if(mode==="empty") await mock.eval("m => {m.state.project.arrangement.clips=[];}");
+                await app.getByRole("button",{name:/^Playback mode:/}).press("Enter");
+                await expect(app.getByRole("listbox",{name:"Playback mode"})).toBeFocused();
+                await app.keyboard.press(mode==="pattern"?"Home":"End");
+                await app.keyboard.press("Enter");
+              }
+              await expect(app.getByRole("button",{name:"Playback mode: "+(mode==="pattern"?"Pattern":"Song")})).toBeEnabled();
               for(const [width,height]of [[1280,800],[900,560],[640,400]]){
                 await app.setViewportSize({width,height});
                 await app.keyboard.press("ControlOrMeta+r");
@@ -72,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: export-before-and-after-r2
+          name: export-selected-mode
           path: pictures/1234/*.png
           retention-days: 14
           if-no-files-found: error
