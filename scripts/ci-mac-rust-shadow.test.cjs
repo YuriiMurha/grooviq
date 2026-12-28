@@ -110,6 +110,10 @@ function withRerun(f, carried = false, attempt = 2) {
   f.attempts[1] = earlier;
   if (!carried) earlierJob.conclusion = "cancelled";
   f.jobs[1] = { total_count: 1, jobs: [earlierJob] };
+  const afterFirst = seconds => new Date(Date.parse(earlier.updated_at) + seconds * 1000).toISOString();
+  for (let n = 2; n < attempt; n++) {
+    f.attempts[n] = { ...earlier, run_attempt: n, run_started_at: afterFirst(5 * n), updated_at: afterFirst(5 * n + 4) };
+  }
   Object.assign(f.run, { run_attempt: attempt, updated_at: at("12:22:00") });
   f.attempts[attempt] = { ...f.run, created_at: at("12:15:01"), run_started_at: at("12:15:00") };
   Object.assign(f.job, { id: 32, run_attempt: attempt });
@@ -588,8 +592,11 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   const prefix = windows ? "Windows Rust shadow: " : "Mac Rust shadow: ";
   const decision = result.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(decision, result.stderr);
+  const { receiptReads, receiptMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  assert.ok(Number.isInteger(receiptReads) && receiptReads >= 0);
+  assert.ok(Number.isInteger(receiptMs) && receiptMs >= 0);
   return {
-    status: result.status, decision: JSON.parse(decision.slice(prefix.length)),
+    status: result.status, decision: report, receiptReads,
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -599,6 +606,7 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   const result = runObserver(t);
   assert.equal(result.status, 0);
   assert.deepEqual(result.decision, receipt(2, 32, 1));
+  assert.equal(result.receiptReads, 15);
   assert.equal(result.output, "reuse=1\n");
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
@@ -658,12 +666,12 @@ test("CLI fails closed when summary or output cannot be written", t => {
   }
 });
 
-test("stops issuing API reads when the evidence budget is exhausted", () => {
+test("stops issuing API reads when the evidence budget is exhausted", async () => {
   let requests = 0;
   const read = limitEvidenceReads(path => { requests++; return path; });
-  for (let i = 0; i < 24; i++) assert.equal(read("actions/runs/12"), "actions/runs/12");
-  assert.throws(() => read("actions/runs/12"), /read limit/);
-  assert.equal(requests, 24);
+  for (let i = 0; i < 60; i++) await read("actions/runs/12");
+  await assert.rejects(Promise.all([read("first"), read("over budget")]), /read limit/);
+  assert.equal(requests, 61);
 });
 
 test("keeps the structured receipt and links its effective GitHub run attempt and job", async () => {
@@ -822,9 +830,102 @@ test("rejects old or unrelated attempts, even if an earlier job passed", async (
   }
 });
 
-test("rejects an otherwise successful attempt beyond the supported range", async () => {
+test("a fresh batch success supersedes a failed Mac execution without reading earlier attempts", async () => {
+  for (const attempt of [9, 30]) {
+    const f = fixture();
+    withRerun(f, false, attempt);
+    const failed = structuredClone(f.jobs[1].jobs[0]);
+    const previous = f.attempts[attempt - 1];
+    Object.assign(failed, { id: 33, run_attempt: attempt - 1, conclusion: "failure",
+      started_at: previous.run_started_at, completed_at: previous.updated_at });
+    failed.steps[6].conclusion = "failure";
+    f.jobs[attempt - 1] = { total_count: 1, jobs: [failed] };
+    const reads = [];
+    const get = path => { reads.push(path); return f.input.get(path); };
+    assert.deepEqual(await decideMacRustShadow({ ...f.input, get }), receipt(attempt, 32));
+    assert.equal(reads.length, 13);
+    assert.deepEqual(reads.filter(path => path.includes("/attempts/")), [
+      `actions/runs/12/attempts/${attempt}`, `actions/runs/12/attempts/${attempt}/jobs?per_page=30`,
+    ]);
+    f.job.steps[6].conclusion = "failure";
+    assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
+  }
+});
+
+test("a carry to attempt nine still needs an original success and every intervening run", async () => {
+  for (const [make, decide] of [[fixture, decideMacRustShadow], [windowsFixture, decideWindowsRustShadow]]) {
+    const f = make();
+    withRerun(f, true, 9);
+    assert.deepEqual(await decide(f.input), receipt(9, 32, 1));
+    f.attempts[6].check_suite_id++;
+    assert.equal((await decide(f.input)).decision, "would-run");
+    f.attempts[6].check_suite_id--;
+    f.jobs[1].jobs[0].conclusion = "failure";
+    assert.equal((await decide(f.input)).decision, "would-run");
+  }
+});
+
+test("a carried execution must not match two earlier attempts", async () => {
   const f = fixture();
-  withRerun(f, false, 5);
+  withRerun(f, true, 9);
+  f.attempts[6] = { ...f.attempts[1], run_attempt: 6 };
+  f.jobs[6] = { total_count: 1, jobs: [{ ...f.jobs[1].jobs[0], id: 33, run_attempt: 6 }] };
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
+});
+
+function prependMembers(f, count) {
+  const sha = n => n.toString(16).padStart(40, "0");
+  let landed = f.firstCommit, synthetic = f.firstSynthetic;
+  for (let n = 60; n > 60 - count; n--) {
+    const number = n - (60 - count);
+    const date = at(`12:29:0${number}`);
+    const head = sha(n), squash = sha(n + 100), prefix = sha(n + 200);
+    landed.parents = [{ sha: squash }];
+    synthetic.parents = [{ sha: prefix }];
+    landed = { ...f.firstCommit, sha: squash, parents: [{ sha: base }], tree: { sha: sha(n + 300) },
+      committer: { ...f.firstCommit.committer, date } };
+    synthetic = { ...f.firstSynthetic, sha: prefix, parents: [{ sha: base }], tree: { ...landed.tree },
+      message: `Train squash of #${n}` };
+    f.routes.set(`git/commits/${squash}`, landed);
+    f.routes.set(`git/commits/${prefix}`, synthetic);
+    f.routes.set(`pulls/${n}`, { ...f.firstPr, number: n, head: { ...f.firstPr.head, sha: head },
+      merged_at: date, merge_commit_sha: squash });
+    f.batchCommit.message = f.batchCommit.message.replace("Train-PR:", `Train-PR: ${n} ${head}\nTrain-PR:`);
+  }
+}
+
+test("eight landed members and a carry from attempt one to thirty fit the read budget", async () => {
+  const f = windowsFixture();
+  prependMembers(f, 6);
+  withRerun(f, true, 30);
+  // Resolve concurrent requests together, without measuring host speed.
+  let wave, rounds = 0, active = 0, peak = 0, reads = 0;
+  const get = async path => {
+    reads++;
+    peak = Math.max(peak, ++active);
+    wave ??= new Promise(resolve => setImmediate(() => {
+      rounds++;
+      wave = null;
+      resolve();
+    }));
+    await wave;
+    active--;
+    return f.input.get(path);
+  };
+  assert.deepEqual(await decideWindowsRustShadow({ ...f.input, get }), receipt(30, 32, 1));
+  assert.equal(reads, 61);
+  assert.ok(rounds <= 20, `receipt needed ${rounds} sequential rounds`);
+  assert.ok(peak <= 6, `receipt needed ${peak} concurrent reads`);
+  f.routes.get("pulls/55").merge_commit_sha = main;
+  assert.deepEqual(await decideWindowsRustShadow(f.input), wouldRun("landing-unproven"));
+});
+
+test("refuses a ninth member or a 31st batch attempt", async () => {
+  const large = fixture();
+  prependMembers(large, 7);
+  assert.deepEqual(await decideMacRustShadow(large.input), wouldRun("landing-unproven"));
+  const f = fixture();
+  withRerun(f, false, 31);
   assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("landing-attempt-unproven"));
 });
 
@@ -932,6 +1033,7 @@ test("Windows CLI observes a proven carried execution but never publishes a skip
   ]) {
     const result = runObserver(t, { env, network });
     assert.equal(result.status, 0);
+    assert.equal(result.receiptReads, 15);
     assert.deepEqual(result.decision, {
       ...receipt(2, 32, 1), guard, archive, eligible: network === "ok", appliedMode: "full",
     });
