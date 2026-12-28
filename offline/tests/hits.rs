@@ -260,13 +260,78 @@ fn quiet_attacks_remain_visible_at_high_sample_rates() {
     }
 }
 
+fn hiss() -> Vec<f32> {
+    let mut x = vec![0.0005f32; 6000];
+    for s in x.iter_mut().step_by(2) {
+        *s = -*s;
+    }
+    x
+}
+
+#[test]
+fn a_run_reaching_the_boundary_starts_at_its_own_first_sample() {
+    let mut x = hiss();
+    x[4760] = 0.006;
+    for i in [4790, 4794, 4798] {
+        x[i] = 0.006;
+    }
+    x[4800] = 0.5;
+    let found = detect_hits(&x, &x, RATE, 50).unwrap();
+    assert_eq!(found.starts().collect::<Vec<_>>(), [0, 4790]);
+}
+
+#[test]
+fn gaps_up_to_an_eighth_of_a_millisecond_join_a_run() {
+    for (s, expected) in [(4791, 4791), (4790, 4798)] {
+        let mut x = hiss();
+        x[s] = 0.006;
+        x[4798] = 0.006;
+        x[4800] = 0.5;
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(
+            found.starts().collect::<Vec<_>>(),
+            [0, expected],
+            "in window {s}"
+        );
+    }
+    for (s, expected) in [(4793, 4793), (4792, 4800)] {
+        let mut x = hiss();
+        x[s] = 0.006;
+        x[4800] = 0.5;
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(
+            found.starts().collect::<Vec<_>>(),
+            [0, expected],
+            "across {s}"
+        );
+    }
+}
+
+#[test]
+fn a_steady_high_note_does_not_swallow_the_hit_after_it() {
+    // Its edges are close enough to join one endless run. Only one window of it may count.
+    let mut x: Vec<f32> = (0..9600)
+        .map(|i| {
+            if i * 2 * 4186 / 48000 % 2 == 0 {
+                0.02
+            } else {
+                -0.02
+            }
+        })
+        .collect();
+    x[4800] += 0.5;
+    let found = detect_hits(&x, &x, RATE, 50).unwrap();
+    let starts: Vec<_> = found.starts().collect();
+    assert!(
+        starts.iter().any(|s| (4704..=4800).contains(s)),
+        "{starts:?}"
+    );
+}
+
 #[test]
 fn isolated_hiss_does_not_move_a_cut_into_the_previous_window() {
     for (spike, hit) in [(4760, 4800), (4798, 4820)] {
-        let mut x = vec![0.0005; 6000];
-        for s in x.iter_mut().step_by(2) {
-            *s = -*s;
-        }
+        let mut x = hiss();
         x[spike] = 0.008;
         x[hit] = 0.5;
         let found = detect_hits(&x, &x, RATE, 50).unwrap();
