@@ -13,8 +13,8 @@ import { HintBar } from "../hint/HintBar";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
 import { publishPlaybackStart } from "../ui/signals";
-import { CELL, EDGE, FLAG_FOCUS, FLAG_PLAYHEAD, GAP, STRIDE, type GridLayout } from "./gridModel";
-import type { GridRenderer } from "./palette";
+import { CELL, EDGE, FLAG_FOCUS, FLAG_SILENT, GAP, STRIDE, type GridLayout } from "./gridModel";
+import type { GridRenderer, Palette } from "./palette";
 import { StepGrid } from "./StepGrid";
 
 const PITCH = CELL + GAP;
@@ -29,7 +29,11 @@ const at = (row: number, step: number) => ({
 
 interface Draw {
   instances: Float32Array;
+  /** The array the renderer was given: the same one again means the cells were not rebuilt. */
+  source: Float32Array;
   layout: GridLayout;
+  playhead: number | null;
+  flash: number;
 }
 
 /** A renderer that only remembers what it was asked to draw. */
@@ -38,8 +42,8 @@ function recorder() {
   const renderers: (GridRenderer & { dispose: ReturnType<typeof vi.fn> })[] = [];
   const factory = vi.fn<(canvas: HTMLCanvasElement) => GridRenderer>(() => {
     const r = {
-      draw: (instances: Float32Array, layout: GridLayout) => {
-        draws.push({ instances: instances.slice(), layout });
+      draw: (source: Float32Array, layout: GridLayout, _palette: Palette, playhead: number | null, flash: number) => {
+        draws.push({ instances: source.slice(), source, layout, playhead, flash });
       },
       dispose: vi.fn(),
     };
@@ -82,7 +86,7 @@ function setup(
   const failingGl = vi.fn<(canvas: HTMLCanvasElement) => GridRenderer | null>(() => null);
   const latest = opts.latest ?? createRef<LiveFrame | null>();
   const errors: string[] = [];
-  const { unmount } = render(
+  const tree = (playMode: "pattern" | "song") => (
     <>
       <Session onError={(m) => errors.push(m)}>
         {(v) => (
@@ -92,15 +96,49 @@ function setup(
             bpm={v.bpm}
             latest={latest}
             sampleRate={48000}
+            playMode={playMode}
             createRenderer={opts.renderer === false ? undefined : opts.glFails ? failingGl : rec.factory}
             createFallbackRenderer={opts.renderer === false ? undefined : fallback.factory}
           />
         )}
       </Session>
       <HintBar />
-    </>,
+    </>
   );
-  return { rec, fallback, failingGl, latest, errors, unmount, engine: engine.current, startPlayback: publishPlaybackStart };
+  const { unmount, rerender } = render(tree("pattern"));
+  const setPlayMode = (mode: "pattern" | "song") => rerender(tree(mode));
+  return { rec, fallback, failingGl, latest, errors, unmount, setPlayMode, engine: engine.current, startPlayback: publishPlaybackStart };
+}
+
+/** The live stream's frame at a position; the output latency is in frames at 48 kHz. */
+const frame = (ticks: number, playing = true, latency = 0): LiveFrame => ({
+  peak: [0, 0],
+  playing,
+  tone: false,
+  frames: 0n,
+  faults: 0,
+  guardHits: 0,
+  outputLatencyFrames: latency,
+  positionTicks: BigInt(ticks),
+  appliedSeekId: 0n,
+});
+
+/** The grid at rest, with the live stream in the test's hands. */
+async function setupPlayback(view: ProjectView) {
+  const latest = createRef<LiveFrame | null>() as { current: LiveFrame | null };
+  const made = setup(view, { latest });
+  await grid();
+  nextFrame();
+  /** One animation frame with the live stream at `live`: how many draws it made. */
+  const drawsAt = (live: LiveFrame) => {
+    const starts = live.playing && !latest.current?.playing;
+    latest.current = live;
+    if (starts) made.startPlayback();
+    const before = made.rec.draws.length;
+    nextFrame();
+    return made.rec.draws.length - before;
+  };
+  return { ...made, drawsAt };
 }
 
 /** The grid once it is on screen and its effects (renderer, a 2D swap) have run: the first view
@@ -270,59 +308,92 @@ describe("StepGrid", () => {
     expect(region.textContent).toBe("Kick, step 6, off");
   });
 
-  it("redraws_only_when_the_playhead_step_changes", async () => {
-    const latest = createRef<LiveFrame | null>() as { current: LiveFrame | null };
-    const frame = (ticks: number, playing = true, latency = 0): LiveFrame => ({
-      peak: [0, 0],
-      playing,
-      tone: false,
-      frames: 0n,
-      faults: 0,
-      guardHits: 0,
-      outputLatencyFrames: latency,
-      positionTicks: BigInt(ticks),
-      appliedSeekId: 0n,
-    });
-    const { rec, startPlayback } = setup(project([KICK]), { latest });
-    await grid();
-    nextFrame();
+  it("draws_once_a_step_and_again_only_while_a_hit_fades", async () => {
+    // A hit on step 4 only.
+    const { rec, drawsAt } = await setupPlayback(project([KICK], { 1: [null, null, null, 0.8] }));
     const first = rec.draws.length;
     expect(first).toBeGreaterThan(0);
     nextFrame();
     nextFrame();
     expect(rec.draws.length).toBe(first); // nothing changed
 
-    latest.current = frame(240 + 10);
-    startPlayback();
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 1);
-    expect(flagsIn(rec.draws.at(-1)!, 0, 1) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
-    latest.current = frame(240 + 200); // same step
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 1);
+    expect(drawsAt(frame(240 + 10))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 1, flash: 0 });
+    expect(drawsAt(frame(240 + 200))).toBe(0); // the same step, with no hit
 
     // The output latency moves the column back to what is heard: 0.1 s at 120 BPM = 192 ticks.
-    latest.current = frame(480 + 10, true, 4800);
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 1);
-    latest.current = frame(480 + 200, true, 4800);
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 2);
-    expect(flagsIn(rec.draws.at(-1)!, 0, 2) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
+    expect(drawsAt(frame(480 + 10, true, 4800))).toBe(0);
+    expect(drawsAt(frame(480 + 200, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 2, flash: 0 });
+
+    // The hit flashes when it is heard, not when the engine renders it, and fades from there.
+    expect(drawsAt(frame(720 + 10, true, 4800))).toBe(0);
+    expect(drawsAt(frame(720 + 192, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)!.playhead).toBe(3);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+    expect(drawsAt(frame(720 + 192, true, 4800))).toBe(0); // the position stands still
+    expect(drawsAt(frame(720 + 192 + 24, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.753, 2);
+    expect(drawsAt(frame(720 + 192 + 230, true, 4800))).toBe(1);
+    expect(drawsAt(frame(720 + 192 + 239, true, 4800))).toBe(0); // too small to see
 
     // The pattern loops: step 16 of a 16-step pattern is step 0 again.
-    latest.current = frame(16 * 240 + 5);
-    nextFrame();
-    expect(flagsIn(rec.draws.at(-1)!, 0, 0) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
+    expect(drawsAt(frame(16 * 240 + 5))).toBe(1);
+    expect(rec.draws.at(-1)!.playhead).toBe(0);
+    // Stopped: one draw without the column, then rest.
+    expect(drawsAt(frame(0, false))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: null, flash: 0 });
+    expect(drawsAt(frame(0, false))).toBe(0);
+    // Playback never rebuilt the cells.
+    expect(new Set(rec.draws.slice(first - 1).map((d) => d.source)).size).toBe(1);
+  });
 
-    // Stopped: no column.
-    latest.current = frame(0, false);
-    nextFrame();
-    const stopped = rec.draws.at(-1)!;
-    for (let s = 0; s < 16; s++) expect(flagsIn(stopped, 0, s) & FLAG_PLAYHEAD).toBe(0);
-    const count = rec.draws.length;
-    nextFrame();
-    expect(rec.draws.length).toBe(count);
+  it("waits_for_the_start_of_playback_to_be_heard_before_a_hit_flashes", async () => {
+    // One step, so the pattern loops four times within the latency: half a second, 960 ticks.
+    const { rec, drawsAt } = await setupPlayback(project([KICK], { 1: [0.8] }, 1));
+    expect(drawsAt(frame(0, true, 24_000))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 0, flash: 0 });
+    for (const ticks of [240, 480, 720, 959]) expect(drawsAt(frame(ticks, true, 24_000)), `at ${ticks}`).toBe(0);
+    expect(drawsAt(frame(960, true, 24_000))).toBe(1);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+  });
+
+  it("flashes_a_swung_hit_when_it_sounds_in_every_loop", async () => {
+    // Fifteen steps: swing counts from the start of each loop, not of playback.
+    const view = project([KICK], { 1: [0.8, 0.8] }, 15);
+    view.pattern.swing = 0.5;
+    const { rec, drawsAt } = await setupPlayback(view);
+    for (const loop of [0, 3600]) {
+      expect(drawsAt(frame(loop)), "the first step is on time").toBe(1);
+      expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+      expect(drawsAt(frame(loop + 240))).toBe(1);
+      expect(rec.draws.at(-1)).toMatchObject({ playhead: 1, flash: 0 });
+      expect(drawsAt(frame(loop + 299)), "the second waits 60 ticks").toBe(0);
+      expect(drawsAt(frame(loop + 300))).toBe(1);
+      expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+    }
+  });
+
+  it("does_not_flash_a_silent_channel_or_in_song_mode", async () => {
+    const { rec, drawsAt, setPlayMode } = await setupPlayback(
+      project([{ ...KICK, mute: true }, SNARE], { 1: [null, 0.8, 0.8], 2: [null, null, 0.8] }),
+    );
+    // Only the muted channel has a hit here: one draw for the column.
+    expect(drawsAt(frame(240))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 1, flash: 0 });
+    expect(drawsAt(frame(260))).toBe(0);
+    // Both have one here: the column flashes, and the muted channel's steps are marked.
+    expect(drawsAt(frame(480))).toBe(1);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+    expect([0, 1].map((row) => flagsIn(rec.draws.at(-1)!, row, 2) & FLAG_SILENT)).toEqual([FLAG_SILENT, 0]);
+
+    setPlayMode("song");
+    expect(drawsAt(frame(480)), "the change shows at once").toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 2, flash: 0 });
+    expect(drawsAt(frame(500))).toBe(0);
+    setPlayMode("pattern");
+    expect(drawsAt(frame(480))).toBe(1);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
   });
 
   it("focus shows only while the grid has keyboard focus", async () => {

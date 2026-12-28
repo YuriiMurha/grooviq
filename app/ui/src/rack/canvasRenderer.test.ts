@@ -21,6 +21,7 @@ test.each(cases)("draws the second ink only with a nonzero offset ($offset)", ({
     setTransform() {},
     clearRect() {},
     beginPath() {},
+    rect() {},
     roundRect() {},
     save() {},
     clip() {},
@@ -34,13 +35,12 @@ test.each(cases)("draws the second ink only with a nonzero offset ($offset)", ({
     stepB: surface,
     stepLit: surface,
     focus: surface,
-    playhead: surface,
     offset,
     radius: 4,
     missing: [],
   };
 
-  createCanvasRenderer(canvas).draw(buildInstances(layout, [[1]], [0], null, null), layout, palette);
+  createCanvasRenderer(canvas).draw(buildInstances(layout, [[1]], [0], null), layout, palette, null, 0);
 
   const cellFills = ["rgba(0, 0, 0, 1)", "rgba(255, 0, 0, 1)"];
   expect(fills).toEqual(secondInk ? ["rgba(0, 255, 0, 1)", ...cellFills] : cellFills);

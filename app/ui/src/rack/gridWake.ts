@@ -1,23 +1,47 @@
-/** One pending frame for scene changes, with a continuous read only while the playhead is visible. */
+import { TICKS_PER_STEP, flashAt } from "./playheadColumn";
+
+/** The playhead as the grid reads it, every frame while the transport plays. */
+interface PlayheadSource {
+  /** What is heard now, in ticks from the pattern's start, or `null` while stopped. Negative until
+   * the start of playback is heard: the column waits on the first step. */
+  read: () => number | null;
+  /** How many ticks into this step its hits sound, or `null` when nothing in its column flashes. */
+  onset: (step: number) => number | null;
+  /** Whether the person asked for reduced motion. */
+  still: () => boolean;
+}
+
+/** One pending frame for scene changes, with a continuous read only while the playhead is visible.
+ * A frame draws when the scene changed, the playhead reached another step, or the flash of a hit
+ * under it moved. `changed` tells `draw` that the scene did, so the cells need rebuilding. */
 export function createGridWake(
-  readPlayhead: () => number | null,
-  draw: (playhead: number | null) => boolean,
+  playhead: PlayheadSource,
+  draw: (step: number | null, flash: number, changed: boolean) => boolean,
   requestFrame = requestAnimationFrame,
   cancelFrame = cancelAnimationFrame,
 ) {
   let pending: number | null = null;
-  let shown: number | null = null;
+  let shownStep: number | null = null;
+  let shownFlash = 0;
   let dirty = false;
   const schedule = () => {
     if (pending === null) pending = requestFrame(tick);
   };
   const tick = () => {
     pending = null;
-    const playhead = readPlayhead();
-    if (playhead !== null) schedule();
-    if ((dirty || playhead !== shown) && draw(playhead)) {
+    const position = playhead.read();
+    let step: number | null = null;
+    let flash = 0;
+    if (position !== null) {
+      schedule();
+      step = Math.max(0, Math.floor(position / TICKS_PER_STEP));
+      const since = position - step * TICKS_PER_STEP - (playhead.onset(step) ?? Infinity);
+      if (since >= 0) flash = flashAt(since / TICKS_PER_STEP, playhead.still());
+    }
+    if ((dirty || step !== shownStep || flash !== shownFlash) && draw(step, flash, dirty)) {
       dirty = false;
-      shown = playhead;
+      shownStep = step;
+      shownFlash = flash;
     }
   };
   return {

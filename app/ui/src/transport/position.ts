@@ -23,8 +23,8 @@ export function formatPosition(ticks: bigint, sig: Signature): string {
 }
 
 /** The tick the person hears now: the engine's position shifted earlier by the output latency
- * (the sound it just rendered is still on its way), never below 0. */
-export function displayTicks(
+ * (the sound it just rendered is still on its way). Negative until the start of playback is heard. */
+export function heardTicks(
   ticks: bigint,
   latencyFrames: number,
   bpm: number,
@@ -32,6 +32,16 @@ export function displayTicks(
 ): bigint {
   if (!(sampleRate > 0) || !(latencyFrames > 0)) return ticks;
   // ticks per second = bpm / 60 * 960 = 16 * bpm
-  const latencyTicks = BigInt(Math.round((latencyFrames / sampleRate) * 16 * bpm));
-  return ticks > latencyTicks ? ticks - latencyTicks : 0n;
+  return ticks - BigInt(Math.round((latencyFrames / sampleRate) * 16 * bpm));
+}
+
+/** `heardTicks` as a position to show: it stands at 0 until the start is heard. */
+export function displayTicks(
+  ticks: bigint,
+  latencyFrames: number,
+  bpm: number,
+  sampleRate: number,
+): bigint {
+  const heard = heardTicks(ticks, latencyFrames, bpm, sampleRate);
+  return heard > 0n ? heard : 0n;
 }

@@ -1,6 +1,6 @@
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
-import { IPC_LIMITS } from "../api/generated/contract";
+import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
@@ -24,6 +24,8 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
+  /** The step grid does not flash in Song mode. */
+  playMode: PlayMode | null;
   /** Shows a failure that is not a project edit (a preview, a file dialog). */
   onError?: (message: string) => void;
   /** Opens the piano roll on a channel (a click on a roll channel's preview). */
@@ -75,7 +77,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, sampleRate, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -170,6 +172,7 @@ export function ChannelRack({ latest, sampleRate, onError = () => {}, onOpenRoll
               bpm={view.bpm}
               latest={latest}
               sampleRate={sampleRate}
+              playMode={playMode}
               notes={notes}
               onOpenRoll={onOpenRoll}
               createRenderer={createRenderer}

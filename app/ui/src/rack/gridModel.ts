@@ -21,8 +21,9 @@ export interface GridLayout {
 /** The rack's cell size and gap; the channel rows use the same pitch, so rows and cells line up. */
 export const CELL = 28;
 export const GAP = 6;
-/** The canvas reaches this far past the grid on every side, so the focus and playhead rings and
- * the second-ink shadow of an edge cell are not cut off. The cell records stay in grid space. */
+/** The canvas reaches this far past the grid on every side, so the focus ring and the second-ink
+ * shadow of an edge cell and the playhead's band are not cut off. The cell records stay in grid
+ * space. */
 export const EDGE = 4;
 
 /** What the grid says in the hint bar away from a step. */
@@ -39,8 +40,8 @@ export const rollHint = (channel: string) => `${channel} has piano-roll notes. C
 export const STRIDE = 7;
 /** The cell has keyboard focus. */
 export const FLAG_FOCUS = 1;
-/** The cell is in the playhead's column. */
-export const FLAG_PLAYHEAD = 2;
+/** The cell's channel is not heard: a hit in it does not flash. */
+export const FLAG_SILENT = 2;
 /** The cell is in beats 2 or 4 of a bar (the other off-step colour). */
 export const FLAG_BEAT_B = 4;
 /** The record is a note bar of a roll row's preview: solid ink, no second-ink shadow. */
@@ -95,14 +96,16 @@ export function fillHeight(height: number, velocity: number): number {
 
 /** One record per cell, row by row (`STRIDE` floats each). `cells[row]` may be shorter than the
  * pattern: the rest is empty. `inks[row]` is the row's ink index (0..5). A row with records in
- * `roll` (a roll channel's preview, from `rollInstances`) shows those instead of its steps. */
+ * `roll` (a roll channel's preview, from `rollInstances`) shows those instead of its steps.
+ * `silent[row]` marks a channel that is not heard. The playhead is not in the records: it moves
+ * without rebuilding them. */
 export function buildInstances(
   layout: GridLayout,
   cells: (number | null)[][],
   inks: number[],
   focus: Cell | null,
-  playheadStep: number | null,
   roll: (Float32Array | null | undefined)[] = [],
+  silent: boolean[] = [],
 ): Float32Array {
   const { rows, steps, cell } = layout;
   const p = pitch(layout);
@@ -121,11 +124,11 @@ export function buildInstances(
     const ink = inks[r] ?? 0;
     const y = r * p;
     const focusStep = focus && focus.row === r ? focus.step : -1;
+    const rowFlags = silent[r] ? FLAG_SILENT : 0;
     for (let s = 0; s < steps; s++) {
       const v = row ? row[s] : null;
-      let flags = Math.floor(s / BEAT_STEPS) % 2 === 1 ? FLAG_BEAT_B : 0;
+      let flags = Math.floor(s / BEAT_STEPS) % 2 === 1 ? rowFlags | FLAG_BEAT_B : rowFlags;
       if (s === focusStep) flags |= FLAG_FOCUS;
-      if (s === playheadStep) flags |= FLAG_PLAYHEAD;
       out[o] = s * p;
       out[o + 1] = y;
       out[o + 2] = cell;
