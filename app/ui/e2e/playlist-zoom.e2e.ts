@@ -29,6 +29,33 @@ test.describe("Playlist state through workspace changes", () => {
   }
   test.use({ seed: { project: song, files: soundsFor(["Kick"]), audioLog: [] } });
 
+  test("a tall compact window keeps one full lane and Escape leaves an idle Playlist for the rack", async ({ app }) => {
+    await app.setViewportSize({ width: 960, height: 1050 });
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const notes = app.getByRole("group", { name: "Piano roll note grid" });
+    const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+    const track = playlist.locator(".playlist-scroll");
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    for (const target of [playlist.getByRole("group", { name: "Playlist seek ruler" }),
+      playlist.getByRole("group", { name: "Playlist loop ruler" }), canvas]) {
+      await app.keyboard.press("F7");
+      await expect(notes).toBeFocused();
+      await expect.poll(() => track.evaluate((el) => {
+        const bottom = el.closest(".playlist")!.getBoundingClientRect().bottom;
+        return Math.min(el.clientHeight, bottom - el.getBoundingClientRect().top);
+      })).toBeGreaterThanOrEqual(64);
+      await target.focus();
+      if (target === canvas) {
+        await app.keyboard.press("ArrowRight");
+        await app.keyboard.press("Escape");
+        await expect(notes).toBeVisible();
+      }
+      await app.keyboard.press("Escape");
+      await expect(notes).toHaveCount(0);
+      await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeFocused();
+    }
+  });
+
   test("folding for notes and switching to the mixer retain the Playlist camera and selection", async ({ app }) => {
     await app.setViewportSize({ width: 900, height: 560 });
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });

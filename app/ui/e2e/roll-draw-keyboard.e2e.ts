@@ -17,10 +17,10 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
   const humanize = tool(app, "Humanize");
   const before = await sessionNotes(mock);
 
-  // Reach the toolbar and grid in the same focus order as a keyboard-only user.
-  for (let tab = 0; tab < 100 && !(await humanize.evaluate((button) => button === document.activeElement)); tab++) {
-    await keys.press("Tab");
-  }
+  // F7 now focuses the grid. Going all the way around with Tab selects the
+  // other rack channel before reaching this toolbar again.
+  await expect(grid).toBeFocused();
+  await keys.press("Shift+Tab");
   await expect(humanize).toBeFocused();
   await keys.press("Tab");
   await expect(grid).toBeFocused();

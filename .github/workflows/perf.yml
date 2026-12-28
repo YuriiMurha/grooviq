@@ -8,14 +8,8 @@ jobs:
     if: github.ref == 'refs/heads/diagnostic/1246-workspace'
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
-        include:
-          - { browser: webkit, shard: 1, total: 3 }
-          - { browser: webkit, shard: 2, total: 3 }
-          - { browser: webkit, shard: 3, total: 3 }
-          - { browser: chromium, shard: 1, total: 2 }
-          - { browser: chromium, shard: 2, total: 2 }
+        browser: [chromium, webkit]
     runs-on: ubuntu-latest
     timeout-minutes: 22
     container:
@@ -33,19 +27,19 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --no-fund --no-audit
-      - name: Run every case in this shard
+      - name: Check all affected cases
         env:
           GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/browser-accounting/report.json
         run: |
           mkdir -p browser-accounting
-          npm run --silent e2e -- --list --project=webkit --project=chromium --reporter=json > browser-accounting/inventory.json
-          npm run e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.total }} --workers=2
+          npm run e2e -- --project=${{ matrix.browser }} --workers=2 drum-shaper-editor.e2e.ts m2-panels.e2e.ts m2-roll-tools.e2e.ts m3-audio-import.e2e.ts m3-automation-editor.e2e.ts m3-pattern-group.e2e.ts playlist-mixer-text.e2e.ts roll-draw-keyboard.e2e.ts roll-feel-overlay.e2e.ts roll-idle.e2e.ts roll-shortcut-layouts.e2e.ts theme-variants.e2e.ts compact-workspace.e2e.ts playlist-zoom.e2e.ts workspace-focus.e2e.ts playlist-seek.e2e.ts playlist-loop.e2e.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: workspace-${{ matrix.browser }}-${{ matrix.shard }}
+          name: workspace-${{ matrix.browser }}
           path: |
             app/ui/browser-accounting/report.json
             app/ui/e2e-results/**/error-context.md
+            app/ui/e2e-results/**/stamp-held.png
           retention-days: 7
           if-no-files-found: warn

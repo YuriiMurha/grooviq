@@ -24,7 +24,7 @@ import { clipAtDrawCell, drawCellRect, drawPlacement, moveDrawCell, startDrawCel
 import { PatternGesture, type GestureGuard, type GestureInput } from "./gesture";
 import { createPlaylistRenderer, readPlaylistPalette, type PlaylistRenderer, type PlaylistScene } from "./renderer";
 import type { PlaylistModel } from "./usePlaylist";
-import { extent, hitClip, projectClips, viewport, type RenderClip } from "./viewport";
+import { extent, hitClip, projectClips, TRACK_HEIGHT, viewport, type RenderClip } from "./viewport";
 import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, toggleSelection, togglesSelection, type ClipGroupInput, type GroupPreview } from "./groupGesture";
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
@@ -45,7 +45,7 @@ type Tool = "draw" | "select" | "slice";
 type DrawInput = "pointer" | "dismissed" | { cell: DrawCell; generation: number };
 type ClipTiming = Omit<GestureInput, "kind" | "clip" | "sourceTicks">;
 const SEEK_APPLICATION_TIMEOUT_MS = 1500;
-const DEFAULT_VIEW: PlaylistView = { width: 1, height: 1, scrollTick: 0, scrollTrack: 0, tickWidth: 0.05, rowHeight: 64 };
+const DEFAULT_VIEW: PlaylistView = { width: 1, height: 1, scrollTick: 0, scrollTrack: 0, tickWidth: 0.05, rowHeight: TRACK_HEIGHT };
 
 export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyAudioDrop }: Props) {
   const visible = useContext(PlaylistVisible);
@@ -530,7 +530,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   useLayoutEffect(() => {
     const offEnd = onPatternDragEnd(clearPatternDrop);
     const offTransition = registerGestureCancellation(endPatternDrag);
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") endPatternDrag(); };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || !activePatternDrag()) return;
+      event.preventDefault();
+      endPatternDrag();
+    };
     const blur = () => endPatternDrag();
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", blur);
@@ -628,13 +632,19 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     setDrawInput({ cell, generation: snapshot.generation });
     revealCell(cell);
   };
+  const escapePlaylist = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    if (active.current || marquee.current || loopActive.current || seekActive.current || seekPreview.current || dropPreview.current) {
+      event.preventDefault();
+      cancel();
+    } else if (event.currentTarget === canvas.current && drawCell) {
+      event.preventDefault();
+      setDrawInput("dismissed");
+    }
+  };
   const key = (event: KeyboardEvent<HTMLCanvasElement>) => {
     const pressed = event.key;
-    if (pressed === "Escape") {
-      event.preventDefault(); cancel();
-      if (tool === "draw" && drawInput !== "pointer") setDrawInput("dismissed");
-      return;
-    }
+    if (pressed === "Escape") return escapePlaylist(event);
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
     const remove = (pressed === "Delete" || pressed === "Backspace") && !event.shiftKey;
     const horizontal = pressed === "ArrowLeft" || pressed === "ArrowRight";
@@ -774,7 +784,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (seekActive.current?.pointerId === event.pointerId) cancel();
   };
   const seekKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
+    if (event.key === "Escape") return escapePlaylist(event);
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = keyboardSeek(event.key, rulerLive.position.current, quantum);
     if (target === null) return;
@@ -786,7 +796,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     }
   };
   const loopKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
+    if (event.key === "Escape") return escapePlaylist(event);
     if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     if (!["Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();

@@ -93,7 +93,9 @@ for (const mode of ["native", "fallback"] as const) {
       await held(app, slider);
       await expect(slider).toHaveClass(/\bdragging\b/);
       const top = await panel(app).evaluate((el) => el.getBoundingClientRect().top);
-      await app.setViewportSize({ width: 1440, height: 900 });
+      // A taller desktop leaves this short rack unchanged. A compact window
+      // moves the trigger and constrains the overlay to a new available area.
+      await app.setViewportSize({ width: 900, height: 560 });
       await settled(app);
       await expect.poll(() => panel(app).evaluate((el) => el.getBoundingClientRect().top)).not.toBe(top);
       await expect(slider).toHaveClass(/\bdragging\b/);

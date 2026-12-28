@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { contrastRatio } from "../src/theme/contrast";
 import { expect, test, workspaceReady } from "./fixture";
-import { settled, twoChannels } from "./rollHelpers";
+import { sessionNotes, settled, twoChannels } from "./rollHelpers";
 
 async function tabToGrid(page: Page, grid: Locator) {
   for (let step = 0; step < 100; step++) {
@@ -52,6 +52,30 @@ async function expectVisibleFocus(grid: Locator) {
 }
 
 test.use({ seed: { project: twoChannels([]) } });
+
+test.describe("opening Notes by key", () => {
+  test.use({ seed: { project: twoChannels([
+    { id: 1, channel: 1, tick: 0, key: 60, length: 240, velocity: 0.8 },
+    { id: 2, channel: 1, tick: 480, key: 60, length: 240, velocity: 0.8 },
+  ]) } });
+
+  test("F7 focuses without arming Delete on the first note", async ({ app, mock }) => {
+    const grid = app.getByRole("group", { name: "Piano roll note grid" });
+    await app.keyboard.press("F7");
+    await expect(grid).toBeFocused();
+    await settled(app);
+    await app.keyboard.press("Delete");
+    await app.keyboard.press("Escape");
+    await expect(grid).toHaveCount(0);
+    expect(await mock.calls("notes_edit")).toHaveLength(0);
+    await app.keyboard.press("F7");
+    await settled(app);
+    await app.keyboard.press("ControlOrMeta+KeyA");
+    await app.keyboard.press("Delete");
+    await expect.poll(() => sessionNotes(mock)).toEqual([]);
+    expect(await mock.calls("notes_edit")).toHaveLength(1);
+  });
+});
 
 for (const [width, height] of [[1280, 800], [900, 560]]) {
   test(`keyboard focus stays visible on all edges while resizing from ${width}×${height}`, async ({ app }, info) => {

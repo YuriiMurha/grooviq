@@ -426,7 +426,7 @@ test.describe("actual note-area minimum with both panes", () => {
     await minimumNoteArea(app);
   });
 
-  test("resizing during a held preview never drags the newly fitted rack boundary", async ({ app, mock }) => {
+  test("a held channel preview survives resizing and stops on release", async ({ app, mock }) => {
     await app.setViewportSize({ width: 1280, height: 800 });
     await bothPanes(app);
     const name = app.getByRole("button", { name: /^Bass Init/ });
@@ -465,7 +465,7 @@ test.describe("actual note-area minimum with both panes", () => {
     await velocity.click();
     await expect(roll.locator(".roll-lane")).toHaveCount(0);
     await minimumNoteArea(app);
-    expect(await noteHeight(app)).toBeGreaterThanOrEqual(before);
+    expect(await noteHeight(app)).toBeGreaterThan(before);
     await velocity.click();
     await expect(roll.locator(".roll-lane")).toHaveCount(1);
     await minimumNoteArea(app);
