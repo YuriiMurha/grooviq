@@ -269,7 +269,7 @@ export class ParamGestures {
         const active = this.active.get(param);
         if (!ok && active) active.origin = this.sink.stored(param);
         if (!ok && pending.heard && !active?.heard) this.sink.restore(param, this.sink.stored(param));
-        if (!active) this.showSettled(param);
+        if (!active?.heard) this.showSettled(param);
       }
     });
   }
