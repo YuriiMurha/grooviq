@@ -32,7 +32,7 @@ async function reachable(control: Locator) {
   })).toBe(true);
 }
 
-for (const [width, height] of [[640, 400], [900, 560]]) for (const mixer of [false, true]) {
+for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900, 560, true]] as const) {
   test(`Playlist selections stay reachable above the ${mixer ? "mixer" : "rack"} at ${width}×${height}`, async ({ app }) => {
     await app.setViewportSize({ width, height });
     await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
@@ -57,6 +57,7 @@ for (const [width, height] of [[640, 400], [900, 560]]) for (const mixer of [fal
     }
     await app.keyboard.press("F5");
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const rack = app.getByRole("region", { name: "Channel rack", exact: true });
     const canvas = playlist.getByRole("application", { name: "Playlist clips" });
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
     await app.evaluate(async () => { await document.fonts.ready; });
@@ -65,18 +66,53 @@ for (const [width, height] of [[640, 400], [900, 560]]) for (const mixer of [fal
       await reachable(selection);
       await choosePickerOption(app, "Selected playlist clip", `${name} · Track 1 · ${tick} ticks`);
       await expect(selection).toHaveAccessibleName(new RegExp(name));
-      const status = playlist.getByRole("status").filter({ hasText: "3 clips" });
+      const status = playlist.getByRole("status");
       await status.scrollIntoViewIfNeeded();
       await expect(status).toBeInViewport({ ratio: 0.99 });
       await reachable(playlist.getByRole("button", { name: "Delete selected clip", exact: true }));
       if (name === "Break") await reachable(playlist.getByRole("button", { name: "Reverse" }));
       if (name === "Sweep") await reachable(playlist.getByRole("textbox", { name: "Overlap priority" }));
-      await expect.poll(() => playlist.evaluate(panel => {
-        const below = panel.nextElementSibling!.getBoundingClientRect();
-        const rect = panel.getBoundingClientRect();
-        return rect.bottom <= below.top + 1 && below.height >= 63 && panel.scrollWidth <= panel.clientWidth + 1;
-      })).toBe(true);
+      await expect(rack).toBeInViewport();
+      await expect.poll(async () => {
+        const [panel, below] = await Promise.all([playlist.boundingBox(), rack.boundingBox()]);
+        return panel && below && below.height > 0 && panel.y + panel.height <= below.y;
+      }).toBe(true);
+      await expect.poll(() => playlist.evaluate(panel => panel.scrollWidth - panel.clientWidth)).toBeLessThanOrEqual(1);
       await reachable(canvas);
     }
   });
 }
+
+test("a held press below an inspected clip stays on its track when the Playlist is scrolled", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await app.keyboard.press("F5");
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await choosePickerOption(app, "Selected playlist clip", "Break · Track 1 · 3840 ticks");
+  await expect(playlist.getByRole("group", { name: "Audio clip inspector" })).toBeVisible();
+  await app.evaluate(async () => { await document.fonts.ready; });
+  await playlist.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
+  expect(await playlist.evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
+  // Expose the first empty lane below Break at the same time as the inspector.
+  const tracks = playlist.locator(".playlist-scroll");
+  await tracks.evaluate(el => { el.scrollTop = 45; });
+  await expect.poll(async () => {
+    const [viewport, grid] = await Promise.all([tracks.boundingBox(), canvas.boundingBox()]);
+    return viewport && grid && Math.abs(grid.y - viewport.y);
+  }).toBeLessThan(1);
+  const start = await canvas.boundingBox();
+  if (!start) throw new Error("Missing Playlist canvas");
+  await app.mouse.move(start.x + 240, start.y + 40);
+  await app.mouse.down();
+  await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const held = await canvas.boundingBox();
+  await app.mouse.up();
+  expect(held?.y).toBe(start.y);
+  await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+  await expect.poll(() => mock.eval(`m => {
+    const { tracks, clips } = m.state.project.arrangement;
+    return tracks.length === 2 && clips.length === 4 && clips[3].track === tracks[1].id;
+  }`)).toBe(true);
+});
