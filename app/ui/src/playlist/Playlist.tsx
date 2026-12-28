@@ -261,6 +261,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   }, [snapshot, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips]);
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
   const busy = state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
+  useLayoutEffect(() => {
+    if (snapshot) window.playlistCommitProbe?.(snapshot.revision, busy);
+  });
   useAudioDrop({
     canvas, snapshot, view, quantum, busy,
     showPreview: clip => {
