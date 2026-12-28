@@ -101,7 +101,7 @@ test.beforeEach(async ({ page }) => {
       disconnect: () => sockets.at(-1)?.close(),
       connections: () => sockets.length,
       observeToolbar: () => {
-        const label = document.querySelector(".position-value");
+        const label = document.querySelector(".position-value [hidden]");
         const bar = document.querySelector(".meter-bar");
         if (!label || !bar) throw new Error("Toolbar surfaces are missing");
         const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
@@ -275,6 +275,23 @@ test.describe("generated observations", () => {
     await app.evaluate(() => window.toolbarLive.send({ ticks: 14000, left: 1.2, latency: 14400 }));
     expect(await widths()).toEqual([0, 0]);
     await expect(bars.first()).toHaveClass(/clip/);
+  });
+
+  test("the visible timer follows the accessible position across a change of bar width", async ({ app }) => {
+    await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
+    const timer = position(app);
+    const show = async (ticks: number, value: string) => {
+      await app.evaluate(ticks => window.toolbarLive.send({ ticks }), ticks);
+      await expect(timer).toHaveAccessibleDescription(value);
+      return timer.screenshot({ scale: "css" });
+    };
+    const start = await show(0, "1.1.01");
+    expect((await show(240, "1.1.02")).equals(start)).toBe(false);
+    const nine = await show(8 * 3840, "9.1.01");
+    expect((await show(9 * 3840, "10.1.01")).equals(nine)).toBe(false);
+    await show(9999 * 3840, "10000.1.01");
+    expect(await timer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await show(0, "1.1.01")).equals(start)).toBe(true);
   });
 
   test("tempo and signature changes update a stopped position without another live packet", async ({ app }) => {
