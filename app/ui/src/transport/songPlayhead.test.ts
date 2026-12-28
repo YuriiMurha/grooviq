@@ -184,6 +184,45 @@ describe("shared Song reader", () => {
     expect(reader.read(packet, 120, 48000)?.tick).toBe(expected);
   });
 
+  it("ignores a torn seek receipt between matching packets", () => {
+    const reader = new SongReader();
+    reader.update(song, 0, 16);
+    reader.observe(frame(1200, 7n));
+    for (const packet of [frame(1300, 0n, 20), frame(1400, 7n, 20)]) {
+      reader.observe(packet);
+      expect(reader.read(packet, 120, 48000)?.tick).toBe(Number(packet.positionTicks) - 20);
+    }
+  });
+
+  it("drops the old seek floor and pending target when enabling a loop", () => {
+    const reader = new SongReader();
+    const loop = { startTick: 960, endTick: 1920 };
+    reader.update({ ...song, loopRegion: { ...loop, enabled: false } }, 0, 16);
+    reader.admittedSeek(1n, 2400);
+    reader.observe(frame(2400, 1n));
+    reader.admittedSeek(2n, 2600);
+    reader.update({ ...song, revision: 2, loopRegion: { ...loop, enabled: true } }, 0, 16);
+    const first = frame(965, 1n, 20);
+    reader.observe(first);
+    expect(reader.read(first, 120, 48000)).toEqual({ tick: 960, elapsed: -1 });
+    const applied = frame(1030, 2n, 20);
+    reader.observe(applied);
+    expect(reader.read(applied, 120, 48000)).toEqual({ tick: 1030, elapsed: -1 });
+  });
+
+  it("forgets previous wraps when only the loop end changes", () => {
+    const reader = new SongReader();
+    const loopRegion = { startTick: 960, endTick: 1920, enabled: true };
+    reader.update({ ...song, loopRegion }, 0, 16);
+    reader.observe(frame(1910));
+    reader.observe(frame(965));
+    expect(reader.read(frame(965, 0n, 20), 120, 48000)?.tick).toBe(1905);
+    reader.update({ ...song, revision: 2, loopRegion: { ...loopRegion, endTick: 2400 } }, 0, 16);
+    const packet = frame(970, 0n, 20);
+    reader.observe(packet);
+    expect(reader.read(packet, 120, 48000)).toEqual({ tick: 960, elapsed: -1 });
+  });
+
   it("distinguishes a delayed wrap from a backward seek into a step", () => {
     const reader = new SongReader();
     reader.update({ ...song, loopRegion: { enabled: true, startTick: 1000, endTick: 2000 } }, 0, 16);

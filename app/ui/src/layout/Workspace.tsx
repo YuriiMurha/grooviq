@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import type { PlayMode } from "../api/generated/contract";
+import type { PlayMode, ProjectKey, TimeSignature } from "../api/generated/contract";
 import { channelSelect } from "../api/notes";
 import { errorText, type ChannelView, type ProjectView } from "../api/project";
 import { DeviceWindows } from "../devices/DeviceWindows";
@@ -116,6 +116,8 @@ const sameChannel = compareFields<ChannelView>({
   choke: "value", sampler: sameParameters, synth: sameParameters,
 });
 
+const sameKey = compareFields<ProjectKey>({ root: "value", scale: "value" });
+
 const sameEditorView = compareFields<ProjectView>({
   name: "ignore", path: "ignore", dirty: "ignore", autosavedAt: "ignore",
   canUndo: "ignore", canRedo: "ignore", projectCanUndo: "ignore", projectCanRedo: "ignore",
@@ -123,8 +125,8 @@ const sameEditorView = compareFields<ProjectView>({
   pattern: compareFields<ProjectView["pattern"]>({
     id: "value", name: "value", swing: "value", steps: "value", cells: "ignore", // covered by notesRevision
   }),
-  timeSignature: (x, y) => x.beats === y.beats && x.unit === y.unit,
-  key: (x, y) => x?.root === y?.root && x?.scale === y?.scale,
+  timeSignature: compareFields<TimeSignature>({ beats: "value", unit: "value" }),
+  key: (x, y) => x !== null && y !== null && sameKey(x, y),
   channels: (x, y) => x.length === y.length && x.every((ch, index) => sameChannel(ch, y[index])),
 });
 
