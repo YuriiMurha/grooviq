@@ -19,6 +19,46 @@ async function openPlaylist(page: Page) {
   return { playlist, canvas };
 }
 
+for (const [beats, unit, steps, bars] of [
+  [4, 4, 16, 1], [4, 4, 24, 2], [4, 4, 64, 4],
+  [7, 8, 16, 2], [7, 8, 24, 2], [7, 8, 64, 5],
+]) test.describe(`Draw ${steps} steps in ${beats}/${unit}`, () => {
+  const song = project(["Kick"], { 1: [0, steps - 1] }, { timeSignature: { beats, unit } });
+  song.pattern.steps = steps;
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) } });
+
+  test("Enter and click fit the pattern, right drag sets the end, each with one Undo", async ({ app, mock }) => {
+    const { canvas } = await openPlaylist(app);
+    const bar = beats * 3840 / unit;
+    const checkAndUndo = async (lengthTicks: number) => {
+      await expect.poll(async () => (await arrangement(app)).clips).toMatchObject([
+        { startTick: bar / 4, content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks } },
+      ]);
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      await app.keyboard.press("ControlOrMeta+z");
+      await expect.poll(async () => await arrangement(app)).toMatchObject({ tracks: [], clips: [] });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    };
+    await canvas.focus();
+    await app.keyboard.press("ArrowRight");
+    await app.keyboard.press("Enter");
+    await checkAndUndo(bars * bar);
+
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error("No Playlist canvas");
+    const y = box.y + 38;
+    await app.mouse.click(box.x + 65, y);
+    await checkAndUndo(bars * bar);
+    // 192 pixels per bar. Begin off-grid so moving the start would be observable.
+    await app.mouse.move(box.x + 65, y);
+    await app.mouse.down();
+    await app.mouse.move(box.x + 48 + 288, y, { steps: 4 });
+    await app.mouse.up();
+    await checkAndUndo(3 * bar / 2);
+    expect(await mock.calls("arrangement_edit")).toHaveLength(3);
+  });
+});
+
 test("Draw places the first clip from the single grid stop and edits the cursor cell", async ({ app, mock }) => {
   const { playlist, canvas } = await openPlaylist(app);
   const cursor = playlist.locator(".playlist-draw-cursor");
@@ -256,6 +296,16 @@ test.describe("occupied Draw cells", () => {
       originalTempo: null, originalKey: null }],
     loopRegion: null,
   } }), files: soundsFor(["Kick"]) } });
+
+  test("a click in the gap that snaps onto an automation clip never layers a pattern over it", async ({ app, mock }) => {
+    const { playlist, canvas } = await openPlaylist(app);
+    // Audio ends at x=48, automation starts at x=96.
+    await canvas.click({ position: { x: 87, y: 38 } });
+    await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ }))
+      .toHaveAccessibleName("Selected playlist clip: Volume curve · Track 1 · 1920 ticks");
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+    expect((await arrangement(app)).total).toBe(2);
+  });
 
   test("selects audio and resizes unselected automation with the existing clip limits", async ({ app, mock }) => {
     const { playlist, canvas } = await openPlaylist(app);

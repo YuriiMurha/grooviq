@@ -55,13 +55,22 @@ export class PatternGesture {
       this.cut = tickOnGrid > input.clip.startTick && tickOnGrid < input.clip.startTick + input.clip.content.lengthTicks ? tickOnGrid : null;
       return;
     }
-    const delta = snapTick(tick - input.originTick, input.quantum, -MAX_SONG_TICKS);
     integer(trackIndex, "pointer track", 0, Number.MAX_SAFE_INTEGER);
+    if (input.kind === "place") {
+      const { clip } = input;
+      const end = snapTick(tick, input.quantum);
+      const lengthTicks = Math.min(MAX_SONG_TICKS - clip.startTick, Math.max(input.quantum, end - clip.startTick));
+      this.value = tick > input.originTick
+        ? { ...clip, content: { ...clip.content, lengthTicks } }
+        : clip;
+      return;
+    }
+    const delta = snapTick(tick - input.originTick, input.quantum, -MAX_SONG_TICKS);
     if (input.kind === "resizeStart" || input.kind === "resizeEnd") {
       this.value = resizePattern(input.clip, input.kind === "resizeStart" ? "start" : "end", delta, input.sourceTicks!);
       return;
     }
-    const last = input.kind === "place" ? Math.min(input.tracks.length, 255) : input.tracks.length - 1;
+    const last = input.tracks.length - 1;
     const row = Math.max(0, Math.min(last, input.clip.trackIndex + trackIndex - input.originTrack));
     this.value = { ...this.value, trackIndex: row, startTick: Math.max(0, Math.min(MAX_SONG_TICKS - input.clip.content.lengthTicks, input.clip.startTick + delta)) };
   }
