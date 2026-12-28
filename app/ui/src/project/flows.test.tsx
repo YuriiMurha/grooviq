@@ -667,7 +667,7 @@ describe("the position", () => {
       outputLatencyFrames: 960,
     };
     act(() => mocks.frame.current?.(frame));
-    await waitFor(() => expect(screen.getByLabelText("Position").textContent).toBe("9.3.02"));
+    await waitFor(() => expect(screen.getByRole("timer", { name: "Position 9.3.02" }).textContent).toBe("9.3.02"));
   });
 });
 

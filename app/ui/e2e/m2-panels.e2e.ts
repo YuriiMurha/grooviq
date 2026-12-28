@@ -676,7 +676,7 @@ test.describe("at a narrow window (900 px)", () => {
       }
     }
     for (const label of ["Position", "BPM"]) {
-      const el = app.getByLabel(label, { exact: true });
+      const el = label === "Position" ? app.getByRole("timer", { name: /^Position / }) : app.getByLabel(label, { exact: true });
       const h = await el.evaluate((e) => e.closest(".tempo, .position")?.getBoundingClientRect().height ?? 0);
       expect(h, `${label} block keeps its two lines`).toBeLessThanOrEqual(46);
     }
