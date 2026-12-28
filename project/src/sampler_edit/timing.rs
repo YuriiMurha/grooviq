@@ -104,9 +104,8 @@ pub fn resolve_timing<S>(
             .iter()
             .map(|&f| nearest(f, units, SCALE * u128::from(rate)))
             .collect();
-        if let Some(interval) = ticks.windows(2).position(|p| p[0] >= p[1]) {
-            return Err(TimingError::Collision { interval });
-        }
+        // A tick collision also produces a frame collision. Report its
+        // interval together with the other boundary errors in resolve().
         Some(ticks)
     } else {
         None
@@ -326,11 +325,20 @@ pub fn tighten(timing: &ResolvedTiming) -> Result<TightenResult, TimingError> {
             }
         })
         .collect();
+    // Pick the closest original flag before trying any moves. Equal distances
+    // are resolved by the lower source index, independent of traversal order.
+    let original = timing.ticks.as_ref().unwrap_or(&timing.frames);
+    let mut winners = std::collections::BTreeMap::new();
+    for (i, &target) in (1..).zip(&targets) {
+        let candidate = (original[i].abs_diff(target), i);
+        let best = winners.entry(target).or_insert(candidate);
+        *best = (*best).min(candidate);
+    }
     // A move can free a neighbour that was blocked earlier in the pass.
     // Every successful move reaches its fixed target and never moves again.
-    for _ in 0..targets.len() {
+    for _ in 0..winners.len() {
         let mut changed = false;
-        for (i, &target) in (1..).zip(&targets) {
+        for (&target, &(_, i)) in &winners {
             if next.ticks.as_ref().unwrap_or(&next.frames)[i] == target {
                 continue;
             }
