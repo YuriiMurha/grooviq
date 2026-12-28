@@ -43,7 +43,7 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
     if (refocus) trigger.current?.focus();
   };
   const choose = (fn: () => void) => {
-    close(false);
+    close(true);
     fn();
   };
 

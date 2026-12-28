@@ -223,6 +223,42 @@ test.describe("a typing note and a synth row's preview on one key", () => {
   });
 });
 
+test.describe("menu focus", () => {
+  test.use({ seed: kitSeed });
+
+  test("project actions return focus after a file prompt or a nested dialog", async ({ app, mock }) => {
+    const project = app.getByRole("button", { name: "QA beat" });
+    await project.press("Enter");
+    await app.getByRole("menuitem", { name: "Save", exact: true }).press("Enter");
+    await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
+    await expect(project).toBeFocused();
+    await project.click();
+    await app.getByRole("menuitem", { name: /Export/ }).click();
+    await expect(app.getByRole("dialog")).toBeVisible();
+    await app.keyboard.press("Escape");
+    await expect(project).toBeFocused();
+  });
+
+  test("the rack retains focus after adding a channel and backing out of removal", async ({ app }) => {
+    const add = app.getByRole("button", { name: "+ Add channel" });
+    await add.press("Enter");
+    await app.keyboard.press("ArrowDown");
+    await app.keyboard.press("Enter");
+    await expect(nameButton(app, "Init")).toBeVisible();
+    await expect(add).toBeFocused();
+    const kick = nameButton(app, "Kick");
+    await kick.click({ button: "right" });
+    await app.keyboard.press("Escape");
+    await expect(kick).toBeFocused();
+    const pan = app.getByRole("slider", { name: "Snare pan" });
+    await pan.click({ button: "right" });
+    await app.getByRole("menuitem", { name: /Remove/ }).click();
+    await expect(app.getByRole("dialog")).toBeVisible();
+    await app.keyboard.press("Escape");
+    await expect(pan).toBeFocused();
+  });
+});
+
 test.describe("synth channels", () => {
   test.use({ seed: kitSeed });
 
