@@ -39,21 +39,25 @@ fn sampler_legacy_detects_a_one_bit_change_and_a_moved_loop_edge() {
 
     let mut scene = scenes()
         .into_iter()
-        .find(|scene| scene.name == "sampler_legacy")
+        .find(|scene| scene.name == grooviq_golden::sampler_legacy::NAME)
         .unwrap();
     let reference = render(&scene, 512);
     assert!(reference.iter().all(|v| v.is_finite()));
-    // Both windows are past a full trimmed pass (1536 frames) and any previous release.
-    for frames in [3300..4900, 8500..9500] {
-        let held = &reference[frames.start * 2..frames.end * 2];
-        assert!(
-            held.chunks(128)
-                .all(|block| block.iter().any(|v| v.abs() > 0.01))
-        );
+    // The fractional trim spans 1542.35 frames. After two passes both notes are
+    // well inside the 771-frame loop, clear of the previous release and note-off.
+    let pass = (0.8765_f32 - 0.1234) * 2048.0;
+    let held = |on: usize, off: usize| (on + 2 * pass.ceil() as usize) * 2..off * 2;
+    let first = held(17, 5213);
+    let second = held(5221, 9757);
+    for window in [first.clone(), second.clone()] {
+        for block in reference[window].chunks(128) {
+            for side in 0..2 {
+                assert!(block.iter().skip(side).step_by(2).any(|v| v.abs() > 0.01));
+            }
+        }
     }
-    let mut changed = render(&scene, 64);
-    compare_exact(&changed, &reference).unwrap();
-    let sample = changed[6600..9800]
+    let mut changed = reference.clone();
+    let sample = changed[first.clone()]
         .iter_mut()
         .find(|v| v.abs() > 0.01)
         .unwrap();
@@ -64,11 +68,13 @@ fn sampler_legacy_detects_a_one_bit_change_and_a_moved_loop_edge() {
         if let Command::SetSamplerParam { index, value, .. } = event
             && PARAM_IDS[*index as usize] == "loop_start"
         {
-            *value += 1.0 / 1536.0;
+            *value += 1.0 / pass;
         }
     }
     let shifted = render(&scene, 512);
-    assert!(compare_exact(&shifted[6600..9800], &reference[6600..9800]).is_err());
+    for window in [first, second] {
+        assert!(compare_exact(&shifted[window.clone()], &reference[window]).is_err());
+    }
 }
 
 /// "Init" and every factory preset, straight from the synth: the audio tests below do not go

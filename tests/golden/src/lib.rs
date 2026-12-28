@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use grooviq_dsp::synth::preset;
-use grooviq_engine::{Command, EngineConfig, NoteId, render_offline};
+use grooviq_engine::{Command, EngineConfig, EngineState, NoteId, render_offline};
 
 pub mod devices;
 pub mod drums;
@@ -31,6 +31,7 @@ pub const TOLERANCE: f32 = 1e-4;
 pub struct Scene {
     pub name: &'static str,
     pub seconds: f32,
+    pub state: Option<fn() -> EngineState>,
     pub events: Vec<(u64, Command)>,
 }
 
@@ -38,6 +39,7 @@ pub struct Scene {
 pub fn scenes() -> Vec<Scene> {
     let tone = Scene {
         name: "tone_440",
+        state: None,
         seconds: 1.0,
         events: vec![(
             0,
@@ -69,6 +71,7 @@ pub fn scenes() -> Vec<Scene> {
     ]);
     let synth = Scene {
         name: "synth_808_glide",
+        state: None,
         seconds: 2.0,
         events,
     };
@@ -81,10 +84,10 @@ pub fn render(scene: &Scene, callback: usize) -> Vec<f32> {
         sample_rate: SAMPLE_RATE as f32,
     };
     let frames = (scene.seconds * SAMPLE_RATE as f32).round() as usize;
-    if scene.name == sampler_legacy::NAME {
+    if let Some(state) = scene.state {
         return grooviq_engine::render_offline_with(
             config,
-            sampler_legacy::state(),
+            state(),
             &scene.events,
             frames,
             callback,

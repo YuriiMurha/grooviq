@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub const NAME: &str = "sampler_legacy";
 const CHANNEL: ChannelId = ChannelId(1);
 
-pub(super) fn state() -> EngineState {
+fn state() -> EngineState {
     // Unequal partials on the two sides expose a reversed read or a displaced seam.
     let wave = |hz: f64| {
         (0..2048)
@@ -45,17 +45,20 @@ pub fn scene() -> Scene {
     };
     let note = |id, on, velocity| Command::ChannelNote {
         channel: CHANNEL,
-        key: 60,
+        key: 67,
         velocity,
         on,
         id: NoteId(id),
     };
     Scene {
         name: NAME,
+        state: Some(state),
         seconds: 0.25,
         events: vec![
-            param("start", 0.125),
-            param("end", 0.875),
+            // Keep the reverse reads fractional even at the natural rate.
+            param("pitch_track", 0.0),
+            param("start", 0.1234),
+            param("end", 0.8765),
             param("reverse", 1.0),
             param("loop", 1.0),
             param("loop_start", 0.5),
