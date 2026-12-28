@@ -17,6 +17,8 @@ export interface GestureSink {
   restore(id: string, value: number): void;
   /** Stores a value in the project; resolves to whether it was applied. */
   edit(id: string, value: number): Promise<boolean>;
+  /** Editors with multi-axis controls submit the whole drag as a single edit. */
+  editGroup?(values: { param: string; value: number }[]): Promise<boolean>;
   /** The values to show instead of the project's, by id, changed. */
   shown(moving: Readonly<Record<string, number>>): void;
 }
@@ -70,7 +72,7 @@ export class ParamGestures {
   /** Values shown instead of the project's: moving, or committed and on their way. */
   private moving: Record<string, number> = {};
   /** The latest edit on its way per id: its number and value. */
-  private pending = new Map<string, { seq: number; value: number }>();
+  private pending = new Map<string, { seq: number; value: number; heard: boolean }>();
   private nextToken = 1;
   private nextSeq = 1;
   private closed = false;
@@ -121,7 +123,18 @@ export class ParamGestures {
         if (st.dead) return;
         st.dead = true;
         this.groups.delete(st);
-        for (const m of st.members.values()) m.gesture.commit(m.last);
+        const changes = [];
+        for (const [param, { last }] of st.members) {
+          const member = this.active.get(param)!;
+          if (last === member.origin) {
+            this.end(param, true);
+          } else {
+            this.active.delete(param);
+            this.sink.dropLive(param);
+            changes.push({ param, value: last });
+          }
+        }
+        if (changes.length) this.store(changes, true);
       },
       cancel: () => this.killGroup(st),
     };
@@ -158,7 +171,7 @@ export class ParamGestures {
           this.showSettled(id);
           return;
         }
-        this.store(id, value, a.heard);
+        this.store([{ param: id, value }], a.heard);
       },
       cancel: () => {
         if (mine()) this.end(id, true);
@@ -171,7 +184,7 @@ export class ParamGestures {
     if (this.closed || this.suspended()) return;
     if (this.active.has(id)) this.end(id, true);
     if (value === this.shownValue(id)) return;
-    this.store(id, value, false);
+    this.store([{ param: id, value }], false);
   }
 
   /** Cancels every running gesture (a preset is loading, the window lost focus). */
@@ -232,18 +245,32 @@ export class ParamGestures {
     this.sink.shown(this.moving);
   }
 
-  private store(id: string, value: number, heard: boolean) {
+  private store(changes: { param: string; value: number }[], heard: boolean) {
     const seq = this.nextSeq++;
-    this.pending.set(id, { seq, value });
-    this.moving = { ...this.moving, [id]: value };
+    this.moving = { ...this.moving };
+    for (const { param, value } of changes) {
+      // A one-shot edit can supersede an outstanding preview. If both are
+      // refused, the latest reply still owns the restoration.
+      this.pending.set(param, { seq, value, heard: heard || !!this.pending.get(param)?.heard });
+      this.moving[param] = value;
+    }
     this.sink.shown(this.moving);
-    void this.sink.edit(id, value).then((ok) => {
+    const result = changes.length === 1
+      ? this.sink.edit(changes[0].param, changes[0].value)
+      : this.sink.editGroup?.(changes) ?? Promise.resolve(false);
+    void result.then((ok) => {
       if (this.abandoned) return;
-      // A refused edit leaves the engine on the live value: put the stored one back.
-      if (!ok && heard) this.sink.restore(id, this.sink.stored(id));
-      if (this.pending.get(id)?.seq !== seq) return;
-      this.pending.delete(id);
-      if (!this.active.has(id)) this.showSettled(id);
+      for (const { param } of changes) {
+        const pending = this.pending.get(param);
+        if (pending?.seq !== seq) continue;
+        this.pending.delete(param);
+        // A newer drag may have started on the optimistic value before this refusal.
+        // Keep its preview, but cancel back to the value the project actually accepted.
+        const active = this.active.get(param);
+        if (!ok && active) active.origin = this.sink.stored(param);
+        if (!ok && pending.heard && !active?.heard) this.sink.restore(param, this.sink.stored(param));
+        if (!active) this.showSettled(param);
+      }
     });
   }
 }
