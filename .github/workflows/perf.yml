@@ -10,9 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - stage: main
-            revision: d4926ab7895e0b1bcd2d73e49e89c36330a37a2f
-          - stage: inline
+          - stage: layers
             revision: 74ffe4f2e96e6668551e3e865f813c6a6cdc5e70
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -53,76 +51,57 @@ jobs:
 
           import {mkdirSync, writeFileSync} from "node:fs";
           import {settled, nextFrame} from "./rollHelpers";
-          const stage = process.env.STAGE!;
-          const destination = process.env.PROOF!;
-          mkdirSync(destination, {recursive:true});
-          for (const [width, height] of [[900,560],[1280,800]]) {
-           test("Presented frames around F7 at "+width, async ({app})=>{
-             const base = destination+"/"+stage+"-"+width;
-             await app.setViewportSize({width,height});
-             await app.evaluate(()=>document.fonts.ready.then(()=>true));
-             await app.getByRole("button",{name:/^Bass Sub Bass/}).focus();
-             await nextFrame(app);
-             const session=await app.context().newCDPSession(app);
-             const frames:{stamp:number; data:string}[]=[];
-             session.on('Page.screencastFrame', ({sessionId,data,metadata})=>{
-               void session.send('Page.screencastFrameAck',{sessionId}).catch(()=>undefined);
-               if(frames.length < 48)frames.push({stamp:metadata.timestamp!*1000,data});
-             });
-             await session.send('Page.startScreencast',{format:"png", everyNthFrame:1, maxWidth:width,maxHeight:height});
-             const observed=await app.evaluateHandle(()=>{
-               const grid=document.querySelector<HTMLCanvasElement>(".step-grid-canvas")!;
-               const events:unknown[]=[];
-               const stamp=()=>performance.timeOrigin+performance.now();
-               const rect=(el:Element|null)=>{if(!el)return null;const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
-               const note=()=>document.querySelector(".roll-wrap");
-               const sample=(name:string)=>events.push([name,stamp(),rect(grid),rect(note()),rect(document.querySelectorAll(".channel-name")[1]),grid.width,grid.height]);
-               sample("before");
-               window.addEventListener("keydown",ev=>{
-                 if(ev.key!=="F7")return;
-                 sample("F7");
-                 let frames=0;
-                 const next=()=>{ sample("rAF"); if(++frames<14)requestAnimationFrame(next); };
-                 requestAnimationFrame(next);
-               },{capture:true,once:true});
-               const proto=WebGL2RenderingContext.prototype;
-               const original=proto.drawArraysInstanced;
-               proto.drawArraysInstanced=function(...args){
-                 const result=original.apply(this,args);
-                 if(this.canvas===grid)events.push(["step draw",stamp(),args[3],grid.width,grid.height]);
-                 return result;
-               };
-               const clear=proto.clear;
-               proto.clear=function(mask){
-                 const value=clear.call(this,mask);
-                 if(this.canvas===grid)events.push(["step clear",stamp(),mask,grid.width,grid.height]);
-                 return value;
-               };
-               const resize=new MutationObserver(()=>events.push(["resize",stamp(),grid.width,grid.height]));
-               resize.observe(grid,{attributes:true,attributeFilter:["width","height"]});
-               return {events, sample,grid};
-             });
-             await nextFrame(app);
-             await app.keyboard.press("F7");
-             await expect(app.getByLabel("Piano roll notes",{exact:true})).toBeVisible();
-             await settled(app);
-             await observed.evaluate(o=>o.sample("settled"));
-             await app.screenshot({path:base+"-settled.png",scale:"css"});
-             for (let i=0;i<8;i++)await nextFrame(app);
-             await observed.evaluate(o=>o.sample("idle"));
-             await app.screenshot({path:base+"-idle.png",scale:"css"});
-             await session.send("Page.stopScreencast");
-             await session.detach();
-             const log=await observed.evaluate(o=>o.events);
-             const png=await observed.evaluate(o=>o.grid.toDataURL("image/png").split(",")[1]);
-             writeFileSync(base+"-canvas.png",Buffer.from(png,"base64"));
-             const stamps=frames.map((f,i)=>{
-               writeFileSync(base+"-frame-"+i+".png",Buffer.from(f.data,"base64"));
-               return f.stamp;
-             });
-             writeFileSync(base+".json",JSON.stringify({log,stamps}));
-             expect(frames.length).toBeGreaterThan(0);
-             await observed.dispose();
+
+          const variants={
+            control: "",
+            editor: ".inline-notes.panel-roll{isolation:isolate;contain:paint}",
+            grid: ".rack-grid {isolation:isolate;contain:paint}",
+            editorLayer: ".inline-notes.panel-roll{transform:translateZ(0)}",
+            gridLayer: ".rack-grid{transform:translateZ(0)}",
+            noFill: ".inline-notes.panel-roll{background:transparent}",
+            layerOrder: ".rack-grid{position:relative;z-index:1}",
+            canvas: ".step-grid-canvas{transform:translateZ(0)}",
+            noOverlay: ".inline-notes.panel-roll{visibility:hidden}",
+            clipped: ".rack-grid{position:relative; z-index:1; clip-path: polygon(0 0,100% 0,100% 230px,0 230px,0 478px,100% 478px,100% 100%,0 100%)}",
+          };
+          const dest=process.env.PROOF!;
+          mkdirSync(dest,{recursive:true});
+          for (const [mode, css] of Object.entries(variants)) {
+           test(mode, async({app})=>{
+            if(css)await app.addStyleTag({content:css});
+            await app.setViewportSize({width:1280,height:800});
+            await app.evaluate(()=>document.fonts.ready.then(()=>true));
+            await app.getByRole("button",{name:/^Bass Sub Bass/}).focus();
+            await nextFrame(app);
+            const target=await app.context().newCDPSession(app);
+            const frames:Buffer[]=[];
+            target.on("Page.screencastFrame", ev=>{
+              void target.send("Page.screencastFrameAck",{sessionId:ev.sessionId}).catch(()=>undefined);
+              if(frames.length<14)frames.push(Buffer.from(ev.data,"base64"));
+            });
+            await target.send("Page.startScreencast",{format:"png",everyNthFrame:1,maxWidth:1280,maxHeight:800});
+            await nextFrame(app);
+            await app.keyboard.press("F7");
+            await app.locator(".roll-wrap").waitFor({state:"attached"});
+            for(let i=0;i<8;i++)await nextFrame(app);
+            const details=await app.evaluate(()=>{
+              const box=(e:Element)=>{const r=e.getBoundingClientRect();return [e.className,r.x,r.y,r.width,r.height]};
+              return {hits:document.elementsFromPoint(748,146).map(box),
+                layers:Array.from(document.querySelectorAll(".rack-body,.rack-grid,.step-grid-canvas,.inline-notes,.roll-wrap,.roll-canvas")).map(box)};
+            });
+            console.log(mode,JSON.stringify(details));
+            await app.screenshot({path:dest+"/"+mode+"-idle.png",scale:"css"});
+            await target.send("Page.stopScreencast");
+            await target.detach();
+            if(mode==="control"){
+              await app.addStyleTag({content:".inline-notes.panel-roll{visibility:hidden}"});
+              await nextFrame(app);
+              await app.screenshot({path:dest+"/control-hidden.png",scale:"css"});
+              await app.addStyleTag({content:".inline-notes.panel-roll{visibility:visible}"});
+              await nextFrame(app);
+              await app.screenshot({path:dest+"/control-restored.png",scale:"css"});
+            }
+            frames.forEach((f,i)=>writeFileSync(dest+"/"+mode+"-frame-"+i+".png",f));
            });
           }
           END
