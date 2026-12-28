@@ -8,7 +8,7 @@ export const THEME_COLOR_TOKENS = [
   "--paper", "--well", "--rec", "--on-rec", "--hair",
   "--ink-1", "--ink-1b", "--ink-2", "--ink-2b", "--ink-3", "--ink-3b",
   "--ink-4", "--ink-4b", "--ink-5", "--ink-5b", "--ink-6", "--ink-6b",
-  "--step-a", "--step-b", "--step-lit", "--grid-focus", "--grid-playhead", "--knob-track", "--knob-gap",
+  "--step-a", "--step-b", "--step-lit", "--grid-focus", "--knob-track", "--knob-gap",
   "--roll-row", "--roll-row-black", "--roll-outside", "--roll-dim", "--roll-line", "--roll-beat", "--roll-bar",
   "--roll-select", "--roll-box", "--roll-playhead", "--roll-key-white", "--roll-key-black", "--roll-key-held", "--on-roll-key-held", "--roll-key-scale",
   "--dev-osc1", "--dev-osc2", "--dev-filter", "--dev-amp", "--dev-lfo", "--dev-mix", "--dev-voice", "--dev-card",

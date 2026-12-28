@@ -1,0 +1,128 @@
+// What the playhead's column costs: a hit draws only while its flash changes and uploads no cells,
+// and repainting just the columns it touches leaves the same pixels as repainting the whole grid.
+import type { Page } from "@playwright/test";
+import { expect, grid, project, soundsFor, test } from "./fixture";
+import { nextFrame } from "./rollHelpers";
+
+const beat = project(["Kick", "Bass", "Snare"], { 1: [4, 8], 3: [4, 12] });
+Object.assign(beat.channels[1], { kind: "synth", sample: null, preset: "Init" });
+beat.pattern.notes.push(
+  { id: 10, channel: 2, tick: 480, length: 960, key: 60, velocity: 1 },
+  { id: 11, channel: 2, tick: 2400, length: 720, key: 64, velocity: 1 },
+);
+// At 125 % the edges of most columns fall between device pixels.
+test.use({ seed: { project: beat, files: soundsFor(["Kick", "Snare"]) }, deviceScaleFactor: 1.25 });
+
+type ProbedWindow = Window & {
+  flashProbe: { draws: number; uploads: number };
+  __grooviqMock: { hold: (tick: number) => void; injectLive: (playing: boolean) => void };
+};
+
+const counts = (page: Page) => page.evaluate(() => ({ ...(window as unknown as ProbedWindow).flashProbe }));
+
+/** Moves the heard position through `ticks`. Returns the draws each one took over two frames. */
+const playThrough = (page: Page, ticks: number[]) => page.evaluate(async (ticks) => {
+  const { flashProbe, __grooviqMock: mock } = window as unknown as ProbedWindow;
+  const draws: number[] = [];
+  for (const tick of ticks) {
+    const before = flashProbe.draws;
+    mock.hold(tick);
+    mock.injectLive(true);
+    for (let frame = 0; frame < 2; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    draws.push(flashProbe.draws - before);
+  }
+  return draws;
+}, ticks);
+
+/** Repaints the whole grid. Returns the largest change that makes to a colour channel along rows of
+ * pixels through the steps and the gaps between them, where a leftover column would show. The rounded
+ * corners are left out: Chromium's 2D canvas smooths a curve a little differently under a clip. */
+const fullRepaintChanges = (page: Page) => grid(page).evaluate(async (canvas: HTMLCanvasElement) => {
+  const copy = document.createElement("canvas");
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("no 2D context");
+  const rows = [18, 36.5, 52, 70.5, 86].map((y) => Math.floor(y * canvas.height / canvas.clientHeight));
+  const read = () => {
+    context.fillRect(0, 0, copy.width, copy.height);
+    context.drawImage(canvas, 0, 0);
+    return rows.flatMap((y) => Array.from(context.getImageData(0, y, copy.width, 1).data));
+  };
+  const before = read();
+  // A cancelled press rebuilds the scene without changing it.
+  canvas.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
+  for (let frame = 0; frame < 2; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+  return read().reduce((most, value, i) => Math.max(most, Math.abs(value - before[i])), 0);
+});
+
+for (const backend of ["webgl2", "canvas2d"] as const) {
+  test.describe(backend, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript((useGL) => {
+        const probe = { draws: 0, uploads: 0 };
+        Object.assign(window, { flashProbe: probe });
+        const isGrid = (canvas: unknown) => canvas instanceof HTMLCanvasElement && canvas.matches(".step-grid-canvas");
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, options?: unknown) {
+          return kind === "webgl2" && !useGL && isGrid(this) ? null : get.call(this, kind, options);
+        } as typeof get;
+        const count = (prototype: object, method: string, key: keyof typeof probe) => {
+          const methods = prototype as Record<string, (...args: unknown[]) => unknown>;
+          const original = methods[method];
+          methods[method] = function (this: { canvas: unknown }, ...args) {
+            if (isGrid(this.canvas)) probe[key]++;
+            return original.apply(this, args);
+          };
+        };
+        count(WebGL2RenderingContext.prototype, "clear", "draws");
+        count(CanvasRenderingContext2D.prototype, "clearRect", "draws");
+        count(WebGL2RenderingContext.prototype, "bufferData", "uploads");
+        count(WebGL2RenderingContext.prototype, "bufferSubData", "uploads");
+      }, backend === "webgl2");
+    });
+
+    test("a hit draws while it flashes, then the column rests", async ({ app, mock }) => {
+      await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
+      await playThrough(app, [3 * 240]);
+      const { uploads } = await counts(app);
+      expect(uploads > 0, "the probe sees the renderer under test").toBe(backend === "webgl2");
+
+      expect(await playThrough(app, [960, 1000, 1080, 1170, 1180, 1199]), "step 5 has hits").toEqual([1, 1, 1, 1, 0, 0]);
+      expect(await playThrough(app, [1200, 1210, 1320, 1439]), "step 6 has none").toEqual([1, 0, 0, 0]);
+
+      // Reduced motion holds one level, also when it is switched on during a flash.
+      expect(await playThrough(app, [1920]), "step 9 has a hit").toEqual([1]);
+      const flashing = await counts(app);
+      await app.emulateMedia({ reducedMotion: "reduce" });
+      await playThrough(app, [1960, 2040, 2159]);
+      expect((await counts(app)).draws, "one draw for the new level").toBe(flashing.draws + 1);
+      expect(await playThrough(app, [2880, 2900, 3000, 3119]), "step 13 has a hit").toEqual([1, 0, 0, 0]);
+
+      // Stop during a flash.
+      await app.emulateMedia({ reducedMotion: "no-preference" });
+      await playThrough(app, [2900]);
+      const playing = await counts(app);
+      await mock.eval("(m) => { m.state.transport.playing = false; m.injectLive(false); }");
+      await app.evaluate(async () => {
+        for (let frame = 0; frame < 8; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+      expect(await counts(app), "Stop clears the column in one draw, and no cell was uploaded").toEqual({ draws: playing.draws + 1, uploads });
+    });
+
+    test("the playhead leaves no trace where it has been", async ({ app, mock }) => {
+      await grid(app).focus();
+      await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
+      await playThrough(app, [15 * 240]);
+      const steps = Array.from({ length: 16 }, (_, step) => step * 240);
+      expect(await playThrough(app, steps), "one draw a step").toEqual(steps.map(() => 1));
+      // Two levels allow for rounding.
+      expect(await fullRepaintChanges(app), "after sixteen steps").toBeLessThanOrEqual(2);
+      await playThrough(app, [2 * 240, 11 * 240, 4 * 240]);
+      expect(await fullRepaintChanges(app), "after jumping back and forth").toBeLessThanOrEqual(2);
+      await mock.eval("(m) => { m.state.transport.playing = false; m.injectLive(false); }");
+      await nextFrame(app);
+      expect(await fullRepaintChanges(app), "after Stop").toBeLessThanOrEqual(2);
+    });
+  });
+}

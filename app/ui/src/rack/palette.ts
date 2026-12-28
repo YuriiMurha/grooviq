@@ -16,8 +16,6 @@ export interface Palette {
   stepLit: Rgba;
   /** The keyboard focus ring. */
   focus: Rgba;
-  /** The playhead column's tint. */
-  playhead: Rgba;
   /** The misregistration of the second ink, in CSS pixels (`--reg-x`, `--reg-y`). */
   offset: [number, number];
   /** The corner radius in CSS pixels. */
@@ -28,13 +26,22 @@ export interface Palette {
 
 /** Draws the grid's cell records. One canvas has one renderer; `dispose` frees what it holds. */
 export interface GridRenderer {
-  draw(instances: Float32Array, layout: GridLayout, palette: Palette): void;
+  /** `playhead` is the step whose column is lit up (`null`: none) and `flash` how much white the
+   * lit steps in it take. A new layout or palette comes with a new `instances` array: the same
+   * array again means that only the playhead or its flash moved. */
+  draw(
+    instances: Float32Array,
+    layout: GridLayout,
+    palette: Palette,
+    playhead: number | null,
+    flash: number,
+  ): void;
   dispose(): void;
 }
 
 const INKS = [1, 2, 3, 4, 5, 6].map((n) => `--ink-${n}`);
 const INKS_B = INKS.map((t) => `${t}b`);
-const COLOURS = ["--step-a", "--step-b", "--step-lit", "--grid-focus", "--grid-playhead"] as const;
+const COLOURS = ["--step-a", "--step-b", "--step-lit", "--grid-focus"] as const;
 const OFFSETS = ["--reg-x", "--reg-y"] as const;
 const RADIUS_TOKEN = "--radius-step";
 
@@ -124,7 +131,7 @@ export function readPalette(root: Element): Palette {
   };
   const inks = INKS.map(colour);
   const inksB = INKS_B.map(colour);
-  const [stepA, stepB, stepLit, focus, playhead] = COLOURS.map(colour);
+  const [stepA, stepB, stepLit, focus] = COLOURS.map(colour);
   const [regX, regY] = OFFSETS.map((token) => {
     const px = parsePx(style.getPropertyValue(token));
     if (px !== null) return px;
@@ -133,5 +140,5 @@ export function readPalette(root: Element): Palette {
   });
   const radius = parseRadius(style.getPropertyValue(RADIUS_TOKEN));
   if (radius === null) missing.push(RADIUS_TOKEN);
-  return { inks, inksB, stepA, stepB, stepLit, focus, playhead, offset: [regX, regY], radius: radius ?? 4, missing };
+  return { inks, inksB, stepA, stepB, stepLit, focus, offset: [regX, regY], radius: radius ?? 4, missing };
 }

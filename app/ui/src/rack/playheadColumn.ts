@@ -1,0 +1,61 @@
+import { EDGE, type GridLayout } from "./gridModel";
+
+// How the playhead's column looks: a light band behind it, its empty steps lighter, and a flash
+// on each hit. It is all white mixed in, so no theme colour can clash with it. Both renderers
+// take their numbers from here.
+
+/** The band: white at this opacity. */
+export const BAND_ALPHA = 0.1;
+/** How much white an empty step takes, and a roll row's well inside the band. */
+export const EMPTY_LIGHT = 0.2;
+/** The unfilled top of a lit step takes this much of the flash. */
+export const TOP_SHARE = 0.5;
+/** The band reaches this far past the cells on each side, and `EDGE` above and below them. */
+const BAND_SIDE = 3;
+
+// The band of a step's column, in the cell records' space.
+export const bandLeft = (layout: GridLayout, step: number) => step * (layout.cell + layout.gap) - BAND_SIDE;
+export const bandWidth = (layout: GridLayout) => layout.cell + 2 * BAND_SIDE;
+export const bandHeight = (layout: GridLayout) => layout.rows * (layout.cell + layout.gap) - layout.gap + 2 * EDGE;
+/** Its corners run parallel to the cells' corners; square cells have a square band. */
+export const bandRadius = (cellRadius: number) => (cellRadius === 0 ? 0 : cellRadius + BAND_SIDE);
+
+/** How much white a lit step takes, `progress` (0..1) of the way through its step: almost all on
+ * the hit, settling before the next step. It moves in steps of 1/255, the least a pixel can show,
+ * so an unchanged value needs no new frame. `still` (reduced motion) holds one level. */
+export function flashAt(progress: number, still: boolean): number {
+  return still ? 0.6 : Math.round((0.45 + 0.5 * Math.exp(-5 * progress)) * 255) / 255;
+}
+
+/** Whether a column has a lit step to flash. The notes of a roll row (one with records in `roll`)
+ * do not flash. */
+export function columnHasHit(cells: (number | null)[][], roll: (Float32Array | null)[], step: number): boolean {
+  for (let row = 0; row < cells.length; row++) {
+    if (!roll[row] && cells[row][step] != null) return true;
+  }
+  return false;
+}
+
+/** Tells a renderer what a draw has to repaint, in whole device pixels from the canvas's left
+ * edge: everything for new cells or a resized (so cleared) canvas, else only the columns the
+ * playhead left and entered. The rings and shadows of the cells beside a band end where it starts.
+ * The span returned is reused, so that a frame allocates nothing. */
+export function createRepaint(canvas: { readonly width: number; readonly height: number }) {
+  const span = { from: 0, to: 0 };
+  let cells: Float32Array | null = null;
+  let column: number | null = null;
+  let width = 0;
+  let height = 0;
+  return (instances: Float32Array, layout: GridLayout, playhead: number | null): Readonly<typeof span> => {
+    const first = Math.min(column ?? Infinity, playhead ?? Infinity);
+    const last = Math.max(column ?? -1, playhead ?? -1);
+    const whole = instances !== cells || canvas.width !== width || canvas.height !== height || last < 0;
+    cells = instances;
+    column = playhead;
+    width = canvas.width;
+    height = canvas.height;
+    span.from = whole ? 0 : Math.floor((bandLeft(layout, first) + EDGE) * layout.dpr);
+    span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout) + EDGE) * layout.dpr));
+    return span;
+  };
+}

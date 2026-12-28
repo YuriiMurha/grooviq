@@ -37,10 +37,11 @@ import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange
 import { createCanvasRenderer } from "./canvasRenderer";
 import { createGlRenderer } from "./glRenderer";
 import { createGridWake } from "./gridWake";
+import { columnHasHit } from "./playheadColumn";
 import { rollInstances } from "./rollPreview";
 
 /** A step is a sixteenth: 240 ticks. */
-const TICKS_PER_STEP = 240n;
+const TICKS_PER_STEP = 240;
 /** Pixels a press must move before it counts as a velocity drag. */
 const DRAG_START_PX = 3;
 /** What Alt+Up and Alt+Down change the velocity by. */
@@ -247,31 +248,41 @@ export function StepGrid({
   }, [use2d, markDirty]);
 
   useEffect(() => {
-    const readPlayhead = () => {
-      const frame = latest.current;
-      const s = scene.current;
-      if (!frame?.playing || !s || s.layout.steps <= 0) return null;
-      const ticks = displayTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate);
-      return Number((ticks / TICKS_PER_STEP) % BigInt(s.layout.steps));
+    // Read every frame, so a change of the setting shows at once. (jsdom has no matchMedia.)
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const playhead = {
+      read: () => {
+        const frame = latest.current;
+        const s = scene.current;
+        if (!frame?.playing || !s || s.layout.steps <= 0) return null;
+        const ticks = displayTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate);
+        return (Number(ticks) / TICKS_PER_STEP) % s.layout.steps;
+      },
+      hit: (step: number) => !!scene.current && columnHasHit(scene.current.cells, scene.current.roll, step),
+      still: () => motion?.matches ?? false,
     };
-    const draw = (playhead: number | null) => {
+    let instances: Float32Array = new Float32Array(0);
+    const draw = (step: number | null, flash: number, changed: boolean) => {
       const s = scene.current;
       const r = renderer.current;
       const p = palette.current;
       if (!s || !r || !p) return false;
-      const o = override.current;
-      const shownCells = o
-        ? s.cells.map((row, i) => {
-            if (i !== o.row) return row;
-            const copy = row.slice();
-            copy[o.step] = o.velocity;
-            return copy;
-          })
-        : s.cells;
-      r.draw(buildInstances(s.layout, shownCells, s.inks, s.focus, playhead, s.roll), s.layout, p);
+      if (changed) {
+        const o = override.current;
+        const shownCells = o
+          ? s.cells.map((row, i) => {
+              if (i !== o.row) return row;
+              const copy = row.slice();
+              copy[o.step] = o.velocity;
+              return copy;
+            })
+          : s.cells;
+        instances = buildInstances(s.layout, shownCells, s.inks, s.focus, s.roll);
+      }
+      r.draw(instances, s.layout, p, step, flash);
       return true;
     };
-    const scheduler = createGridWake(readPlayhead, draw);
+    const scheduler = createGridWake(playhead, draw);
     wake.current = scheduler;
     const unsubscribe = subscribePlaybackStart(scheduler.startPlayback);
     scheduler.markDirty();

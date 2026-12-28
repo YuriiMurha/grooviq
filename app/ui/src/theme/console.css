@@ -44,7 +44,6 @@
   --step-a: #2e3c36; /* midpoint of the rubber step cap */
   --step-b: #283530;
   --step-lit: #33423c;
-  --grid-playhead: var(--rec);
   --knob-track: #404a46; /* the ivory track at 13% on raised enamel */
   --reg-x: 0px;
   --reg-y: 0px;

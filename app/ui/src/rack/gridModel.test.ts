@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   FLAG_BEAT_B,
   FLAG_FOCUS,
-  FLAG_PLAYHEAD,
   STRIDE,
   backingScale,
   buildInstances,
@@ -75,7 +74,7 @@ describe("buildInstances", () => {
       [1, null, 0.5, null],
       [null, 0.25], // shorter than the pattern: the rest is empty
     ];
-    const data = buildInstances(LAYOUT, cells, [0, 4], null, null);
+    const data = buildInstances(LAYOUT, cells, [0, 4], null);
     expect(data.length).toBe(2 * 4 * STRIDE);
 
     expect(record(data, 0)).toEqual({ x: 0, y: 0, w: 20, h: 20, ink: 0, velocity: 1, flags: 0 });
@@ -92,26 +91,23 @@ describe("buildInstances", () => {
     expect(fillHeight(20, 2)).toBe(20);
   });
 
-  it("the_playhead_and_focus_flags_mark_their_cells", () => {
+  it("the_focus_and_beat_flags_mark_their_cells", () => {
     const cells = [
       [null, null, null, null],
       [null, null, null, null],
     ];
     const layout = { ...LAYOUT, steps: 8 };
-    const data = buildInstances(layout, cells, [0, 1], { row: 1, step: 2 }, 2);
+    const data = buildInstances(layout, cells, [0, 1], { row: 1, step: 2 });
     const flags = (row: number, step: number) => record(data, row * 8 + step).flags;
     expect(flags(1, 2) & FLAG_FOCUS).toBe(FLAG_FOCUS);
     expect(flags(0, 2) & FLAG_FOCUS).toBe(0);
-    expect(flags(0, 2) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
-    expect(flags(1, 2) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
-    expect(flags(0, 3) & FLAG_PLAYHEAD).toBe(0);
     // Beats 2 and 4 of a bar (steps 4..7) take the other off-step colour.
     expect(flags(0, 3) & FLAG_BEAT_B).toBe(0);
     expect(flags(0, 4) & FLAG_BEAT_B).toBe(FLAG_BEAT_B);
     expect(flags(1, 7) & FLAG_BEAT_B).toBe(FLAG_BEAT_B);
-    // Without either, nothing is marked.
-    const plain = buildInstances(layout, cells, [0, 1], null, null);
-    for (let i = 0; i < 16; i++) expect(record(plain, i).flags & (FLAG_FOCUS | FLAG_PLAYHEAD)).toBe(0);
+    // Without focus, no cell is marked.
+    const plain = buildInstances(layout, cells, [0, 1], null);
+    for (let i = 0; i < 16; i++) expect(record(plain, i).flags & FLAG_FOCUS).toBe(0);
   });
 
   it("the_largest_grid_reads_each_cell_once", () => {
@@ -132,7 +128,7 @@ describe("buildInstances", () => {
         return Reflect.get(target, key, receiver);
       },
     }));
-    const data = buildInstances(layout, observed, inks, { row: 3, step: 3 }, 7);
+    const data = buildInstances(layout, observed, inks, { row: 3, step: 3 });
     const mismatches: string[] = [];
     const cellCount = layout.rows * layout.steps;
     const expectedLength = cellCount * STRIDE;
@@ -157,8 +153,7 @@ describe("buildInstances", () => {
           x: step * 34, y: row * 34, w: 28, h: 28, ink: row % 6,
           velocity: (row + step) % 3 === 0 ? Math.fround(0.8) : -1,
           flags: (Math.floor(step / 4) % 2 === 1 ? FLAG_BEAT_B : 0)
-            | (row === 3 && step === 3 ? FLAG_FOCUS : 0)
-            | (step === 7 ? FLAG_PLAYHEAD : 0),
+            | (row === 3 && step === 3 ? FLAG_FOCUS : 0),
         };
         for (const field of fields) {
           if (!Object.is(actual[field], expected[field]) && mismatches.length < mismatchLimit) {
@@ -208,7 +203,7 @@ describe("roll rows", () => {
     const layout: GridLayout = { rows: 3, steps: 4, cell: 28, gap: 6, dpr: 1 };
     const note = { id: 1, channel: 7, tick: 240, length: 480, velocity: 1, key: 62, slide: false };
     const preview = rollInstances(layout, 1, [note], 7, 2, false);
-    const out = buildInstances(layout, [[0.5], [1, 1, 1, 1], []], [0, 2, 3], null, null, [null, preview]);
+    const out = buildInstances(layout, [[0.5], [1, 1, 1, 1], []], [0, 2, 3], null, [null, preview]);
     // Rows 0 and 2 keep a record per step; row 1 is its well and one bar, and none of its steps.
     expect(out.length).toBe((4 + 2 + 4) * STRIDE);
     expect(Array.from(out.subarray(4 * STRIDE, 6 * STRIDE))).toEqual(Array.from(preview));

@@ -37,7 +37,7 @@ describe("palette", () => {
         "--ink-1b": "rgb(47, 123, 216)",
         "--ink-6": "#9d7ad2",
         "--step-a": "#1a1e40",
-        "--grid-playhead": "rgba(255, 72, 176, 0.5)",
+        "--grid-focus": "rgba(255, 72, 176, 0.5)",
         "--reg-x": " 2px",
         "--reg-y": "3px",
       }),
@@ -48,7 +48,7 @@ describe("palette", () => {
     expect(palette.inks[5]).toEqual(parseColor("#9d7ad2"));
     expect(palette.inksB[0]).toEqual([47 / 255, 123 / 255, 216 / 255, 1]);
     expect(palette.stepA).toEqual(parseColor("#1a1e40"));
-    expect(palette.playhead).toEqual([1, 72 / 255, 176 / 255, 0.5]);
+    expect(palette.focus).toEqual([1, 72 / 255, 176 / 255, 0.5]);
     expect(palette.offset).toEqual([2, 3]);
   });
 

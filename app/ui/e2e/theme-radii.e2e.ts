@@ -75,7 +75,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       }, backend === "webgl2");
     });
 
-    test("rack fill, preview, focus and played outlines follow the live radius", async ({ app, mock }, info) => {
+    test("rack fill, preview, focus ring and playhead band follow the live radius", async ({ app, mock }, info) => {
       const rack = grid(app);
       await rack.focus();
       const element = await rack.elementHandle();
@@ -115,15 +115,19 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       expect.soft(colourDistance(shadowCorner, await token(app, "--ink-1b")), "offset second ink reaches its corner").toBeLessThan(8);
       await offset.evaluate((style) => { style.parentNode?.removeChild(style); });
 
-      const played = [{ x, y: y - 16 }, { x: x - 17, y: y - 17 }];
+      // The playhead's band behind step 2: its top edge, its corner, and the same edge off the column.
+      const band = [{ x, y: 0 }, { x: x - 17, y: 0 }, { x: x + 68, y: 0 }];
+      const bandCorner = async () => {
+        const [edge, corner, clear] = await pixelsAt(app, rack, band);
+        return { painted: colourDistance(edge, clear), cut: colourDistance(edge, corner) };
+      };
       await mock.eval("(m) => { m.hold(250); m.state.transport.playing = true; }");
-      const playhead = await token(app, "--grid-playhead");
-      const playedPixels = () => pixelsAt(app, rack, played);
-      await expect.poll(async () => colourDistance((await playedPixels())[0], playhead)).toBeLessThan(8);
-      expect.soft(colourDistance((await playedPixels())[1], playhead), "Industrial played ring reaches its corner").toBeLessThan(8);
+      await expect.poll(async () => (await bandCorner()).painted, { message: "the playhead's band is painted" }).toBeGreaterThan(20);
+      expect.soft((await bandCorner()).cut, "Industrial playhead band reaches its corner").toBeLessThan(8);
+      await setTheme(app, "riso");
+      await expect.poll(async () => (await bandCorner()).cut, { message: "Riso playhead band corner is rounded" }).toBeGreaterThan(20);
       await mock.eval("(m) => { m.state.transport.playing = false; }");
 
-      await setTheme(app, "riso");
       await expect.poll(pixels).toEqual(before);
       expect(await rack.evaluate((node, original) => node === original, element)).toBe(true);
       expect(await contextCalls(rack)).toEqual(contexts);

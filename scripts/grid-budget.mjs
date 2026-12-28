@@ -12,10 +12,10 @@ const layout = { rows: 256, steps: 256, cell: 28, gap: 6, dpr: 2 };
 const cells = Array.from({ length: 256 }, (_, r) =>
   Array.from({ length: 256 }, (_, s) => (r + s) % 3 === 0 ? 0.8 : null));
 const inks = Array.from({ length: 256 }, (_, r) => r % 6);
-buildInstances(layout, cells, inks, { row: 3, step: 3 }, 7);
+buildInstances(layout, cells, inks, { row: 3, step: 3 });
 const wallStart = performance.now();
 const cpuStart = process.cpuUsage();
-const data = buildInstances(layout, cells, inks, { row: 3, step: 3 }, 7);
+const data = buildInstances(layout, cells, inks, { row: 3, step: 3 });
 const used = process.cpuUsage(cpuStart);
 const wallMs = performance.now() - wallStart;
 const cpuMs = (used.user + used.system) / 1000;

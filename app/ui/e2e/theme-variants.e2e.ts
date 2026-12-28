@@ -1,6 +1,6 @@
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
-import { boxSelect, canvas, lane, local, openRoll, stats, twoChannels } from "./rollHelpers";
+import { boxSelect, canvas, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
 import { parseColor } from "../src/rack/palette";
 import { contrastRatio, oklabDeltaE } from "../src/theme/contrast";
 import { REQUIRED_THEME_TOKENS, THEME_COLOR_TOKENS, themeTokenProblems } from "../src/theme/contract";
@@ -25,6 +25,15 @@ type Renderer = "webgl2" | "canvas2d";
 type RenderProbe = Window & { themeTestRenderers?: WeakMap<HTMLCanvasElement, Renderer> };
 
 const quietNoteStrength = 0.45;
+// How much white the playhead mixes into the steps of its column: a lit one flashes on the hit
+// (tick 0 of the step) and settles before the next. `least` is how far its colour must then be
+// from the same ink elsewhere.
+const emptyWhite = 0.2;
+const flashes = [
+  { level: "on the hit", progress: 0, white: 0.95, least: 60 },
+  { level: "settled", progress: 239, white: 0.45, least: 30 },
+] as const;
+const lightened = (color: readonly number[], white: number) => color.map((channel) => channel + (255 - channel) * white);
 
 function themeRgb(values: Record<string, string>, name: string) {
   const color = parseColor(values[name] ?? "");
@@ -261,11 +270,18 @@ for (const { id } of themes) {
           expect(nearest, `${state} versus ${ink} velocity shades in OKLab`).toBeGreaterThanOrEqual(0.10);
         }
       }
-      for (const state of ["--grid-playhead", "--roll-playhead"]) {
-        for (const ink of inks) {
-          // Keep the existing Riso playhead palette covered while its pink collision awaits #546.
-          if (id === "riso" && ink === "--ink-1") continue;
-          expect(colourDistance(bytes(state), bytes(ink)), `${state} versus ${ink}`).toBeGreaterThanOrEqual(id === "riso" ? 32 : 48);
+      for (const ink of inks) {
+        // Keep the existing Riso playhead palette covered while its pink collision awaits #1208.
+        if (id === "riso" && ink === "--ink-1") continue;
+        expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(id === "riso" ? 32 : 48);
+      }
+      for (const ink of inks.filter((name) => !name.endsWith("b"))) {
+        for (const { level, white, least } of flashes) {
+          const lit = lightened(bytes(ink), white);
+          expect(colourDistance(lit, bytes(ink)), `${ink} ${level} versus off the playhead's column`).toBeGreaterThanOrEqual(least);
+          for (const empty of ["--step-a", "--step-b"]) {
+            expect(colourDistance(lit, lightened(bytes(empty), emptyWhite)), `${ink} ${level} versus ${empty} in the column`).toBeGreaterThanOrEqual(150);
+          }
         }
       }
 
@@ -312,19 +328,45 @@ for (const { id } of themes) {
         await app.setViewportSize(rackViewport);
       }
 
-      const ring = { ...kick, x: kick.x - 16 };
-      const ringDistance = async (color: string) => {
-        const [pixel] = await pixelsAt(app, stepGrid, [ring]);
-        return colourDistance(pixel, bytes(color));
-      };
+      // Put the focus on Kick's step 5 and the playhead on the same step. Kick and Snare are lit
+      // there, Hat is empty, and a note of the Bass runs through.
+      const at = (row: number, step: number, dx = 0, dy = 0) => ({ x: cellPoint(row, step).x + dx, y: cellPoint(row, step).y + dy });
+      const besideKick = at(2, 4, -16);
       await stepGrid.focus();
-      await app.keyboard.press("ArrowDown");
-      await app.keyboard.press("ArrowDown");
-      await expect.poll(() => ringDistance("--grid-focus"), { message: "focused Kick step" }).toBeLessThan(8);
-      await play.click();
+      for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight"]) await app.keyboard.press(key);
+      await expect.poll(async () => colourDistance((await pixelsAt(app, stepGrid, [besideKick]))[0], bytes("--grid-focus")),
+        { message: "focused Kick step" }).toBeLessThan(8);
+      const [kickOff, snareOff, gap] = await pixelsAt(app, stepGrid, [at(2, 0), at(3, 12), at(2, 5, 0, 17)]);
+      const band = lightened(gap, 0.1);
+      const well = lightened(bytes("--step-a"), emptyWhite);
+      await app.keyboard.press("Space");
       await expect.poll(() => mock.eval<boolean>("(m) => m.state.transport.playing")).toBe(true);
-      await mock.eval("(m) => m.hold(10)");
-      await expect.poll(() => ringDistance("--grid-playhead"), { message: "playhead on the lit Kick step" }).toBeLessThan(8);
+      for (const { level, progress, white, least } of flashes) {
+        await mock.eval(`(m) => { m.hold(${4 * 240 + progress}); m.injectLive(true); }`);
+        await nextFrame(app);
+        const column: [string, { x: number; y: number }, number[]][] = [
+          ["Kick", at(2, 4), lightened(bytes("--ink-1"), white)],
+          ["Snare", at(3, 4), lightened(bytes("--ink-2"), white)],
+          ["empty Hat step", at(4, 4), lightened(bytes("--step-b"), emptyWhite)],
+          ["Kick's unfilled top", at(2, 4, 0, -11), lightened(bytes("--step-lit"), white / 2)],
+          ["band between the rows", at(2, 4, 0, 17), band],
+          ["band beside Snare, with no outline", at(3, 4, -16), band],
+          ["focus ring on Kick", besideKick, bytes("--grid-focus")],
+          ["Bass well", at(0, 4), well],
+          ["Bass well at the band's edge", at(0, 4, -16), well],
+          ["Bass well beside the band", at(0, 4, -19), bytes("--step-a")],
+          ["Bass note over the band", at(0, 4, 0, 8), bytes("--ink-4")],
+        ];
+        const painted = await pixelsAt(app, stepGrid, column.map(([, point]) => point));
+        for (const [index, [name, , color]] of column.entries()) {
+          expect.soft(colourDistance(painted[index], color), `${level}: ${name}`).toBeLessThan(8);
+        }
+        const [kickOn, snareOn, emptyOn] = painted;
+        for (const [name, on, off] of [["Kick", kickOn, kickOff], ["Snare", snareOn, snareOff]] as const) {
+          expect(colourDistance(on, off), `${level}: ${name} versus its ink off the column`).toBeGreaterThanOrEqual(least);
+          expect(colourDistance(on, emptyOn), `${level}: ${name} versus an empty step in the column`).toBeGreaterThanOrEqual(150);
+        }
+      }
       await app.getByRole("button", { name: "Stop", exact: true }).click();
 
       await app.getByRole("button", { name: "Edit the Bass synth" }).click();

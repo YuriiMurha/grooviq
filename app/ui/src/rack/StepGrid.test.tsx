@@ -13,8 +13,8 @@ import { HintBar } from "../hint/HintBar";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
 import { publishPlaybackStart } from "../ui/signals";
-import { CELL, EDGE, FLAG_FOCUS, FLAG_PLAYHEAD, GAP, STRIDE, type GridLayout } from "./gridModel";
-import type { GridRenderer } from "./palette";
+import { CELL, EDGE, FLAG_FOCUS, GAP, STRIDE, type GridLayout } from "./gridModel";
+import type { GridRenderer, Palette } from "./palette";
 import { StepGrid } from "./StepGrid";
 
 const PITCH = CELL + GAP;
@@ -29,7 +29,11 @@ const at = (row: number, step: number) => ({
 
 interface Draw {
   instances: Float32Array;
+  /** The array the renderer was given: the same one again means the cells were not rebuilt. */
+  source: Float32Array;
   layout: GridLayout;
+  playhead: number | null;
+  flash: number;
 }
 
 /** A renderer that only remembers what it was asked to draw. */
@@ -38,8 +42,8 @@ function recorder() {
   const renderers: (GridRenderer & { dispose: ReturnType<typeof vi.fn> })[] = [];
   const factory = vi.fn<(canvas: HTMLCanvasElement) => GridRenderer>(() => {
     const r = {
-      draw: (instances: Float32Array, layout: GridLayout) => {
-        draws.push({ instances: instances.slice(), layout });
+      draw: (source: Float32Array, layout: GridLayout, _palette: Palette, playhead: number | null, flash: number) => {
+        draws.push({ instances: source.slice(), source, layout, playhead, flash });
       },
       dispose: vi.fn(),
     };
@@ -270,7 +274,7 @@ describe("StepGrid", () => {
     expect(region.textContent).toBe("Kick, step 6, off");
   });
 
-  it("redraws_only_when_the_playhead_step_changes", async () => {
+  it("draws_once_a_step_and_again_only_while_a_hit_fades", async () => {
     const latest = createRef<LiveFrame | null>() as { current: LiveFrame | null };
     const frame = (ticks: number, playing = true, latency = 0): LiveFrame => ({
       peak: [0, 0],
@@ -283,7 +287,8 @@ describe("StepGrid", () => {
       positionTicks: BigInt(ticks),
       appliedSeekId: 0n,
     });
-    const { rec, startPlayback } = setup(project([KICK]), { latest });
+    // A hit on step 4 only.
+    const { rec, startPlayback } = setup(project([KICK], { 1: [null, null, null, 0.8] }), { latest });
     await grid();
     nextFrame();
     const first = rec.draws.length;
@@ -291,38 +296,46 @@ describe("StepGrid", () => {
     nextFrame();
     nextFrame();
     expect(rec.draws.length).toBe(first); // nothing changed
+    /** One animation frame with the live stream at `live`: how many draws it made. */
+    const drawsAt = (live: LiveFrame) => {
+      latest.current = live;
+      const before = rec.draws.length;
+      nextFrame();
+      return rec.draws.length - before;
+    };
 
     latest.current = frame(240 + 10);
     startPlayback();
     nextFrame();
     expect(rec.draws.length).toBe(first + 1);
-    expect(flagsIn(rec.draws.at(-1)!, 0, 1) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
-    latest.current = frame(240 + 200); // same step
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 1, flash: 0 });
+    expect(drawsAt(frame(240 + 200))).toBe(0); // the same step, with no hit
 
     // The output latency moves the column back to what is heard: 0.1 s at 120 BPM = 192 ticks.
-    latest.current = frame(480 + 10, true, 4800);
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 1);
-    latest.current = frame(480 + 200, true, 4800);
-    nextFrame();
-    expect(rec.draws.length).toBe(first + 2);
-    expect(flagsIn(rec.draws.at(-1)!, 0, 2) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
+    expect(drawsAt(frame(480 + 10, true, 4800))).toBe(0);
+    expect(drawsAt(frame(480 + 200, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: 2, flash: 0 });
+
+    // The hit flashes when it is heard, not when the engine renders it, and fades from there.
+    expect(drawsAt(frame(720 + 10, true, 4800))).toBe(0);
+    expect(drawsAt(frame(720 + 192, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)!.playhead).toBe(3);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.95, 2);
+    expect(drawsAt(frame(720 + 192, true, 4800))).toBe(0); // the position stands still
+    expect(drawsAt(frame(720 + 192 + 24, true, 4800))).toBe(1);
+    expect(rec.draws.at(-1)!.flash).toBeCloseTo(0.753, 2);
+    expect(drawsAt(frame(720 + 192 + 230, true, 4800))).toBe(1);
+    expect(drawsAt(frame(720 + 192 + 239, true, 4800))).toBe(0); // too small to see
 
     // The pattern loops: step 16 of a 16-step pattern is step 0 again.
-    latest.current = frame(16 * 240 + 5);
-    nextFrame();
-    expect(flagsIn(rec.draws.at(-1)!, 0, 0) & FLAG_PLAYHEAD).toBe(FLAG_PLAYHEAD);
-
-    // Stopped: no column.
-    latest.current = frame(0, false);
-    nextFrame();
-    const stopped = rec.draws.at(-1)!;
-    for (let s = 0; s < 16; s++) expect(flagsIn(stopped, 0, s) & FLAG_PLAYHEAD).toBe(0);
-    const count = rec.draws.length;
-    nextFrame();
-    expect(rec.draws.length).toBe(count);
+    expect(drawsAt(frame(16 * 240 + 5))).toBe(1);
+    expect(rec.draws.at(-1)!.playhead).toBe(0);
+    // Stopped: one draw without the column, then rest.
+    expect(drawsAt(frame(0, false))).toBe(1);
+    expect(rec.draws.at(-1)).toMatchObject({ playhead: null, flash: 0 });
+    expect(drawsAt(frame(0, false))).toBe(0);
+    // Playback never rebuilt the cells.
+    expect(new Set(rec.draws.slice(first - 1).map((d) => d.source)).size).toBe(1);
   });
 
   it("focus shows only while the grid has keyboard focus", async () => {
