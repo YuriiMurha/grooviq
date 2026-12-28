@@ -365,7 +365,7 @@ fn equal_content_detach_is_one_global_edit_and_preserves_offline_output() {
     );
     assert!(ack.changed);
     assert_eq!(ack.state.revision, before.revision + 1);
-    assert_eq!(ack.state.next_id, before.next_id);
+    assert_eq!(session.project().next_id, before.next_id);
     assert_eq!(session.project().current_pattern, 0);
     assert_eq!(
         &**points(session.project(), ORIGINAL),

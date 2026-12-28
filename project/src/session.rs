@@ -1091,10 +1091,19 @@ impl Session {
         }
         Ok(())
     }
-    pub fn arrangement_view(&self) -> crate::arrangement_edit::ArrangementView {
-        crate::arrangement_edit::ArrangementView {
+    /// Project generation and arrangement revision without copying the clip list.
+    pub fn arrangement_version(&self) -> crate::arrangement_edit::ArrangementStamp {
+        crate::arrangement_edit::ArrangementStamp {
             generation: self.generation,
             revision: self.arrangement_revision,
+        }
+    }
+
+    pub fn arrangement_view(&self) -> crate::arrangement_edit::ArrangementView {
+        let stamp = self.arrangement_version();
+        crate::arrangement_edit::ArrangementView {
+            generation: stamp.generation,
+            revision: stamp.revision,
             arrangement: self.project.arrangement.clone(),
             next_id: self.project.next_id,
         }
@@ -1188,14 +1197,14 @@ impl Session {
         })();
         match result {
             Ok((created_ids, changed)) => Ok(crate::arrangement_edit::ArrangementAck {
-                state: self.arrangement_view(),
+                state: self.arrangement_version(),
                 created_ids,
                 changed,
             }),
             Err(message) => Err(crate::arrangement_edit::ArrangementRefusal {
                 message,
                 reload: true,
-                state: Box::new(self.arrangement_view()),
+                state: self.arrangement_version(),
             }),
         }
     }
@@ -1426,12 +1435,12 @@ impl Session {
         result
             .map(|effect| HistoryAck {
                 effect,
-                state: self.arrangement_view(),
+                state: self.arrangement_version(),
             })
             .map_err(|message| ArrangementRefusal {
                 message,
                 reload: true,
-                state: Box::new(self.arrangement_view()),
+                state: self.arrangement_version(),
             })
     }
 

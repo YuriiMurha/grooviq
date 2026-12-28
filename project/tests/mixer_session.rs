@@ -281,7 +281,8 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
             now,
         )
         .unwrap();
-    assert_eq!(arrangement.state.arrangement.tracks.len(), 1);
+    assert_eq!(arrangement.state, session.arrangement_version());
+    assert_eq!(session.project().arrangement.tracks.len(), 1);
     session
         .apply(
             grooviq_project::session::Edit::ToggleStep { channel, step: 0 },

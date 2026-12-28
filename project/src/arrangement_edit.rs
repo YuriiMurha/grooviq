@@ -788,10 +788,16 @@ pub struct ArrangementView {
     pub arrangement: Arrangement,
     pub next_id: u32,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ArrangementStamp {
+    pub generation: u64,
+    pub revision: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArrangementAck {
-    pub state: ArrangementView,
+    pub state: ArrangementStamp,
     pub created_ids: Vec<u32>,
     pub changed: bool,
 }
@@ -812,14 +818,14 @@ pub enum HistoryEffect {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryAck {
     pub effect: HistoryEffect,
-    pub state: ArrangementView,
+    pub state: ArrangementStamp,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArrangementRefusal {
     pub message: String,
     pub reload: bool,
-    pub state: Box<ArrangementView>,
+    pub state: ArrangementStamp,
 }
 
 /// IPC passes a bounded JSON string so the point/count visitors run before materializing
