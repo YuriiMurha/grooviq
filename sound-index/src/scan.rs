@@ -22,8 +22,8 @@ const ACCEPTED: u8 = 2;
 /// A worker result has no access to the live list or cache. Only accept it
 /// from the folder owner after checking that this job is still current.
 pub struct Pending {
-    index: Index,
-    cancel: Cancel,
+    pub(super) index: Index,
+    pub(super) cancel: Cancel,
 }
 
 impl Pending {
@@ -56,6 +56,8 @@ impl Cancel {
 pub(crate) enum Kind {
     Directory,
     SoundCandidate,
+    #[cfg(unix)]
+    Unreadable,
     Skip,
 }
 
@@ -122,6 +124,11 @@ impl Index {
                 cancel.check()?;
             }
             let (name, kind) = match item {
+                #[cfg(unix)]
+                Ok((_, Kind::Unreadable)) => {
+                    self.progress.unreadable += 1;
+                    continue;
+                }
                 Ok(pair) => pair,
                 Err(_) if depth == 0 => return Err(ScanError::Unreadable),
                 Err(_) => {

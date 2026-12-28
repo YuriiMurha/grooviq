@@ -29,13 +29,11 @@ pub fn encode(path: &Path) -> Vec<u8> {
 }
 
 fn wide(bytes: &[u8]) -> io::Result<OsString> {
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
         return Err(invalid());
     }
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-        .collect();
+    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     Ok(OsString::from_wide(&units))
 }
 

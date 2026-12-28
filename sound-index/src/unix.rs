@@ -52,11 +52,11 @@ fn kind(stat: &fs::Stat) -> Kind {
 }
 
 pub fn entries(dir: &File) -> io::Result<impl Iterator<Item = Item> + '_> {
-    Ok(Dir::read_from(dir)?.map(|entry| {
+    Ok(Dir::read_from(dir)?.map(move |entry| {
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         let kind = if super::names::visible(name) {
-            kind(&fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
+            fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_or(Kind::Unreadable, |s| kind(&s))
         } else {
             Kind::Skip
         };
