@@ -731,6 +731,7 @@ fn conflicting_or_unreadable_keys_block_even_a_clear_signal() {
         "Fbbm",
         "Lead_#",
         "C#bad",
+        "C#rock",
     ] {
         assert!(
             suggest(view(&pcm, file), 120., TimeSignature::default())
@@ -825,6 +826,7 @@ fn uncertain_case_lowers_only_the_key_it_qualifies() {
             "{name}"
         );
     }
+    assert_eq!(named("Kick_Bb", true).unwrap().confidence, Confidence::High);
     assert!(named("Loop_C_M.wav", false).is_none());
     assert!(named("Bass_F#", false).is_none());
     let specific = named("kick_bb_C4.wav", true).unwrap();
@@ -871,6 +873,7 @@ fn a_plain_number_needs_a_matching_pulse_for_medium_confidence() {
     // Neither a binary reading nor a whole bar resolves this pulse on its own.
     let fill = clicks(43_200, 12_000, 1);
     assert!(estimate(&fill, "fill", 80.).is_none());
+    assert!(estimate(&fill, "fill_95", 80.).is_none());
     let pulse = estimate(&fill, "fill_120", 80.).unwrap();
     assert_eq!(
         (pulse.confidence, pulse.provenance),
@@ -878,6 +881,8 @@ fn a_plain_number_needs_a_matching_pulse_for_medium_confidence() {
     );
     // A whole-bar reading also corroborates a label when the pulses are sixteenths.
     let sixteenths = clicks(384_000, 6_000, 1);
+    // A second fold would incorrectly admit a 60 BPM bar reading.
+    assert_eq!(estimate(&sixteenths, "loop", 70.).unwrap().value, 120.);
     let labeled = estimate(&sixteenths, "loop_120", 120.).unwrap();
     assert_eq!(
         (labeled.provenance, labeled.confidence),
