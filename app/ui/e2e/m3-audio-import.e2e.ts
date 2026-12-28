@@ -388,8 +388,18 @@ test.describe("a decoded asset with different source geometry", () => {
 test.describe("waveform source changes during an in-flight request", () => {
   test.use({ seed: { project: { ...scene, nextId: 6, arrangement: storedArrangement, arrangementMedia: { 4: bytes } }, files: soundsFor(["Kick"]) } });
 
+  test.beforeEach(async ({ page }) => {
+    // The Playlist requests its first waveform on mount. All init scripts have
+    // installed the mock by "interactive", before the app module starts.
+    await page.addInitScript(() => {
+      document.addEventListener("readystatechange", () => {
+        const { __grooviqMock } = window as unknown as { __grooviqMock: { holdWaveform: (request: number) => void } };
+        __grooviqMock.holdWaveform(1);
+      }, { once: true });
+    });
+  });
+
   test("retries the visible bucket after the native source-replaced response", async ({ app, mock }) => {
-    await mock.holdWaveform(1);
     const before = await arrangement(app);
     await openPlaylist(app, mock);
     await expect.poll(() => edits(mock)).toEqual([waveform(before.generation, 4, 1)]);

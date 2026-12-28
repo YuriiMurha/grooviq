@@ -79,9 +79,7 @@
 .playlist-loop { position: absolute; top: 0; bottom: 0; background: var(--select); opacity: .25; pointer-events: none; border-inline: 1px solid var(--select); }
 .playlist-loop[data-enabled="false"] { opacity: .1; }
 
-/* Let the panel scroll before a wrapped row can cover another control or the rack.
-   The mixer has its own height budget outside the rack viewport. */
-.playlist + .workspace-viewport { min-height: min(64px, 25%); }
+/* Docked controls set the minimum for the Playlist. A long song must not. */
 .playlist > :not(.playlist-scroll) { flex-shrink: 0; }
 .playlist:has(.playlist-audio-inspector, .automation-dock) { flex-basis: auto; }
 

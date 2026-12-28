@@ -204,8 +204,9 @@ test.describe("dense group preview", () => {
     audioAssets: [], loopRegion: null,
   } }), files: soundsFor(["Kick"]) } });
 
-  test("keeps dense group labels and canonical uploads bounded while previewing and scrolling", async ({ app, mock }) => {
-    await app.evaluate(() => {
+  test.beforeEach(async ({ page }) => {
+    // The first canonical upload happens during startup, before F5.
+    await page.addInitScript(() => {
       const scope = window as unknown as { playlistCanonicalUploads: number };
       scope.playlistCanonicalUploads = 0;
       if (typeof WebGL2RenderingContext === "undefined") return;
@@ -219,6 +220,9 @@ test.describe("dense group preview", () => {
         },
       });
     });
+  });
+
+  test("keeps dense group labels and canonical uploads bounded while previewing and scrolling", async ({ app, mock }) => {
     const uploads = () => app.evaluate(() => (window as unknown as { playlistCanonicalUploads: number }).playlistCanonicalUploads);
     await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
     await app.keyboard.press("F5");

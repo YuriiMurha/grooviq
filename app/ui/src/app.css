@@ -351,6 +351,18 @@ input[type="checkbox"] {
   flex: 1;
 }
 
+/* Leave the editor its intrinsic height, borrowing only from a closed rack.
+   At high zoom both sides can still scroll, independently of track count. */
+.workspace-viewport:not(:has(.panel-roll)):has(+ .workspace-playlist:not([hidden]) :is(.automation-dock, .playlist-audio-inspector)) {
+  flex-shrink: 1;
+  min-height: min(64px, 25%);
+}
+
+.workspace-viewport:not(:has(.panel-roll)) + .workspace-playlist:not([hidden]):has(.automation-dock, .playlist-audio-inspector) {
+  flex: 1 0 auto;
+  max-height: calc(100% - min(64px, 25%));
+}
+
 .playlist-restore {
   flex: 1;
   padding: 0 12px;
