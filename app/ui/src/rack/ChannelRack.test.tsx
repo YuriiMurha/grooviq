@@ -26,6 +26,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import type { ProjectView } from "../api/project";
+import { SelectionContext } from "../layout/selection";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
 import { ChannelRack } from "./ChannelRack";
@@ -60,6 +61,39 @@ beforeEach(() => {
 });
 
 describe("ChannelRack", () => {
+  it("a copy requested by a closed rack leaves the reopened rack's selection alone", async () => {
+    mocks.engine = createFakeEngine(project([KICK, SNARE]));
+    const invoke = mocks.engine.invoke;
+    const copy = channel(3, "Kick copy");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const duplicate = vi.fn(async () => {
+      await held;
+      return { id: copy.id, view: project([KICK, SNARE, copy]) };
+    });
+    mocks.engine.invoke = (cmd, args) => cmd === "channel_duplicate" ? duplicate() : invoke(cmd, args);
+    const select = vi.fn();
+    const workspace = (selected: number | null) => (
+      <Session>{() => selected !== null && (
+        <SelectionContext.Provider value={{ channel: selected, select }}>
+          <ChannelRack latest={createRef()} sampleRate={48000} playMode="pattern" createRenderer={quiet} />
+        </SelectionContext.Provider>
+      )}</Session>
+    );
+    const { rerender } = render(workspace(KICK.id));
+    const user = userEvent.setup();
+    fireEvent.contextMenu(await screen.findByRole("button", { name: /^Kick/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Duplicate channel" }));
+    await waitFor(() => expect(duplicate).toHaveBeenCalledOnce());
+    rerender(workspace(null));
+    rerender(workspace(SNARE.id));
+    act(() => screen.getByRole("button", { name: /^Snare/ }).focus());
+    expect(select).toHaveBeenLastCalledWith(SNARE.id);
+    await act(async () => { release(); });
+    await screen.findByRole("button", { name: /^Kick copy/ });
+    expect(select).toHaveBeenLastCalledWith(SNARE.id);
+  });
+
   it("an_empty_rack_shows_the_drop_hint", async () => {
     setup(project([]));
     const region = await rack();
