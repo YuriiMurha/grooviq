@@ -218,10 +218,28 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   const clip = original.clips.find(item => item.content.type === "automation")!;
   expect(clip.startTick).toBe(0);
   const points = await readPoints(app, clip.id);
-  await priority.fill("4.5");
+  const originalTarget = await target.inputValue();
+  await target.selectOption("1:sampler:tune");
+  for (const invalid of ["4.5", "-1", "abc", "4294967296"]) {
+    await priority.fill(invalid);
+    await priority.press("Enter");
+    await expect(apply).toHaveAttribute("aria-disabled", "true");
+    await expect(priority).toHaveValue(invalid);
+    await expect(target).toHaveValue("1:sampler:tune");
+    const error = dock.getByText(invalid === "4294967296" ? /too high/ : /whole number/);
+    await expect(error).toBeVisible();
+    await expect(priority).toHaveAccessibleDescription((await error.innerText()).trim());
+  }
+  await priority.clear();
   await expect(apply).toHaveAttribute("aria-disabled", "true");
+  await expect(priority).toHaveAccessibleDescription("");
+  await expect(dock.getByText(/too high|whole number/)).toHaveCount(0);
+  await priority.fill("10");
+  await expect(priority).toHaveAccessibleDescription("");
+  await expect(apply).toHaveAttribute("aria-disabled", "false");
   await priority.press("Escape");
   await expect(priority).toHaveValue("9");
+  await expect(target).toHaveValue(originalTarget);
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 
   await target.selectOption("1:channelPan");
@@ -243,6 +261,7 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
     await mock.eval('m => m.releaseCommand("arrangement_edit")');
   }
   await expect(alert).toContainText("exceeds the next available id");
+  await expect(priority).toHaveValue("4294967295");
   await expect(apply).toBeFocused();
   expect((await readArrangement(app)).clips).toEqual(original.clips);
   await app.keyboard.press("ControlOrMeta+s");
