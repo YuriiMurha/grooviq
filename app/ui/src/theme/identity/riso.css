@@ -402,7 +402,11 @@
   /* ---- display typeface ---- */
   .device-title { font-size: 12.5px; font-weight: 600; }
   .insert-editor-heading h2 { font-size: 13.5px; font-weight: 600; }
-  &.insert-editor:has(.multiband-crossover) .insert-editor-heading h2 { font-size: 12px; }
+  &.insert-editor:has(.multiband-crossover) .insert-editor-heading h2 {
+    font-size: 11.5px;
+    letter-spacing: -0.02em;
+    text-rendering: geometricPrecision;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     :is(.dk-cap, .dseg button, .preset, .btn, .list-picker, .dtoggle-led) { transition: none; }
