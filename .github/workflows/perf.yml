@@ -19,12 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          ref: 0a3ae624b2cb55bc2e54e4e9ec73dab5621b3e15
-          path: backup
-          persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          ref: aede6b2e27d763d50ce03d804b2a85c705371b9b
+          ref: 29a2ef688a2663f5bea204e88be8ced3a494ed05
           path: export
           persist-credentials: false
       - uses: actions/setup-node@v5
@@ -36,7 +31,7 @@ jobs:
         run: |
           set -eu
           export PICTURES="$PWD/pictures"
-          mkdir -p "$PICTURES/1233" "$PICTURES/1234"
+          mkdir -p "$PICTURES/1234"
           cat > compare.e2e.ts <<'EOF'
           import { test, expect, project, soundsFor } from "./fixture";
           const kit=["Kick","Snare","Hat"];
@@ -45,50 +40,39 @@ jobs:
             const revision=process.env.REVISION;
             await app.evaluate(()=>document.fonts.ready);
             await app.getByRole("button",{name:"Mute Hat"}).press("Enter");
-            await mock.emit("autosave-failed","Autosave is failing: disk full. Your changes are not being backed up. Save a copy on another drive.");
-            await app.getByRole("status",{name:"Messages"}).getByRole("button",{name:"Dismiss"}).first().press("Enter");
-            for(const [width,height]of [[1280,800],[900,560],[640,400]]){
-              await app.setViewportSize({width,height});
-              const take=async(issue:number,label:string)=>app.screenshot({path:process.env.PICTURES+"/"+issue+"/"+width+"-"+info.project.name+"-"+label+".png",scale:"css"});
-              if(revision!=="export"){
-                if(revision==="backup"){
-                  const sign=app.getByRole("button",{name:"Autosave failed"});
-                  await sign.focus();await expect(sign).toBeInViewport({ratio:1});
-                  await take(1233,"after");
-                  await sign.press("Enter");
-                  await expect(app.getByRole("dialog")).toBeVisible();
-                  await take(1233,"details");await app.keyboard.press("Escape");
-                }else await take(1233,"before");
-              }
-              if(revision!=="backup"){
-                for(const mode of (revision==="export"?["song","pattern"]:["song"])){
-                  await mock.eval("m => {m.state.project.playMode='"+mode+"'}");
-                  await app.keyboard.press("ControlOrMeta+r");
-                  const dialog=app.getByRole("dialog",{name:"Export WAV"});
-                  await expect(dialog.getByRole("button",{name:"Export…"})).toBeEnabled();
-                  await expect(dialog.getByRole("spinbutton")).toHaveCount(revision==="export"&&mode==="song"?0:1);
-                  await take(1234,revision==="export"?"after-"+mode:"before");
-                  await app.keyboard.press("Escape");await expect(dialog).toHaveCount(0);
-                }
+            const dialog=app.getByRole("dialog",{name:"Export WAV"});
+            for(const mode of (revision==="export"?["song","pattern","empty"]:["song"])){
+              await mock.eval("m => {m.state.project.playMode='"+(mode==='pattern'?'pattern':'song')+"';"+(mode==='empty'?'m.state.project.arrangement.clips=[];':'')+"}");
+              for(const [width,height]of [[1280,800],[900,560],[640,400]]){
+                await app.setViewportSize({width,height});
+                await app.keyboard.press("ControlOrMeta+r");
+                const submit=dialog.getByRole("button",{name:"Export…"});
+                if(mode==="empty"){
+                  await expect(submit).toBeFocused();
+                  await app.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+                  await expect(submit).toBeDisabled();
+                } else await expect(submit).toBeEnabled();
+                await expect(dialog.getByRole("spinbutton")).toHaveCount(revision==="export"&&mode!=="pattern"?0:1);
+                await expect(dialog).toBeInViewport({ratio:1});
+                await expect(submit).toBeInViewport({ratio:1});
+                const label=revision==="before"?"before":mode==="song"?"after":mode;
+                await app.screenshot({path:process.env.PICTURES+"/1234/"+label+"-"+width+"-"+info.project.name+".png",scale:"css"});
+                await app.keyboard.press("Escape");await expect(dialog).toHaveCount(0);
               }
             }
           });
           EOF
-          for revision in before backup export; do
+          for revision in before export; do
             export REVISION="$revision"
             cp compare.e2e.ts "$revision/app/ui/e2e/compare.e2e.ts"
             npm --prefix "$revision/app/ui" ci --no-audit --no-fund
             npm --prefix "$revision/app/ui" run e2e -- compare.e2e.ts --project=webkit --project=chromium --workers=1
           done
+          npm --prefix export/app/ui run e2e -- export-prompt.e2e.ts --project=webkit --project=chromium --workers=1
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: autosave-before-and-after
-          path: pictures/1233/*.png
-          retention-days: 14
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: export-before-and-after
+          name: export-before-and-after-r2
           path: pictures/1234/*.png
           retention-days: 14
           if-no-files-found: error
