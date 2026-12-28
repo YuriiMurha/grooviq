@@ -23,8 +23,13 @@ for (const expanded of [false, true]) test(`successful pointer relink keeps Esca
 });
 
 for (const destination of ["BPM", "Other", "closed"]) test(`delayed success preserves focus at ${destination}`, async ({ app, mock }) => {
-  if (destination === "Other") await app.getByRole("button", { name: "Edit the Other sampler", exact: true }).click();
-  await app.getByRole("button", { name: "Edit the Reference sampler", exact: true }).click();
+  const reference = app.getByRole("button", { name: "Edit the Reference sampler", exact: true });
+  if (destination === "Other") {
+    await app.getByRole("button", { name: "Edit the Other sampler", exact: true }).click();
+    // The Other sampler can cover the rack button.
+    await reference.focus();
+    await app.keyboard.press("Enter");
+  } else await reference.click();
   const dialog = app.getByRole("dialog", { name: "Reference sampler", exact: true });
   await mock.eval('m => { m.queueDialog("/qa/sounds/Recovered.wav"); m.holdCommand("plugin:dialog|open"); }');
   await dialog.getByRole("button", { name: "Relink Reference", exact: true }).click();
