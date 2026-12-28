@@ -6,7 +6,25 @@ const routes = (mock: Mock) => mock.eval<ProjectView["channels"]>("m => m.view()
 const mixer = (mock: Mock) => mock.eval<MixerSnapshot["mixer"]>("m => m.state.project.mixer");
 
 test.describe("fresh instrument routing", () => {
-  test.use({ seed: { project: project(["Old"]), files: soundsFor(["Old", "Kick"]) } });
+  test.use({ seed: { audioLog: [], project: project(["Old"]), files: soundsFor(["Old", "Kick"]) } });
+
+  test("a duplicate shares the new strip and Undo restores its only owner", async ({ app, mock }) => {
+    await mock.eval("m => m.drag(['/qa/sounds/Kick.wav'], true)");
+    const kick = app.getByRole("button", { name: /^Kick Kick/ });
+    await expect(kick).toBeVisible();
+    const before = await mixer(mock);
+    await kick.press("Shift+F10");
+    await app.getByRole("menuitem", { name: "Duplicate channel" }).click();
+    const copy = app.getByRole("button", { name: /^Kick copy / });
+    await expect(copy).toBeVisible();
+    const [, original, duplicate] = await routes(mock);
+    expect(duplicate.mixerTrack).toBe(original.mixerTrack);
+    expect(duplicate.mixerNumber).toBe(1);
+    expect((await mixer(mock)).tracks).toEqual(before.tracks);
+    await mock.emit("edit-history", false);
+    await expect(copy).toHaveCount(0);
+    expect(await mixer(mock)).toEqual(before);
+  });
 
   test("drop and synth menu add separate strips in the same steps as their instruments", async ({ app, mock }) => {
     const notices = app.getByRole("status", { name: "Messages" }).getByRole("button");
@@ -43,7 +61,7 @@ test.describe("fresh instrument routing", () => {
 });
 
 test.describe("no strip IDs left", () => {
-  test.use({ seed: { files: soundsFor(["Kick"]), project: project([], {}, {
+  test.use({ seed: { audioLog: [], files: soundsFor(["Kick"]), project: project([], {}, {
     mixer: {
       mode: "legacyDirect", nextTrackId: 0xffff_ffff, nextInsertId: 1, nextSendId: 1,
       tracks: [{ id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] }],
