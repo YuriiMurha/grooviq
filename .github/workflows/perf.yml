@@ -18,6 +18,10 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: instructions
+          save-if: 'false'
       - name: Plan and format
         run: |
           git merge-base --is-ancestor dc0669c850c4c17dfa600c96221e8c25ea8ccd69 HEAD
@@ -27,13 +31,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p grooviq-project --features ipc-contract --no-fail-fast --lib --test undo --test session --test sampler_trim --test mixer_session --test arrangement_transactions -- --test-threads=2 | tee "$RUNNER_TEMP/history"
+          cargo test --locked -p grooviq-project --features ipc-contract --no-fail-fast --lib --test undo --test session --test pattern_edit --test sampler_trim --test mixer_session --test arrangement_transactions -- --test-threads=2 | tee "$RUNNER_TEMP/history"
           grep 'sampler_gesture_cannot_undo_an_older_note ... ok' "$RUNNER_TEMP/history"
           grep 'shared_control_history_restores_exact_mix_preset_and_saved_parameters ... ok' "$RUNNER_TEMP/history"
           grep 'history_head_refuses_stale_wrong_direction_and_replayed_actions ... ok' "$RUNNER_TEMP/history"
       - name: Check targeted Clippy
         if: success() || failure()
-        run: cargo clippy --locked -p grooviq-project --features ipc-contract --test undo --test session -- -D warnings
+        run: cargo clippy --locked -p grooviq-project --features ipc-contract --test undo --test session --test pattern_edit --test mixer_session -- -D warnings
       - name: Check the project and export references
         if: success() || failure()
         run: |
