@@ -185,8 +185,10 @@ impl Storage {
             }
             return Err(failure.error);
         }
+        // The rename already committed the selection. Reporting a sync error
+        // now would leave the old list in memory and the new one on disk.
         #[cfg(unix)]
-        File::open(&self.directory)?.sync_all()?;
+        let _ = File::open(&self.directory).and_then(|dir| dir.sync_all());
         Ok(())
     }
 }
