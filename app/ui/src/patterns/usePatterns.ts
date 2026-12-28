@@ -68,7 +68,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
   });
   useEffect(() => {
     // A newer note can arrive while a picker reply is in flight. Recheck after it settles.
-    if (!state.pending) observePatterns();
+    observePatterns();
   }, [reload, revision, notesRevision, selected, state.pending, failedReplacements]);
 
   const act = useCallback(async (action: PickerAction): Promise<boolean> => {

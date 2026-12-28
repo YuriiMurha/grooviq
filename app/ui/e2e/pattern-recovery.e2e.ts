@@ -30,6 +30,9 @@ for (const flow of ["New", "Open", "Restore"] as const) {
         }
         await expect(app.getByRole("status", { name: "Messages" })).toContainText(`Failed ${flow} fixture`);
         expect((await mock.view()).generation).toBe(generation);
+        const rail = app.getByRole("complementary", { name: "Patterns" });
+        await expect(rail).toHaveAttribute("aria-busy", "false");
+        await expect(rail.getByRole("button", { name: "Pattern 1", exact: true })).toHaveAttribute("aria-current", "true");
         await expect(picker).toHaveAccessibleName(`Playback mode: ${mode}`);
         await expect(picker).toBeEnabled();
         const next = mode === "Song" ? "Pattern" : "Song";
