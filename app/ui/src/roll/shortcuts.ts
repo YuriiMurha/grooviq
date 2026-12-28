@@ -4,17 +4,21 @@ export type RollAction = "selectAll" | "copy" | "paste" | "duplicate" | "remove"
 
 type RollKey = ShortcutEvent & { defaultPrevented?: boolean; isComposing?: boolean };
 
-/** Unhandled keys in another editor still belong there, even with no selection.
- * The note tools can live in the rack header, outside the roll itself. */
-export function acceptsRollShortcut(event: RollKey): boolean {
-  if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || isTypingTarget(event.target)) return false;
-  const target = event.target as Element | null;
-  return !target || target.tagName === "BODY" || target.tagName === "HTML" ||
-    !!target.closest?.(".roll, .roll-tools, .toolbar");
+type Place = { closest(selector: string): unknown };
+
+export function inOtherEditor(place: Place): boolean {
+  if (place.closest("[role=menu], [role=listbox], [role=alertdialog], [role=dialog]:not([data-device-window])")) return false;
+  return !!place.closest(".panel, .playlist, .pattern-rail, .mx-workspace-mixer, [data-device-window]");
+}
+
+/** Window capture sees the physical panel first. React then delivers the
+ * same press or focus to Notes, including its tools in a portal. */
+export function ownsNoteEdits(previous: boolean, place: Place | "notes"): boolean {
+  return place === "notes" || (previous && !inOtherEditor(place));
 }
 
 export function rollShortcutFor(event: RollKey, platform: string): RollAction | null {
-  if (!acceptsRollShortcut(event)) return null;
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || isTypingTarget(event.target)) return null;
   const mod = isMac(platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (mod && !event.altKey) {
     return ({ a: "selectAll", c: "copy", v: "paste", b: "duplicate" } as Record<string, RollAction>)[printedShortcutLetter(event)] ?? null;
