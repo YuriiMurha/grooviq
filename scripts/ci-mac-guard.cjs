@@ -5,11 +5,12 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { isDeepStrictEqual: equal } = require("node:util");
 const {
-  MAC, WINDOWS, acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
+  MAC, WINDOWS, acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
 } = require("./ci-mac-rust-shadow.cjs");
 
 const GUARD = "ci-mac-guard.yml";
 const FULL = 440145410;
+const MAX_MAIN_ATTEMPT = 4;
 const HOUR = 3600_000;
 const TTL = HOUR;
 const MAX_HISTORY_PAGES = 24;
@@ -387,7 +388,7 @@ function policyRecords(audit, policy) {
 async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date.now, policy = MAC) {
   try {
     const attempt = mainRun.run_attempt;
-    requireProof(canonicalRun(mainRun, "main") && attempt <= MAX_ATTEMPT);
+    requireProof(canonicalRun(mainRun, "main") && attempt <= MAX_MAIN_ATTEMPT);
     const { get } = api;
     const workflow = await guardId(get);
     const [guard, initial] = await Promise.all([
