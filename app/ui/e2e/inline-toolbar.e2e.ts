@@ -50,17 +50,28 @@ const geometry = (page: Page) => page.evaluate(() => {
 });
 
 for (const [width, height] of [[900, 560], [1280, 800]]) {
-  test(`all transport controls remain reachable at ${width} × ${height}`, async ({ app }, info) => {
+  test(`all transport controls remain reachable at ${width} × ${height}`, async ({ app, browserName }, info) => {
     await openNotes(app, width, height);
     const first = await snareContrast(app);
     await info.attach("Snare contrast after resize", { body: String(first), contentType: "text/plain" });
     try {
+      if (browserName === "chromium" && width === 1280) {
+        expect(first, "the first presented frame after settling must contain the Snare hit").toBeGreaterThan(80);
+      }
       await expect.poll(() => snareContrast(app), { message: "the painted Snare hit must be visible beside its rest" })
         .toBeGreaterThan(80);
     } finally {
       await app.screenshot({ path: info.outputPath(`transport-${width}.png`), scale: "css" });
     }
     await info.attach("workspace geometry", { body: JSON.stringify(await geometry(app)), contentType: "application/json" });
+    const grips = await app.getByRole("separator", { name: "Notes height" }).all();
+    for (const control of [app.getByLabel("Piano roll notes", { exact: true }), app.getByLabel("Velocity lane", { exact: true }), ...grips]) {
+      await expect(control).toBeVisible();
+      expect(await control.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }), "the step grid must leave editor controls reachable").toBe(true);
+    }
     const bar = app.locator(".toolbar");
     const clipped = await bar.locator(".project-name-text, .save-state, .chip-name").evaluateAll(elements =>
       elements.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
@@ -92,6 +103,7 @@ test("seven channels and one full track fit throughout playback and resizing", a
   expect(initial.scroll).toBe(0);
   expect(initial.notes[3]).toBeGreaterThanOrEqual(112);
   expect(initial.visibleTrack).toBeGreaterThanOrEqual(64);
+  await expect(app.getByRole("separator", { name: "Notes height" })).toBeVisible();
   await expect.poll(() => snareContrast(app)).toBeGreaterThan(80);
   await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeInViewport({ ratio: 0.99 });
   await expect(app.getByRole("button", { name: /^Bass Sub Bass/ })).toBeInViewport({ ratio: 0.99 });
