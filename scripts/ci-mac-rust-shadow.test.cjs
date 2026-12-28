@@ -158,6 +158,45 @@ function expand(expression, context) {
   return expression.replace(/\$\{\{(.*?)\}\}/g, (_, part) => evaluate(part, context));
 }
 
+test("every native PR exemption has a required UI test command", () => {
+  const { UI_TESTED_SCRIPTS, classifyFiles } = require("./ci-paths.cjs");
+  const { ui } = readWorkflow().jobs;
+  assert.equal(ui.if, undefined);
+  assert.ok(!ui["continue-on-error"]);
+  const covered = new Set();
+  function requireTests(target, command, ...files) {
+    const step = ui.steps.find(step => step.run === `make ${target}`);
+    assert.ok(step && !step.if && !step["continue-on-error"] && step["working-directory"] === ".", target);
+    const plan = execFileSync("make", ["-n", "REFRESH_PYTHON=python3", target], {
+      cwd: join(__dirname, ".."), encoding: "utf8", timeout: 5000,
+    });
+    assert.ok(plan.split("\n").includes(command), `${target} must execute ${command}`);
+    for (const file of files) covered.add(`scripts/${file}`);
+  }
+  const python = "PYTHONDONTWRITEBYTECODE=1 python3";
+  requireTests("test-merge-train", "python3 -B -m unittest discover -s scripts -p test_merge_train.py -v",
+    "merge_train.py", "test_merge_train.py");
+  requireTests("test-merge-train-agent", "python3 -B scripts/test_merge_train_agent.py -v",
+    "merge_train_agent.py", "test_merge_train_agent.py");
+  requireTests("test-refresh-app", `${python} scripts/test_refresh_agent.py`, "refresh_agent.py", "test_refresh_agent.py");
+  requireTests("test-refresh-app", `${python} scripts/test_refresh_install.py`, "refresh_install.py", "test_refresh_install.py");
+  requireTests("test-qa-driver", `${python} -m unittest discover -s scripts -p 'test_qa_driver*.py' -v`,
+    "qa-driver.py", "qa-driver-smoke.py", "test_qa_driver.py", "test_qa_driver_smoke.py");
+  requireTests("test-qa-driver", "node --test scripts/qa-driver-frame-stepper.test.cjs", "qa-driver-frame-stepper.test.cjs");
+  requireTests("test-qa-roll", "python3 -B -m unittest discover -s scripts -p test_qa_roll_check.py -v",
+    "qa-roll-check.py", "qa-roll-probe.js", "test_qa_roll_check.py");
+  requireTests("test-instruction-profiles", `${python} scripts/test_capture_instruction_profiles.py`,
+    "capture-instruction-profiles.py", "test_capture_instruction_profiles.py");
+  requireTests("test-quiet-host", "python3 -B scripts/test_quiet_host.py", "quiet_host.py", "test_quiet_host.py");
+  requireTests("test-pre-commit", `${python} -m unittest discover -s scripts -p test_pre_commit.py -v`, "test_pre_commit.py");
+  assert.deepEqual(UI_TESTED_SCRIPTS, covered);
+  for (const filename of covered) {
+    assert.ok(readFileSync(join(__dirname, "..", filename)).length, filename);
+    assert.deepEqual(classifyFiles([{ filename, status: "modified" }]),
+      { rust: "false", wasm: "false", e2e: "true" }, filename);
+  }
+});
+
 test("the guard's push-only history covers all non-PR CI triggers", () => {
   const workflow = readWorkflow();
   const triggers = workflow.on ?? workflow.true; // Psych's YAML 1.1 resolver reads unquoted on as true.

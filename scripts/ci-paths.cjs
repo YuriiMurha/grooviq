@@ -1,6 +1,19 @@
 const ALL_JOBS = { rust: "true", wasm: "true", e2e: "true" };
 const RUST_CRATE_DIRS = ["dsp/", "engine/", "project/", "tests/golden/", "app/src-tauri/", "tools/qa-fixture/"];
 const SHARED_DIRS = [".github/", ".config/", ".cargo/", ".githooks/", "scripts/", "tests/fixtures/"];
+// Only existing tools exercised by the required Linux UI job. Keep new tools,
+// removals and renames on the full path until their coverage has been checked.
+const UI_TESTED_SCRIPTS = new Set([
+  "scripts/merge_train.py", "scripts/test_merge_train.py",
+  "scripts/merge_train_agent.py", "scripts/test_merge_train_agent.py",
+  "scripts/refresh_agent.py", "scripts/test_refresh_agent.py",
+  "scripts/refresh_install.py", "scripts/test_refresh_install.py",
+  "scripts/qa-driver.py", "scripts/test_qa_driver.py", "scripts/qa-driver-frame-stepper.test.cjs",
+  "scripts/qa-driver-smoke.py", "scripts/test_qa_driver_smoke.py",
+  "scripts/qa-roll-check.py", "scripts/qa-roll-probe.js", "scripts/test_qa_roll_check.py",
+  "scripts/capture-instruction-profiles.py", "scripts/test_capture_instruction_profiles.py",
+  "scripts/quiet_host.py", "scripts/test_quiet_host.py", "scripts/test_pre_commit.py",
+]);
 const FILE_STATUSES = new Set(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]);
 const UI_BUILD_FILES = new Set(["app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html"]);
 const UI_BUILD_CONFIG = /^app\/ui\/(?:vite\.config\.[^/]+|vite[^/]*\.(?:ts|js|mjs)|tsconfig[^/]*\.json)$/;
@@ -29,6 +42,10 @@ function classifyFiles(files) {
   for (const file of files) {
     if (!FILE_STATUSES.has(file?.status) || filenames.has(file.filename)) return ALL_JOBS;
     filenames.add(file.filename);
+    if (file.status === "modified" && UI_TESTED_SCRIPTS.has(file.filename)) {
+      e2e = true;
+      continue;
+    }
     const paths = file.status === "renamed" ? [file.filename, file.previous_filename] : [file.filename];
     for (const path of paths) {
       const kind = classifyPath(path);
@@ -58,4 +75,4 @@ async function selectJobs({ eventName, pullRequest, repo, rest, paginate }) {
   }
 }
 
-module.exports = { classifyFiles, selectJobs };
+module.exports = { classifyFiles, selectJobs, UI_TESTED_SCRIPTS };

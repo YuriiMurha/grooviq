@@ -99,3 +99,21 @@ test("non-PR events, API exceptions and malformed responses run everything", asy
     assert.deepEqual(await selectJobs(args), all);
   }
 });
+
+test("only edits to named UI-tested tools skip native PR jobs", async () => {
+  const script = "scripts/test_qa_roll_check.py";
+  await check(uiOnly, script, "scripts/merge_train.py", "docs/note.md");
+  await check(all, script, "engine/src/lib.rs");
+  for (const other of ["scripts/test_qa_roll_future.py", "scripts/sub/merge_train.py", "scripts/merge_train.py.bak",
+    "scripts/verify_nextest_replays.py", "scripts/ci-paths.cjs", "scripts/ci-mac-guard.cjs",
+    "scripts/export-budget.mjs", "scripts/is-main.mjs", "Makefile", ".github/workflows/ci.yml"]) {
+    await check(all, script, other);
+  }
+  for (const status of ["added", "removed", "renamed", "copied"]) {
+    const entry = { filename: script, status, previous_filename: "scripts/qa-roll-check.py" };
+    assert.deepEqual(await selectJobs(request([entry])), all, status);
+  }
+  const moved = { filename: "docs/old.md", status: "renamed", previous_filename: script };
+  assert.deepEqual(await selectJobs(request([moved])), all);
+  assert.deepEqual(await selectJobs({ ...request([file(script)]), eventName: "push" }), all);
+});
