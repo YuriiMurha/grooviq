@@ -252,8 +252,8 @@ impl ResolvedTiming {
         }
     }
 
-    /// Off plays at source speed. A trim entirely inside a discarded tail
-    /// maps to an empty range and plays nothing.
+    /// Off follows the pitch of each slice up to the next trigger. A trim
+    /// entirely inside a discarded tail maps to an empty, silent range.
     pub fn trim(&self) -> Range<u64> {
         // SliceMap checked both stored endpoints at construction.
         self.map_frame(self.source_trim.start).unwrap()

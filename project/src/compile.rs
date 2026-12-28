@@ -224,6 +224,10 @@ pub(crate) fn prepare_bank(
     pcm: &Arc<SampleBuf>,
     budget: &MediaBudget,
 ) -> Result<Option<Arc<sampler::RegionBank>>, MixerError> {
+    // A file's claimed frame count cannot charge the shared budget before decode.
+    if !edit.matches_audio(pcm) {
+        return Ok(None);
+    }
     let budget_error =
         |e: grooviq_engine::media_budget::MediaLimit| MixerError::Graph(e.to_string());
     budget.sample(pcm).map_err(budget_error)?;
