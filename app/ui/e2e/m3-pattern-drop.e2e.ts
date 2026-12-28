@@ -234,7 +234,7 @@ test.describe("a gap shorter than the pattern", () => {
           await transfer.dispose();
         } else await app.mouse.up();
       }
-      await expect(status).toContainText("No room on Track 1. Placed on Track 2.");
+      await expect(status).toContainText("No room on Lane 1. Placed on Track 2.");
       await expect(selection).toHaveAccessibleName("Selected playlist clip: Pattern 1 · Track 2 · 960 ticks");
       await twoBars();
       const calls = await mock.calls("arrangement_edit");
@@ -290,7 +290,9 @@ for (const rows of [8, 256]) test.describe(`a crowded Playlist with ${rows} trac
 });
 
 test.describe("a free track outside the viewport", () => {
-  test.use({ seed: { project: crowdedSong(8), files: soundsFor(["Kick"]) }, viewport: { width: 900, height: 560 } });
+  const song = crowdedSong(8);
+  song.arrangement!.tracks.push({ id: 10, name: "Chorus", color: 3, mute: false });
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) }, viewport: { width: 900, height: 560 } });
 
   for (const action of ["pencil", "drop"] as const) test(`${action} previews the destination before revealing the new clip`, async ({ app, mock }) => {
     const { canvas, point } = await openPlaylist(app);
@@ -301,7 +303,7 @@ test.describe("a free track outside the viewport", () => {
       await scroller.evaluate((el, y) => { el.scrollTop = y; }, top);
       await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     };
-    // Track 9 is the one empty row below the eight occupied tracks.
+    // The ninth track is empty and has a custom name.
     await go(8 * 64);
     const bottom = await scrollTop();
     expect(bottom).toBeGreaterThan(0);
@@ -316,9 +318,12 @@ test.describe("a free track outside the viewport", () => {
       await app.mouse.move(point.x, point.y);
       await app.mouse.down();
     }
-    const indicator = playlist.getByText(/Place on Track 9/);
+    const indicator = playlist.getByText(/Place on Chorus/);
     await expect(indicator).toBeInViewport({ ratio: 0.99 });
     expect(await scrollTop()).toBe(0);
+    // The first few visible pixels cannot yet identify the destination.
+    await go(bottom - 40);
+    await expect(indicator).toBeInViewport({ ratio: 0.99 });
     // Inspect the actual offscreen ghost, then return to the press before release.
     await go(bottom);
     await expect(indicator).toBeHidden();
@@ -332,12 +337,14 @@ test.describe("a free track outside the viewport", () => {
     } else await app.mouse.up();
 
     const status = playlist.getByRole("status");
-    const notice = "No room on Track 1. Placed on Track 9.";
+    const notice = "No room on Lane 1. Placed on Chorus.";
     await expect(status).toHaveText(notice);
     await expect(indicator).toBeHidden();
     await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ })).toHaveAccessibleName(
       "Selected playlist clip: Pattern 1 · Track 9 · 960 ticks");
-    await expect.poll(scrollTop).toBeGreaterThanOrEqual(bottom - 4);
+    await expect.poll(() => scroller.evaluate(el =>
+      el.scrollTop <= 8 * 64 + 18 && el.scrollTop + el.clientHeight >= 8 * 64 + 60,
+    ), { message: "the entire placed clip is visible" }).toBe(true);
     await expectSpan();
     await playlist.getByRole("button", { name: "Select", exact: true }).click();
     await expect(status).toHaveText(notice);

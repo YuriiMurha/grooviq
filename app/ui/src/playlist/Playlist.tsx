@@ -123,7 +123,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     catch (error) { return { clips: [], lanes: [], error: String(error) }; }
   }, [snapshot, bpm]);
   const { clips, lanes } = projection;
-  const trackCount = lanes.length;
+  const trackCount = snapshot?.tracks.length ?? 0;
+  const trackName = (index: number) => snapshot?.tracks[index]?.name || `Track ${index + 1}`;
   const storedCell = typeof drawInput === "object" && drawInput.generation === snapshot?.generation ? drawInput.cell : null;
   const drawCell = useMemo(() => tool === "draw" && storedCell
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
@@ -378,7 +379,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (id === undefined || trackIndex === gesture.requestedTrack) return;
     const target = { tick: startTick, trackIndex };
     setPlacementNotice({ generation: result.reply.generation, revision: result.reply.revision, target,
-      text: `No room on Track ${gesture.requestedTrack + 1}. Placed on Track ${trackIndex + 1}.` });
+      text: `No room on ${trackName(gesture.requestedTrack)}. Placed on ${trackName(trackIndex)}.` });
     if (keyboard && document.activeElement === canvas.current) setDrawInput({ generation: stamp.generation, cell: target });
   };
   const selectedAction = async (action: ClipAction | "makeUnique", target?: ClipSummary) => {
@@ -840,9 +841,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
   const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);
   const targetRect = targetTrack === null ? null : drawCellRect({ trackIndex: targetTrack, tick: 0 }, view, quantum);
-  const edge = targetRect && (targetRect.y + targetRect.height <= 0 ? "above" : targetRect.y >= view.height ? "below" : null);
+  const middle = targetRect ? targetRect.y + targetRect.height / 2 : null;
+  const edge = middle === null ? null : middle < 0 ? "above" : middle >= view.height ? "below" : null;
   const cursorStatus = drawCell ? [
-    snapshot?.tracks[drawCell.trackIndex]?.name ?? `New track ${drawCell.trackIndex + 1}`,
+    trackName(drawCell.trackIndex),
     `bar ${Math.floor(drawCell.tick / barTicks) + 1}, snap ${Math.floor((drawCell.tick % barTicks) / quantum) + 1}`,
     cursorClip ? `${cursorClip.name}, ${cursorClip.kind} clip` : "empty",
     cursorClip?.kind === "automation" && !pointsFor(cursorClip.id, true) ? "Automation points unavailable for resizing" : null,
@@ -893,8 +895,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <canvas ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
           onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} onFocus={focusGrid} onBlur={blurGrid} />
-        {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`} aria-live="polite">
-          <span aria-hidden="true">{edge === "above" ? "↑" : "↓"}</span> Place on Track {targetTrack + 1}
+        {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`}>
+          <span aria-hidden="true">{edge === "above" ? "↑" : "↓"}</span> Place on {trackName(targetTrack)}
         </div>}
         <div className="playlist-labels" aria-hidden="true">{cursorRect && <div className="playlist-draw-cursor" style={{
           left: cursorRect.x, top: cursorRect.y, width: cursorRect.width, height: cursorRect.height,
