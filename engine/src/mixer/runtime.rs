@@ -3009,6 +3009,59 @@ mod reroute_tests {
     }
 
     #[test]
+    fn reroute_refuses_indices_outside_the_prepared_kernels() {
+        let (before, after) = crate::controller::reroute_test_pair();
+        let rate = 48_000.0;
+        let memory = Default::default();
+        let old = live::prepare(&before, rate, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let mut install = MixInstall {
+            base: 0,
+            generation: 0,
+            revision: 1,
+            live: live::prepare(&after, rate, std::iter::empty(), &memory).unwrap(),
+            changes: live::plan(&before, &after, rate, &memory).unwrap(),
+            transition: None,
+            installed_at: None,
+        };
+        install
+            .prepare_transition(&before, &after, rate, &memory, || true)
+            .unwrap();
+        let new = &install.live.as_ref().unwrap().kernel;
+        let kind = &mut install.transition.as_mut().unwrap().kind;
+        let accepts = |kind: &mut TransitionKind| new.can_carry_transition(&old.kernel, &[], kind);
+        assert!(accepts(kind));
+        for index in 0..3 {
+            let TransitionKind::Reroute(route) = kind else {
+                panic!("expected a reroute")
+            };
+            let valid = (
+                route.previous_node,
+                route.departing_offset,
+                route.arriving_feed,
+            );
+            match index {
+                0 => route.previous_node = old.kernel.nodes.len(),
+                1 => {
+                    let (start, end) = old.kernel.nodes[route.previous_node].audible;
+                    route.departing_offset = (end - start) as usize;
+                }
+                _ => route.arriving_feed = new.audible.len(),
+            }
+            assert!(!accepts(kind));
+            let TransitionKind::Reroute(route) = kind else {
+                unreachable!()
+            };
+            (
+                route.previous_node,
+                route.departing_offset,
+                route.arriving_feed,
+            ) = valid;
+        }
+    }
+
+    #[test]
     fn departing_destination_fault_discards_queued_main_history() {
         const RATE: f32 = 48_000.0;
         let [program, departing, arriving, anchor] = [1, 2, 3, 4].map(MixerTrackId);

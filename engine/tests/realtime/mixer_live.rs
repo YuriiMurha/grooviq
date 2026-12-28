@@ -1294,6 +1294,109 @@ fn rerouting_a_bus_uses_the_prepared_indices_during_and_after_strip_retirement()
     }
 }
 
+/// A reroute to a silent bus must fade down from the current signal. Planning
+/// against the extra retiring strip instead would miss the move and hard-switch.
+fn compare_reroute_after_rebuild(
+    rate: f32,
+    rebuild: impl FnOnce(&mut Controller, &mut AudioProcessor),
+) {
+    let mix = |owner: bool, redirected: bool| {
+        let MixSetup::Routed(mut mix) = strip_route(owner, false) else {
+            unreachable!()
+        };
+        mix.gains.push(TrackGain {
+            track: MixerTrackId(40),
+            left: 0.0,
+            right: 0.0,
+        });
+        if redirected {
+            mix.mixer
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == MixerTrackId(2))
+                .unwrap()
+                .output = Some(MixerTrackId(40));
+        }
+        MixSetup::Routed(mix)
+    };
+    let state = |owner| EngineState {
+        channels: if owner {
+            vec![synth(1), synth(2)]
+        } else {
+            vec![synth(2)]
+        },
+        mix: mix(owner, false),
+        ..Default::default()
+    };
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        state(true),
+    );
+    c.send(start_note(1, 1)).unwrap();
+    realtime_process(&mut p, &mut [0.0; 8 * BLOCK * 2]);
+    c.set_sources_with_channel_strips(SourceEdit {
+        mix: mix(false, false),
+        ..edit(vec![1], vec![])
+    })
+    .unwrap();
+    let mut fading = [0.0; BLOCK * 2];
+    realtime_process(&mut p, &mut fading);
+    assert!(fading.iter().any(|v| v.abs() > 0.001));
+    rebuild(&mut c, &mut p);
+    let render = |mut control: Controller, mut processor: AudioProcessor| {
+        realtime_process(&mut processor, &mut [0.0; BLOCK * 2]);
+        // Release the outgoing graph before editing the freshly built one.
+        let _ = control.check_health();
+        control.send(start_note(2, 2)).unwrap();
+        realtime_process(&mut processor, &mut [0.0; 8 * BLOCK * 2]);
+        control.set_mix(mix(false, true)).unwrap();
+        let mut output = [0.0; BLOCK * 2];
+        realtime_process(&mut processor, &mut output);
+        let mut settled = [0.0; 8 * BLOCK * 2];
+        realtime_process(&mut processor, &mut settled);
+        assert!(settled[7 * BLOCK * 2..].iter().all(|v| *v == 0.0));
+        output.map(f32::to_bits)
+    };
+    let (fresh, processor) = engine_with(EngineConfig { sample_rate: rate }, state(false));
+    let expected = render(fresh, processor);
+    assert!(expected.iter().any(|v| f32::from_bits(*v).abs() > 0.001));
+    assert_eq!(render(c, p), expected);
+}
+
+#[test]
+fn reroute_after_loading_during_strip_retirement_matches_a_fresh_graph() {
+    compare_reroute_after_rebuild(48_000.0, |c, _| c.load_state(c.state().clone()).unwrap());
+}
+
+#[test]
+fn reroute_after_reconfiguring_during_strip_retirement_matches_a_fresh_graph() {
+    compare_reroute_after_rebuild(44_100.0, |c, p| {
+        assert!(c.reconfigure(
+            p,
+            EngineConfig {
+                sample_rate: 44_100.0
+            }
+        ));
+    });
+}
+
+#[test]
+#[cfg(feature = "test-hooks")]
+fn reroute_after_health_restart_during_strip_retirement_matches_a_fresh_graph() {
+    compare_reroute_after_rebuild(48_000.0, |c, p| {
+        c.send(Command::InjectPanic).unwrap();
+        // The injected panic allocates its payload, outside the realtime guard.
+        p.process(&mut [0.0; BLOCK * 2], 2);
+        assert!(
+            c.check_health()
+                .iter()
+                .any(|e| matches!(e, HealthEvent::Restarted { .. }))
+        );
+    });
+}
+
 #[test]
 fn undo_during_a_strip_fade_keeps_the_old_voice_in_the_first_block() {
     let mut mix = neutral_master([1]);
