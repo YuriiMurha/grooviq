@@ -174,7 +174,8 @@ def main_check_hold(repo, base):
     return None
 
 
-def eligible(repo, candidate, order, base):
+def eligible(repo, candidate, order, base, *, wait_for_checks=False):
+    """Return None only for a pending member whose active batch should be preserved."""
     number, head = candidate
     reason = hold_reason(repo.pull(number), head, order.get(number))
     if reason:
@@ -191,6 +192,8 @@ def eligible(repo, candidate, order, base):
     if cancelled:
         print(f"Held #{number}: re-run {cancelled}.")
     elif pending:
+        if wait_for_checks:
+            return None
         print(f"Held #{number}: waiting for required checks on {head}.")
     return not (cancelled or pending)
 
@@ -359,7 +362,18 @@ def recover_prefix(repo, git, active, batch, main, pulls, mismatch_file, ack_mis
         if actual != expected:
             break
         matched += 1
-    if not matched or any(check_status(repo, active, scope="batch")):
+    if not matched:
+        return 0, []
+    failures, cancelled, pending = check_status(repo, active, scope="batch")
+    if failures or cancelled or pending:
+        # A retry between squashes can temporarily hide the proof for our own prefix.
+        # Preserve its ref for tree verification, without hiding an outside advance.
+        if "e2e" in repo.required and matched == len(visible) and not failures:
+            if cancelled:
+                print(f"Held batch {active}: re-run {cancelled}.")
+            else:
+                print(f"Waiting for batch {active} ({numbers(batch.members)}).")
+            return None, []
         return 0, []
     prefix = landed[:matched]
     print(f"Tested batch {active}")
@@ -446,6 +460,8 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
         recovered, outside = recover_prefix(
             repo, git, active, batch, base, pulls, mismatch_file, ack_mismatch,
         )
+        if recovered is None:
+            return
         if recovered:
             if outside:
                 print(f"Batch {active}: main moved beyond the recovered prefix to {base}.")
@@ -473,12 +489,17 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
             if reason:
                 print(f"Abandoned batch {active}: #{number} {reason}.")
                 changed = True
-        if not changed and not all(eligible(repo, candidate, order, base) for candidate in batch.members):
-            if "e2e" in repo.required and agent_deadline is not None:
-                # A pending head check must not replace the very batch under observation.
-                print(f"Waiting for batch {active} ({numbers(batch.members)}).")
-                return
-            changed = True
+        if not changed:
+            wait = "e2e" in repo.required and agent_deadline is not None
+            for candidate in batch.members:
+                ready = eligible(repo, candidate, order, base, wait_for_checks=wait)
+                if ready is None:
+                    # Emit one countable supervisor hold, without a second member notice.
+                    print(f"Waiting for batch {active} ({numbers(batch.members)}).")
+                    return
+                if not ready:
+                    changed = True
+                    break
         if not changed:
             failures, cancelled, pending = check_status(repo, active, scope="batch")
             if failures:

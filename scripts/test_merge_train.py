@@ -283,7 +283,88 @@ class MergeTrainTests(unittest.TestCase):
                     else:
                         self.run_tick((10,), agent_deadline=float("inf"))
                     self.assertEqual(bool(self.repo.merged), state == "success")
-                    self.assertEqual(bool(self.git.writes), state == "success")
+                    if target == ACTIVE or state in (None, "in_progress", "success"):
+                        self.assertEqual(bool(self.git.writes), state == "success")
+
+    def test_pilot_pending_member_counts_as_a_supervisor_hold(self):
+        from merge_train_agent import ordinary_batch_hold
+
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10])
+        self.repo.states[sha(10)] = {**GREEN, "e2e": ("in_progress", E2E_RUN)}
+        output = self.run_tick((10,), agent_deadline=float("inf"))
+        tips = {"main": BASE, "batch": ACTIVE}
+        self.assertTrue(ordinary_batch_hold({"before": tips, "after": tips, "status": "completed",
+                                            "stdout": output.splitlines()}))
+        self.assertFalse(self.git.writes or self.repo.merged)
+
+    def test_unattended_rebuilds_on_cancel_or_after_pilot_rollback(self):
+        for required, name, state in ((REQUIRED, "ui", "in_progress"), (REQUIRED, "ui", "cancelled"),
+                                      (train.PILOT_REQUIRED, "e2e", "cancelled"),
+                                      (train.PILOT_REQUIRED, "e2e", "skipped")):
+            with self.subTest(required=required, state=state):
+                self.setUp()
+                self.repo.required = required
+                self.git.batch([10, 20])
+                self.repo.states[sha(10)] = {**GREEN, name: (state, E2E_RUN)}
+                self.repo.states[sha(20)] = {**GREEN, "e2e": ("success", E2E_RUN)}
+                self.run_tick((10, 20), agent_deadline=float("inf"))
+                self.written([20], expected=ACTIVE)
+                self.assertFalse(self.repo.merged or self.repo.rejected)
+
+    def test_pilot_rechecks_second_head_after_first_squash(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20])
+        green = {**GREEN, "e2e": ("success", E2E_RUN)}
+
+        def checks(head):
+            if self.repo.merged and head == sha(20):
+                return {**GREEN, "e2e": ("skipped", E2E_RUN)}
+            return green
+
+        self.repo.checks = checks
+        self.repo.merge = Mock(wraps=self.repo.merge)
+        with self.assertRaisesRegex(RuntimeError, "Merged so far: #10"):
+            self.run_tick((10, 20), agent_deadline=float("inf"))
+        self.repo.merge.assert_called_once_with(10, sha(10))
+        self.assertFalse(self.git.writes)
+
+    def test_pilot_rechecks_batch_before_retrying_405(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10])
+        green = {**GREEN, "e2e": ("success", E2E_RUN)}
+        self.repo.states = {sha(10): green, ACTIVE: green}
+
+        def refuse(number, head):
+            self.repo.states[ACTIVE] = {**GREEN, "e2e": ("in_progress", E2E_RUN)}
+            raise subprocess.CalledProcessError(1, "gh", stderr="Base branch was modified (HTTP 405)")
+
+        self.repo.merge = Mock(side_effect=refuse)
+        with patch("time.sleep"), self.assertRaisesRegex(RuntimeError, "Held batch"):
+            self.run_tick((10,), agent_deadline=float("inf"))
+        self.repo.merge.assert_called_once_with(10, sha(10))
+        self.assertFalse(self.git.writes)
+
+    def test_pilot_preserves_visible_prefix_until_batch_can_be_verified(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20])
+        landed = self.repo.merge(10, sha(10))
+        self.git.history[BASE, landed] = [landed]
+        self.git.history[BASE, ACTIVE] = [sha(490), ACTIVE]
+        self.git.trees[sha(490)] = sha(901)
+        green = {**GREEN, "e2e": ("success", E2E_RUN)}
+        self.repo.states[sha(20)] = green
+        for state, notice in (("pending", "Waiting for batch"), ("cancelled", "re-run")):
+            self.repo.states[ACTIVE] = {**GREEN, "e2e": (state, E2E_RUN)}
+            output = self.run_tick((10, 20), agent_deadline=float("inf"))
+            self.assertIn(notice, output)
+            self.assertNotIn("BYPASS", output)
+            self.assertNotIn("Tested batch", output)
+            self.assertFalse(self.git.writes)
+        self.repo.states[ACTIVE] = green
+        with self.assertRaisesRegex(RuntimeError, "tested tree"):
+            self.run_tick((10, 20), agent_deadline=float("inf"))
+        self.assertFalse(self.git.writes)
 
     def test_pilot_stops_if_batch_green_disappears_before_squash(self):
         self.repo.required = train.PILOT_REQUIRED
