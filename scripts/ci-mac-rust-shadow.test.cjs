@@ -249,6 +249,7 @@ test("main browser reuse keeps the aggregate and late selector failures return t
   assert.equal(receipts.length, 2);
   for (const [result, e2e, browser_run, shards, gate, reuse] of [
     ["success", "true", "123", false, true, true],
+    ["success", "false", "123", false, true, true], // A source always needs a real aggregate.
     ["success", "true", "", true, true, false],
     ["success", "false", "", false, false, false],
     ["failure", "false", "123", true, true, false],
