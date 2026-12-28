@@ -89,6 +89,20 @@ describe("createRepaint", () => {
     expect(repaint(cells, layout(2), 1)).toEqual(all);
   });
 
+  it("skips only the untouched interior of a jump, never a new scene or a stop", () => {
+    const gap = { from: 0, to: 0 };
+    const repaint = createRepaint({ width: 684, height: 110 }, gap);
+    repaint(cells, layout(1.25), 15);
+    expect(gap).toEqual({ from: 0, to: 0 });
+    repaint(cells, layout(1.25), 1);
+    expect(gap).toEqual({ from: 88, to: 638 });
+    repaint(cells, layout(1.25), null);
+    expect(gap).toEqual({ from: 0, to: 0 });
+    repaint(cells, layout(1.25), 0);
+    repaint(cells.slice(), layout(1.25), 15);
+    expect(gap).toEqual({ from: 0, to: 0 });
+  });
+
   it("takes whole device pixels at a fractional scale, inside the canvas", () => {
     const repaint = createRepaint({ width: 683, height: 88 });
     repaint(cells, layout(1.25), 1);

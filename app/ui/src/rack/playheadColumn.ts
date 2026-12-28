@@ -70,9 +70,12 @@ export function hitOnset({ cells, roll, silent, swing, playMode }: PlayedRows, s
 
 /** Tells a renderer what a draw has to repaint, in whole device pixels from the canvas's left
  * edge: everything for new cells or a resized (so cleared) canvas, else the span between the old
- * and new columns, inclusive. The rings and shadows of the cells beside a band end where it starts.
+ * and new columns, inclusive. Canvas 2D can clip out the untouched area between distant bands.
  * The span returned is reused, so that a frame allocates nothing. */
-export function createRepaint(canvas: { readonly width: number; readonly height: number }) {
+export function createRepaint(
+  canvas: { readonly width: number; readonly height: number },
+  untouched?: { from: number; to: number },
+) {
   const span = { from: 0, to: 0 };
   let cells: Float32Array | null = null;
   let column: number | null = null;
@@ -88,6 +91,11 @@ export function createRepaint(canvas: { readonly width: number; readonly height:
     height = canvas.height;
     span.from = whole ? 0 : Math.floor((bandLeft(layout, first) + EDGE) * layout.dpr);
     span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout, last) + EDGE) * layout.dpr));
+    if (untouched) {
+      const jump = !whole && last - first > 1;
+      untouched.from = jump ? Math.ceil((bandLeft(layout, first) + bandWidth(layout, first) + EDGE) * layout.dpr) : 0;
+      untouched.to = jump ? Math.floor((bandLeft(layout, last) + EDGE) * layout.dpr) : 0;
+    }
     return span;
   };
 }

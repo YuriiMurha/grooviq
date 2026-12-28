@@ -1,6 +1,7 @@
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { project, soundsFor, mockSeed, workspaceReady, grid, pixelsAt, colourDistance } from "./fixture";
 import { installMockTauri } from "./mockTauri";
+import { execFileSync } from "node:child_process";
 import { cpus } from "node:os";
 
 const frames = (page: Page, n: number) => page.evaluate(async n => {
@@ -124,4 +125,8 @@ for(const gl of [false,true]) for(const dpr of [1,1.5,2]) test('mixed rows '+dpr
     for(const row of [0,1,2]) expect(colourDistance(off[row],on[row])).toBeGreaterThan(50);
     expect(colourDistance(off[5],on[5])).toBeLessThan(3);
   } finally {await page.close();}
+});
+
+test("grid budget fixture using direct Node imports",()=>{
+  console.log(execFileSync(process.execPath, ["app/ui/e2e/rack-diagnostic-budget.mjs"],{cwd:"../..",encoding:"utf8"}));
 });
