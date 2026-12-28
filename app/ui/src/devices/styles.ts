@@ -6,3 +6,5 @@ import "../theme/identity/riso.css";
 import "../theme/identity/slate-system.css";
 import "../theme/identity/taste.css";
 import "../theme/identity/luminous.css";
+import "../theme/identity/industrial.css";
+import "../theme/identity/console.css";

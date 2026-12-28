@@ -1,7 +1,7 @@
 name: Device theme diagnostics
 on:
   push:
-    branches: [diagnostic/1316-linux-windows]
+    branches: [diagnostic/1317-linux-windows]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -26,13 +26,18 @@ jobs:
           export PICTURES="$PWD/identity"
           mkdir "$PICTURES"
           npm --prefix app/ui ci --no-audit --no-fund
+          git config --global --add safe.directory "$PWD"
+          cp windows.ts "$RUNNER_TEMP/editors.ts"
           cp windows.ts app/ui/e2e/capture.e2e.ts
-          cat gray.ts >> app/ui/e2e/device-theme-geometry.e2e.ts
-          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts --grep "silent|Bass synth|Percussion sampler|forced-colour disabled" --project=webkit --project=chromium --workers=2 | tee "$PICTURES/results.log"
+          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts --grep "silent|Bass synth|Percussion sampler" --project=webkit --project=chromium --workers=2 | tee "$PICTURES/results.log" || echo failed > "$PICTURES/failed"
+          git switch --detach 16fa1ed7740864452f4c10d5cb07e5d3bba1ee81
+          cp "$RUNNER_TEMP/editors.ts" app/ui/e2e/capture.e2e.ts
+          BEFORE=1 npm --prefix app/ui run e2e -- capture.e2e.ts --project=webkit --project=chromium --workers=2 | tee "$PICTURES/before.log"
+          test ! -f "$PICTURES/failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: lit-editors
+          name: built-editors
           path: identity/
           retention-days: 7
           if-no-files-found: error

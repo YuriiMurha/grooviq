@@ -1,0 +1,299 @@
+/* Console, full identity: the desk at night. Green-graphite enamel between two walnut cheeks,
+   rubber keys that sink, coloured caps on dark skirts, tape with a name on it, and lamps that
+   take their time: quick to warm, slow to cool. */
+:root[data-theme="console"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  &.device-frame {
+    --radius-pill: 4px;
+    --seam: #060a08;
+    --walnut: repeating-linear-gradient(90.7deg, rgba(34, 14, 4, 0.5) 0 1px, transparent 1px 2.6px), repeating-linear-gradient(89.2deg, rgba(255, 196, 134, 0.13) 0 1px, transparent 1px 3.7px), linear-gradient(180deg, #7a4e30, #55331d 45%, #664026);
+    --enamel: linear-gradient(180deg, #2c3a34, #202b27);
+    --rubber: linear-gradient(180deg, #44544d, #323f3a 60%, #2c3833);
+    --slot: linear-gradient(#0c1210 0 0) 50% 2px / 12px 2px no-repeat;
+    --key-up: inset 0 1px 0 rgba(255, 255, 255, 0.17), 0 2px 0 #121917, 0 3px 3px rgba(0, 0, 0, 0.6);
+    --key-down: inset 0 2px 3px rgba(0, 0, 0, 0.5), 0 0 0 1px #0a0f0d;
+    --sunk: inset 0 2px 4px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
+    --lamp: color-mix(in srgb, var(--select) 45%, #fff);
+    --bulb: 255, 212, 134; /* one bulb colour, behind the displays and inside the keys */
+    --tape: linear-gradient(180deg, #f3eee0, #ddd6c3);
+    --marker: #1b211f;
+    --font-display: "Shantell Sans", var(--font);
+    --travel: 350ms cubic-bezier(0.45, 0, 0.2, 1);
+    --knob-svg: none;
+    --axis-back: var(--well);
+
+    /* ---- type: printed legends, ivory ---- */
+    :is(.device-kind, .dk-label) {
+      color: var(--muted);
+      font-weight: 600;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    .dk-value { color: #f7f3e8; font-weight: 700; }
+
+    /* ---- tape: a strip across the desk with the name written on it. Its end carries the colour of
+       the caps below it. ---- */
+    :is(.device-title, .dcard-title) {
+      --z: 1.6px;
+      background: var(--tape);
+      clip-path: polygon(0 0, 100% 0, calc(100% - var(--z)) 17%, 100% 33%, calc(100% - var(--z)) 50%, 100% 67%, calc(100% - var(--z)) 83%, 100% 100%, 0 100%, var(--z) 83%, 0 67%, var(--z) 50%, 0 33%, var(--z) 17%);
+      color: var(--marker);
+      font-family: var(--font-display);
+      font-weight: 640;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    .dcard-title {
+      align-self: flex-start;
+      width: fit-content;
+      margin-block: -0.75px;
+      padding: 0.75px 8px 0.75px 13px;
+      background: linear-gradient(90deg, var(--kc, var(--ink-2)) 0 4px, rgba(27, 33, 31, 0.35) 4px 5px, transparent 5px) 4px 0 / 5px 100% no-repeat, var(--tape);
+      font-size: 12px;
+    }
+
+    .dcard-head > .dcard-title { align-self: center; }
+    .sampler .filter .dcard-title { padding-right: 4px; }
+    .device-title { font-size: 13.5px; min-width: 47px; margin-inline: -3px -4px; padding-inline: 5px; line-height: 20px; }
+    .synth-output .dcard-title { font-family: var(--font); font-size: 11.5px; font-weight: 800; margin: 0; padding: 0; background: none; clip-path: none; color: var(--kc); }
+
+    /* ---- the desk. The wood is painted on the two cheeks only: under the whole panel nobody would see
+       it, and it would be painted again each time a display moves. ---- */
+    & {
+      position: relative;
+      background: var(--walnut), var(--walnut);
+      background-clip: padding-box;
+      background-position: 0 0, 0 0, 0 0, 100% 0, 100% 0, 100% 0;
+      background-repeat: no-repeat;
+      background-size: 7px 100%;
+    }
+
+    &::before {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      inset: 0 7px;
+      background: linear-gradient(180deg, #24312c, #17201d);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 1px var(--seam);
+    }
+
+    & > * { position: relative; }
+    & { box-shadow: inset 0 1px 0 rgba(255, 220, 180, 0.3), 0 0 0 1px #000, 0 26px 50px -22px #000; }
+
+    .device-bar { background: linear-gradient(180deg, #2f3d37, #222d28) 7px 0 / calc(100% - 14px) 38px no-repeat, linear-gradient(var(--seam) 0 0) 7px 38px / calc(100% - 14px) 1px no-repeat; }
+
+    .dcard {
+      background: var(--enamel);
+      border-radius: 5px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 0 0 1px var(--seam), 0 3px 6px -2px rgba(0, 0, 0, 0.6);
+    }
+
+    /* A pilot lamp in the channel's colour. */
+    .device-dot {
+      background: radial-gradient(circle at 42% 34%, #fff 0 14%, var(--ink) 52%, color-mix(in srgb, var(--ink) 55%, #000));
+      box-shadow: 0 0 0 1.5px var(--seam), 0 0 9px 1px color-mix(in srgb, var(--ink) 55%, transparent);
+    }
+
+    /* ---- knob: a dark skirt, a cap in the section's colour, a printed scale and no arc ---- */
+    :is(.dk-track, .dk-arc) { display: none; }
+    .dknob { transition: --n var(--travel); }
+
+    .dk-scale {
+      display: block;
+      fill: none;
+      stroke: #cfcabc;
+      stroke-width: 1.1px;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .dk-cap {
+      display: block;
+      inset: 10%;
+      background: radial-gradient(circle at 50% 4%, #66756d, #34413b 45%, #1b2421 90%);
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 1.5px 0 rgba(255, 255, 255, 0.25), 0 3px 5px rgba(0, 0, 0, 0.75);
+      transition: scale 120ms ease-out, box-shadow 120ms ease-out;
+    }
+
+    /* One line: ivory on the skirt, dark across the cap. */
+    .dk-cap::before {
+      z-index: 1;
+      pointer-events: none;
+      background:
+        linear-gradient(#fbf8ef 0 0) 50% 3% / max(2px, 9%) 18% no-repeat,
+        linear-gradient(#0f1513 0 0) 50% 29% / max(2px, 9%) 28% no-repeat;
+    }
+
+    .dk-cap::after {
+      content: "";
+      position: absolute;
+      inset: 20%;
+      background: radial-gradient(circle at 50% 6%, color-mix(in srgb, var(--kc) 55%, #fff), var(--kc) 48%, color-mix(in srgb, var(--kc) 70%, #000));
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(5, 9, 7, 0.75), 0 2px 2px rgba(0, 0, 0, 0.5);
+    }
+
+    @media (hover: hover) {
+      .dknob:not([aria-disabled="true"], :active, .dragging):hover .dk-scale { stroke: #fff; stroke-width: 1.8px; }
+    }
+
+    .dknob:not([aria-disabled="true"]):is(:active, .dragging) .dk-cap {
+      scale: 0.95;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 1.5px 0 rgba(255, 255, 255, 0.18), 0 1px 1px rgba(0, 0, 0, 0.75);
+    }
+
+    /* ---- displays: a meter window, lit by the bulb under it ---- */
+    .dwell {
+      background: radial-gradient(78% 72% at 50% 108%, rgba(var(--bulb), 0.27), rgba(var(--bulb), 0.09) 52%, transparent 100%), #080c0b;
+      border-color: transparent;
+    }
+
+    .dwell::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow: inset 0 0 0 1px #030504, inset 0 3px 5px rgba(0, 0, 0, 0.8);
+      pointer-events: none;
+    }
+
+    .dw-fill { fill: var(--dw-fade); }
+    .dw-fade-top { stop-opacity: 0.1; }
+    .dw-fade-end { stop-opacity: 0.5; }
+    .dw-line { stroke: color-mix(in srgb, var(--kc) 80%, #fff); stroke-width: 2.2; }
+    :is(.dw-label, .dw-axis) { fill: #d8d3c4; font-weight: 650; }
+
+    .dw-point {
+      fill: #efe9da;
+      stroke: #0a0f0d;
+      stroke-width: 2.4;
+      paint-order: stroke;
+    }
+
+    /* Where the sound is now: a lamp. The ivory ones are for dragging. */
+    [data-synth-meter] { fill: var(--select); }
+
+    .env-pt.hot,
+    .filter-display:is(:hover, .dragging) .dw-node { fill: var(--lamp); stroke: var(--select); }
+
+    .synth-scope {
+      --scope-under: color-mix(in srgb, var(--kc, var(--accent)) 26%, transparent);
+      --scope-under-width: 5px;
+      --scope-width: 2px;
+    }
+
+    /* ---- fields: a small window ---- */
+    .dfield { background: #080c0b; border-radius: 3px; box-shadow: var(--sunk); }
+
+    @media (hover: hover) {
+      .dfield:not([aria-disabled="true"], :active, .dragging):hover { box-shadow: inset 0 0 0 1px #8b9890; }
+    }
+
+    .dfield.dragging {
+      background: radial-gradient(80% 90% at 50% 110%, rgba(var(--bulb), 0.5), transparent), #080c0b;
+      box-shadow: inset 0 0 0 1px var(--select);
+    }
+
+    .dfield.dragging .dk-label { color: var(--text); }
+
+    /* ---- keys: rubber. Up, it shows its side; down, it sits in the tray; on, it stays half down
+       and its lamp lights the face. The lamp is its own layer, so it only ever fades. ---- */
+    .dseg { background: #080c0b; border-radius: 5px; box-shadow: var(--sunk); }
+
+    :is(.dseg button, .preset, .dtoggle) {
+      position: relative;
+      border: 0;
+      border-radius: 4px;
+      background: var(--rubber);
+      box-shadow: var(--key-up), inset 1px 0 0 var(--seam);
+      color: #d5d3c8;
+      transition: translate 140ms ease-out, box-shadow 140ms ease-out;
+    }
+
+    :is(.dseg button, .preset) { background: var(--slot), var(--rubber); }
+    .dseg button:has(.dseg-glyph) { padding-top: 3px; }
+
+    :is(.dseg button, .preset)::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(var(--lamp) 0 0) 50% 2px / 12px 2px no-repeat, radial-gradient(80% 100% at 50% 0, rgba(var(--bulb), 0.44), rgba(var(--bulb), 0.24) 34%, rgba(var(--bulb), 0.09));
+      border-radius: inherit;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 420ms cubic-bezier(0.3, 0, 0.6, 1);
+    }
+
+    :is(.dseg button.on, .preset[aria-pressed="true"])::before { opacity: 1; transition: opacity 90ms ease-out; }
+
+    :is(.dseg button.on, .preset[aria-pressed="true"]) {
+      box-shadow: inset 0 1px 0 var(--seam), inset 0 2px 0 rgba(255, 255, 255, 0.1), 0 1px 0 #121917, 0 0 0 1px #0a0f0d;
+      color: #fffdf5;
+    }
+
+    @media (hover: hover) {
+      :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { box-shadow: inset 0 0 0 1px rgba(251, 248, 239, 0.55), 0 2px 0 #121917, 0 3px 3px rgba(0, 0, 0, 0.6); color: #fff; }
+    }
+
+    :is(.dseg button:not([aria-disabled="true"]), .preset, .dtoggle:not([aria-disabled="true"])):active {
+      translate: 0 2px;
+      box-shadow: var(--key-down);
+      transition-duration: 50ms;
+    }
+
+    /* ---- switch: a pilot lamp in a rubber key ---- */
+    .dtoggle.on {
+      box-shadow: inset 0 1px 0 var(--seam), inset 0 2px 0 rgba(255, 255, 255, 0.1), 0 1px 0 #121917, 0 0 0 1px #0a0f0d;
+      color: #fffdf5;
+    }
+
+    .dtoggle-led {
+      position: relative;
+      width: 8px;
+      height: 8px;
+      margin-inline: -1px;
+      background: radial-gradient(circle at 42% 34%, #6d7a73 0 12%, #18211d 60%);
+      box-shadow: 0 0 0 1.5px var(--seam);
+    }
+
+    .dtoggle-led::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 42% 34%, #fff 0 22%, var(--lamp) 45%, color-mix(in srgb, var(--select) 75%, #6b4300));
+      border-radius: 50%;
+      box-shadow: 0 0 9px 2px color-mix(in srgb, var(--select) 55%, transparent);
+      opacity: 0;
+      transition: opacity 420ms cubic-bezier(0.3, 0, 0.6, 1);
+    }
+
+    .dtoggle.on .dtoggle-led { background: #18211d; box-shadow: 0 0 0 1.5px var(--seam); }
+    .dtoggle.on .dtoggle-led::before { opacity: 1; transition: opacity 90ms ease-out; }
+
+    /* ---- focus and disabled: a pulled cap, a key with no lamp ---- */
+    :focus-visible { outline: 2px solid var(--select); }
+    .dctl[aria-disabled="true"] { cursor: default; }
+    .dctl[aria-disabled="true"] .dk-scale { display: none; }
+    .dctl[aria-disabled="true"] .dk-cap { background: #18211d; box-shadow: inset 0 0 0 1px #7b8982; }
+    .dctl[aria-disabled="true"] .dk-cap::before { background: linear-gradient(#7b8982 0 0) 50% 3% / 2px 18% no-repeat; }
+    .dctl[aria-disabled="true"] .dk-cap::after { background: linear-gradient(90deg, transparent 43%, #0c1210 43% 57%, transparent 57%), #7b8982; inset: 33%; box-shadow: none; }
+    .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: #bdc8c0; font-weight: 500; }
+
+    :is(.dseg button, .dtoggle, .dfield):is([aria-disabled="true"], :disabled) {
+      background: none;
+      box-shadow: inset 0 0 0 1px #7b8982;
+      color: #bdc8c0;
+      cursor: default;
+    }
+
+    .dseg button[aria-disabled="true"]::before { display: none; }
+    .dseg button.on[aria-disabled="true"] { background: linear-gradient(#bdc8c0 0 0) 50% 2px / 12px 2px no-repeat; }
+    .dtoggle[aria-disabled="true"] .dtoggle-led { background: none; box-shadow: inset 0 0 0 1.5px #bdc8c0; }
+    .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: #bdc8c0; box-shadow: none; }
+    .dtoggle[aria-disabled="true"] .dtoggle-led::before { display: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      :is(.dknob, .dk-cap, .dseg button, .preset, .dtoggle) { transition: none; }
+    }
+  }
+}

@@ -4,7 +4,7 @@ const beat = project(["Percussion","Bass"]);
 Object.assign(beat.channels[1], { kind:"synth", sample:null, synth:presetValues("808 Glide"), preset:"808 Glide" });
 const shots=process.env.PICTURES;
 test.use({seed:{project:beat,files:soundsFor(["Percussion"]),audioLog:[]},viewport:{width:1440,height:900},reducedMotion:"reduce"});
-for(const theme of ["taste","luminous"]) for(const [kind,name] of [["synth","Bass synth"],["sampler","Percussion sampler"]]){
+for(const theme of ["console","industrial"]) for(const [kind,name] of [["synth","Bass synth"],["sampler","Percussion sampler"]]){
   test("silent "+theme+" "+kind,async({app,browserName})=>{
     await app.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
     await app.getByRole("button",{name:"Edit the "+name,exact:true}).click();
@@ -29,6 +29,9 @@ for(const theme of ["taste","luminous"]) for(const [kind,name] of [["synth","Bas
       await editor.screenshot({path:base+(before?"-before":"")+".png",scale:"css",animations:"disabled"});
     if(before)return;
     await app.setViewportSize({width:900,height:560});
+    await expect(editor).toBeInViewport({ratio:1});
+    await app.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     await app.screenshot({path:base+"-compact.png",scale:"css",animations:"disabled"});
+    expect(info.overflow).toEqual([]);
   });
 }

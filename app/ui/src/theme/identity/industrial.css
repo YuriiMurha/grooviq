@@ -1,0 +1,281 @@
+/* Industrial: a bolted faceplate. Square keys with a lamp in the corner, silkscreened capitals,
+   knurled knobs inside a ring of eleven lamps, and black LCD windows whose digits are amber.
+   Nothing eases. Lamps switch, keys drop, knobs click round in steps. */
+:root[data-theme="industrial"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  &.device-frame {
+    --amber: #ffb020;
+    --amber-dim: #d08e1c;
+    --lamp-off: #6b4c17;
+    --plate: linear-gradient(180deg, #292b2f, #1f2124);
+    --key: linear-gradient(180deg, #34373c, #282a2e);
+    --key-up: inset 0 1px 0 rgba(238, 237, 232, 0.16), inset 0 -2px 0 #0d0e0f, 0 0 0 1px #070808;
+    --key-down: inset 0 1px 0 #0d0e0f, 0 0 0 1px #070808;
+    --window: inset 0 0 0 1px #000, inset 0 0 0 2px #2c2416, 0 1px 0 rgba(238, 237, 232, 0.12);
+    --lattice: linear-gradient(90deg, #0a0905 0.7px, transparent 0.7px) 0 0 / 3px 3px, linear-gradient(#0a0905 0.7px, #17130b 0.7px) 0 0 / 3px 3px;
+    --font-display: "Saira", var(--font);
+    --click: 120ms steps(4, end);
+    --knob-svg: none;
+    --axis-back: var(--well);
+
+    /* ---- type: silkscreen ---- */
+    :is(.device-title, .preset, .dseg button) {
+      text-transform: uppercase;
+    }
+
+    :is(.device-title, .dcard-title) {
+      color: var(--text);
+      font-family: var(--font-display);
+      font-weight: 620;
+      letter-spacing: 0.04em;
+    }
+
+    .device-title { font-size: 14px; }
+    :is(.dknob, .dfield) .dk-value { font-family: var(--font-display); font-weight: 620; }
+    .preset { font-family: var(--font-display); font-weight: 620; letter-spacing: 0.02em; }
+    .synth .osc-knobs .dknob.row { column-gap: 3px; }
+    .sampler .filter .dcard-title { gap: 2px; letter-spacing: 0; }
+    .sampler .filter .dcard-title::before { width: 5px; }
+    .dk-label { color: var(--text); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; }
+    .filter-knobs .dk-label { letter-spacing: 0; }
+
+    /* Every number the machine reports is amber on black. */
+    .dknob .dk-value {
+      margin-block: calc((12px * var(--lh) - 14px) / 2);
+      padding-inline: 2px;
+      background: #0a0905;
+      box-shadow: 0 0 0 1px #000, 0 1px 0 1px rgba(238, 237, 232, 0.1);
+      color: var(--amber);
+      font-size: 12.5px;
+      font-weight: 620;
+      letter-spacing: -0.01em;
+      line-height: 14px;
+    }
+
+    .filter-knobs .dk-value { padding-inline: 1px; }
+
+    /* ---- the faceplate ---- */
+    & {
+      background: #111214;
+      box-shadow: inset 0 0 0 1px #3a3d42, 0 0 0 1px #000, 0 18px 40px -18px #000;
+    }
+
+    .device-bar {
+      background: linear-gradient(#000 0 0) 0 39px / 100% 1px no-repeat, var(--plate) 0 0 / 100% 39px no-repeat;
+      box-shadow: inset 0 1px 0 rgba(238, 237, 232, 0.16);
+    }
+
+    /* Cooling slots, cut where the bar has nothing else to say. */
+    .device-bar > .dspacer {
+      align-self: stretch;
+      margin-block: 13px;
+      clip-path: inset(0 5px);
+      background: linear-gradient(90deg, #070808 0 3px, rgba(238, 237, 232, 0.2) 3px 4px, transparent 4px) 0 0 / 8px 100%;
+    }
+
+    .device-dot {
+      border-radius: 0;
+      box-shadow: 0 0 0 1px #000, 0 0 7px color-mix(in srgb, var(--ink) 55%, transparent);
+    }
+
+    .dcard {
+      --screw: radial-gradient(circle closest-side, #070808 0 28%, #8b8e94 34% 62%, #3c3f44 66% 88%, transparent 92%);
+      background:
+        var(--screw) 1px 1px / 6px 6px,
+        var(--screw) calc(100% - 1px) 1px / 6px 6px,
+        var(--screw) 1px calc(100% - 1px) / 6px 6px,
+        var(--screw) calc(100% - 1px) calc(100% - 1px) / 6px 6px,
+        var(--plate);
+      background-repeat: no-repeat;
+      box-shadow: inset 0 1px 0 rgba(238, 237, 232, 0.13), inset 0 -1px 0 #0d0e0f, 0 0 0 1px #000;
+    }
+
+    /* A printed rule runs from the title to the controls; its block carries the section's colour. */
+    .dcard-title { display: flex; align-items: center; gap: 4px; font-size: 12.5px; }
+
+    .dcard-title::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      margin-top: 1px; /* its foot is the line's baseline, as in the other themes */
+      background: var(--kc, var(--ink-2));
+    }
+
+    .dcard-head > .dspacer {
+      height: 5px;
+      background: linear-gradient(#85878a 0 0) 0 50% / 100% 1px no-repeat, linear-gradient(#85878a 0 0) 100% 50% / 1px 5px no-repeat;
+    }
+
+    .sub .dcard-head > .dspacer { margin: 0; background: none; }
+
+    /* ---- knob: knurled edge, spun top, white index, eleven lamps ---- */
+    :is(.dk-track, .dk-arc) { display: none; }
+    .dknob { transition: --n var(--click); }
+
+    .dk-dial::before {
+      --lamps: 11;
+      --a: calc(round(min(var(--n), var(--zero)) * var(--lamps), 1) / var(--lamps) * 270deg);
+      --b: calc(round(max(var(--n), var(--zero)) * var(--lamps), 1) / var(--lamps) * 270deg);
+      --off: #4e5158;
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      inset: -3%;
+      background: conic-gradient(from 225deg, var(--off) 0 var(--a), var(--kc) 0 var(--b), var(--off) 0 270deg, transparent 0);
+      mask: repeating-conic-gradient(from 225deg, #000 0 18.5deg, transparent 0 24.545deg) intersect, radial-gradient(closest-side, transparent 77%, #000 78% 98%, transparent);
+    }
+
+    .dk-cap {
+      display: block;
+      inset: 16%;
+      box-shadow: 0 0 0 1px #000, 0 3px 4px rgba(0, 0, 0, 0.75);
+    }
+
+    .dk-cap::before {
+      z-index: 1;
+      background:
+        linear-gradient(var(--text) 0 0) 50% 0 / max(2px, 10%) 46% no-repeat,
+        repeating-conic-gradient(#5d6067 0 9deg, #131416 0 18deg);
+      border-radius: 50%;
+    }
+
+    /* The spun top keeps its glints where the light is while the edge and the index turn. */
+    .dk-cap::after {
+      content: "";
+      position: absolute;
+      z-index: 1;
+      inset: 15%;
+      background: conic-gradient(from 25deg, #6d7077, #2a2c30 11%, #3a3d42 24%, #212326 39%, #6d7077 50%, #2a2c30 61%, #3a3d42 74%, #212326 89%, #6d7077);
+      border-radius: 50%;
+    }
+
+    .dk-cap::before { z-index: 2; mask: linear-gradient(#000 0 0) 50% 0 / max(2px, 10%) 46% no-repeat, radial-gradient(closest-side, transparent 69%, #000 71%); }
+
+    @media (hover: hover) {
+      .dknob:not([aria-disabled="true"], :active, .dragging):hover .dk-dial::before { --off: #7b7e86; }
+    }
+
+    .dknob:not([aria-disabled="true"]):is(:active, .dragging) .dk-cap { translate: 0 1px; box-shadow: 0 0 0 1px var(--amber), 0 1px 1px rgba(0, 0, 0, 0.75); }
+
+    /* ---- displays: a dot matrix behind a bezel ---- */
+    .dwell {
+      background: var(--lattice);
+      border-color: transparent;
+    }
+
+    /* The bezel lies over the matrix, so the drawing runs under it to the edge. */
+    .dwell::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      box-shadow: var(--window);
+      pointer-events: none;
+    }
+
+    :is(.dw-line, .dw-ghost) { stroke: var(--dw-pixels); stroke-linejoin: miter; }
+    .dw-line { stroke-width: 4.4; }
+    .dw-ghost { stroke-width: 3; }
+    .dw-fill { fill: var(--dw-pixels); fill-opacity: 0.32; }
+    .dw-sweep { stroke: var(--amber); stroke-width: 2; }
+    :is(.dw-label, .dw-axis) { fill: var(--amber); font-weight: 700; paint-order: stroke; stroke: #0a0905; stroke-width: 4px; }
+    .dw-label { text-transform: uppercase; }
+
+    .dw-point {
+      rx: 0;
+      fill: #0a0905;
+      stroke: var(--text);
+      stroke-width: 2;
+    }
+
+    .env-pt.hot,
+    .filter-display:is(:hover, .dragging) .dw-node { fill: var(--text); }
+
+    [data-synth-meter] { fill: var(--amber); }
+    .synth-scope { --scope-block: 3px; }
+    .synth-output .dcard-title::before { content: none; }
+    .synth-output :is(.dcard-title, .synth-output-status) { color: var(--amber); }
+
+    /* ---- fields: LCD readouts ---- */
+    .dfield { background: #0a0905; box-shadow: var(--window); }
+    .dfield .dk-label { color: var(--amber-dim); }
+    .dfield .dk-value { color: var(--amber); }
+    .env-fields .dfield { padding-inline: 2px; gap: 1px; }
+
+    @media (hover: hover) {
+      .dfield:not([aria-disabled="true"], :active, .dragging):hover { box-shadow: inset 0 0 0 1px var(--amber-dim); }
+    }
+
+    .dfield.dragging { background: var(--amber); box-shadow: inset 0 0 0 1px #000; }
+    .dfield.dragging :is(.dk-label, .dk-value) { color: #0a0905; }
+
+    /* ---- keys: the chosen one stays down with its lamp on ---- */
+    .dseg { padding: 2px; background: #070808; box-shadow: 0 1px 0 rgba(238, 237, 232, 0.12); }
+
+    :is(.dseg button, .preset, .dtoggle) {
+      position: relative;
+      background: var(--key);
+      border: 0;
+      border-radius: 0;
+      box-shadow: var(--key-up);
+      color: #c9c8c2;
+    }
+
+    :is(.dseg button, .preset)::before {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 3px;
+      height: 3px;
+      background: var(--lamp-off);
+    }
+
+    /* A wave symbol makes room for the lamp. */
+    .dseg-glyph { scale: 0.86; translate: 1px 1.5px; }
+
+    :is(.dseg button.on, .preset[aria-pressed="true"]) {
+      background: linear-gradient(180deg, #17181a, #1f2124);
+      box-shadow: var(--key-down);
+      color: #fff;
+    }
+
+    :is(.dseg button.on, .preset[aria-pressed="true"])::before { background: var(--amber); box-shadow: 0 0 6px 1px rgba(255, 176, 32, 0.6); }
+
+    @media (hover: hover) {
+      :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: linear-gradient(180deg, #464a50, #37393e); color: #fff; }
+    }
+
+    :is(.dseg button:not([aria-disabled="true"]), .preset, .dtoggle:not([aria-disabled="true"])):active {
+      background: #17181a;
+      box-shadow: var(--key-down);
+      padding-top: 2px;
+    }
+
+    .dtoggle-led { margin-inline: -0.5px; width: 7px; height: 7px; background: var(--lamp-off); border-radius: 0; box-shadow: 0 0 0 1px #000; }
+    .dtoggle.on { background: linear-gradient(180deg, #17181a, #1f2124); box-shadow: var(--key-down); color: #fff; }
+    .dtoggle.on .dtoggle-led { background: var(--amber); box-shadow: 0 0 0 1px #000, 0 0 7px 1px rgba(255, 176, 32, 0.6); }
+
+    /* ---- focus and disabled: the outline is amber like every other message from the machine ---- */
+    :focus-visible { outline: 2px solid var(--amber); }
+    .dctl[aria-disabled="true"] { cursor: default; }
+    .dctl[aria-disabled="true"] .dk-dial::before { --a: 270deg; --off: #3a3c41; }
+    .dctl[aria-disabled="true"] .dk-cap { opacity: 0.45; }
+    .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: #b4b3ad; }
+    .dknob[aria-disabled="true"] .dk-value { background: none; box-shadow: 0 0 0 1px #4e5158; }
+
+    :is(.dseg button, .dtoggle, .dfield):is([aria-disabled="true"], :disabled) {
+      background: none;
+      box-shadow: inset 0 0 0 1px #4e5158;
+      color: #b4b3ad;
+      cursor: default;
+    }
+
+    .dseg button[aria-disabled="true"]::before { background: none; box-shadow: inset 0 0 0 1px #7b7e86; }
+    .dseg button.on[aria-disabled="true"]::before { background: #a3a29c; box-shadow: none; }
+    .dtoggle[aria-disabled="true"] .dtoggle-led { background: none; box-shadow: inset 0 0 0 1px #a3a29c; }
+    .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: #a3a29c; box-shadow: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .dknob { transition: none; }
+    }
+  }
+}
