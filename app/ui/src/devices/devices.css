@@ -878,7 +878,7 @@
   align-self: center;
 }
 
-.voice .voice-glide {
+.sampler .voice-glide {
   flex: none;
   display: flex;
   min-height: 0;
