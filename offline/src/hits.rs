@@ -3,6 +3,7 @@ const MAX_CUTS: usize = 63;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub frame: u64,
+    /// Summed stereo difference power over the first millisecond of this attack.
     pub strength: f32,
 }
 
@@ -17,21 +18,6 @@ impl HitSuggestions {
     pub fn starts(&self) -> impl Iterator<Item = u64> + '_ {
         std::iter::once(0).chain(self.hits.iter().map(|hit| hit.frame))
     }
-
-    fn rank(&mut self, hit: Hit) {
-        // Candidates arrive in time order, so earlier equal-strength hits win.
-        let index = self
-            .hits
-            .partition_point(|prev| prev.strength >= hit.strength);
-        if self.hits.len() == MAX_CUTS {
-            self.omitted += 1;
-            if index == MAX_CUTS {
-                return;
-            }
-            self.hits.pop();
-        }
-        self.hits.insert(index, hit);
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,9 +28,17 @@ pub enum AnalysisError {
     NonFinite,
 }
 
+fn power(left: &[f32], right: &[f32], i: usize) -> f64 {
+    let difference = |x: &[f32]| f64::from(x[i]) - if i == 0 { 0.0 } else { f64::from(x[i - 1]) };
+    let dl = difference(left);
+    let dr = difference(right);
+    // Opposite polarities must not cancel an attack.
+    (dl * dl + dr * dr) * 0.5
+}
+
 /// Analyse full planar channels offline. For mono, pass the same slice twice.
 /// Amount 0..=100 increases sensitivity. At 50 the threshold is five times
-/// the smoothed first-difference energy, with a noise floor of 1e-5.
+/// the smoothed first-difference energy, with a noise floor of 1e-5 at 48 kHz.
 pub fn detect_hits(
     left: &[f32],
     right: &[f32],
@@ -62,51 +56,59 @@ pub fn detect_hits(
     }
     let factor = 1.0 + (50.0 - f64::from(amount)) * 0.012;
     let separation = (rate as usize).div_ceil(50);
-    let mut next_allowed = 0;
-    let mut result = HitSuggestions::default();
+    let span = (rate as usize).div_ceil(1000);
+    // For the same slope, per-frame differences scale inversely with the rate.
+    let scale = 48000.0 / f64::from(rate);
+    let floor = 1e-5 * scale * scale;
+    let mut next_allowed = separation;
+    let mut hits = Vec::new();
     let mut smooth = 0.0;
-    let mut previous = (0.0, 0.0);
+    let mut above = false;
+    let mut lead = None;
     // Absolute millisecond boundaries keep the windows aligned at 44.1 kHz.
     let mut ms = 0u64;
     let mut start = 0;
     while start < left.len() {
         ms += 1;
         let end = (((ms * u64::from(rate) + 500) / 1000) as usize).min(left.len());
-        let threshold = factor * (5.0_f64 * smooth).max(1e-5);
+        let threshold = factor * (5.0_f64 * smooth).max(floor);
         let mut energy = 0.;
         let mut onset = None;
         for i in start..end {
-            let l = f64::from(left[i]);
-            let r = f64::from(right[i]);
-            if !l.is_finite() || !r.is_finite() {
+            let value = power(left, right, i);
+            if !value.is_finite() {
                 return Err(AnalysisError::NonFinite);
             }
-            // Square before combining channels so an inverted right side cannot cancel the attack.
-            let dl = l - previous.0;
-            let dr = r - previous.1;
-            previous = (l, r);
-            let power = (dl * dl + dr * dr) * 0.5;
-            energy += power;
-            if onset.is_none() && power > threshold {
+            energy += value;
+            if onset.is_none() && value > threshold {
                 onset = Some(i);
             }
         }
         energy /= (end - start) as f64;
-        if energy > threshold
-            && let Some(frame) = onset
-            && frame >= next_allowed
-        {
+        let rising = !above && energy > threshold;
+        above = energy > threshold;
+        if rising && let Some(frame) = lead.or(onset).filter(|&i| i >= next_allowed) {
+            // Score from the attack, independent of where the analysis grid splits it.
+            let stop = (frame + span).min(left.len());
+            let strength: f64 = (frame..stop).map(|i| power(left, right, i)).sum();
+            hits.push(Hit {
+                frame: frame as u64,
+                strength: strength.min(f64::from(f32::MAX)) as f32,
+            });
             next_allowed = frame + separation;
-            if frame != 0 {
-                result.rank(Hit {
-                    frame: frame as u64,
-                    strength: energy.min(f64::from(f32::MAX)) as f32,
-                });
-            }
         }
+        // A quiet window can contain the first few samples of the next attack.
+        lead = onset.filter(|&i| !above && i >= next_allowed);
         smooth = 0.94 * smooth + 0.06 * energy;
         start = end;
     }
-    result.hits.sort_unstable_by_key(|hit| hit.frame);
-    Ok(result)
+    hits.sort_unstable_by(|a, b| {
+        b.strength
+            .total_cmp(&a.strength)
+            .then(a.frame.cmp(&b.frame))
+    });
+    let omitted = hits.len().saturating_sub(MAX_CUTS);
+    hits.truncate(MAX_CUTS);
+    hits.sort_unstable_by_key(|hit| hit.frame);
+    Ok(HitSuggestions { hits, omitted })
 }
