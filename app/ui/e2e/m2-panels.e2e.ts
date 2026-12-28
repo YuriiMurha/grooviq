@@ -262,6 +262,38 @@ test.describe("menu focus", () => {
 test.describe("synth channels", () => {
   test.use({ seed: kitSeed });
 
+  test("the first and last Add channel choices remain reachable after resizing", async ({ app }, info) => {
+    await app.getByRole("button", { name: "+ Add channel" }).click();
+    const menu = app.getByRole("menu", { name: "Add channel" });
+    const choices = menu.getByRole("menuitem");
+    await expect(choices.first()).toBeFocused();
+    await shot(app, info, "add-desktop");
+    await app.setViewportSize({ width: 640, height: 400 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(choices.first()).toBeInViewport({ ratio: 1 });
+    await app.keyboard.press("End");
+    await expect(choices.last()).toBeFocused();
+    await expect(choices.last()).toBeInViewport({ ratio: 1 });
+    await app.keyboard.press("Home");
+    await expect(choices.first()).toBeInViewport({ ratio: 1 });
+    await app.keyboard.press("Escape");
+    await app.getByRole("button", { name: "+ Add channel" }).click();
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await shot(app, info, "add-compact");
+  });
+
+  test("a channel menu near the right edge stays inside the window", async ({ app }, info) => {
+    await app.setViewportSize({ width: 640, height: 400 });
+    const row = app.getByRole("group", { name: "Kick", exact: true });
+    const box = (await row.boundingBox())!;
+    await app.mouse.click(box.x + box.width - 6, box.y + box.height / 2, { button: "right" });
+    const menu = app.getByRole("menu", { name: "Kick channel" });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await shot(app, info, "row-compact");
+    await menu.getByRole("menuitem").click();
+    await expect(app.getByRole("dialog", { name: "Remove Kick?" })).toBeVisible();
+  });
+
   test("add_channel_menu_offers_a_sample_or_a_synth_preset", async ({ app, mock }, info) => {
     const add = app.getByRole("button", { name: "+ Add channel" });
     await add.click();
