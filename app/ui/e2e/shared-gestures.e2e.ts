@@ -291,3 +291,33 @@ test("a click still selects the tempo for typing and the next click can place th
   await field.press("Enter");
   await expect.poll(async () => (await mock.view()).bpm).toBe(32);
 });
+
+for (const next of ["double-click", "ArrowDown", "drag"] as const) {
+  test(`rack End followed by ${next} starts with the pending level`, async ({ app, mock }) => {
+    const knob = app.getByRole("slider", { name: "Kick volume", exact: true });
+    const read = async () => (await mock.view()).channels[0].volume;
+    const expected = next === "double-click" ? 1 : next === "ArrowDown" ? 1.95 : 1.8;
+    expect(await read()).toBe(1);
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await knob.press("End");
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      await expect(knob).toHaveAttribute("aria-valuenow", "2");
+      if (next === "double-click") await knob.dblclick();
+      else if (next === "ArrowDown") await knob.press("ArrowDown");
+      else {
+        await drag(app, knob, 0, 10);
+        await app.mouse.up();
+      }
+      await expect(knob).toHaveAttribute("aria-valuenow", String(expected));
+      expect(await read()).toBe(1);
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([
+      expect.objectContaining({ kind: "setChannelMix", volume: 2 }),
+      expect.objectContaining({ kind: "setChannelMix", volume: expected }),
+    ]);
+    await expect.poll(read).toBe(expected);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(read).toBe(2);
+  });
+}

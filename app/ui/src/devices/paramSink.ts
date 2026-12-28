@@ -6,7 +6,7 @@
 
 import type { TrimAction, TrimReply } from "../api/samplerTrim";
 import type { ProjectContextValue } from "../project/context";
-import type { Edit } from "../api/project";
+import type { ChannelView, Edit } from "../api/project";
 import { isProjectReplacing, isProjectReplacementPending, projectGeneration } from "../project/replacement";
 import { LiveCoalescer } from "./controls/paramDrag";
 import type { GestureSink } from "./paramGestures";
@@ -21,6 +21,8 @@ export interface SinkDeps {
   /** Queues a project edit; `still` is asked again when the edit's turn comes. */
   apply: (edit: Edit, still: () => boolean) => Promise<boolean>;
   stored: (id: string) => number;
+  /** Session replies can precede the next render, including presets and Undo. */
+  acceptedView?: () => { channels: readonly Pick<ChannelView, "id" | "kind" | "synth" | "sampler">[] } | null;
   shown: (moving: Readonly<Record<string, number>>) => void;
   onError: (message: string) => void;
   /** For tests: the animation-frame scheduler of the live coalescer. */
@@ -52,7 +54,10 @@ export function editorSink(d: SinkDeps): {
     d.unschedule,
   );
   const sink: GestureSink = {
-    stored: d.stored,
+    stored: id => {
+      const channel = ours() ? d.acceptedView?.()?.channels.find(c => c.id === d.channel) : undefined;
+      return channel?.[channel.kind][id] ?? d.stored(id);
+    },
     live: (id, v) => {
       if (current()) live.push(id, v);
     },

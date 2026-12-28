@@ -7,6 +7,8 @@ export interface ProjectContextValue {
   trim?: (channel: number, action: import("../api/samplerTrim").TrimAction, still: () => boolean) => Promise<import("../api/samplerTrim").TrimReply | null>;
   /** The current project, `null` until the first `project_view` arrives. */
   view: ProjectView | null;
+  /** Event-time read of the last accepted reply, even before React renders it. */
+  acceptedView?: () => ProjectView | null;
   /** Sends the edit to the engine and stores the view it returns. Edits are sent one at a
    * time, in order, so an older answer never overwrites a newer one. A rejection shows as a
    * toast; the promise still resolves, to whether the edit was applied. With `still`, the edit is
