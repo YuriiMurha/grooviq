@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitRowEditor, revealRow } from "./inlineRack";
+import { shortTransport } from "./panelLayout";
 import { changePanels, INITIAL_WORKSPACE, workspaceBudget } from "./workspacePanels";
 
 const ids = (count: number) => Array.from({ length: count }, (_, i) => 100 + 2 * i);
@@ -9,6 +10,19 @@ const fit = (width: number, height: number, count: number, panels = notes) =>
   fitRowEditor(panels, workspaceBudget(panels, width, height), ids(count))!;
 
 describe("notes inside a channel", () => {
+  it("fits the measured seven-row project at 900 × 560 while retaining a whole track", () => {
+    const playlist = 83 + 64 + 1;
+    const area = 560 - 56 - 32;
+    const before = workspaceBudget(notes, 900, area, playlist);
+    expect(fitRowEditor(notes, before, ids(7))!.scroll).toBe(true);
+    const saved = shortTransport(900, area, playlist, 56, 56) ? 24 : 0;
+    const after = workspaceBudget(notes, 900, area + saved, playlist);
+    expect(fitRowEditor(notes, after, ids(7))).toMatchObject({
+      lower: 148, scroll: false, rowSize: "thin", vertical: { open: { height: 171 } },
+    });
+    expect(shortTransport(900, area + saved, playlist, 56 - saved, 56)).toBe(true);
+  });
+
   it.each([
     [1280, 716, 1, "full", 330], [1280, 716, 7, "full", 227], [1280, 716, 9, "slim", 220],
     [900, 488, 1, "slim", 250], [900, 488, 7, "slim", 181], [900, 488, 9, "thin", 215],
