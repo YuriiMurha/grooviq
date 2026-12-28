@@ -27,7 +27,7 @@ function Reference({ id, children }: { id: string; children: ReactNode }) {
 }
 
 // Local preview only: no engine, project history, persistence or cancellation-proof claim.
-function Numeric({ field = false }: { field?: boolean }) {
+function Numeric({ field = false, disabled }: { field?: boolean; disabled: boolean }) {
   const [value, setValue] = useState<number>(gallerySeed.numeric);
   const latest = useLatest(value);
   const control: ParamControl = {
@@ -44,7 +44,7 @@ function Numeric({ field = false }: { field?: boolean }) {
     },
   };
   return <Knob id={field ? 'gallery-field' : 'gallery-level'}
-    control={control} param={{ min: 0, max: 1, default: 0.5, curve: 'lin', stepped: false }}
+    control={control} disabled={disabled} param={{ min: 0, max: 1, default: 0.5, curve: 'lin', stepped: false }}
     value={value} label={field ? 'Amount' : 'Level'} name={field ? 'Gallery amount' : 'Gallery level'}
     does="Adjusts the generated gallery value." format={(n) => `${Math.round(n * 100)}%`}
     variant={field ? 'field' : 'knob'} />;
@@ -105,6 +105,7 @@ function OutputStatus() {
 
 export function Gallery() {
   const [themeId, setThemeId] = useState(DEFAULT_THEME);
+  const [disabled, setDisabled] = useState(false);
   const [enabled, setEnabled] = useState<boolean>(gallerySeed.switches);
   const [wave, setWave] = useState<number>(gallerySeed.waveIndex);
   const [volume, setVolume] = useState<number>(gallerySeed.numeric);
@@ -114,27 +115,33 @@ export function Gallery() {
   return <main className="gallery" data-reference-status="candidate">
     <header><h1>Grooviq control reference</h1>
       <p>Live production controls with generated values. Captures are reference candidates until reviewed.</p>
-      <label className="gallery-theme">Theme
-        <select value={themeId} onChange={(event) => {
-          const next = resolveThemeId(event.currentTarget.value);
-          document.documentElement.dataset.theme = next;
-          setThemeId(next);
-        }}>
-          {shippedThemes.map((theme) => <option key={theme.id} value={theme.id}>{theme.name}</option>)}
-        </select>
-      </label>
+      <div className="gallery-options">
+        <label className="gallery-theme">Theme
+          <select value={themeId} onChange={(event) => {
+            const next = resolveThemeId(event.currentTarget.value);
+            document.documentElement.dataset.theme = next;
+            setThemeId(next);
+          }}>
+            {shippedThemes.map((theme) => <option key={theme.id} value={theme.id}>{theme.name}</option>)}
+          </select>
+        </label>
+        <label className="gallery-theme">
+          <input type="checkbox" checked={disabled} onChange={(event) => setDisabled(event.currentTarget.checked)} />
+          Disable level, amount and waveform
+        </label>
+      </div>
     </header>
     <section aria-labelledby="numeric-heading" data-case="device-numeric" style={{ '--kc': 'var(--dev-amp)' } as CSSProperties}>
       <h2 id="numeric-heading">Device parameters</h2>
       <p>Actual rotary and field variants. Tab for focus; hover or edit with the existing gestures.</p>
-      <div className="gallery-strip"><Reference id="device.parameter.knob"><Numeric /></Reference>
-        <Reference id="device.parameter.field"><Numeric field /></Reference></div>
+      <div className="gallery-strip"><Reference id="device.parameter.knob"><Numeric disabled={disabled} /></Reference>
+        <Reference id="device.parameter.field"><Numeric field disabled={disabled} /></Reference></div>
     </section>
     <section aria-labelledby="choice-heading" data-case="device-choice" style={{ '--kc': 'var(--dev-osc1)' } as CSSProperties}>
       <h2 id="choice-heading">Device choices</h2>
       <div className="gallery-strip"><Reference id="device.switch"><Toggle id="gallery-power" label="Gallery power" does="Switches generated gallery state." on={enabled} onChange={setEnabled} /></Reference>
         <Reference id="device.choice">
-        <Segmented id="gallery-wave" name="Gallery waveform" options={['Sine', 'Triangle', 'Saw']} min={0} value={wave}
+        <Segmented id="gallery-wave" name="Gallery waveform" options={['Sine', 'Triangle', 'Saw']} min={0} value={wave} disabled={disabled}
           does="Chooses a generated waveform setting." onChange={setWave} /></Reference></div>
     </section>
     <section aria-labelledby="rack-heading" data-case="rack-knob" style={{ '--ink': 'var(--ink-2)' } as CSSProperties}>
