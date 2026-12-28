@@ -26,13 +26,23 @@ fn drums(times: &[usize]) -> Vec<f32> {
 
 #[test]
 fn close_pairs_and_silence() {
-    for times in [REGULAR, CLOSE] {
+    // First millisecond of squared differences from each known drum frame.
+    let regular = [
+        0x41b80092, 0x418ec4f4, 0x405d9f0d, 0x41768c30, 0x4190b016, 0x405f9f69, 0x416a1719,
+        0x41ab3ca5,
+    ];
+    let close = [
+        0x41b80092, 0x418ec3b7, 0x402ba0e0, 0x418e41f8, 0x41b2853b, 0x409a199e, 0x4186991d,
+        0x41ba770f, 0x408b002c, 0x41c7c9f0,
+    ];
+    for (times, bits) in [(REGULAR, &regular[..]), (CLOSE, &close[..])] {
         let mono = drums(times);
         let detected = detect_hits(&mono, &mono, RATE, 50).unwrap();
         assert_eq!(detected.hits.len(), times.len());
-        for (hit, &ms) in detected.hits.iter().zip(times) {
-            assert!(hit.frame.abs_diff((ms * 48) as u64) < 48);
-            assert!(hit.strength.is_finite() && hit.strength > 0.);
+        assert_eq!(bits.len(), times.len());
+        for ((hit, &ms), &strength) in detected.hits.iter().zip(times).zip(bits) {
+            assert_eq!(hit.frame, (ms * 48) as u64);
+            assert_eq!(hit.strength.to_bits(), strength);
         }
         let opposite: Vec<_> = mono.iter().map(|x| -x).collect();
         assert_eq!(detect_hits(&mono, &opposite, RATE, 50).unwrap(), detected);
@@ -83,6 +93,10 @@ fn strongest_63_win_then_return_in_time_order_with_earlier_ties_first() {
 fn invalid_inputs_never_publish_partial_suggestions() {
     assert_eq!(
         detect_hits(&[0.], &[], RATE, 50),
+        Err(AnalysisError::ChannelLength)
+    );
+    assert_eq!(
+        detect_hits(&[0.], &[0., 0.], RATE, 50),
         Err(AnalysisError::ChannelLength)
     );
     for rate in [0, 7999, 384001, u32::MAX] {
@@ -139,4 +153,107 @@ fn duplicate_edges_within_twenty_ms_do_not_take_another_key() {
             .collect::<Vec<_>>(),
         [0, 965, 1925, 2885]
     );
+}
+
+#[test]
+fn gradual_attack_starts_in_the_previous_window_at_44100_hz() {
+    let mut x = vec![0.; 44100 * 3];
+    let frame = (2897 * 44100 + 500) / 1000 - 1;
+    x[frame] = 0.005;
+    for (i, s) in x[frame + 1..frame + 46].iter_mut().enumerate() {
+        *s = (i + 1) as f32 * 0.01;
+    }
+    let found = detect_hits(&x, &x, 44100, 50).unwrap();
+    assert_eq!(found.starts().collect::<Vec<_>>(), [0, frame as u64]);
+    // At 44.1 kHz the score includes 45 samples, even across a 44-frame window.
+    let strength = x[frame - 1..frame + 45]
+        .windows(2)
+        .map(|w| {
+            let d = f64::from(w[1]) - f64::from(w[0]);
+            d * d
+        })
+        .sum::<f64>() as f32;
+    assert_eq!(found.hits[0].strength.to_bits(), strength.to_bits());
+}
+
+#[test]
+fn hold_off_expiring_during_an_attack_never_creates_a_cut() {
+    for gap in [10, 15, 19] {
+        let mut x = drums(&[100, 100 + gap]);
+        // Keep the second attack above threshold across the hold-off boundary.
+        for (i, s) in x[(100 + gap) * 48..][..96].iter_mut().enumerate() {
+            *s = if i % 2 == 0 { 0.8 } else { -0.8 };
+        }
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(found.starts().collect::<Vec<_>>(), [0, 4800], "{gap} ms");
+    }
+}
+
+#[test]
+fn first_pad_owns_the_opening_twenty_ms() {
+    for opening in [0, 7, 48, 807] {
+        let mut x = vec![0.; 4096];
+        x[opening] = 0.1;
+        x[960] = 1.;
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(
+            found.starts().collect::<Vec<_>>(),
+            [0, 960],
+            "opening at {opening}"
+        );
+    }
+}
+
+#[test]
+fn strength_uses_the_same_span_at_every_window_offset() {
+    let drum = drums(&[100]);
+    for offset in [0, 1, 16, 24, 46, 47] {
+        let mut x = vec![0.; offset];
+        x.extend_from_slice(&drum);
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].frame, 4800 + offset as u64);
+        assert_eq!(
+            found.hits[0].strength.to_bits(),
+            0x41b80092,
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn rising_energy_must_clear_five_times_the_smoothed_value() {
+    // Alternating zero and a constant gives exactly one fixed difference per frame.
+    for (ratio, expected) in [(4.98, 0), (5.02, 1)] {
+        let mut x = vec![0.; 48 * 101];
+        for i in (0..x.len()).step_by(2) {
+            x[i] = if i < 4800 {
+                0.125
+            } else {
+                0.125 * libm::sqrtf(ratio)
+            };
+        }
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(found.hits.len(), expected, "ratio {ratio}");
+    }
+}
+
+#[test]
+fn quiet_attacks_remain_visible_at_high_sample_rates() {
+    for rate in [48000, 192000] {
+        let ms = rate / 1000;
+        let mut x = vec![0.; rate];
+        // Same one-ms triangular pulses at both rates, peak just below -20 dB.
+        for n in 1..=16 {
+            let frame = n * 50 * ms;
+            for k in 0..ms {
+                x[frame + k] = 0.192 * (k + 1).min(ms - 1 - k) as f32 / ms as f32;
+            }
+        }
+        let found = detect_hits(&x, &x, rate as u32, 50).unwrap();
+        assert_eq!(
+            found.starts().collect::<Vec<_>>(),
+            (0..=16).map(|n| (n * 50 * ms) as u64).collect::<Vec<_>>()
+        );
+    }
 }
