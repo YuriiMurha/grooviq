@@ -10,6 +10,14 @@ use ::loom::sync::atomic::{AtomicBool, AtomicU64};
 #[cfg(not(all(test, loom)))]
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+// rtrb uses ordinary atomics. Make each queue boundary a scheduling
+// point for the model without adding work to the real callback.
+#[inline]
+fn queue_boundary() {
+    #[cfg(all(test, loom))]
+    ::loom::thread::yield_now();
+}
+
 // Enough for the playing voice and a burst of replacements. Bound both
 // retained media and the work per callback independently of request rate.
 const CAPACITY: usize = 2;
@@ -39,6 +47,7 @@ struct Voice {
     position: f64,
     step: f64,
     ramp: f64,
+    level: f64,
 }
 
 pub(super) fn channel() -> (Preview, Render) {
@@ -104,7 +113,9 @@ impl Preview {
             position: 0.0,
             step: f64::from(sample.rate) / f64::from(control.rate),
             ramp: f64::from(sample.rate) * 0.001,
+            level: 0.0,
         };
+        queue_boundary();
         if control.send.push(voice).is_err() {
             return Ok(false);
         }
@@ -140,7 +151,12 @@ impl Preview {
 
 impl Control {
     fn collect(&mut self) {
-        while self.returned.pop().is_ok() {}
+        loop {
+            queue_boundary();
+            if self.returned.pop().is_err() {
+                break;
+            }
+        }
     }
 }
 
@@ -148,14 +164,19 @@ impl Render {
     // Only on a control thread with the slot claimed and the producer disabled.
     pub(super) fn clear(&mut self, preview: &Preview) {
         self.active = None;
-        while self.incoming.pop().is_ok() {}
+        loop {
+            queue_boundary();
+            if self.incoming.pop().is_err() {
+                break;
+            }
+        }
         preview.work.store(false, Release);
-        preview.collect();
     }
 
     // Never drop a voice on the callback. A full return queue leaves a
     // silent owner here until control makes room, even on a stop or fault.
     fn release(&mut self) -> bool {
+        queue_boundary();
         if let Some(old) = self.active.take()
             && let Err(PushError::Full(old)) = self.retire.push(old)
         {
@@ -175,20 +196,34 @@ impl Render {
         // Acquire every publication before this exchange. A later one leaves
         // work set for the next callback, even when this one finishes a voice.
         preview.work.swap(false, AcqRel);
-        for _ in 0..CAPACITY {
-            if self.incoming.is_empty() || !self.release() {
+        let mut tail = out;
+        // At most the active voice and CAPACITY offers. A stale voice that
+        // has already sounded owns the next frames until it fades to zero.
+        for _ in 0..=CAPACITY {
+            if self.active.is_none() {
+                queue_boundary();
+                self.active = self.incoming.pop().ok();
+            }
+            let Some(voice) = &mut self.active else { break };
+            let stale = !preview.current(voice.id);
+            if !faulted && (!stale || voice.level > 0.0) {
+                if channels == 0 {
+                    break;
+                }
+                let used = voice.render(tail, channels, stale);
+                tail = &mut tail[used..];
+                if voice.position < voice.sample.len() as f64 && (!stale || voice.level > 0.0) {
+                    break;
+                }
+            }
+            preview.finish(voice.id);
+            // A parked return must stay silent even after a fault clears.
+            voice.level = 0.0;
+            if !self.release() {
                 break;
             }
-            self.active = self.incoming.pop().ok();
         }
-        if let Some(voice) = &mut self.active {
-            if !preview.current(voice.id) {
-                self.release();
-            } else if faulted || (channels != 0 && voice.render(out, channels)) {
-                preview.finish(voice.id);
-                self.release();
-            }
-        }
+        queue_boundary();
         if self.active.is_some() || !self.incoming.is_empty() {
             preview.work.store(true, Release);
         }
@@ -196,19 +231,26 @@ impl Render {
 }
 
 impl Voice {
-    // Return true at end. The short ramps follow source time, independent of
-    // callback size and of the rate the output actually negotiated.
-    fn render(&mut self, out: &mut [f32], channels: usize) -> bool {
+    // Return the number of interleaved samples used. Level is in source
+    // frames, so the one-millisecond ramp spans arbitrary callback boundaries.
+    fn render(&mut self, out: &mut [f32], channels: usize, releasing: bool) -> usize {
         let end = self.sample.len() as f64;
+        let mut used = 0;
         for frame in out.chunks_exact_mut(channels) {
             if self.position >= end {
-                return true;
+                break;
             }
             let i = self.position as usize;
             let j = (i + 1).min(self.sample.len() - 1);
             let fraction = (self.position - i as f64) as f32;
-            let envelope =
-                ((self.position + self.step).min(end - self.position) / self.ramp).min(1.0) as f32;
+            self.level = if releasing {
+                (self.level - self.step).max(0.0)
+            } else {
+                (self.position + self.step)
+                    .min(end - self.position)
+                    .min(self.ramp)
+            };
+            let envelope = (self.level / self.ramp) as f32;
             let read = |pcm: &[f32]| {
                 let x = pcm[i] + (pcm[j] - pcm[i]) * fraction;
                 if x.is_finite() {
@@ -227,16 +269,21 @@ impl Voice {
                 [] => {}
             }
             self.position += self.step;
+            used += channels;
+            if self.level == 0.0 {
+                break;
+            }
         }
-        self.position >= end
+        used
     }
 }
 
-// Limit only the preview contribution. An already over-range project
-// sample passes through untouched, as does a silent preview.
+// Compute headroom from a clamped copy. Preserve the actual project
+// signal, including its overshoot, and allow opposing contributions.
 fn add(project: &mut f32, preview: f32) {
-    if preview != 0.0 && project.abs() <= 1.0 {
-        *project += preview.clamp(-1.0 - *project, 1.0 - *project);
+    if preview != 0.0 && project.is_finite() {
+        let c = project.clamp(-1.0, 1.0);
+        *project += preview.clamp(-1.0 - c, 1.0 - c);
     }
 }
 
@@ -270,6 +317,8 @@ mod tests {
         let mut project = [0.8, -0.9, 1.3, -1.7, -0.8, 0.9];
         render.mix(&preview, &mut project, 2, false);
         assert_eq!(project, [1., -1., 1.3, -1.7, -0.8 + 0.5, 0.9 - 0.5]);
+        preview.stop();
+        render.mix(&preview, &mut ramp, 2, false);
         let mut invalid = [0.75; 128];
         submit(&preview, &sample(f32::NAN, 128));
         render.mix(&preview, &mut invalid, 2, false);
@@ -333,7 +382,8 @@ mod tests {
         preview.stop();
         out.fill(0.);
         render.mix(&preview, &mut out, 2, false);
-        assert_eq!(out, [0.; 128]);
+        assert!(out[0] > 0.0);
+        assert!(out[96..].iter().all(|&x| x == 0.0));
         assert!(!preview.has_work());
         assert_eq!(Arc::strong_count(&audio), CAPACITY + 2);
         preview.collect();
@@ -357,6 +407,7 @@ mod tests {
                     position: 0.,
                     step: 1.,
                     ramp: 1.,
+                    level: 0.,
                 })
                 .ok()
                 .unwrap();
@@ -375,6 +426,64 @@ mod tests {
         preview.collect();
         assert_eq!(weak.strong_count(), 0);
         assert!(!preview.has_work());
+    }
+
+    #[test]
+    fn old_completion_cannot_cancel_the_latest_request() {
+        let (preview, _) = channel();
+        preview.set_rate(48_000);
+        let first = preview.begin().unwrap();
+        preview.begin().unwrap();
+        let latest = preview.begin().unwrap();
+        preview.finish(first);
+        assert!(preview.current(latest));
+    }
+
+    #[test]
+    fn no_jump_at_stop_replacement_or_natural_end() {
+        for replace in [false, true] {
+            let (preview, mut render) = channel();
+            preview.set_rate(48_000);
+            submit(&preview, &sample(1., 1024));
+            let mut first = [0.; 128];
+            render.mix(&preview, &mut first, 2, false);
+            assert_eq!(first[126], 0.5);
+            if replace {
+                submit(&preview, &sample(-1., 144));
+            } else {
+                preview.stop();
+            }
+            let mut tail = [0.; 420];
+            for chunk in tail.chunks_mut(34) {
+                if preview.has_work() {
+                    render.mix(&preview, chunk, 2, false);
+                }
+            }
+            let mut last = first[126];
+            for &value in tail.iter().step_by(2) {
+                assert!((value - last).abs() <= 0.5 / 48.0 + 1e-6);
+                last = value;
+            }
+            assert_eq!(tail[94], 0.);
+            assert_eq!(tail[220], if replace { -0.5 } else { 0. });
+            assert_eq!(last, 0.);
+            assert!(!preview.has_work());
+        }
+    }
+
+    #[test]
+    fn project_crossings_of_full_scale_stay_continuous() {
+        for sign in [1.0, -1.0] {
+            for gain in [0.5, -0.5] {
+                let mut a: f32 = sign * 0.999;
+                let mut b: f32 = sign * 1.001;
+                let step = (b - a).abs();
+                add(&mut a, gain);
+                add(&mut b, gain);
+                assert!((b - a).abs() <= step + 1e-6);
+                assert_eq!(b, sign * 1.001 + if sign * gain < 0. { gain } else { 0. });
+            }
+        }
     }
 
     #[test]

@@ -90,7 +90,9 @@ struct SlotAudio {
 // cannot outlive the mutable claim. Producers only touch the other queue ends
 // under a control mutex and never borrow the cell. Stop advances an atomic
 // epoch. The callback moves retired owners back without freeing them. Control
-// disables publication and claims the slot to clear it. Shutdown closes/joins
+// disables publication inside the claim before clearing the slot. Preview
+// itself is Send + Sync (atomics and a mutex around control queue endpoints),
+// checked independently below. Shutdown closes/joins
 // the backend before take, so surviving callback Arcs see an empty slot.
 // Final destruction requires exclusive ownership and cannot overlap a claim.
 unsafe impl Sync for AudioSlot {}
@@ -98,6 +100,8 @@ unsafe impl Sync for AudioSlot {}
 const _: fn() = || {
     fn send<T: Send>() {}
     send::<SlotAudio>();
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<preview::Preview>();
 };
 
 struct SlotClaim<'a>(&'a AudioSlot);
@@ -111,6 +115,15 @@ impl SlotClaim<'_> {
 
     fn processor(&mut self) -> &mut Option<AudioProcessor> {
         &mut self.audio().processor
+    }
+
+    fn reset_preview(&mut self, rate: u32) {
+        let preview = &self.0.preview;
+        preview.set_rate(0);
+        self.audio().preview.clear(preview);
+        if rate != 0 {
+            preview.set_rate(rate);
+        }
     }
 }
 
@@ -203,19 +216,16 @@ impl AudioSlot {
 
     fn install(&self, processor: AudioProcessor, rate: u32) {
         let mut claim = self.claim_control();
-        self.preview.set_rate(0);
-        claim.audio().preview.clear(&self.preview);
         let old = claim.processor().replace(processor);
-        self.preview.set_rate(rate);
+        claim.reset_preview(rate);
         drop(claim);
         // Replacement destruction belongs to this control caller, outside the claim.
         drop(old);
     }
 
     fn take(&self) -> Option<AudioProcessor> {
-        self.preview.set_rate(0);
         let mut claim = self.claim_control();
-        claim.audio().preview.clear(&self.preview);
+        claim.reset_preview(0);
         claim.processor().take()
     }
 }
@@ -691,12 +701,10 @@ impl State {
             }
             // While the control thread drains the stop, the callback's claim fails
             // and produces silence. Keep the stream and processor in place.
-            slot.preview.set_rate(0);
             let mut claim = slot.claim_control();
-            claim.audio().preview.clear(&slot.preview);
             if let Some(processor) = claim.processor().as_mut() {
                 silence(&mut lock(&self.controller), processor, false);
-                slot.preview.set_rate(info.sample_rate);
+                claim.reset_preview(info.sample_rate);
                 events.push(OutputEvent::GuardStopped { to: info.clone() });
             }
         }
@@ -1058,7 +1066,7 @@ impl State {
     /// until the fade is over, so not even the fade reaches the next device. That render calls
     /// `process` off the audio thread, so `in_audio_callback` is true during it as well.
     fn stop_sound(&mut self, slot: &AudioSlot) {
-        slot.preview.set_rate(0);
+        slot.claim_control().reset_preview(0);
         let stopped = lock(&self.controller).send(Command::AllSoundOff).is_ok();
         self.close(slot);
         if let Some(processor) = self.processor.as_mut() {
@@ -1068,7 +1076,6 @@ impl State {
 
     /// Closes the open stream, if any, and takes the processor back.
     fn close(&mut self, slot: &AudioSlot) {
-        slot.preview.set_rate(0);
         self.backend.close();
         if let Some(processor) = slot.take() {
             self.processor = Some(processor);
@@ -1161,6 +1168,8 @@ mod tests {
                 assert_eq!(heard[256], 0.);
                 if i < 4 {
                     assert_ne!(heard, clean);
+                } else if i == 4 {
+                    assert_eq!(heard[96..], clean[96..]);
                 } else {
                     assert_eq!(heard, clean);
                 }
@@ -2487,6 +2496,13 @@ mod tests {
                 !guard,
                 "guard enabled: {guard}"
             );
+            if guard {
+                // A deliberate request after the guard is allowed on the active device.
+                let next = f.shared.slot.preview.begin().unwrap();
+                assert_eq!(f.shared.slot.preview.play(next, &sample), Ok(true));
+                f.shared.slot.process(&mut pcm, 2);
+                assert!(pcm.iter().any(|&v| v != 0.0));
+            }
             assert!(f.retry_due().is_empty());
             f.assert_calls(&["old", "new", "old"], 3);
             assert_eq!(lock(&f.controller).sample_rate(), 48_000.0);
@@ -2980,18 +2996,14 @@ mod loom {
         }
 
         fn change(&self, device: u32) {
-            self.slot.preview.set_rate(0);
             let mut claim = self.slot.claim_control();
             self.device.with_mut(|cell| {
                 // SAFETY: this access is guarded by the production claim.
                 unsafe {
                     *cell = device;
                 }
-                claim.audio().preview.clear(&self.slot.preview);
+                claim.reset_preview(if device == 0 { 0 } else { 48_000 });
             });
-            if device != 0 {
-                self.slot.preview.set_rate(48_000);
-            }
         }
     }
 
@@ -3018,6 +3030,34 @@ mod loom {
             assert!(route.slot.preview.begin().is_none());
             callback.join().unwrap();
             assert_eq!(Arc::strong_count(&sample), 1);
+        });
+    }
+
+    #[test]
+    fn publication_racing_the_idle_check_cannot_strand_a_request() {
+        model(|| {
+            let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
+            slot.preview.set_rate(48_000);
+            let id = slot.preview.begin().unwrap();
+            let other = ModelArc::clone(&slot);
+            let publish = model_thread::spawn(move || {
+                let sample = Arc::new(crate::SampleBuf {
+                    rate: 48_000.,
+                    l: vec![1.; 128],
+                    r: vec![1.; 128],
+                });
+                assert_eq!(other.preview.play(id, &sample), Ok(true));
+            });
+            let mut claim = slot.try_claim().unwrap();
+            let mut out = [0.; 2];
+            if slot.preview.has_work() {
+                claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            }
+            publish.join().unwrap();
+            assert!(slot.preview.current(id));
+            assert!(slot.preview.has_work());
+            claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            assert!(out[0] > 0.);
         });
     }
 

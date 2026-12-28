@@ -1644,14 +1644,16 @@ fn preview_start_replace_stop_and_retirement_are_realtime_safe() {
     realtime(|| slot.process(&mut pcm, 2));
     assert!(!output.preview_current(next));
     assert!(pcm[0] > 0.);
-    assert_eq!(pcm[128], 0.);
+    assert!(pcm[128] > 0.);
+    assert_eq!(pcm[224], 0.);
     start(2048);
     realtime(|| slot.process(&mut pcm, 2));
     start(2048);
     start(2048);
     output.stop_preview();
     realtime(|| slot.process(&mut pcm, 2));
-    assert_eq!(pcm, [0.; 256]);
+    assert!(pcm[0] > 0.);
+    assert!(pcm[96..].iter().all(|&x| x == 0.));
     start(2048);
     realtime(|| slot.process(&mut pcm, 2));
     drop(output);
