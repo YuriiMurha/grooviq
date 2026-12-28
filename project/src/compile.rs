@@ -241,7 +241,13 @@ pub(crate) fn channel_setups(
             };
             let setup = match c.instrument {
                 InstrumentKind::Sampler => {
-                    ChannelSetup::sampler(id, samples.get(&c.id).cloned(), sampler_values(c), mix)
+                    let mut params = sampler_values(c);
+                    if c.sampler_edit.is_some() {
+                        // Only the bank supplies trim in the engine, including on relink.
+                        params[3] = 0.;
+                        params[4] = 1.;
+                    }
+                    ChannelSetup::sampler(id, samples.get(&c.id).cloned(), params, mix)
                 }
                 InstrumentKind::Synth => ChannelSetup::synth(id, synth_values(c), mix),
             };

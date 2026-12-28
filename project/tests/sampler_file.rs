@@ -388,7 +388,7 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
         let live = controller.lock().unwrap().state().clone();
         assert_eq!(exported.channels, live.channels);
         let instrument = &live.channels[0].instrument;
-        assert_eq!(&instrument.params()[3..5], &[0.0625, 0.9375]);
+        assert_eq!(&instrument.params()[3..5], &[0., 1.]);
         let bank = instrument.sampler_revision().unwrap();
         assert_eq!(bank.trim(), Some(16..240));
         match mode {
