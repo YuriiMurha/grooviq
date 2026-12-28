@@ -152,6 +152,10 @@ export type ChannelKind = "sampler" | "synth";
 
 export type ChannelView = { id: number, name: string,
 /**
+ * Absent for Master. The stable id is independent of the displayed strip number.
+ */
+mixerTrack?: number, mixerNumber?: number,
+/**
  * An index into the palette (0 = `--ink-1`).
  */
 color: number,
@@ -476,6 +480,10 @@ root: number,
 scale: string, };
 
 export type ProjectView = {
+/**
+ * Only on a successful fresh addition when the mixer has no room for a strip.
+ */
+mixerFallback?: number,
 /**
  * The file's name without its extension, or the project's own name while untitled.
  */
