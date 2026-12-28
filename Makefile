@@ -50,8 +50,8 @@ test-merge-train-agent: ## Exercise the merge-train agent with fake launchd and 
 	$(REFRESH_PYTHON) -B scripts/test_merge_train_agent.py -v
 
 .PHONY: test-loom
-test-loom: ## Model the real-time worker protocol with Loom
-	RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom $(CARGO) test -p grooviq-engine --lib rt_workers::loom -- --test-threads=1
+test-loom: ## Model the real-time worker and preview protocols with Loom
+	RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom $(CARGO) test -p grooviq-engine --lib -- rt_workers::loom output::backend::loom --test-threads=1
 
 .PHONY: test-pre-commit
 test-pre-commit: ## Exercise staged conflict checks in disposable Git repositories
