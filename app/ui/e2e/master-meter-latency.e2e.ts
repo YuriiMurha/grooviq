@@ -101,7 +101,7 @@ test.beforeEach(async ({ page }) => {
       disconnect: () => sockets.at(-1)?.close(),
       connections: () => sockets.length,
       observeToolbar: () => {
-        const label = document.querySelector(".position-value");
+        const label = document.querySelector(".position-value [hidden]");
         const bar = document.querySelector(".meter-bar");
         if (!label || !bar) throw new Error("Toolbar surfaces are missing");
         const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
@@ -151,7 +151,8 @@ test("unchanged stopped toolbar stays idle while silent live packets arrive", as
   await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
   await app.evaluate(() => {
     window.toolbarLive.observeToolbar();
-    window.toolbarLive.send({ ticks: 960, left: 1.2 });
+    // Identify the playback frame callback before returning to stopped packets.
+    window.toolbarLive.send({ ticks: 960, left: 1.2, playing: true });
   });
   await expect(position(app)).toHaveText("1.2.01");
   await expect(meter.locator(".meter-bar").first()).toHaveClass(/clip/);
@@ -275,6 +276,40 @@ test.describe("generated observations", () => {
     await app.evaluate(() => window.toolbarLive.send({ ticks: 14000, left: 1.2, latency: 14400 }));
     expect(await widths()).toEqual([0, 0]);
     await expect(bars.first()).toHaveClass(/clip/);
+  });
+
+  test("the visible timer follows the accessible position across a change of bar width", async ({ app }) => {
+    await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
+    const timer = position(app);
+    const show = async (ticks: number, value: string) => {
+      await app.evaluate(ticks => window.toolbarLive.send({ ticks }), ticks);
+      await expect(timer).toHaveAccessibleName(`Position ${value}`);
+      const slots = await timer.locator(".position-digit").evaluateAll(digits => digits.map(digit => {
+        const transform = new DOMMatrixReadOnly(getComputedStyle(digit).transform);
+        return Math.abs(transform.m42) / digit.getBoundingClientRect().height;
+      }));
+      expect(slots, `painted digits for ${value}`).toEqual(Array.from(value.replaceAll(".", ""), Number));
+    };
+    await show(0, "1.1.01");
+    await show(8 * 3840, "9.1.01");
+    await show(9 * 3840, "10.1.01");
+    await show(9999 * 3840, "10000.1.01");
+    const box = (await timer.boundingBox())!;
+    const output = (await app.locator(".toolbar-audio").boundingBox())!;
+    expect(box.x + box.width).toBeLessThan(output.x);
+    await show(0, "1.1.01");
+
+    // A real text reference in the same slot catches a wrong glyph strip even
+    // when the translation distances and accessible name are correct.
+    const picture = await timer.screenshot({ scale: "css" });
+    await timer.locator(".position-digits").evaluate(display => {
+      display.replaceChildren(...Array.from("1.1.01", glyph => {
+        const span = document.createElement("span");
+        span.textContent = glyph;
+        return span;
+      }));
+    });
+    expect((await timer.screenshot({ scale: "css" })).equals(picture)).toBe(true);
   });
 
   test("tempo and signature changes update a stopped position without another live packet", async ({ app }) => {
