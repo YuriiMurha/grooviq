@@ -182,7 +182,7 @@ fn live_half_time_install_tempo_retrigger_and_removal_are_realtime() {
     for _ in 0..INSTALL_FRAME / BLOCK {
         let (wet, dry) = render();
         assert_eq!(wet, dry);
-        assert!(dry.chunks_exact(2).any(|pair| pair[0] != pair[1]));
+        assert!(dry.as_chunks::<2>().0.iter().any(|pair| pair[0] != pair[1]));
     }
     controller.set_mix(scene(wet_mix.clone())).unwrap();
     for frame in (INSTALL_FRAME..=RETRIGGER_FRAME).step_by(BLOCK) {
@@ -203,7 +203,7 @@ fn live_half_time_install_tempo_retrigger_and_removal_are_realtime() {
         reference.set_tempo(host.bpm);
         reference.process(&mut l, &mut r, None, &[]);
         assert_ne!(wet, dry, "Half-time should change PCM at frame {frame}");
-        for (i, pair) in wet.chunks_exact(2).enumerate() {
+        for (i, &pair) in wet.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!(pair, [l[i], r[i]], "frame {}", frame + i);
         }
         if (frame..frame + BLOCK).contains(&RETRIGGER_FRAME) {
