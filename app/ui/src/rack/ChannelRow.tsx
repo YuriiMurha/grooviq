@@ -38,6 +38,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
   const keyboard = useRef(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuItem = useRef<HTMLButtonElement>(null);
+  const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
 
@@ -93,8 +94,15 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
 
   const onContextMenu = (e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (menuItem.current?.contains(e.target as Node)) return;
+    menuTrigger.current = (e.target as Element).closest<HTMLElement>("button, [tabindex]") ??
+      e.currentTarget.querySelector<HTMLElement>(".channel-name");
     onSelect();
     setMenu({ x: e.clientX, y: e.clientY });
+  };
+  const closeMenu = () => {
+    setMenu(null);
+    menuTrigger.current?.focus();
   };
   const onRowKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !isTypingTarget(e.target)) {
@@ -237,11 +245,11 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
               if (e.key === "Escape" || e.key === "Tab") {
                 e.stopPropagation();
                 e.preventDefault();
-                setMenu(null);
+                closeMenu();
               }
             }}
             onClick={() => {
-              setMenu(null);
+              closeMenu();
               onRemove();
             }}
           >

@@ -87,7 +87,8 @@ export function ProjectMenu({ name, platform, onAction }: Props) {
               className="menu-item"
               data-hint={item.hint}
               onClick={() => {
-                close(false);
+                // A dialog opened by this action needs a trigger that survives the menu.
+                close(true);
                 onAction(item.action);
               }}
             >
