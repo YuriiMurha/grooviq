@@ -49,6 +49,7 @@
   --roll-beat: rgba(150, 185, 225, 0.09);
   --roll-bar: rgba(150, 185, 225, 0.20);
   --roll-box: rgba(250, 247, 238, 0.10);
+  --roll-playhead: var(--accent);
   --roll-key-white: #d5d4d1;
   --roll-key-black: #1d1e20;
 

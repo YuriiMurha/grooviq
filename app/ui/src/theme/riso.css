@@ -10,7 +10,7 @@
   --text: #f3eee4;          /* paper */
   --muted: #bdb9cf;
   --faint: #9693b3;
-  --accent: #ff48b0;        /* Riso Fluorescent Pink: transport, playhead, primary */
+  --accent: #ff48b0;        /* Riso Fluorescent Pink: transport, primary */
   --on-accent: var(--well);
   --play: var(--accent);
   --on-play: var(--on-accent);
@@ -59,7 +59,7 @@
   --roll-bar: rgba(243, 238, 228, 0.26);
   --roll-select: var(--select);  /* a selected note's ring, the selection box's edge */
   --roll-box: rgba(243, 238, 228, 0.10);
-  --roll-playhead: var(--accent);
+  --roll-playhead: var(--text);
   --roll-key-white: #d9d3c6;
   --roll-key-black: #20254c;
   --roll-key-held: var(--accent);
