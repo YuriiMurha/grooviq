@@ -766,7 +766,7 @@ input[type="checkbox"] {
 
 .channel-name {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   width: 190px;
   height: var(--cell);

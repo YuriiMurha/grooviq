@@ -48,6 +48,7 @@ async function checkControls(page: Page) {
   }
   await expect(toolbar.getByRole("button", { name: beat.name })).toBeVisible();
   await expect(chip(page)).toBeVisible();
+  expect(await chip(page).locator(".pattern-name").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 }
 
 for (const theme of ["riso", "slate-system"]) {
@@ -66,6 +67,15 @@ for (const theme of ["riso", "slate-system"]) {
     for (const [width, height] of [[640, 400], [900, 560], [1280, 800], [1680, 1050]]) {
       await app.setViewportSize({ width, height });
       await checkControls(app);
+      const plateOffset = await app.getByRole("button", { name: /^Kick( Kick.wav)?$/ }).evaluate(el => {
+        const centre = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          return box.top + box.height / 2;
+        };
+        return Math.max(...Array.from(el.children).filter(label => label.getClientRects().length)
+          .map(label => Math.abs(centre(label) - centre(el))));
+      });
+      expect(plateOffset).toBeLessThanOrEqual(1);
       await app.getByRole("heading", { name: "Channel rack" }).click();
       await app.mouse.move(width - 1, height - 1);
       await app.screenshot({ path: info.outputPath(`${theme}-${width}-closed.png`), scale: "css" });

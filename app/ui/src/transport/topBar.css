@@ -232,6 +232,10 @@
   .toolbar .popover { right: -36px; }
 }
 
+@media (max-width: 720px) {
+  .toolbar .pattern-chip .pattern-number { display: none; }
+}
+
 @media (max-width: 629px) {
   .app > .toolbar { flex-wrap: wrap; height: auto; padding-block: 4px; }
   .toolbar .pattern-popup { position: fixed; top: 84px; right: 8px; max-height: calc(100dvh - 94px); }

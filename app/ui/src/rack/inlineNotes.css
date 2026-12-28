@@ -176,7 +176,6 @@
   min-width: 0;
   font-size: 11px;
   padding-block: 0;
-  align-items: center;
 }
 
 .channel-row[data-short="hair"] .channel-name > span {
