@@ -31,6 +31,7 @@ mod outline;
 mod reading;
 pub mod recorder;
 pub mod recovery;
+pub mod sampler_edit;
 pub mod session;
 pub mod undo;
 
