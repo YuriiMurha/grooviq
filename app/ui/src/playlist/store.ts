@@ -113,6 +113,7 @@ class PlaylistOutcome extends Error {
 export class PlaylistController {
   private readonly work = new TransitionWork();
   private value: PlaylistState = EMPTY_PLAYLIST;
+  private publishedView: ProjectView | null = null;
   private epoch = 0;
   private waveformVersions: ReadonlyMap<number, number> = new Map();
   private mediaFlight: MediaFlight | null = null;
@@ -125,7 +126,7 @@ export class PlaylistController {
   };
   private set(next: PlaylistState): void { this.value = next; this.adapter.changed(next); }
   private current(origin: ProjectStamp, epoch: number): boolean { return this.epoch === epoch && this.adapter.current(origin); }
-  retire = (): void => { this.epoch++; this.set(EMPTY_PLAYLIST); };
+  retire = (): void => { this.epoch++; this.publishedView = null; this.set(EMPTY_PLAYLIST); };
 
   retireMedia = (): void => {
     this.mediaFlight = null;
@@ -226,6 +227,7 @@ export class PlaylistController {
             this.waveformVersions = new Map(this.waveformVersions).set(relinkedAsset, version);
           }
           this.set({ ...this.value, snapshot, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
+          this.publishedView = view;
           return { status: "applied", reply };
         });
       } catch (error) {
@@ -284,7 +286,17 @@ export class PlaylistController {
     return { pattern, revision: selected.arrangementRevision };
   }
 
+  // React can deliver our own adoption after busy clears. Only that exact object
+  // corresponds to the complete snapshot we just read, and only on the next change.
+  projectViewChanged = async (view: ProjectView | null): Promise<void> => {
+    const published = this.publishedView;
+    this.publishedView = null;
+    if (view === null || (view === published && !this.value.requiresRefresh && this.value.snapshot)) return;
+    await this.reload();
+  };
+
   reload = async (): Promise<boolean> => {
+    this.publishedView = null;
     if (this.value.busy || this.adapter.blocked()) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
     const recoverPublication = this.value.requiresRefresh;
@@ -406,6 +418,7 @@ export class PlaylistController {
             }
             if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) throw new Error("The accepted playlist edit could not be published");
             this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
+            this.publishedView = view;
             return { status: "applied", reply };
           } catch (error) {
             if (!patternUnique || !current()) throw error;
