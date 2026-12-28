@@ -38,8 +38,13 @@ pub enum TimingError {
     Tempo,
     Rate,
     Boundary,
-    Collision,
-    Stretch,
+    /// Zero-based index of the interval beginning at the offending slice.
+    Collision {
+        interval: usize,
+    },
+    Stretch {
+        interval: usize,
+    },
     NoCuts,
     TooLong,
     Unresolved,
@@ -54,7 +59,7 @@ pub struct ResolvedTiming {
     mode: TimingMode,
     rate: u32,
     bpm: f32,
-    unresolved: Option<f32>,
+    unresolved: Option<(f32, TimingError)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,8 +104,8 @@ pub fn resolve_timing<S>(
             .iter()
             .map(|&f| nearest(f, units, SCALE * u128::from(rate)))
             .collect();
-        if ticks.windows(2).any(|p| p[0] >= p[1]) {
-            return Err(TimingError::Collision);
+        if let Some(interval) = ticks.windows(2).position(|p| p[0] >= p[1]) {
+            return Err(TimingError::Collision { interval });
         }
         Some(ticks)
     } else {
@@ -134,7 +139,10 @@ impl ResolvedTiming {
         self.frames.windows(2).map(|p| p[1] - p[0])
     }
     pub fn unresolved_bpm(&self) -> Option<f32> {
-        self.unresolved
+        self.unresolved.map(|(bpm, _)| bpm)
+    }
+    pub fn unresolved_cause(&self) -> Option<TimingError> {
+        self.unresolved.map(|(_, cause)| cause)
     }
     pub fn resolved_bpm(&self) -> f32 {
         self.bpm
@@ -150,19 +158,28 @@ impl ResolvedTiming {
         if *self.frames.last().unwrap() > u64::from(self.rate) * 600 {
             return Err(TimingError::TooLong);
         }
-        for (src, out) in self.source.windows(2).zip(self.frames.windows(2)) {
+        for (interval, (src, out)) in self
+            .source
+            .windows(2)
+            .zip(self.frames.windows(2))
+            .enumerate()
+        {
             if out[0] >= out[1] {
-                return Err(TimingError::Collision);
+                return Err(TimingError::Collision { interval });
             }
             let n = src[1] - src[0];
             if self.mode == TimingMode::Prepared
                 && !(n.div_ceil(2)..=2 * n).contains(&(out[1] - out[0]))
             {
-                return Err(TimingError::Stretch);
+                return Err(TimingError::Stretch { interval });
             }
         }
-        if self.trim().is_empty() {
-            return Err(TimingError::Collision);
+        if self.mode == TimingMode::Prepared && self.trim().is_empty() {
+            let interval = self
+                .source
+                .partition_point(|&f| f <= self.source_trim.start)
+                - 1;
+            return Err(TimingError::Collision { interval });
         }
         self.bpm = bpm;
         self.unresolved = None;
@@ -175,8 +192,8 @@ impl ResolvedTiming {
         match next.resolve(bpm) {
             Ok(()) => Ok(next),
             Err(TimingError::Tempo) => Err(TimingError::Tempo),
-            Err(_) => Ok(Self {
-                unresolved: Some(bpm),
+            Err(cause) => Ok(Self {
+                unresolved: Some((bpm, cause)),
                 ..self.clone()
             }),
         }
@@ -185,6 +202,7 @@ impl ResolvedTiming {
     pub fn unlink(&self) -> Self {
         Self {
             ticks: None,
+            bpm: self.unresolved_bpm().unwrap_or(self.bpm),
             unresolved: None,
             ..self.clone()
         }
@@ -196,6 +214,9 @@ impl ResolvedTiming {
             Err(i) if i > 0 && i < self.frames.len() => {
                 let start = self.source[i - 1];
                 let destination = self.frames[i - 1];
+                if self.mode == TimingMode::Off {
+                    return Ok((destination + frame - start).min(self.frames[i]));
+                }
                 Ok(destination
                     + nearest(
                         frame - start,
@@ -207,6 +228,8 @@ impl ResolvedTiming {
         }
     }
 
+    /// Off plays at source speed. A trim entirely inside a discarded tail
+    /// maps to an empty range and plays nothing.
     pub fn trim(&self) -> Range<u64> {
         // SliceMap checked both stored endpoints at construction.
         self.map_frame(self.source_trim.start).unwrap()
@@ -288,30 +311,46 @@ pub fn tighten(timing: &ResolvedTiming) -> Result<TightenResult, TimingError> {
         return Err(TimingError::NoCuts);
     }
     let mut next = timing.clone();
-    let mut skipped = 0;
-    for i in 1..timing.frames.len() - 1 {
-        let target = if let Some(ticks) = &timing.ticks {
-            grid(ticks[i])
-        } else {
-            nearest(
-                timing.frames[i],
-                tempo(timing.bpm)?,
-                u128::from(timing.rate) * SCALE * u128::from(GRID),
-            ) * GRID
-        };
-        // Tighten never substitutes the nearest legal edge for a conflicting grid point.
-        let mut attempt = next.clone();
-        if let Some(ticks) = &mut attempt.ticks {
-            ticks[i] = target;
-        } else {
-            attempt.frames[i] = timing.frame_at_tick(target);
+    let units = tempo(timing.bpm)?;
+    let targets: Vec<_> = (1..timing.frames.len() - 1)
+        .map(|i| {
+            if let Some(ticks) = &timing.ticks {
+                grid(ticks[i])
+            } else {
+                let beat = nearest(
+                    timing.frames[i],
+                    units,
+                    u128::from(timing.rate) * SCALE * u128::from(GRID),
+                );
+                timing.frame_at_tick(beat * GRID)
+            }
+        })
+        .collect();
+    // A move can free a neighbour that was blocked earlier in the pass.
+    // Every successful move reaches its fixed target and never moves again.
+    for _ in 0..targets.len() {
+        let mut changed = false;
+        for (i, &target) in (1..).zip(&targets) {
+            if next.ticks.as_ref().unwrap_or(&next.frames)[i] == target {
+                continue;
+            }
+            let mut attempt = next.clone();
+            attempt.ticks.as_mut().unwrap_or(&mut attempt.frames)[i] = target;
+            if attempt.resolve(timing.bpm).is_ok() {
+                next = attempt;
+                changed = true;
+            }
         }
-        if attempt.resolve(timing.bpm).is_ok() {
-            next = attempt;
-        } else {
-            skipped += 1;
+        if !changed {
+            break;
         }
     }
+    let positions = next.ticks.as_ref().unwrap_or(&next.frames);
+    let skipped = positions[1..positions.len() - 1]
+        .iter()
+        .zip(&targets)
+        .filter(|(actual, target)| actual != target)
+        .count();
     Ok(TightenResult {
         timing: next,
         skipped,

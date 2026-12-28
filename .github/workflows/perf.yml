@@ -26,3 +26,29 @@ jobs:
           cargo test --locked -p grooviq-project --test sampler_timing --test sampler_map --test sampler_suggestions
           cargo clippy --locked -p grooviq-project --test sampler_timing -- -D warnings
           cargo fmt -p grooviq-project --check
+      - name: Check timing guards in a disposable copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess as sp
+          p=Path("project/src/sampler_edit/timing.rs")
+          original=p.read_text()
+          for old,new,test in [
+              ("if self.mode == TimingMode::Off {\n                    return Ok((destination", "if false {\n                    return Ok((destination", "off_tracks_source_speed_and_allows_a_trim_in_a_discarded_tail"),
+              ("if self.mode == TimingMode::Prepared && self.trim().is_empty()", "if self.trim().is_empty()", "off_tracks_source_speed_and_allows_a_trim_in_a_discarded_tail"),
+              ("for _ in 0..targets.len()", "for _ in 0..1", "tighten_retries_a_cut_freed_by_its_neighbour"),
+              ("self.unresolved_bpm().unwrap_or(self.bpm)", "self.bpm", "fit_and_local_timing_share_the_same_duration_budget"),
+              ("2 * a).min", "2 * a + 1).min", "odd_intervals_respect_the_exact_half_and_double_limits")]:
+              assert old in original,old
+              try:
+                  p.write_text(original.replace(old,new,1))
+                  r=sp.run(["cargo","test","--locked","-p","grooviq-project","--test","sampler_timing",test,"--","--exact"],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+                  assert r.returncode==101 and f"test {test} ... FAILED" in r.stdout,r.stdout
+                  print("caught",test,flush=True)
+              finally:
+                  p.write_text(original)
+          PYTHON
+          git diff --exit-code
+          cargo test --locked -p grooviq-project --test sampler_timing
