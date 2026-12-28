@@ -144,10 +144,11 @@ async function history(get, workflow, now) {
     if (previous < since) return runs;
     // GitHub may report a larger total but serves only 1,000 filtered rows.
     // At the cap we need an older row to prove the whole window was visible.
-    if (pushes) requireProof(count > 0 && runs.length < MAX_PUSH_PAGES * 100);
+    if (pushes && runs.length >= MAX_PUSH_PAGES * 100) throw new AuditFailure("unproven audit: source history limit");
+    if (pushes) requireProof(count > 0);
     if (page > totalPages) return runs;
   }
-  throw Error("history read limit");
+  throw new AuditFailure("unproven audit: source history limit");
 }
 
 async function sources(get, now) {
@@ -167,6 +168,7 @@ async function sources(get, now) {
     ...full.filter(r => !(r.event === "workflow_dispatch" && typeof r.head_branch === "string" &&
       r.head_branch.length > 0 && r.head_branch !== "main")),
   ];
+  // history() rejects duplicates within each workflow. Check across workflows too.
   if (new Set(runs.map(r => r.id)).size !== runs.length) {
     throw new AuditFailure("unproven audit: source history pages");
   }

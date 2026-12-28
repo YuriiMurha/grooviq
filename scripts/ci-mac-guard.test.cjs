@@ -441,6 +441,17 @@ test("source history diagnostics distinguish read, page, identity and tree failu
   }
 });
 
+test("source history limit identifies the filtered row cap and the full history page bound", async () => {
+  for (const [key, count] of [[ci, 1000], [full, 2401]]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    f.routes[key] = key === ci ? list([f.mainRun, f.run, ...olderRuns(f.run, count - 2)])
+      : list(olderRuns(f.canary, count));
+    await assert.rejects(f.produce(), { message: "unproven audit: source history limit" });
+    assert.equal(await f.approve(), false);
+  }
+});
+
 test("unexpected errors cannot expose event paths in the guard log", () => {
   assert.equal(failureReason(new Error("sensitive API data")), "invalid guard context");
   const result = spawnSync(process.execPath, [require.resolve("./ci-mac-guard.cjs")], {
