@@ -5,6 +5,7 @@ pub struct Analysis {
     pub audible: bool,
     pub cuts: HitSuggestions,
     pub pulse_bpm: Option<f32>,
+    pub accented_threes: bool,
     /// Stable monophonic pitch classes, C = 0. No forced classification for noise.
     pub pitches: [u32; 12],
 }
@@ -13,6 +14,7 @@ pub fn analyse(left: &[f32], right: &[f32], rate: u32) -> Result<Analysis, Analy
     // Rank only after estimating the pulse. Dropping quiet beats changes the rhythm.
     let attacks = hits::onsets(left, right, rate, 50)?;
     let pulse_bpm = pulse(&attacks, rate);
+    let accented_threes = pulse_bpm.is_some() && accented_threes(&attacks);
     let mut pitches = [0; 12];
     let mut audible = false;
     let size = (rate as usize).div_ceil(10);
@@ -32,6 +34,7 @@ pub fn analyse(left: &[f32], right: &[f32], rate: u32) -> Result<Analysis, Analy
         audible,
         cuts: hits::rank(attacks),
         pulse_bpm,
+        accented_threes,
         pitches,
     })
 }
@@ -50,30 +53,22 @@ fn pulse(hits: &[Hit], rate: u32) -> Option<f32> {
     if steady * 4 < periods.len() * 3 {
         return None;
     }
-    // A consistently accented group tells triplets from straight subdivisions.
-    // Test only complete groups so a final partial group cannot bias the sums.
-    let mut pulse = (60. * f64::from(rate) / median as f64) as f32;
-    if accented(hits, 3) {
-        pulse /= 3.;
-    } else if accented(hits, 4) {
-        pulse /= 4.;
-    }
-    Some(pulse)
+    Some((60. * f64::from(rate) / median as f64) as f32)
 }
 
-fn accented(hits: &[Hit], size: usize) -> bool {
-    let groups = hits.len() / size;
-    if groups < 3 {
+// Ignore incomplete groups so the last few attacks cannot bias the sums.
+fn accented_threes(hits: &[Hit]) -> bool {
+    if hits.len() < 9 {
         return false;
     }
-    let mut energy = [0.; 4];
-    for group in hits.chunks_exact(size) {
+    let mut energy = [0.; 3];
+    for group in hits.as_chunks::<3>().0 {
         for (sum, hit) in energy.iter_mut().zip(group) {
             *sum += f64::from(hit.strength);
         }
     }
-    let peak = energy[..size].iter().copied().fold(0., f64::max);
-    energy[..size].iter().filter(|&&e| e * 2. >= peak).count() == 1
+    let peak = energy.iter().copied().fold(0., f64::max);
+    energy.iter().filter(|&&e| e * 2. >= peak).count() == 1
 }
 
 /// Reject transients and noise before naming a note. Count positive crossings
