@@ -54,7 +54,7 @@
     width: fit-content;
     margin-block: -0.75px;
     padding: 0.75px var(--label-pad, 7px);
-    background: var(--kc);
+    background: var(--kc, var(--ink-2));
     border-radius: 2px;
     box-shadow: var(--plate) var(--kc2);
     color: var(--stock);

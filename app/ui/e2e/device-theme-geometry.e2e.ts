@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
+import { parseColor } from "../src/rack/palette";
+import { contrastRatio } from "../src/theme/contrast";
 import { themes } from "../src/theme/preference";
 import type { MixerInsertDetail, MixerSnapshot } from "../src/api/mixer";
 import type effectParams from "../../../tests/fixtures/effect-params.json";
@@ -114,6 +116,29 @@ async function installInsert(app: Page, generation: number, device: keyof typeof
   }, { snapshot, detail });
 }
 
+function opaqueRgb(value: string) {
+  const rgba = parseColor(value);
+  if (!rgba || rgba[3] !== 1) throw new Error(`Expected an opaque colour, got ${value}`);
+  const [red, green, blue] = rgba;
+  return [red, green, blue] as const;
+}
+
+// A band may set its ink on the controls below the heading. Riso still needs
+// an opaque plate behind the dark letters at the top of the section.
+async function checkRisoHeadings(editor: Locator) {
+  const headings = await editor.evaluate(panel => {
+    document.documentElement.dataset.theme = "riso";
+    return [...panel.querySelectorAll("h3")].map(heading => {
+      const style = getComputedStyle(heading);
+      return { ink: style.color, plate: style.backgroundColor, label: heading.textContent };
+    });
+  });
+  expect(headings.length).toBeGreaterThan(0);
+  for (const { ink, plate, label } of headings) {
+    expect(contrastRatio(opaqueRgb(ink), opaqueRgb(plate)), label).toBeGreaterThanOrEqual(4.5);
+  }
+}
+
 for (const device of Object.keys(editors) as (keyof typeof editors)[]) {
   const name = editors[device];
   test(`${name} controls stay in place across themes`, async ({ app, mock }) => {
@@ -126,6 +151,7 @@ for (const device of Object.keys(editors) as (keyof typeof editors)[]) {
       name: device === "drum_shaper" ? "Drum Shaper controls" : name, exact: true,
     });
     await expect(editor.getByRole("slider").first()).toBeVisible();
+    if (device !== "drum_shaper") await checkRisoHeadings(editor);
     if (device === "character_delay") {
       await expect(app.getByRole("slider", { name: "Send to Room amount" })).toBeVisible();
       await checkThemes(app.locator(".mx"));
