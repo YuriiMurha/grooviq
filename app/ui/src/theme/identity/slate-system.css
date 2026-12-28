@@ -1,0 +1,246 @@
+/* Slate System uses gauges, graph paper and monospaced figures. */
+:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .gallery-reference, .mx-send) {
+  --radius-pill: 4px;
+  --rule: #58636f;       /* structure: section rules, gauge scale ends */
+  --scale: #8592a0;      /* the part of a control that is not reached yet, 3:1 on the panel */
+  --cobalt: #3f74d1;
+  --grid-minor: rgba(167, 177, 188, 0.075);
+  --grid-major: rgba(167, 177, 188, 0.17);
+  --font-display: "JetBrains Mono", var(--font);
+  --tone: 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ---- type: three sizes, two weights, figures in columns ---- */
+:root[data-theme="slate-system"] :is(.device-title, .insert-editor-heading h2) { font-family: var(--font-display); font-weight: 650; }
+
+:root[data-theme="slate-system"] :is(.device-kind, .dk-label, .dcard-title, .character-delay__title) {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+:root[data-theme="slate-system"] :is(.device-kind, .dk-label) { color: var(--faint); font-size: 11px; font-weight: 500; }
+:root[data-theme="slate-system"] .dk-value { color: var(--text); }
+
+:root[data-theme="slate-system"] :is(.dcard-title, .character-delay__title) {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 12px;
+}
+
+/* ---- sections: a rule across the top, a square key in the section's colour ---- */
+:root[data-theme="slate-system"] .device-frame { border-radius: 6px; box-shadow: 0 0 0 1px var(--rule); }
+:root[data-theme="slate-system"] .insert-editor { border-color: var(--rule); border-radius: 6px; }
+
+:root[data-theme="slate-system"] .dcard {
+  background: none;
+  border-radius: 0;
+  box-shadow: inset 0 1px 0 var(--rule);
+}
+
+:root[data-theme="slate-system"] :is(.synth-r1, .synth-r2, .sampler-r1, .sampler-r2) > :not(:first-child) { position: relative; }
+
+:root[data-theme="slate-system"] :is(.synth-r1, .synth-r2, .sampler-r1, .sampler-r2) > :not(:first-child)::before {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 0;
+  left: -3px;
+  width: 1px;
+  background: var(--line);
+}
+
+:root[data-theme="slate-system"] :is(.dcard-title, .character-delay__title) { display: flex; align-items: center; gap: 6px; }
+
+:root[data-theme="slate-system"] :is(.dcard-title, .character-delay__title)::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  background: var(--kc);
+}
+
+:root[data-theme="slate-system"] .synth-output .dcard-title::before { content: none; }
+:root[data-theme="slate-system"] .character-delay__title { --kc: var(--delay-left); }
+:root[data-theme="slate-system"] .device-dot { border-radius: 0; box-shadow: none; }
+
+/* ---- knob: a gauge. Thin scale, thick value, a needle from the centre, and a tick outside the
+   scale at the setting a double-click returns to. No cap. ---- */
+:root[data-theme="slate-system"] :is(.dk-body, .dk-ptr) { display: none; }
+:root[data-theme="slate-system"] .dknob { isolation: isolate; position: relative; transition: --n var(--tone); }
+:root[data-theme="slate-system"] .dk-track { stroke: var(--scale); stroke-width: 2.4; stroke-linecap: butt; }
+:root[data-theme="slate-system"] .dk-arc { stroke-width: 7; stroke-linecap: butt; }
+
+:root[data-theme="slate-system"] .dk-cap {
+  display: block;
+  inset: 0;
+  background: radial-gradient(circle, var(--text) 0 7%, transparent 8%);
+}
+
+:root[data-theme="slate-system"] .dk-cap::before { background: linear-gradient(var(--text) 0 0) 50% 17% / 1.5px 39% no-repeat; }
+
+:root[data-theme="slate-system"] .dk-cap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(var(--select) 0 0) 50% 0 / 2px 9% no-repeat;
+  rotate: calc((var(--home) - 0.5) * 270deg);
+}
+
+/* Highlight the entire value cell during a gesture. */
+:root[data-theme="slate-system"] .dknob::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: 3px; pointer-events: none; }
+
+@media (hover: hover) {
+  :root[data-theme="slate-system"] .dfield:not([aria-disabled="true"], :active, .dragging):hover,
+  :root[data-theme="slate-system"] .dknob:not([aria-disabled="true"], :active, .dragging):hover::before { background: rgba(167, 177, 188, 0.1); }
+}
+
+:root[data-theme="slate-system"] .dknob:not([aria-disabled="true"]):is(:active, .dragging)::before { background: rgba(99, 167, 255, 0.16); }
+:root[data-theme="slate-system"] .dknob:is(:active, .dragging) .dk-cap { background: radial-gradient(circle, var(--select) 0 9%, transparent 10%); }
+:root[data-theme="slate-system"] .dknob:is(:active, .dragging) .dk-cap::before { background-image: linear-gradient(var(--select) 0 0); }
+
+/* ---- displays: graph paper ---- */
+:root[data-theme="slate-system"] :is(.dwell, .character-delay__plot) {
+  background:
+    linear-gradient(90deg, var(--grid-major) 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(var(--grid-major) 1px, transparent 1px) 0 0 / 40px 40px,
+    linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px) 0 0 / 8px 8px,
+    linear-gradient(var(--grid-minor) 1px, transparent 1px) 0 0 / 8px 8px,
+    var(--well);
+  border-color: var(--line);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme="slate-system"] .character-delay__plot { box-shadow: none; }
+:root[data-theme="slate-system"] .dw-grid { stroke: #5a6470; }
+:root[data-theme="slate-system"] .dw-grid.minor { stroke: none; }
+:root[data-theme="slate-system"] .dw-fill { fill: color-mix(in srgb, var(--kc) 24%, transparent); }
+:root[data-theme="slate-system"] .dw-line { stroke-width: 2; stroke-linejoin: miter; }
+:root[data-theme="slate-system"] :is(.dw-label, .dw-axis) { fill: var(--muted); font-weight: 550; }
+
+:root[data-theme="slate-system"] .dw-point { rx: 0; fill: var(--well); stroke: var(--kc); stroke-width: 2; }
+:root[data-theme="slate-system"] .env-pt.hot,
+:root[data-theme="slate-system"] .filter-display:is(:hover, .dragging) .dw-node { fill: var(--text); stroke: var(--text); }
+:root[data-theme="slate-system"] [data-synth-meter] { fill: var(--select); }
+:root[data-theme="slate-system"] .env-graph .synth-meter-stage { fill: var(--select); }
+:root[data-theme="slate-system"] .synth-scope { --scope-width: 1.8px; }
+
+/* ---- fields: a cell with a baseline ---- */
+:root[data-theme="slate-system"] .dfield:where(:not(.mx-pan .dfield)) {
+  background: none;
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--scale);
+}
+
+:root[data-theme="slate-system"] .dfield.dragging { background: rgba(99, 167, 255, 0.16); box-shadow: inset 0 -2px 0 var(--select); }
+
+/* ---- keys: joined cells; the chosen one is filled and underlined ---- */
+:root[data-theme="slate-system"] .dseg {
+  background: none;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--scale);
+}
+
+:root[data-theme="slate-system"] .dseg button {
+  border-radius: 0;
+  box-shadow: inset 1px 0 0 var(--scale), inset 0 1px 0 var(--scale); /* the upper line shows when keys wrap */
+  color: var(--muted);
+}
+
+:root[data-theme="slate-system"] .dseg button:first-child { border-radius: 4px 0 0 4px; box-shadow: none; }
+:root[data-theme="slate-system"] .dseg button:last-child { border-radius: 0 4px 4px 0; }
+
+:root[data-theme="slate-system"] :is(.preset, .insert-editor .btn, .insert-editor .list-picker) {
+  background: none;
+  border-color: transparent;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--scale);
+  color: var(--muted);
+}
+
+:root[data-theme="slate-system"] :is(.dseg button, .preset, .insert-editor .btn, .insert-editor .list-picker) { transition: background-color var(--tone), color var(--tone); }
+
+:root[data-theme="slate-system"] :is(.dseg button.on, .preset[aria-pressed="true"]) {
+  background: var(--cobalt);
+  box-shadow: inset 0 -2px 0 #fff;
+  color: #fff;
+}
+
+@media (hover: hover) {
+  :root[data-theme="slate-system"] :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .insert-editor .btn, .insert-editor .list-picker, .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: rgba(167, 177, 188, 0.16); color: var(--text); }
+}
+
+:root[data-theme="slate-system"] :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .insert-editor .btn, .insert-editor .list-picker, .dtoggle):not([aria-disabled="true"], :disabled):active { background: rgba(99, 167, 255, 0.34); color: #fff; }
+
+:root[data-theme="slate-system"] .insert-editor .list-picker-popup { background: var(--panel); border: 1px solid var(--scale); border-radius: 4px; }
+:root[data-theme="slate-system"] .insert-editor .list-picker-option { border: 0; border-radius: 2px; }
+:root[data-theme="slate-system"] .insert-editor .list-picker-option[data-active] { background: rgba(167, 177, 188, 0.2); }
+:root[data-theme="slate-system"] .insert-editor .list-picker-option[aria-selected="true"] { background: var(--cobalt); color: #fff; }
+
+/* ---- switch: an empty or a filled square ---- */
+:root[data-theme="slate-system"] .dtoggle { background: none; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--scale); color: var(--muted); }
+:root[data-theme="slate-system"] .dtoggle-led { width: 6px; height: 6px; background: none; border-radius: 0; box-shadow: inset 0 0 0 1.5px var(--scale); }
+:root[data-theme="slate-system"] .dtoggle.on { background: none; box-shadow: inset 0 0 0 1px var(--scale); color: var(--text); }
+:root[data-theme="slate-system"] .dtoggle.on .dtoggle-led { background: var(--select); box-shadow: none; }
+
+/* ---- meters: a filled column beside a printed scale ---- */
+:root[data-theme="slate-system"] .character-delay-peak-well {
+  --meter: linear-gradient(var(--meter-dir), var(--ok) 0 80%, var(--warn) 80% 95%, var(--error) 95%);
+  background:
+    linear-gradient(var(--meter-dir), transparent calc(80% - 1px), var(--text) calc(80% - 1px) 80%, transparent 80%),
+    var(--well);
+  border: 1px solid var(--scale);
+  border-radius: 0;
+}
+
+/* ---- the delay's display ---- */
+:root[data-theme="slate-system"] .character-delay__grid { stroke: #5a6470; }
+:root[data-theme="slate-system"] .character-delay__echo { stroke-width: 3; }
+
+:root[data-theme="slate-system"] .character-delay__head { display: block; rx: 0; fill: var(--delay-left); stroke: var(--well); stroke-width: 1; }
+:root[data-theme="slate-system"] [data-channel="right"] .character-delay__head { fill: var(--well); stroke: var(--delay-right); stroke-width: 2; }
+:root[data-theme="slate-system"] .character-delay__tone-fill { fill: color-mix(in srgb, var(--delay-tone) 24%, transparent); }
+:root[data-theme="slate-system"] .character-delay__tone-line { stroke-width: 2; }
+
+/* ---- focus and disabled ---- */
+:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .mx-send, .gallery-reference) :focus-visible { outline: 2px solid var(--select); outline-offset: 2px; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] { cursor: default; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] .dk-arc { stroke: var(--scale); stroke-width: 2.4; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] .dk-track { stroke-dasharray: 3 3; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] .dk-cap { background: none; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] .dk-cap::before { background-image: linear-gradient(var(--scale) 0 0); }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] .dk-cap::after { display: none; }
+:root[data-theme="slate-system"] .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: #97a3b0; font-weight: 500; }
+:root[data-theme="slate-system"] .dfield[aria-disabled="true"] { background: repeating-linear-gradient(90deg, var(--scale) 0 3px, transparent 3px 6px) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+
+:root[data-theme="slate-system"] :is(.dseg button, .insert-editor .btn, .insert-editor .list-picker, .dtoggle):is([aria-disabled="true"], :disabled) {
+  background: none;
+  color: #97a3b0;
+  cursor: default;
+  outline: 1px dashed var(--scale);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:root[data-theme="slate-system"] .dseg button.on[aria-disabled="true"] { box-shadow: inset 0 -2px 0 #97a3b0; }
+:root[data-theme="slate-system"] .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: #97a3b0; }
+
+/* ---- display typeface: every number and every name in one mono ---- */
+:root[data-theme="slate-system"] :is(.device-title, .insert-editor-heading h2) { font-size: 13px; font-weight: 560; }
+:root[data-theme="slate-system"] :is(.dcard-title, .character-delay__title) { font-size: 12px; font-weight: 560; }
+:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .mx-send, .gallery-reference) .dk-value { font-family: var(--font-display); font-size: 11px; font-weight: 560; letter-spacing: -0.02em; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="slate-system"] :is(.dknob, .dseg button, .preset, .insert-editor .btn, .insert-editor .list-picker) { transition: none; }
+}
+
+/* Monospaced titles don't fit the mixer's narrow column. */
+@container character-delay-insert (max-width: 280px) {
+  :root[data-theme="slate-system"] :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 650; }
+}
+
+:root[data-theme="slate-system"] .sampler .dk-label,
+:root[data-theme="slate-system"] .sampler-out .dk-label { line-height: calc(11.5px * 1.35); }
+:root[data-theme="slate-system"] .sampler .dk-value,
+:root[data-theme="slate-system"] .sampler-out .dk-value { line-height: calc(12px * 1.35); }
+:root[data-theme="slate-system"] .pitch-body > .dfield .dk-value { font-size: 16px; line-height: 1.35; }
+:root[data-theme="slate-system"] .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
