@@ -844,7 +844,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const middle = targetRect ? targetRect.y + targetRect.height / 2 : null;
   const edge = middle === null ? null : middle < 0 ? "above" : middle >= view.height ? "below" : null;
   const cursorStatus = drawCell ? [
-    trackName(drawCell.trackIndex),
+    drawCell.trackIndex < trackCount ? trackName(drawCell.trackIndex) : `New track ${drawCell.trackIndex + 1}`,
     `bar ${Math.floor(drawCell.tick / barTicks) + 1}, snap ${Math.floor((drawCell.tick % barTicks) / quantum) + 1}`,
     cursorClip ? `${cursorClip.name}, ${cursorClip.kind} clip` : "empty",
     cursorClip?.kind === "automation" && !pointsFor(cursorClip.id, true) ? "Automation points unavailable for resizing" : null,
