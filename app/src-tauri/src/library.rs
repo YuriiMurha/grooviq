@@ -10,7 +10,7 @@ use folders::{FolderError, Folders};
 use grooviq_sound_index::{Cancel, Category, Index, Progress, ScanError};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 use storage::Storage;
 use workers::{Activity, Busy, Worker, Workers};
@@ -112,6 +112,7 @@ struct Shared {
     // Settings writes serialize selection changes, independently of status and search.
     edits: Mutex<()>,
     state: Mutex<State>,
+    capacity: Condvar,
     #[cfg(test)]
     observe: Box<dyn Fn(u32, Event) + Send + Sync>,
 }
@@ -212,6 +213,7 @@ impl Library {
         let shared = Arc::new(Shared {
             storage,
             state: Mutex::new(state),
+            capacity: Condvar::new(),
             edits: Mutex::new(()),
             #[cfg(test)]
             observe,
@@ -290,6 +292,8 @@ impl Library {
             state.folders = next;
             state.lists.remove(&id).ok_or(Error::UnknownFolder)?
         };
+        self.0.capacity.notify_all();
+        self.0.pump();
         let _writer = lock(&old.writer);
         old.index
             .forget(&storage.cache)
@@ -310,7 +314,12 @@ impl Library {
     }
 
     pub fn cancel(&self, id: u32) -> Result<bool, Error> {
-        lock(&self.0.state).cancel(id)
+        let cancelled = lock(&self.0.state).cancel(id)?;
+        if cancelled {
+            self.0.capacity.notify_all();
+            self.0.pump();
+        }
+        Ok(cancelled)
     }
 
     pub fn folders(&self) -> Vec<Folder> {
@@ -395,6 +404,10 @@ impl Drop for Library {
     fn drop(&mut self) {
         let mut state = lock(&self.0.state);
         state.queue.clear();
+        for (_, root) in state.folders.clone().entries() {
+            state.workers.cancel(root);
+        }
+        self.0.capacity.notify_all();
         for list in state.lists.values() {
             if let Some(token) = &list.token {
                 token.cancel();
@@ -413,6 +426,18 @@ enum Event {
 }
 
 impl Shared {
+    fn admit(&self, worker: &Worker) -> MutexGuard<'_, State> {
+        let mut state = lock(&self.state);
+        while state.workers.must_wait(worker, Instant::now()) {
+            state = self
+                .capacity
+                .wait_timeout(state, workers::SILENT_AFTER)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        state
+    }
+
     fn pump(self: &Arc<Self>) {
         let mut state = lock(&self.state);
         if state.restoring {
@@ -466,7 +491,7 @@ impl Shared {
         }
         // Only a backlog needs a timer. It holds no grant, thread slot or
         // strong reference to the library while waiting for a stalled drive.
-        if !state.queue.is_empty() && !state.timer {
+        if !state.queue.is_empty() && !state.timer && state.workers.needs_timer(Instant::now()) {
             let owner = Arc::downgrade(self);
             state.timer = std::thread::Builder::new()
                 .name("sound-timeout".into())
@@ -505,6 +530,7 @@ impl Drop for Job {
         }
         drop(self.worker.take());
         drop(state);
+        shared.capacity.notify_all();
         shared.pump();
     }
 }
@@ -517,7 +543,7 @@ impl Job {
             let Some(shared) = self.owner.upgrade() else {
                 return;
             };
-            let mut state = lock(&shared.state);
+            let mut state = shared.admit(worker);
             if state.workers.report(worker, Instant::now())
                 && let Some(list) = state.lists.get_mut(&id)
             {
@@ -534,7 +560,7 @@ impl Job {
         let Some(shared) = self.owner.upgrade() else {
             return;
         };
-        let mut state = lock(&shared.state);
+        let mut state = shared.admit(worker);
         if !state.workers.report(worker, Instant::now()) {
             return;
         }
