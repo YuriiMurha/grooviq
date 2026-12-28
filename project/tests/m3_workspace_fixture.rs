@@ -502,7 +502,7 @@ fn ordinary_trim_and_relink_expire_local_tokens_but_keep_shared_history() {
         value: 0.0,
     });
     assert!(r.s.sampler_trim_view(b).unwrap().undo.is_none());
-    assert!(matches!(r.step(true), HistoryEffect::Arrangement));
+    assert!(matches!(r.step(true), HistoryEffect::Project));
     assert_eq!(r.s.sampler_trim_view(b).unwrap().start, 0.2);
     assert!(
         r.s.sampler_trim_undo(b, &old.stamp, old.undo.as_ref().unwrap(), Instant::now())
@@ -538,7 +538,7 @@ fn ordinary_trim_and_relink_expire_local_tokens_but_keep_shared_history() {
         )
         .is_err()
     );
-    assert!(matches!(r.step(true), HistoryEffect::Arrangement));
+    assert!(matches!(r.step(true), HistoryEffect::Project));
     assert!(Arc::ptr_eq(&r.s.sample(b).unwrap(), &original));
     assert!(matches!(r.step(true), HistoryEffect::SamplerTrim { channel } if channel == b));
     assert_eq!(r.s.sampler_trim_view(b).unwrap().start, 0.3);

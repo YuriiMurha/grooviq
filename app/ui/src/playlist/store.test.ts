@@ -585,6 +585,35 @@ describe("playlist audio admission and publication", () => {
     expect(r.controller.state).toMatchObject({ cancelledMedia: null, message, requiresRefresh: false });
   });
 
+  it("keeps the relinked waveform version when Undo changes a knob", async () => {
+    const r = rig();
+    await r.controller.reload();
+    r.relink(async () => {
+      r.replaceSnapshot({ ...page(), revision: 10 });
+      return { ...applied, createdIds: [] };
+    });
+    expect((await r.controller.relinkAudio(page(), 20, "/qa/other.wav")).status).toBe("applied");
+    expect(r.controller.state.waveformVersions.get(20)).toBe(1);
+    const changed = { ...r.publications.at(-1)! };
+    const result = await dispatchGlobalHistory(origin, false, {
+      isCurrent: () => true, blocked: () => false, settle: async () => true,
+      stamp: () => ({ generation: 2, revision: 10 }),
+      invoke: async () => ({ status: "applied", generation: 2, revision: 11, effect: { kind: "project" } }),
+      ordered: command => runHistoryLane(origin, command, {
+        enqueueMutation: fn => r.queue.enqueue(fn, true), current: () => true,
+        publishArrangement: r.controller.publishHistory,
+        readView: async () => changed,
+        readPatterns: async () => { throw new Error("unexpected pattern read"); },
+        adopt: view => r.publications.push(view),
+        invalidate: () => { throw new Error("unexpected note refresh"); },
+      }),
+    });
+    expect(result.status).toBe("applied");
+    expect(r.publications.at(-1)).toBe(changed);
+    await r.controller.projectViewChanged(changed);
+    expect(r.controller.state.waveformVersions.get(20)).toBe(1);
+  });
+
   it("invalidates waveform bytes when Undo rereads an earlier relink", async () => {
     const r = rig();
     await r.controller.reload();

@@ -299,7 +299,7 @@ peakDb: number,
  */
 clipped: number, };
 
-export type HistoryEffect = { "kind": "arrangement" } | { "kind": "patternList", pattern: number, } | { "kind": "samplerTrim", channel: number, } | { "kind": "notes", pattern: number, } | { "kind": "empty" };
+export type HistoryEffect = { "kind": "arrangement" } | { "kind": "project" } | { "kind": "patternList", pattern: number, } | { "kind": "samplerTrim", channel: number, } | { "kind": "notes", pattern: number, } | { "kind": "empty" };
 
 export type HistoryHead = {
 /**

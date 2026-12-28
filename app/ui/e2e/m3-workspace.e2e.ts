@@ -396,15 +396,15 @@ test("T9 reduced: observation and unrelated channel preserve identity; away-back
   expect(await ipc(app, "sampler_trim_view", { channel: 2 })).toEqual(b);
   for (const value of [0.2,0]) { const base=await patterns(app); await ipc(app, "project_edit", { generation:base.generation, edit:{kind:"setInstrumentParam",channel:2,param:"start",value} }); }
   const next = await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 }); expect(next.stamp).not.toBe(b.stamp); expect(next.undo).toBeNull();
-  expect(effect(await history(app, true))).toEqual({ kind: "arrangement" });
+  expect(effect(await history(app, true))).toEqual({ kind: "project" });
   expect((await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBeCloseTo(0.2);
   const base = await patterns(app); await ipc(app, "channel_set_sample", { channel:2, path:"/qa/sounds/A.wav", generation:base.generation });
   const relinked = await ipc<TrimState>(app, "sampler_trim_view", { channel:2 });
   expect(relinked.stamp).not.toBe(next.stamp);
   expect(relinked.undo).toBeNull();
-  expect(effect(await history(app, true))).toEqual({ kind: "arrangement" });
+  expect(effect(await history(app, true))).toEqual({ kind: "project" });
   expect((await patterns(app)).view.channels[1].sampleReference).toBe("/qa/sounds/B.wav");
-  expect(effect(await history(app, true))).toEqual({ kind: "arrangement" });
+  expect(effect(await history(app, true))).toEqual({ kind: "project" });
   expect(effect(await history(app, true))).toEqual({ kind: "samplerTrim", channel: 2 });
   expect((await ipc<TrimState>(app, "sampler_trim_view", { channel: 2 })).start).toBeCloseTo(0.6);
   expect(effect(await history(app, true))).toEqual({ kind: "empty" });

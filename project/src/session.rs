@@ -1417,7 +1417,7 @@ impl Session {
                     return Ok(match control.as_ref() {
                         Control::Rename(id, _) => HistoryEffect::PatternList { pattern: *id },
                         Control::Swing(id, _) => HistoryEffect::Notes { pattern: *id },
-                        _ => HistoryEffect::Arrangement,
+                        _ => HistoryEffect::Project,
                     });
                 }
                 if change.channel.is_some() {
