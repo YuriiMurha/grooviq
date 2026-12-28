@@ -1004,7 +1004,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         workspaceAdmit({ ...p, timeSignature });
         const old = p.timeSignature;
         p.timeSignature = timeSignature;
-        remember({ label: "Time signature " + beats + "/" + unit, apply: undo => {
+        remember({ effect: { kind: "arrangement" }, label: "Time signature " + beats + "/" + unit, apply: undo => {
           const next = undo ? old : timeSignature;
           workspaceAdmit({ ...s.project, timeSignature: next });
           s.project.timeSignature = next;
@@ -1443,7 +1443,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         let dormant = bank.get(id)!;
         const label = removed ? (removedCount ? "Delete pattern and clips" : "Delete pattern")
           : edit.kind === "makeUnique" ? "Make pattern unique" : edit.kind === "duplicate" ? "Copy pattern" : "Add pattern";
-        remember({ label, pattern: id, removes: undo => undo !== removed ? id : undefined, apply: undo => {
+        remember({ effect: { kind: "arrangement" }, label, pattern: id, removes: undo => undo !== removed ? id : undefined, apply: undo => {
           if (undo !== removed) {
             dormant = patternBank.get(id)!;
             patternBank.delete(id);
@@ -1802,7 +1802,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         (undo ? editUndo : editRedo).pop();
         (undo ? editRedo : editUndo).push(entry);
         changed();
-        effect = entry.effect ?? { kind: "arrangement" };
+        effect = entry.effect ?? { kind: "project" };
       } else if (choice?.kind === "workspace") {
         const clip = choice.item;
         if ("addedChannel" in clip || "channel" in clip) {

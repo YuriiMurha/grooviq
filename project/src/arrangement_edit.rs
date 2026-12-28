@@ -823,6 +823,7 @@ pub struct ArrangementAck {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum HistoryEffect {
     Arrangement,
+    Project,
     PatternList { pattern: u32 },
     SamplerTrim { channel: u32 },
     Notes { pattern: u32 },
