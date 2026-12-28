@@ -55,7 +55,7 @@ describe("workspace actions", () => {
     const resized = changePanels(notes, { type: "resize", height: 300 });
     const expand = { type: "expand", channel: 2 } as const;
     const full = changePanels(resized, expand);
-    expect(workspaceBudget(full, 1280, 716)).toMatchObject({ collapsed: true, maxRack: 678 });
+    expect(workspaceBudget(full, 1280, 716)).toMatchObject({ collapsed: true, maxRack: 686 });
     expect(changePanels(full, expand)).toEqual(resized);
     expect(workspaceBudget(resized, 900, 488)).toMatchObject({ collapsed: false, maxRack: 426 });
     expect(resized.height).toBe(300);
@@ -73,15 +73,23 @@ describe("workspace height", () => {
       const open = workspaceBudget(notes, width, height);
       expect(fitWorkspace(open, open.maxRack)).toMatchObject({ lower: editing, scroll: false });
       expect(fitWorkspace(open, open.maxRack + 1)).toMatchObject({ lower: editing, scroll: true });
+    },
+  );
+
+  // Rack content at the 240 px editor floor includes the header, padding and open channel.
+  it.each([[1280, 716, 30, 680, 690], [900, 488, 26, 455, 465]])(
+    "rule 9: at width %i the collapsed Playlist leaves room up to the last fitting strip",
+    (width, height, strip, lastFit, firstScroll) => {
       const full = workspaceBudget(changePanels(notes, { type: "expand", channel: 2 }), width, height);
-      expect(fitWorkspace(full, 1_000)).toEqual({ rack: full.maxRack, lower: width === 900 ? 32 : 38, scroll: true });
+      expect(fitWorkspace(full, lastFit)).toEqual({ rack: height - strip, lower: strip, scroll: false });
+      expect(fitWorkspace(full, firstScroll)).toEqual({ rack: height - strip, lower: strip, scroll: true });
     },
   );
 
   it("rule 8: at 200% zoom the Playlist title brings back the lower area", () => {
     const budget = workspaceBudget(notes, 640, 288);
     expect(budget.collapsed).toBe(true);
-    expect(fitWorkspace(budget, 344)).toEqual({ lower: 32, rack: 256, scroll: true });
+    expect(fitWorkspace(budget, 344)).toEqual({ lower: 26, rack: 262, scroll: true });
     const restored = changePanels(notes, panelShortcut("F5", 2, budget.collapsed)!);
     expect(fitWorkspace(workspaceBudget(restored, 640, 288), 344).lower).toBe(170);
   });
