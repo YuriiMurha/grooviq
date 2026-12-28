@@ -27,7 +27,15 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
             {items.map((item, index) => (
               <Base.Item key={item.action} className="menu-item" label={item.label}
                 ref={index === initialIndex ? focusFirst : undefined} disabled={item.disabled}
-                data-hint={item.hint} onClick={() => {
+                data-hint={item.hint}
+                onKeyDown={(event) => {
+                  // The opening key may still be down when the first item takes focus.
+                  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+                    event.preventBaseUIHandler();
+                    event.preventDefault();
+                  }
+                }}
+                onClick={() => {
                   button.focus({ preventScroll: true });
                   item.pick();
                 }}>

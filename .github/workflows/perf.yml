@@ -1,53 +1,50 @@
-name: Device identity diagnostics
+name: Project menu diagnostics
 on:
   push:
     branches: [diagnostic/1314-editor-pictures]
 permissions:
   contents: read
 jobs:
-  pictures:
+  menu:
     if: github.ref == 'refs/heads/diagnostic/1314-editor-pictures'
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 10
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --init --ipc=host
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ed742b4b79140a93bbc0e18306d3500b63381bc9
-          path: before
+          path: diagnostics
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          path: after
+          ref: dc0669c850c4c17dfa600c96221e8c25ea8ccd69
+          path: menu
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Capture the device editors and check the new build
+      - name: Check the project menu on the batch base
         shell: bash
         run: |
           set -euo pipefail
-          export PICTURES="$PWD/pictures"
-          mkdir -p "$PICTURES"
-          result=0
-          for revision in after before; do
-            export REVISION="$revision"
-            ui="$revision/app/ui"
-            npm --prefix "$ui" ci --no-audit --no-fund
-            sed '/^async function startDrag/,$d' "$ui/e2e/character-delay-editor.e2e.ts" > "$ui/e2e/pictures.e2e.ts"
-            cat after/compare.ts >> "$ui/e2e/pictures.e2e.ts"
-            specs=(pictures.e2e.ts)
-            if [ "$revision" = after ]; then specs+=(device-text-fit.e2e.ts synth-output-theme.e2e.ts); fi
-            npm --prefix "$ui" run e2e -- "${specs[@]}" --project=webkit --project=chromium --workers=1 | tee "$PICTURES/$revision.log" || result=1
-          done
-          exit "$result"
+          mkdir results
+          cp -R diagnostics/kit/. menu/
+          npm --prefix menu/app/ui ci --no-audit --no-fund
+          npm --prefix menu/app/ui run e2e -- kit-menu.e2e.ts --project=webkit --project=chromium --workers=1 | tee results/menu.log
+      - name: Confirm the held-key test catches the old bug
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '/event.preventBaseUIHandler();/,+1d' menu/app/ui/src/kit/MenuPopup.tsx
+          if npm --prefix menu/app/ui run e2e -- kit-menu.e2e.ts -g 'pointer and keyboard choices' --project=chromium --workers=1 | tee results/mutation.log; then exit 1; fi
+          grep -F 'await expect(app.getByRole("menu")).toBeVisible()' results/mutation.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: editor-comparison
-          path: pictures/
+          name: menu-verification
+          path: results/
           retention-days: 7
           if-no-files-found: error
