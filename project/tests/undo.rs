@@ -2310,7 +2310,7 @@ fn shared_history_keeps_manual_length_between_earlier_and_later_growth() {
 #[test]
 fn one_filter_drag_is_atomic_in_the_engine_and_the_project() {
     use grooviq_project::session::{HistoryValue, InstrumentParam};
-    let (mut s, c, _) = rig();
+    let (mut s, c, mut processor) = rig();
     let channel = add_synth(&mut s);
     let now = Instant::now();
     let snapshot = |s: &Session| {
@@ -2350,6 +2350,11 @@ fn one_filter_drag_is_atomic_in_the_engine_and_the_project() {
         assert_eq!(snapshot(&s), original);
     }
     let changes = vec![cutoff, resonance];
+    let bpm = s.project().bpm;
+    while c.lock().unwrap().send(Command::SetTempo { bpm }).is_ok() {}
+    assert!(s.apply(edit(changes.clone()), now).is_err());
+    assert_eq!(snapshot(&s), original);
+    render(&mut processor, 4);
     let wire = serde_json::to_vec(&edit(changes.clone())).unwrap();
     s.apply(serde_json::from_slice(&wire).unwrap(), now)
         .unwrap();
