@@ -326,6 +326,11 @@ input[type="checkbox"] {
   scrollbar-color: var(--line) var(--panel);
 }
 
+.panel-rack:only-child {
+  /* When an inspector borrows space, scroll the rack within its new bounds. */
+  max-height: 100%;
+}
+
 .panel-roll {
   display: flex;
   flex-direction: column;
