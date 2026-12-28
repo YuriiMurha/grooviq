@@ -1,3 +1,4 @@
+import { registerAdjustment } from "../project/pending";
 import { ADJUSTMENT_PAUSE_MS } from "../project/keyAdjustment";
 
 export interface TempoCommands {
@@ -21,6 +22,7 @@ interface Preview {
   value: number;
   sending: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  unregister?: () => void;
 }
 
 /** Optimistic stepping follows the latest request; only its reply may roll it back. */
@@ -50,9 +52,11 @@ export class TempoCommit {
     if (!this.active && value === this.requested) return;
     const gesture: Preview = this.active ??= { commands, value, sending: false };
     if (gesture.timer !== undefined) clearTimeout(gesture.timer);
-    if (wheel) gesture.timer = setTimeout(() => {
-      if (gesture === this.active) void this.finish();
-    }, ADJUSTMENT_PAUSE_MS);
+    if (wheel) {
+      const finish = () => { if (gesture === this.active) void this.finish(); };
+      gesture.unregister ??= registerAdjustment(finish, () => this.cancel());
+      gesture.timer = setTimeout(finish, ADJUSTMENT_PAUSE_MS);
+    }
     gesture.value = value;
     this.shown(value);
     if (!gesture.sending) this.flush(gesture);
@@ -72,6 +76,7 @@ export class TempoCommit {
   private take() {
     const gesture = this.active;
     this.active = undefined;
+    gesture?.unregister?.();
     if (gesture?.timer !== undefined) clearTimeout(gesture.timer);
     return gesture;
   }

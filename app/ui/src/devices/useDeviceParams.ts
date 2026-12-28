@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { channelParamLive } from "../api/notes";
 import type { Edit } from "../api/project";
+import { registerGestureCancellation } from "../project/pending";
 import { useProject } from "../project/context";
 import { isProjectReplacing, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { DEAD_GESTURE, DEAD_GROUP, ParamGestures, type Gesture, type GestureGroup } from "./paramGestures";
@@ -10,7 +11,7 @@ import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./para
  * (`ParamGestures`): `begin(id)` for a gesture, `group()` for a drag over several parameters,
  * `set(id, value)` for a click or a key, and `send(edit)` for any other edit (a preset). This hook
  * is the standard guarded editor API. Lint restricts resolved value dependencies; the branded
- * send type rejects accidental raw apply substitution (not deliberate casts). Gestures cancel when the
+ * send type rejects accidental raw apply substitution (not deliberate casts). Held drags cancel when the
  * window loses focus, when the editor closes and before the project is replaced. While a
  * replacement is on its way the editor takes no input, and nothing from it reaches a project
  * that replaced the one it was opened in: an edit is checked again when its turn in the queue
@@ -48,6 +49,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     sendRef.current = send;
     const cancel = () => gestures.cancelAll();
     window.addEventListener("blur", cancel);
+    const offTransition = registerGestureCancellation(cancel);
     const offReplacing = onProjectReplacing(cancel);
     const offReplaced = onProjectReplaced(() => {
       gestures.abandon();
@@ -55,6 +57,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     });
     return () => {
       window.removeEventListener("blur", cancel);
+      offTransition();
       offReplacing();
       offReplaced();
       gestures.dispose();

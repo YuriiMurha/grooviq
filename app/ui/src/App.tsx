@@ -252,6 +252,7 @@ export function App() {
       },
       stamp: historyStamp,
       invoke: arrangementHistory, invokeHead: stepHistoryHead,
+      recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
     }, token).then((reply) => {
       if (!current()) return;
       if (reply.status === "refused") toast(reply.message, true);

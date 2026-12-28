@@ -1,4 +1,4 @@
-import { useKeyAdjustment } from "../../project/keyAdjustment";
+import { modifiedKey, useKeyAdjustment } from "../../project/keyAdjustment";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { subscribeThemeChange } from "../../theme/changes";
 import { drawnScale, useBoxSize, useLatest } from "../controls/gesture";
@@ -181,7 +181,7 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
 
   const keys = useKeyAdjustment();
   const onKeyDown = (id: Marker) => (e: KeyboardEvent<HTMLDivElement>) => {
-    if (busy) return;
+    if (busy || modifiedKey(e)) return;
     const value = keys.current(e.key, regionValue(region, id));
     const step = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP) * (e.shiftKey ? FINE : 1);
     const dir = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: PAGE, PageDown: -PAGE, Home: -Infinity, End: Infinity }[e.key];
@@ -234,8 +234,7 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
         onPointerCancel={onCancel}
         onLostPointerCapture={onCancel}
         onKeyDown={onKeyDown(id)}
-        onKeyUp={(e) => keys.release(e.key)}
-        onBlur={keys.cancel}
+        onBlur={keys.finish}
         onDoubleClick={() => {
           if (!busy && id !== "loop_start") onTrimIntent?.();
           if (!range || busy) return;

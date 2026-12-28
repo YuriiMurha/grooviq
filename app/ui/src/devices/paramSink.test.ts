@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { beginProjectTransition } from "../project/pending";
 import type { Edit } from "../api/project";
 import { isProjectReplacing, projectReplaceFailed, projectReplaced, projectReplacing } from "../project/replacement";
 import { editorSink } from "./paramSink";
@@ -55,6 +56,17 @@ describe("an editor's sink across a project replacement", () => {
     expect(await h.sink.edit("cutoff", 900)).toBe(true);
     expect(h.sent).toEqual(["cutoff 900"]);
     expect(h.queued.map((q) => q.still())).toEqual([true]);
+  });
+
+  it("Save waits for an admitted edit but refuses new changes during the transition", async () => {
+    const h = harness();
+    expect(await h.sink.edit("cutoff", 900)).toBe(true);
+    const finish = beginProjectTransition();
+    try {
+      expect(h.queued[0].still()).toBe(true);
+      expect(await h.sink.edit("cutoff", 920)).toBe(false);
+      expect(h.queued).toHaveLength(1);
+    } finally { finish(); }
   });
 
   it("an_edit_queued_before_a_replacement_is_checked_again_when_it_runs", async () => {

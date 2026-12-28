@@ -16,7 +16,6 @@ async function drag(page: Page, target: Locator, dx: number, dy: number) {
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  if (await target.evaluate(node => node instanceof HTMLInputElement)) await expect(target).toBeFocused();
   await page.mouse.move(x + dx, y + dy, { steps: 6 });
 }
 
@@ -25,6 +24,7 @@ test("tempo previews are transient and each completed gesture has one inverse", 
   const stored = async () => (await mock.view()).bpm;
   const heard = () => mock.eval<number>("m => m.state.liveTempo ?? m.view().bpm");
   for (const escape of [true, false]) {
+    if (!escape) await field.selectText();
     await drag(app, field, 0, 40);
     await expect(field).toHaveValue("110.00");
     await expect.poll(heard).toBe(110);
@@ -176,4 +176,118 @@ test("Undo of the selected new pattern waits for recording to stop and retries i
   expect((await mock.calls("step_history_head")).map(call => call.args.token)).toEqual([token]);
   await app.keyboard.press("ControlOrMeta+Shift+z");
   await expect(added).toBeVisible();
+});
+
+test.describe("finishing input before a project command", () => {
+  const song = { ...beat, patterns: [beat.pattern, { ...beat.pattern, name: "Other", id: 3 }], nextId: 4 };
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) } });
+
+  for (const source of ["tempo", "knob", "key"] as const) {
+    for (const action of ["Undo", "Save", "switch pattern"] as const) {
+      test(`${source} enters history before ${action}`, async ({ app, mock }) => {
+        const amount = source === "tempo" ? "bpm" : source === "knob" ? "channels[1].synth.filter_cutoff" : "channels[0].volume";
+        const read = () => mock.eval<number>(`m => m.view().${amount}`);
+        const initial = await read();
+        // Keep an older action that must survive the first Undo.
+        await app.getByRole("button", { name: "Mute Kick" }).click();
+        await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(true);
+        if (source === "knob") await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+        const control = source === "knob" ? app.getByRole("dialog", { name: "Bass synth" }).locator('[data-param="filter_cutoff"]')
+          : source === "tempo" ? app.getByRole("textbox", { name: "BPM", exact: true })
+          : app.getByRole("slider", { name: "Kick volume", exact: true });
+        await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+        await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+        if (source === "key") {
+          await control.focus();
+          await app.keyboard.down("ArrowUp");
+          await app.keyboard.down("ArrowUp");
+        } else {
+          await control.dispatchEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true });
+        }
+        await app.clock.runFor(32);
+        const shown = source === "tempo" ? Number(await control.inputValue()) : Number(await control.getAttribute("aria-valuenow"));
+        expect(shown).toBeGreaterThan(initial);
+        expect(await read()).toBe(initial);
+        if (action === "Undo") {
+          await app.keyboard.press("ControlOrMeta+z");
+          await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(1);
+          await app.clock.runFor(500);
+          expect((await mock.view()).channels[0].mute).toBe(true);
+          expect(await read()).toBe(initial);
+          await app.keyboard.press("ControlOrMeta+Shift+z");
+          await expect.poll(read).toBeCloseTo(shown, 3);
+        } else if (action === "Save") {
+          await mock.eval("m => m.queueDialog('/qa/adjust.grooviq')");
+          await app.keyboard.press("ControlOrMeta+s");
+          await expect.poll(async () => (await mock.view()).path).toBe("/qa/adjust.grooviq");
+          expect(await mock.eval<number>(`m => m.file('/qa/adjust.grooviq').project.${amount}`)).toBeCloseTo(shown, 3);
+        } else {
+          await app.getByRole("complementary", { name: "Patterns" }).getByRole("button", { name: "Other", exact: true }).click();
+          await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(3);
+          expect(await read()).toBeCloseTo(shown, 3);
+        }
+        if (source === "key") await app.keyboard.up("ArrowUp");
+        await app.clock.runFor(500);
+        expect(await read()).toBeCloseTo(shown, 3);
+      });
+    }
+  }
+
+  test("a released knob already in the queue survives Save", async ({ app, mock }) => {
+    await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+    const knob = app.getByRole("dialog", { name: "Bass synth" }).locator('[data-param="filter_cutoff"]');
+    await mock.eval("m => m.holdCommand('project_edit')");
+    let shown: number;
+    try {
+      await app.getByRole("button", { name: "Mute Kick" }).click();
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      await drag(app, knob, 0, -30);
+      shown = Number(await knob.getAttribute("aria-valuenow"));
+      await app.mouse.up();
+      await mock.eval("m => m.queueDialog('/qa/busy.grooviq')");
+      await app.keyboard.press("ControlOrMeta+s");
+      expect(await mock.calls("project_save_as")).toHaveLength(0);
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect.poll(async () => (await mock.view()).path).toBe("/qa/busy.grooviq");
+    expect(await mock.eval<number>("m => m.file('/qa/busy.grooviq').project.channels[1].synth.filter_cutoff")).toBeCloseTo(shown, 3);
+  });
+});
+
+for (const end of ["Tab", "Meta", "window blur", "Escape"] as const) {
+  test(`a tempo key followed by ${end} ends once without the original keyup`, async ({ app, mock }) => {
+    const field = app.getByRole("textbox", { name: "BPM", exact: true });
+    await field.focus();
+    await app.keyboard.down("ArrowUp");
+    await expect(field).toHaveValue("121.00");
+    await expect.poll(() => mock.eval("m => m.state.liveTempo")).toBe(121);
+    if (end === "window blur") await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+    else await app.keyboard.press(end);
+    const bpm = end === "Escape" ? 120 : 121;
+    await expect.poll(async () => (await mock.view()).bpm).toBe(bpm);
+    await expect(field).toHaveValue(bpm.toFixed(2));
+    await app.keyboard.up("ArrowUp");
+    expect((await mock.calls("project_edit")).map(call => call.args.edit)).toEqual(
+      end === "Escape" ? [] : [{ kind: "setTempo", bpm }],
+    );
+  });
+}
+
+test("modified arrow presses do not start a tempo adjustment", async ({ app, mock }) => {
+  const field = app.getByRole("textbox", { name: "BPM", exact: true });
+  for (const modifier of ["Alt", "Control", "Meta"]) await field.press(modifier + "+ArrowUp");
+  await expect(field).toHaveValue("120.00");
+  expect(await mock.calls("tempo_live")).toEqual([]);
+  expect(await mock.calls("project_edit")).toEqual([]);
+});
+
+test("a click still selects the tempo for typing and the next click can place the caret", async ({ app, mock }) => {
+  const field = app.getByRole("textbox", { name: "BPM", exact: true });
+  await field.click();
+  await app.keyboard.type("132");
+  await expect(field).toHaveValue("132");
+  await field.click({ position: { x: 2, y: 8 } });
+  await app.keyboard.press("Delete");
+  await expect(field).toHaveValue("32");
+  await field.press("Enter");
+  await expect.poll(async () => (await mock.view()).bpm).toBe(32);
 });

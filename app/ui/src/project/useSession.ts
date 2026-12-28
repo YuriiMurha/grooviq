@@ -85,10 +85,13 @@ export function useSession(onError: (message: string) => void) {
     [],
   );
   const runFor = useCallback(
-    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) =>
-      run(() =>
-        isProjectReplacing() || projectGeneration() !== at.replacements ? Promise.reject(STALE) : command(at.generation),
-      ),
+    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) => {
+      if (isProjectReplacing()) return Promise.resolve(false);
+      return run(() =>
+        isProjectReplacementPending() || projectGeneration() !== at.replacements ||
+        latest.current.view?.generation !== at.generation ? Promise.reject(STALE) : command(at.generation),
+      );
+    },
     [run],
   );
 
