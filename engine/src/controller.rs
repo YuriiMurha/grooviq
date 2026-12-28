@@ -544,8 +544,8 @@ impl Controller {
     }
 
     /// Publish immutable audio and its keyboard map at the same block boundary.
-    /// No state is mirrored until admission succeeds. Keep one return slot per
-    /// queued message (an upper bound even when a message produces no trash).
+    /// Admission uses one return slot per queued message as a conservative
+    /// heuristic. The processor's parked slot handles concurrent retirements.
     pub fn set_sampler_revision(
         &mut self,
         channel: ChannelId,
@@ -555,6 +555,7 @@ impl Controller {
         if self.state.channels[index].instrument.kind() != InstrumentKind::Sampler {
             return Err(ControlError::WrongInstrument);
         }
+        self.free_trash();
         let queued = QUEUE_CAPACITY - self.commands.slots();
         if self.trash.slots() + queued >= crate::TRASH_CAPACITY {
             return Err(ControlError::Full);
@@ -2840,6 +2841,42 @@ mod tests {
             Vec::new(),
             crate::ChannelMix::default(),
         )
+    }
+
+    #[test]
+    fn sampler_revision_burst_stops_at_the_retirement_limit() {
+        use grooviq_dsp::sampler::{KeyMode, Region};
+        let (mut c, mut p) = controller();
+        c.add_channel(setup(1)).unwrap();
+        p.process(&mut [0.; crate::BLOCK * 2], 2);
+        let id = ChannelId(1);
+        let pcm = Arc::new(SampleBuf {
+            rate: 48000.,
+            l: vec![0.25; 8],
+            r: vec![0.25; 8],
+        });
+        let make = |key| {
+            Arc::new(
+                RegionBank::new(pcm.clone(), &[Region::new(0, key, 0..8)], KeyMode::Slices)
+                    .unwrap(),
+            )
+        };
+        let bank = make(60);
+        for _ in 0..crate::TRASH_CAPACITY {
+            c.set_sampler_revision(id, bank.clone()).unwrap();
+        }
+        let before = c.state.clone();
+        let room = c.commands.slots();
+        assert_eq!(
+            c.set_sampler_revision(id, make(61)),
+            Err(ControlError::Full)
+        );
+        assert_eq!(c.commands.slots(), room);
+        assert_eq!(c.state, before);
+        p.process(&mut [0.; crate::BLOCK * 2], 2);
+        assert_eq!(c.trash.slots(), crate::TRASH_CAPACITY - 1);
+        c.set_sampler_revision(id, make(61)).unwrap();
+        assert_eq!(c.trash.slots(), 0);
     }
 
     #[test]
