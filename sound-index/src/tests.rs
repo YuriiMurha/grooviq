@@ -171,7 +171,9 @@ fn cancel_during_work_or_final_notification_cannot_replace_the_old_list() {
         assert!(elapsed < Duration::from_millis(50));
         eprintln!("local cancellation {elapsed:?}");
         assert_eq!(index.progress().sounds, 1);
-        assert_eq!(first(&f.load(Source::Cache)), first(&index));
+        let cached = f.load(Source::Cache);
+        assert_eq!(cached.progress(), index.progress());
+        assert_eq!(first(&cached), first(&index));
     }
 }
 
@@ -215,7 +217,7 @@ fn denied_folder_does_not_hide_its_sibling() {
     fs::create_dir(&denied).unwrap();
     fs::write(denied.join("hidden.wav"), []).unwrap();
     fs::write(f.folder.join("visible.wav"), []).unwrap();
-    fs::set_permissions(&denied, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
     let restricted = fs::read_dir(&denied).is_err();
     let index = f.scan();
     fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
@@ -325,4 +327,44 @@ fn disconnect_before_finish_is_not_a_successful_empty_scan() {
         fs::rename(&f.folder, f.storage.join("away")).unwrap();
     });
     assert!(matches!(result, Err(ScanError::NotThere)));
+}
+
+#[test]
+fn long_component_survives_scan_cache_and_open() {
+    let f = Fixture::new();
+    let name = format!("{}.flac", "x".repeat(240));
+    fs::write(f.folder.join(&name), b"data").unwrap();
+    f.scan().save(&f.storage).unwrap();
+    let cached = f.load(Source::Cache);
+    assert_eq!(cached.search("", None, 0).unwrap().hits[0].name, name);
+    assert_eq!(
+        cached
+            .open(first(&cached))
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_files_with_the_same_lossy_name_open_their_own_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    for b in [0x80, 0x81] {
+        let name = [b, b'.', b'w', b'a', b'v'];
+        fs::write(f.folder.join(std::ffi::OsStr::from_bytes(&name)), [b]).unwrap();
+    }
+    f.scan().save(&f.storage).unwrap();
+    let cached = f.load(Source::Cache);
+    let page = cached.search("", None, 0).unwrap();
+    assert_eq!(page.hits[0].name, page.hits[1].name);
+    let mut read = Vec::new();
+    for hit in page.hits {
+        cached.open(hit.id).unwrap().read_to_end(&mut read).unwrap();
+    }
+    read.sort_unstable();
+    assert_eq!(read, [0x80, 0x81]);
 }

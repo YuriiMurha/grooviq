@@ -109,15 +109,20 @@ impl Index {
         self.progress
     }
 
-    fn id(&self, relative: &Path) -> SoundId {
+    fn id(&self, native: impl AsRef<[u8]>) -> SoundId {
         let hash = Sha256::new()
             .chain_update(self.folder_key)
-            .chain_update(platform::encode(relative))
+            .chain_update(native)
             .finalize();
         SoundId(hash[..16].try_into().unwrap())
     }
 
     fn push(&mut self, relative: PathBuf) -> Result<(), Limit> {
+        let id = self.id(platform::encode(&relative));
+        self.insert(relative, id)
+    }
+
+    fn insert(&mut self, relative: PathBuf, id: SoundId) -> Result<(), Limit> {
         if self.entries.len() >= MAX_SOUNDS {
             return Err(Limit::Sounds);
         }
@@ -128,7 +133,7 @@ impl Index {
         }
         let categories = names::categories(&key) | self.folder_categories;
         self.entries.push(Entry {
-            id: self.id(&relative),
+            id,
             relative,
             key,
             categories,

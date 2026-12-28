@@ -25,7 +25,12 @@ impl Index {
     // The directory is private app storage supplied by the native host. A
     // cache never supplies a root, a destination or a picker grant.
     fn cache_path(&self, storage: &Path) -> io::Result<PathBuf> {
-        if !storage.is_absolute() || storage.starts_with(&self.root) {
+        if !storage.is_absolute()
+            || storage.starts_with(&self.root)
+            || storage
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let key = self.folder_key.map(|b| format!("{b:02x}")).concat();
@@ -57,14 +62,14 @@ impl Index {
 
     fn read_cache(&self, storage: &Path, cancel: &Cancel) -> io::Result<Self> {
         let path = self.cache_path(storage)?;
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() > MAX_CACHE as u64 {
+        let parent = platform::root(storage)?;
+        let file = platform::child(&parent, path.file_name().ok_or_else(invalid)?, false)?;
+        let meta = file.metadata()?;
+        if meta.len() > MAX_CACHE as u64 {
             return Err(invalid());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        File::open(path)?
-            .take(MAX_CACHE as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        file.take(MAX_CACHE as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() < HEADER + DIGEST || bytes.len() > MAX_CACHE {
             return Err(invalid());
         }
@@ -100,9 +105,12 @@ impl Index {
             if length > MAX_PATH_BYTES * 2 {
                 return Err(invalid());
             }
-            let relative = platform::decode(take(&mut data, length)?)?;
+            let native = take(&mut data, length)?;
+            let relative = platform::decode(native)?;
             validate(&relative)?;
-            index.push(relative).map_err(|_| invalid())?;
+            index
+                .insert(relative, index.id(native))
+                .map_err(|_| invalid())?;
         }
         if !data.is_empty() {
             return Err(invalid());
@@ -121,12 +129,13 @@ impl Index {
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         let destination = self.cache_path(storage)?;
+        let _parent = platform::root(storage)?;
         let mut tmp = tempfile::NamedTempFile::new_in(storage)?;
         write(tmp.as_file_mut())?;
         tmp.as_file().sync_all()?;
         tmp.persist(destination).map_err(|e| e.error)?;
         #[cfg(unix)]
-        File::open(storage)?.sync_all()?;
+        _parent.sync_all()?;
         Ok(())
     }
 
