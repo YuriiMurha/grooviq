@@ -384,7 +384,7 @@ class AgentTests(unittest.TestCase):
         checks = {name: ("success", "") for name in merge_train.REQUIRED}
         macos = "rust (macos-latest)"
         checks[macos] = "cancelled", ""
-        repo = Mock()
+        repo = Mock(required=merge_train.REQUIRED)
         repo.checks.return_value = checks
         failures, cancelled, pending = merge_train.check_status(repo, TESTED, scope="batch")
         self.assertEqual((failures, cancelled, pending), ("", macos, False))
