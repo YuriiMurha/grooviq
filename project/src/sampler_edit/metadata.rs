@@ -280,12 +280,12 @@ fn signal_tempo(
     seconds: f64,
     quarters: f64,
     song: f32,
-    pulse: Option<f32>,
+    measured: Option<f32>,
 ) -> Option<Proposal<f32>> {
     let distance = |b: f32| (b - song).abs();
     // When the quarter reading is nearest, treat pairs of sixteenths
     // as one pulse before testing the half, nominal and double readings.
-    let pulse = pulse.map(|p| {
+    let pulse = measured.map(|p| {
         if valid_bpm(p * 0.25) && distance(p * 0.25) < distance(p * 0.5) {
             p * 0.5
         } else {
@@ -320,9 +320,9 @@ fn signal_tempo(
         .into_iter()
         .filter(|&v| valid_bpm(v))
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
-    // A ternary subdivision can be closer than any binary reading. Without
-    // supporting bar evidence, do not call it half-time or sixteenths.
-    if valid_bpm(p / 3.) && distance(p / 3.) <= distance(value) {
+    // Compare triplets against the measured rate, before grouping sixteenths.
+    let triplets = measured? / 3.;
+    if valid_bpm(triplets) && distance(triplets) <= distance(value) {
         return None;
     }
     Some(Proposal {
