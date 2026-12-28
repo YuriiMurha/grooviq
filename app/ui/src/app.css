@@ -819,6 +819,12 @@ input[type="checkbox"] {
 .menu.row-menu {
   position: fixed;
   top: auto;
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+  scroll-padding-block: 4px;
+  overscroll-behavior: contain;
+  color: var(--text);
   z-index: var(--z-overlay);
 }
 

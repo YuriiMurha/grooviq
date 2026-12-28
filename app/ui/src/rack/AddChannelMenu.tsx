@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { SYNTH_PRESETS } from "../api/notes";
-
-/** Room the menu needs below its button before it opens upwards instead, in CSS pixels. */
-const MENU_ROOM = 320;
+import { RackMenu } from "./RackMenu";
 
 interface Props {
   onSample: () => void;
@@ -11,35 +9,23 @@ interface Props {
 
 /** "+ Add channel": a sample from a file, or the basic synth with one of its presets. */
 export function AddChannelMenu({ onSample, onSynth }: Props) {
-  const [at, setAt] = useState<CSSProperties | null>(null);
+  const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
-  const open = at !== null;
 
   useEffect(() => {
     if (!open) return;
     items.current[0]?.focus();
     const onPointer = (e: PointerEvent) => {
-      if (anchor.current && !anchor.current.contains(e.target as Node)) setAt(null);
+      if (anchor.current && !anchor.current.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener("pointerdown", onPointer);
     return () => window.removeEventListener("pointerdown", onPointer);
   }, [open]);
 
-  const toggle = () => {
-    if (open) return setAt(null);
-    const r = trigger.current?.getBoundingClientRect();
-    if (!r) return;
-    // Fixed, so a scrolling panel does not cut it off; upwards when there is no room below.
-    setAt(
-      window.innerHeight - r.bottom >= MENU_ROOM
-        ? { left: r.left, top: r.bottom + 6 }
-        : { left: r.left, bottom: window.innerHeight - r.top + 6 },
-    );
-  };
   const close = (refocus: boolean) => {
-    setAt(null);
+    setOpen(false);
     if (refocus) trigger.current?.focus();
   };
   const choose = (fn: () => void) => {
@@ -75,12 +61,12 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
         aria-haspopup="menu"
         aria-expanded={open}
         data-hint="Adds a channel: a sound file, or the basic synth with one of its presets."
-        onClick={toggle}
+        onClick={() => setOpen(!open)}
       >
         + Add channel
       </button>
-      {at && (
-        <div className="menu add-menu" role="menu" aria-label="Add channel" style={at} onKeyDown={onKeyDown}>
+      {open && (
+        <RackMenu anchor={trigger} label="Add channel" onKeyDown={onKeyDown}>
           <button
             ref={(el) => {
               items.current[0] = el;
@@ -113,7 +99,7 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
               </button>
             ))}
           </div>
-        </div>
+        </RackMenu>
       )}
     </div>
   );

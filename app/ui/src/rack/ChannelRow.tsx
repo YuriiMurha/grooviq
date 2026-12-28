@@ -5,6 +5,7 @@ import { Press } from "../keyboard/press";
 import { openDevice } from "../devices/windows";
 import { isTypingTarget } from "../project/shortcuts";
 import { Knob } from "./Knob";
+import { RackMenu } from "./RackMenu";
 import { formatPan, formatVolume } from "./mixFormat";
 
 interface Mix {
@@ -226,7 +227,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
         S
       </button>
       {menu && (
-        <div className="menu row-menu" role="menu" aria-label={`${name} channel`} style={{ left: menu.x, top: menu.y }}>
+        <RackMenu anchor={menu} label={`${name} channel`}>
           <button
             ref={menuItem}
             type="button"
@@ -247,7 +248,7 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
           >
             Remove channel…
           </button>
-        </div>
+        </RackMenu>
       )}
     </div>
   );
