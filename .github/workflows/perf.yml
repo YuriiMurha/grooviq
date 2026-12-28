@@ -25,7 +25,7 @@ jobs:
           cargo fmt -p grooviq-dsp --check
           cargo clippy --locked -p grooviq-dsp --test sampler_regions -- -D warnings
           cargo test --locked -p grooviq-dsp --test sampler_regions | tee "$RUNNER_TEMP/regions"
-          grep 'test result: ok. 15 passed' "$RUNNER_TEMP/regions"
+          grep 'test result: ok. 22 passed' "$RUNNER_TEMP/regions"
           cargo test --locked -p grooviq-dsp --lib sampler::
           cargo test --locked -p grooviq-dsp --test sampler
           cargo test --locked -p grooviq-golden --test golden -- --test-threads=1 | tee "$RUNNER_TEMP/golden"
@@ -39,13 +39,12 @@ jobs:
           import subprocess as sp
           d=Path("/tmp")
           mutations=[
-          ('sampler/regions.rs','        if fade_in > audio.len()', '        if mode == KeyMode::Whole { let b = Arc::make_mut(&mut audio); b.l[slots[0].source.end-1] = 0.; b.r[slots[0].source.end-1] = 0.; }\n        if fade_in > audio.len()', 'unchanged_cut_is_continuous'),
-          ('sampler/resample.rs','let taps = if voice.bounded {','let taps = if false {','cubic_and_fir_taps_stay_inside_even_a_single_frame'),
-          ('sampler.rs','self.pos <= self.start - 1.0','self.pos < self.start','cubic_and_fir_taps_stay_inside_even_a_single_frame'),
-          ('sampler.rs','self.park(self.v[0]);','// no parked tail','mono_and_legato_fade_over_three_ms_without_returning'),
-          ('sampler/regions.rs','Timing::Tape => s.cents < 0,','Timing::Tape => speed * (s.slot_frames as f64) < s.source.len() as f64,','exact_tape_fit_does_not_fade_a_tail_due_to_rounding'),
-          ('sampler.rs','trigger.reverse ^= slot.reverse;','trigger.reverse = slot.reverse;','fixed_keys_intersect_trim_and_reverse_in_place'),
-          ('sampler.rs','if e.slide && (mode == 0 || slices) {','if e.slide && mode == 0 {','slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key')]
+          ('sampler.rs','trigger.gain *= bank.level;', 'trigger.gain *= 1.0;', 'level_is_stored_once_and_whole_fades_do_not_shape_individual_hits'),
+          ('sampler.rs','v.end_fade > 0.0 && !v.looping', 'v.end_fade > 0.0', 'triggered_end_fade_is_inactive_inside_a_loop'),
+          ('sampler.rs','if slices && mode != 0 {','if false {','mapped_silence_cuts_mono_but_an_unassigned_key_does_nothing'),
+          ('sampler.rs','v.start_fade > 0.0 && !v.wrapped','v.start_fade > 0.0','whole_fades_follow_trim_in_both_directions_and_never_repeat_in_a_loop'),
+          ('sampler/regions.rs','*x -= first *','*x -= 0.0 *','both_sides_of_muted_audio_are_continuous_without_leaking_the_hit'),
+          ('sampler.rs','const DEFAULT_SLIDE_MS: f32 = 60.0;', 'const DEFAULT_SLIDE_MS: f32 = 30.0;', 'slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key')]
           for i,(file,old,new,test) in enumerate(mutations):
               p=Path('dsp/src')/file
               s=p.read_text()
