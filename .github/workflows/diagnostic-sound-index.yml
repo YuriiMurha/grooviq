@@ -1,0 +1,22 @@
+name: Sound index proof
+on:
+  push:
+    branches: [diagnostic/1341-sound-index]
+permissions:
+  contents: read
+jobs:
+  index:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo clippy --locked -p grooviq-sound-index --all-targets -- -D warnings
+      - if: always()
+        run: cargo test --locked -p grooviq-sound-index --release -- --nocapture
