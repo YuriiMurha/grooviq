@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClipSummary } from "../api/arrangement";
-import { heardSongTick, songPlayhead } from "./songPlayhead";
+import { heardSongTick, songPlayhead, SongReader } from "./songPlayhead";
 
 const tracks = [
   { id: 8, name: "A", color: 0, mute: false },
@@ -96,5 +96,87 @@ describe("heard Song position", () => {
     expect(heardSongTick(970n, 24, loop, false)).toBe(960);
     expect(heardSongTick(970n, 24, { ...loop, enabled: false }, true)).toBe(946);
     expect(heardSongTick(10n, 24, null, false)).toBe(0);
+  });
+});
+
+describe("shared Song reader", () => {
+  const song = { ...arrangement([clip(0, 0, 5000)]), generation: 1, revision: 1, loopRegion: null };
+  const frame = (tick: number, id = 0n, delay = 0) => ({
+    positionTicks: BigInt(tick), playing: true, appliedSeekId: id, outputLatencyFrames: delay * 25,
+  });
+
+  it("indexes only when playing and only once for both consumers per revision", () => {
+    let reads = 0;
+    const watched = { ...song, get clips() { reads++; return song.clips; } };
+    const reader = new SongReader();
+    reader.update(watched, 0, 16);
+    reader.update({ ...song, revision: 2, get clips() { reads++; return song.clips; } }, 0, 16);
+    expect(reader.read({ ...frame(10), playing: false }, 120, 48000)).toBeNull();
+    expect(reads).toBe(0);
+    expect(reader.read(frame(10), 120, 48000)?.tick).toBe(10);
+    const built = reads;
+    expect(built).toBeGreaterThan(0);
+    expect(reader.read(frame(10), 120, 48000, 5.5)?.tick).toBe(15.5);
+    expect(reads).toBe(built);
+    reader.update(watched, 1, 16);
+    expect(reader.read(frame(10), 120, 48000)).toBeNull();
+    reader.update({ ...song, generation: 2, clips: [clip(1, 5, 400, 244)] }, 0, 1);
+    expect(reader.read(frame(10), 120, 48000)?.tick).toBe(9);
+    reader.update(null, 0, 1);
+    expect(reader.read(frame(10), 120, 48000)).toBeNull();
+  });
+
+  it("uses the actual clip start through overlaps and extrapolates across a gap", () => {
+    const reader = new SongReader();
+    reader.update({ ...song, ...arrangement([clip(1, 50, 90, 300), clip(2, 70, 5), clip(3, 150, 100)]) }, 0, 16);
+    expect(reader.read(frame(50), 120, 48000)).toEqual({ tick: 300, elapsed: 0 });
+    expect(reader.read(frame(70), 120, 48000)).toEqual({ tick: 0, elapsed: 0 });
+    expect(reader.read(frame(75), 120, 48000)).toEqual({ tick: 325, elapsed: 25 });
+    expect(reader.read(frame(139), 120, 48000, 1)).toBeNull();
+    expect(reader.read(frame(139), 120, 48000, 12.5)).toEqual({ tick: 1.5, elapsed: 1.5 });
+  });
+
+  it("keeps a seek boundary until its audio catches up even across an immediate loop wrap", () => {
+    const reader = new SongReader();
+    reader.update({ ...song, loopRegion: { enabled: true, startTick: 960, endTick: 1920 } }, 0, 16);
+    reader.admittedSeek(4n, 1900);
+    const at = (tick: number) => {
+      const packet = frame(tick, 4n, 30);
+      reader.observe(packet);
+      return reader.read(packet, 120, 48000);
+    };
+    expect(at(1902)).toEqual({ tick: 1900, elapsed: -1 });
+    expect(at(965)).toEqual({ tick: 1900, elapsed: -1 });
+    expect(at(975)).toEqual({ tick: 1905, elapsed: 5 });
+    expect(at(995)).toEqual({ tick: 965, elapsed: 5 });
+  });
+
+  it("restarts at the beginning after a stop at song end", () => {
+    const reader = new SongReader();
+    reader.update(song, 0, 16);
+    reader.observe({ ...frame(5000), playing: false });
+    reader.observe(frame(20));
+    expect(reader.read(frame(20), 120, 48000)).toEqual({ tick: 20, elapsed: 20 });
+  });
+
+  it("distinguishes a delayed wrap from a backward seek into a step", () => {
+    const reader = new SongReader();
+    reader.update({ ...song, loopRegion: { enabled: true, startTick: 1000, endTick: 2000 } }, 0, 16);
+    const read = (tick: number, id = 0n) => {
+      const packet = frame(tick, id, 20);
+      reader.observe(packet);
+      return reader.read(packet, 120, 48000);
+    };
+    expect(read(1010)).toEqual({ tick: 1000, elapsed: -1 });
+    expect(read(1995)?.tick).toBe(1975);
+    expect(read(1010)?.tick).toBe(1990);
+    expect(read(1023)).toEqual({ tick: 1003, elapsed: 3 });
+    read(1800);
+    reader.admittedSeek(1n, 1005);
+    expect(read(1010, 1n)).toEqual({ tick: 1005, elapsed: -1 });
+    expect(read(1029, 1n)).toEqual({ tick: 1009, elapsed: 4 });
+    expect(read(1290, 2n)).toEqual({ tick: 1290, elapsed: -1 });
+    reader.admittedSeek(2n, 1240);
+    expect(read(1291, 2n)).toEqual({ tick: 1271, elapsed: 31 });
   });
 });

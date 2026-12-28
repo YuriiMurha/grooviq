@@ -55,12 +55,15 @@ export interface PlayedRows {
 /** How many ticks into its step a column's hits sound, or `null` when it has none to hear. Swing
  * plays every second step late, as `compile_pattern` does (project/src/compile.rs). The notes of a
  * roll row do not flash, so they do not count. */
-export function hitOnset({ cells, roll, silent, swing, playMode }: PlayedRows, step: number): number | null {
-  if (playMode !== "pattern") return null;
+export function hitOnset({ cells, roll, silent, swing, playMode }: PlayedRows, step: number, earliest?: number): number | null {
+  if (playMode === null || (playMode === "song" && earliest === undefined)) return null;
+  // A clip trim, loop or seek can skip the plain onset but still include a swung one.
+  const onset = step % 2 === 0 || !Number.isFinite(swing) ? 0
+    : Math.round(Math.min(1, Math.max(0, swing)) * (TICKS_PER_STEP / 2));
+  if (onset < (earliest ?? 0)) return null;
   for (let row = 0; row < cells.length; row++) {
     if (roll[row] || silent[row] || cells[row][step] == null) continue;
-    if (step % 2 === 0 || !Number.isFinite(swing)) return 0;
-    return Math.round(Math.min(1, Math.max(0, swing)) * (TICKS_PER_STEP / 2));
+    return onset;
   }
   return null;
 }

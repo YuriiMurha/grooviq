@@ -4,6 +4,7 @@ import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
+import type { SongReader } from "../transport/songPlayhead";
 import type { LiveFrame } from "../live/decode";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { useProject, type ProjectStamp } from "../project/context";
@@ -24,7 +25,7 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
-  /** The step grid does not flash in Song mode. */
+  songReader?: SongReader;
   playMode: PlayMode | null;
   /** Shows a failure that is not a project edit (a preview, a file dialog). */
   onError?: (message: string) => void;
@@ -77,7 +78,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -173,6 +174,7 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
               latest={latest}
               sampleRate={sampleRate}
               playMode={playMode}
+              songReader={songReader}
               notes={notes}
               onOpenRoll={onOpenRoll}
               createRenderer={createRenderer}
