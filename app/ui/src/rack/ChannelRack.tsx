@@ -15,7 +15,12 @@ import { useFileDrop } from "./fileDrop";
 import { EDGE } from "./gridModel";
 import { rackLayout } from "./rackLayout";
 import type { GridRenderer } from "./palette";
-import { StepGrid } from "./StepGrid";
+import { StepGrid as Normal } from "./StepGrid";
+import { StepGrid as NoPause } from "./NoPause";
+import { StepGrid as NoResume } from "./NoResume";
+import { StepGrid as NoRestart } from "./NoRestart";
+import { StepGrid as NoReset } from "./NoReset";
+const StepGrid = ({ Normal, NoPause, NoResume, NoRestart, NoReset } as any)[(window as any).variant] ?? Normal;
 
 const STEPS_MIN = 1;
 const STEPS_MAX = IPC_LIMITS.maxSteps;

@@ -26,10 +26,15 @@ type RackInput = Readonly<{
 const normal = { full: 40, slim: 31, thin: 17, hair: 10 };
 const compact = { full: 31, slim: 23, thin: 17, hair: 10 };
 const MIN_MAXIMIZED_HEIGHT = 240;
+/** The canvas reaches this far past the grid on every side, so the focus ring and the second-ink
+ * shadow of an edge cell and the playhead's band are not cut off. The cell records stay in grid
+ * space. */
+export const EDGE = 4;
+
 const MIN_STEP = 18;
 const GAP = 5;
 
-/** Both sizing functions take the room below the rack title, excluding the
+/** Both sizing functions take the #1246 workspace budget below the rack title, excluding the
  * 12 px of base padding and the lower panel or its collapsed strip. */
 export function openRows(rowCount: number, isCompact: boolean, availableHeight: number, draggedHeight?: number) {
   const heights = isCompact ? compact : normal;
@@ -102,7 +107,7 @@ export function rackLayout(input: RackInput): RackLayout {
 export function pageForStep(layout: RackLayout, step: number, left: number): number {
   const column = layout.steps[step];
   if (!column || layout.width <= layout.viewportWidth || layout.viewportWidth <= 0) return 0;
-  if (column.left >= left && column.left + column.width <= left + layout.viewportWidth) return left;
+  if (column.left >= left - EDGE && column.left + column.width <= left + layout.viewportWidth + EDGE) return left;
   const count = Math.max(1, Math.floor((layout.viewportWidth + layout.gap) / (column.width + layout.gap)));
   return Math.min(layout.width - layout.viewportWidth, layout.steps[step - step % count].left);
 }
