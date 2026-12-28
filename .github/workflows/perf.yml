@@ -1,11 +1,11 @@
-name: Verify the sampler reference across interpolation phases
+name: Verify sampler slices with generated audio
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   sampler:
-    if: github.ref == 'refs/heads/diagnostic/1271-legacy-phases'
+    if: github.ref == 'refs/heads/diagnostic/1274-sampler-regions'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     env:
@@ -17,44 +17,49 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install
-      - name: Confirm sensitivity and update only sampler_legacy
+      - name: Check sampler and legacy playback
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p grooviq-golden --test golden sampler_legacy_detects_a_one_bit_change_and_a_moved_loop_edge -- --exact | tee "$RUNNER_TEMP/negative"
-          grep 'test result: ok. 1 passed' "$RUNNER_TEMP/negative"
-          git ls-files tests/golden/refs | grep -v '/sampler_legacy.wav$' | xargs sha256sum > "$RUNNER_TEMP/previous"
-          test "$(wc -l < "$RUNNER_TEMP/previous")" -eq 131
-          cat > "$RUNNER_TEMP/only-legacy" <<'SH'
-          #!/bin/bash
-          set -eu
-          test "$GOLDEN_UPDATE" = 1
-          exec cargo "$@" --locked --test golden each_scene_matches_its_reference -- --exact --nocapture
-          SH
-          chmod +x "$RUNNER_TEMP/only-legacy"
-          sed -i '/fn each_scene_matches_its_reference()/,/let actual = render/ { /for scene in scenes() {/a\        if scene.name != grooviq_golden::sampler_legacy::NAME { continue; }
-          }' tests/golden/tests/golden.rs
-          grep -q 'if scene.name != grooviq_golden::sampler_legacy::NAME' tests/golden/tests/golden.rs
-          make golden-update CARGO="$RUNNER_TEMP/only-legacy" | tee "$RUNNER_TEMP/update"
-          grep 'test result: ok. 1 passed' "$RUNNER_TEMP/update"
-          git restore -- tests/golden/tests/golden.rs
-          sha256sum -c "$RUNNER_TEMP/previous" --quiet
-          test "$(git diff --name-only)" = tests/golden/refs/sampler_legacy.wav
-          sha256sum tests/golden/refs/sampler_legacy.wav > sampler_legacy.sha256
-          cat sampler_legacy.sha256
-      - name: Run the restored golden tests
+          echo '693490b39ce0ebb847e146753c80540f5e3d4a370a9439b2c8e34cbc166b5518  tests/golden/refs/sampler_legacy.wav' | sha256sum --check
+          cargo fmt -p grooviq-dsp --check
+          cargo clippy --locked -p grooviq-dsp --test sampler_regions -- -D warnings
+          cargo test --locked -p grooviq-dsp --test sampler_regions | tee "$RUNNER_TEMP/regions"
+          grep 'test result: ok. 15 passed' "$RUNNER_TEMP/regions"
+          cargo test --locked -p grooviq-dsp --lib sampler::
+          cargo test --locked -p grooviq-dsp --test sampler
+          cargo test --locked -p grooviq-golden --test golden -- --test-threads=1 | tee "$RUNNER_TEMP/golden"
+          grep 'test result: ok. 20 passed' "$RUNNER_TEMP/golden"
+      - name: Exercise negative controls in disposable checkout
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p grooviq-golden --test golden -- --test-threads=1 | tee "$RUNNER_TEMP/tests"
-          grep 'test result: ok. 20 passed' "$RUNNER_TEMP/tests"
-          cargo clippy --locked -p grooviq-golden --test golden -- -D warnings
-          cargo fmt -p grooviq-golden --check
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: sampler-legacy-phases
-          path: |
-            tests/golden/refs/sampler_legacy.wav
-            sampler_legacy.sha256
-          if-no-files-found: error
-          retention-days: 7
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import subprocess as sp
+          d=Path("/tmp")
+          mutations=[
+          ('sampler/regions.rs','        if fade_in > audio.len()', '        if mode == KeyMode::Whole { let b = Arc::make_mut(&mut audio); b.l[slots[0].source.end-1] = 0.; b.r[slots[0].source.end-1] = 0.; }\n        if fade_in > audio.len()', 'unchanged_cut_is_continuous'),
+          ('sampler/resample.rs','let taps = if voice.bounded {','let taps = if false {','cubic_and_fir_taps_stay_inside_even_a_single_frame'),
+          ('sampler.rs','self.pos <= self.start - 1.0','self.pos < self.start','cubic_and_fir_taps_stay_inside_even_a_single_frame'),
+          ('sampler.rs','self.park(self.v[0]);','// no parked tail','mono_and_legato_fade_over_three_ms_without_returning'),
+          ('sampler/regions.rs','Timing::Tape => s.cents < 0,','Timing::Tape => speed * (s.slot_frames as f64) < s.source.len() as f64,','exact_tape_fit_does_not_fade_a_tail_due_to_rounding'),
+          ('sampler.rs','trigger.reverse ^= slot.reverse;','trigger.reverse = slot.reverse;','fixed_keys_intersect_trim_and_reverse_in_place'),
+          ('sampler.rs','if e.slide && (mode == 0 || slices) {','if e.slide && mode == 0 {','slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key')]
+          for i,(file,old,new,test) in enumerate(mutations):
+              p=Path('dsp/src')/file
+              s=p.read_text()
+              assert s.count(old)==1,(file,old,s.count(old))
+              changed=s.replace(old,new)
+              try:
+                  p.write_text(changed)
+                  r=sp.run(['cargo','test','--locked','-p','grooviq-dsp','--test','sampler_regions',test,'--','--exact'],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+                  (d/f'mutant-{i}.log').write_text(r.stdout)
+                  assert r.returncode==101 and f'test {test} ... FAILED' in r.stdout,r.stdout
+                  print(i,test,'caught',flush=True)
+              finally:
+                  assert p.read_text()==changed
+                  p.write_text(s)
+          PYTHON
+          git diff --exit-code
+          cargo test --locked -p grooviq-dsp --test sampler_regions
