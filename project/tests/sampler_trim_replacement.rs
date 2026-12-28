@@ -300,7 +300,7 @@ impl Rig {
     fn replay_after_refusal(&mut self, redo: bool) {
         self.assert_trim_effect(!redo);
         self.assert_trim_effect(redo);
-        assert_eq!(self.session.history_usage().0, 2); // Sample addition and trim reset.
+        assert_eq!(self.session.history_usage().0, 4); // Add, two markers and reset.
     }
 }
 

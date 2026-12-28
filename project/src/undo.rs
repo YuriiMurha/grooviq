@@ -31,6 +31,16 @@ pub(crate) struct NoteChange {
 }
 
 impl NoteChange {
+    pub(crate) fn single_channel(&self) -> Option<u32> {
+        let mut notes = self.before.iter().chain(&self.after);
+        let id = notes.next()?.channel;
+        notes.all(|n| n.channel == id).then_some(id)
+    }
+
+    pub(crate) fn notes(&self) -> (&[Note], &[Note]) {
+        (&self.before, &self.after)
+    }
+
     pub(crate) fn added(mut notes: Vec<Note>) -> Self {
         notes.shrink_to_fit();
         Self {
@@ -399,6 +409,15 @@ impl NoteHistory {
     /// The change redo would make again.
     pub(crate) fn next_redo(&self) -> Option<&NoteChange> {
         self.redo.last().map(|s| s.change.as_ref())
+    }
+
+    pub(crate) fn next_is_recording(&self, undo: bool) -> bool {
+        let next = if undo {
+            self.undo.back()
+        } else {
+            self.redo.last()
+        };
+        next.is_some_and(|step| step.recorded.is_some())
     }
 
     pub(crate) fn length_after(&self, undo: bool) -> u32 {
