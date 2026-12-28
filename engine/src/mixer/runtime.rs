@@ -1246,37 +1246,34 @@ impl PreparedMixer {
         })
     }
 
-    /// One guarded source per unity strip: render straight into its post-fader tap.
-    /// No copy for metering. Any change in source order, or a carried ramp, needs
-    /// the ordinary gather. The caller excludes song audio and departing voices.
-    pub(crate) fn channel_taps(
-        &mut self,
+    /// One guarded source per unity strip in the compiler's sum order. Fades
+    /// and inherited ramps must finish before the graph can take this path.
+    pub(crate) fn matches_channel_order(
+        &self,
         channels: impl ExactSizeIterator<Item = Option<crate::ChannelId>>,
-    ) -> Option<&mut [[[f32; crate::BLOCK]; 2]]> {
-        if !self.channel_strips
-            || channels.len() + 1 != self.nodes.len()
-            || self.gates.as_ref().is_some_and(Gates::active)
-            || self
+    ) -> bool {
+        self.channel_strips
+            && channels.len() + 1 == self.nodes.len()
+            && !self.gates.as_ref().is_some_and(Gates::active)
+            && self
                 .nodes
                 .iter()
-                .any(|node| !node.fader.iter().all(FaderGain::is_unity))
-        {
-            return None;
-        }
-        let count = channels.len();
-        for (node, id) in self.nodes.iter().zip(channels) {
-            let FeedInput::Source { index, .. } = self.audible[node.audible.0 as usize].input
-            else {
-                return None;
-            };
-            if self.sources[index as usize] != SourceId::Channel(id?.0.into()) {
-                return None;
-            }
-        }
+                .all(|node| node.fader.iter().all(FaderGain::is_unity))
+            && self.nodes.iter().zip(channels).all(|(node, id)| {
+                let FeedInput::Source { index, .. } = self.audible[node.audible.0 as usize].input
+                else {
+                    return false;
+                };
+                id.is_some_and(|id| self.sources[index as usize] == SourceId::Channel(id.0.into()))
+            })
+    }
+
+    /// The graph renders straight into the post-fader half of each strip.
+    pub(crate) fn channel_taps(&mut self) -> &mut [[[f32; crate::BLOCK]; 2]] {
+        let count = self.nodes.len() - 1;
         let (blocks, _) =
             self.buffers[..count * 4 * crate::BLOCK].as_chunks_mut::<{ crate::BLOCK }>();
-        let (stereo, _) = blocks.as_chunks_mut::<2>();
-        Some(stereo)
+        blocks.as_chunks_mut::<2>().0
     }
 
     /// Call after a successful render of `frames` samples, whose taps the guard has checked.

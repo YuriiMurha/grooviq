@@ -69,6 +69,9 @@ pub(crate) struct Graph {
     /// `None`: LegacyDirect. Otherwise every source is pulled once per block into its keyed
     /// buffer and the prepared mixer renders the master.
     mix: Option<Box<crate::mixer::live::LiveMix>>,
+    // Unity cannot start ramping until another mix arrives. Invalidate this
+    // proof whenever an install or membership edit can change the sum order.
+    ordered_strips: bool,
     mix_transition: Option<Box<MixTransition>>,
     pending_main_fade: Option<PendingMainFade>,
     worker: Option<LiveWorkerRunner>,
@@ -127,6 +130,7 @@ impl Graph {
             node_l: [0.0; BLOCK],
             node_r: [0.0; BLOCK],
             mix: None,
+            ordered_strips: false,
             mix_transition: None,
             pending_main_fade: None,
             worker: None,
@@ -150,6 +154,7 @@ impl Graph {
         mix: Option<Box<crate::mixer::live::LiveMix>>,
         revision: u64,
     ) {
+        self.ordered_strips = false;
         self.mix = mix;
         self.mix_revision = revision;
     }
@@ -303,6 +308,7 @@ impl Graph {
                     .map_or(&mut none, |mix| &mut mix.staged),
             );
         }
+        self.ordered_strips = false;
         std::mem::swap(&mut self.mix, &mut install.live);
         self.mix_revision = install.revision;
         install.installed_at = Some(at);
@@ -475,6 +481,7 @@ impl Graph {
         }
         // Within the capacity reserved in `new` (at most MAX_CHANNELS present and MAX_LEAVING
         // leaving): no allocation.
+        self.ordered_strips = false;
         self.channels.push(node);
         // A soloed newcomer silences the others (it starts at its own gains already).
         self.retarget();
@@ -505,6 +512,7 @@ impl Graph {
         };
         self.sequencer.forget_channel(id);
         self.song_sequencer.forget_channel(id);
+        self.ordered_strips = false;
         self.channels[index].leave();
         self.retarget();
     }
@@ -513,6 +521,7 @@ impl Graph {
     /// the caller frees it elsewhere.
     pub(crate) fn take_departed(&mut self) -> Option<Box<ChannelNode>> {
         let index = self.channels.iter().position(|c| c.departed())?;
+        self.ordered_strips = false;
         Some(self.channels.remove(index))
     }
 
@@ -791,10 +800,13 @@ impl Graph {
                 if self.mix_transition.is_none()
                     && self.pending_main_fade.is_none()
                     && mix.kernel.available()
-                    && let Some(taps) = mix
-                        .kernel
-                        .channel_taps(self.channels.iter().map(|c| (!c.leaving()).then(|| c.id())))
+                    && (self.ordered_strips
+                        || mix.kernel.matches_channel_order(
+                            self.channels.iter().map(|c| (!c.leaving()).then(|| c.id())),
+                        ))
                 {
+                    self.ordered_strips = true;
+                    let taps = mix.kernel.channel_taps();
                     let mut silenced = 0;
                     l.fill(0.0);
                     r.fill(0.0);
