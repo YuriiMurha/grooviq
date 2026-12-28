@@ -33,6 +33,8 @@ struct Control {
     loading: Option<u64>,
     send: Producer<Voice>,
     returned: Consumer<Voice>,
+    #[cfg(all(test, loom))]
+    before_push: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(super) struct Render {
@@ -62,6 +64,8 @@ pub(super) fn channel() -> (Preview, Render) {
                 loading: None,
                 send,
                 returned,
+                #[cfg(all(test, loom))]
+                before_push: None,
             }),
         },
         Render {
@@ -115,13 +119,17 @@ impl Preview {
             ramp: f64::from(sample.rate) * 0.001,
             level: 0.0,
         };
-        queue_boundary();
-        if control.send.push(voice).is_err() {
+        if !control.offer(voice) {
             return Ok(false);
         }
         control.loading = None;
         self.work.store(true, Release);
         Ok(true)
+    }
+
+    #[cfg(all(test, loom))]
+    pub(super) fn pause_before_push(&self, hook: impl FnOnce() + Send + 'static) {
+        lock(&self.control).before_push = Some(Box::new(hook));
     }
 
     fn finish(&self, id: u64) {
@@ -150,6 +158,15 @@ impl Preview {
 }
 
 impl Control {
+    fn offer(&mut self, voice: Voice) -> bool {
+        #[cfg(all(test, loom))]
+        if let Some(pause) = self.before_push.take() {
+            pause();
+        }
+        queue_boundary();
+        self.send.push(voice).is_ok()
+    }
+
     fn collect(&mut self) {
         loop {
             queue_boundary();

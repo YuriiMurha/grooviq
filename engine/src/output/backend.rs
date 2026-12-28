@@ -3062,6 +3062,43 @@ mod loom {
     }
 
     #[test]
+    fn publication_paused_at_the_queue_cannot_lose_the_wakeup() {
+        model(|| {
+            let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
+            slot.preview.set_rate(48_000);
+            let id = slot.preview.begin().unwrap();
+            let (arrived, wait) = ::loom::sync::mpsc::channel();
+            let (resume, paused) = ::loom::sync::mpsc::channel();
+            // The ring itself is not instrumented by Loom. Force the entire
+            // gated callback into the last gap before publishing the offer.
+            slot.preview.pause_before_push(move || {
+                arrived.send(()).unwrap();
+                paused.recv().unwrap();
+            });
+            let other = ModelArc::clone(&slot);
+            let publisher = model_thread::spawn(move || {
+                let sample = Arc::new(crate::SampleBuf {
+                    rate: 48_000.,
+                    l: vec![1.; 128],
+                    r: vec![1.; 128],
+                });
+                assert_eq!(other.preview.play(id, &sample), Ok(true));
+            });
+            wait.recv().unwrap();
+            let mut claim = slot.try_claim().unwrap();
+            let mut out = [0.; 2];
+            if slot.preview.has_work() {
+                claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            }
+            resume.send(()).unwrap();
+            publisher.join().unwrap();
+            assert!(slot.preview.has_work(), "queued voice lost its wakeup");
+            claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            assert!(out[0] > 0.);
+        });
+    }
+
+    #[test]
     fn stop_racing_a_callback_cannot_restart_a_voice() {
         model(|| {
             let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
