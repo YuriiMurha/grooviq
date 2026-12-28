@@ -51,7 +51,7 @@ declare global {
     finishReadbackProbe: () => Promise<{ separateTasks: boolean; edits: number; pages: number; patterns: number;
       projectViews: number; pagesAfterProjectView: number; pagesAfterEnabled: number; enabled: number; releaseToLastEnabledMs: number }>;
     playlistTiming: {
-      start: () => void;
+      start: (timestamp: number) => void;
       stop: () => FrameWindow;
     };
   }
@@ -170,19 +170,19 @@ async function instrument(canvas: Locator) {
         active.maxClipInstances = Math.max(active.maxClipInstances, instances);
       }
     };
-    let frame = 0, start = 0, previous: number | null = null;
+    let frame = 0, start = 0, previous = 0;
     const sample = (now: number) => {
       if (!active) return;
-      if (previous !== null) active.intervalsMs.push(now - previous);
+      active.intervalsMs.push(now - previous);
       previous = now;
       frame = requestAnimationFrame(sample);
     };
     window.playlistTiming = {
-      start() {
+      start(timestamp) {
         if (active) throw new Error("A playlist timing phase is already running");
         active = { edits: [], intervalsMs: [], elapsedMs: 0, draws: 0, minClipInstances: null, maxClipInstances: 0, groupCopyPasses: 0,
           waveformPasses: 0, maxWaveformInstances: 0 };
-        previous = null;
+        previous = timestamp;
         start = performance.now();
         frame = requestAnimationFrame(sample);
       },
@@ -304,7 +304,14 @@ async function afterPaint(page: Page) {
 }
 
 async function phase<T>(page: Page, operation: () => Promise<T>) {
-  await page.evaluate(() => window.playlistTiming.start());
+  await page.evaluate(async () => {
+    // Chromium can repeat the first timestamp after idle. Warm up before sending
+    // input so every interval during the operation still has to be positive.
+    const first = await new Promise<number>(requestAnimationFrame);
+    let now = await new Promise<number>(requestAnimationFrame);
+    while (now === first) now = await new Promise<number>(requestAnimationFrame);
+    window.playlistTiming.start(now);
+  });
   let frames: FrameWindow;
   let result: T;
   try {
