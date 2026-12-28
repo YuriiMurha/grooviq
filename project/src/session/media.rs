@@ -353,7 +353,7 @@ impl Session {
         self.media_requests.remove(&intent.key());
         self.changed(true, now);
         Ok(crate::arrangement_edit::ArrangementAck {
-            state: self.arrangement_view(),
+            state: self.arrangement_version(),
             created_ids: ids,
             changed: true,
         })

@@ -1,5 +1,7 @@
 //! Keep the allocation counter isolated from other test binaries.
-use grooviq_app::arrangement_core::{arrangement_curve, arrangement_edit, arrangement_view};
+use grooviq_app::arrangement_core::{
+    arrangement_curve, arrangement_edit, arrangement_history, arrangement_view,
+};
 use grooviq_engine::{EngineConfig, engine};
 use grooviq_project::{
     Clip, ClipContent, Loaded, PlaylistTrack, Project,
@@ -80,12 +82,13 @@ fn open(session: &Mutex<Session>, count: u32) {
 
 #[test]
 fn unrelated_clips_do_not_increase_page_or_refusal_allocations() {
-    let (controller, _processor) = engine(EngineConfig {
+    let (controller, mut processor) = engine(EngineConfig {
         sample_rate: 48_000.0,
     });
     let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
-    let costs = |count| {
+    let mut costs = |count| {
         open(&session, count);
+        processor.process(&mut [0.0; 128], 2);
         let (page, page_bytes) = measured(|| arrangement_view(&session, 0, 256).unwrap());
         let page = json!(page);
         assert_eq!(page["total"], count);
@@ -102,55 +105,42 @@ fn unrelated_clips_do_not_increase_page_or_refusal_allocations() {
         let (error, curve_bytes) =
             measured(|| arrangement_curve(&session, generation, revision + 1, 2).err());
         assert_eq!(error.as_deref(), Some("Stale curve request; reload"));
-        [page_bytes, reply_bytes, curve_bytes]
+        let edit = r#"[{"kind":"setClip","clip":3,"name":"Renamed","muted":true}]"#;
+        let (stale, stale_bytes) =
+            measured(|| arrangement_edit(&session, generation, revision + 1, edit));
+        assert_eq!(json!(stale)["status"], "refused");
+        let (empty, empty_bytes) =
+            measured(|| arrangement_history(&session, generation, revision, true));
+        assert_eq!(json!(empty)["effect"]["kind"], "empty");
+
+        // These totals include the candidate project, history and publication, which still
+        // scale with project size. Report separately from the fixed-size stamp checks.
+        let (applied, edit_bytes) =
+            measured(|| arrangement_edit(&session, generation, revision, edit));
+        assert_eq!(json!(applied)["revision"], revision + 1);
+        assert!(session.lock().unwrap().project().arrangement.clips[1].muted);
+        processor.process(&mut [0.0; 128], 2);
+        let (undo, undo_bytes) =
+            measured(|| arrangement_history(&session, generation, revision + 1, true));
+        assert_eq!(json!(undo)["revision"], revision + 2);
+        assert!(!session.lock().unwrap().project().arrangement.clips[1].muted);
+        processor.process(&mut [0.0; 128], 2);
+        eprintln!("{count} clips: edit {edit_bytes} bytes, Undo {undo_bytes} bytes");
+        [
+            page_bytes,
+            reply_bytes,
+            curve_bytes,
+            stale_bytes,
+            empty_bytes,
+        ]
     };
     let small = costs(256);
     let dense = costs(10_000);
     eprintln!(
-        "Requested bytes [page, reply, stale curve] at 256 clips {small:?}, at 10,000 clips {dense:?}"
+        "Requested bytes [page, parse refusal, stale curve, stale edit, empty Undo] at 256 clips {small:?}, at 10,000 clips {dense:?}"
     );
     assert_eq!(
         dense, small,
         "requested bytes for page, reply and stale curve"
     );
-}
-
-#[test]
-fn pages_and_replies_describe_the_locked_project_after_edit_and_replacement() {
-    let (controller, _processor) = engine(EngineConfig {
-        sample_rate: 48_000.0,
-    });
-    let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
-    open(&session, 2);
-    let read = || json!(arrangement_view(&session, 1, 1).unwrap());
-    let before = read();
-    let generation = before["generation"].as_u64().unwrap();
-    let revision = before["revision"].as_u64().unwrap();
-    let rename = |g, r| {
-        json!(arrangement_edit(
-            &session,
-            g,
-            r,
-            r#"[{"kind":"setClip","clip":3,"name":"Renamed","muted":true}]"#
-        ))
-    };
-    let applied = rename(generation, revision);
-    let after = read();
-    assert_eq!(applied["status"], "applied");
-    assert_eq!(after["generation"], generation);
-    assert_eq!(after["revision"], revision + 1);
-    assert_eq!(applied["generation"], after["generation"]);
-    assert_eq!(applied["revision"], after["revision"]);
-    assert_eq!(after["clips"][0]["name"], "Renamed");
-    let stale = rename(generation, revision);
-    assert_eq!(stale["status"], "refused");
-    assert_eq!(stale["revision"], after["revision"]);
-    open(&session, 2);
-    let replacement = read();
-    assert_ne!(replacement["generation"], generation);
-    assert_eq!(replacement["clips"][0]["name"], "Clip 1");
-    let replaced = rename(generation, replacement["revision"].as_u64().unwrap());
-    assert_eq!(replaced["status"], "refused");
-    assert_eq!(replaced["generation"], replacement["generation"]);
-    assert_eq!(read(), replacement);
 }

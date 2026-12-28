@@ -264,12 +264,12 @@ pub(crate) fn reply(
     result: Result<ArrangementAck, String>,
     request: Option<u64>,
 ) -> Reply {
-    let (generation, revision) = s.arrangement_version();
+    let stamp = s.arrangement_version();
     match result {
         Ok(ack) => Reply {
             status: ArrangementStatus::Applied,
-            generation,
-            revision,
+            generation: stamp.generation,
+            revision: stamp.revision,
             request,
             created_ids: ack.created_ids,
             changed: ack.changed,
@@ -279,8 +279,8 @@ pub(crate) fn reply(
         },
         Err(message) => Reply {
             status: ArrangementStatus::Refused,
-            generation,
-            revision,
+            generation: stamp.generation,
+            revision: stamp.revision,
             request,
             created_ids: vec![],
             changed: false,
@@ -302,10 +302,10 @@ pub fn arrangement_view(
     let s = lock(session);
     let p = s.project();
     let arrangement = &p.arrangement;
-    let (generation, revision) = s.arrangement_version();
+    let stamp = s.arrangement_version();
     Ok(ArrangementPage {
-        generation,
-        revision,
+        generation: stamp.generation,
+        revision: stamp.revision,
         offset,
         total: arrangement.clips.len(),
         clips: arrangement
@@ -343,7 +343,8 @@ pub fn arrangement_curve(
     clip: u32,
 ) -> Result<ArrangementCurve, String> {
     let s = lock(session);
-    if (generation, revision) != s.arrangement_version() {
+    let stamp = s.arrangement_version();
+    if (generation, revision) != (stamp.generation, stamp.revision) {
         return Err("Stale curve request; reload".into());
     }
     let c = s

@@ -138,13 +138,16 @@ pub fn arrangement_mode(
     mode: grooviq_project::PlayMode,
 ) -> Reply {
     let mut s = lock(&audio.session);
-    let before = s.arrangement_view().revision;
+    let before = s.arrangement_version();
     let result = s
         .set_play_mode_in(generation, revision, mode, Instant::now())
-        .map(|_| ArrangementAck {
-            state: s.arrangement_view(),
-            created_ids: vec![],
-            changed: s.arrangement_view().revision != before,
+        .map(|_| {
+            let state = s.arrangement_version();
+            ArrangementAck {
+                state,
+                created_ids: vec![],
+                changed: state.revision != before.revision,
+            }
         });
     reply(&s, result, None)
 }
