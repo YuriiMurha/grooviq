@@ -4014,7 +4014,6 @@ mod dirty_tests {
         let (mut s, dir, now) = rig();
         let channel = s.add_synth_channel("Init", now).unwrap().channels[0].id;
         let pattern = s.current().id;
-        s.apply(Edit::ToggleStep { channel, step: 0 }, now).unwrap();
         let stamp = s.patterns();
         s.edit_patterns(
             stamp.generation,
@@ -4025,6 +4024,7 @@ mod dirty_tests {
             now,
         )
         .unwrap();
+        s.apply(Edit::ToggleStep { channel, step: 0 }, now).unwrap();
         let other = s.project.patterns.last().unwrap().id;
         let stamp = s.patterns();
         s.edit_patterns(

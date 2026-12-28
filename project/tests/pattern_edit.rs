@@ -583,14 +583,16 @@ fn histories_share_the_real_two_hundred_step_budget() {
         )
         .unwrap();
     }
-    assert_eq!(s.retained_note_history().0, 200);
+    assert_eq!(s.history_usage().0, 200);
+    // The creation of B also occupies one slot in the shared budget.
+    assert_eq!(s.retained_note_history().0, 199);
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
     let mut count = 0;
     while s.undo_notes(now).unwrap().is_some() {
         count += 1;
     }
-    assert_eq!(count, 80);
+    assert_eq!(count, 79);
 }
 
 #[test]

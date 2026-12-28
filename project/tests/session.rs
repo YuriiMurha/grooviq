@@ -2838,6 +2838,10 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
     assert_eq!(session.view().time_signature.beats, 7);
     assert!(step_signature_history(&mut session, true));
     assert_eq!(session.view().time_signature.beats, 4);
+    assert!(step_signature_history(&mut session, false));
+    assert_eq!(session.view().time_signature.beats, 7);
+    assert!(step_signature_history(&mut session, false));
+    assert!(session.project().channels.is_empty());
     session
         .edit_patterns(
             patterns.generation,
@@ -2846,10 +2850,13 @@ fn time_signature_history_survives_unrelated_channel_and_pattern_removal() {
             now,
         )
         .unwrap();
-    assert!(step_signature_history(&mut session, false));
-    assert_eq!(session.view().time_signature.beats, 7);
-    assert!(step_signature_history(&mut session, false));
-    assert!(session.project().channels.is_empty());
+    assert!(!step_signature_history(&mut session, false));
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().patterns[1].id, other);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.project().channels[0].id, channel);
+    assert!(step_signature_history(&mut session, true));
+    assert_eq!(session.view().time_signature.beats, 4);
 }
 
 #[test]

@@ -596,7 +596,7 @@ fn synth_add_at_channel_capacity_undoes_before_the_removal() {
 }
 
 #[test]
-fn instrument_add_at_capacity_round_trips_automation_after_pattern_pruning() {
+fn instrument_add_at_capacity_round_trips_automation_through_pattern_history() {
     use grooviq_project::{
         AutomationPoint, AutomationTarget, Pattern, SegmentMode, pattern_edit::PatternEdit,
         session::Edit,
@@ -698,26 +698,39 @@ fn instrument_add_at_capacity_round_trips_automation_after_pattern_pruning() {
     drain();
     let authored = session.project().clone();
     assert_eq!(authored.arrangement.clips.len(), 1);
-    assert_eq!(session.history_usage().0, 2);
+    assert_eq!(session.history_usage().0, 7);
     assert!(
         session
             .apply(Edit::RemoveChannel { channel: added }, now)
             .is_err()
     );
 
+    history(&mut session, true); // Restore spare pattern.
+    assert!(session.project().patterns.iter().any(|p| p.id == spare));
+    history(&mut session, true); // Restore temporary clip.
+    assert_eq!(session.project().arrangement.clips.len(), 2);
     history(&mut session, true);
-    drain();
+    assert_eq!(
+        session.project().arrangement.clips,
+        authored.arrangement.clips
+    );
+    history(&mut session, true);
     assert!(session.project().arrangement.clips.is_empty());
     assert_eq!(
         session.project().arrangement.tracks,
         authored.arrangement.tracks
     );
     history(&mut session, true);
+    history(&mut session, true);
+    drain();
+    assert_eq!(session.project().channels.len(), original.len() - 1);
+    history(&mut session, true);
     drain();
     assert_eq!(session.project().channels, original);
-    history(&mut session, false);
-    drain();
-    history(&mut session, false);
+    for _ in 0..7 {
+        history(&mut session, false);
+        drain();
+    }
     assert_eq!(session.project(), &authored);
     let points = |clip: &Clip| match &clip.content {
         ClipContent::Automation { points, .. } => points.clone(),
@@ -1069,6 +1082,8 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
     drain();
     history(&mut session, true);
     assert_eq!(session.project().channels, before_trim);
+    history(&mut session, true);
+    assert_eq!(session.project().patterns.len(), 1);
 
     assert!(
         matches!(history(&mut session, true), HistoryEffect::Notes { pattern } if pattern == selected.selected)
@@ -1082,7 +1097,7 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
     assert_eq!(session.project().channels.len(), 1);
     assert!(session.sample(second).is_none());
     assert!(Arc::ptr_eq(&session.sample(first).unwrap(), sample));
-    assert!(session.project().patterns[1].notes.is_empty());
+    assert_eq!(session.project().patterns.len(), 1);
     assert!(!session.view().can_redo);
     assert!(session.redo_notes(now).unwrap().is_none());
     assert!(session.sampler_trim_reset(second, &stale, now).is_err());
@@ -1094,19 +1109,6 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
     ));
     drain();
     assert_eq!(session.project().channels, before_trim);
-    assert_eq!(session.project().patterns[1].id, duplicate);
-    assert_eq!(
-        session.project().patterns[1].notes,
-        before.patterns[1].notes
-    );
-    assert_eq!(
-        session.project().patterns[1].next_note_id,
-        before.patterns[1].next_note_id
-    );
-    assert_eq!(
-        session.project().patterns[1].revision,
-        before.patterns[1].revision + 2
-    );
     assert!(Arc::ptr_eq(
         &session.sample(first).unwrap(),
         &session.sample(second).unwrap()
@@ -1117,6 +1119,17 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
         matches!(history(&mut session, false), HistoryEffect::Notes { pattern } if pattern == selected.selected)
     );
     drain();
+    history(&mut session, false);
+    assert_eq!(session.project().patterns[1].id, duplicate);
+    assert_eq!(
+        session.project().patterns[1].notes,
+        before.patterns[1].notes
+    );
+    assert_eq!(
+        session.project().patterns[1].next_note_id,
+        before.patterns[1].next_note_id
+    );
+    assert!(session.project().patterns[1].revision > before.patterns[1].revision);
     history(&mut session, false);
     assert_eq!(session.project().channels, before.channels);
     assert_eq!(session.project().next_id, before.next_id);
@@ -2258,17 +2271,36 @@ fn structural_pattern_edit_preserves_interleaved_mixer_undo_and_redo() {
         edit(&mut session, structural);
         let patterns = session.project().patterns.clone();
         let arrangement = session.project().arrangement.clone();
-        assert_eq!(session.history_usage().0, 2);
-
+        assert_eq!(session.history_usage().0, 3);
+        assert!(matches!(history(&mut session, false), HistoryEffect::Empty));
+        history(&mut session, true);
+        assert_eq!(pan(&session), -0.5);
+        if make_unique {
+            history(&mut session, true);
+        }
         history(&mut session, true);
         assert_eq!(pan(&session), 0.0);
+        if !make_unique {
+            history(&mut session, true);
+        }
         assert!(matches!(history(&mut session, true), HistoryEffect::Empty));
-        history(&mut session, false);
+        for _ in 0..3 {
+            history(&mut session, false);
+        }
         assert_eq!(pan(&session), -0.5);
-        history(&mut session, false);
-        assert_eq!(pan(&session), 0.5);
         assert!(matches!(history(&mut session, false), HistoryEffect::Empty));
-        assert_eq!(session.project().patterns, patterns);
+        assert_eq!(
+            session
+                .project()
+                .patterns
+                .iter()
+                .map(|p| (p.id, &p.notes))
+                .collect::<Vec<_>>(),
+            patterns
+                .iter()
+                .map(|p| (p.id, &p.notes))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(session.project().arrangement, arrangement);
     }
 }
@@ -2357,7 +2389,7 @@ fn deleting_pattern_drops_redo_for_routes_to_a_discarded_playlist_track() {
 }
 
 #[test]
-fn undo_channel_removal_uses_master_when_pattern_pruning_drops_the_bus_inverse() {
+fn undo_channel_removal_restores_its_bus_after_reversing_pattern_deletion() {
     use grooviq_project::{
         arrangement_edit::HistoryEffect, mixer_edit::CreatedId, pattern_edit::PatternEdit,
         session::Edit,
@@ -2468,9 +2500,21 @@ fn undo_channel_removal_uses_master_when_pattern_pruning_drops_the_bus_inverse()
         history(&mut session, true),
         HistoryEffect::Arrangement
     ));
+    assert!(session.project().patterns.iter().any(|p| p.id == pattern));
+    history(&mut session, true);
+    assert!(
+        session
+            .project()
+            .arrangement
+            .clips
+            .iter()
+            .any(|c| c.id == clip)
+    );
+    history(&mut session, true);
+    assert!(session.project().mixer.tracks.iter().any(|t| t.id == bus));
+    history(&mut session, true);
     assert_eq!(session.project().channels, [removed]);
-    assert_eq!(session.project().mixer.destination(source), 0);
-    assert!(session.project().mixer.sources.is_empty());
+    assert_eq!(session.project().mixer.destination(source), bus);
     assert!(matches!(
         history(&mut session, true),
         HistoryEffect::Arrangement

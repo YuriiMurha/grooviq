@@ -536,11 +536,19 @@ fn global_oldest_history_eviction_and_typed_pattern_identity() {
     )
     .unwrap();
     let other_before = s.project().patterns[1].clone();
-    history(&mut s, true);
-    history(&mut s, true);
+    assert!(
+        matches!(history(&mut s, true).effect, HistoryEffect::Notes { pattern } if pattern == other)
+    );
     assert_eq!(s.project().current_pattern, other);
     assert!(s.project().patterns[1].notes.is_empty());
     assert_ne!(s.project().patterns[1], other_before);
+    assert!(matches!(
+        history(&mut s, true).effect,
+        HistoryEffect::Arrangement
+    ));
+    assert_eq!(s.project().current_pattern, 0);
+    assert_eq!(s.project().patterns.len(), 1);
+    assert!(matches!(history(&mut s, true).effect, HistoryEffect::Empty));
     p.process(&mut [0.0; 128], 2);
     s.new_project().unwrap();
     assert!(matches!(history(&mut s, true).effect, HistoryEffect::Empty));
