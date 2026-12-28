@@ -503,8 +503,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const patternSource = (generation: unknown, patternId: unknown) =>
     generation === snapshot?.generation && generation === patterns?.generation
       ? patterns?.patterns.find(pattern => pattern.id === patternId) : undefined;
-  const patternPosition = (event: DragEvent<HTMLCanvasElement>, trackCount: number) =>
-    patternDropPosition({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), view, trackCount, quantum, barTicks);
+  const patternPosition = (event: DragEvent<HTMLCanvasElement>, trackCount: number, steps: number) =>
+    patternDropPosition({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect(), view, trackCount, quantum, barTicks, steps);
   const dragOver = (event: DragEvent<HTMLCanvasElement>) => {
     if (busy || !snapshot || isProjectReplacing() || modalIsOpen() || !event.dataTransfer.types.includes(PATTERN_DRAG_TYPE)) {
       clearPatternDrop();
@@ -516,12 +516,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     const source = drag?.element.isConnected && drag.replacements === projectGeneration()
       ? patternSource(drag.payload.generation, drag.payload.pattern) : undefined;
     if (!source) { clearPatternDrop(); return; }
-    const { startTick, trackIndex } = patternPosition(event, snapshot.tracks.length);
+    const { startTick, trackIndex, lengthTicks } = patternPosition(event, snapshot.tracks.length, source.steps);
     const ink = snapshot.tracks[trackIndex]?.color ?? 0;
     const previous = patternDropPreview.current;
     if (previous?.startTick === startTick && previous.trackIndex === trackIndex &&
-        previous.lengthTicks === barTicks && previous.ink === ink) return;
-    patternDropPreview.current = { id: null, kind: "pattern", name: source.name, startTick, trackIndex, lengthTicks: barTicks, ink, muted: false };
+        previous.lengthTicks === lengthTicks && previous.ink === ink) return;
+    patternDropPreview.current = { id: null, kind: "pattern", name: source.name, startTick, trackIndex, lengthTicks, ink, muted: false };
     if (!previous) setPatternDropVisible(true);
     draw.current();
   };
@@ -536,9 +536,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (!payload || typeof payload !== "object" || !("generation" in payload) || !("pattern" in payload)) return;
     const source = patternSource(payload.generation, payload.pattern); if (!source) return;
     event.preventDefault();
-    const { startTick, trackIndex } = patternPosition(event, snapshot.tracks.length);
+    const { startTick, trackIndex, lengthTicks } = patternPosition(event, snapshot.tracks.length, source.steps);
     const gesture = new PatternGesture({ kind: "place", pointerId: 0, stamp: snapshot, replacements, originTick: startTick, originTrack: trackIndex, quantum, tracks: snapshot.tracks,
-      clip: { id: null, name: source.name, trackIndex, startTick, muted: false, content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks: barTicks } } });
+      clip: { id: null, name: source.name, trackIndex, startTick, muted: false, content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks } } });
     const batch = gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() }); if (batch) void commit(snapshot, batch);
   };
   const chooseTool = (next: Tool, pointerActivation = false) => {
