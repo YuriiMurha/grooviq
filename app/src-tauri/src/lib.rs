@@ -611,7 +611,6 @@ pub fn run() {
             project_cmds::project_view,
             project_cmds::project_edit,
             project_cmds::channel_add,
-            project_cmds::channel_duplicate,
             project_cmds::channel_set_sample,
             project_cmds::channel_preview,
             project_cmds::transport_play,

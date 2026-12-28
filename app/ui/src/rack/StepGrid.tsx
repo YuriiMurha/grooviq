@@ -16,7 +16,6 @@ import type { WireNote } from "../api/notes";
 import type { ChannelView, Edit, PatternView } from "../api/project";
 import type { LiveFrame } from "../live/decode";
 import { useProject } from "../project/context";
-import type { SongReader } from "../transport/songPlayhead";
 import { heardTicks } from "../transport/position";
 import {
   CELL,
@@ -72,8 +71,7 @@ interface Props {
   latest: RefObject<LiveFrame | null>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
-  songReader?: SongReader;
-  /** A failed Open or a pending load can leave the mode unknown. */
+  /** Only Pattern mode flashes. The mode can be unknown while loading or after a failed Open. */
   playMode: PlayMode | null;
   /** The pattern's notes: roll channels (`ChannelView.roll`) show them instead of steps. */
   notes?: WireNote[];
@@ -121,7 +119,6 @@ export function StepGrid({
   latest,
   sampleRate,
   playMode,
-  songReader,
   notes = NO_NOTES,
   onOpenRoll = () => {},
   createRenderer = createGlRenderer,
@@ -255,24 +252,16 @@ export function StepGrid({
   useEffect(() => {
     // Read every frame, so a change of the setting shows at once. (jsdom has no matchMedia.)
     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    let earliest = 0;
     const playhead = {
       read: () => {
         const frame = latest.current;
         const s = scene.current;
         if (!frame?.playing || !s || s.layout.steps <= 0) return null;
-        if (s.playMode === "song") {
-          const position = songReader?.read(frame, s.bpm, s.sampleRate);
-          if (!position) return undefined;
-          earliest = position.tick % TICKS_PER_STEP - position.elapsed;
-          return position.tick;
-        }
-        earliest = 0;
         const ticks = Number(heardTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate));
         // Not wrapped before the start: a loop shorter than the latency would come round to it early.
         return ticks < 0 ? ticks : ticks % (s.layout.steps * TICKS_PER_STEP);
       },
-      onset: (step: number) => scene.current && hitOnset(scene.current, step, earliest),
+      onset: (step: number) => scene.current && hitOnset(scene.current, step),
       still: () => motion?.matches ?? false,
     };
     let instances: Float32Array = new Float32Array(0);
@@ -305,7 +294,7 @@ export function StepGrid({
       wake.current = null;
       scheduler.cancel();
     };
-  }, [latest, songReader]);
+  }, [latest]);
 
   const valueAt = (cell: Cell): number | null => cells[cell.row]?.[cell.step] ?? null;
   const channelAt = (cell: Cell) => channels[cell.row];
@@ -398,7 +387,6 @@ export function StepGrid({
   };
 
   useEffect(() => registerGestureCancellation(() => {
-    if (!press.current && !override.current) return;
     press.current = null; override.current = null; markDirty();
   }), [markDirty]);
 

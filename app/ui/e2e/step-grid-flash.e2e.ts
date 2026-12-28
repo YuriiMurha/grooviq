@@ -144,8 +144,8 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await expect.poll(lighter, "both again").toEqual({ kick: true, snare: true, column: true });
 
       await choosePickerOption(app, "Playback mode", "Song");
-      await expect.poll(lighter, "no clip in Song mode").toEqual({ kick: false, snare: false, column: false });
-      expect(await playThrough(app, [2880, 2940, step, step + 60, step + 84]), "no draws in a gap").toEqual([0, 0, 0, 0, 0]);
+      await expect.poll(lighter, "Song mode").toEqual({ kick: false, snare: false, column: true });
+      expect(await playThrough(app, [2880, 2940, step, step + 60, step + 84]), "one draw a step").toEqual([1, 0, 1, 0, 0]);
       await choosePickerOption(app, "Playback mode", "Pattern");
       await expect.poll(lighter, "Pattern mode").toEqual({ kick: true, snare: true, column: true });
     });

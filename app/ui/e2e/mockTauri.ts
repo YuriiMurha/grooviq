@@ -1502,8 +1502,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (scoped && workspaceRefusal !== null) { const error = workspaceRefusal; workspaceRefusal = null; throw error; }
     if (new TextEncoder().encode(JSON.stringify({ ...candidate, patterns })).length > 64 * 1024 * 1024) throw "The project is too big to save.";
   };
-  const publishChannelAddition = (channel: MockChannel, mixer = s.project.mixer) => {
-    const candidate = { ...s.project, mixer, channels: [...s.project.channels, channel], nextId: channel.id + 1 };
+  const publishChannelAddition = (channel: MockChannel) => {
+    const candidate = { ...s.project, channels: [...s.project.channels, channel], nextId: channel.id + 1 };
     workspaceAdmit(candidate);
     clearWorkspaceRedo();
     for (const history of noteHistories()) closeTakes(history);
@@ -2567,22 +2567,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         sampler: {},
       });
     },
-    channel_duplicate: (a) => {
-      sameProject(a.generation);
-      workspaceStamp({ generation: a.generation, revision: arrangementRevision });
-      const { channels, mixer } = s.project;
-      const source = channels[channelIndex(a.channel)];
-      if (channels.length >= MAX_CHANNELS) {
-        throw `A project holds at most ${MAX_CHANNELS} channels; remove one to add another.`;
-      }
-      const id = nextChannelIdentity();
-      const copy = { ...clone(source), id, name: (source.name.trim() ? source.name : "Instrument") + " copy" };
-      const route = mixer?.sources.find((entry) => entry.source.channel === source.id);
-      const next = mixer && route
-        ? { ...mixer, sources: [...mixer.sources, { source: { channel: id }, destination: route.destination }] }
-        : mixer;
-      return { id, view: publishChannelAddition(copy, next) };
-    },
     channel_set_sample: (a) => {
       const { path } = a;
       readSample(path);
@@ -3110,7 +3094,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     pattern_edit: { generation: u64, revision: u64, edit: patternEditArg },
     project_edit: { edit, generation: u64, stamp: optional(fields({ generation: u64, patternId: u32, revision: u32 })) },
     channel_add: { path: str, generation: u64 },
-    channel_duplicate: { channel: u32, generation: u64 },
     channel_set_sample: { channel: u32, path: str, generation: u64 },
     channel_preview: { channel: u32, on: bool, press: optional(u64) },
     notes_edit: { edit: notesEditArg },

@@ -1,0 +1,13 @@
+@font-face { font-family: "Unbounded"; font-weight: 600; font-display: block; src: url("./unbounded-app.woff2") format("woff2"); }
+@font-face { font-family: "Fira Sans Condensed"; font-weight: 500; font-display: block; src: url("./firacond-app.woff2") format("woff2"); }
+@font-face { font-family: "Onest"; font-weight: 520; font-display: block; src: url("./onest-app.woff2") format("woff2"); }
+@font-face { font-family: "Saira"; font-weight: 620; font-display: block; src: url("./saira-app.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 560; font-display: block; src: url("./jetbrains-app.woff2") format("woff2"); }
+@font-face { font-family: "Shantell Sans"; font-weight: 640; font-display: block; src: url("./shantell-app.woff2") format("woff2"); }
+
+/* Each display face ships in a single weight. */
+:is(.device-frame:has(.synth-presets), .character-delay-mounted) :is(.device-title, .device-kind, .dcard-title, .character-delay__title, .insert-editor-heading h2) {
+  font-synthesis-weight: none;
+}
+
+.drum-shaper .ds-heading h3 { font-synthesis-weight: none; }

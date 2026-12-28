@@ -287,6 +287,32 @@ test.describe("the synth editor", () => {
     await expect.poll(async () => (await curve.screenshot()).equals(short)).toBe(false);
   });
 
+  test("knob arcs paint from their own zero in the synth and standalone mixer", async ({ app }) => {
+    const arc = (knob: Locator) => knob.locator(".dk-arc").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [parseFloat(style.strokeDasharray), parseFloat(style.strokeDashoffset)];
+    });
+
+    await open(app);
+    const depth = control(app, "filter_env_amt");
+    expect(await depth.locator(".dk-arc").evaluate((arc: SVGPathElement) => arc.pathLength.baseVal)).toBe(270);
+    await depth.press("Home");
+    await expect.poll(() => arc(depth)).toEqual([135, 0]);
+    await depth.press("End");
+    await expect.poll(() => arc(depth)).toEqual([135, -135]);
+
+    // The standalone mixer loads only the shared device styles.
+    await app.goto("/mixer-fixture.html");
+    const snare = app.getByRole("region", { name: "Snare", exact: true });
+    const send = snare.getByRole("slider", { name: "Send to Room amount" });
+    await send.press("Home");
+    await expect.poll(() => arc(send)).toEqual([0, 0]);
+    for (let step = 0; step < 5; step++) await send.press("PageUp");
+    await expect.poll(() => arc(send)).toEqual([135, 0]);
+    await send.press("End");
+    await expect.poll(() => arc(send)).toEqual([270, 0]);
+  });
+
   test("a_knob_drag_previews_live_and_commits_once", async ({ app, mock }) => {
     await open(app);
     const knob = control(app, "filter_cutoff");
@@ -342,7 +368,7 @@ test.describe("the synth editor", () => {
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     // The sustain point: end of the decay, at the sustain level (0.12 in 808 Glide).
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -547,7 +573,7 @@ test.describe("ending a gesture early", () => {
     // An envelope point too: the amp sustain point.
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -836,7 +862,7 @@ test.describe("graph drags after the editor ends them", () => {
     await open(app);
     const graph = editor(app).getByRole("img", { name: "Amp envelope" });
     const pt = await graph.evaluate((svg) => {
-      const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     });
     await app.mouse.move(pt.x, pt.y);
@@ -869,7 +895,7 @@ test.describe("graph drags after the editor ends them", () => {
     const pt = await editor(app)
       .getByRole("img", { name: "Amp envelope" })
       .evaluate((svg) => {
-        const c = svg.querySelectorAll("circle")[1].getBoundingClientRect();
+        const c = svg.querySelectorAll(".env-pt")[1].getBoundingClientRect();
         return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
       });
     await app.mouse.move(pt.x, pt.y);

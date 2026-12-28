@@ -14,7 +14,7 @@ use grooviq_engine::{
 };
 use grooviq_project::SampleFile;
 use grooviq_project::recovery::Recovery;
-use grooviq_project::session::{OpenReport, ProjectView, SaveJob, Session, SessionError};
+use grooviq_project::session::{OpenReport, ProjectView, SaveJob, Session};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -265,31 +265,6 @@ pub async fn channel_add(
     .await?;
     session(&audio)
         .add_channel_in(generation, &path, file, buf, Instant::now())
-        .map_err(|e| e.to_string())
-}
-
-#[derive(Serialize)]
-#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
-pub struct DuplicatedChannel {
-    pub id: u32,
-    pub view: ProjectView,
-}
-
-#[tauri::command]
-pub async fn channel_duplicate(
-    audio: State<'_, Audio>,
-    generation: u64,
-    channel: u32,
-) -> Result<DuplicatedChannel, String> {
-    // Recording can advance the revision between IPC calls. Read and copy under one lock.
-    let mut session = session(&audio);
-    let (current, revision) = session.mixer_stamp();
-    if generation != current {
-        return Err(SessionError::ProjectReplaced.to_string());
-    }
-    session
-        .duplicate_instrument(generation, revision, channel, Instant::now())
-        .map(|(id, view)| DuplicatedChannel { id, view })
         .map_err(|e| e.to_string())
 }
 

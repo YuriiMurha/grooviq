@@ -16,7 +16,7 @@ function setup(onsets: Record<number, number> = {}) {
     frames.clear();
     pending.forEach((frame) => frame(0));
   };
-  let position: number | null | undefined = null;
+  let position: number | null = null;
   let still = false;
   const draw = vi.fn<(step: number | null, flash: number, changed: boolean) => boolean>(() => true);
   const playhead = { read: () => position, onset: (step: number) => onsets[step] ?? null, still: () => still };
@@ -25,7 +25,7 @@ function setup(onsets: Record<number, number> = {}) {
     frames, advance, draw, wake,
     setStill: (on: boolean) => { still = on; },
     /** One frame at each position, in ticks. */
-    play: (positions: (number | null | undefined)[]) => {
+    play: (positions: (number | null)[]) => {
       for (const ticks of positions) {
         position = ticks;
         advance();
@@ -50,14 +50,6 @@ describe("grid wake", () => {
     wake.markDirty();
     advance();
     expect(draw).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps polling gaps without drawing and reaches the next audible clip", () => {
-    const { frames, draw, wake, play } = setup();
-    wake.startPlayback();
-    play([undefined, undefined, 480, undefined, undefined, 720, null]);
-    expect(draw.mock.calls).toEqual([[2, 0, false], [null, 0, false], [3, 0, false], [null, 0, false]]);
-    expect(frames.size).toBe(0);
   });
 
   it("draws a column without a hit once a step and clears once on stop", () => {

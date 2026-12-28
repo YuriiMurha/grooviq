@@ -266,8 +266,6 @@ lengthTicks: number,
  */
 pointCount: number, sourceId?: number, };
 
-export type DuplicatedChannel = { id: number, view: ProjectView, };
-
 export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
 
 export type ExportFormat = "pcm24" | "float32";
@@ -599,7 +597,6 @@ export type CommandMap = {
   autosave_status: { args: undefined; reply: AutosaveStatus };
   channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
-  channel_duplicate: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; channel: number }; reply: DuplicatedChannel };
   channel_note: { args: { channel: number; key: number; velocity: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
   channel_param_live: { args: { channel: number; param: string; value: number }; reply: null };
   channel_preview: { args: { channel: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };

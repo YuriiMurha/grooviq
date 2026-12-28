@@ -48,7 +48,6 @@ pub fn synth_preset_scene(preset_name: &str) -> Scene {
     ]);
     Scene {
         name: "synth_preset",
-        state: None,
         seconds: 0.75,
         events,
     }
