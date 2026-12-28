@@ -1,5 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="200" fill="#0e1127"/>
-  <path d="M 741.8 319.2 A 300 300 0 1 0 812.0 512.0" fill="none" stroke="#f3eee4" stroke-width="120" stroke-linecap="butt"/>
-  <path d="M 872.0 572.0 H 532" fill="none" stroke="#ff48b0" stroke-width="120" stroke-linecap="butt"/>
+<g transform="translate(0 0) scale(1)">
+  <rect width="1024" height="1024" rx="224" fill="#0e1127"/>
+  <path fill="#f3eee4" d="M835.31 328A372 372 0 1 0 875.3 592
+    H695.3A200 200 0 1 1 590.38 328Z"/>
+  <g stroke="#0e1127" stroke-width="14" stroke-linecap="round" fill="none">
+    <path d="M428.55 282.72A244 244 0 0 0 285.77 420.6M414.18 243.25A286 286 0 0 0 246.83 404.86M399.82 203.78A328 328 0 0 0 207.88 389.13"/>
+    <path d="M428.55 282.72A244 244 0 0 0 285.77 420.6M414.18 243.25A286 286 0 0 0 246.83 404.86M399.82 203.78A328 328 0 0 0 207.88 389.13" transform="rotate(180 512 512)"/>
+  </g>
+  <circle fill="#ff48b0" cx="512" cy="512" r="116"/>
+  <path fill="#ff48b0" d="M512 460H880.35A372 372 0 0 1 880.35 564H512Z"/>
+  <circle fill="#0e1127" cx="512" cy="512" r="26"/>
+</g>
 </svg>
