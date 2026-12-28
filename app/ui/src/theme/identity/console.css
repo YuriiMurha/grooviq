@@ -54,7 +54,7 @@
     }
 
     .dcard-head > .dcard-title { align-self: center; }
-    .sampler .filter .dcard-title { padding-right: 4px; }
+    :is(.sub, .sampler .filter) .dcard-title { padding-right: 4px; }
     .device-title { font-size: 13.5px; min-width: 47px; margin-inline: -3px -4px; padding-inline: 5px; line-height: 20px; }
     .synth-output .dcard-title { font-family: var(--font); font-size: 11.5px; font-weight: 800; margin: 0; padding: 0; background: none; clip-path: none; color: var(--kc); }
 
