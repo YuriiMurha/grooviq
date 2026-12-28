@@ -906,10 +906,21 @@ fn play_edit(
     key: u8,
     looping: bool,
 ) -> Vec<f32> {
+    play_direction(edit, pcm, key, looping, false)
+}
+
+fn play_direction(
+    edit: &SamplerEdit,
+    pcm: Arc<grooviq_dsp::sampler::SampleBuf>,
+    key: u8,
+    looping: bool,
+    reverse: bool,
+) -> Vec<f32> {
     use grooviq_dsp::{Device, NoteEvent, sampler::Sampler};
     let bank = grooviq_project::sampler_edit::compile_edit(edit, pcm).unwrap();
     let mut device = Sampler::new(48000.);
     device.set_revision(Arc::new(bank));
+    device.set_param(5, if reverse { 1. } else { 0. });
     device.set_param(14, 0.);
     device.set_param(15, if looping { 1. } else { 0. });
     let mut l = vec![0.; 256];
@@ -1008,4 +1019,110 @@ fn visible_whole_matches_the_slice_key_at_both_pitched_and_reversed_edges() {
             assert_eq!(whole, slice, "cents {cents}, reverse {reverse}");
         }
     }
+}
+
+#[test]
+fn shared_whole_reads_only_visible_frames_at_fractional_pitches() {
+    let (mut edit, pcm) = moved();
+    edit.map = edit
+        .map
+        .with_triggers(&[0, 64, 160])
+        .unwrap()
+        .trim(80..144)
+        .unwrap();
+    let bank = grooviq_project::sampler_edit::compile_edit(&edit, pcm.clone()).unwrap();
+    assert!(Arc::ptr_eq(bank.audio(), &pcm));
+    let mut hidden = (*pcm).clone();
+    for channel in [&mut hidden.l, &mut hidden.r] {
+        channel[..80].fill(-0.75);
+        channel[144..].fill(-0.75);
+    }
+    let hidden = Arc::new(hidden);
+    for reverse in [false, true] {
+        for key in [59, 61] {
+            let expected = play_direction(&edit, pcm.clone(), key, false, reverse);
+            let actual = play_direction(&edit, hidden.clone(), key, false, reverse);
+            assert!(expected.iter().any(|&v| v > 0.1));
+            assert_eq!(expected, actual, "key {key}, reverse {reverse}");
+        }
+    }
+}
+
+#[test]
+fn mismatched_frame_claims_cannot_charge_the_budget_or_displace_a_valid_bank() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claims.grooviq");
+    let (mut project, files) = fixture();
+    let mut edit = project.channels[0].recipe().unwrap().clone();
+    edit.mode = Playback::Whole;
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+    save(&project, &files, &path).unwrap();
+    rewrite(&path, |doc| {
+        let channels = doc["channels"].as_array_mut().unwrap();
+        let mut bad = channels[0].clone();
+        // Four 512 MiB claims fill the entire project allowance on paper.
+        bad["samplerEdit"]["source"]["rate"] = json!(192000);
+        bad["samplerEdit"]["source"]["frames"] = json!(67_108_864);
+        for id in 3..=6 {
+            bad["id"] = json!(id);
+            channels.insert(0, bad.clone());
+        }
+        doc["nextId"] = json!(7);
+    });
+    let loaded = load(&path).unwrap();
+    assert_eq!(loaded.project.channels.len(), 5);
+    assert!(loaded.project.channels.iter().all(|c| c.recipe().is_some()));
+    let decoded = decode_samples(&loaded);
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut s = Session::new(c.clone());
+    s.set_media_budget(grooviq_engine::media_budget::MediaBudget::with_limit(
+        64 * 1024,
+    ));
+    let report = s.open(&path, loaded, decoded).unwrap();
+    assert!(report.warnings.len() >= 4);
+    assert!(
+        s.project().channels[..4]
+            .iter()
+            .all(|c| c.sampler_quarantined())
+    );
+    assert!(
+        c.lock().unwrap().state().channels[4]
+            .instrument
+            .sampler_revision()
+            .is_some()
+    );
+    s.save(None, dir.path()).unwrap();
+}
+
+#[test]
+fn verified_recipe_without_decoded_audio_is_kept_silent_and_warned() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("undecoded.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let before = manifest(&path)["channels"][0]["samplerEdit"].clone();
+    let loaded = load(&path).unwrap();
+    assert!(loaded.project.channels[0].recipe().is_some());
+    let mut decoded = decode_samples(&loaded);
+    decoded.samples.remove(&1).unwrap();
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(c));
+    let mut s = Session::new(c.clone());
+    let report = s.open(&path, loaded, decoded).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Loop")));
+    assert!(s.project().channels[0].sampler_quarantined());
+    assert!(s.checked_export_state().is_err());
+    assert!(
+        c.lock().unwrap().state().channels[0]
+            .instrument
+            .sample()
+            .is_none()
+    );
+    s.save(None, dir.path()).unwrap();
+    assert_eq!(manifest(&path)["channels"][0]["samplerEdit"], before);
 }

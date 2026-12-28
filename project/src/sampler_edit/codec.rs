@@ -143,6 +143,7 @@ pub struct SamplerEdit {
     pub source: SourceIdentity,
     pub map: SliceMap<SliceSettings>,
     pub mode: Playback,
+    // Whole fades use rendered frames. Trim and each slice fade use source frames.
     pub fade_in: u64,
     pub fade_out: u64,
     pub level: f32,
@@ -331,7 +332,7 @@ impl SamplerEdit {
         Ok(())
     }
 
-    fn matches_audio(&self, pcm: &SampleBuf) -> bool {
+    pub(crate) fn matches_audio(&self, pcm: &SampleBuf) -> bool {
         pcm.rate == self.source.rate as f32
             && pcm.len() as u64 == self.source.frames
             && pcm.r.len() == pcm.len()
@@ -385,27 +386,20 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
 /// Damaged recipes round-trip without ever selecting dry playback.
 #[derive(Clone, Debug)]
 pub enum ChannelEdit {
-    Verified {
-        recipe: Box<SamplerEdit>,
-        // Keep the text until the decoded source has produced a playable bank.
-        original: Option<Arc<RawValue>>,
-    },
+    Verified(Box<SamplerEdit>),
     Kept(Arc<RawValue>),
 }
 
 impl From<SamplerEdit> for ChannelEdit {
     fn from(edit: SamplerEdit) -> Self {
-        Self::Verified {
-            recipe: Box::new(edit),
-            original: None,
-        }
+        Self::Verified(Box::new(edit))
     }
 }
 
 impl PartialEq for ChannelEdit {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Verified { recipe: a, .. }, Self::Verified { recipe: b, .. }) => a == b,
+            (Self::Verified(a), Self::Verified(b)) => a == b,
             (Self::Kept(a), Self::Kept(b)) => a.get() == b.get(),
             _ => false,
         }
@@ -415,7 +409,7 @@ impl PartialEq for ChannelEdit {
 impl Serialize for ChannelEdit {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Verified { recipe, .. } => recipe.serialize(s),
+            Self::Verified(recipe) => recipe.serialize(s),
             Self::Kept(raw) => raw.serialize(s),
         }
     }
@@ -428,7 +422,7 @@ impl ChannelEdit {
 
     pub fn recipe(&self) -> Option<&SamplerEdit> {
         match self {
-            Self::Verified { recipe, .. } => Some(recipe),
+            Self::Verified(recipe) => Some(recipe),
             Self::Kept(_) => None,
         }
     }
@@ -441,9 +435,8 @@ impl ChannelEdit {
         size_of::<Self>()
             + match self {
                 Self::Kept(raw) => raw.get().len(),
-                Self::Verified { recipe, original } => {
+                Self::Verified(recipe) => {
                     size_of::<SamplerEdit>()
-                        + original.as_ref().map_or(0, |r| r.get().len())
                         + std::mem::size_of_val(recipe.map.slices())
                         + recipe.key.as_ref().map_or(0, |k| k.value.scale.capacity())
                 }
@@ -452,7 +445,7 @@ impl ChannelEdit {
 
     fn parse(&self) -> Option<SamplerEdit> {
         let raw = match self {
-            Self::Verified { recipe, .. } => return Some((**recipe).clone()),
+            Self::Verified(recipe) => return Some((**recipe).clone()),
             Self::Kept(raw) => raw.get(),
         };
         if raw.len() > MAX_RECIPE_BYTES {
@@ -499,7 +492,6 @@ impl Project {
         warnings: &mut Vec<String>,
     ) {
         let mut seen = HashMap::new();
-        let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
         for c in &mut self.channels {
             if c.instrument != InstrumentKind::Sampler {
                 continue;
@@ -516,19 +508,11 @@ impl Project {
                 if !recipe.source.matches(original) {
                     return None;
                 }
-                remaining = remaining.checked_sub(recipe.buffer_bytes())?;
                 recipe.source.verified = Some(original.clone());
                 Some(recipe)
             });
             if let Some(recipe) = verified {
-                let original = match entry {
-                    ChannelEdit::Kept(raw) => Some(Arc::clone(raw)),
-                    ChannelEdit::Verified { original, .. } => original.take(),
-                };
-                *entry = ChannelEdit::Verified {
-                    recipe: Box::new(recipe),
-                    original,
-                };
+                *entry = recipe.into();
             } else {
                 warnings.push(c.sampler_warning());
             }
@@ -541,17 +525,12 @@ impl Project {
         warnings: &mut Vec<String>,
     ) -> Result<(), serde_json::Error> {
         for c in &mut self.channels {
-            if let Some(entry) = c.sampler_edit.as_deref_mut()
-                && let ChannelEdit::Verified { recipe, original } = entry
+            if failed.contains(&c.id)
+                && let Some(entry) = c.sampler_edit.as_deref_mut()
+                && let ChannelEdit::Verified(recipe) = entry
             {
-                let raw = original.take();
-                if failed.contains(&c.id) {
-                    *entry = ChannelEdit::Kept(match raw {
-                        Some(raw) => raw,
-                        None => Arc::from(serde_json::value::to_raw_value(recipe)?),
-                    });
-                    warnings.push(c.sampler_warning());
-                }
+                *entry = ChannelEdit::read(serde_json::value::to_raw_value(recipe)?);
+                warnings.push(c.sampler_warning());
             }
         }
         Ok(())
