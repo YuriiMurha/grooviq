@@ -264,7 +264,7 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
     let first = session
         .edit_mixer(start.generation, start.revision, create(), now)
         .unwrap();
-    assert_eq!(first.created_ids, vec![(0, CreatedId::Track(1))]);
+    assert_eq!(first.created_ids, vec![(0, CreatedId::Track(2))]);
     assert!(
         session
             .edit_mixer(start.generation, start.revision, create(), now)
@@ -298,7 +298,7 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
     assert_eq!(session.project().arrangement.tracks.len(), 1);
     history(&mut session, true);
     assert!(session.project().arrangement.tracks.is_empty());
-    assert_eq!(session.mixer_view().mixer.tracks.len(), 2);
+    assert_eq!(session.mixer_view().mixer.tracks.len(), 3);
 
     let stamp = session.mixer_view();
     while c.lock().unwrap().send(engine::Command::Stop).is_ok() {}
@@ -312,13 +312,14 @@ fn mixer_admission_keeps_ids_and_shared_history_on_refusal_and_undo() {
     session
         .step_project_history(stamp.generation, stamp.revision, true, now)
         .unwrap();
-    assert_eq!(session.mixer_view().mixer.mode, Mode::LegacyDirect);
+    assert_eq!(session.mixer_view().mixer.tracks, start.mixer.tracks);
+    assert_eq!(session.mixer_view().mixer.sources, start.mixer.sources);
     let stamp = session.mixer_view();
-    assert_eq!(stamp.mixer.next_track_id, 2);
+    assert_eq!(stamp.mixer.next_track_id, 3);
     let branch = session
         .edit_mixer(stamp.generation, stamp.revision, create(), now)
         .unwrap();
-    assert_eq!(branch.created_ids, vec![(0, CreatedId::Track(2))]);
+    assert_eq!(branch.created_ids, vec![(0, CreatedId::Track(3))]);
 }
 
 const FRAMES: usize = 1024;
@@ -454,6 +455,315 @@ fn project_at_channel_capacity() -> Project {
     }
     project.next_id = cap as u32 + 1;
     project
+}
+
+fn open_direct_synths(session: &mut Session, count: usize) {
+    let mut project = project_at_channel_capacity();
+    project.channels.truncate(count);
+    let loaded = Loaded {
+        project,
+        samples: HashMap::new(),
+        warnings: vec![],
+    };
+    let decoded = grooviq_project::decode_samples(&loaded);
+    session
+        .open("legacy.grooviq".as_ref(), loaded, decoded)
+        .unwrap();
+}
+
+#[test]
+fn fresh_instruments_add_one_neutral_strip_and_one_history_step() {
+    let now = Instant::now();
+    for sampler in [false, true] {
+        let config = engine::EngineConfig {
+            sample_rate: 48_000.0,
+        };
+        let (c, mut processor) = engine::engine(config);
+        let ctl = Arc::new(Mutex::new(c));
+        let mut session = Session::new(ctl.clone());
+        let view = if sampler {
+            let fixture = audio_fixture(false);
+            let decoded = grooviq_project::decode_samples(&fixture);
+            session.add_channel(
+                "Kick.wav".as_ref(),
+                fixture.samples[&4].clone(),
+                decoded.samples[&4].clone(),
+                now,
+            )
+        } else {
+            session.add_synth_channel("Pluck", now)
+        }
+        .unwrap();
+        let channel = &view.channels[0];
+        let id = channel.id;
+        assert_eq!(view.mixer_fallback, None);
+        assert_eq!(
+            (channel.mixer_track, channel.mixer_number),
+            (Some(1), Some(1))
+        );
+        let saved = session.project().mixer.clone();
+        assert_eq!(saved.tracks.len(), 2);
+        assert_eq!(
+            saved.tracks[1],
+            Track {
+                id: 1,
+                output: Some(0),
+                auto_channel: Some(id),
+                name: channel.name.clone(),
+                color: Some(channel.color),
+                ..Track::master()
+            }
+        );
+        assert_eq!(saved.destination(SourceKey::Channel(id)), 1);
+        assert_eq!(session.history_usage().0, 1);
+        let instance = ctl
+            .lock()
+            .unwrap()
+            .channel_instance(engine::ChannelId(id))
+            .unwrap();
+        session.live_note_on(id, 60, 0.8).unwrap();
+        let mut pcm = [0.0; 512];
+        processor.process(&mut pcm, 2);
+        assert!(pcm.iter().any(|x| x.abs() > 0.0001));
+        history(&mut session, true);
+        assert!(session.project().channels.is_empty());
+        assert!(session.project().mixer.is_identity());
+        assert_eq!(session.project().mixer.next_track_id, 2);
+        assert!(!session.view().project_can_undo);
+        // Redo before the old voice has even started fading.
+        history(&mut session, false);
+        assert_eq!(session.project().mixer, saved);
+        assert_ne!(
+            ctl.lock()
+                .unwrap()
+                .channel_instance(engine::ChannelId(id))
+                .unwrap(),
+            instance
+        );
+        processor.process(&mut pcm, 2);
+        assert!(pcm[..128].iter().any(|x| x.abs() > 0.0001));
+        assert!(pcm[480..].iter().all(|x| *x == 0.0));
+
+        session
+            .apply(
+                grooviq_project::session::Edit::ToggleStep {
+                    channel: id,
+                    step: 0,
+                },
+                now,
+            )
+            .unwrap();
+        let mut state = session.checked_export_state().unwrap();
+        let routed = sound(&session);
+        state.mix = live::MixSetup::LegacyDirect;
+        let direct =
+            engine::render_offline_with(config, state, &[(0, engine::Command::Play)], FRAMES, 64);
+        assert!(routed.iter().any(|&v| v != 0.0));
+        assert!(
+            routed
+                .iter()
+                .zip(&direct)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Strip.grooviq");
+        session.save(Some(&path), dir.path()).unwrap();
+        let loaded = grooviq_project::load(&path).unwrap();
+        let decoded = grooviq_project::decode_samples(&loaded);
+        session.open(&path, loaded, decoded).unwrap();
+        assert_eq!(session.project().mixer, saved);
+        assert_eq!(sound(&session), routed);
+    }
+}
+
+#[test]
+fn auto_strip_keeps_real_meter_taps_and_the_old_instances_fade() {
+    use grooviq_project::session::Edit;
+    let (c, mut p) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let ctl = Arc::new(Mutex::new(c));
+    let mut s = Session::new(ctl.clone());
+    let now = Instant::now();
+    let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    s.add_synth_channel("Pluck", now).unwrap();
+    s.live_note_on(id, 60, 1.0).unwrap();
+    p.process(&mut [0.0; 1024], 2);
+    let ids = [live::MixerTrackId(1), live::MixerTrackId(2)];
+    ctl.lock().unwrap().mixer_meter(&ids);
+    let mut block = [0.0; 128];
+    p.process(&mut block, 2);
+    let meter = ctl.lock().unwrap().mixer_meter(&ids).unwrap();
+    let mut peaks = [0.0f32; 2];
+    for (i, sample) in block.into_iter().enumerate() {
+        peaks[i % 2] = peaks[i % 2].max(sample.abs());
+    }
+    assert!(peaks[0] > 0.0);
+    assert_eq!(meter.tracks[0].peak, peaks);
+    assert_eq!(meter.tracks[1].peak, [0.0; 2]);
+    let before = s.project().mixer.clone();
+    s.apply(Edit::RemoveChannel { channel: id }, now).unwrap();
+    assert_eq!(s.project().mixer.tracks.len(), 2);
+    let survivor = &s.view().channels[0];
+    assert_eq!(
+        (survivor.mixer_track, survivor.mixer_number),
+        (Some(2), Some(1))
+    );
+    p.process(&mut block, 2);
+    assert!(block.iter().any(|v| v.abs() > 0.0001));
+    history(&mut s, true);
+    assert_eq!(s.project().mixer, before);
+    history(&mut s, false);
+    p.process(&mut [0.0; 1024], 2);
+    p.process(&mut block, 2);
+    assert_eq!(block, [0.0; 128]);
+}
+
+#[test]
+fn auto_strip_follows_its_owner_until_renamed_and_shared_strips_survive() {
+    use grooviq_project::session::Edit;
+    let (c, _p) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(c)));
+    let now = Instant::now();
+    let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    let mut project = s.project().clone();
+    project.channels[0].name = "Bass".into();
+    project.channels[0].color = 4;
+    let loaded = Loaded {
+        project,
+        samples: HashMap::new(),
+        warnings: vec![],
+    };
+    let decoded = grooviq_project::decode_samples(&loaded);
+    s.open("renamed.grooviq".as_ref(), loaded, decoded).unwrap();
+    let followed = s.mixer_view().mixer.tracks[1].clone();
+    assert_eq!((followed.name.as_str(), followed.color), ("Bass", Some(4)));
+    mixer(
+        &mut s,
+        vec![Op::RenameTrack {
+            track: IdRef::Id(1),
+            name: "Bus".into(),
+        }],
+    );
+    let bus = s.mixer_view().mixer.tracks[1].clone();
+    assert_eq!(
+        (bus.name.as_str(), bus.color, bus.auto_channel),
+        ("Bus", Some(4), None)
+    );
+    history(&mut s, true);
+    assert_eq!(s.mixer_view().mixer.tracks[1], followed);
+    let (g, r) = s.mixer_stamp();
+    let (copy, view) = s.duplicate_instrument(g, r, id, now).unwrap();
+    assert_eq!(view.channels[1].mixer_track, Some(1));
+    assert_eq!(s.project().mixer.tracks.len(), 2);
+    let before = s.project().mixer.clone();
+    s.apply(Edit::RemoveChannel { channel: id }, now).unwrap();
+    assert_eq!(s.project().mixer.destination(SourceKey::Channel(copy)), 1);
+    assert_eq!(
+        s.project().mixer.tracks[1],
+        Track {
+            auto_channel: None,
+            ..followed
+        }
+    );
+    history(&mut s, true);
+    assert_eq!(s.project().mixer, before);
+}
+
+#[test]
+fn auto_strip_preserves_user_processing_when_its_owner_goes() {
+    for op in [
+        Op::SetFader {
+            track: IdRef::Id(1),
+            level: Level::Db(-3.0),
+            pan: 0.0,
+        },
+        Op::SetFader {
+            track: IdRef::Id(1),
+            level: Level::Db(0.0),
+            pan: 0.25,
+        },
+        Op::AddInsert {
+            track: IdRef::Id(1),
+            index: 0,
+            device: "utility".into(),
+            params: grooviq_dsp::utility::SPEC
+                .iter()
+                .map(|&(_, _, v)| v)
+                .collect(),
+            preset: None,
+        },
+        Op::SetTrackMute {
+            track: IdRef::Id(1),
+            mute: true,
+        },
+    ] {
+        let (c, _p) = engine::engine(engine::EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let mut s = Session::new(Arc::new(Mutex::new(c)));
+        let now = Instant::now();
+        let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+        mixer(&mut s, vec![op]);
+        let before = s.project().mixer.clone();
+        s.apply(
+            grooviq_project::session::Edit::RemoveChannel { channel: id },
+            now,
+        )
+        .unwrap();
+        let mut kept = before.tracks[1].clone();
+        kept.auto_channel = None;
+        assert_eq!(s.project().mixer.tracks[1], kept);
+        history(&mut s, true);
+        assert_eq!(s.project().mixer, before);
+    }
+}
+
+#[test]
+fn exhausted_strip_ids_leave_a_legacy_route_and_its_audio_intact() {
+    let mut project = project_at_channel_capacity();
+    project.channels.truncate(1);
+    project.mixer.next_track_id = u32::MAX;
+    let loaded = Loaded {
+        project,
+        samples: HashMap::new(),
+        warnings: vec![],
+    };
+    let decoded = grooviq_project::decode_samples(&loaded);
+    let (c, _p) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(c)));
+    s.open("legacy.grooviq".as_ref(), loaded, decoded).unwrap();
+    let now = Instant::now();
+    s.apply(
+        grooviq_project::session::Edit::ToggleStep {
+            channel: 1,
+            step: 0,
+        },
+        now,
+    )
+    .unwrap();
+    let before = sound(&s);
+    assert!(before.iter().any(|&v| v != 0.0));
+    let view = s.add_synth_channel("Init", now).unwrap();
+    assert_eq!(view.channels.len(), 2);
+    assert_eq!(view.mixer_fallback, Some(view.channels[1].id));
+    assert_eq!(s.view().mixer_fallback, None);
+    assert!(
+        view.channels
+            .iter()
+            .all(|c| c.mixer_track.is_none() && c.mixer_number.is_none())
+    );
+    assert!(s.project().mixer.is_identity());
+    assert_eq!(s.project().mixer.next_track_id, u32::MAX);
+    assert_eq!(sound(&s), before);
+    history(&mut s, true);
+    assert_eq!(s.project().channels.len(), 1);
+    history(&mut s, false);
+    assert_eq!(sound(&s), before);
 }
 
 fn instrument_add_history_at_channel_capacity(add_sampler: bool) {
@@ -1427,7 +1737,13 @@ fn global_undo_restores_the_removed_instrument_and_its_route() {
 
     session.apply(Edit::RemoveChannel { channel }, now).unwrap();
     assert_eq!(session.project().channels, before.channels[1..]);
-    assert!(session.project().mixer.sources.is_empty());
+    assert_eq!(
+        session.project().mixer.sources,
+        [Assignment {
+            source: SourceKey::Channel(kept),
+            destination: before.mixer.destination(SourceKey::Channel(kept)),
+        }]
+    );
     assert!(matches!(
         history(&mut session, true),
         HistoryEffect::Arrangement
@@ -1451,7 +1767,9 @@ fn global_undo_restores_the_removed_instrument_and_its_route() {
     assert!(mix.mixer.sources.iter().any(|source| {
         source.id == live::SourceId::Channel(u64::from(channel))
             && source.destination
-                == live::MixerTrackId(u64::from(before.mixer.sources[0].destination))
+                == live::MixerTrackId(u64::from(
+                    before.mixer.destination(SourceKey::Channel(channel)),
+                ))
     }));
 }
 
@@ -1677,8 +1995,8 @@ fn accepted_removal_branches_history_but_refusals_keep_it_retryable() {
     let c = Arc::new(Mutex::new(c));
     let mut session = Session::new(c.clone());
     let now = Instant::now();
-    session.add_synth_channel("Init", now).unwrap();
-    session.add_synth_channel("Init", now).unwrap();
+    // Undoing the bus below must cross from routed back to an old direct project.
+    open_direct_synths(&mut session, 2);
     let [removed, kept] = [
         session.project().channels[0].id,
         session.project().channels[1].id,
@@ -1876,9 +2194,11 @@ fn a_held_instrument_survives_routing_and_another_source_addition() {
         let live::MixSetup::Controlled { mix, .. } = &ctl.state().mix else {
             panic!("dry mix")
         };
+        let destination = session.project().mixer.destination(SourceKey::Channel(new));
+        assert_ne!(destination, 0);
         assert!(mix.mixer.sources.contains(&live::Source {
             id: live::SourceId::Channel(new.into()),
-            destination: live::MASTER,
+            destination: live::MixerTrackId(destination.into()),
         }));
     }
     let mut after = [0.0_f32; 1024];
@@ -2101,7 +2421,7 @@ fn promotion_after_legacy_removal_waits_for_fade_collection() {
     let ctl = Arc::new(Mutex::new(c));
     let mut session = Session::new(ctl.clone());
     let now = Instant::now();
-    session.add_synth_channel("Init", now).unwrap();
+    open_direct_synths(&mut session, 1);
     let channel = session.project().channels[0].id;
     processor.process(&mut [0.0_f32; 128], 2);
     session

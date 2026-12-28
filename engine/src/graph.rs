@@ -927,6 +927,16 @@ impl Graph {
             r.fill(0.0);
             return (silenced, false);
         }
+        if mix_transition.is_none()
+            && pending_main_fade.is_none()
+            && !channels.iter().any(|channel| channel.leaving())
+            && mix.kernel.sum_channel_strips(&mix.sources, l, r)
+        {
+            if guard(l, r) {
+                silenced += 1;
+            }
+            return (silenced, true);
+        }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
         if insert.is_none()
             && mix_transition.is_none()

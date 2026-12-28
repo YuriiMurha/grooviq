@@ -32,6 +32,10 @@ pub enum MixerEdit {
     DeleteTrack {
         track: IdRef,
     },
+    RenameTrack {
+        track: IdRef,
+        name: String,
+    },
     SetOutput {
         track: IdRef,
         output: IdRef,
@@ -261,6 +265,21 @@ pub fn apply(
                     ..Track::master()
                 });
                 Some(CreatedId::Track(id))
+            }
+            MixerEdit::RenameTrack {
+                track: reference,
+                name,
+            } => {
+                check_label(&name)?;
+                let at = track(m, track_id(reference)?)?;
+                let strip = &mut m.tracks[at];
+                if let Some(owner) = strip.auto_channel.take()
+                    && let Some(channel) = candidate.channels.iter().find(|c| c.id == owner)
+                {
+                    strip.follow(channel);
+                }
+                strip.name = name;
+                None
             }
             MixerEdit::DeleteTrack { track: reference } => {
                 let id = track_id(reference)?;
