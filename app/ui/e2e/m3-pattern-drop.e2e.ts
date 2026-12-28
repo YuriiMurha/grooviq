@@ -208,7 +208,7 @@ test.describe("a gap shorter than the pattern", () => {
     const playlist=app.getByRole("region",{name:"Playlist",exact:true});
     const capture=async (stage:string)=>{
       await app.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame)});
-      await app.screenshot({path:info.outputPath(stage+"-"+width+".png"),scale:"css"});
+      await info.attach(stage+"-"+width+".png",{body:await app.screenshot({scale:"css"}),contentType:"image/png"});
     };
     await app.mouse.move(point.x,point.y);
     await app.mouse.down();
