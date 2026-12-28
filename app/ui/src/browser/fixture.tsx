@@ -25,7 +25,7 @@ const groups: [Category, string, string][] = [
   ["Effects", "Sweep", "Effects"], ["Drums", "Clap", "Claps"],
 ];
 
-function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]): BrowserHost {
+function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Promise<void>): BrowserHost {
   let folders: Folder[] = state === "empty" ? [] : [
     { id: 1, revision: 1, name: "Studio pack", sounds: 40000, status: state === "scanning" ? "scanning" : "ready", scanned: 1824 },
     { id: 2, revision: 1, name: "Field recordings", sounds: 358, status: "ready" },
@@ -39,6 +39,7 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
   }
   let update: (folders: Folder[]) => void = () => {};
   let sequence = 4;
+  let picked: Sound | null = null;
   let playing: { ticket: number; end: () => void } | undefined;
 
   function change(id: number, patch: Partial<Folder>) {
@@ -82,6 +83,9 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
       }
       return { hits, next: i < count ? i : null };
     },
+    async contains(sound) {
+      return folders.some(f => f.id === sound.root && f.revision === sound.revision && Number(sound.id.split("-")[1]) < f.sounds);
+    },
     async describe(sound) {
       const n = Number(sound.id.split("-")[1]);
       if (n === 9) return "online";
@@ -112,11 +116,12 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
       });
     },
     stop(ticket) { if (playing?.ticket === ticket) playing.end(); },
-    waiting,
+    waiting(sound) { picked = sound; waiting(sound); },
     async place(sound) {
       if (sound.id.endsWith("-9")) throw "online";
       if (sound.id === "4-11") throw "missing";
-      await place(sound);
+      if (!picked || picked.id !== sound.id) throw "gone";
+      await place(picked);
     },
   };
 }
@@ -151,7 +156,7 @@ export function Fixture() {
     </header>
     <div className="sb-stage">
       <SoundBrowser host={host} narrow={narrow} density={density} />
-      <section className="sb-demo-rack" aria-label="Example rack">
+      <section tabIndex={0} className="sb-demo-rack" aria-label="Example rack">
         <h2>Channel rack</h2>
         {rows.map((name, i) => <div key={i} style={{ "--ink": "var(--ink-" + (i % 6 + 1) + ")" } as React.CSSProperties}>
           <b>{name}</b>

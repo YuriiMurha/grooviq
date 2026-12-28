@@ -27,19 +27,37 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     if (width === 900) await expect(search).toBeFocused();
     await search.fill("kick dust");
     await expect(list.getByRole("option")).toHaveCount(2);
-    await search.press("ArrowDown");
+    await search.press("Enter");
+    await expect(card).toContainText("Kick Dust");
     await expect(list).toBeFocused();
     await list.press("ArrowDown");
     await expect(page.getByRole("button", { name: "Stop preview" })).toBeVisible();
     await list.press("Escape");
+    if (width === 900) {
+      await expect(rail).toBeFocused();
+      await expect(list).toBeHidden();
+      await rail.press("Enter");
+    }
     await expect(page.getByRole("button", { name: "Play preview" })).toBeVisible();
     await expect(page.getByRole("status", { name: "Waiting sound" })).toHaveText("Kick Dust");
     await list.press("Enter");
     await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Kick Dust");
     await expect(list).toBeFocused();
+    await list.press("Home");
     await search.fill("no sound here");
+    await expect(card).toContainText("Kick Dust");
     await page.getByRole("button", { name: "Clear filters" }).click();
     await expect(search).toBeFocused();
+    if (width === 900) {
+      await search.press("Enter");
+      await page.mouse.click(700, 300);
+      await expect(list).toBeHidden();
+      await rail.press("Enter");
+      await expect(page.getByRole("button", { name: "Play preview" })).toBeVisible();
+      await page.getByRole("button", { name: "Add to rack" }).press("Tab");
+      await expect(list).toBeHidden();
+      await rail.press("Enter");
+    }
     await list.press("End");
     await expect(list.getByRole("option", { selected: true })).toContainText("Clap 40000");
     expect(await list.getByRole("option").count()).toBeLessThan(30);
@@ -59,10 +77,10 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await expect(list.getByRole("option").first()).toContainText("Sub");
     await page.getByRole("button", { name: "Studio pack" }).press("Enter");
     await page.getByRole("menuitem", { name: /External drive/ }).click();
-    await expect(page.getByText(/Drive missing/)).toBeVisible();
+    await expect(page.getByText(/Drive missing/).last()).toBeVisible();
     await page.getByRole("button", { name: "Refresh folder" }).click();
     await page.getByRole("button", { name: "Cancel scan" }).click();
-    await expect(page.getByText(/Scan cancelled/)).toBeVisible();
+    await expect(page.getByText(/Scan cancelled/).last()).toBeVisible();
     if (width === 900) {
       await page.keyboard.press("Escape");
       await expect(rail).toBeFocused();

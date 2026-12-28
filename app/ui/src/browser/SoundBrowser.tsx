@@ -1,28 +1,21 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
-import { BrowserModel, busy, categories, nameParts, problem, soundName, time, visibleRange } from "./browser";
+import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
 import type { BrowserHost, Detail, Folder, Sound } from "./browser";
 import "./browser.css";
 
 export type Density = "compact" | "roomy";
 
-function useDetail(host: BrowserHost, sound: Sound, unavailable: boolean) {
-  const [detail, setDetail] = useState<Detail>();
+function useDetail(model: BrowserModel, sound: Sound, unavailable: boolean) {
   useEffect(() => {
-    if (unavailable) return;
-    let live = true;
-    void host.describe(sound).then(
-      result => { if (live) setDetail(result); },
-      () => { if (live) setDetail("unreadable"); },
-    );
-    return () => { live = false; };
-  }, [host, sound, unavailable]);
-  return unavailable ? undefined : detail;
+    if (!unavailable) return model.details.request(sound);
+  }, [model, sound, unavailable]);
+  return unavailable ? undefined : model.details.get(sound);
 }
 
-function Wave({ detail, large = false }: { detail?: Detail; large?: boolean }) {
+const Wave = memo(function Wave({ detail, large = false }: { detail?: Detail; large?: boolean }) {
   if (detail === "online") return <span className="sb-cloud" title="Only in the cloud"><Glyph name="cloud" /></span>;
   if (!detail || detail === "unreadable") return <span className="sb-unavailable" aria-hidden="true">—</span>;
   const peaks = detail.peaks;
@@ -30,41 +23,39 @@ function Wave({ detail, large = false }: { detail?: Detail; large?: boolean }) {
   const path = Array.from({ length: bars }, (_, i) => {
     const start = Math.floor(i * peaks.length / bars);
     const end = Math.floor((i + 1) * peaks.length / bars);
-    let peak = 0;
-    for (let j = start; j < end; j++) peak = Math.max(peak, Math.abs(peaks[j]));
-    const h = Math.max(0.55, Math.min(1, peak) * 11);
+    const h = peakHeight(peaks, start, end);
     return `M${2 * i + 1} ${12 - h}v${2 * h}`;
   }).join("");
   return <svg className="sb-wave" aria-hidden="true" preserveAspectRatio="none" viewBox={`0 0 ${bars * 2} 24`}>
     <path d={path} stroke="currentColor" strokeWidth="1.25" />
   </svg>;
-}
+});
 
 function duration(detail?: Detail) {
   if (typeof detail === "object") return time(detail.seconds);
   return detail === "online" ? "Cloud" : "—";
 }
 
-function Row({ model, sound, index, id, pitch }: {
-  model: BrowserModel; sound: Sound; index: number; id: string; pitch: number;
+function Row({ model, sound, index, id, pitch, inView }: {
+  model: BrowserModel; sound: Sound; index: number; id: string; pitch: number; inView: boolean;
 }) {
   const missing = model.folder?.status === "missing";
-  const detail = useDetail(model.host, sound, missing);
+  const detail = useDetail(model, sound, missing || !inView);
   const name = soundName(sound.name);
   const [start, end] = useMemo(() => nameParts(name), [name]);
-  const selected = model.selected?.id === sound.id;
+  const selected = model.isSelected(sound);
   const playing = selected && model.playing;
 
   return (
     <div className="sb-row" role="option" aria-selected={selected}
-      id={id} aria-posinset={index + 1} aria-setsize={model.count}
+      id={id} aria-posinset={index + 1} aria-setsize={model.hasMore ? -1 : model.count}
       data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
       aria-label={[name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
       title={sound.folder ? sound.folder + " / " + name : name}
       onClick={() => model.audition(index, true)}>
-      <span className="sb-name">
+      <span className="sb-name" dir="auto">
         {playing && <Glyph name="square" />}
-        <span>{start}</span><span>{end}</span>
+        <span>{start}</span>{end && <span>{end}</span>}
       </span>
       <span className="sb-path">{sound.folder || model.folder?.name}</span>
       <Wave detail={detail} />
@@ -77,19 +68,22 @@ function Results({ model, list, pitch }: {
   model: BrowserModel; list: RefObject<HTMLDivElement | null>; pitch: number;
 }) {
   const id = useId();
-  const [viewport, setViewport] = useState({ top: 0, height: 0 });
-  const { first, end } = visibleRange(model.count, viewport.top, viewport.height, pitch);
+  const generation = model.generation;
+  const [viewport, setViewport] = useState({ top: 0, height: 0, generation });
+  const top = viewport.generation === generation ? viewport.top : 0;
+  const { first, end } = visibleRange(model.count, top, viewport.height, pitch);
   const active = model.active;
   const visible = active >= first && active < end && model.row(active);
 
 
   useLayoutEffect(() => {
     const element = list.current!;
-    const resize = new ResizeObserver(() => setViewport({ top: element.scrollTop, height: element.clientHeight }));
+    element.scrollTo(0, 0);
+    const resize = new ResizeObserver(() => setViewport({ top: element.scrollTop, height: element.clientHeight, generation }));
     resize.observe(element);
     return () => resize.disconnect();
-  }, [list]);
-  useEffect(() => model.range(first, end), [model, first, end]);
+  }, [list, generation]);
+  useEffect(() => model.range(first, end), [model, first, end, generation]);
   useLayoutEffect(() => {
     if (active < 0) return;
     const element = list.current!;
@@ -99,16 +93,15 @@ function Results({ model, list, pitch }: {
   }, [active, pitch, list, viewport.height]);
 
   function key(event: KeyboardEvent) {
-    if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return;
+    if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const page = Math.max(1, Math.floor(viewport.height / pitch) - 1);
     const targets: Record<string, number> = {
       ArrowDown: active + 1, ArrowUp: active - 1, PageDown: active + page, PageUp: active - page,
       Home: 0, End: model.count - 1,
     };
-    if (event.key in targets) model.move(Math.max(0, Math.min(model.count - 1, targets[event.key])));
+    if (event.key in targets) model.move(Math.max(0, Math.min(model.count - 1, targets[event.key])), event.repeat);
     else if (event.key === "Enter") {
-      const sound = model.row(active < 0 ? 0 : active);
-      if (sound && !event.repeat) void model.place(sound);
+      if (!event.repeat) model.enter();
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -117,18 +110,21 @@ function Results({ model, list, pitch }: {
   return (
     <div ref={list} role="listbox" aria-label="Sounds" aria-busy={model.loading}
       aria-activedescendant={visible ? id + active : undefined} tabIndex={0} className="sb-results"
-      onKeyDown={key} onMouseDown={event => {
+      onKeyDown={key}
+      onKeyUp={e => { if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key)) model.release(); }}
+      onMouseDown={event => {
         if (event.button === 0) event.currentTarget.focus({ preventScroll: true });
       }}
       onScroll={event => {
         const { scrollTop, clientHeight } = event.currentTarget;
-        setViewport({ top: scrollTop, height: clientHeight });
+        setViewport({ top: scrollTop, height: clientHeight, generation });
       }}>
       <div style={{ height: model.count * pitch }} className="sb-track" role="presentation">
         {Array.from({ length: Math.max(0, end - first) }, (_, n) => {
           const index = first + n;
           const sound = model.row(index);
-          return sound && <Row key={sound.id} model={model} sound={sound} index={index} id={id + index} pitch={pitch} />;
+          return sound && <Row key={sound.id} model={model} sound={sound} index={index} id={id + index} pitch={pitch}
+            inView={index * pitch < top + viewport.height && (index + 1) * pitch > top} />;
         })}
       </div>
     </div>
@@ -136,30 +132,46 @@ function Results({ model, list, pitch }: {
 }
 
 function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
-  const missing = model.folder?.status === "missing";
+  const missing = model.unavailable;
   const name = soundName(sound.name);
-  const detail = useDetail(model.host, sound, missing);
+  const detail = useDetail(model, sound, missing);
   const unavailable = missing || typeof detail === "string";
   const action = model.playing ? "Stop preview" : "Play preview";
   return (
     <section className="sb-preview" aria-label="Preview">
       <div className="sb-controls">
         <button type="button" className="sb-icon sb-listen" aria-label={action} title={action}
-          disabled={unavailable} onClick={() => model.listen(sound)}>
+          disabled={!model.playing && unavailable} onClick={() => model.listen(sound)}>
           <Glyph name={model.playing ? "square" : "play"} />
         </button>
         <div className="sb-caption">
-          <strong title={name}>{name}</strong>
-          <span title={sound.folder}>{sound.folder || model.folder?.name}</span>
+          <strong dir="auto" title={name}>{name}</strong>
+          <span dir="auto" title={sound.folder}>{sound.folder || model.selectedFolder?.name}</span>
         </div>
         <button type="button" className="sb-icon sb-add" title="Add to rack · Enter"
-          aria-label="Add to rack" disabled={unavailable || model.placing} onClick={() => void model.place(sound)}>
+          aria-label="Add to rack" disabled={unavailable || model.placing} onClick={() => void model.place()}>
           <Glyph name="plus" />
         </button>
       </div>
       {!unavailable && <div className="sb-detail"><Wave detail={detail} large /><span>{duration(detail)}</span></div>}
     </section>
   );
+}
+
+function Announcements({ folder, model }: { folder: Folder; model: BrowserModel }) {
+  const [settled, setSettled] = useState("");
+  const count = model.count;
+  const pending = model.loading || model.hasMore || busy(folder) || !!model.error;
+  const generation = model.generation;
+  useEffect(() => {
+    if (pending) return;
+    const timer = setTimeout(() => setSettled(count.toLocaleString("en-US") + (count === 1 ? " sound" : " sounds")), 350);
+    return () => clearTimeout(timer);
+  }, [count, generation, pending]);
+  return <div className="sb-announce">
+    <span role="status">{folder.status === "scanning" ? "Scanning" : problem(folder)}</span>
+    <span role="status">{settled}</span>
+  </div>;
 }
 
 function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
@@ -201,45 +213,60 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
   const open = !narrow || expanded;
   const folder = model.folder;
   const status = folder && problem(folder);
-  const showEmpty = folder && !model.count && !model.loading && !busy(folder);
+  const showEmpty = folder && !model.count && !model.loading && !model.error && !busy(folder);
   const pitch = density === "compact" ? 34 : 50;
   const panelId = useId();
 
-  function close() {
+  const close = useCallback(() => {
+    model.stop();
     setExpanded(false);
     trigger.current?.focus();
-  }
+  }, [model]);
 
   useLayoutEffect(() => {
     if (!expanded || !narrow) return;
     (search.current ?? panel.current?.querySelector<HTMLButtonElement>(".sb-choose"))?.focus();
-    function outside(event: PointerEvent) {
+    function outside(event: Event) {
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
+        model.stop();
         setExpanded(false);
       }
     }
     document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [expanded, narrow]);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [expanded, narrow, model]);
 
   useEffect(() => {
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing || event.repeat || event.defaultPrevented) return;
-      if (model.auditionPending) model.stop();
-      else if (narrow && expanded) close();
+      if (narrow && expanded) close();
+      else if (model.auditionPending) model.stop();
       else if (model.selected) model.clearSelection();
       else return;
       event.stopPropagation();
       event.preventDefault();
     }
+    // Kit menus consume Escape during capture. Let the menu close first.
+    function silenceMenu(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing && !event.repeat &&
+          panel.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) model.stop();
+    }
+    window.addEventListener("keydown", silenceMenu, true);
     window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [expanded, narrow, model]);
+    return () => {
+      window.removeEventListener("keydown", silenceMenu, true);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [expanded, narrow, model, close]);
 
   return (
     <div className="sb-host" data-narrow={narrow}>
       {narrow && <button type="button" className="sb-icon sb-trigger" aria-controls={open ? panelId : undefined}
-        aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => setExpanded(!expanded)}>
+        aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
@@ -248,7 +275,7 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
           <Glyph name="audio-waveform" /><h2>Sounds</h2>
           {folder && <button type="button" className="sb-icon" title="Add folder" aria-label="Add folder"
             onClick={() => void model.manage("choose")}><Glyph name="folder-plus" /></button>}
-          {narrow && <button type="button" className="sb-icon" title="Close" aria-label="Close browser" onClick={() => { model.stop(); close(); }}>
+          {narrow && <button type="button" className="sb-icon" title="Close" aria-label="Close browser" onClick={close}>
             <Glyph name="x" /></button>}
         </header>
         {folder ? <>
@@ -256,18 +283,16 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
             <div className="sb-search">
               <Glyph name="search" />
               <input aria-label="Search sounds" ref={search} value={model.text} placeholder="Search sounds"
-                maxLength={256} spellCheck={false} autoComplete="off" onChange={e => model.filter(e.target.value)}
+                spellCheck={false} autoComplete="off" onChange={e => model.filter(e.target.value)}
                 onKeyDown={e => {
-                  if (e.nativeEvent.isComposing || !model.count) return;
-                  if (e.key === "Enter" && !e.repeat && model.row(0)) {
-                    e.preventDefault();
-                    list.current?.focus({ preventScroll: true });
-                    void model.place(model.row(0));
-                  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    e.preventDefault();
-                    list.current?.focus({ preventScroll: true });
-                    model.move(e.key === "ArrowDown" ? 0 : model.count - 1);
-                  }
+                  if (e.nativeEvent.isComposing || e.keyCode === 229 || !model.count) return;
+                  if (e.key !== "Enter" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.repeat) return;
+                  list.current?.focus({ preventScroll: true });
+                  if (e.key === "ArrowUp") model.move(model.count - 1);
+                  else model.enter(true);
                 }} />
               {model.text && <button type="button" className="sb-icon" aria-label="Clear search" onClick={() => {
                 model.filter(""); search.current?.focus();
@@ -279,14 +304,15 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
                 onClick={() => model.filter(model.text, category)}>{category}</button>)}
             </div>
           </div>
-          {status && <div role="status" className="sb-status" data-busy={busy(folder)}>{status}</div>}
-          <div className="sb-count" role="status">
+          <Announcements folder={folder} model={model} />
+          {status && <div className="sb-status" data-busy={busy(folder)}>{status}</div>}
+          <div className="sb-count">
             {model.loading && !model.count ? "Searching…" :
               model.count.toLocaleString("en-US") + (model.hasMore ? "+" : "") +
               (model.count === 1 ? " sound" : " sounds")}
           </div>
           <div className="sb-body">
-            <Results key={model.generation} model={model} pitch={pitch} list={list} />
+            <Results model={model} pitch={pitch} list={list} />
             {showEmpty && <div className="sb-nothing">
               {model.filtered ? <>
                 <span>No sounds found</span>
@@ -294,7 +320,7 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
               </> : <span>{folder.status === "missing" ? "Waiting for drive" : "No audio files here"}</span>}
             </div>}
           </div>
-          {model.selected && <Preview key={model.selected.id} model={model} sound={model.selected} />}
+          {model.selected && <Preview model={model} sound={model.selected} />}
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
           <p>Browse your own sounds</p>
