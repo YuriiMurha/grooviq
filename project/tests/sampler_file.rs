@@ -384,3 +384,152 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
         }
     }
 }
+
+use grooviq_engine::{AudioProcessor, Controller, EngineConfig, engine};
+use grooviq_project::session::{Edit, Session};
+use std::{sync::Mutex, time::Instant};
+
+fn open_session(path: &Path) -> (Session, Arc<Mutex<Controller>>, AudioProcessor) {
+    let loaded = load(path).unwrap();
+    let decoded = decode_samples(&loaded);
+    let (controller, mut p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(controller));
+    let mut session = Session::new(c.clone());
+    session.open(path, loaded, decoded).unwrap();
+    p.process(&mut [0.; 128], 2);
+    (session, c, p)
+}
+
+fn broken_archive(path: &Path) {
+    let (mut project, files) = fixture();
+    project.patterns[0].notes.clear();
+    save(&project, &files, path).unwrap();
+    rewrite(path, |doc| {
+        doc["samplerEdits"]["1"]["version"] = json!(999);
+    });
+}
+
+#[test]
+fn damaged_recipe_does_not_block_note_edits_or_autosave() {
+    use grooviq_project::{
+        autosave::{AutosaveTick, autosave_tick},
+        recovery::RecoveryDir,
+        session::AUTOSAVE_PERIOD,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.grooviq");
+    broken_archive(&path);
+    let mut doc = manifest(&path);
+    let original = doc["samplerEdits"]["1"].take();
+    let (mut session, c, _p) = open_session(&path);
+    assert!(
+        c.lock().unwrap().state().channels[0]
+            .instrument
+            .sample()
+            .is_none()
+    );
+    let now = Instant::now();
+    session
+        .apply(
+            Edit::ToggleStep {
+                channel: 1,
+                step: 2,
+            },
+            now,
+        )
+        .unwrap();
+    session.apply(Edit::SetTempo { bpm: 121. }, now).unwrap();
+    assert!(session.checked_export_state().is_err());
+    let session = Mutex::new(session);
+    let root = dir.path().join("recovery");
+    let (recovery, _) = RecoveryDir::start(&root).unwrap();
+    let recovery = Mutex::new(Some(recovery));
+    assert!(matches!(
+        autosave_tick(&session, &recovery, now + AUTOSAVE_PERIOD),
+        AutosaveTick::Written(_)
+    ));
+    drop(recovery);
+    let (_recovery, found) = RecoveryDir::start(&root).unwrap();
+    let manual = dir.path().join("manual.grooviq");
+    session
+        .lock()
+        .unwrap()
+        .save(Some(&manual), dir.path())
+        .unwrap();
+    for file in [&manual, &found[0].file] {
+        assert_eq!(manifest(file)["samplerEdits"]["1"], original);
+        let loaded = load(file).unwrap();
+        assert_eq!(loaded.project.bpm, 121.);
+        assert_eq!(loaded.project.patterns[0].notes[0].tick, 480);
+        assert_eq!(loaded.samples[&1].bytes, super_original().bytes);
+        assert!(loaded.project.sampler_edits.quarantined(1));
+    }
+}
+
+fn super_original() -> SampleFile {
+    original()
+}
+
+#[test]
+fn remove_and_undo_restore_the_edited_sampler() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remove.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let before = c.lock().unwrap().state().channels[0].clone();
+    assert!(before.instrument.sampler_revision().is_some());
+    s.apply(Edit::RemoveChannel { channel: 1 }, Instant::now())
+        .unwrap();
+    assert!(s.project().channels.is_empty());
+    p.process(&mut [0.; 1024], 2);
+    let (g, r) = s.mixer_stamp();
+    s.step_project_history(g, r, true, Instant::now()).unwrap();
+    assert_eq!(c.lock().unwrap().state().channels[0], before);
+    assert_eq!(s.project().patterns[0].notes, project.patterns[0].notes);
+}
+
+#[test]
+fn same_bytes_relink_keeps_the_live_and_exported_bank_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let expected = s.checked_export_state().unwrap();
+    assert!(expected.channels[0].instrument.sampler_revision().is_some());
+    s.set_channel_sample(
+        1,
+        Path::new("relocated.wav"),
+        original(),
+        s.sample(1).unwrap(),
+        Instant::now(),
+    )
+    .unwrap();
+    assert_eq!(c.lock().unwrap().state().channels, expected.channels);
+    let exported = s.checked_export_state().unwrap();
+    assert_eq!(exported.channels, expected.channels);
+    let note = grooviq_engine::Command::ChannelNote {
+        channel: grooviq_engine::ChannelId(1),
+        key: 60,
+        on: true,
+        velocity: 1.,
+        id: grooviq_engine::NoteId(101),
+    };
+    c.lock().unwrap().send(note).unwrap();
+    let mut out = [0.; 512];
+    p.process(&mut out, 2);
+    let reference = grooviq_engine::render_offline_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        exported,
+        &[(0, note)],
+        256,
+        64,
+    );
+    assert!(reference.iter().any(|s| s.abs() > 0.01));
+    assert_eq!(&out[..], reference);
+}
