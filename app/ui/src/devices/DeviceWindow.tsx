@@ -46,7 +46,7 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
 
   if (!location) return null;
   const { view, place } = location;
-  const { scale } = view;
+  const { scale, frameHeight } = view;
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -92,9 +92,9 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
       style={
         {
           left: place.x,
-          top: place.y,
+          top: view.top + place.y,
           width: DESIGN_W * scale,
-          height: DESIGN_H * scale,
+          height: frameHeight * scale,
           zIndex: 30 + z,
           "--ink": `var(--ink-${color + 1})`,
         } as CSSProperties
@@ -104,11 +104,11 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
     >
       <div
         ref={box}
-        className="device-frame"
+        className={frameHeight < DESIGN_H ? "device-frame compact" : "device-frame"}
         role="dialog"
         aria-label={label}
         data-device-window=""
-        style={{ width: DESIGN_W, height: DESIGN_H, transform: scale === 1 ? undefined : `scale(${scale})` }}
+        style={{ width: DESIGN_W, height: frameHeight, transform: scale === 1 ? undefined : `scale(${scale})` }}
         onKeyDown={onKeyDown}
       >
         <div

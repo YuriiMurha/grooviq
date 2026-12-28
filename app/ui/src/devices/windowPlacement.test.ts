@@ -1,9 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { DESIGN_H, DESIGN_W, clampPlacement, containPlacement, fitScale, initialPlacement, openingPlacement, resizePlacements, type Placement } from "./windowPlacement";
+import { DESIGN_H, DESIGN_W, clampPlacement, containPlacement, deviceViewport, fitScale, initialPlacement, openingPlacement, resizePlacements, type Placement } from "./windowPlacement";
 
 const HINT_BAR_HEIGHT = 32;
 
 describe("device window placement", () => {
+  it.each([[1280, 800, 56], [900, 560, 56], [640, 400, 106]])(
+    "keeps the transport usable at %i × %i after opening, resizing and dragging a stack",
+    (width, height, toolbar) => {
+      const area = deviceViewport(width, height, toolbar, HINT_BAR_HEIGHT);
+      if (width >= 900) expect(area.scale).toBe(1);
+      const stack: Placement[] = [];
+      for (let i = 0; i < 4; i++) stack.push(openingPlacement(stack, area));
+      const resized = resizePlacements([{ x: 200, y: 120 }, { x: 300, y: 220 }], area);
+      for (const rect of [...stack, ...resized]) {
+        expect(area.top + rect.y).toBeGreaterThanOrEqual(toolbar);
+        expect(area.top + rect.y + area.frameHeight * area.scale).toBeLessThanOrEqual(height - HINT_BAR_HEIGHT);
+        expect(rect.x + DESIGN_W * area.scale).toBeLessThanOrEqual(width);
+      }
+      const dragged = clampPlacement({ x: 10, y: -100 }, area.w, area.h, area.scale);
+      expect(area.top + dragged.y).toBe(toolbar);
+    },
+  );
+
   it("never scales above the design size", () => {
     expect(fitScale(1920, 1080, HINT_BAR_HEIGHT)).toBe(1);
   });
@@ -49,7 +67,7 @@ describe("device window placement", () => {
       const placements = [0, 1, 2, 3].map((i) => initialPlacement(width, height, scale, i, HINT_BAR_HEIGHT));
       const stack: Placement[] = [];
       for (const placement of placements) {
-        const next = openingPlacement(stack, { w: width, h: height, scale, reserveBottom: HINT_BAR_HEIGHT });
+        const next = openingPlacement(stack, { w: width, h: height, scale, frameHeight: DESIGN_H, reserveBottom: HINT_BAR_HEIGHT });
         expect(next, `${width}×${height}`).toEqual(placement);
         stack.push(next);
       }
@@ -131,7 +149,7 @@ describe("resize containment", () => {
 
 describe("placement with an existing stack", () => {
   const view = (w: number, h: number) => ({
-    w, h, reserveBottom: HINT_BAR_HEIGHT, scale: fitScale(w, h, HINT_BAR_HEIGHT),
+    w, h, frameHeight: DESIGN_H, reserveBottom: HINT_BAR_HEIGHT, scale: fitScale(w, h, HINT_BAR_HEIGHT),
   });
 
   it.each([{ x: 224, y: 148 }, { x: 223, y: 147 }])(

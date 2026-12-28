@@ -27,7 +27,12 @@ export function DeviceWindows({ generation, channels, onError, onRelink }: Props
 
   useEffect(() => {
     window.addEventListener("resize", resizeDeviceWindows);
-    return () => window.removeEventListener("resize", resizeDeviceWindows);
+    const observer = new ResizeObserver(resizeDeviceWindows);
+    for (const bar of document.querySelectorAll(".toolbar, .hintbar")) observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", resizeDeviceWindows);
+    };
   }, []);
 
   return (

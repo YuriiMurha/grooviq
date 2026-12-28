@@ -179,6 +179,28 @@ test("dragging permits overlap and a resize cancels the captured drag", async ({
   }
 });
 
+test("the transport stays reachable above the editor after opening, dragging and resizing", async ({ app }) => {
+  const editor = await openEditor(app, "Bass synth");
+  const play = app.getByRole("button", { name: "Play", exact: true });
+  const stop = app.getByRole("button", { name: "Stop", exact: true });
+  const check = async () => {
+    await play.click({ trial: true });
+    await stop.click({ trial: true });
+    await expectAboveHintBar(app, editor);
+  };
+  await check();
+  const title = (await editor.locator(".device-title").boundingBox())!;
+  await app.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(title.x, 0);
+  await app.mouse.up();
+  await check();
+  for (const [width, height] of [[1280, 800], [640, 400], [900, 560]]) {
+    await app.setViewportSize({ width, height });
+    await check();
+  }
+});
+
 test("a_second_device_opens_fully_inside_the_compact_viewport", async ({ app }, info) => {
   await workspaceReady(app);
   await app.getByRole("button", { name: "Edit the Bass synth", exact: true }).click();
