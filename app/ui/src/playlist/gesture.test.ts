@@ -118,6 +118,8 @@ describe("one native batch per released playlist gesture", () => {
     const gesture = new PatternGesture({ ...input, kind: "place", originTick: 432, quantum: 960, clip });
     gesture.update(512, 0);
     expect(gesture.preview).toEqual(clip);
+    gesture.update(911, 0);
+    expect(gesture.preview).toEqual(clip);
     gesture.update(912, 0);
     expect(gesture.preview.content.lengthTicks).toBe(960);
     gesture.update(960, 0);
@@ -125,6 +127,15 @@ describe("one native batch per released playlist gesture", () => {
     gesture.update(432, 0);
     expect(gesture.preview).toEqual(clip);
     expect(gesture.take(current)).toMatchObject([{ startTick: 0, content: { lengthTicks: 15360 } }]);
+  });
+
+  it("keeps the full pattern when a half-snap drag still ends at its snapped start", () => {
+    const clip = { ...input.clip, id: null, startTick: 1920, content: { ...input.clip.content, offsetTick: 0, lengthTicks: 15360 } };
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: 1500, quantum: 960, clip });
+    gesture.update(1980, 0);
+    expect(gesture.preview).toEqual(clip);
+    gesture.update(2400, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(960);
   });
 
   it("caps a pencil drag at the song end even when the pointer leaves the grid", () => {
