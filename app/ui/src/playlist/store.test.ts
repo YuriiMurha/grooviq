@@ -63,7 +63,11 @@ describe("coherent native arrangement pages", () => {
   });
 });
 
-function rig() {
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+function rig(separateTasks = false) {
+  const deliver = <T,>(reply: Promise<T>) => separateTasks ? reply.then(async value => { await nextTask(); return value; }) : reply;
+  const publications: ProjectView[] = [];
   const queue = new ProjectCommandQueue();
   const effects: string[] = [];
   let projectOrigin = origin;
@@ -93,18 +97,18 @@ function rig() {
     blocked: () => blocked, seekBlocked: () => seekBlocked, beginTransition: beginProjectTransition,
     enqueueRead: command => readQueue(command), enqueueMutation: command => queue.enqueue(command, true),
     seek: (stamp, tick) => seekNative(stamp, tick),
-    readPage: () => read(), edit: (stamp, ops) => invoke(ops, stamp),
+    readPage: () => deliver(read()), edit: (stamp, ops) => deliver(invoke(ops, stamp)),
     selectPattern: (base, pattern) => select(base, pattern),
     importAudio: (stamp, input, ticket) => audioImport(stamp, input, ticket), relinkAudio: async () => { throw new Error("Unexpected relink"); },
     cancelAudio: (ticket: number) => cancelAudio(ticket),
-    readProject: async () => { effects.push("read-project"); return project(); },
-    publishProject: (_view, at) => { if (!current || at.generation !== projectOrigin.generation) return false; effects.push("publish-project"); return true; },
+    readProject: async () => { effects.push("read-project"); if (separateTasks) await nextTask(); return project(); },
+    publishProject: (view, at) => { if (!current || at.generation !== projectOrigin.generation) return false; publications.push(view); effects.push("publish-project"); return true; },
     changed: state => { effects.push("publish-controller"); views.push(state); },
   };
-  const adapter = { ...baseAdapter, readPatterns: bank };
+  const adapter = { ...baseAdapter, readPatterns: () => deliver(bank()) };
   const controller = new PlaylistController(adapter);
   cleanups.push(registerSettlement(() => queue.flush()), registerSettlement(controller.settle));
-  return { controller, effects, views, audioImport: (fn: typeof audioImport) => { audioImport = fn; }, readQueue: (fn: typeof readQueue) => { readQueue = fn; }, seekNative: (fn: typeof seekNative) => { seekNative = fn; }, current: (v: boolean) => { current = v; }, blocked: (v: boolean) => { blocked = v; },
+  return { controller, effects, views, publications, audioImport: (fn: typeof audioImport) => { audioImport = fn; }, readQueue: (fn: typeof readQueue) => { readQueue = fn; }, seekNative: (fn: typeof seekNative) => { seekNative = fn; }, current: (v: boolean) => { current = v; }, blocked: (v: boolean) => { blocked = v; },
     cancelAudio: (fn: typeof cancelAudio) => { cancelAudio = fn; },
     seekBlocked: (v: boolean) => { seekBlocked = v; },
     invoke: (fn: typeof invoke) => { invoke = fn; }, read: (fn: typeof read) => { read = fn; },
@@ -117,6 +121,70 @@ function rig() {
       controller.replaceMedia();
     } };
 }
+
+describe("automatic Playlist observation after separately delivered replies", () => {
+  async function publishedEdit() {
+    const r = rig(true);
+    await r.controller.reload();
+    r.effects.length = 0;
+    expect((await r.controller.mutate({ generation: 2, revision: 9 }, operations)).status).toBe("applied");
+    expect(r.publications).toHaveLength(1);
+    expect(r.controller.state.busy).toBe(false);
+    await nextTask();
+    return { ...r, view: r.publications[0], reads: () => r.effects.filter(e => e === "read-arrangement").length };
+  }
+
+  it("uses the complete read once, even when adoption is observed after busy clears", async () => {
+    const r = await publishedEdit();
+    await r.controller.projectViewChanged(r.view);
+    expect(r.reads()).toBe(1);
+    await r.controller.projectViewChanged(r.view);
+    expect(r.reads()).toBe(2);
+  });
+
+  it.each(["Undo", "Redo", "pattern edit"])("observes a fresh project view after %s", async kind => {
+    const r = await publishedEdit();
+    r.replaceSnapshot({ ...page(0, 1, [12]), revision: 11 });
+    const view = kind === "pattern edit" ? { ...r.view, patternRevision: 3 } :
+      { ...r.view, projectCanRedo: kind === "Undo", projectCanUndo: kind === "Redo" };
+    await r.controller.projectViewChanged(view);
+    expect(r.controller.state.snapshot?.revision).toBe(11);
+    expect(r.reads()).toBe(2);
+  });
+
+  it("forgets an unobserved adoption when an equal but different view arrives first", async () => {
+    const r = await publishedEdit();
+    await r.controller.projectViewChanged({ ...r.view });
+    expect(r.reads()).toBe(2);
+    await r.controller.projectViewChanged(r.view);
+    expect(r.reads()).toBe(3);
+  });
+
+  it("retires the publication across replacement even if the old view arrives late", async () => {
+    const r = await publishedEdit();
+    r.replaceProject({ ...page(0, 1, [14]), generation: 3, revision: 0 });
+    await r.controller.projectViewChanged(r.view);
+    expect(r.controller.state.snapshot).toMatchObject({ generation: 3, revision: 0, clips: [{ id: 14 }] });
+    expect(r.reads()).toBe(2);
+  });
+
+  it("always rereads to recover an unpublished native edit", async () => {
+    const r = await publishedEdit();
+    r.invoke(async () => ({ status: "applied", generation: 2, revision: 11, changed: true,
+      createdIds: [21], reload: false, message: null, request: null, warnings: [] }));
+    r.read(async () => { throw new Error("lost page"); });
+    const result = await r.controller.mutate({ generation: 2, revision: 10 }, operations);
+    expect(result.status).toBe("unpublished");
+    expect(r.controller.state.requiresRefresh).toBe(true);
+    const recovered = { ...page(0, 1, [15]), revision: 11 };
+    r.replaceSnapshot(recovered);
+    r.read(async () => recovered);
+    await r.controller.projectViewChanged(r.view);
+    expect(r.controller.state.requiresRefresh).toBe(false);
+    expect(r.controller.state.snapshot?.revision).toBe(11);
+    expect(r.publications).toHaveLength(2);
+  });
+});
 
 describe("playlist intent and native publication in the existing Session lane", () => {
   it("captures the actual clip source period rather than an unrelated selected pattern", async () => {
@@ -444,6 +512,23 @@ describe("playlist audio admission and publication", () => {
     request: 1, createdIds: [20, 21], changed: true, reload: false, message: null, warnings: [] };
   const cancelled: ArrangementReply = { ...applied, status: "refused", revision: 9, changed: false,
     createdIds: [], message: "Media preparation failed: Cancelled", reload: true };
+
+  it("reuses the canonical import observation only for its own adopted view", async () => {
+    const r = rig(true);
+    await r.controller.reload();
+    r.audioImport(async () => {
+      await nextTask();
+      r.replaceSnapshot({ ...page(0, 1, [21]), revision: 10 });
+      return applied;
+    });
+    expect((await r.controller.importAudio(page(), input)).status).toBe("applied");
+    await nextTask();
+    r.effects.length = 0;
+    await r.controller.projectViewChanged(r.publications[0]);
+    expect(r.effects).not.toContain("read-arrangement");
+    await r.controller.reload();
+    expect(r.effects).toContain("read-arrangement");
+  });
 
   it.each([true, false])("keeps the import pending until its own reply when ticket cancellation returns %s", async accepted => {
     const r = rig();

@@ -64,12 +64,9 @@ export function usePlaylist(session: SessionAdapter) {
   useEffect(() => onProjectReplaced(controller.replaceMedia), [controller]);
   useEffect(() => onProjectReplacing(controller.retire), [controller]);
   useEffect(() => onProjectReplaceFailed(() => { void controller.reload(); }), [controller]);
-  // Ordinary observations do not adopt ProjectView, so its identity change cannot create a
-  // read/adopt/read loop. An explicit unpublished-edit recovery may adopt once.
-  // Generation changes retire identity; ordinary view changes include global-history replies.
   // Observe outside the mutation lane; do not enqueue a read from inside Session.history.
   useEffect(() => {
-    if (session.view !== null) void controller.reload();
+    void controller.projectViewChanged(session.view);
   }, [controller, session.view]);
   return { state, reload: controller.reload, mutate: controller.mutate, seek: controller.seek, unsettled: controller.unsettled,
     automationContext: binding.automationContext,
