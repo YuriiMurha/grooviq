@@ -10,7 +10,7 @@
 .rack[data-density] > .rack-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 1;
   height: var(--rack-title);
   flex-basis: var(--rack-title);
   gap: 6px;
@@ -110,17 +110,6 @@
   padding-block: var(--rack-inset);
 }
 
-/* Chromium can occlude the whole WebGL layer behind the inline editor.
-   Keep the grid in front, with an opening for the editor and its hit targets. */
-.rack[data-density] .rack-grid {
-  position: relative;
-  z-index: 1;
-  clip-path: polygon(
-    0 0, 100% 0, 100% var(--notes-top), 0 var(--notes-top),
-    0 var(--notes-bottom), 100% var(--notes-bottom), 100% 100%, 0 100%
-  );
-}
-
 .rack[data-density] .rack-foot {
   height: var(--rack-footer);
   padding-block: 0;
@@ -153,6 +142,11 @@
   grid-template-columns: minmax(0, 1fr) calc(var(--rack-grid-width) + 56px);
   grid-template-rows: minmax(0, 1fr) auto;
   background: var(--panel);
+}
+
+/* Chromium 156 mirrors opaque overlaps on WebGL canvases, hiding visible steps. */
+@supports (-webkit-app-region: drag) {
+  .inline-notes.panel-roll { opacity: 0.999; }
 }
 
 .inline-instrument {

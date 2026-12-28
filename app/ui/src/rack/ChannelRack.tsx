@@ -279,11 +279,7 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
               />
             ))}
           </div>
-          <div className="rack-grid" ref={grid} style={{
-            margin: -EDGE, flex: 1,
-            "--notes-top": open ? `${open.top + EDGE}px` : undefined,
-            "--notes-bottom": open ? `${open.top + open.height + EDGE}px` : undefined,
-          } as CSSProperties}>
+          <div className="rack-grid" ref={grid} style={{ margin: -EDGE, flex: 1 }}>
             <StepGrid
               layout={layout}
               scroller={grid}

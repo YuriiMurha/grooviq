@@ -1,21 +1,21 @@
-name: Compact transport comparison
+name: Check all presented frames when opening and resizing Notes
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  compare:
+  frames:
     if: github.ref == 'refs/heads/diagnostic/1304-transport'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - stage: before
-            revision: 6b9f8029b174888c1b41b1a41047ced140e6d179
-          - stage: after
+          - stage: opacity
             revision: ${{ github.sha }}
+          - stage: cutout
+            revision: a19bbbb87599c973cc9c3edfc7706170bca2c8af
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --init --ipc=host
@@ -32,25 +32,137 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --no-fund --no-audit
-      - name: Check controls, focus and visible room
+      - name: Capture the first frame and every drag position
         env:
-          GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/transport-proof/report.json
           STAGE: ${{ matrix.stage }}
         run: |
-          mkdir -p transport-proof
-          if [ "$STAGE" = before ]; then
-            npm run e2e -- inline-toolbar.e2e.ts --project=webkit --project=chromium --workers=1 --grep 'all transport controls'
-          else
-            npm run e2e -- inline-toolbar.e2e.ts --project=webkit --project=chromium --workers=1
-          fi
+          export PROOF="$PWD/frame-proof"
+          mkdir -p "$PROOF"
+          cat > e2e/zz-presented.e2e.ts <<'END'
+          import {test, expect, project, soundsFor, presetValues} from "./fixture";
+          const names=["Kick","Snare","Closed hat","Open hat","Clap","Percussion","Bass"];
+          const beat=project(names,{1:[0,6,8,11],2:[4,12],3:[0,2,4,6,8,10,12,14],4:[2,10],5:[12],6:[3,7,10,15]},{
+            name:"After Hours",nextId:120,bpm:116,playMode:"pattern",
+            arrangement:{tracks:["Drums","Bass","Breaks"].map((name,i)=>({id:40+i,name,mute:false,color:i})),audioAssets:[],loopRegion:null,
+              clips:[0,1,2,3,5,6].map((n,i)=>({id:50+i,track:40+(n>3?1:0),name:n>3?"Bass":"Main beat",muted:false,startTick:(n%4)*3840,content:{type:"pattern",pattern:0,offsetTick:0,lengthTicks:3840}}))}
+          });
+          beat.pattern.name="Main beat";
+          Object.assign(beat.channels[6],{kind:"synth",sample:null,preset:"Sub Bass",synth:presetValues("Sub Bass")});
+          beat.pattern.notes.push({channel:7,tick:0,length:800,velocity:0.65,key:48},{channel:7,tick:1440,length:360,velocity:0.72,key:44});
+          test.use({seed:{project:beat,files:soundsFor(names),audioLog:[]},reducedMotion:"reduce"});
+
+          import {mkdirSync, writeFileSync} from "node:fs";
+          import {settled, nextFrame} from "./rollHelpers";
+
+          const stage=process.env.STAGE!;
+          const dest=process.env.PROOF!;
+          mkdirSync(dest,{recursive:true});
+          const shot=async(app:any, name:string)=>{await nextFrame(app);await nextFrame(app);await app.screenshot({path:dest+"/"+name+".png",scale:"css"})};
+          const box=(el:any)=>el.evaluate((node:HTMLElement)=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height]});
+
+          for(const [width,height,place] of [[1280,800,0],[1280,800,3],[1280,800,6],[900,560,6]]){
+           const clone=structuredClone(beat);
+           const [bass]=clone.channels.splice(6,1);
+           clone.channels.splice(place,0,bass);
+           test.describe("Row "+place+" at "+width,()=>{
+            test.use({seed:{project:clone,files:soundsFor(names),audioLog:[]}});
+            test("all frames through opening and drag", async({app})=>{
+             const base=stage+"-"+width+"-"+place;
+             await app.setViewportSize({width,height});
+
+             await app.evaluate(()=>document.fonts.ready.then(()=>true));
+             await app.getByRole("button",{name:/^Bass Sub Bass/}).focus();
+             await nextFrame(app);
+             const times:any[]=[];
+             const stamp=async(label:string)=>times.push([label,await app.evaluate(()=>performance.timeOrigin+performance.now())]);
+             const session=await app.context().newCDPSession(app);
+             const frames:{stamp:number; data:string}[]=[];
+             session.on("Page.screencastFrame",({sessionId,data,metadata})=>{
+              void session.send("Page.screencastFrameAck",{sessionId}).catch(()=>undefined);
+              if(frames.length<70)frames.push({stamp:metadata.timestamp!*1000,data});
+             });
+             await session.send('Page.startScreencast',{format:"png", everyNthFrame:1, maxWidth:width,maxHeight:height});
+             await nextFrame(app);
+             await stamp("F7");
+             await app.keyboard.press("F7");
+             await expect(app.getByLabel("Piano roll notes",{exact:true})).toBeVisible();
+             await settled(app);
+             const editor=app.locator(".inline-notes");
+             const info=await editor.evaluate(el=>({opacity:getComputedStyle(el).opacity,agent:navigator.userAgent}));
+             const sizes=[await box(editor)];
+             await stamp("ready");
+             const grip=app.getByRole("separator",{name:"Notes height"});
+             await expect(grip).toBeVisible();
+             const [x,y,w,h]=await box(grip);
+             await app.mouse.move(x+w/2,y+h/2);await app.mouse.down();
+             await stamp("drag");
+             for(const dy of (width===900?[-2,1,-1]:[8,26,52,68,31,0,-12,28])){
+               await app.mouse.move(x+w/2,y+h/2+dy);
+               await nextFrame(app);sizes.push(await box(editor));
+             }
+             await app.mouse.up();
+             await stamp("release");
+             await shot(app,base+"-final");
+             await session.send("Page.stopScreencast");await session.detach();
+             const timestamps=frames.map((f,i)=>{
+              writeFileSync(dest+"/"+base+"-f"+i+".png",Buffer.from(f.data,"base64"));
+              return f.stamp;
+             });
+             const checks=await app.evaluate(()=>[".roll-canvas",".roll-lane-canvas",".editor-resize"].map(selector=>{
+               const node=document.querySelector(selector)!;const r=node.getBoundingClientRect();
+               return node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+             }));
+             writeFileSync(dest+"/"+base+".json",JSON.stringify({info,times,timestamps,sizes,checks}));
+             expect(frames.length).toBeGreaterThan(2);
+             expect(new Set(sizes.map(r=>r[3])).size).toBeGreaterThan(1);
+             expect(checks).toEqual([true,true,true]);
+            });
+           });
+          }
+          END
+          npm run e2e -- zz-presented.e2e.ts --project=chromium --workers=1 --output=frame-result
+      - name: Verify the visible controls and browser scope
+        if: always()
+        env:
+          STAGE: ${{ matrix.stage }}
+          GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/checks/report.json
+        run: |
+          mkdir -p checks
+          cat > e2e/zz-support.e2e.ts <<'END'
+          import {test, expect, project, soundsFor, presetValues} from "./fixture";
+          const names=["Kick","Snare","Closed hat","Open hat","Clap","Percussion","Bass"];
+          const beat=project(names,{1:[0,6,8,11],2:[4,12],3:[0,2,4,6,8,10,12,14],4:[2,10],5:[12],6:[3,7,10,15]},{
+            name:"After Hours",nextId:120,bpm:116,playMode:"pattern",
+            arrangement:{tracks:["Drums","Bass","Breaks"].map((name,i)=>({id:40+i,name,mute:false,color:i})),audioAssets:[],loopRegion:null,
+              clips:[0,1,2,3,5,6].map((n,i)=>({id:50+i,track:40+(n>3?1:0),name:n>3?"Bass":"Main beat",muted:false,startTick:(n%4)*3840,content:{type:"pattern",pattern:0,offsetTick:0,lengthTicks:3840}}))}
+          });
+          beat.pattern.name="Main beat";
+          Object.assign(beat.channels[6],{kind:"synth",sample:null,preset:"Sub Bass",synth:presetValues("Sub Bass")});
+          beat.pattern.notes.push({channel:7,tick:0,length:800,velocity:0.65,key:48},{channel:7,tick:1440,length:360,velocity:0.72,key:44});
+          test.use({seed:{project:beat,files:soundsFor(names),audioLog:[]},reducedMotion:"reduce"});
+
+          import {mkdirSync, writeFileSync} from "node:fs";
+          import {settled, nextFrame} from "./rollHelpers";
+
+          test("the browser-specific compositor rule reaches only Chromium",async({app,browserName})=>{
+           await app.getByRole("button",{name:/^Bass Sub Bass/}).press("F7");
+           await settled(app);
+           const support=await app.locator(".inline-notes").evaluate(el=>({opacity:getComputedStyle(el).opacity,agent:navigator.userAgent,
+            css:CSS.supports("-webkit-app-region","drag"),nativeSignal:"userAgentData" in navigator}));
+           console.log("LAYER_SUPPORT",browserName,support);
+           expect(support.opacity).toBe(process.env.STAGE==="opacity"&&browserName==="chromium"?"0.999":"1");
+          });
+          END
+          npm run e2e -- inline-toolbar.e2e.ts zz-support.e2e.ts --project=chromium --project=webkit --workers=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transport-${{ matrix.stage }}
+          name: frame-${{ matrix.stage }}
           path: |
-            app/ui/transport-proof/report.json
+            app/ui/frame-proof/
+            app/ui/frame-result/**/error-context.md
+            app/ui/checks/report.json
             app/ui/e2e-results/**/error-context.md
-            app/ui/e2e-results/**/trace.zip
             app/ui/e2e-results/**/transport-*.png
           retention-days: 7
           if-no-files-found: warn
