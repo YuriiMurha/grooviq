@@ -14,7 +14,7 @@ fn defaults(id: &str) -> Vec<f32> {
 #[test]
 fn registry_matches_the_project_effect_list() {
     assert_eq!(
-        EFFECTS,
+        EFFECTS.as_slice(),
         [
             "algorithmic_reverb",
             "bitcrusher",
@@ -25,6 +25,7 @@ fn registry_matches_the_project_effect_list() {
             "drum_shaper",
             "eq",
             "fattener",
+            "half_time",
             "limiter",
             "lofi_colour",
             "ott",
@@ -81,11 +82,50 @@ fn stepped_controls_match_switches_and_rounded_values() {
                 0, 1, 5, 6, 7, 11, 12, 13, 17, 18, 19, 23, 24, 25, 29, 30, 31, 35, 36, 37, 41, 42,
                 43, 47,
             ],
+            "half_time" => &[0, 1],
             "saturation" => &[0],
             "utility" => &[4],
             _ => &[],
         };
         assert_eq!(stepped, expected, "{id}");
+    }
+}
+
+#[test]
+fn half_time_registry_exposes_the_approved_contract() {
+    use grooviq_dsp::half_time;
+
+    let id = "half_time";
+    assert_eq!(
+        param_ids(id),
+        Some(&["speed", "window", "smoothing", "mix", "output_db", "bpm"][..])
+    );
+    assert_eq!(param_spec(id), Some(&half_time::SPEC[..]));
+    assert_eq!(presets(id), ["Pocket Shift", "Low Orbit"]);
+    let init = [0.0, 2.0, 25.0, 1.0, 0.0, 120.0];
+    assert_eq!(defaults(id), init);
+    for (name, values) in [
+        ("Init", init),
+        ("Default", init),
+        ("Pocket Shift", [0.0, 1.0, 20.0, 0.7, 0.0, 120.0]),
+        ("Low Orbit", [1.0, 3.0, 45.0, 1.0, -2.0, 120.0]),
+    ] {
+        let expected = (0_u32..).zip(values).collect::<Vec<_>>();
+        assert_eq!(preset(id, name), Some(expected), "{name}");
+    }
+    assert_eq!(sample_rate_range(id), Some(half_time::SAMPLE_RATE_RANGE));
+    for rate in [
+        half_time::SAMPLE_RATE_RANGE.0,
+        48_000.0,
+        half_time::SAMPLE_RATE_RANGE.1,
+    ] {
+        assert_eq!(max_latency_frames(id, rate), Some(0));
+        assert_eq!(
+            create_insert(id, rate, 0, &defaults(id))
+                .unwrap()
+                .latency_frames(),
+            0
+        );
     }
 }
 
@@ -362,7 +402,9 @@ fn native_sample_rate_ranges_match_the_registry_contract() {
     for id in EFFECTS {
         let expected = match id {
             "algorithmic_reverb" | "bitcrusher" | "character_delay" | "drum_shaper"
-            | "fattener" | "lofi_colour" | "saturation" | "shimmer_reverb" => (22_050.0, 192_000.0),
+            | "fattener" | "half_time" | "lofi_colour" | "saturation" | "shimmer_reverb" => {
+                (22_050.0, 192_000.0)
+            }
             "comp" | "delay" | "drive" | "eq" | "limiter" | "ott" | "reverb" | "utility" => {
                 (8_000.0, 384_000.0)
             }

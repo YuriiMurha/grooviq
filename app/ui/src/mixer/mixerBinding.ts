@@ -36,6 +36,7 @@ const ROUTE_CACHE_ROWS = 32;
 const EFFECT_LABELS = new Map([
   ["eq", "EQ"],
   ["comp", "Compressor"],
+  ["half_time", "Half-time"],
   ["ott", "Multiband Compressor"],
   ["lofi_colour", "Lo-fi Colour"],
 ]);

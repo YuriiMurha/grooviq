@@ -2,8 +2,8 @@ use std::ops::RangeInclusive;
 
 use crate::{
     EFFECTS, InsertError, algorithmic_reverb, bitcrusher, character_delay, comp, delay, drive,
-    drum_shaper, eq, fattener, limiter, lofi_colour, ott, reverb, saturation, shimmer_reverb,
-    utility,
+    drum_shaper, eq, fattener, half_time, limiter, lofi_colour, ott, reverb, saturation,
+    shimmer_reverb, utility,
 };
 
 /// Accumulates the constructor's requested payload, including temporary allocations.
@@ -57,6 +57,10 @@ fn table(id: &str) -> Result<(RangeInclusive<f32>, MemoryBound), InsertError> {
         }),
         "eq" => (EXTENDED_RATE, |_| eq::memory_payload()),
         "fattener" => (STANDARD_RATE, |_| Payload::boxed::<fattener::Fattener>()),
+        "half_time" => (
+            half_time::SAMPLE_RATE_RANGE.0..=half_time::SAMPLE_RATE_RANGE.1,
+            half_time::memory_payload,
+        ),
         "limiter" => (EXTENDED_RATE, limiter::memory_payload),
         "lofi_colour" => (STANDARD_RATE, lofi_colour::memory_payload),
         "ott" => (EXTENDED_RATE, |_| Payload::boxed::<ott::Ott>()),
