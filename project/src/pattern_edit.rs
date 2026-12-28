@@ -7,12 +7,38 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PatternEdit {
     Settle,
-    Create { name: String },
-    Duplicate { pattern: u32 },
-    Rename { pattern: u32, name: String },
-    Select { pattern: u32 },
-    Delete { pattern: u32 },
-    MakeUnique { clip: u32 },
+    Create {
+        name: String,
+    },
+    Duplicate {
+        pattern: u32,
+    },
+    Rename {
+        pattern: u32,
+        name: String,
+    },
+    Select {
+        pattern: u32,
+    },
+    Delete {
+        pattern: u32,
+    },
+    DeleteWithClips {
+        pattern: u32,
+        #[serde(rename = "clipCount")]
+        #[cfg_attr(feature = "ipc-contract", ts(rename = "clipCount"))]
+        clip_count: u32,
+        /// JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
+        #[cfg_attr(
+            feature = "ipc-contract",
+            ts(type = "number", rename = "arrangementRevision")
+        )]
+        #[serde(rename = "arrangementRevision")]
+        arrangement_revision: u64,
+    },
+    MakeUnique {
+        clip: u32,
+    },
 }
 
 /// Pure candidate mutation; callers must discard the candidate on error.
@@ -22,6 +48,10 @@ pub fn apply(project: &mut Project, edit: PatternEdit) -> Result<u32, PatternErr
             .iter()
             .position(|p| p.id == id)
             .ok_or(PatternError::UnknownPattern(id))
+    };
+    let confirmed = match &edit {
+        PatternEdit::DeleteWithClips { clip_count, .. } => Some(*clip_count),
+        _ => None,
     };
     match edit {
         PatternEdit::Settle => Ok(project.current_pattern),
@@ -48,15 +78,23 @@ pub fn apply(project: &mut Project, edit: PatternEdit) -> Result<u32, PatternErr
             project.current_pattern = pattern;
             Ok(pattern)
         }
-        PatternEdit::Delete { pattern } => {
+        PatternEdit::Delete { pattern } | PatternEdit::DeleteWithClips { pattern, .. } => {
             let index = find(project, pattern)?;
             if project.patterns.len() == 1 {
                 return Err(PatternError::LastPattern);
             }
-            if project.arrangement.clips.iter().any(
-                |c| matches!(c.content, ClipContent::Pattern { pattern: id, .. } if id == pattern),
-            ) {
-                return Err(PatternError::ReferencedPattern);
+            let uses_pattern = |c: &crate::Clip| matches!(c.content, ClipContent::Pattern { pattern: id, .. } if id == pattern);
+            let count = project
+                .arrangement
+                .clips
+                .iter()
+                .filter(|c| uses_pattern(c))
+                .count() as u32;
+            if confirmed.unwrap_or(0) != count {
+                return Err(PatternError::ReferencedPattern(count));
+            }
+            if count > 0 {
+                project.arrangement.clips.retain(|c| !uses_pattern(c));
             }
             project.patterns.remove(index);
             if project.current_pattern == pattern {
@@ -112,7 +150,7 @@ pub enum PatternError {
     UnknownClip,
     NotPatternClip,
     LastPattern,
-    ReferencedPattern,
+    ReferencedPattern(u32),
     IdExhausted,
 }
 impl PatternError {
@@ -122,7 +160,7 @@ impl PatternError {
             Self::UnknownClip => RefusalReason::UnknownClip,
             Self::NotPatternClip => RefusalReason::NotPatternClip,
             Self::LastPattern => RefusalReason::LastPattern,
-            Self::ReferencedPattern => RefusalReason::ReferencedPattern,
+            Self::ReferencedPattern(_) => RefusalReason::ReferencedPattern,
             Self::IdExhausted => RefusalReason::IdExhausted,
         }
     }
@@ -136,7 +174,7 @@ impl std::fmt::Display for PatternError {
             Self::UnknownClip => write!(f, "Clip no longer exists."),
             Self::NotPatternClip => write!(f, "Choose a pattern clip."),
             Self::LastPattern => write!(f, "Keep at least one pattern."),
-            Self::ReferencedPattern => write!(
+            Self::ReferencedPattern(_) => write!(
                 f,
                 "Remove this pattern's playlist clips before deleting it."
             ),

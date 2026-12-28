@@ -389,7 +389,7 @@ fn pattern_make_unique_preserves_trim_undo_and_redo() {
 }
 
 #[test]
-fn pattern_delete_preserves_pending_trim_redo() {
+fn pattern_delete_branches_over_pending_trim_redo() {
     let (mut s, _, _, id) = rig(8, 0.2, 0.7);
     let pattern = create_spare_pattern(&mut s);
     reset_trim(&mut s, id);
@@ -399,12 +399,13 @@ fn pattern_delete_preserves_pending_trim_redo() {
     assert!(s.project().patterns.iter().all(|p| p.id != pattern));
     assert_trim_region(&s, [0.2, 0.7]);
 
-    redo_trim(&mut s, id);
+    assert!(!s.view().project_can_redo);
+    assert_trim_region(&s, [0.2, 0.7]);
     assert!(s.project().patterns.iter().all(|p| p.id != pattern));
 }
 
 #[test]
-fn pattern_make_unique_preserves_pending_trim_redo() {
+fn pattern_make_unique_branches_over_pending_trim_redo() {
     let (mut s, _, _, id) = rig(8, 0.2, 0.7);
     let pattern = s.project().current_pattern;
     let clip = create_pattern_clip(&mut s, pattern);
@@ -421,9 +422,21 @@ fn pattern_make_unique_preserves_pending_trim_redo() {
     assert!(s.project().patterns.iter().any(|p| p.id == copy));
     assert_trim_region(&s, [0.2, 0.7]);
 
-    redo_trim(&mut s, id);
+    assert!(!s.view().project_can_redo);
+    assert_trim_region(&s, [0.2, 0.7]);
     assert_eq!(s.project().arrangement.clips[0], copied_clip);
     assert!(s.project().patterns.iter().any(|p| p.id == copy));
+}
+
+#[test]
+fn pattern_selection_keeps_pending_trim_redo() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    let pattern = create_spare_pattern(&mut s);
+    reset_trim(&mut s, id);
+    undo_trim(&mut s, id);
+    apply_pattern_edit(&mut s, PatternEdit::Select { pattern });
+    redo_trim(&mut s, id);
+    assert_eq!(s.project().current_pattern, pattern);
 }
 
 #[test]
@@ -585,4 +598,43 @@ fn dedicated_inverse_and_global_note_history_share_order_without_clobbering_note
         grooviq_project::arrangement_edit::HistoryEffect::SamplerTrim { .. }
     ));
     assert_eq!(s.project().channels[0].sampler["start"], 0.0);
+}
+
+#[test]
+fn shared_undo_restores_the_reset_after_an_intervening_marker_edit_without_reviving_old_tokens() {
+    let (mut s, _, _, id) = rig(8, 0.2, 0.7);
+    reset_trim(&mut s, id);
+    let stale = s.sampler_trim_view(id).unwrap();
+    s.apply(
+        Edit::SetInstrumentParam {
+            channel: id,
+            param: "start".into(),
+            value: 0.3,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(s.sampler_trim_view(id).unwrap().undo.is_none());
+    for (undo, expected) in [
+        (true, [0.0, 1.0]),
+        (true, [0.2, 0.7]),
+        (false, [0.0, 1.0]),
+        (false, [0.3, 1.0]),
+    ] {
+        let v = s.arrangement_version();
+        let head = s.history_head(undo).unwrap();
+        assert_eq!(head.channel, Some(id));
+        s.step_history_head(v.generation, undo, &head.token, Instant::now())
+            .unwrap();
+        assert_trim_region(&s, expected);
+        assert!(
+            s.sampler_trim_undo(
+                id,
+                &stale.stamp,
+                stale.undo.as_deref().unwrap(),
+                Instant::now()
+            )
+            .is_err()
+        );
+    }
 }
