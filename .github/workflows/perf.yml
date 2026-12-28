@@ -35,6 +35,13 @@ jobs:
           import subprocess as sp
           p=Path("project/src/sampler_edit/timing.rs")
           original=p.read_text()
+          try:
+              backwards=original.replace("for (i, &target) in (1..).zip(&targets) {", "for (i, &target) in (1..targets.len()+1).zip(&targets).rev() {").replace("for (&target, &(_, i)) in &winners {","for (&target, &(_, i)) in winners.iter().rev() {")
+              assert backwards.count(".rev()") == original.count(".rev()") + 2
+              p.write_text(backwards)
+              sp.run(["cargo","test","--locked","-p","grooviq-project","--test","sampler_timing"],check=True)
+          finally:
+              p.write_text(original)
           for old,new,test in [
               ("*best = (*best).min(candidate);","*best = *best;", "the_nearest_flag_wins_a_shared_target_in_either_direction"),
               ("return Err(TimingError::Stretch { interval });","return Err(TimingError::Stretch { interval: 0 });","failures_identify_the_affected_interval_and_preserve_the_last_map"),

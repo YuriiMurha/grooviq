@@ -104,8 +104,9 @@ pub fn resolve_timing<S>(
             .iter()
             .map(|&f| nearest(f, units, SCALE * u128::from(rate)))
             .collect();
-        // A tick collision also produces a frame collision. Report its
-        // interval together with the other boundary errors in resolve().
+        if let Some(interval) = ticks.windows(2).position(|p| p[0] >= p[1]) {
+            return Err(TimingError::Collision { interval });
+        }
         Some(ticks)
     } else {
         None
