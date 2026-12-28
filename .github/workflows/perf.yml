@@ -1,113 +1,51 @@
-name: Check automatic mixer strips offline
+name: Check retiring strip routing invariants on Linux
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  strips:
-    if: github.ref == 'refs/heads/diagnostic/1306-r2-integration'
+  checks:
+    if: github.ref == 'refs/heads/diagnostic/1306-retirement'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 18
     env:
       CARGO_BUILD_JOBS: "2"
       GROOVIQ_AUDIO: "null"
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Confirm the public base and three patches
-        run: |
-          git log --oneline -5
-          git merge-base --is-ancestor c57d7ef9b21289fb29ff1307fab56de4a44c11b1 HEAD
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev valgrind
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: instructions
-          save-if: 'false'
-      - name: Formatting and native test build
+      - name: Check the real callback and project tests
         run: |
-          cargo fmt -p grooviq-engine -p grooviq-project -p grooviq-golden --check
-          rustfmt --edition 2024 --check app/src-tauri/src/mixer_cmds.rs
-          cargo test --locked -p grooviq-project --features ipc-contract --test mixer_session --no-run
-      - name: Routing, saved projects and history
-        if: success() || failure()
-        run: |
-          cargo test --locked -p grooviq-project --features ipc-contract --no-fail-fast --lib --test mixer --test mixer_session --test session --test undo --test file --test arrangement_file --test automation_source_compat -- --test-threads=2
-      - name: Mixer command tests outside the Tauri shell
-        if: success() || failure()
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          cmd = Path('app/src-tauri/src/mixer_cmds.rs').read_text()
-          cmd = cmd.replace('use crate::{Audio, lock};', '').replace('use tauri::State;', '')
-          cmd = cmd[:cmd.index('#[tauri::command]')] + cmd[cmd.index('#[cfg(test)]\nmod tests'):]
-          with Path('project/tests/diagnostic_strip_commands.rs').open('x') as out:
-              out.write(cmd)
-          PY
-          cargo test --locked -p grooviq-project --features ipc-contract --test diagnostic_strip_commands
-      - name: Mixer audio, routing, fades, meter and callback allocations
-        if: success() || failure()
-        run: |
-          cargo test --locked -p grooviq-engine --no-fail-fast --test mixer_live --test no_alloc --test mixer_meter --test mixer_faders --test mixer_controls -- --test-threads=1
-      - name: Existing goldens and the new strip comparison
-        if: success() || failure()
-        run: cargo test --locked -p grooviq-golden --test golden --test mixer_runtime
-      - name: Targeted Clippy including the Linux-only benchmark
-        if: success() || failure()
-        run: |
-          cargo clippy --locked -p grooviq-engine --test no_alloc --test mixer_live -- -D warnings
-          cargo clippy --locked -p grooviq-project --features ipc-contract --test mixer_session --test mixer --test session -- -D warnings
-          cargo clippy --locked -p grooviq-golden --test golden --bench instructions -- -D warnings
-          git diff --exit-code
-  contract:
-    if: github.ref == 'refs/heads/diagnostic/1306-r2-integration'
-    runs-on: ubuntu-latest
-    timeout-minutes: 32
-    env:
-      CARGO_BUILD_JOBS: "2"
-      GROOVIQ_AUDIO: "null"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: instructions
-          save-if: 'false'
-      - name: Build the web assets and regenerate the Rust IPC contract
+          cargo test --locked -p grooviq-engine --test no_alloc mixer_live:: -- --test-threads=1
+          cargo test --locked -p grooviq-project --features ipc-contract --test mixer_session -- strip
+      - name: Remove one guard per case in disposable runner checkout
         shell: bash
         run: |
           set -euo pipefail
-          make ui-install
-          (cd app/ui && node node_modules/vite/bin/vite.js build)
-          make ipc-contract-update
-          make ipc-contract-check
-          git diff -- app/ui/src/api/generated/contract.ts
-          echo "GENERATED_CONTRACT=$(base64 -w0 app/ui/src/api/generated/contract.ts)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: channel-strip-contract
-          path: app/ui/src/api/generated/contract.ts
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check mixer colour projection, typecheck and lint
-        working-directory: app/ui
-        run: |
-          npm run typecheck
-          node node_modules/eslint/bin/eslint.js src/api/mixer.ts src/mixer/mixerBinding.ts src/mixer/mixerBinding.test.ts src/rack/ChannelRack.tsx e2e/mockTauri.ts e2e/channel-strips.e2e.ts
-          node node_modules/vitest/vitest.mjs run src/mixer/mixerBinding.test.ts src/api/mixer.test.ts src/rack/ChannelRack.test.tsx --maxWorkers=1
-      - name: Prove additions and copies in both browsers
-        working-directory: app/ui
-        run: |
-          npx --no-install playwright install --with-deps chromium webkit
-          npm run e2e -- channel-strips.e2e.ts duplicate-channel.e2e.ts --project=chromium --project=webkit --workers=1
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess as sp
+          cases = [
+              ('engine/src/graph.rs','(!c.leaving()).then(|| c.id())','Some(c.id())','a_departing_instance_uses_its_old_tap_even_if_live_ids_now_match_strip_order'),
+              ('engine/src/controller.rs','if channel_strips {\n            let retiring:', 'if false {\n            let retiring:', 'removing_a_duplicate_then_its_owner_hands_both_fades_to_master'),
+              ('project/src/session/channel_history.rs','if candidate.mixer.next_track_id != self.project.mixer.next_track_id =>','if false =>','engine_strip_budget_falls_back_without_spending_an_id_or_a_history_step'),
+              ('project/src/session/channel_history.rs','if strip.is_some() && crate::mixer_compile::compile_mix(&candidate).is_err()', 'if false', 'expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existing_track'),
+              ('project/src/mixer.rs','&& !t.solo\n            && !self.sources', '&& !self.sources', 'auto_strip_keeps_solo_and_every_incoming_or_outgoing_connection'),
+          ]
+          for file,old,new,name in cases:
+              p=Path(file)
+              source=p.read_text()
+              assert source.count(old)==1,old
+              try:
+                  p.write_text(source.replace(old,new))
+                  mode=['-p','grooviq-engine','--test','no_alloc'] if file.startswith('engine/') else ['-p','grooviq-project','--features','ipc-contract','--test','mixer_session']
+                  r=sp.run(['cargo','test','--locked']+mode+[name],text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+                  assert r.returncode != 0 and name+' ... FAILED' in r.stdout, r.stdout
+                  print('CAUGHT',name,flush=True)
+              finally:
+                  p.write_text(source)
+          PY
+          git diff --exit-code
