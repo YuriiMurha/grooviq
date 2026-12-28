@@ -52,7 +52,7 @@ function diagonal(view: DeviceViewport, step: number): Placement {
   }, view);
 }
 
-function* cascadePlacements(view: DeviceViewport): Generator<Placement, void> {
+function* cascadePlacements(view: DeviceViewport, belowRow = 0): Generator<Placement, void> {
   const { w, h, scale, reserveBottom } = view;
   const freeX = w - DESIGN_W * scale;
   const freeY = h - reserveBottom - view.frameHeight * scale;
@@ -74,9 +74,12 @@ function* cascadePlacements(view: DeviceViewport): Generator<Placement, void> {
   const used = new Set<number>();
   for (let step = 0; step <= lastStep; step++) {
     const place = diagonal(view, step);
-    if (reserveClearance && step > 0 && step <= lastProtectedStep) {
-      if (verticalSlack >= lastProtectedStep * MARGIN_Y) {
+    place.y = Math.min(maxY, Math.max(place.y, belowRow));
+    if (reserveClearance && step <= lastProtectedStep) {
+      if (maxY - Math.max(centerY, belowRow) >= lastProtectedStep * MARGIN_Y) {
         place.y = Math.min(place.y, maxY - (lastProtectedStep - step) * MARGIN_Y);
+      } else if (step === 0) {
+        place.y = Math.min(place.y, maxY - MARGIN_Y);
       } else {
         // With less height, put the next bars at the right and left edges, then between them.
         place.y = maxY;
@@ -141,18 +144,26 @@ function allReachable(places: readonly Placement[], view: DeviceViewport) {
 }
 
 /** Opens above the current stack, preserving each title bar that can already be grabbed. */
-export function openingPlacement(stack: readonly Placement[], view: DeviceViewport): Placement {
+export function openingPlacement(stack: readonly Placement[], view: DeviceViewport, rowBottom?: number): Placement {
+  // Keep the original stagger when the only spare height is the two gutters.
+  const spareHeight = view.h - view.reserveBottom - DESIGN_H * view.scale;
+  // Keep the stagger going down even if the next opener is higher up the rack.
+  const belowRow = rowBottom !== undefined && spareHeight > 2 * MARGIN_Y
+    ? Math.max(Math.ceil(rowBottom), ...stack.map(({ y }) => y)) + MARGIN_Y : 0;
   const reachable = reachableBars(stack, view);
   let earlier: Placement | undefined;
   let unused: Placement | undefined;
   let index = 0;
-  for (const candidate of cascadePlacements(view)) {
+  for (const candidate of cascadePlacements(view, belowRow)) {
     const slot = index++;
     if (stack.some((place) => samePlace(place, candidate))) continue;
     unused ??= candidate;
     const after = reachableBars([...stack, candidate], view);
     if (after[stack.length] && reachable.every((wasReachable, i) => !wasReachable || after[i])) {
-      if (slot >= stack.length) return candidate;
+      // Rows can put two openings directly under each other after a close.
+      // Prefer a free column so raising the survivor still leaves a side grip.
+      const sharedColumn = belowRow > 0 && stack.some((p) => Math.abs(p.x - candidate.x) < MARGIN_X);
+      if (slot >= stack.length && !sharedColumn) return candidate;
       earlier ??= candidate;
     }
   }

@@ -50,7 +50,9 @@ export function openDevice(channel: number, opener: HTMLElement | null) {
 
   const stack = stackedLocations();
   const view = stack[0]?.view ?? readViewport();
-  locations.set(channel, { view, place: openingPlacement(stack.map(({ place }) => place), view) });
+  const row = opener?.closest(".channel-row")?.getBoundingClientRect();
+  const rowBottom = row && row.height > 0 ? row.bottom : undefined;
+  locations.set(channel, { view, place: openingPlacement(stack.map(({ place }) => place), view, rowBottom) });
   open = [...open, { channel, opener, z: ++top }];
   publish();
 }

@@ -152,6 +152,65 @@ describe("placement with an existing stack", () => {
     w, h, frameHeight: DESIGN_H, reserveBottom: HINT_BAR_HEIGHT, scale: fitScale(w, h, HINT_BAR_HEIGHT),
   });
 
+  it.each([
+    { w: 900, h: 800, bottom: 240, y: 244 },
+    { w: 1280, h: 800, bottom: 136, y: 140 },
+    { w: 1280, h: 800, bottom: 210.5, y: 215 },
+    { w: 1280, h: 800, bottom: 720, y: 248 },
+    { w: 1680, h: 1050, bottom: 136, y: 249 },
+    { w: 1680, h: 1050, bottom: 470, y: 474 },
+    { w: 1680, h: 1050, bottom: 920, y: 498 },
+  ])("opens below a row ending at $bottom or as low as possible at $w × $h", ({ w, h, bottom, y }) => {
+    expect(openingPlacement([], view(w, h), bottom)).toEqual({ x: (w - DESIGN_W) / 2, y });
+  });
+
+  it("uses the original centre for an opening without a rack row", () => {
+    expect(openingPlacement([], view(1280, 800))).toEqual({ x: 200, y: 124 });
+  });
+
+  it.each([900, 960])("keeps the short cascade unchanged at %i × 560 even with a rack row", width => {
+    const stack: Placement[] = [];
+    for (const bottom of [148, 194, 240, 286]) {
+      const next = openingPlacement(stack, view(width, 560), bottom);
+      expect(next).toEqual(initialPlacement(width, 560, 1, stack.length, HINT_BAR_HEIGHT));
+      stack.push(next);
+    }
+  });
+
+  it.each([
+    { w: 1280, h: 800, rows: [148, 194, 240, 286] },
+    { w: 1680, h: 1050, rows: [540, 586, 632, 678] },
+    { w: 900, h: 800, rows: [610, 148, 530, 194] },
+    { w: 901, h: 1024, rows: [447, 412, 633, 803] },
+  ])(
+    "keeps four title bars reachable when opening from different rows at $w × $h", ({ w, h, rows }) => {
+      const viewport = view(w, h);
+      const stack: Placement[] = [];
+      for (const bottom of rows) {
+        stack.push(openingPlacement(stack, viewport, bottom));
+      }
+      for (const [i, place] of stack.entries()) {
+        const above = stack.slice(i + 1);
+        expect(above.every(p => p.y >= place.y + 4) || above.every(p => p.x >= place.x + 10)
+          || above.every(p => p.x <= place.x - 10)).toBe(true);
+        expect(place.y + DESIGN_H).toBeLessThanOrEqual(h - HINT_BAR_HEIGHT);
+      }
+    },
+  );
+
+  it("leaves a side grip when the previous editor is raised again", () => {
+    const survivor = { x: 224, y: 174 };
+    const next = openingPlacement([survivor], view(1280, 800), 204);
+    expect(next).toEqual({ x: 248, y: 208 });
+  });
+
+  it("steps past a moved window without covering its title bar", () => {
+    const moved = { x: 224, y: 248 };
+    const next = openingPlacement([moved], view(1280, 800), 410);
+    expect(next).toEqual({ x: 248, y: 248 });
+    expect(moved).toEqual({ x: 224, y: 248 });
+  });
+
   it.each([{ x: 224, y: 148 }, { x: 223, y: 147 }])(
     "skips a new position that would hide the survivor at ($x, $y)",
     (survivor) => {
