@@ -13,6 +13,7 @@ function focusFirst(dialog: HTMLDialogElement) {
 
 interface Props {
   title: string;
+  descriptionId?: string;
   /** Escape calls this. Leave it out for a dialog that must be answered. */
   onDismiss?: () => void;
   children: ReactNode;
@@ -20,7 +21,7 @@ interface Props {
 
 /** A modal dialog: it takes focus (the element marked `data-autofocus`, else the first control),
  * keeps Tab inside, gives focus back when it closes, and Escape dismisses it if it can be. */
-export function Modal({ title, onDismiss, children }: Props) {
+export function Modal({ title, descriptionId, onDismiss, children }: Props) {
   const box = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -56,7 +57,11 @@ export function Modal({ title, onDismiss, children }: Props) {
   });
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
-    if (e.key === "Escape") {
+    // Holding a key that opens a new prompt must not activate its newly focused button.
+    if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target instanceof HTMLButtonElement) {
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       onDismiss?.();
@@ -95,6 +100,7 @@ export function Modal({ title, onDismiss, children }: Props) {
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      aria-describedby={descriptionId}
       onKeyDown={onKeyDown}
       onCancel={(event) => {
         // A non-cancelable native request is recovered by the close handler.

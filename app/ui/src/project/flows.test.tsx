@@ -396,8 +396,7 @@ describe("a held shortcut", () => {
 
 describe("recovery_is_offered_at_start", () => {
   const SAVED_AT = 1_794_000_000;
-  const d = new Date(SAVED_AT * 1000);
-  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const when = new Date(SAVED_AT * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
   beforeEach(() => reply("recovery_status", { savedAt: SAVED_AT, original: null }));
 
@@ -408,9 +407,7 @@ describe("recovery_is_offered_at_start", () => {
     });
     const user = await start();
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain(
-      `Grooviq closed unexpectedly. Restore the project autosaved at ${hhmm}?`,
-    );
+    expect(dialog.textContent).toContain(when);
     await user.click(within(dialog).getByRole("button", { name: "Restore" }));
     await screen.findByRole("button", { name: "Recovered" });
     expect(called("recovery_restore")).toHaveLength(1);
@@ -418,11 +415,13 @@ describe("recovery_is_offered_at_start", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("Discard throws the autosave away", async () => {
+  it("deletes the autosave only after confirmation", async () => {
     reply("recovery_discard", null);
     const user = await start();
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+    await user.click(within(dialog).getByRole("button", { name: /^Discard/ }));
+    expect(called("recovery_discard")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Delete autosave" }));
     await waitFor(() => expect(called("recovery_discard")).toHaveLength(1));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(names()).not.toContain("recovery_restore");

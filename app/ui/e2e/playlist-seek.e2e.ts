@@ -44,6 +44,7 @@ test("playlist loads after discarding recovery shown before the initial project 
   await workspaceReady(page);
   await expect(recovery).toBeVisible();
   await recovery.getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("button", { name: "Delete autosave" }).click();
   await page.keyboard.press("F5");
   await expect(page.getByRole("region", { name: "Playlist", exact: true }).getByRole("status")).toHaveText("1 clips");
 });
