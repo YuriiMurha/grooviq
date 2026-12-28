@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import params from "../../../../../tests/fixtures/effect-params.json";
 import presets from "../../../../../tests/fixtures/effect-presets.json";
-import { INIT, PARAMS, sample, signalPlot, ticks, timing, transport, validBank, windowUnits } from "./halfTime";
+import { INIT, PARAMS, keepLastReading, sample, signalPlot, ticks, timing, transport, validBank, windowUnits } from "./halfTime";
 
 test("the bank follows the native order and rejects invalid settings before drawing or editing", () => {
   expect(PARAMS).toEqual(params.half_time);
@@ -45,6 +45,13 @@ test("a missing or stale transport cannot admit peaks", () => {
   expect(transport(frame, 299)).toBe("playing");
   expect(transport({ ...frame, playing: false }, 299)).toBe("stopped");
   expect(transport(frame, 300)).toBe("unavailable");
+});
+
+test("only a held reading survives the first 250 ms after an edit", () => {
+  expect(keepLastReading(false, 500, 500)).toBe(false);
+  expect(keepLastReading(true, 500, 749)).toBe(true);
+  expect(keepLastReading(true, 500, 750)).toBe(false);
+  expect(keepLastReading(true, 500, 751)).toBe(false);
 });
 
 test("each observed pair stays aligned and missing bins stay empty", () => {

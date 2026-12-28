@@ -6,7 +6,7 @@ import type { MixerPanelInsertEditor } from "./MixerPanel";
 export type InsertEditorContext = Readonly<{
   trackName: string;
   bpm: number;
-  timeSignature?: TimeSignature;
+  timeSignature: TimeSignature;
   sampleRate: number;
   latestLive?: RefObject<LiveFrame | null>;
 }>;

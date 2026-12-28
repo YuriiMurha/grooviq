@@ -56,7 +56,7 @@ export function Segmented({ id, name, options, icons, min, value, does, onChange
     >
       {options.map((label, i) => (
         <button
-          key={label}
+          key={i}
           type="button"
           role="radio"
           aria-checked={i === index}
