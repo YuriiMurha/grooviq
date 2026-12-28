@@ -11,7 +11,7 @@ jobs:
       matrix:
         include:
           - stage: before
-            revision: a7da78d61828cc2ce761c7b3744f5c761c18bee3
+            revision: 6b9f8029b174888c1b41b1a41047ced140e6d179
           - stage: after
             revision: ${{ github.sha }}
     runs-on: ubuntu-latest
