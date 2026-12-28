@@ -298,6 +298,62 @@ class MergeTrainTests(unittest.TestCase):
                                             "stdout": output.splitlines()}))
         self.assertFalse(self.git.writes or self.repo.merged)
 
+    def test_pilot_wait_names_only_pending_members_and_counts_the_hold(self):
+        from merge_train_agent import ordinary_batch_hold
+
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20, 30])
+        for number, state in ((10, "pending"), (20, "success"), (30, "queued")):
+            self.repo.states[sha(number)] = {**GREEN, "e2e": (state, E2E_RUN)}
+        output = self.run_tick((10, 20, 30), agent_deadline=float("inf"))
+        tips = {"main": BASE, "batch": ACTIVE}
+        hold = ordinary_batch_hold({"before": tips, "after": tips, "status": "completed",
+                                    "stdout": output.splitlines()})
+        self.assertIn("PR checks on #10 #30", hold)
+        self.assertFalse(self.git.writes or self.repo.merged)
+
+    def test_pilot_cancellation_beats_pending_member_in_either_order(self):
+        for states in (("cancelled", "pending"), ("pending", "cancelled")):
+            with self.subTest(states=states):
+                self.setUp()
+                self.repo.required = train.PILOT_REQUIRED
+                self.git.batch([10, 20])
+                for n, state in zip((10, 20, 30), (*states, "success")):
+                    self.repo.states[sha(n)] = {**GREEN, "e2e": (state, E2E_RUN)}
+                output = self.run_tick((10, 20, 30), agent_deadline=float("inf"))
+                self.assertNotIn("Waiting for batch", output)
+                self.written([30], expected=ACTIVE)
+                self.assertFalse(self.repo.merged or self.repo.rejected)
+
+    def test_pilot_pending_member_cannot_hide_a_later_failure(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20])
+        self.repo.states[sha(10)] = {**GREEN, "e2e": ("queued", E2E_RUN)}
+        self.repo.states[sha(20)] = {**GREEN, "e2e": ("failure", E2E_RUN)}
+        self.repo.reject = GitHub(hold_rejections=True).reject
+        with self.assertRaisesRegex(RuntimeError, r"Held #20: e2e"):
+            self.run_tick((10, 20), agent_deadline=float("inf"))
+        self.assertFalse(self.git.writes or self.repo.merged)
+
+    def test_pilot_prefix_does_not_wait_on_foreign_advance_or_failure(self):
+        for foreign, state in ((True, "pending"), (False, "failure")):
+            with self.subTest(foreign=foreign, state=state):
+                self.setUp()
+                self.repo.required = train.PILOT_REQUIRED
+                self.git.batch([10, 20])
+                landed = self.repo.merge(10, sha(10))
+                main = sha(499) if foreign else landed
+                self.git.refs = lambda: (main, ACTIVE)
+                self.git.history[BASE, main] = [landed, main] if foreign else [landed]
+                self.repo.states[ACTIVE] = {**GREEN, "e2e": (state, E2E_RUN)}
+                self.repo.states[sha(20)] = {**GREEN, "e2e": ("success", E2E_RUN)}
+                output = self.run_tick((10, 20), agent_deadline=float("inf"))
+                self.assertIn("Abandoned batch", output)
+                self.assertNotIn("Waiting for batch", output)
+                self.assertNotIn("Tested batch", output)
+                self.assertEqual(self.repo.merged, [(10, sha(10))])
+                self.written([20], expected=ACTIVE, base=main)
+
     def test_unattended_rebuilds_on_cancel_or_after_pilot_rollback(self):
         for required, name, state in ((REQUIRED, "ui", "in_progress"), (REQUIRED, "ui", "cancelled"),
                                       (train.PILOT_REQUIRED, "e2e", "cancelled"),

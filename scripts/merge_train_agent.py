@@ -58,7 +58,10 @@ STOP_SKIP = "skipped: STOP file"
 NETWORK_PROBE_PASSED = "network probe passed"
 NETWORK_RESUMED = "resumed: network"
 NO_APPROVED_HEAD = re.compile(r"Held #[1-9][0-9]*: no approved head\.")
-WAITING_BATCH = re.compile(r"Waiting for batch ([a-f0-9]{40}) \(#[1-9][0-9]*(?: #[1-9][0-9]*)*\)\.")
+MEMBER_LIST = r"#[1-9][0-9]*(?: #[1-9][0-9]*)*"
+WAITING_BATCH = re.compile(
+    rf"Waiting for batch ([a-f0-9]{{40}}) \({MEMBER_LIST}\)(?:: PR checks on {MEMBER_LIST})?\."
+)
 # The child prints a check name when the check has no URL.
 RERUN_BATCH = re.compile(r"Held batch ([a-f0-9]{40}): re-run \S.*\.")
 STOP_INSTRUCTIONS = "\n".join((
@@ -602,7 +605,7 @@ class Agent:
                     record.update(status="held-stuck", reason=[hold])
                     if prior_streak < HOLD_OBSERVATIONS:
                         alert = (f"HELD-STUCK after {HOLD_OBSERVATIONS} confirmed observations. {hold} "
-                                 "Inspect required CI checks for this batch.")
+                                 "Inspect the indicated PR or batch checks.")
             line = json.dumps(record) + "\n"
             if len(line.encode("utf-8")) > TICK_LINE_BYTES:
                 bounded = {key: record[key] for key in ("recorded_utc", "status", "exit_code",

@@ -491,15 +491,20 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                 changed = True
         if not changed:
             wait = "e2e" in repo.required and agent_deadline is not None
+            pending_members = []
             for candidate in batch.members:
                 ready = eligible(repo, candidate, order, base, wait_for_checks=wait)
                 if ready is None:
-                    # Emit one countable supervisor hold, without a second member notice.
-                    print(f"Waiting for batch {active} ({numbers(batch.members)}).")
-                    return
-                if not ready:
+                    pending_members.append(candidate)
+                elif not ready:
                     changed = True
-                    break
+                    if not wait:
+                        break
+            # A definite rejection or rebuild takes precedence over a pending peer.
+            if pending_members and not changed:
+                print(f"Waiting for batch {active} ({numbers(batch.members)}): "
+                      f"PR checks on {numbers(pending_members)}.")
+                return
         if not changed:
             failures, cancelled, pending = check_status(repo, active, scope="batch")
             if failures:
