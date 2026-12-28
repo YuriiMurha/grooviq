@@ -265,7 +265,14 @@ fn suggestions_and_project_key_changes_preserve_accepted_metadata_and_notes_afte
     );
     assert_eq!(before.patterns[0].notes, project.patterns[0].notes);
     let proposals = suggest(
-        view(&audio.l, &before.arrangement.audio_assets[0].sample.path),
+        view(
+            &audio.l,
+            before.arrangement.audio_assets[0]
+                .sample
+                .path
+                .to_str()
+                .unwrap(),
+        ),
         before.bpm,
         before.time_signature,
     )

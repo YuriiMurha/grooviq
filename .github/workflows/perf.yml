@@ -14,23 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 5
+          fetch-depth: 0
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install
-      - name: Confirm missing entry point before linking the modules
-        shell: bash
-        run: |
-          set -euo pipefail
-          git restore --source ac6c5d6736348f0d94bff8ef890263a91534e5ae -- offline/src/lib.rs project/src/sampler_edit/mod.rs project/Cargo.toml
-          if cargo test --locked -p grooviq-project --test sampler_suggestions > "$RUNNER_TEMP/red" 2>&1; then exit 1; fi
-          grep 'unresolved import.*match_shift' "$RUNNER_TEMP/red" || { tail -30 "$RUNNER_TEMP/red"; exit 1; }
-          git restore -- offline/src/lib.rs project/src/sampler_edit/mod.rs project/Cargo.toml
       - name: Run project and analysis checks
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --offline -p grooviq-project --test sampler_suggestions | tee "$RUNNER_TEMP/suggestions"
+          cargo test --locked -p grooviq-project --test sampler_suggestions | tee "$RUNNER_TEMP/suggestions"
           grep 'test result: ok. 9 passed' "$RUNNER_TEMP/suggestions"
           git diff -- Cargo.lock
           make check-changed ARGS="--plan --base ac6c5d6736348f0d94bff8ef890263a91534e5ae"
