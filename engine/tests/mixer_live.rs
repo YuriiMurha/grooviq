@@ -742,7 +742,7 @@ fn audible(v: &[f32]) -> bool {
 
 #[test]
 fn channel_strip_sum_keeps_compiler_order_and_carried_ramps() {
-    let run = |extra_bus| {
+    let run = |extra_bus, ordered| {
         let make = |gain, mute| {
             let mut tracks = vec![
                 track(0, None, &[]),
@@ -754,8 +754,8 @@ fn channel_strip_sum_keeps_compiler_order_and_carried_ramps() {
                 tracks.push(track(9, Some(0), &[]));
             }
             let sources = [
-                (SourceId::Channel(7), 8),
-                (SourceId::Channel(3), 1),
+                (SourceId::Channel(7), if ordered { 1 } else { 8 }),
+                (SourceId::Channel(3), if ordered { 8 } else { 1 }),
                 (SourceId::AudioTrack(5), 0),
                 (SourceId::AudioTrack(2), 0),
                 (SourceId::System(SystemSource::Tone), 0),
@@ -785,24 +785,45 @@ fn channel_strip_sum_keeps_compiler_order_and_carried_ramps() {
                 },
             }
         };
-        render(
-            Only::All,
-            make(1.0, false),
-            |_| N,
-            |b, c| match b {
-                12 => {
-                    c.set_mix(make(0.25, true)).unwrap();
+        let hook = |b, c: &mut Controller| match b {
+            12 => {
+                c.set_mix(make(0.25, true)).unwrap();
+            }
+            24 => {
+                c.set_mix(make(1.0, false)).unwrap();
+            }
+            _ => {}
+        };
+        if ordered {
+            // The channel order matches the compiled order. Render all four
+            // independent voices and compare both PCM and real meter readings.
+            let mut initial = state(Only::All, make(1.0, false));
+            initial.song.audio = AudioSchedule::default();
+            let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, initial);
+            let mut out = vec![];
+            let ids = [MixerTrackId(1), MixerTrackId(8)];
+            for b in 0..BLOCKS {
+                events(b, &mut c, Only::All);
+                hook(b, &mut c);
+                let _ = c.mixer_meter(&ids);
+                let mut block = [0.0; N * 2];
+                p.process(&mut block, 2);
+                out.extend(block);
+                let meter = c.mixer_meter(&ids).unwrap();
+                for row in meter.tracks {
+                    out.extend(row.peak);
                 }
-                24 => {
-                    c.set_mix(make(1.0, false)).unwrap();
-                }
-                _ => {}
-            },
-        )
+                let _ = c.check_health();
+            }
+            return out;
+        }
+        render(Only::All, make(1.0, false), |_| N, hook)
     };
-    let ordinary = run(true);
-    assert!(audible(&ordinary));
-    assert_eq!(same_bits(&ordinary, &run(false)), None);
+    for ordered in [false, true] {
+        let ordinary = run(true, ordered);
+        assert!(audible(&ordinary));
+        assert_eq!(same_bits(&ordinary, &run(false, ordered)), None);
+    }
 }
 
 #[test]
