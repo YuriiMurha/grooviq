@@ -110,6 +110,75 @@ describe("mounted mixer meter driver", () => {
     driver.stop();
   });
 
+  it("ignores fresh packets between projects without notifying meter listeners", () => {
+    const { driver, open, publish } = setup();
+    open();
+    driver.setScope(scope(1, 1));
+    driver.setScope(null);
+    let wakes = 0;
+    driver.source.subscribePeaks(() => { wakes++; });
+    driver.source.subscribeClips(() => { wakes++; });
+    expect(() => publish(1n, [1.5, 0.1], 100, true)).not.toThrow();
+    expect(wakes).toBe(0);
+    driver.setScope(scope(2, 0));
+    publish(2n, [1.25, 0], 100, true);
+    expect(driver.source.isClipped("2:master")).toBe(false);
+    driver.stop();
+  });
+
+  it("ignores a previous project's decaying clip through the gap and rearms below full scale", () => {
+    const { driver, open, publish, read } = setup();
+    open();
+    driver.setScope(scope(1, 1));
+    publish(1n, [2, 0]);
+    expect(driver.source.isClipped("1:master")).toBe(true);
+    driver.setScope(null);
+    publish(2n, [1.75, 0]);
+    driver.setScope(null);
+    driver.setScope(scope(2, 0));
+    publish(3n, [1.5, 0]);
+    expect(read("2:master")).toEqual([1.5, 0]);
+    expect(driver.source.isClipped("2:master")).toBe(false);
+    driver.setScope(scope(2, 1));
+    publish(4n, [0.5, 1]);
+    expect(driver.source.isClipped("2:master")).toBe(false);
+    publish(5n, [0.5, 0.75]);
+    publish(6n, [0, 1]);
+    expect(driver.source.isClipped("2:master")).toBe(true);
+    driver.stop();
+  });
+
+  it("uses the first stopped silence after a switch to rearm without a redraw", () => {
+    const { driver, open, publish } = setup();
+    open();
+    driver.setScope(scope(0, 1));
+    driver.setScope(scope(1, 1));
+    publish(1n, [1.5, 0]);
+    expect(driver.source.isClipped("1:master")).toBe(false);
+    driver.setScope(scope(2, 1));
+    let wakes = 0;
+    driver.source.subscribePeaks(() => { wakes++; });
+    publish(2n, [0, 0]);
+    expect(wakes).toBe(0);
+    publish(3n, [0, 1.25]);
+    expect(driver.source.isClipped("2:master")).toBe(true);
+    driver.stop();
+  });
+
+  it("accepts the first crossing on a fresh stream after the panel stops", () => {
+    const { driver, open, publish } = setup();
+    open();
+    driver.setScope(scope(1, 1));
+    publish(1n, [1.5, 0]);
+    driver.stop();
+    const other = setup();
+    driver.start(other.stream);
+    driver.setScope(scope(2, 1));
+    other.publish(1n, [0, 1.5]);
+    expect(driver.source.isClipped("2:master")).toBe(true);
+    driver.stop();
+  });
+
   it("isolates Mixers and detaches the old stream when a panel reopens", () => {
     const a = setup(), b = setup();
     for (const host of [a, b]) {

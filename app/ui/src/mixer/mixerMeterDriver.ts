@@ -49,6 +49,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
   let unsubscribeCache: (() => void) | null = null;
 
   let master: LiveFrame | null = null;
+  let masterGeneration: number | undefined;
   let lastMasterFrame = 0n;
   let masterAbove = false;
   let masterClip = false;
@@ -78,7 +79,12 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       // Live frames carry no project generation. Leave the retained frame behind.
       lastMasterFrame = next ? latest?.current?.frames ?? 0n : 0n;
       master = null;
-      masterAbove = false;
+      // Replacement passes through a null scope. The previous project's meter
+      // can still be releasing, so require a fresh crossing after a switch.
+      if (next && next.stamp.generation !== masterGeneration) {
+        masterAbove = masterGeneration !== undefined;
+        masterGeneration = next.stamp.generation;
+      }
       setMasterClip(false);
     }
     if (next) syncWindow();
@@ -108,7 +114,10 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       || !frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) return;
     lastMasterFrame = frame.frames;
     const [left, right] = frame.peak;
-    if (!frame.playing && !left && !right && !master?.peak[0] && !master?.peak[1]) return;
+    if (!frame.playing && !left && !right && !master?.peak[0] && !master?.peak[1]) {
+      masterAbove = false;
+      return;
+    }
     master = frame;
     const above = left >= 1 || right >= 1;
     if (above && !masterAbove) setMasterClip(true);
@@ -173,6 +182,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     stop() {
       if (latest) listeners.get(latest)?.delete(observeMaster);
       setScope(null);
+      masterGeneration = undefined;
       latest = null;
       unsubscribeCache?.();
       unsubscribeCache = null;
