@@ -223,9 +223,16 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
   const panelId = useId();
 
   useLayoutEffect(() => {
-    if (hadFolder.current && !folder) addFolder.current?.focus();
+    const focus = document.activeElement;
+    if (hadFolder.current && !folder && (focus === document.body || panel.current?.contains(focus))) {
+      addFolder.current?.focus();
+    }
     hadFolder.current = !!folder;
   }, [folder]);
+
+  useLayoutEffect(() => {
+    if (!open) model.stop();
+  }, [model, open]);
 
   const close = useCallback(() => {
     model.stop();

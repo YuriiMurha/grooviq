@@ -585,3 +585,72 @@ test("holding an arrow at the end neither stops nor replays the last sound", asy
   expect(f.stops).toEqual([]);
   expect(f.plays).toHaveLength(1);
 });
+
+test.each(["downloaded", "online", "unreadable"] as const)("recheck a cloud pick once for row and card · %s", async state => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  const read = vi.fn().mockResolvedValueOnce(state === "unreadable" ? state : "online")
+    .mockResolvedValue(state === "downloaded" ? { seconds: 1, peaks: [1] } : state);
+  f.model.host.describe = read;
+  f.model.move(0);
+  f.model.details.request(f.first[0]);
+  f.model.details.request(f.first[0]);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(f.model.canPlace).toBe(false);
+  f.model.stop();
+  f.model.audition(0, true);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(read).toHaveBeenCalledTimes(state === "unreadable" ? 1 : 2);
+  expect(f.model.canPlace).toBe(state === "downloaded");
+  f.model.enter();
+  expect(f.placements).toEqual(state === "downloaded" ? ["0"] : []);
+});
+
+test("Enter without an active row auditions even when the first hit matches the card", async () => {
+  const f = fixture();
+  f.model.listen(f.first[0]);
+  f.model.filter("kick");
+  f.searches[1].reply.resolve({ hits: f.first, next: null });
+  await Promise.resolve();
+  f.model.enter();
+  expect(f.placements).toEqual([]);
+  expect(f.plays).toHaveLength(2);
+  expect(f.model.enterAdds).toBe(true);
+});
+
+test("arrival of a summary notifies subscribers", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const changed = vi.fn();
+  f.model.subscribe(changed);
+  f.model.details.request(f.first[0]);
+  expect(changed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(60);
+  expect(changed).toHaveBeenCalledTimes(1);
+});
+
+test("a held move away from the card hides the placement shortcut", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  f.model.move(0);
+  f.model.move(1, true);
+  expect(f.model.canPlace).toBe(true);
+  expect(f.model.enterAdds).toBe(false);
+  f.model.release();
+  expect(f.model.enterAdds).toBe(true);
+});
+
+test("reusing the same pick clears its previous cloud failure", async () => {
+  const f = fixture();
+  const sound = f.first[2];
+  f.model.listen(sound);
+  f.plays[0].reply.reject("online");
+  await Promise.resolve();
+  expect(f.model.canPlace).toBe(false);
+  f.model.listen(sound);
+  expect(f.model.canPlace).toBe(true);
+});

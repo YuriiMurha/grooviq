@@ -10,6 +10,13 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await tuned.click();
     const card = page.getByRole("region", { name: "Preview" });
     await expect(card).toContainText("Analog_Kick_Tuned_Punch_02_G");
+    if (width === 1280) {
+      await page.setViewportSize({ width: 900, height: 560 });
+      await expect(card).toBeHidden();
+      await rail.press("Enter");
+      await expect(page.getByRole("button", { name: "Play preview" })).toBeVisible();
+      await page.setViewportSize({ width, height });
+    }
     await page.getByRole("listbox").press("ArrowDown");
     await expect(card).toContainText("Analog_Kick_Tuned_Punch_03_A");
     await page.getByRole("listbox").press("Enter");

@@ -18,6 +18,13 @@ export class Details {
 
   get(sound: SoundRef) { return this.cache.get(key(sound)); }
 
+  // Downloading can change availability without changing the index revision.
+  retryOnline(sound: SoundRef) {
+    if (this.get(sound) !== "online") return;
+    this.cache.delete(key(sound));
+    this.pump();
+  }
+
   request(sound: SoundRef) {
     // Each consumer owns one subscription even when both refer to the same row.
     const ref = { root: sound.root, revision: sound.revision, id: sound.id };

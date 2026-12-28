@@ -352,7 +352,7 @@ export class BrowserModel {
     if (!this.count) return;
     const index = fromSearch || this.active < 0 ? 0 : this.active;
     const sound = this.row(index);
-    if (!fromSearch && sound && this.isSelected(sound)) {
+    if (!fromSearch && this.active >= 0 && sound && this.isSelected(sound)) {
       void this.place();
       return;
     }
@@ -391,6 +391,7 @@ export class BrowserModel {
       this.changed();
       return;
     }
+    this.details.retryOnline(sound);
     const ticket = ++this.ticket;
     this.playing = true;
     this.changed();
