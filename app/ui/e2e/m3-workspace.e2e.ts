@@ -204,33 +204,22 @@ for (const roll of [false, true]) test(`T9 UI global Undo targets inactive B whi
   const actual = await mock.eval<{ command: string; effect?: unknown }[]>("(m) => m.workspaceTrace()");
   expect(actual.filter((call) => call.command === "arrangement_history").map((call) => call.effect))
     .toEqual([{ kind: "notes", pattern: 3 }, { kind: "notes", pattern: 3 }]);
-  expect(await mock.calls("notes_undo")).toHaveLength(0);
-  expect(await mock.calls("notes_redo")).toHaveLength(0);
 });
-test("T9 legacy history stays selected-pattern scoped and rejects cross-pattern or replaced stamps", async ({ app, mock }) => {
+test("T9 shared history refuses stale revisions and replaced projects", async ({ app, mock }) => {
   await note(app, 0);
+  const stale = await arrangement(app);
   await select(app, 3);
   await note(app, 2);
   await select(app, 0);
-  const base = await patterns(app);
   const before = await snapshot(mock);
-  const inactive = before.patterns.find((pattern) => pattern.id === 3)!;
-  const stamp = { generation: base.generation, patternId: 0, revision: base.view.notesRevision };
-  await expect(ipc(app, "notes_undo", { stamp: { ...stamp, patternId: 3, revision: inactive.revision } })).rejects.toBeTruthy();
+  const result = await ipc<ProjectHistoryReply>(app, "arrangement_history", {
+    generation: stale.generation, revision: stale.revision, undo: true,
+  });
+  expect(result.status).toBe("refused");
   expect(await snapshot(mock)).toEqual(before);
-  await ipc(app, "notes_undo", { stamp });
-  const undone = await snapshot(mock);
-  expect(undone.patterns.find((pattern) => pattern.id === 0)!.notes).toEqual([]);
-  expect(undone.patterns.find((pattern) => pattern.id === 3)).toEqual(inactive);
-  expect(undone.selected).toBe(0);
-  const next = await patterns(app);
-  await ipc(app, "notes_redo", { stamp: { generation: next.generation, patternId: 0, revision: next.view.notesRevision } });
-  expect((await snapshot(mock)).patterns.find((pattern) => pattern.id === 0)!.notes)
-    .toEqual(before.patterns.find((pattern) => pattern.id === 0)!.notes);
   const globalStamp = await arrangement(app);
   await ipc(app, "project_new");
   const replaced = await snapshot(mock);
-  await expect(ipc(app, "notes_undo", { stamp })).rejects.toBeTruthy();
   const refused = await ipc<ProjectHistoryReply>(app, "arrangement_history", {
     generation: globalStamp.generation, revision: globalStamp.revision, undo: true,
   });

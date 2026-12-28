@@ -90,27 +90,15 @@ export interface MockNote {
   slide?: boolean;
 }
 
-/** One step of the undo history (undo.rs `NoteChange` and `Step`): the changed notes before
- * and after, by id, its id in the length log, and the recorded take it is open to (or null). */
+/** The note delta and both pattern lengths at this point in the shared history. */
 interface NoteChange {
   before: MockNote[];
   after: MockNote[];
-  id?: number;
+  stepsBefore: number;
+  stepsAfter: number;
   take?: number | null;
   order?: number;
 }
-
-/** undo.rs `Growth`: a commit's latest note end, the length it grows the pattern to, and the
- * bar (ticks) that length was rounded to. */
-interface Growth {
-  end: number;
-  to: number;
-  bar: number;
-}
-
-/** undo.rs `Length`: a commit's growth owned by a step (null: a step that left the history), or
- * a length set by hand. */
-type LengthEntry = { owner: number | null; growth: Growth } | { set: number };
 
 export interface MockSeed {
   /** Native platform whose file-drop coordinates the fixture emits. */
@@ -292,7 +280,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     liveParams: new Map<string, number>(),
     dialogCalls: [] as { kind: string; options: unknown }[],
     /** Note changes for undo and redo (undo.rs): the notes and length before and after each. */
-    history: { undo: [] as NoteChange[], redo: [] as NoteChange[], notes: 0, base: 0, log: [] as LengthEntry[], nextId: 0 },
+    history: { undo: [] as NoteChange[], redo: [] as NoteChange[], notes: 0 },
     /** The saved output (`"default"`: follow the system) and speaker guard (settings.json). */
     audio: { output: "default", guard: true },
     /** What autosave owes the person (autosave_notice.rs `AutosaveStatus`). */
@@ -300,7 +288,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
 
   type History = typeof s.history;
-  const emptyHistory = (): History => ({ undo: [], redo: [], notes: 0, base: 0, log: [], nextId: 0 });
+  const emptyHistory = (): History => ({ undo: [], redo: [], notes: 0 });
   type PatternEntry = { pattern: Project["pattern"]; revision: number; history: History };
   const patternBank = new Map<number, PatternEntry>();
   let patternsRevision = 0;
@@ -541,25 +529,19 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const notesBefore = JSON.stringify(s.project.pattern.notes);
     const prev = s.project.pattern;
     const next = clone(prev);
-    lastGrowth = null;
     change(next);
-    const growth = lastGrowth as Growth | null;
     if (JSON.stringify(next) === before) return false;
     s.project.pattern = next;
-    if (JSON.stringify(next.notes) !== notesBefore) {
+    if (JSON.stringify(next.notes) !== notesBefore || next.steps !== prev.steps) {
       const step = noteChange(prev, next);
-      if (take === null) pushHistory(step, prev.steps, growth);
-      else recordHistory(step, take, prev.steps, growth);
-    } else if (growth && next.steps !== prev.steps) {
-      // session.rs: notes resubmitted as they were, growing a pattern shortened by hand, are
-      // a step holding only that growth.
-      pushHistory({ before: [], after: [] }, prev.steps, growth);
+      if (take === null) {
+        closeTakes();
+        addHistory(step, null);
+      } else recordHistory(step, take);
     }
     notesChanged();
     return true;
   };
-  /** The growth the last `growToNotes` worked out, for the length log. */
-  let lastGrowth: Growth | null = null;
   const sameNote = (a: MockNote, b: MockNote) =>
     a.channel === b.channel && a.tick === b.tick && a.length === b.length && a.key === b.key &&
     a.velocity === b.velocity && Boolean(a.slide) === Boolean(b.slide);
@@ -579,28 +561,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }
     }
     for (const o of was.values()) before.push({ ...o });
-    return { before, after };
+    return { before, after, stepsBefore: old.steps, stepsAfter: next.steps };
   };
   const sizeOf = (c: NoteChange) => c.before.length + c.after.length;
-  /** undo.rs `play`: the log from `base`, with the growth of the steps `live` holds. */
-  const playLength = (base: number, log: LengthEntry[], live: (id: number) => boolean) =>
-    log.reduce((steps, l) => {
-      if ("set" in l) return l.set;
-      if (l.owner !== null && !live(l.owner)) return steps;
-      return l.growth.end > steps * STEP_TICKS ? Math.max(steps, l.growth.to) : steps;
-    }, base);
-  /** undo.rs `NoteHistory::trim`: the oldest steps go past the step count or the note budget;
-   * their growth stays for good, folded into the log's start. */
   const trimHistory = () => {
     const h = s.history;
-    const dropped = new Set<number>();
     while (h.undo.length > MAX_UNDO || (h.notes > MAX_UNDO_NOTES && h.undo.length > 1)) {
-      const old = h.undo.shift()!;
-      h.notes -= sizeOf(old);
-      dropped.add(old.id!);
+      h.notes -= sizeOf(h.undo.shift()!);
     }
-    for (const l of h.log) if ("owner" in l && l.owner !== null && dropped.has(l.owner)) l.owner = null;
-    if (dropped.size) compactLog();
     const histories = [h, ...[...patternBank.entries()].filter(([id]) => id !== s.project.pattern.id).map(([,e]) => e.history)];
     while (histories.reduce((n,h) => n+h.undo.length+h.redo.length,0) > MAX_UNDO || histories.reduce((n,h) => n+h.notes,0) > MAX_UNDO_NOTES) {
       const choices = histories.flatMap((history) => [...history.undo, ...history.redo].map((step) => ({ history, step })));
@@ -609,40 +577,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const active=oldest.history.undo.includes(oldest.step);
       const list=active ? oldest.history.undo : oldest.history.redo;
       list.splice(list.indexOf(oldest.step),1); oldest.history.notes-=sizeOf(oldest.step);
-      if (active) { for (const entry of oldest.history.log) if ("owner" in entry && entry.owner===oldest.step.id) entry.owner=null; }
-      else oldest.history.log=oldest.history.log.filter((entry) => !("owner" in entry) || entry.owner!==oldest.step.id);
-      s.history=oldest.history; compactLog(); s.history=h;
     }
   };
-  /** undo.rs `append`: a length set by hand replaces one set right before it; a step's growth
-   * after its own growth with the same bar keeps the one reaching further. */
-  const appendLength = (log: LengthEntry[], entry: LengthEntry) => {
-    const last = log[log.length - 1];
-    if (last && "set" in last && "set" in entry) last.set = entry.set;
-    else if (last && "owner" in last && "owner" in entry && last.owner === entry.owner && last.growth.bar === entry.growth.bar) {
-      if (entry.growth.end > last.growth.end) last.growth = entry.growth;
-    } else log.push(entry);
-  };
-  /** undo.rs `NoteHistory::fold`: leading entries no step can take back play into the start. */
-  const foldLog = (h: History = s.history) => {
-    let fixed = 0;
-    while (fixed < h.log.length) {
-      const l = h.log[fixed];
-      if ("owner" in l && l.owner !== null) break;
-      fixed++;
-    }
-    if (!fixed) return;
-    h.base = playLength(h.base, h.log.slice(0, fixed), () => true);
-    h.log.splice(0, fixed);
-  };
-  /** undo.rs `NoteHistory::compact`. */
-  const compactLog = (h: History = s.history) => {
-    const log: LengthEntry[] = [];
-    for (const l of h.log) appendLength(log, l);
-    h.log = log;
-    foldLog(h);
-  };
-  const historyEmpty = () => !s.history.undo.length && !s.history.redo.length;
   /** undo.rs `NoteHistory::close`: every open take step closes. */
   const closeTakes = (h: History = s.history) => {
     for (const c of h.undo) c.take = null;
@@ -668,20 +604,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       } else if (note) {
         const active = note.history.undo.includes(note.step); const list = active ? note.history.undo : note.history.redo;
         list.splice(list.indexOf(note.step),1); note.history.notes -= sizeOf(note.step);
-        if (active) { for (const entry of note.history.log) if ("owner" in entry && entry.owner === note.step.id) entry.owner = null; }
-        else note.history.log = note.history.log.filter((entry) => !("owner" in entry) || entry.owner !== note.step.id);
-        compactLog(note.history);
       } else break;
     }
   };
   const clearRedo = (h: History) => {
-    const gone = new Set(h.redo.map((change) => change.id));
     for (const change of h.redo) h.notes -= sizeOf(change);
     h.redo = [];
-    if (gone.size) {
-      h.log = h.log.filter((entry) => !("owner" in entry) || entry.owner === null || !gone.has(entry.owner));
-      compactLog(h);
-    }
   };
   const clearOtherNoteRedo = () => {
     for (const h of noteHistories()) if (h !== s.history) clearRedo(h);
@@ -695,41 +623,15 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangementRedo = [];
     signatureRedo = [];
   };
-  /** undo.rs `NoteHistory::add`: a note change clears redo (and its growth leaves the log); the
-   * first step starts the log at `steps`. */
-  const addHistory = (c: NoteChange, take: number | null, steps: number) => {
-    clearOtherNoteRedo();
-    const h = s.history;
-    if (historyEmpty()) {
-      h.base = steps;
-      h.log = [];
-    }
-    const gone = new Set(h.redo.map((r) => r.id));
-    for (const r of h.redo) h.notes -= sizeOf(r);
-    h.redo = [];
-    if (gone.size) {
-      h.log = h.log.filter((l) => !("owner" in l) || l.owner === null || !gone.has(l.owner));
-      compactLog();
-    }
+  const addHistory = (c: NoteChange, take: number | null) => {
+    clearWorkspaceRedo();
     c.take = take;
-    c.id = h.nextId++;
     c.order = historyOrder++;
-    h.notes += sizeOf(c);
-    h.undo.push(c);
+    s.history.notes += sizeOf(c);
+    s.history.undo.push(c);
     trimHistory(); pruneWorkspaceHistory();
-    return c.id;
   };
-  const logGrowth = (owner: number, growth: Growth | null) => {
-    if (growth) appendLength(s.history.log, { owner, growth: { ...growth } });
-  };
-  /** undo.rs `NoteHistory::push`. */
-  const pushHistory = (c: NoteChange, steps: number, growth: Growth | null) => {
-    closeTakes();
-    logGrowth(addHistory(c, null, steps), growth);
-  };
-  /** undo.rs `NoteHistory::record`: a take's notes join its open step, wherever it sits. */
-  const recordHistory = (c: NoteChange, take: number, steps: number, growth: Growth | null) => {
-    clearOtherNoteRedo();
+  const recordHistory = (c: NoteChange, take: number) => {
     const h = s.history;
     const open = [...h.undo].reverse().find((step) => step.take === take);
     if (open && c.before.length === 0) {
@@ -737,27 +639,19 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       for (const n of open.before) newest = Math.max(newest, n.id ?? 0);
       for (const n of open.after) newest = Math.max(newest, n.id ?? 0);
       if (c.after.every((n) => (n.id ?? 0) > newest)) {
+        clearOtherNoteRedo();
         open.after.push(...c.after);
         h.notes += sizeOf(c);
-        logGrowth(open.id!, growth);
+        open.stepsAfter = grownSteps(open.stepsAfter, c.after);
+        for (const later of h.undo.slice(h.undo.indexOf(open) + 1)) {
+          later.stepsBefore = grownSteps(later.stepsBefore, c.after);
+          later.stepsAfter = grownSteps(later.stepsAfter, c.after);
+        }
         trimHistory(); pruneWorkspaceHistory();
         return;
       }
     }
-    logGrowth(addHistory(c, take, steps), growth);
-  };
-  /** undo.rs `NoteHistory::set_length`: undo never takes a length set by hand back. */
-  const setLengthByHand = (steps: number) => {
-    if (historyEmpty()) return;
-    appendLength(s.history.log, { set: steps });
-    foldLog();
-  };
-  /** undo.rs `NoteHistory::length_after`. */
-  const lengthAfter = (undo: boolean, h: History = s.history) => {
-    const live = new Set(h.undo.map((c) => c.id!));
-    if (undo) live.delete(h.undo[h.undo.length - 1]?.id ?? -1);
-    else if (h.redo.length) live.add(h.redo[h.redo.length - 1].id!);
-    return playLength(h.base, h.log, (id) => live.has(id));
+    addHistory(c, take);
   };
   const localNoteChange = (history: History, undo: boolean) => {
     const change = (undo ? history.undo : history.redo).at(-1);
@@ -765,8 +659,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const channels = new Set(s.project.channels.map(({ id }) => id));
     return [...change.before, ...change.after].every(note => channels.has(note.channel)) ? change : undefined;
   };
-  /** Undo or redo (session.rs `undo_notes`): the notes go back by id, the length is the log
-   * played with the steps in effect; the project is changed and the UI fetches the notes. */
   const stepPatternHistory = (pattern: number, undo: boolean) => {
     saveActivePattern();
     const entry = patternBank.get(pattern);
@@ -774,7 +666,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const h = entry.history;
     const change = localNoteChange(h, undo);
     if (!change) return false;
-    const steps = lengthAfter(undo, h);
+    const steps = undo ? change.stepsBefore : change.stepsAfter;
     (undo ? h.undo : h.redo).pop();
     const pat = entry.pattern;
     const [out, put] = undo ? [change.after, change.before] : [change.before, change.after];
@@ -788,16 +680,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     else entry.revision++;
     changed(); return true;
   };
-  const stepHistory = (undo: boolean) => {
-    if (!stepPatternHistory(s.project.pattern.id, undo)) return null;
-    return { revision: s.notesRevision, addedIds: [], ignoredIds: [], reload: true, view: view() };
-  };
   const clearHistory = () => {
     s.history.undo = [];
     s.history.redo = [];
     s.history.notes = 0;
-    s.history.base = 0;
-    s.history.log = [];
   };
   /** model.rs `Pattern::take_note_id`: the pattern's next id, never handed out before (an
    * undone or deleted note's id is not reused). */
@@ -819,16 +705,16 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   /** Grows the pattern to the end of the bar holding the latest end of `touched` (the notes an
    * edit added or moved; never shrinks, at most MAX_STEPS). Notes left past a shortened end do
    * not grow it back (project/src/notes.rs). */
-  const growToNotes = (pat: Project["pattern"], touched: MockNote[]) => {
+  const grownSteps = (steps: number, touched: MockNote[]) => {
     const { beats, unit } = s.project.timeSignature;
     const barTicks = (beats * 3840) / unit;
     let end = 0;
     for (const n of touched) end = Math.max(end, n.tick + (n.length ?? STEP_TICKS));
-    const to = Math.min(MAX_STEPS, Math.ceil(end / barTicks) * (barTicks / STEP_TICKS));
-    // notes.rs `growth`: every commit's growth goes into the history's length log.
-    if (end > 0) lastGrowth = { end, to, bar: barTicks };
-    if (end <= pat.steps * STEP_TICKS) return;
-    pat.steps = Math.max(pat.steps, to);
+    if (end <= steps * STEP_TICKS) return steps;
+    return Math.max(steps, Math.min(MAX_STEPS, Math.floor(Math.ceil(end / barTicks) * barTicks / STEP_TICKS)));
+  };
+  const growToNotes = (pat: Project["pattern"], touched: MockNote[]) => {
+    pat.steps = grownSteps(pat.steps, touched);
   };
   /** Clamps a note's values as notes.rs `clamp_note` does; `true` if any changed. */
   const clampNote = (n: MockNote) => {
@@ -1019,8 +905,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const done = editPattern((pat) => {
           pat.steps = steps;
         });
-        // Set by hand, even to the length it has: undo never takes it back.
-        setLengthByHand(steps);
         if (done && s.transport.playing) keepPlaceInLoop(before, steps);
         return done;
       }
@@ -1808,7 +1692,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (!localNoteChange(entry.history, undo)) throw "Restore the missing instrument before applying its note history.";
         const candidate = clone(s.project); const [out, put] = undo ? [note.change.after, note.change.before] : [note.change.before, note.change.after];
         const ids = new Set([...out,...put].map((item) => item.id));
-        const pattern = { ...entry.pattern, notes: [...entry.pattern.notes.filter((item) => !ids.has(item.id)), ...clone(put)], steps: lengthAfter(undo, entry.history) };
+        const pattern = { ...entry.pattern, notes: [...entry.pattern.notes.filter((item) => !ids.has(item.id)), ...clone(put)], steps: undo ? note.change.stepsBefore : note.change.stepsAfter };
         const patterns = allPatterns().map((item) => item.id === note.pattern ? pattern : item);
         candidate.patterns = patterns;
         if (note.pattern === candidate.pattern.id) candidate.pattern = pattern;
@@ -2640,8 +2524,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     },
     pattern_notes: () => encodeNotes(),
     notes_edit: (a) => editNotes(a.edit),
-    notes_undo: (a) => { checkStamp(a.stamp); return stepHistory(true); },
-    notes_redo: (a) => { checkStamp(a.stamp); return stepHistory(false); },
     channel_add_synth: (a) => {
       sameProject(a.generation);
       const { preset } = a;
@@ -3155,8 +3037,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     channel_set_sample: { channel: u32, path: str, generation: u64 },
     channel_preview: { channel: u32, on: bool, press: optional(u64) },
     notes_edit: { edit: notesEditArg },
-    notes_undo: { stamp: fields({ generation: u64, patternId: u32, revision: u32 }) },
-    notes_redo: { stamp: fields({ generation: u64, patternId: u32, revision: u32 }) },
     channel_add_synth: { preset: str, generation: u64 },
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },

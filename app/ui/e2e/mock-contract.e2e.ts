@@ -58,7 +58,10 @@ const patternStamp = async (page: Page) => {
   return { generation: view.generation, patternId: view.pattern.id, revision: view.notesRevision };
 };
 /** Undo in the project the mock holds now. */
-const undo = async (page: Page) => call(page, "notes_undo", { stamp: await patternStamp(page) });
+const undo = async (page: Page) => {
+  const { generation, revision } = await call<{ generation: number; revision: number }>(page, "arrangement_view", { offset: 0, limit: 1 });
+  expect(await call(page, "arrangement_history", { generation, revision, undo: true })).toMatchObject({ status: "applied", effect: { kind: "notes" } });
+};
 
 test.describe("workspace signature history", () => {
   test.use({ seed: { project: project(["Silent"]) } });

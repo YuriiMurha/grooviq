@@ -1,7 +1,10 @@
+#[path = "common/history.rs"]
+mod shared_history;
 use grooviq_project::{
     Project,
     pattern_edit::{PatternEdit, apply},
 };
+use shared_history::step;
 
 #[test]
 fn duplicate_is_independent_and_allocator_never_rewinds() {
@@ -113,7 +116,7 @@ fn selection_keeps_undo_with_its_pattern_and_late_notes_are_refused() {
     let id = s.project().patterns[1].id;
     s.edit_patterns(0, 1, PatternEdit::Select { pattern: id }, now)
         .unwrap();
-    assert!(s.undo_notes(now).unwrap().is_none());
+    assert!(!s.view().can_undo);
     let before = s.project().clone();
     let ack = s
         .edit_notes(
@@ -132,7 +135,7 @@ fn selection_keeps_undo_with_its_pattern_and_late_notes_are_refused() {
     assert_eq!(s.project(), &before);
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
-    s.undo_notes(now).unwrap().unwrap();
+    step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
     assert!(s.project().patterns[1].notes.is_empty());
 }
@@ -226,7 +229,7 @@ fn bounded_referenced_note_and_undo_admission_roll_back() {
     s.apply(Edit::ClearStep { channel, step: 0 }, now).unwrap();
     s.set_precommit_validator(Some(validator));
     let before = s.view();
-    assert!(s.undo_notes(now).is_err());
+    assert!(step(&mut s, true, now).is_err());
     assert_eq!(s.view(), before);
     assert!(s.view().can_undo);
 }
@@ -259,9 +262,11 @@ fn editing_b_does_not_erase_as_history() {
     .unwrap();
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
-    assert!(s.undo_notes(now).unwrap().is_some());
+    assert!(step(&mut s, true, now).unwrap().is_some());
+    assert_eq!(s.current_pattern().notes.len(), 1);
+    assert!(s.project().patterns[1].notes.is_empty());
+    step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
-    assert_eq!(s.project().patterns[1].notes.len(), 1);
 }
 
 #[test]
@@ -356,7 +361,7 @@ fn refused_recording_admission_keeps_the_take_and_blocks_save_and_replacement() 
     s.set_precommit_validator(None);
     assert!(s.collect_recorded(&[], now).revision.is_some());
     assert_eq!(s.current_pattern().notes.len(), 1);
-    s.undo_notes(now).unwrap().unwrap();
+    step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
 }
 
@@ -396,9 +401,9 @@ fn a_record_poll_is_admitted_as_one_atomic_candidate_across_takes() {
     s.set_precommit_validator(None);
     s.collect_recorded(&[], now);
     assert_eq!(s.current_pattern().notes.len(), 2);
-    s.undo_notes(now).unwrap().unwrap();
+    step(&mut s, true, now).unwrap().unwrap();
     assert_eq!(s.current_pattern().notes.len(), 1);
-    s.undo_notes(now).unwrap().unwrap();
+    step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
 }
 
@@ -459,6 +464,7 @@ fn held_note_step_and_undo_stamps_cannot_cross_selection_or_replacement() {
     )
     .unwrap();
     let origin = s.pattern_stamp();
+    let at = s.arrangement_version();
     s.edit_patterns(0, 0, PatternEdit::Create { name: "B".into() }, now)
         .unwrap();
     let b = s.project().patterns[1].id;
@@ -479,7 +485,10 @@ fn held_note_step_and_undo_stamps_cannot_cross_selection_or_replacement() {
         )
         .is_err()
     );
-    assert!(s.history_stamped(origin, true, now).is_err());
+    assert!(
+        s.step_project_history(at.generation, at.revision, true, now)
+            .is_err()
+    );
     assert!(
         s.edit_notes(
             NotesEdit {
@@ -587,8 +596,13 @@ fn histories_share_the_real_two_hundred_step_budget() {
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
     let mut count = 0;
-    while s.undo_notes(now).unwrap().is_some() {
-        count += 1;
+    while let Some(effect) = step(&mut s, true, now).unwrap() {
+        if matches!(
+            effect,
+            grooviq_project::arrangement_edit::HistoryEffect::Notes { pattern: 0 }
+        ) {
+            count += 1;
+        }
     }
     assert_eq!(count, 80);
 }
@@ -738,8 +752,13 @@ fn histories_share_the_real_two_million_retained_note_budget() {
     s.edit_patterns(s.generation(), 1, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
     let mut count = 0;
-    while s.undo_notes(now).unwrap().is_some() {
-        count += 1;
+    while let Some(effect) = step(&mut s, true, now).unwrap() {
+        if matches!(
+            effect,
+            grooviq_project::arrangement_edit::HistoryEffect::Notes { pattern: 0 }
+        ) {
+            count += 1;
+        }
     }
     assert_eq!(count, 40);
     assert_eq!(s.project().patterns[1].notes[0].velocity, 0.8);
@@ -859,7 +878,7 @@ fn compiler_refusals_never_publish_a_note_step_undo_or_recording_engine_pattern(
         )
         .is_err()
     );
-    assert!(s.undo_notes(now).is_err());
+    assert!(step(&mut s, true, now).is_err());
     s.collect_recorded(
         &[
             RecordEvent::Note {
@@ -905,6 +924,7 @@ fn pattern_identity_is_checked_even_when_note_revisions_coincide() {
     )
     .unwrap();
     let origin = s.pattern_stamp();
+    let at = s.arrangement_version();
     s.edit_patterns(0, 0, PatternEdit::Duplicate { pattern: 0 }, now)
         .unwrap();
     let b = s.project().patterns[1].id;
@@ -923,7 +943,10 @@ fn pattern_identity_is_checked_even_when_note_revisions_coincide() {
         )
         .is_err()
     );
-    assert!(s.history_stamped(origin, true, now).is_err());
+    assert!(
+        s.step_project_history(at.generation, at.revision, true, now)
+            .is_err()
+    );
     let ack = s
         .edit_notes(
             NotesEdit {

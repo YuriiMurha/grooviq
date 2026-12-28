@@ -1,3 +1,5 @@
+#[path = "common/history.rs"]
+mod shared_history;
 use grooviq_engine::{
     self as engine, AudioProcessor, Command, Controller, EngineConfig, SampleBuf,
 };
@@ -5,6 +7,7 @@ use grooviq_project::{
     session::{Edit, Session},
     *,
 };
+use shared_history::step;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -135,13 +138,13 @@ fn session_compilation_is_atomic_at_expansion_and_queue_limits_and_history() {
         .send(Command::SetTempo { bpm: 120.0 })
         .is_ok()
     {}
-    assert!(s.undo_notes(Instant::now()).is_err());
+    assert!(step(&mut s, true, Instant::now()).is_err());
     assert_eq!(s.view(), view);
     assert_eq!(c.lock().unwrap().state(), &state);
     p.process(&mut [0.0; 128], 2);
-    s.undo_notes(Instant::now()).unwrap();
+    step(&mut s, true, Instant::now()).unwrap();
     assert!(c.lock().unwrap().state().song.arrangement.notes.is_empty());
-    s.redo_notes(Instant::now()).unwrap();
+    step(&mut s, false, Instant::now()).unwrap();
     assert_eq!(c.lock().unwrap().state().song.arrangement.notes.len(), 2);
 }
 

@@ -68,13 +68,19 @@ fn session_matches_shared_semantic_replay() {
                     now,
                 )
                 .map(wire),
-            "notes_undo" | "notes_redo" => session
-                .history_stamped(
-                    serde_json::from_value::<PatternStamp>(a["stamp"].clone()).unwrap(),
-                    step["command"] == "notes_undo",
+            "arrangement_history" => Ok(
+                match session.step_project_history(
+                    generation(),
+                    a["revision"].as_u64().unwrap(),
+                    a["undo"].as_bool().unwrap(),
                     now,
-                )
-                .map(wire),
+                ) {
+                    Ok(ack) => json!({"status":"applied","generation":ack.state.generation,
+                    "revision":ack.state.revision,"effect":ack.effect}),
+                    Err(err) => json!({"status":"refused","generation":err.state.generation,
+                    "revision":err.state.revision,"message":err.message,"reload":err.reload}),
+                },
+            ),
             "project_new" => session.new_project().map(wire),
             other => panic!("unhandled replay command {other}"),
         };
