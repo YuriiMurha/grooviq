@@ -116,6 +116,11 @@ pub enum Instrument {
         sample: Option<Arc<SampleBuf>>,
         params: Vec<f32>,
     },
+    EditedSampler {
+        sample: Option<Arc<SampleBuf>>,
+        bank: Arc<sampler::RegionBank>,
+        params: Vec<f32>,
+    },
     Synth {
         params: Vec<f32>,
     },
@@ -124,7 +129,7 @@ pub enum Instrument {
 impl Instrument {
     pub fn kind(&self) -> InstrumentKind {
         match self {
-            Self::Sampler { .. } => InstrumentKind::Sampler,
+            Self::Sampler { .. } | Self::EditedSampler { .. } => InstrumentKind::Sampler,
             Self::Synth { .. } => InstrumentKind::Synth,
         }
     }
@@ -137,20 +142,31 @@ impl Instrument {
     /// A sampler's sample; a synth has none.
     pub fn sample(&self) -> Option<&Arc<SampleBuf>> {
         match self {
-            Self::Sampler { sample, .. } => sample.as_ref(),
+            Self::Sampler { sample, .. } | Self::EditedSampler { sample, .. } => sample.as_ref(),
             Self::Synth { .. } => None,
+        }
+    }
+
+    pub fn sampler_revision(&self) -> Option<&Arc<sampler::RegionBank>> {
+        match self {
+            Self::EditedSampler { bank, .. } => Some(bank),
+            _ => None,
         }
     }
 
     pub fn params(&self) -> &[f32] {
         match self {
-            Self::Sampler { params, .. } | Self::Synth { params } => params,
+            Self::Sampler { params, .. }
+            | Self::EditedSampler { params, .. }
+            | Self::Synth { params } => params,
         }
     }
 
     pub(crate) fn params_mut(&mut self) -> &mut Vec<f32> {
         match self {
-            Self::Sampler { params, .. } | Self::Synth { params } => params,
+            Self::Sampler { params, .. }
+            | Self::EditedSampler { params, .. }
+            | Self::Synth { params } => params,
         }
     }
 }
