@@ -197,16 +197,17 @@ def reject(repo, number, head, reason):
 
 
 def main_check_hold(repo, git, base, failed_checks=""):
-    failures, _, pending = check_status(repo, base, scope="main", git=git)
+    checks = repo.checks(base)
+    failures, _, pending = check_status(repo, base, scope="main", git=git, checks=checks)
     if failures:
         return f"main is red ({failures})"
     if pending:
         return f"main is pending at {base}"
-    if RUST[0] not in failed_checks:
+    if RUST[0] not in failed_checks or checks.get(RUST[0], (None,))[0] == "success":
         return None
     full_failure = repo.full_mac_failure(git, base)
     if full_failure:
-        return f"main is red ({full_failure}). Dispatch ci-mac-full.yml on main to verify the current tip."
+        return f"{full_failure}; dispatch ci-mac-full.yml on main"
     return None
 
 
@@ -579,6 +580,9 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                     git.verify_chain(active, batch)
                     batch.mac_required = True
                     head = git.commit(git.tree(active), git.parent(active), batch.message())
+                    if not repo.batch_runs_complete(active):
+                        print(batch_hold(active, "unproven Mac skip: waiting for completed CI and RTSan push runs"))
+                        return
                     if git.refs() != (base, active):
                         raise RuntimeError("Train refs moved before the required Mac rebuild")
                     git.publish(head, active)
@@ -687,44 +691,54 @@ class GitHub:
         return checks
 
     def full_mac_failure(self, git, base):
-        # Only the newest completed full verification can implicate main.
-        # Unclear evidence holds this rejection without latching the whole tick.
-        reason = "unproven full Mac verification"
+        # Only a full pass at the exact tip can clear an otherwise unverified Mac.
+        unknown = "Mac state of main unverified"
         try:
             page = self.api("actions/workflows/ci-mac-full.yml/runs?branch=main&status=completed&per_page=1")
-            runs = page["workflow_runs"]
-            if runs == []:
-                return None
-            run, = runs
+            run, = page["workflow_runs"]
             run_id, attempt, revision = run["id"], run["run_attempt"], run["head_sha"]
             if (not all(type(n) is int and n > 0 for n in (run_id, attempt)) or not SHA.fullmatch(revision)
                     or run["path"] != ".github/workflows/ci-mac-full.yml" or run["head_branch"] != "main"
-                    or run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed"):
-                return reason
-            url = f"{ACTIONS_RUN_URL}{run_id}/attempts/{attempt}"
-            reason += f" at {url}"
-            if run["conclusion"] == "success":
-                return None
-            if run["conclusion"] == "cancelled":
-                print(f"Note: full Mac verification cancelled at {url}.")
-                return None
-            if revision != base and not git.is_ancestor(revision, base):
-                return None
+                    or run["event"] not in ("schedule", "workflow_dispatch") or run["status"] != "completed"
+                    or run["conclusion"] not in ("success", "failure", "timed_out")):
+                return unknown
+            if revision != base and (run["conclusion"] == "success" or not git.is_ancestor(revision, base)):
+                return unknown
             page = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-            if page["total_count"] != 1 or len(page["jobs"]) != 1:
-                return reason
-            job = page["jobs"][0]
-            if (job["run_id"] != run_id or job["run_attempt"] != attempt or job["head_sha"] != revision
-                    or job["name"] != RUST[0] + " (full verification)" or job["status"] != "completed"):
-                return reason
-            if job["conclusion"] == "cancelled" or (job["runner_id"] in (None, 0) and job["steps"] == []):
-                print(f"Note: full Mac verification cancelled or unassigned at {url}.")
-                return None
+            job, = page["jobs"]
+            if (page["total_count"] != 1 or job["run_id"] != run_id or job["run_attempt"] != attempt
+                    or job["head_sha"] != revision or job["name"] != RUST[0] + " (full verification)"
+                    or job["status"] != "completed" or (job["runner_id"] in (None, 0) and job["steps"] == [])):
+                return unknown
             if job["conclusion"] in ("failure", "timed_out"):
-                return f"full Mac verification {job['conclusion']} at {url}"
+                return f"main is red (full Mac verification {job['conclusion']} at {ACTIONS_RUN_URL}{run_id}/attempts/{attempt})"
+            if (run["conclusion"] == job["conclusion"] == "success"
+                    and type(job["runner_id"]) is int and job["runner_id"] > 0
+                    and all([s["conclusion"] for s in job["steps"] if s["name"] == name] == ["success"]
+                            for name in ("Run workspace tests", "Run workspace doctests"))):
+                return None
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-            return reason
-        return reason
+            return unknown
+        return unknown
+
+    def batch_runs_complete(self, sha):
+        # Both workflows cancel earlier work on a push to the same batch ref.
+        expected = {".github/workflows/ci.yml": 419584594, ".github/workflows/rtsan.yml": 420659651}
+        query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 100})
+        try:
+            page = self.api(f"actions/runs?{query}")
+            runs = page["workflow_runs"]
+            if (page["total_count"] != len(runs) or len(runs) != len(expected)
+                    or len({run["id"] for run in runs}) != len(expected)):
+                return False
+            for run in runs:
+                if (run["head_sha"] != sha or run["head_branch"] != BATCH_BRANCH or run["event"] != "push"
+                        or run["status"] != "completed" or not run["conclusion"]
+                        or expected.pop(run["path"]) != run["workflow_id"]):
+                    return False
+            return not expected
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            return False
 
     def confirm_mac_skip(self, sha, scope, checks):
         # A same-name GitHub Actions check from another workflow is not evidence.

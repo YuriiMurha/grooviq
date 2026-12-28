@@ -64,6 +64,8 @@ WAITING_BATCH = re.compile(
 )
 # The child prints a check name when the check has no URL.
 HELD_BATCH = re.compile(r"Held batch ([a-f0-9]{40}): (?:re-run|unproven Mac skip:) \S.*\.")
+HELD_BY_MAIN = re.compile(r"Held #[1-9][0-9]*: (?:main is red \(.+\)|Mac state of main unverified)"
+                          r"(?:; dispatch ci-mac-full\.yml on main)?\.")
 STOP_INSTRUCTIONS = "\n".join((
     "touch ~/.grooviq-train/STOP",
     "make merge-train-agent-disable",
@@ -210,12 +212,15 @@ def ordinary_batch_hold(record):
     if record["status"] != "completed" or record.get("stderr"):
         return None
     tips = record.get("after")
-    if not tips or tips != record.get("before") or not tips.get("main") or not tips.get("batch"):
+    if not tips or tips != record.get("before") or not tips.get("main") or "batch" not in tips:
         return None
-    # The child can list enrolled PRs without an approved head before the batch hold.
-    # Any other output makes this an ambiguous observation.
     lines = [line for line in record["stdout"] if line]
-    if lines:
+    if lines and lines[-1] == "No eligible PRs in the merge train." and tips["batch"] is None:
+        # A red main can prevent the first batch from being built at all.
+        held = [line for line in lines[:-1] if not NO_APPROVED_HEAD.fullmatch(line)]
+        if held and all(HELD_BY_MAIN.fullmatch(line) for line in held):
+            return held[0]
+    if lines and tips["batch"]:
         hold = WAITING_BATCH.fullmatch(lines[-1]) or HELD_BATCH.fullmatch(lines[-1])
         if hold and hold[1] == tips["batch"] and all(NO_APPROVED_HEAD.fullmatch(line) for line in lines[:-1]):
             return lines[-1]

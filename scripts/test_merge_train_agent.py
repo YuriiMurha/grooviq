@@ -410,6 +410,48 @@ class AgentTests(unittest.TestCase):
             self.assertIn("selector unavailable", out.getvalue())
         self.assertFalse(git.writes or repo.merged or repo.rejected)
 
+    def test_pr_held_by_main_counts_without_a_batch_but_pending_main_does_not(self):
+        from test_merge_train import FakeGit, Repo, GREEN, BASE, sha
+
+        repo = Repo()
+        repo.prs = {10: repo.prs[10]}
+        repo.states[sha(10)] = {**GREEN, merge_train.RUST[0]: ("failure", "")}
+        repo.full_mac_failure = Mock(return_value="Mac state of main unverified")
+        git = FakeGit(repo)
+        self.agent.set_order(f"10={sha(10)}\n")
+        self.agent.remote_tips.return_value = {"main": BASE, "batch": None}
+
+        def run_tick(*args, **kwargs):
+            with redirect_stdout(io.StringIO()) as output:
+                merge_train.tick(repo, git, {10: sha(10)}, agent_deadline=float("inf"))
+            return subprocess.CompletedProcess([], 0, output.getvalue(), "")
+
+        self.agent.run_tick.side_effect = run_tick
+        with patch.object(agent_module, "HOLD_OBSERVATIONS", 2):
+            for state, reason in (("failure", "main is red"), ("cancelled", "Mac state of main unverified")):
+                repo.states[BASE] = {"ui": ("queued", "")}
+                self.assertEqual(self.agent.tick()["status"], "completed")
+                self.assertNotIn("hold_streak", self.tick_rows()[-1])
+                repo.states[BASE] = {**GREEN, merge_train.RUST[0]: (state, "")}
+                self.agent.tick()
+                self.assertEqual(self.tick_rows()[-1].get("hold_streak"), 1)
+                alert = self.agent.tick()["alert"]
+                self.assertIn("HELD-STUCK", alert)
+                self.assertIn(f"Held #10: {reason}", alert)
+                self.assertNotIn("alert", self.agent.tick())
+        self.assertFalse(git.writes or repo.merged or repo.rejected)
+
+    def test_pr_main_hold_excludes_noisy_or_changing_observations(self):
+        tips = {"main": HEAD, "batch": None}
+        held = "Held #12: main is red (ui (failure))."
+        end = "No eligible PRs in the merge train."
+        record = dict(status="completed", before=tips, after=tips, stdout=[held, end], stderr=[])
+        self.assertEqual(agent_module.ordinary_batch_hold(record), held)
+        for change in (dict(stderr=["noise"]), dict(before=None), dict(after={"main": NEXT, "batch": None}),
+                       dict(after={"main": HEAD, "batch": TESTED}), dict(stdout=[held, "noise", end]),
+                       dict(stdout=[held, f"Pushed batch {TESTED} (#12).", end]), dict(stdout=[held])):
+            self.assertIsNone(agent_module.ordinary_batch_hold({**record, **change}))
+
     def test_batch_rerun_hold_counts_when_the_required_check_has_no_link(self):
         self.agent.set_order(ORDER)
         checks = {name: ("success", "") for name in merge_train.REQUIRED}
