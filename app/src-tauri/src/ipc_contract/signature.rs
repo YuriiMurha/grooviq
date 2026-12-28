@@ -322,15 +322,10 @@ fn signature(
                 "number".into(),
                 "/** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ ",
             ),
-            ("u64", [], "revision", path)
-                if path.starts_with("arrangement_cmds::")
-                    || path == "project_cmds::channel_duplicate" =>
-            {
-                (
-                    "number".into(),
-                    "/** JSON range: 0 through 2^53 - 1 arrangement changes. */ ",
-                )
-            }
+            ("u64", [], "revision", path) if path.starts_with("arrangement_cmds::") => (
+                "number".into(),
+                "/** JSON range: 0 through 2^53 - 1 arrangement changes. */ ",
+            ),
             ("usize", [], "offset", "arrangement_cmds::arrangement_view") => (
                 "number".into(),
                 "/** JSON range: 0 through 2^53 - 1 for a JS page offset. */ ",
