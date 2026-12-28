@@ -88,11 +88,12 @@ const NATIVE_BUILD = /(?:^|\/)(?:Cargo\.(?:toml|lock)|build\.rs|rust-toolchain(?
 const TAURI_BUILD = /(?:^|\/)(?:tauri(?:\.\w+)?\.conf\.json5?|Tauri(?:\.\w+)?\.toml)$|\.(?:plist|entitlements|icns)$/i;
 const MAC_PATH = /(?:^|\/)(?:macos|darwin|unix|apple)(?:[._/]|$)|\.(?:m|mm|swift)$/i;
 // The platform gates for these files live in their parents.
-const MAC_CHILD = /^(?:engine\/src\/rt_workers\/workgroup\.rs$|app\/src-tauri\/src\/qa_driver\/)/;
+const MAC_CHILD = /^(?:engine\/src\/rt_workers\/(?:native_)?workgroup\.rs$|app\/src-tauri\/src\/qa_driver\/)/;
 const MAC_CODE = /\b(?:target_(?:os|vendor|family|arch|feature|env)|aarch64|objc2\w*|core_?audio\w*|macos|darwin|apple)\b/i;
-const SIMD = /\b(?:wide\s*::|(?:std|core)\s*::\s*arch\b|[fiu](?:8|16|32|64|128)x\d+\b)/;
+const SIMD = /\b(?:wide\s*::|(?:std|core)\s*::\s*arch\b|[fiu](?:8|16|32|64)x\d+\b)/;
 // Match cfg predicates and OS imports, not slice.windows(2) or prose about time windows.
-const PLATFORM = /::\s*(?:unix|windows)\b|\bcfg(?:_attr|!)?\s*\([^\];{}]*?\b(?:unix|windows)\b/;
+// Bound each scan and keep Mac coverage when the predicate exceeds the window.
+const PLATFORM = /::\s*(?:unix|windows)\b|\bcfg(?:_attr|!)?\s*\((?:[^\];{}]{0,256}?\b(?:unix|windows)\b|[^\];{}]{257})/;
 
 function needsMac(files, pull, read) {
   // Bound selector work even when a large PR contains many small files.

@@ -131,9 +131,10 @@ test("Mac checks inspect complete old and new files independently of Windows sel
   comparison.read = () => "determinism (macOS vs Windows)";
   assert.deepEqual(await selectJobs(comparison), inertOnly);
   for (const marker of [
-    'use wide::f32x4;', 'use wide::CmpEq;', 'f32x4', 'f64x2', 'u32x4', 'i16x8', 'core::arch', 'std::arch',
+    'use wide::f32x4;', 'use wide::CmpEq;', 'f32x4', 'f64x2', 'u32x4', 'i16x8', 'u8x16', 'core::arch', 'std::arch',
     'target_os = "linux"', 'target_vendor = "unknown"', 'target_family = "wasm"', 'target_arch = "arm"',
     'target_feature = "neon"', 'target_env = "msvc"', 'aarch64', '::unix', '::windows',
+    'cfg('.repeat(80), 'cfg(' + ' '.repeat(300) + 'unix)',
     'cfg!(windows)', '#[cfg_attr(windows, allow(unused))]', '#[cfg(all(test, windows))]',
     'macos', 'darwin', 'apple', 'core_audio', '#[cfg(target_os = "macos")]', '#[cfg( unix )]', '#[cfg(not(windows))]',
     '#[cfg(any(feature = "x", not(\n windows )))]', 'use objc2_foundation::NSString;',
@@ -162,10 +163,12 @@ test("Mac build inputs, unreadable content and ambiguous changes keep Mac covera
   for (const name of ["dsp/Cargo.toml", "engine/Cargo.lock", "app/src-tauri/build.rs",
     "project/.cargo/config.toml", "tools/qa-fixture/rust-toolchain.toml", "engine/rust-toolchain",
     "engine/src/output/macos.rs", "engine/src/darwin.rs", "engine/unix/mod.rs", "engine/apple_thing.rs",
+    "engine/src/DARWIN.rs", "app/src-tauri/INFO.PLIST",
     "app/src-tauri/tauri.conf.json", "app/src-tauri/tauri.macos.conf.json", "app/src-tauri/tauri.windows.conf.json",
     "app/src-tauri/Tauri.toml", "app/src-tauri/tauri.conf.json5", "app/src-tauri/Info.plist",
     "app/src-tauri/app.entitlements", "app/src-tauri/icons/icon.icns", "app/src-tauri/src/bridge.m",
     "app/src-tauri/src/bridge.mm", "app/src-tauri/src/bridge.swift", "engine/src/rt_workers/workgroup.rs",
+    "engine/src/rt_workers/native_workgroup.rs",
     "app/src-tauri/src/qa_driver/frame_stepper.js", "app/src-tauri/src/qa_driver/roll.rs"]) {
     await check({ ...rustOnly, mac: "true" }, name);
   }
@@ -217,6 +220,7 @@ test("UI and docs never need a native content read, but uncertain Rust inputs ru
   }
   assert.equal(reads, 0);
   const files = Array.from({ length: 129 }, (_, i) => file(`engine/src/a${i}.rs`));
+  assert.equal((await selectJobs(request(files.slice(0, 128)))).mac, "false");
   assert.equal((await selectJobs(request(files))).mac, "true");
   let time = 0;
   t.mock.method(Date, "now", () => time);
@@ -228,24 +232,36 @@ test("UI and docs never need a native content read, but uncertain Rust inputs ru
 // A child need not mention the platform gate on its parent. Check the literal
 // module, path and embedded-source forms used in this workspace.
 test("Mac-gated modules and embedded files select Mac when edited on their own", async () => {
-  const { globSync, readFileSync, existsSync } = require("node:fs");
-  const { dirname, join, posix } = require("node:path");
+  const { globSync, readFileSync, existsSync, readdirSync } = require("node:fs");
+  const { dirname, join, posix, relative } = require("node:path");
   const root = dirname(__dirname);
   const gated = new Set();
+  function addModule(path) {
+    gated.add(path);
+    // Both pool.rs and pool/mod.rs can declare children in pool/.
+    const children = join(root, path.replace(/(?:\/mod)?\.rs$/, ""));
+    if (!existsSync(children)) return;
+    for (const entry of readdirSync(children, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) gated.add(relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
+    }
+  }
   for (const file of globSync("{engine,dsp,project,app/src-tauri,tests/golden,tools/qa-fixture}/**/*.rs", { cwd: root })) {
     const source = readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
     const path = file.replaceAll("\\", "/");
     const dir = posix.dirname(path);
     for (const match of source.matchAll(/^([ \t]*)((?:#\[[^\]]+\]\s*)+)([^;{]+[;{])/gm)) {
       const [, indent, attrs, declaration] = match;
-      if (!/cfg\s*\([^\]]*(?:macos|\bunix\b|not\s*\(\s*windows)/.test(attrs)) continue;
+      // Include architecture and vendor gates even when they never name the OS.
+      // The instruction benches also have Linux-only workload modules.
+      const gates = attrs.replace(/#\[cfg\(\s*target_os\s*=\s*"linux"\s*\)\]/g, "");
+      if (!/cfg\s*\([^\]]*\b(?:macos|unix|windows|apple|aarch64|target_\w+)\b/.test(gates)) continue;
       const module = declaration.match(/\bmod\s+(\w+)\s*;/)?.[1];
       const explicit = attrs.match(/\bpath\s*=\s*"([^"]+)"/)?.[1];
-      if (explicit) gated.add(posix.join(dir, explicit));
+      if (explicit) addModule(posix.join(dir, explicit));
       else if (module) {
         const parent = /\/(mod|lib|main)\.rs$/.test(path) ? dir : path.slice(0, -3);
         const child = posix.join(parent, module);
-        gated.add(existsSync(join(root, child + ".rs")) ? child + ".rs" : child + "/mod.rs");
+        addModule(existsSync(join(root, child + ".rs")) ? child + ".rs" : child + "/mod.rs");
       }
       const end = declaration.endsWith("{") ? source.indexOf("\n" + indent + "}", match.index) : match.index + match[0].length;
       for (const [, asset] of source.slice(match.index, end).matchAll(/include_str!\s*\(\s*"([^"]+)"/g)) {
