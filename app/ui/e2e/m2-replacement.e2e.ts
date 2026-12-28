@@ -142,8 +142,8 @@ test.describe("an edit made before Open", () => {
       const acks = [
         await ipc.invoke("notes_edit", { edit: { generation: a, patternId: 0, baseRevision: 1, add: [note], update: [], delete: [1] } }),
         await ipc.invoke("project_edit", { edit: { kind: "toggleStep", channel: 1, step: 2 }, generation: a }),
-        await ipc.invoke("notes_undo", { stamp: { generation: a, patternId: 0, revision: 1 } }).catch((message) => ({ refused: true, message })),
-        await ipc.invoke("notes_redo", { stamp: { generation: a, patternId: 0, revision: 1 } }).catch((message) => ({ refused: true, message })),
+        await ipc.invoke("arrangement_history", { generation: a, revision: 0, undo: true }),
+        await ipc.invoke("arrangement_history", { generation: a, revision: 0, undo: false }),
       ];
       return { acks, heard: w.heard };
     }, { a, B });
@@ -155,8 +155,8 @@ test.describe("an edit made before Open", () => {
     const [edit, step, undo, redo] = notesChanged.acks as { reload?: boolean; addedIds?: number[]; generation?: number }[];
     expect(edit).toMatchObject({ reload: true, addedIds: [] });
     expect(step).toMatchObject({ generation: a + 1, dirty: false });
-    expect(undo).toMatchObject({ refused: true });
-    expect(redo).toMatchObject({ refused: true });
+    expect(undo).toMatchObject({ status: "refused", reload: true });
+    expect(redo).toMatchObject({ status: "refused", reload: true });
   });
 });
 

@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::notes::{self, NewNote, NotesAck, NotesEdit, encode_notes};
 use crate::recorder::Recorder;
-use crate::undo::{Growth, NoteChange, NoteHistory};
+use crate::undo::{NoteChange, NoteHistory};
 use grooviq_dsp::sampler::{self, PARAM_IDS, SPEC, SampleBuf};
 use grooviq_dsp::synth;
 use grooviq_engine::{
@@ -177,9 +177,9 @@ pub struct ProjectView {
     pub notes_revision: u32,
     /// Live notes are recorded into the pattern while the transport plays.
     pub recording: bool,
-    /// A note change can be undone ([`Session::undo_notes`]).
+    /// A note change can be undone.
     pub can_undo: bool,
-    /// An undone note change can be made again ([`Session::redo_notes`]).
+    /// An undone note change can be made again.
     pub can_redo: bool,
     /// Candidate history exists in any project domain, as used by global dispatch.
     pub project_can_undo: bool,
@@ -927,15 +927,6 @@ impl Session {
         self.check_stamp(stamp)?;
         self.apply(edit, now)
     }
-    pub fn history_stamped(
-        &mut self,
-        stamp: PatternStamp,
-        undo: bool,
-        now: Instant,
-    ) -> Result<Option<NotesAck>, SessionError> {
-        self.check_stamp(stamp)?;
-        self.step_history(undo, now)
-    }
     pub fn pattern_command(
         &mut self,
         generation: u64,
@@ -1233,7 +1224,7 @@ impl Session {
             }),
         }
     }
-    /// Typed project-wide dispatch; legacy notes_undo remains restricted to selected pattern.
+    /// Dispatch the next chronological step across all patterns, the arrangement and trim.
     pub fn step_project_history(
         &mut self,
         generation: u64,
@@ -1285,16 +1276,7 @@ impl Session {
             };
             if let Some(id) = *target {
                 if id == self.project.current_pattern {
-                    if self
-                        .step_history(undo, now)
-                        .map_err(|e| e.to_string())?
-                        .is_none()
-                    {
-                        return Err(
-                            "Restore the missing instrument before applying its note history."
-                                .into(),
-                        );
-                    }
+                    self.step_history(undo, now).map_err(|e| e.to_string())?;
                 } else {
                     let h = self
                         .pattern_histories
@@ -1976,13 +1958,6 @@ impl Session {
         }
     }
 
-    /// Entries in the undo history's length log: a test hook for its bound. Not part of the
-    /// API.
-    #[doc(hidden)]
-    pub fn history_log_len(&self) -> usize {
-        self.history.log_len()
-    }
-
     /// The current pattern's revision (see [`ProjectView::notes_revision`]).
     pub fn notes_revision(&self) -> u32 {
         self.current().revision
@@ -2197,13 +2172,6 @@ impl Session {
             }
             Edit::SetPatternLength { steps } => {
                 let steps = steps.clamp(1, MAX_STEPS);
-                if self.current().steps == steps {
-                    let mut histories = self.staged_histories();
-                    histories.current.set_length(steps);
-                    self.admit_histories(&mut histories)?;
-                    self.install_histories(histories);
-                    return Ok(false);
-                }
                 self.edit_pattern(|p| {
                     p.steps = steps;
                     Ok(())
@@ -2379,20 +2347,9 @@ impl Session {
         &mut self,
         change: impl FnOnce(&mut Pattern) -> Result<(), SessionError>,
     ) -> Result<bool, SessionError> {
-        self.edit_pattern_as(None, |p| change(p).map(|()| None))
-    }
-
-    /// [`Self::edit_pattern`]; with `take`, the note change is a commit of that recorded take
-    /// and joins the take's undo step while it is open (see [`NoteHistory::record`]).
-    /// `change` says what its notes did to the length (see [`Growth`]).
-    fn edit_pattern_as(
-        &mut self,
-        take: Option<u32>,
-        change: impl FnOnce(&mut Pattern) -> Result<Option<Growth>, SessionError>,
-    ) -> Result<bool, SessionError> {
         let steps = self.current().steps;
         let mut pattern = self.current().clone();
-        let growth = change(&mut pattern)?;
+        change(&mut pattern)?;
         if pattern == *self.current() {
             return Ok(false);
         }
@@ -2407,29 +2364,13 @@ impl Session {
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
-        if take.is_none() && (notes.is_some() || growth.is_some()) {
-            histories.current.clear_redo();
-        }
-        let undoable = notes.is_some() || growth.is_some();
-        if growth.is_none() && new_steps != steps {
-            histories.current.set_length(new_steps);
-        }
-        match (notes, take) {
-            (Some(notes), Some(take)) => histories.current.record(notes, take, steps, growth),
-            (Some(notes), None) => histories.current.push(notes, steps, growth),
-            // Notes resubmitted as they were, growing a pattern shortened by hand: a step
-            // that holds only that growth, so undo and redo play the length it gave.
-            (None, _) if growth.is_some() && new_steps != steps => {
-                histories.current.push(NoteChange::none(), steps, growth);
-            }
-            (None, _) => {}
-        }
-        if undoable
-            && let Some(order) = take
-                .and_then(|t| histories.current.take_order(t))
-                .or_else(|| histories.current.next_order(true))
-        {
-            histories.protected.insert(order);
+        if notes.is_some() || new_steps != steps {
+            histories
+                .current
+                .push(notes.unwrap_or_else(NoteChange::none), steps, new_steps);
+            histories
+                .protected
+                .insert(histories.current.next_order(true).unwrap());
         }
         self.admit_histories(&mut histories)?;
         self.keep_pattern(pattern)?;
@@ -2487,31 +2428,6 @@ impl Session {
         Ok(())
     }
 
-    /// Takes back the last note change (a note edit, a step edit or a recorded take), or
-    /// `None` if there is none. The notes (under their own ids) and the length go back to what
-    /// they were; the engine takes the pattern without stopping. Its revision moves on and the
-    /// project counts as changed; the ack asks the UI to fetch the notes again. A refused undo
-    /// (the engine's queue full) changes nothing and stays next in line. Recording is left as
-    /// it is.
-    pub fn undo_notes(&mut self, now: Instant) -> Result<Option<NotesAck>, SessionError> {
-        self.step_history(true, now)
-    }
-
-    /// [`Self::undo_notes`] (`undo`) or [`Self::redo_notes`] for a request made in the project
-    /// of `generation` (the UI's): if another project was opened, started or restored since,
-    /// nothing changes and the ack asks the UI to fetch the open project's notes.
-    pub fn step_history_in(
-        &mut self,
-        generation: u64,
-        undo: bool,
-        now: Instant,
-    ) -> Result<Option<NotesAck>, SessionError> {
-        if generation != self.generation {
-            return Ok(Some(self.refused_ack()));
-        }
-        self.step_history(undo, now)
-    }
-
     /// The ack of a note request refused because it was made for a replaced project: nothing
     /// changed, and the UI fetches the notes of the open one.
     fn refused_ack(&self) -> NotesAck {
@@ -2524,20 +2440,13 @@ impl Session {
         }
     }
 
-    /// Makes the last undone note change again, or `None` if there is none (see
-    /// [`Self::undo_notes`]). Any new note change clears what redo could make.
-    pub fn redo_notes(&mut self, now: Instant) -> Result<Option<NotesAck>, SessionError> {
-        self.step_history(false, now)
-    }
-
     fn local_note_change(&self, undo: bool) -> Option<&NoteChange> {
         let change = if undo {
             self.history.next_undo()
         } else {
             self.history.next_redo()
         }?;
-        // A local step can bypass global history. Keep a multi-channel edit intact
-        // until global history restores its absent channel.
+        // The view must not advertise notes whose channel has been removed.
         use crate::arrangement_history::ChannelChange;
         if self
             .arrangement_history
@@ -2560,10 +2469,10 @@ impl Session {
         change.channels_exist(|channel| channels.contains(&channel))
     }
 
-    fn step_history(&mut self, undo: bool, now: Instant) -> Result<Option<NotesAck>, SessionError> {
-        let Some(change) = self.local_note_change(undo) else {
-            return Ok(None);
-        };
+    fn step_history(&mut self, undo: bool, now: Instant) -> Result<(), SessionError> {
+        let change = self.local_note_change(undo).ok_or_else(|| {
+            SessionError::InvalidValue("Missing note change or instrument.".into())
+        })?;
         if !self.history_note_channels_exist(change) {
             return Err(SessionError::InvalidValue(
                 "Restore the missing instrument before applying its note history.".into(),
@@ -2589,13 +2498,7 @@ impl Session {
         self.keep_pattern(pattern)?;
         self.install_histories(histories);
         self.changed(self.current().steps != steps, now);
-        Ok(Some(NotesAck {
-            revision: self.current().revision,
-            added_ids: Vec::new(),
-            ignored_ids: Vec::new(),
-            reload: true,
-            view: self.view(),
-        }))
+        Ok(())
     }
 
     fn send(&self, cmd: Command) -> Result<(), SessionError> {
@@ -2763,7 +2666,7 @@ impl Session {
                 "The pattern changed before this note edit arrived. Reload its notes.".into(),
             ));
         }
-        let applied = self.apply_notes(&edit, None, now)?;
+        let applied = self.apply_notes(&edit, now)?;
         Ok(NotesAck {
             revision: self.current().revision,
             added_ids: applied.added_ids,
@@ -2773,11 +2676,9 @@ impl Session {
         })
     }
 
-    /// Applies `edit` (with `take`, as a recorded take's commit: see [`Self::edit_pattern_as`]).
     fn apply_notes(
         &mut self,
         edit: &NotesEdit,
-        take: Option<u32>,
         now: Instant,
     ) -> Result<notes::Applied, SessionError> {
         let channels: HashSet<u32> = self.project.channels.iter().map(|c| c.id).collect();
@@ -2785,11 +2686,9 @@ impl Session {
         let bar = u32::from(sig.beats) * 3840 / u32::from(sig.unit.max(1));
         let steps = self.current().steps;
         let mut applied = None;
-        let changed = self.edit_pattern_as(take, |p| {
-            let done = notes::apply(p, edit, &channels, bar)?;
-            let growth = done.growth;
-            applied = Some(done);
-            Ok(growth)
+        let changed = self.edit_pattern(|p| {
+            applied = Some(notes::apply(p, edit, &channels, bar)?);
+            Ok(())
         })?;
         if changed {
             // A longer pattern changes the project's shape.
@@ -3177,13 +3076,12 @@ impl Session {
                 update: Vec::new(),
                 delete: Vec::new(),
             };
-            let applied =
-                notes::apply(&mut pattern, &edit, &channels, bar).map_err(|e| (e, 0, None))?;
+            notes::apply(&mut pattern, &edit, &channels, bar).map_err(|e| (e, 0, None))?;
             staged.push((
                 take,
                 steps,
                 NoteChange::added(pattern.notes[start..].to_vec()),
-                applied.growth,
+                pattern.steps,
             ));
             at += run;
         }
@@ -3203,8 +3101,8 @@ impl Session {
         for h in histories.patterns.values_mut() {
             h.clear_redo();
         }
-        for (take, steps, change, growth) in staged {
-            histories.current.record(change, take, steps, growth);
+        for (take, steps, change, after) in staged {
+            histories.current.record(change, take, steps, after, bar);
             if let Some(order) = histories.current.take_order(take) {
                 histories.protected.insert(order);
             }

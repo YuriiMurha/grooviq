@@ -78,47 +78,6 @@ pub async fn notes_edit(
     Ok(ack)
 }
 
-/// Takes back the last note change of the project of `generation` (`null`: nothing to undo).
-/// The ack asks for a reload.
-#[tauri::command]
-pub async fn notes_undo(
-    app: AppHandle,
-    audio: State<'_, Audio>,
-    stamp: grooviq_project::session::PatternStamp,
-) -> Result<Option<NotesAck>, String> {
-    history(&app, &audio, stamp, true).await
-}
-
-/// Makes the last undone note change of the project of `generation` again (`null`: nothing to
-/// redo).
-#[tauri::command]
-pub async fn notes_redo(
-    app: AppHandle,
-    audio: State<'_, Audio>,
-    stamp: grooviq_project::session::PatternStamp,
-) -> Result<Option<NotesAck>, String> {
-    history(&app, &audio, stamp, false).await
-}
-
-async fn history(
-    app: &AppHandle,
-    audio: &Audio,
-    stamp: grooviq_project::session::PatternStamp,
-    undo: bool,
-) -> Result<Option<NotesAck>, String> {
-    let (ack, before) = {
-        let mut session = lock(&audio.session);
-        let before = session.notes_revision();
-        let ack = session.history_stamped(stamp, undo, Instant::now());
-        (ack.map_err(text)?, before)
-    };
-    audio.clear_retired_autosaves().await;
-    if let Some(ack) = &ack {
-        notes_changed(app, before, ack.revision);
-    }
-    Ok(ack)
-}
-
 /// Adds a synth channel from a factory preset, named after it, to the project of `generation`.
 #[tauri::command]
 pub async fn channel_add_synth(
