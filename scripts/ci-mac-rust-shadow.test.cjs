@@ -193,7 +193,7 @@ test("every native PR exemption has a required UI test command", () => {
   for (const filename of covered) {
     assert.ok(readFileSync(join(__dirname, "..", filename)).length, filename);
     assert.deepEqual(classifyFiles([{ filename, status: "modified" }]),
-      { rust: "false", wasm: "false", e2e: "true" }, filename);
+      { rust: "false", wasm: "false", e2e: "false" }, filename);
   }
 });
 

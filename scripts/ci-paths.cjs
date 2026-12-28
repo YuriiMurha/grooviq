@@ -42,10 +42,7 @@ function classifyFiles(files) {
   for (const file of files) {
     if (!FILE_STATUSES.has(file?.status) || filenames.has(file.filename)) return ALL_JOBS;
     filenames.add(file.filename);
-    if (file.status === "modified" && UI_TESTED_SCRIPTS.has(file.filename)) {
-      e2e = true;
-      continue;
-    }
+    if (file.status === "modified" && UI_TESTED_SCRIPTS.has(file.filename)) continue;
     const paths = file.status === "renamed" ? [file.filename, file.previous_filename] : [file.filename];
     for (const path of paths) {
       const kind = classifyPath(path);

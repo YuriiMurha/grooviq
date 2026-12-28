@@ -102,11 +102,12 @@ test("non-PR events, API exceptions and malformed responses run everything", asy
 
 test("only edits to named UI-tested tools skip native PR jobs", async () => {
   const script = "scripts/test_qa_roll_check.py";
-  await check(uiOnly, script, "scripts/merge_train.py", "docs/note.md");
-  await check(all, script, "engine/src/lib.rs");
+  await check(inertOnly, script, "scripts/merge_train.py", "docs/note.md");
+  await check(uiOnly, script, "app/ui/src/App.tsx");
+  await check(rustOnly, script, "engine/src/lib.rs");
   for (const other of ["scripts/test_qa_roll_future.py", "scripts/sub/merge_train.py", "scripts/merge_train.py.bak",
     "scripts/verify_nextest_replays.py", "scripts/ci-paths.cjs", "scripts/ci-mac-guard.cjs",
-    "scripts/export-budget.mjs", "scripts/is-main.mjs", "Makefile", ".github/workflows/ci.yml"]) {
+    "scripts/export-budget.mjs", "scripts/is-main.mjs", "scripts/e2e-browser-results.mjs", "Makefile", ".github/workflows/ci.yml"]) {
     await check(all, script, other);
   }
   for (const status of ["added", "removed", "renamed", "copied"]) {
