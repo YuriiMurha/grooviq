@@ -222,19 +222,21 @@ fn strength_uses_the_same_span_at_every_window_offset() {
 }
 
 #[test]
-fn rising_energy_must_clear_five_times_the_smoothed_value() {
+fn amount_scales_the_energy_threshold() {
     // Alternating zero and a constant gives exactly one fixed difference per frame.
-    for (ratio, expected) in [(4.98, 0), (5.02, 1)] {
-        let mut x = vec![0.; 48 * 101];
-        for i in (0..x.len()).step_by(2) {
-            x[i] = if i < 4800 {
-                0.125
-            } else {
-                0.125 * libm::sqrtf(ratio)
-            };
+    for (amount, limit) in [(0, 8.), (50, 5.), (100, 2.)] {
+        for (ratio, expected) in [(limit - 0.02, 0), (limit + 0.02, 1)] {
+            let mut x = vec![0.; 48 * 101];
+            for i in (0..x.len()).step_by(2) {
+                x[i] = if i < 4800 {
+                    0.125
+                } else {
+                    0.125 * libm::sqrtf(ratio)
+                };
+            }
+            let found = detect_hits(&x, &x, RATE, amount).unwrap();
+            assert_eq!(found.hits.len(), expected, "amount {amount}, ratio {ratio}");
         }
-        let found = detect_hits(&x, &x, RATE, 50).unwrap();
-        assert_eq!(found.hits.len(), expected, "ratio {ratio}");
     }
 }
 
@@ -254,6 +256,53 @@ fn quiet_attacks_remain_visible_at_high_sample_rates() {
         assert_eq!(
             found.starts().collect::<Vec<_>>(),
             (0..=16).map(|n| (n * 50 * ms) as u64).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn isolated_hiss_does_not_move_a_cut_into_the_previous_window() {
+    for (spike, hit) in [(4760, 4800), (4798, 4820)] {
+        let mut x = vec![0.0005; 6000];
+        for s in x.iter_mut().step_by(2) {
+            *s = -*s;
+        }
+        x[spike] = 0.008;
+        x[hit] = 0.5;
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        assert_eq!(found.starts().collect::<Vec<_>>(), [0, hit as u64]);
+    }
+}
+
+#[test]
+fn low_rate_quiet_clicks_keep_the_same_noise_floor() {
+    let mut x = [0.; 2048];
+    x[800] = 0.01;
+    let found = detect_hits(&x, &x, 8000, 50).unwrap();
+    assert_eq!(found.starts().collect::<Vec<_>>(), [0, 800]);
+}
+
+#[test]
+fn apply_hold_off_to_the_true_onset_even_when_the_peak_is_later() {
+    for onset in [5755, 5759, 5760] {
+        let mut x = [0.; 6000];
+        x[4800] = 0.25;
+        // The soft lead is below the window threshold. The peak lands
+        // exactly 20 ms after the first cut.
+        for (i, s) in x[onset..5760].iter_mut().enumerate() {
+            *s = if i % 2 == 0 { 0.035 } else { 0. };
+        }
+        x[5760] = 0.8;
+        let found = detect_hits(&x, &x, RATE, 50).unwrap();
+        let expected: &[u64] = if onset < 5760 {
+            &[0, 4800]
+        } else {
+            &[0, 4800, 5760]
+        };
+        assert_eq!(
+            found.starts().collect::<Vec<_>>(),
+            expected,
+            "onset {onset}"
         );
     }
 }
