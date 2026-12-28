@@ -197,7 +197,7 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
       id: trackKey(track.id),
       name: track.name,
       kind: track.id === MASTER_ID ? "Master" : (trackKinds.get(track.id) ?? "Track"),
-      ink: (track.id % 6) + 1,
+      ink: (track.color ?? track.id % 6) + 1,
       level: track.level === "silence" ? LEVEL.min : track.level.db,
       pan: track.pan,
       mute: track.mute,
