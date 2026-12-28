@@ -50,7 +50,7 @@ Read the code; it is the documentation. `make help` lists the supported commands
 - Commit through the hook (`make hooks` enables it). Never `--no-verify`.
 - End every commit message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - `Closes #N` only for the complete result; `Refs #N` otherwise.
-- Enrol a PR by adding the `merge-train` label once it has an approving cross-family review and the
+- Enrol a PR with the `merge-train` label after cross-family approval, once `e2e` and the other
   three required checks (`rust (macos-latest)`, `rust (windows-latest)`, `ui`) pass on its head.
   Send Quality the full approved head SHA.
 - Only Quality's merge train merges to main. Never merge, use `--admin`, arm GitHub auto-merge,
