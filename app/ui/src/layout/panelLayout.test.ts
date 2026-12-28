@@ -21,6 +21,7 @@ describe("measured panel layout", () => {
   });
 
   test("shortens the transport only below the seven-row threshold without oscillating", () => {
+    expect(fitTransport(885, 472, 148, 56, 56)).toEqual({ short: false, height: 472 });
     expect(fitTransport(900, 495, 148, 56, 56)).toEqual({ short: false, height: 495 });
     expect(fitTransport(900, 494, 148, 56, 56)).toEqual({ short: true, height: 518 });
     expect(fitTransport(900, 518, 148, 32, 56)).toEqual({ short: true, height: 518 });

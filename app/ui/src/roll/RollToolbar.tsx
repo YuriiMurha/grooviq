@@ -28,7 +28,7 @@ const modeIcons: Record<Tool, IconName> = {
 };
 
 type Command = MenuEntry<string> & { run: () => void; active?: boolean };
-type Group = { id: string; controls: ReactNode; commands: Command[] };
+type Group = { id: string; controls: ReactNode; commands: Command[]; changesDraw?: boolean };
 
 interface Props {
   icons?: boolean;
@@ -98,7 +98,8 @@ export function RollToolbar(p: Props) {
   );
   const action = (label: string, icon: IconName, hint: string, run: () => void, active?: boolean, disabled?: boolean): Command =>
     ({ action: label, label, icon, hint, active, disabled, run });
-  const control = (command: Command): Group => ({ id: command.action, controls: button(command), commands: [command] });
+  const control = (command: Command, changesDraw = false): Group =>
+    ({ id: command.action, controls: button(command), commands: [command], changesDraw });
 
   const snap = (
     <div className="roll-snap" data-hint="The grid notes snap to when they are drawn, moved, resized or sliced.">
@@ -153,15 +154,15 @@ export function RollToolbar(p: Props) {
     action("Strum down", "arrow-down-wide-narrow", "Spread each chord from highest note to lowest.", () => p.onStrum("down")),
   ];
   const groups: Group[] = [
-    { id: "modes", controls: modes.map(button), commands: modes },
+    { id: "modes", changesDraw: p.tool !== "draw", controls: modes.map(button), commands: modes },
     { id: "snap", controls: snap, commands: [action("Snap", "magnet", "Set the snap grid.", () => setDetail("Snap"))] },
-    control(action("Slide", "move-up-right", "Glide into the next note. Also marks the selected notes.", () => p.onSlide(!p.slide), p.slide)),
+    control(action("Slide", "move-up-right", "Glide into the next note. Also marks the selected notes.", () => p.onSlide(!p.slide), p.slide), true),
     control(action("Ghost notes", "ghost", "Show other channels’ notes faintly behind this channel.", () => p.onGhosts(!p.ghosts), p.ghosts)),
     control(action("Velocity", "chart-no-axes-column", "Show the velocity lane below the notes.", () => p.onLane(!p.lane), p.lane)),
     control(action("Quantize", "grid-2x2", "Move note starts onto the snap grid (Alt+Q).", p.onQuantize)),
-    { id: "key", controls: key, commands: [action("Key and scale", "magnet", "Set the key and scale and control scale lock.",
+    { id: "key", changesDraw: true, controls: key, commands: [action("Key and scale", "magnet", "Set the key and scale and control scale lock.",
       () => setDetail("Key and scale"), !!projectKey && p.snapScale)] },
-    { id: "chord", controls: chord, commands: [action("Chord", "piano", "Set the chord and inversion.",
+    { id: "chord", changesDraw: true, controls: chord, commands: [action("Chord", "piano", "Set the chord and inversion.",
       () => setDetail("Chord"), !!p.chord)] },
     { id: "strum", controls: strum.map(button), commands: strum },
     control(action("Humanize", "dices", "Vary the timing and velocity of the selected notes.", p.onHumanize)),
@@ -177,7 +178,7 @@ export function RollToolbar(p: Props) {
     const tools = Array.from(bar.querySelectorAll<HTMLElement>(":scope > .roll-group"));
     const more = bar.querySelector<HTMLElement>(".more-note-tools")!;
     let last = Infinity;
-    const observer = new ResizeObserver(() => {
+    const measure = (beforePaint: boolean) => {
       const gap = parseFloat(getComputedStyle(bar).columnGap);
       const widths = tools.map(el => el.getBoundingClientRect().width);
       const count = visibleTools(bar.clientWidth, widths, gap, more.getBoundingClientRect().width);
@@ -187,15 +188,21 @@ export function RollToolbar(p: Props) {
       last = count;
       const active = document.activeElement;
       const moving = tools.slice(count).some(el => el.contains(active));
-      flushSync(() => setVisible(count));
+      const closeMore = count === tools.length && more.contains(active);
+      if (beforePaint) flushSync(() => setVisible(count));
+      else setVisible(count);
       if (moving) more.querySelector("button")?.focus({ preventScroll: true });
-      else if (count === tools.length && more.contains(active)) tools[0].querySelector("button")?.focus({ preventScroll: true });
-    });
+      else if (closeMore) tools[0].querySelector("button")?.focus({ preventScroll: true });
+    };
+    measure(false);
+    const observer = new ResizeObserver(() => measure(true));
     for (const el of [bar, ...tools, more]) observer.observe(el);
     return () => observer.disconnect();
   }, [p.icons]);
-  const hidden = groups.slice(visible).flatMap(group => group.commands);
-  const active = hidden.filter(item => item.active).map(item => item.label);
+  const overflow = groups.slice(visible);
+  const hidden = overflow.flatMap(group => group.commands);
+  const active = overflow.filter(group => group.changesDraw).flatMap(group => group.commands)
+    .filter(item => item.active).map(item => item.label);
   const moreTitle = active.length ? "More note tools. Active: " + active.join(", ") : "More note tools";
   return (
     <div ref={root} className="roll-tools" role="toolbar" aria-label="Piano roll tools">
@@ -204,7 +211,7 @@ export function RollToolbar(p: Props) {
           inert={i >= visible}>{controls}</div>
       ))}
       {p.icons && <div className="more-note-tools" inert={!hidden.length}>
-        <Menu label="More note tools" triggerClass="roll-tool more-note-button" title={moreTitle} hint={moreTitle}
+        <Menu key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" title={moreTitle} hint={moreTitle}
           items={hidden.map(item => ({ ...item, shortcut: item.active ? "On" : undefined }))}
           onAction={id => hidden.find(item => item.action === id)?.run()}>
           <Icon name="ellipsis" /><span>More</span>

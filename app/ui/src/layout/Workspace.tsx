@@ -14,7 +14,7 @@ import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
 import { fitTransport, playlistMinimum } from "./panelLayout";
-import { fitRowEditor, revealRow, type HeightPreview } from "./inlineRack";
+import { fitRowEditor, revealRow } from "./inlineRack";
 import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
 import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
@@ -167,7 +167,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
   const [panels, setPanels] = useState(() => ({ ...INITIAL_WORKSPACE, height: readEditorHeight() }));
-  const [previewHeight, setPreviewHeight] = useState<HeightPreview | null>(null);
+  const [previewHeight, setPreviewHeight] = useState<number | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const mixerId = useId();
   const playlistId = useId();

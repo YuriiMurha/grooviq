@@ -18,7 +18,7 @@ import { EDGE, rackColumns, rackRows } from "./rackLayout";
 import { PianoRoll } from "../roll/PianoRoll";
 import { EditorResize } from "../layout/EditorResize";
 import { InlineInstrument } from "./InlineInstrument";
-import type { fitRowEditor, HeightPreview } from "../layout/inlineRack";
+import type { fitRowEditor } from "../layout/inlineRack";
 import "./inlineNotes.css";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
@@ -43,7 +43,7 @@ interface Props {
   onExpand?: (channel: number) => void;
   onAdded?: (channel: number, kind: "synth" | "sampler") => void;
   editor?: ReturnType<typeof fitRowEditor>;
-  onPreviewHeight?: (value: HeightPreview | null) => void;
+  onPreviewHeight?: (value: number | null) => void;
   onCommitHeight?: (value: number) => void;
   focusNotes?: RefObject<(() => void) | null>;
   keyboard?: boolean;
@@ -315,7 +315,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
               {editor.range && onPreviewHeight && onCommitHeight && (
                 <EditorResize controls={editorId} height={open.height} range={editor.range}
-                  edge={open.top + open.height} rack={editor.rack}
+                  edge={open.top + open.height}
                   onPreview={onPreviewHeight} onCommit={onCommitHeight} />
               )}
             </section>

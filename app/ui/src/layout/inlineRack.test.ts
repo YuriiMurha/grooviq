@@ -21,14 +21,15 @@ describe("notes inside a channel", () => {
         let lastRack = 0;
         for (let pointer = edge.min; pointer <= edge.max; pointer++) {
           const height = heightAt(pointer);
-          const fit = fitRowEditor(selected, budget, channels, 0, { height, rack: start.rack })!;
+          const fit = fitRowEditor(selected, budget, channels, 0, height)!;
           const open = fit.vertical.open!;
           expect(open.top + open.height).toBe(pointer);
           expect(open.height).toBe(height);
-          expect(fit.rack).toBeGreaterThanOrEqual(Math.max(lastRack, start.rack));
+          expect(fit.rack).toBeGreaterThanOrEqual(lastRack);
           expect(fit.lower).toBeGreaterThanOrEqual(148);
           const released = fitRowEditor(changePanels(selected, { type: "resize", height }), budget, channels)!;
           expect(released.vertical.open).toEqual(open);
+          expect(fit.rack).toBe(released.rack);
           lastRack = fit.rack;
         }
         expect(heightAt(edge.min - 100)).toBe(start.range!.min);
@@ -46,7 +47,7 @@ describe("notes inside a channel", () => {
       const start = fitRowEditor(saved, budget, channels)!;
       const { top } = start.vertical.open!;
       for (let y = top + height; y <= start.range!.edge.max; y++) {
-        const drag = { height: start.range!.heightAt(y), rack: start.rack };
+        const drag = start.range!.heightAt(y);
         const open = fitRowEditor(saved, budget, channels, 0, drag)!.vertical.open!;
         expect(open.top + open.height).toBe(y);
       }
@@ -70,9 +71,17 @@ describe("notes inside a channel", () => {
     expect(fitRowEditor(notes, before, ids(7))!.scroll).toBe(true);
     const first = fitTransport(900, area, playlist, 56, 56);
     const after = workspaceBudget(notes, 900, first.height, playlist);
-    expect(fitRowEditor(notes, after, ids(7))).toMatchObject({
-      lower: 148, scroll: false, rowSize: "thin", vertical: { open: { height: 171 } },
-    });
+    for (const gridBar of [0, 15, 17]) {
+      const current = fitRowEditor(notes, after, ids(7), gridBar)!;
+      expect(current).toMatchObject({
+        lower: 148, scroll: false, rowSize: "thin", vertical: { open: { height: 171 - gridBar } },
+        range: { min: 170 - gridBar, max: 171 - gridBar },
+      });
+      const height = current.range!.heightAt(current.range!.edge.min);
+      const smaller = fitRowEditor(changePanels(notes, { type: "resize", height }), after, ids(7), gridBar)!;
+      expect(smaller.vertical.open!.height).toBe(170 - gridBar);
+      expect(smaller.scroll).toBe(false);
+    }
     expect(first).toEqual({ short: true, height: 496 });
     expect(fitTransport(900, area + 24, playlist, 32, 56)).toEqual(first);
   });

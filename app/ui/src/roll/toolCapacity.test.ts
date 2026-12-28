@@ -4,6 +4,7 @@ import { visibleTools } from "./toolCapacity";
 it("keeps all tools at exact fit and frees room for More one pixel below", () => {
   expect(visibleTools(150, [70, 50, 20], 5, 40)).toBe(3);
   expect(visibleTools(149, [70, 50, 20], 5, 40)).toBe(1);
+  expect(visibleTools(115, [70, 50, 20], 5, 40)).toBe(1);
   expect(visibleTools(100, [70, 50, 20], 5, 40)).toBe(0);
   expect(visibleTools(0, [], 4, 32)).toBe(0);
 });

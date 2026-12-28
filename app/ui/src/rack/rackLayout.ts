@@ -46,25 +46,27 @@ export function openRowMinimum(isCompact: boolean) {
 }
 
 /** The lower edge can displace the other rows down to thin, never into strips. */
-export function openHeightRange(rowCount: number, isCompact: boolean, availableHeight: number) {
+export function openHeightRange(rowCount: number, isCompact: boolean, availableHeight: number, gridBar = 0) {
   const heights = isCompact ? compact : normal;
-  const min = openRowMinimum(isCompact).editor;
+  // A classic scrollbar shares the compact editor's allowance. Charging it
+  // on top of the minimum would push the seventh channel out of the rack.
+  const min = Math.max(1, openRowMinimum(isCompact).editor - (isCompact ? gridBar : 0));
   const room = Math.floor(availableHeight) - heights.full - Math.max(0, rowCount - 1) * heights.thin;
   return { min, max: Math.max(min, room) };
 }
 
 /** A drag specifies the lower edge in grid space. At a density change all
  * pixels freed by the rows above that edge belong to Notes. */
-export function resizeLimits(count: number, row: number, small: boolean, room: number, saved: number | null) {
+export function resizeLimits(count: number, row: number, small: boolean, room: number, saved: number | null, gridBar: number) {
   const heights = small ? compact : normal;
-  const { min, max } = openHeightRange(count, small, room);
-  const largest = openRows(count, small, room, min).rowSize;
+  const { min, max } = openHeightRange(count, small, room, gridBar);
+  const largest = openRows(count, small, room, min, gridBar).rowSize;
   const top = (size: RowSize) => heights.full + row * heights[size];
   const last = (size: RowSize) => Math.floor(room) - (count - row - 1) * heights[size] - rackFooterHeight(size, small);
   // A height saved in a different window can put the edge above the normal
   // minimum. Preserve those smaller rows until the normal range is reached.
   const normalMin = top(largest) + min;
-  const restored = saved === null ? null : openRows(count, small, room, saved);
+  const restored = saved === null ? null : openRows(count, small, room, saved, gridBar);
   const start = restored ? top(restored.rowSize) + restored.openHeight : normalMin;
   const edge = { min: Math.min(start, normalMin), max: top("thin") + max };
   const heightAt = (position: number) => {
@@ -79,9 +81,9 @@ export function resizeLimits(count: number, row: number, small: boolean, room: n
 
 /** Both sizing functions take the #1246 workspace budget below the rack title, excluding the
  * 12 px of base padding and the lower panel or its collapsed strip. */
-export function openRows(rowCount: number, isCompact: boolean, availableHeight: number, draggedHeight?: number) {
+export function openRows(rowCount: number, isCompact: boolean, availableHeight: number, draggedHeight?: number, gridBar = 0) {
   const heights = isCompact ? compact : normal;
-  const { min, max } = openHeightRange(rowCount, isCompact, availableHeight);
+  const { min, max } = openHeightRange(rowCount, isCompact, availableHeight, gridBar);
   const requested = draggedHeight === undefined ? min : Math.max(min, Math.round(draggedHeight));
   const preferred = draggedHeight === undefined ? (isCompact ? 250 : 330) : requested;
   const room = Math.floor(availableHeight) - heights.full;

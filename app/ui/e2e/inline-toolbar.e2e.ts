@@ -103,6 +103,7 @@ for (const [width, height] of [[900, 560], [1280, 800]]) {
 test("the overflow menu opens a chord picker by pointer and shows the active chord", async ({ app }, info) => {
   await openNotes(app, 900, 560);
   const more = app.getByRole("button", { name: /^More/ });
+  await expect(more).not.toHaveAccessibleName(/Ghost notes|Velocity|Draw/);
   await more.click();
   await app.getByRole("menuitem", { name: "Chord", exact: true }).click();
   const dialog = app.getByRole("dialog", { name: "Chord" });
@@ -114,6 +115,17 @@ test("the overflow menu opens a chord picker by pointer and shows the active cho
   await more.click();
   await expect(app.getByRole("menuitem", { name: "Chord", exact: true })).toBeInViewport({ ratio: 0.99 });
   await app.screenshot({ path: info.outputPath("more-900.png"), scale: "css" });
+});
+
+test("widening past the last group closes More and the next Escape closes Notes", async ({ app }) => {
+  await openNotes(app, 900, 560);
+  const tools = app.getByRole("toolbar", { name: "Piano roll tools" });
+  await tools.getByRole("button", { name: /^More/ }).click();
+  await expect(app.getByRole("menu", { name: "More note tools" })).toBeVisible();
+  await app.setViewportSize({ width: 2400, height: 900 });
+  await expect(tools.getByRole("button", { name: "Draw", exact: true })).toBeFocused();
+  await app.keyboard.press("Escape");
+  await expect(tools).toBeHidden();
 });
 
 test("seven channels and one full track fit throughout playback and resizing", async ({ app, mock }) => {
