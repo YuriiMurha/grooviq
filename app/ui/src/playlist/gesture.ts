@@ -1,3 +1,4 @@
+import type { PatternPlacement } from "./patternDrop";
 import type { ArrangementOperation, ArrangementStamp } from "../api/arrangement";
 import { integer, MAX_SONG_TICKS, resizePattern, snapTick, validatePattern, type PatternPreview } from "./geometry";
 
@@ -8,6 +9,7 @@ export type GestureInput = Readonly<{
   tracks: readonly Readonly<{ id: number }>[];
   /** Actual source duration captured under the original arrangement stamp, for resize only. */
   sourceTicks?: number;
+  placement?: PatternPlacement;
   clip: PatternPreview;
 }>;
 export type GestureGuard = Readonly<{ pointerId: number; stamp: ArrangementStamp; replacements: number }>;
@@ -19,6 +21,7 @@ export class PatternGesture {
   private value: PatternPreview;
   private cut: number | null = null;
   private closed = false;
+  private manual = false;
 
   constructor(input: GestureInput) {
     validatePattern(input.clip);
@@ -43,6 +46,8 @@ export class PatternGesture {
     if (input.kind === "copy") this.value = { ...this.value, id: null };
     if (input.kind === "slice") this.update(input.originTick, input.originTrack);
   }
+  get blocked(): boolean { return !this.manual && this.input.placement?.trackIndex === null; }
+  get requestedTrack(): number { return this.input.placement?.requestedTrack ?? this.input.clip.trackIndex; }
   get preview(): PatternPreview { return copy(this.value); }
   get sliceTick(): number | null { return this.cut; }
   cancel(): void { this.closed = true; }
@@ -58,10 +63,11 @@ export class PatternGesture {
     integer(trackIndex, "pointer track", 0, Number.MAX_SAFE_INTEGER);
     if (input.kind === "place") {
       const { clip } = input;
-      const end = snapTick(tick, input.quantum);
+      const end = Math.min(snapTick(tick, input.quantum), input.placement?.dragEnd ?? MAX_SONG_TICKS);
       // Crossing a snap midpoint with a slight wobble is still a full-pattern click.
-      this.value = tick - input.originTick >= input.quantum / 2 && end > clip.startTick
-        ? { ...clip, content: { ...clip.content, lengthTicks: end - clip.startTick } }
+      this.manual = tick - input.originTick >= input.quantum / 2 && end > clip.startTick;
+      this.value = this.manual
+        ? { ...clip, trackIndex: this.requestedTrack, content: { ...clip.content, lengthTicks: end - clip.startTick } }
         : clip;
       return;
     }
@@ -81,6 +87,7 @@ export class PatternGesture {
     const { input, value } = this;
     if (current.replacements !== input.replacements || current.stamp.generation !== input.stamp.generation || current.stamp.revision !== input.stamp.revision) return null;
     if (input.kind === "place") {
+      if (this.blocked) return [];
       const track = input.tracks[value.trackIndex];
       const clip = { name: value.name, startTick: value.startTick, muted: value.muted, content: { ...value.content } };
       return track ? [{ kind: "createClip", track: track.id, ...clip }] : [

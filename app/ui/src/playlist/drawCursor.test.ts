@@ -1,3 +1,4 @@
+import { patternPlacement } from "./patternDrop";
 import { describe, expect, it } from "vitest";
 import { clipAtDrawCell, drawPlacement, moveDrawCell, startDrawCell } from "./drawCursor";
 import { MAX_SONG_TICKS } from "./geometry";
@@ -41,7 +42,7 @@ describe("Playlist Draw cursor", () => {
   });
 
   it("uses the current pattern and meter and batches the first clip with its track", () => {
-    const clip = drawPlacement(source, 1441, 0, 0, 720, 2880);
+    const clip = drawPlacement(source, patternPlacement(1441, 0, [], 720, 2880, source.steps));
     const gesture = new PatternGesture({ ...guard, kind: "place", originTick: 1441, originTrack: 0, quantum: 720, tracks: [], clip });
     expect(gesture.take(guard)).toEqual([
       { kind: "createTrack", name: "Track 1", color: 0 },
@@ -54,13 +55,13 @@ describe("Playlist Draw cursor", () => {
     [3840, 16, 3840], [3840, 24, 7680], [3840, 64, 15360],
     [3360, 16, 6720], [3360, 24, 6720], [3360, 64, 16800],
   ])("fits a %i-tick meter and %i steps into %i ticks, even at the song end", (barTicks, steps, lengthTicks) => {
-    const clip = drawPlacement({ ...source, steps }, MAX_SONG_TICKS, 1, 2, barTicks / 4, barTicks);
+    const clip = drawPlacement(source, patternPlacement(MAX_SONG_TICKS, 1, [[], []], barTicks / 4, barTicks, steps));
     expect(clip.content.lengthTicks).toBe(lengthTicks);
     expect(clip.startTick).toBe(MAX_SONG_TICKS - lengthTicks);
   });
 
   it("uses stable existing track ids and refuses a placement captured before replacement", () => {
-    const clip = drawPlacement(source, MAX_SONG_TICKS, 1, 2, 960, 3840);
+    const clip = drawPlacement(source, patternPlacement(MAX_SONG_TICKS, 1, [[], []], 960, 3840, source.steps));
     const input = { ...guard, kind: "place" as const, originTick: clip.startTick, originTrack: 1, quantum: 960,
       tracks: [{ id: 3 }, { id: 27 }], clip };
     expect(new PatternGesture(input).take(guard)).toEqual([

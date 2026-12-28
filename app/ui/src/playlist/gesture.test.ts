@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PatternGesture, type GestureInput } from "./gesture";
+import { drawPlacement } from "./drawCursor";
+import { patternPlacement } from "./patternDrop";
 import { MAX_SONG_TICKS } from "./geometry";
 
 const input: GestureInput = { kind: "move", pointerId: 3, stamp: { generation: 2, revision: 9 }, replacements: 4,
@@ -110,6 +112,34 @@ describe("one native batch per released playlist gesture", () => {
       { kind: "createTrack", name: "Track 1", color: 0 },
       { kind: "createClipOnCreatedTrack", trackOperation: 0, name: "Beat", startTick: 0, muted: false, content: { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 960 } },
     ]);
+  });
+
+  it("starts on a free track, then a deliberate drag fills the original gap and can return", () => {
+    const placement = patternPlacement(960, 0, [[{ startTick: 2310, lengthTicks: 100 }], []], 960, 3840, 24);
+    const clip = drawPlacement({ id: 7, name: "Beat" }, placement);
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: 960, quantum: 960, placement, clip });
+    expect(gesture.preview).toMatchObject({ trackIndex: 1, content: { lengthTicks: 7680 } });
+    gesture.update(1920, 1);
+    expect(gesture.preview).toMatchObject({ trackIndex: 0, content: { lengthTicks: 960 } });
+    gesture.update(960, 0);
+    expect(gesture.preview).toEqual(clip);
+    gesture.update(4800, 1);
+    expect(gesture.preview).toMatchObject({ trackIndex: 0, content: { lengthTicks: 1350 } });
+    expect(gesture.take(current)).toMatchObject([{ kind: "createClip", track: 11, startTick: 960, content: { lengthTicks: 1350 } }]);
+  });
+
+  it("prevents a full placement at the limit but still lets a drag fill the gap", () => {
+    const tracks = Array.from({ length: 256 }, (_, id) => ({ id }));
+    const placement = patternPlacement(0, 255, tracks.map(() => [{ startTick: 1200, lengthTicks: 960 }]), 960, 3840, 16);
+    const clip = drawPlacement({ id: 7, name: "Beat" }, placement);
+    const make = () => new PatternGesture({ ...input, kind: "place", originTick: 0, originTrack: 255, quantum: 960, tracks, placement, clip });
+    const blocked = make();
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.take(current)).toEqual([]);
+    const drag = make();
+    drag.update(3840, 255);
+    expect(drag.blocked).toBe(false);
+    expect(drag.take(current)).toMatchObject([{ kind: "createClip", track: 255, content: { lengthTicks: 1200 } }]);
   });
 
   it("requires half a snap of travel even if a small wobble crosses the midpoint", () => {
