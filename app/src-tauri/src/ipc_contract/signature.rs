@@ -288,6 +288,7 @@ fn signature(
                 "generation",
                 "project_cmds::project_edit"
                 | "project_cmds::channel_add"
+                | "project_cmds::channel_duplicate"
                 | "project_cmds::channel_set_sample"
                 | "notes_cmds::channel_add_synth"
                 | "notes_cmds::synth_meter"
@@ -321,10 +322,15 @@ fn signature(
                 "number".into(),
                 "/** JSON range: 0 through 2^53 - 1 project replacements in a JS session. */ ",
             ),
-            ("u64", [], "revision", path) if path.starts_with("arrangement_cmds::") => (
-                "number".into(),
-                "/** JSON range: 0 through 2^53 - 1 arrangement changes. */ ",
-            ),
+            ("u64", [], "revision", path)
+                if path.starts_with("arrangement_cmds::")
+                    || path == "project_cmds::channel_duplicate" =>
+            {
+                (
+                    "number".into(),
+                    "/** JSON range: 0 through 2^53 - 1 arrangement changes. */ ",
+                )
+            }
             ("usize", [], "offset", "arrangement_cmds::arrangement_view") => (
                 "number".into(),
                 "/** JSON range: 0 through 2^53 - 1 for a JS page offset. */ ",
@@ -514,6 +520,9 @@ fn ts_type(
         }
         ("grooviq_project::LoopRegion", []) => {
             Ok(declarations.reference::<grooviq_project::LoopRegion>())
+        }
+        ("crate::project_cmds::DuplicatedChannel", []) => {
+            Ok(declarations.reference::<crate::project_cmds::DuplicatedChannel>())
         }
         ("crate::project_cmds::ExportRequest", []) => {
             Ok(declarations.reference::<crate::project_cmds::ExportRequest>())

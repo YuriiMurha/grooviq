@@ -1,8 +1,8 @@
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
-import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
+import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
 import type { LiveFrame } from "../live/decode";
 import { ConfirmDialog } from "../project/ConfirmDialog";
@@ -85,6 +85,19 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
+  const pendingCopy = useRef<{ generation: number; id: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const copy = pendingCopy.current;
+    if (!copy) return;
+    pendingCopy.current = null;
+    if (view?.generation !== copy.generation) return;
+    const index = view.channels.findIndex((channel) => channel.id === copy.id);
+    const name = rowsRef.current?.querySelectorAll<HTMLButtonElement>(".channel-name")[index];
+    // The row selects itself on focus. Wait until the returned view has mounted its button.
+    name?.focus({ preventScroll: true });
+    name?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [view]);
 
   // Each file becomes a channel, in order, in the project shown when the files were dropped or
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
@@ -128,6 +141,14 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
     });
   };
 
+  const duplicate = (channel: number) => {
+    void runFor(stamp(), async (generation) => {
+      const result = await channelDuplicate(channel, generation);
+      pendingCopy.current = { generation, id: result.id };
+      return result.view;
+    });
+  };
+
   const remove = async (ch: ChannelView) => {
     setRemoving(null);
     const index = channels.findIndex((c) => c.id === ch.id);
@@ -155,12 +176,13 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
           <div className="rack-rows" ref={rowsRef}>
             {channels.map((ch) => (
               <ChannelRow
-                key={ch.id}
+                key={`${view.generation}:${ch.id}`}
                 channel={ch}
                 onMix={(change) => mix(ch, change)}
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
+                onDuplicate={() => duplicate(ch.id)}
                 onRemove={() => setRemoving(ch)}
               />
             ))}
