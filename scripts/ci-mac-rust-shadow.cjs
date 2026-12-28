@@ -300,6 +300,8 @@ async function observe() {
   }).trim();
   const policy = env.RUNNER_OS === "Windows" ? WINDOWS : MAC;
   let result, evidence;
+  const started = performance.now();
+  let receiptReads = 0, receiptMs;
   let approved = false;
   let guardResult = "not-checked";
   let archive = "not-read";
@@ -315,9 +317,11 @@ async function observe() {
       runnerOs: env.RUNNER_OS, sha: env.GITHUB_SHA, after: event.after, before: event.before,
       checkoutSha: checkout("HEAD^{commit}"), checkoutTree: checkout("HEAD^{tree}"),
       runId: Number(env.GITHUB_RUN_ID), runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
-      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get: api.get,
+      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT,
+      get: path => { receiptReads++; return api.get(path); },
       onReceipt: value => { evidence = value; },
     }, policy);
+    receiptMs = Math.round(performance.now() - started);
     // Give the two history snapshots the unused receipt time, reserving
     // ten seconds of the one-minute step for process startup and reporting.
     const remaining = Math.floor(deadline - performance.now());
@@ -330,6 +334,7 @@ async function observe() {
   } catch {
     result = wouldRun("evidence-unavailable");
   }
+  result = { ...result, receiptReads, receiptMs: receiptMs ?? Math.round(performance.now() - started) };
   if (policy === WINDOWS) {
     // Shadow only. A matching receipt alone is not guard approval. Never emit a step output.
     const eligible = approved && result.decision === "would-skip" && env.RECEIPT_REUSE_READY === "true";

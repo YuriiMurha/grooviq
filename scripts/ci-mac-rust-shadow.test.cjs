@@ -514,8 +514,11 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   const prefix = windows ? "Windows Rust shadow: " : "Mac Rust shadow: ";
   const decision = result.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(decision, result.stderr);
+  const { receiptReads, receiptMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  assert.ok(Number.isInteger(receiptReads) && receiptReads >= 0);
+  assert.ok(Number.isInteger(receiptMs) && receiptMs >= 0);
   return {
-    status: result.status, decision: JSON.parse(decision.slice(prefix.length)),
+    status: result.status, decision: report, receiptReads,
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -525,6 +528,7 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   const result = runObserver(t);
   assert.equal(result.status, 0);
   assert.deepEqual(result.decision, receipt(2, 32, 1));
+  assert.equal(result.receiptReads, 15);
   assert.equal(result.output, "reuse=1\n");
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
@@ -783,6 +787,14 @@ test("a carry to attempt nine still needs an original success and every interven
   }
 });
 
+test("a carried execution must not match two earlier attempts", async () => {
+  const f = fixture();
+  withRerun(f, true, 9);
+  f.attempts[6] = { ...f.attempts[1], run_attempt: 6 };
+  f.jobs[6] = { total_count: 1, jobs: [{ ...f.jobs[1].jobs[0], id: 33, run_attempt: 6 }] };
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
+});
+
 function prependMembers(f, count) {
   const sha = n => n.toString(16).padStart(40, "0");
   let landed = f.firstCommit, synthetic = f.firstSynthetic;
@@ -808,10 +820,24 @@ test("eight landed members and a carry from attempt one to thirty fit the read b
   const f = windowsFixture();
   prependMembers(f, 6);
   withRerun(f, true, 30);
-  let reads = 0;
-  const get = path => { reads++; return f.input.get(path); };
+  // Resolve concurrent requests together, without measuring host speed.
+  let wave, rounds = 0, active = 0, peak = 0, reads = 0;
+  const get = async path => {
+    reads++;
+    peak = Math.max(peak, ++active);
+    wave ??= new Promise(resolve => setImmediate(() => {
+      rounds++;
+      wave = null;
+      resolve();
+    }));
+    await wave;
+    active--;
+    return f.input.get(path);
+  };
   assert.deepEqual(await decideWindowsRustShadow({ ...f.input, get }), receipt(30, 32, 1));
   assert.equal(reads, 61);
+  assert.ok(rounds <= 20, `receipt needed ${rounds} sequential rounds`);
+  assert.ok(peak <= 6, `receipt needed ${peak} concurrent reads`);
   f.routes.get("pulls/55").merge_commit_sha = main;
   assert.deepEqual(await decideWindowsRustShadow(f.input), wouldRun("landing-unproven"));
 });
@@ -929,6 +955,7 @@ test("Windows CLI observes a proven carried execution but never publishes a skip
   ]) {
     const result = runObserver(t, { env, network });
     assert.equal(result.status, 0);
+    assert.equal(result.receiptReads, 15);
     assert.deepEqual(result.decision, {
       ...receipt(2, 32, 1), guard, archive, eligible: network === "ok", appliedMode: "full",
     });
