@@ -84,6 +84,7 @@ pub use processor::{AudioProcessor, in_audio_callback};
 pub use record::{RECORD_CAPACITY, RecordEvent};
 pub use sample_file::{
     MAX_SAMPLE_SECONDS, SampleError, decode_sample, load_sample, load_sample_with_limit,
+    source_channel_count,
 };
 pub use state::{
     BPM_RANGE, ChannelId, ChannelMix, ChannelSetup, EngineState, Instrument, InstrumentKind,
