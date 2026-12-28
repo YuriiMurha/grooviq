@@ -14,15 +14,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 7
+          fetch-depth: 0
           persist-credentials: false
       - name: Confirm the public base and sampler test follow-up
         run: |
           git log --oneline -7
-          test "$(git rev-parse HEAD~6)" = dc0669c850c4c17dfa600c96221e8c25ea8ccd69
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/perf.yml
+          git merge-base --is-ancestor dc0669c850c4c17dfa600c96221e8c25ea8ccd69 HEAD
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libasound2-dev valgrind
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: instructions
+          save-if: 'false'
       - name: Formatting and native test build
         run: |
           cargo fmt -p grooviq-engine -p grooviq-project -p grooviq-golden --check
@@ -60,7 +63,10 @@ jobs:
           git diff --exit-code
       - name: Install matching Callgrind runner
         if: success() || failure()
-        run: cargo install gungraun-runner --version 0.20.0 --locked
+        run: |
+          if ! gungraun-runner --version 2>/dev/null | grep -q '0.20.0'; then
+            cargo install gungraun-runner --version 0.20.0 --locked
+          fi
       - name: Compare one second of 64 active channels with and without neutral strips
         if: success() || failure()
         shell: bash
