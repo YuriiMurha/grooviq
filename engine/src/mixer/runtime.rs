@@ -1188,16 +1188,29 @@ impl PreparedMixer {
             });
         }
         Ok(Self {
+            // Leaf nodes are compiled in track ID order, the same order as
+            // main outputs into Master. System inputs come last, tone then synth.
             channel_strips: compiled.tracks.len() > 1
+                && mf == crate::BLOCK
                 && compiled.tracks.iter().all(|t| {
                     if !t.track.inserts.is_empty() {
                         return false;
                     }
                     if t.track.id == MASTER {
-                        return t
-                            .inputs
-                            .iter()
-                            .all(|i| matches!(i.id, InputId::Main(_) | InputId::Source(_)));
+                        let mut system = t.inputs.iter().filter_map(|input| match input.id {
+                            InputId::Source(SourceId::System(id)) => Some(id),
+                            _ => None,
+                        });
+                        return t.inputs.iter().all(|i| {
+                            matches!(
+                                i.id,
+                                InputId::Main(_)
+                                    | InputId::Source(
+                                        SourceId::System(_) | SourceId::AudioTrack(_)
+                                    )
+                            )
+                        }) && system.next() == Some(super::SystemSource::Tone)
+                            && system.next() == Some(super::SystemSource::Synth);
                     }
                     let Some((first, rest)) = t.inputs.split_first() else {
                         return false;
@@ -1233,48 +1246,37 @@ impl PreparedMixer {
         })
     }
 
-    /// The graph has guarded the pulled sources and has no departing voices. A unity
-    /// strip's only other inputs are silent instance aliases. Use the compiled Master
-    /// order, and keep real post-fader taps for the meter even on the short path.
-    pub(crate) fn sum_channel_strips(
+    /// One guarded source per unity strip: render straight into its post-fader tap.
+    /// No copy for metering. Any change in source order, or a carried ramp, needs
+    /// the ordinary gather. The caller excludes song audio and departing voices.
+    pub(crate) fn channel_taps(
         &mut self,
-        sources: &SourceBuffers,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> bool {
+        channels: impl ExactSizeIterator<Item = Option<crate::ChannelId>>,
+    ) -> Option<impl Iterator<Item = &mut [[f32; crate::BLOCK]; 2]>> {
         if !self.channel_strips
+            || channels.len() + 1 != self.nodes.len()
             || self.gates.as_ref().is_some_and(Gates::active)
             || self
                 .nodes
                 .iter()
                 .any(|node| !node.fader.iter().all(FaderGain::is_unity))
         {
-            return false;
+            return None;
         }
-        left.fill(0.0);
-        right.fill(0.0);
-        let mf = self.max_frames;
-        let master = &self.nodes[self.nodes.len() - 1];
-        for feed in span(&self.audible, master.audible) {
-            let (l, r) = match feed.input {
-                FeedInput::Tap { at, .. } => {
-                    let at = at as usize;
-                    let node = &self.nodes[at / (4 * mf)];
-                    let FeedInput::Source { index, .. } =
-                        self.audible[node.audible.0 as usize].input
-                    else {
-                        return false;
-                    };
-                    let (l, r) = sources.block(index as usize);
-                    self.buffers[at..at + mf].copy_from_slice(l);
-                    self.buffers[at + mf..at + 2 * mf].copy_from_slice(r);
-                    (l, r)
-                }
-                FeedInput::Source { index, .. } => sources.block(index as usize),
+        let count = channels.len();
+        for (node, id) in self.nodes.iter().zip(channels) {
+            let FeedInput::Source { index, .. } = self.audible[node.audible.0 as usize].input
+            else {
+                return None;
             };
-            accumulate(left, right, l, r, 1.0);
+            if self.sources[index as usize] != SourceId::Channel(id?.0.into()) {
+                return None;
+            }
         }
-        true
+        let (blocks, _) =
+            self.buffers[..count * 4 * crate::BLOCK].as_chunks_mut::<{ crate::BLOCK }>();
+        let (stereo, _) = blocks.as_chunks_mut::<2>();
+        Some(stereo.iter_mut().skip(1).step_by(2))
     }
 
     /// Call after a successful render of `frames` samples, whose taps the guard has checked.

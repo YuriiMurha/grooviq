@@ -615,11 +615,12 @@ impl Graph {
     pub(crate) fn sequence(&mut self, clock: &TransportClock, f0: u64) {
         self.audio_l.fill(0.0);
         self.audio_r.fill(0.0);
-        // Every pulled source starts the block at zero, before any source adds into it.
-        if let Some(mix) = &mut self.mix {
-            mix.sources.clear(BLOCK);
-        }
-        if self.playback_mode == crate::PlaybackMode::Song {
+        // Song audio accumulates here. Otherwise defer clearing until we know
+        // whether this block needs the general-purpose source buffers at all.
+        if self.playback_mode == crate::PlaybackMode::Song && !self.song.audio.is_empty() {
+            if let Some(mix) = &mut self.mix {
+                mix.sources.clear(BLOCK);
+            }
             match &mut self.mix {
                 None => self.audio.render(
                     &self.song.audio,
@@ -785,7 +786,53 @@ impl Graph {
         insert: Option<&mut InsertCapture>,
         history: Option<&crate::mixer::clock::ClockHistory>,
     ) -> (u32, bool) {
-        if self.mix.is_some() {
+        if let Some(mix) = &mut self.mix {
+            if self.playback_mode != crate::PlaybackMode::Song || self.song.audio.is_empty() {
+                if self.mix_transition.is_none()
+                    && self.pending_main_fade.is_none()
+                    && mix.kernel.available()
+                    && let Some(taps) = mix
+                        .kernel
+                        .channel_taps(self.channels.iter().map(|c| (!c.leaving()).then(|| c.id())))
+                {
+                    let mut silenced = 0;
+                    l.fill(0.0);
+                    r.fill(0.0);
+                    let chokes = collect_chokes(&self.channels, &mut self.chokes);
+                    for (channel, tap) in self.channels.iter_mut().zip(taps) {
+                        let [left, right] = tap;
+                        let splits = splits_for(channel, chokes, &mut self.splits);
+                        channel.set_host(self.host);
+                        if !channel.render(left, right, splits) {
+                            left.fill(0.0);
+                            right.fill(0.0);
+                        } else if guard(left, right) {
+                            channel.reset();
+                            silenced += 1;
+                        } else {
+                            mix_in(l, r, left, right);
+                        }
+                    }
+                    let (left, right) = (&mut self.node_l, &mut self.node_r);
+                    self.tone.render(left, right);
+                    if guard(left, right) {
+                        self.tone.reset();
+                        silenced += 1;
+                    }
+                    mix_in(l, r, left, right);
+                    if let Some(host) = self.host {
+                        self.synth.device.set_transport(&host);
+                    }
+                    self.synth.render(left, right, events);
+                    if guard(left, right) {
+                        self.synth.reset();
+                        silenced += 1;
+                    }
+                    mix_in(l, r, left, right);
+                    return (silenced + u32::from(guard(l, r)), true);
+                }
+                mix.sources.clear(BLOCK);
+            }
             return self.render_routed(l, r, events, insert, history);
         }
         let mut silenced = 0;
@@ -926,16 +973,6 @@ impl Graph {
             l.fill(0.0);
             r.fill(0.0);
             return (silenced, false);
-        }
-        if mix_transition.is_none()
-            && pending_main_fade.is_none()
-            && !channels.iter().any(|channel| channel.leaving())
-            && mix.kernel.sum_channel_strips(&mix.sources, l, r)
-        {
-            if guard(l, r) {
-                silenced += 1;
-            }
-            return (silenced, true);
         }
         let transport = host.unwrap_or_else(|| idle_host(mix.kernel.sample_rate()));
         if insert.is_none()
