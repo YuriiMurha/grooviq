@@ -24,6 +24,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
   const [message, setMessage] = useState<string | null>(null);
   const [mode, setMode] = useState<ArrangementPage["playMode"] | null>(null);
   const [modePending, setModePending] = useState(false);
+  const [failedReplacements, setFailedReplacements] = useState(0);
   const request = useRef<object | null>(null);
   const modeRequest = useRef<object | null>(null);
   const generation = view?.generation;
@@ -58,13 +59,17 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       if (isCurrent()) setMessage(errorText(error));
     } finally { if (request.current === identity) setLoading(false); }
   }, [generation, enqueue, publishPatterns, still, update]);
-  useEffect(() => onProjectReplaceFailed(() => { void reload(); }), [reload]);
+  // A failure keeps the same project generation, but replacement cleared both reads.
+  useEffect(() => onProjectReplaceFailed(() => setFailedReplacements(count => count + 1)), []);
   // An accepted bank already contains the exact view we published. Observe identity
   // only when a pattern dependency changes, not on unrelated project edits.
   const observePatterns = useEffectEvent(() => {
     if (view !== current.current.canonical?.view) void reload();
   });
-  useEffect(() => { observePatterns(); }, [reload, revision, notesRevision, selected]);
+  useEffect(() => {
+    // A newer note can arrive while a picker reply is in flight. Recheck after it settles.
+    if (!state.pending) observePatterns();
+  }, [reload, revision, notesRevision, selected, state.pending, failedReplacements]);
 
   const act = useCallback(async (action: PickerAction): Promise<boolean> => {
     const base = current.current.canonical;
@@ -101,7 +106,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       if (!disposed && still(at) && reply.generation === generation) setMode(reply.playMode);
     }, (error: unknown) => { if (!disposed && still(at)) setMessage(errorText(error)); });
     return () => { disposed = true; };
-  }, [generation, revision, enqueue, still]);
+  }, [generation, revision, enqueue, still, failedReplacements]);
 
   const changeMode = useCallback(async (next: "pattern" | "song") => {
     if (generation === undefined || modeRequest.current || current.current.pending || isProjectReplacing()) return;
