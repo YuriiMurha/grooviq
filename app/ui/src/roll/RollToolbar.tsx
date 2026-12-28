@@ -1,3 +1,4 @@
+import { RollIcon, type RollIconName } from "./RollIcon";
 import { ListPicker } from "../layout/ListPicker";
 import { Knob } from "../devices/controls/Knob";
 import { useFeelPopover } from "./useFeelPopover";
@@ -19,6 +20,8 @@ const INVERSION_OPTIONS = ["Root position", "1st inversion", "2nd inversion", "3
   .map((name, index) => ({ id: String(index), name }));
 
 interface Props {
+  onAlign?: () => void;
+  aligned?: boolean;
   amounts: ReturnType<typeof useTransformAmounts>;
   tool: Tool;
   onTool: (tool: Tool) => void;
@@ -73,22 +76,27 @@ export function RollToolbar(p: Props) {
       window.removeEventListener("pointerdown", pointer, true);
     };
   }, [cancelAmounts]);
-  const toggle = (label: string, hint: string, on: boolean, set: (on: boolean) => void, disabled = false) => (
-    <button type="button" className="roll-tool" aria-pressed={on} disabled={disabled} data-hint={hint} onClick={() => set(!on)}>
-      {label}
+  const glyph = (icon: RollIconName, label: string = icon) => p.onAlign ? <RollIcon name={icon} /> : label;
+  const toggle = (label: RollIconName, hint: string, on: boolean, set: (on: boolean) => void, disabled = false) => (
+    <button type="button" className="roll-tool" aria-label={label} title={label} aria-pressed={on} disabled={disabled} data-hint={hint} onClick={() => set(!on)}>
+      {glyph(label)}
     </button>
   );
-  const act = (label: string, hint: string, run: () => void) => (
-    <button type="button" className="roll-tool" data-hint={hint} onClick={run}>
-      {label}
+  const act = (label: RollIconName, hint: string, run: () => void) => (
+    <button type="button" className="roll-tool command" aria-label={label} title={label} data-hint={hint} onClick={run}>
+      {glyph(label)}
     </button>
   );
   return (
     <div className="roll-tools" role="toolbar" aria-label="Piano roll tools">
-      <div className="roll-group">
+      {p.onAlign && <button type="button" className="roll-tool align-steps" aria-label="Align notes with steps"
+        disabled={p.aligned} onClick={p.onAlign} data-hint="Match the notes to the step grid and follow its scroll position.">
+        <RollIcon name="align" />
+      </button>}
+      <div className="roll-group mode-tools">
         {TOOL_BUTTONS.map((t) => (
-          <button key={t.tool} type="button" className="roll-tool" aria-pressed={p.tool === t.tool} data-hint={t.hint} onClick={() => p.onTool(t.tool)}>
-            {t.label}
+          <button key={t.tool} type="button" className="roll-tool" aria-label={t.label} title={t.label} aria-pressed={p.tool === t.tool} data-hint={t.hint} onClick={() => p.onTool(t.tool)}>
+            {glyph(t.tool, t.label)}
           </button>
         ))}
       </div>
@@ -128,7 +136,7 @@ export function RollToolbar(p: Props) {
       <div className="roll-group">
         {act("Quantize", "Move the starts of the selected notes (all notes with none selected) onto the snap grid (Alt+Q).", p.onQuantize)}
         <details ref={feel} className="roll-feel" onToggle={() => { if (!feel.current?.open) cancelAmounts(); synchronize(); }}>
-          <summary className="roll-tool">Feel</summary>
+          <summary className="roll-tool" aria-label="Feel" title="Feel" data-hint="Set the strum and humanize amounts.">{glyph("Feel")}</summary>
           <div ref={feelPanel} className="roll-feel-panel" role="group" aria-label="Transform amounts">
             {([ ["spread", "Strum spread"], ["timing", "Humanize timing"], ["velocity", "Humanize velocity"] ] as [TransformAmount, string][]).map(([id, label]) => (
               <Knob key={id} id={id} param={AMOUNT_RANGES[id]} value={p.amounts.values[id]}

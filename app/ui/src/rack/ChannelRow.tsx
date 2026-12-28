@@ -1,3 +1,4 @@
+import { RollIcon } from "../roll/RollIcon";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
 import { channelPreviewOff, channelPreviewOn, errorText, type ChannelView } from "../api/project";
@@ -24,6 +25,8 @@ interface Props {
   onError: (message: string) => void;
   selected: boolean;
   onSelect: () => void;
+  onNotes?: () => void;
+  onExpand?: () => void;
   onDuplicate: (trigger: HTMLElement | null) => void;
   /** Asks whether to remove the channel. */
   onRemove: () => void;
@@ -35,14 +38,13 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, onMix, onError, selected, onSelect, onDuplicate, onRemove }: Props) {
+export function ChannelRow({ height, after, channel, onMix, onError, selected, onSelect, onNotes, onExpand, onDuplicate, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
   const keyboard = useRef(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const duplicateItem = useRef<HTMLButtonElement>(null);
-  const removeItem = useRef<HTMLButtonElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
@@ -116,8 +118,11 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       closeMenu();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      const first = e.key === "Home" || (e.key !== "End" && e.target === removeItem.current);
-      (first ? duplicateItem : removeItem).current?.focus();
+      const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+      const current = items.indexOf(e.target as HTMLButtonElement);
+      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+        : (current + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus();
     }
   };
   const onRowKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -171,14 +176,17 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       className={`channel-row${channel.mute ? " muted" : ""}${selected ? " selected" : ""}`}
       role="group"
       aria-label={name}
+      data-short={height <= 17 ? (height === 10 ? "hair" : "thin") : undefined}
       style={{
         "--ink": `var(--ink-${channel.color + 1})`, "--cell": `${Math.min(30, height)}px`,
         height, marginBottom: after,
       } as CSSProperties}
       onPointerDownCapture={(e) => {
-        if (e.button === 0) onSelect();
+        // The piano button selects and opens in one action. Selecting first
+        // would move the existing editor here and immediately toggle it shut.
+        if (e.button === 0 && !(e.target as Element).closest(".notes-button")) onSelect();
       }}
-      onFocus={onSelect}
+      onFocus={(event) => { if (!event.target.closest(".notes-button")) onSelect(); }}
       onKeyDown={onRowKeyDown}
       onContextMenu={onContextMenu}
     >
@@ -193,6 +201,7 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       <button
         type="button"
         className="channel-name"
+        onDoubleClick={onExpand}
         aria-current={selected ? "true" : undefined}
         aria-keyshortcuts="Shift+F10 ContextMenu"
         data-hint={`Press and hold to hear ${name}. Release to stop. The typing keyboard plays the selected channel; Delete removes it.`}
@@ -214,6 +223,14 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         <span className="channel-title">{name}</span>
         <span className={channel.missing ? "channel-sample channel-missing" : "channel-sample"}>{channel.missing ? "Missing" : synth ? (channel.preset ?? "Synth") : (channel.sampleName ?? "No sample")}</span>
       </button>
+      {onNotes && (
+        <button type="button" className="instrument-button notes-button"
+          aria-label={`Notes for ${name}`} aria-expanded={after > 0}
+          data-hint={after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`}
+          onClick={onNotes}>
+          <RollIcon name="notes" />
+        </button>
+      )}
       <button
         type="button"
         className="instrument-button"
@@ -276,8 +293,11 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
           >
             Duplicate channel
           </button>
+          {onNotes && (
+            <button type="button" role="menuitem" className="menu-item" tabIndex={-1}
+              onClick={() => { closeMenu(); onNotes(); }}>{after ? "Close notes" : "Open notes"}</button>
+          )}
           <button
-            ref={removeItem}
             type="button"
             role="menuitem"
             className="menu-item"

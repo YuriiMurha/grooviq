@@ -1,23 +1,34 @@
 import { describe, expect, test } from "vitest";
-import { NOTE_MIN, panelMinimums, type PanelChrome } from "./panelLayout";
-
-const chrome: PanelChrome = { rackHeader: 40, firstRackRow: 28, rackPadding: 16, rollHeader: 40, tools: 105.625, velocity: 72, playlistChrome: 84 };
+import { openRowMinimum } from "../rack/rackLayout";
+import { editorFrame, fitTransport, playlistMinimum } from "./panelLayout";
 
 describe("measured panel layout", () => {
-  test.each([105.625, 105.5625, 105.5859375, 106.0625])("preserves note space with fractional tools %s", (tools) => {
-    const minimum = panelMinimums({ ...chrome, tools });
-    expect(minimum.rack).toBe(84);
-    expect(minimum.roll - chrome.rollHeader - tools - chrome.velocity).toBeGreaterThanOrEqual(NOTE_MIN);
-    expect(minimum.roll).toBe(Math.ceil(chrome.rollHeader + tools + chrome.velocity + NOTE_MIN));
+  test.each([83.625, 105.5625, 105.5859375, 116.0625])("preserves a whole track below fractional controls %s", chrome => {
+    const minimum = playlistMinimum(chrome);
+    expect(minimum - chrome).toBeGreaterThanOrEqual(64);
+    expect(minimum - chrome).toBeLessThan(65);
   });
 
-  test("includes visible velocity and leaves space for an empty rack", () => {
-    expect(panelMinimums(chrome)).toEqual({ rack: 84, roll: 330, playlist: 148 });
-    expect(panelMinimums({ ...chrome, velocity: 0, firstRackRow: 0 })).toEqual({ rack: 80, roll: 258, playlist: 148 });
-    expect(panelMinimums({ ...chrome, rackHeader: 40.1, velocity: 72.5, playlistChrome: 116.1 })).toEqual({ rack: 85, roll: 331, playlist: 181 });
+  test.each([false, true])("reserves 112 note pixels even with velocity and resizing (compact %s)", compact => {
+    const { editor, plate } = openRowMinimum(compact);
+    const frame = editorFrame(compact);
+    expect(editor - frame.velocity - frame.grip).toBeGreaterThanOrEqual(112);
+    expect(frame.minimum).toBe(plate + editor + frame.title + 2 * frame.inset);
   });
 
-  test.each([NaN, Infinity, -1])("rejects invalid measurements %s", (tools) => {
-    expect(() => panelMinimums({ ...chrome, tools })).toThrow(RangeError);
+  test.each([NaN, Infinity, -1])("rejects invalid measurements %s", chrome => {
+    expect(() => playlistMinimum(chrome)).toThrow(RangeError);
+  });
+
+  test("shortens the transport only below the seven-row threshold without oscillating", () => {
+    expect(fitTransport(900, 495, 148, 56, 56)).toEqual({ short: false, height: 495 });
+    expect(fitTransport(900, 494, 148, 56, 56)).toEqual({ short: true, height: 518 });
+    expect(fitTransport(900, 518, 148, 32, 56)).toEqual({ short: true, height: 518 });
+    expect(fitTransport(900, 519, 148, 32, 56)).toEqual({ short: false, height: 495 });
+    expect(fitTransport(960, 495, 149, 56, 56).short).toBe(true);
+    expect(fitTransport(961, 472, 148, 56, 56).short).toBe(false);
+    expect(fitTransport(1280, 472, 148, 56, 56).short).toBe(false);
+    expect(fitTransport(640, 288, 180, 80, 56)).toEqual({ short: false, height: 288 });
+    expect(fitTransport(900, 472, 148, 56, NaN)).toEqual({ short: false, height: 472 });
   });
 });

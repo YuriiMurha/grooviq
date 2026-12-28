@@ -34,25 +34,42 @@ export const EDGE = 4;
 const MIN_STEP = 18;
 const GAP = 5;
 
+/** Includes the extra padding below the channels. Thin racks omit the Add row. */
+export function rackFooterHeight(rowSize: RowSize, isCompact: boolean) {
+  if (rowSize === "thin" || rowSize === "hair") return 0;
+  return (isCompact ? compact : normal).slim + (rowSize === "full" ? 1 : 0) + 9;
+}
+
+export function openRowMinimum(isCompact: boolean) {
+  const heights = isCompact ? compact : normal;
+  return { plate: heights.full, editor: isCompact ? 170 : 215, other: heights.thin };
+}
+
+/** The lower edge can displace the other rows down to thin, never into strips. */
+export function openHeightRange(rowCount: number, isCompact: boolean, availableHeight: number) {
+  const heights = isCompact ? compact : normal;
+  const min = openRowMinimum(isCompact).editor;
+  const room = Math.floor(availableHeight) - heights.full - Math.max(0, rowCount - 1) * heights.thin;
+  return { min, max: Math.max(min, room) };
+}
+
 /** Both sizing functions take the #1246 workspace budget below the rack title, excluding the
  * 12 px of base padding and the lower panel or its collapsed strip. */
 export function openRows(rowCount: number, isCompact: boolean, availableHeight: number, draggedHeight?: number) {
   const heights = isCompact ? compact : normal;
-  const minimum = isCompact ? 170 : 215;
-  const requested = draggedHeight === undefined ? minimum : Math.max(minimum, Math.round(draggedHeight));
+  const { min, max } = openHeightRange(rowCount, isCompact, availableHeight);
+  const requested = draggedHeight === undefined ? min : Math.max(min, Math.round(draggedHeight));
   const preferred = draggedHeight === undefined ? (isCompact ? 250 : 330) : requested;
   const room = Math.floor(availableHeight) - heights.full;
   const others = Math.max(0, rowCount - 1);
 
-  // The add-channel row and 9 px of extra padding disappear in thin mode.
-  const slimRoom = room - others * heights.slim - heights.slim - 9;
   if (!isCompact) {
-    const fullRoom = room - others * heights.full - (heights.slim + 1) - 9;
+    const fullRoom = room - others * heights.full - rackFooterHeight("full", isCompact);
     if (fullRoom >= requested) return { rowSize: "full", openHeight: Math.min(preferred, fullRoom) } as const;
   }
+  const slimRoom = room - others * heights.slim - rackFooterHeight("slim", isCompact);
   if (slimRoom >= requested) return { rowSize: "slim", openHeight: Math.min(preferred, slimRoom) } as const;
-  const thinRoom = room - others * heights.thin;
-  return { rowSize: "thin", openHeight: Math.max(minimum, Math.min(preferred, thinRoom)) } as const;
+  return { rowSize: "thin", openHeight: Math.min(preferred, max) } as const;
 }
 
 /** Only the maximized editor can trade the other rows' names for more room.
@@ -68,8 +85,8 @@ export function maximizedRows(rowCount: number, isCompact: boolean, availableHei
 
 /** Integer CSS pixels. Row heights include the spacing between channels.
  * The open editor occupies its own interval below a full-height channel. */
-export function rackLayout(input: RackInput): RackLayout {
-  const { rowCount, rowSize, openRow, availableWidth, steps } = input;
+export function rackRows(input: Omit<RackInput, "availableWidth" | "steps">) {
+  const { rowCount, rowSize, openRow } = input;
   const heights = input.compact ? compact : normal;
   const hasOpenRow = openRow !== null && openRow >= 0 && openRow < rowCount;
   const closedHeight = rowSize === "hair" && !hasOpenRow ? heights.thin : heights[rowSize];
@@ -89,6 +106,10 @@ export function rackLayout(input: RackInput): RackLayout {
     }
   }
 
+  return { rows, cells, open, height };
+}
+
+export function rackColumns(availableWidth: number, steps: number) {
   // Rounding a single pitch before multiplying would move later steps off the notes.
   const gap = steps > 1 ? GAP : 0;
   const width = steps ? Math.max(Math.floor(availableWidth), steps * MIN_STEP + (steps - 1) * gap) : 0;
@@ -99,7 +120,11 @@ export function rackLayout(input: RackInput): RackLayout {
     columns.push({ left, width: next - left - gap });
     left = next;
   }
-  return { rows, cells, open, height, steps: columns, gap, width, viewportWidth: Math.floor(availableWidth) };
+  return { steps: columns, gap, width, viewportWidth: Math.floor(availableWidth) };
+}
+
+export function rackLayout(input: RackInput): RackLayout {
+  return { ...rackRows(input), ...rackColumns(input.availableWidth, input.steps) };
 }
 
 /** Scroll by whole pages only when a step leaves the visible columns. Overflow
