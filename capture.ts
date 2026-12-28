@@ -5,7 +5,7 @@ Object.assign(beat.channels[1], { kind:"synth", sample:null, synth:presetValues(
 const shots=process.env.PICTURES;
 test.use({seed:{project:beat,files:soundsFor(["Percussion"]),audioLog:[]},viewport:{width:1440,height:900},deviceScaleFactor:2,reducedMotion:"no-preference"});
 test.beforeEach(async({app})=>{
-  await app.evaluate(()=>{localStorage.setItem("grooviq.theme","slate-system");document.documentElement.dataset.theme="slate-system"});
+  await app.evaluate(()=>{localStorage.setItem("grooviq.theme","THEME");document.documentElement.dataset.theme="THEME"});
 });
 for(const [kind,name] of [["synth","Bass synth"],["sampler","Percussion sampler"]]){
   test("silent "+kind,async({app,browserName})=>{
@@ -18,6 +18,27 @@ for(const [kind,name] of [["synth","Bass synth"],["sampler","Percussion sampler"
     await app.evaluate(()=>document.fonts.ready);
     await editor.screenshot({path:shots+"/"+browserName+"-"+kind+".png",scale:"css",animations:"disabled"});
     await measure(app,editor,kind,browserName);
+    if(kind==="sampler"){
+      const graph=editor.getByRole("img",{name:"Filter response"});
+      const handle=graph.locator(".dw-node");
+      const cutoff=editor.locator('[data-param="cutoff"]');
+      for(const key of ["Home","End"]){
+        await cutoff.press(key);
+        const box=await graph.boundingBox();
+        const point=await handle.boundingBox();
+        expect(point!.x-box!.x).toBeGreaterThan(1);
+        expect(box!.x+box!.width-point!.x-point!.width).toBeGreaterThan(1);
+        await app.mouse.move(point!.x+5,point!.y+5);
+        await app.mouse.down();
+        await app.mouse.move(point!.x+(key==="Home"?30:-30),point!.y+5,{steps:4});
+        await app.mouse.up();
+        const v=Number(await cutoff.getAttribute("aria-valuenow"));
+        expect(v).toBeGreaterThan(20);
+        expect(v).toBeLessThan(20000);
+      }
+      await cutoff.press("End");
+      await app.mouse.move(1,1);
+    }
     await app.setViewportSize({width:900,height:560});
     await app.screenshot({path:shots+"/"+browserName+"-"+kind+"-compact.png",scale:"css",animations:"disabled"});
   });
@@ -107,7 +128,7 @@ test("keyboard and pointer states", async ({app,browserName})=>{
   await shot("knob-focus",filter);
   if(browserName==="chromium") await costOfDrag(app,editor,"synth");
   await app.goto("/gallery/index.html");
-  await app.getByRole("combobox",{name:"Theme",exact:true}).selectOption("slate-system");
+  await app.getByRole("combobox",{name:"Theme",exact:true}).selectOption("THEME");
   await app.evaluate(()=>document.fonts.ready);
   const level=app.getByRole("slider",{name:"Gallery level",exact:true});
   const group=app.getByRole("radiogroup",{name:"Gallery waveform"});
