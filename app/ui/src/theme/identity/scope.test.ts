@@ -17,7 +17,14 @@ for (const file of identities) {
     const [scope] = rules;
     if (scope.type !== "rule") throw new Error("Expected a single device scope");
     expect(scope.selector).toBe(
-      `:root[data-theme="${id}"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference, .mx-send)`,
+      `:root[data-theme="${id}"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send)`,
     );
+    scope.walkRules(rule => {
+      for (const selector of rule.selectors) {
+        // Implicit descendants are safe. Explicit nesting may refine this element,
+        // never select a sibling or turn the scope into a condition on an ancestor.
+        expect(selector.replace(/^&/, ""), selector).not.toMatch(/[&+~]/);
+      }
+    });
   });
 }

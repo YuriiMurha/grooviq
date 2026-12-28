@@ -1,6 +1,6 @@
 /* Riso Ink, full identity. A print shop: flat plates of ink on midnight stock, no light and no
    shadow. Depth is one thing only: the second plate, 2 px out of register. Pressing closes it. */
-:root[data-theme="riso"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference, .mx-send) {
+:root[data-theme="riso"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
   --radius-s: 2px;
   --radius-m: 4px;
   --radius-l: 6px;
@@ -274,7 +274,6 @@
     border: 1px solid var(--keyline);
     border-radius: 3px;
     box-shadow: var(--plate) var(--keyline);
-    font-weight: 650;
     transition: translate var(--press) var(--ease);
   }
 
@@ -380,14 +379,24 @@
 
   :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled) {
     background: none;
-    outline: 1px dashed var(--faint);
-    outline-offset: -1px;
+    position: relative;
     box-shadow: none;
     color: var(--faint);
     cursor: default;
   }
 
-  .dseg button.on[aria-disabled="true"] { background: rgba(var(--paper-rgb), 0.1); outline-style: solid; }
+  /* Keep the outline free for keyboard focus, including in forced colours. */
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border: 1px dashed var(--faint);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .dseg button.on[aria-disabled="true"] { background: rgba(var(--paper-rgb), 0.1); }
+  .dseg button.on[aria-disabled="true"]::before { border-style: solid; }
 
   /* ---- display typeface ---- */
   .device-title { font-size: 12.5px; font-weight: 600; }

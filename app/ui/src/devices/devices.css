@@ -916,17 +916,6 @@
   font-weight: 650;
 }
 
-.choke-label::after {
-  content: "";
-  display: inline-block;
-  margin: 0 0 3px 6px;
-  width: 5px;
-  height: 5px;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-}
-
 .dseg.choke {
   flex: none;
   display: grid;

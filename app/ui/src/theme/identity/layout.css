@@ -1,15 +1,21 @@
 /* Type may change, boxes may not. In the app many widths and heights come from the text inside
    them, so a new face, weight or case would move the controls next to it. Here every such box
    gets its size from the longest text it can hold, and all six themes share one layout. */
-.device-frame:has(.synth-presets) { --lh: 1.35; }
-.character-delay-mounted { --lh: 1.4; }
-:is(.device-frame:has(.synth-presets), .character-delay-mounted) :is(.dk-label, .dcard-title, .character-delay__title) {
+.device-frame { --lh: 1.35; }
+.insert-editor { --lh: 1.4; }
+.drum-shaper { --lh: 1.3; }
+:root :is(.device-frame, .insert-editor, .drum-shaper) :is(.dk-label, .dcard-title, .character-delay__title) {
   line-height: calc(11.5px * var(--lh));
 }
-:is(.device-frame:has(.synth-presets), .character-delay-mounted) .dk-value {
+:root :is(.device-frame, .insert-editor, .drum-shaper) .dk-value {
   line-height: calc(12px * var(--lh));
 }
-.character-delay-mounted .insert-editor-heading h2 { line-height: 19.6px; }
+:root :is(.insert-editor-heading h2, .ds-heading h3) { line-height: calc(14px * var(--lh)); }
+:root :is(.ds-knobs, .saturation-knobs) :is(.dk-label, .dk-value) { line-height: calc(11px * var(--lh)); }
+:root :is(.algorithmic-reverb-knobs, .shimmer-reverb-knobs) .dk-label,
+:root .algorithmic-reverb-knobs [data-param="colour"] .dk-value { line-height: calc(11px * var(--lh)); }
+:root .mx-send .dk-value { line-height: 15px; }
+:root .pitch-body > .dfield .dk-value { font-size: 16px; line-height: 1.35; }
 
 /* Let the name use its normal 120px limit. The space after the instrument
    type absorbs shorter names without moving the preset bank. */

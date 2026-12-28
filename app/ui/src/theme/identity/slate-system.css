@@ -1,11 +1,13 @@
 /* Slate System uses gauges, graph paper and monospaced figures. */
-:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference, .mx-send) {
+:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
   --radius-pill: 4px;
   --rule: #58636f;       /* structure: section rules, gauge scale ends */
   --scale: #8592a0;      /* the part of a control that is not reached yet, 3:1 on the panel */
   --cobalt: #3f74d1;
-  --grid-minor: rgba(167, 177, 188, 0.075);
-  --grid-major: rgba(167, 177, 188, 0.17);
+  --grid-line: #5a6470;
+  --disabled-text: #97a3b0;
+  --grid-minor: color-mix(in srgb, var(--faint) 7.5%, transparent);
+  --grid-major: color-mix(in srgb, var(--faint) 17%, transparent);
   --font-display: "JetBrains Mono", var(--font);
   --tone: 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
@@ -96,10 +98,10 @@
 
   @media (hover: hover) {
     .dfield:not([aria-disabled="true"], :active, .dragging):hover,
-    .dknob:not([aria-disabled="true"], :active, .dragging):hover::before { background: rgba(167, 177, 188, 0.1); }
+    .dknob:not([aria-disabled="true"], :active, .dragging):hover::before { background: color-mix(in srgb, var(--faint) 10%, transparent); }
   }
 
-  .dknob:not([aria-disabled="true"]):is(:active, .dragging)::before { background: rgba(99, 167, 255, 0.16); }
+  .dknob:not([aria-disabled="true"]):is(:active, .dragging)::before { background: color-mix(in srgb, var(--select) 16%, transparent); }
   .dknob:is(:active, .dragging) .dk-cap { background: radial-gradient(circle, var(--select) 0 9%, transparent 10%); }
   .dknob:is(:active, .dragging) .dk-cap::before { background-image: linear-gradient(var(--select) 0 0); }
 
@@ -117,7 +119,7 @@
   }
 
   .character-delay__plot { box-shadow: none; }
-  .dw-grid { stroke: #5a6470; }
+  .dw-grid { stroke: var(--grid-line); }
   .dw-grid.minor { stroke: none; }
   .dw-fill { fill: color-mix(in srgb, var(--kc) 24%, transparent); }
   .dw-line { stroke-width: 2; stroke-linejoin: miter; }
@@ -137,7 +139,7 @@
     box-shadow: inset 0 -1px 0 var(--scale);
   }
 
-  .dfield.dragging { background: rgba(99, 167, 255, 0.16); box-shadow: inset 0 -2px 0 var(--select); }
+  .dfield.dragging { background: color-mix(in srgb, var(--select) 16%, transparent); box-shadow: inset 0 -2px 0 var(--select); }
 
   /* ---- keys: joined cells; the chosen one is filled and underlined ---- */
   .dseg {
@@ -172,14 +174,14 @@
   }
 
   @media (hover: hover) {
-    :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: rgba(167, 177, 188, 0.16); color: var(--text); }
+    :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: color-mix(in srgb, var(--faint) 16%, transparent); color: var(--text); }
   }
 
-  :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled):active { background: rgba(99, 167, 255, 0.34); color: #fff; }
+  :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled):active { background: color-mix(in srgb, var(--select) 34%, transparent); color: #fff; }
 
   .list-picker-popup { background: var(--panel); border: 1px solid var(--scale); border-radius: 4px; }
   .list-picker-option { border: 0; border-radius: 2px; }
-  .list-picker-option[data-active] { background: rgba(167, 177, 188, 0.2); }
+  .list-picker-option[data-active] { background: color-mix(in srgb, var(--faint) 20%, transparent); }
   .list-picker-option[aria-selected="true"] { background: var(--cobalt); color: #fff; }
 
   /* ---- switch: an empty or a filled square ---- */
@@ -199,7 +201,7 @@
   }
 
   /* ---- the delay's display ---- */
-  .character-delay__grid { stroke: #5a6470; }
+  .character-delay__grid { stroke: var(--grid-line); }
   .character-delay__echo { stroke-width: 3; }
 
   .character-delay__head { display: block; rx: 0; fill: var(--delay-left); stroke: var(--well); stroke-width: 1; }
@@ -208,27 +210,36 @@
   .character-delay__tone-line { stroke-width: 2; }
 
   /* ---- focus and disabled ---- */
-  :focus-visible { outline: 2px solid var(--select); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--select); }
   .dctl[aria-disabled="true"] { cursor: default; }
   .dctl[aria-disabled="true"] .dk-arc { stroke: var(--scale); stroke-width: 2.4; }
   .dctl[aria-disabled="true"] .dk-track { stroke-dasharray: 3 3; }
   .dctl[aria-disabled="true"] .dk-cap { background: none; }
   .dctl[aria-disabled="true"] .dk-cap::before { background-image: linear-gradient(var(--scale) 0 0); }
   .dctl[aria-disabled="true"] .dk-cap::after { display: none; }
-  .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: #97a3b0; font-weight: 500; }
+  .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: var(--disabled-text); font-weight: 500; }
   .dfield[aria-disabled="true"] { background: repeating-linear-gradient(90deg, var(--scale) 0 3px, transparent 3px 6px) 0 100% / 100% 1px no-repeat; box-shadow: none; }
 
   :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled) {
     background: none;
-    color: #97a3b0;
+    color: var(--disabled-text);
     cursor: default;
-    outline: 1px dashed var(--scale);
-    outline-offset: -2px;
+    position: relative;
     box-shadow: none;
   }
 
-  .dseg button.on[aria-disabled="true"] { box-shadow: inset 0 -2px 0 #97a3b0; }
-  .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: #97a3b0; }
+  /* Keep the outline free for keyboard focus, including in forced colours. */
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border: 1px dashed var(--scale);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .dseg button.on[aria-disabled="true"] { box-shadow: inset 0 -2px 0 var(--disabled-text); }
+  .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: var(--disabled-text); }
 
   /* ---- display typeface: every number and every name in one mono ---- */
   :is(.device-title, .insert-editor-heading h2, .ds-heading h3) { font-size: 13px; font-weight: 560; }
@@ -244,13 +255,7 @@
     :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 650; }
   }
 
-  .sampler .dk-label,
-  .sampler-out .dk-label { line-height: calc(11.5px * 1.35); }
-  .sampler .dk-value,
-  .sampler-out .dk-value { line-height: calc(12px * 1.35); }
-  .pitch-body > .dfield .dk-value { font-size: 16px; line-height: 1.35; }
   .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
-
 
   .sampler .filter .dcard-title { gap: 3px; }
   .character-delay__header { align-items: center; }
