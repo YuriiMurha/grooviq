@@ -1,4 +1,4 @@
-import { test, expect, project, soundsFor, clickCell } from './fixture';
+import { test, expect, project, soundsFor, gridCells, clickCell } from './fixture';
 import type { Page } from '@playwright/test';
 const kit = ['Kick'];
 test.use({ seed: { project: project(kit, { 1: [0] }), files: soundsFor(kit) } });
@@ -19,7 +19,8 @@ for (const saved of [false, true]) {
       const box = (await app.getByLabel('Step grid').boundingBox())!;
       const before = (await mock.calls('project_edit')).length;
       const saves = (await mock.calls(command)).length;
-      await app.mouse.move(box.x + 18, box.y + 18);
+      const first = (await gridCells(app))(0, 0);
+      await app.mouse.move(box.x + first.x, box.y + first.y);
       await app.mouse.down();
       if (!saved) await mock.eval("(m) => m.queueDialog('/qa/projects/held-save.grooviq')");
       await app.keyboard.press('ControlOrMeta+s');
@@ -39,8 +40,7 @@ for (const saved of [false, true]) {
       await app.keyboard.press('ControlOrMeta+s');
       await expect.poll(async () => (await mock.calls('pattern_edit')).length).toBe(settled + 1);
       const before = (await mock.calls('project_edit')).length;
-      const box = (await app.getByLabel('Step grid').boundingBox())!;
-      await app.mouse.click(box.x + 18, box.y + 18);
+      await clickCell(app, 0, 0);
       await turns(app);
       const during = (await mock.calls('project_edit')).length;
       await mock.eval("(m) => m.releaseCommand('pattern_edit')");
@@ -75,9 +75,7 @@ for (const saved of [false, true]) {
 }
 for (const roll of [false, true]) {
   test(`external recording refuses held double Undo with roll ${roll}`, async ({ app, mock }) => {
-    const grid = app.getByLabel('Step grid');
-    const box = (await grid.boundingBox())!;
-    await app.mouse.click(box.x + 50, box.y + 18);
+    await clickCell(app, 0, 1);
     await expect.poll(() => mock.eval('(m) => m.notes().length')).toBe(2);
     if (roll) { await app.keyboard.press('F7'); await expect(app.getByLabel('Piano roll notes')).toBeVisible(); }
     await mock.eval("(m) => m.holdCommand('arrangement_history')");
