@@ -38,17 +38,19 @@ test("a stale source or different playback mode requires another decision", () =
   expect(sameTarget(song, { ...song, revision: 4 })).toBe(false);
   expect(sameTarget(song, { ...song, bpm: 130 })).toBe(false);
   expect(sameTarget(song, { ...song, extent: { ...song.extent, bars: 2 } })).toBe(false);
+  expect(sameTarget(song, { ...song, extent: { ...song.extent, ticks: 3839 } })).toBe(false);
 });
 
 // Put the last bar on page two so reusing a stale length or fetching it again is observable.
-function songReplies(generation: number, bpm: number) {
+function songReplies(generation: number, bpm: number, revision = song.revision) {
   const first: ArrangementPage = {
-    generation, revision: song.revision, offset: 0, total: 257,
+    generation, revision, offset: 0, total: 257,
     tracks: [{ id: row.track, name: "Beat", color: 0, mute: false }],
     clips: Array.from({ length: 256 }, (_, id) => ({ ...clip, id, startTick: id * 3840 })),
     audioAssets: [], loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [],
   };
-  const last = { ...clip, id: 256, startTick: (generation === 1 ? 256 : 257) * 3840 };
+  const finalBar = generation === song.generation && revision === song.revision ? 256 : 257;
+  const last = { ...clip, id: 256, startTick: finalBar * 3840 };
   const view = { generation, bpm, timeSignature: signature, pattern };
   const pages: number[] = [];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
@@ -78,6 +80,12 @@ test("tempo changes at the same revision invalidate the cached length", async ()
 test("another generation can have a different ending at the same revision and tempo", async () => {
   const pages = songReplies(2, 120);
   expect(await readExportTarget(() => true, previous)).toMatchObject({ generation: 2, extent: { bars: 258, seconds: 516 } });
+  expect(pages).toEqual([0, 256]);
+});
+
+test("an arrangement edit at the same tempo invalidates the last page", async () => {
+  const pages = songReplies(1, 120, 4);
+  expect(await readExportTarget(() => true, previous)).toMatchObject({ revision: 4, extent: { bars: 258, seconds: 516 } });
   expect(pages).toEqual([0, 256]);
 });
 

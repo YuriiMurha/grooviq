@@ -35,7 +35,6 @@ export function ExportDialog({ name, onClose }: Props) {
   const [target, setTarget] = useState<ExportTarget | null>(null);
   const [retry, setRetry] = useState(0);
   const last = useRef<ExportTarget | undefined>(undefined);
-  const backgroundRead = useRef(0);
   const [format, setFormat] = useState<ExportFormat>("pcm24");
   const [rate, setRate] = useState<number>(DEFAULT_RATE);
   const [loops, setLoops] = useState("1");
@@ -58,12 +57,14 @@ export function ExportDialog({ name, onClose }: Props) {
 
   const options = phase.kind === "options";
   const emptySong = target?.mode === "song" && target.extent.ticks === 0;
-  const updateTarget = (next: ExportTarget) => {
-    const changed = last.current && !sameTarget(last.current, next);
+  const showTarget = (next: ExportTarget) => {
     last.current = next;
     setTarget(next);
-    if (changed) setPhase({ kind: "options", error: "The export target changed. Check the selection and export again." });
-    return !changed;
+  };
+  const changedTarget = (next: ExportTarget) => {
+    showTarget(next);
+    setPhase({ kind: "options", error: next.mode === "song" && next.extent.ticks === 0
+      ? null : "The export target changed. Check the selection and export again." });
   };
   const failedRead = (error: unknown) => {
     const message = errorText(error).trim();
@@ -72,30 +73,27 @@ export function ExportDialog({ name, onClose }: Props) {
   };
 
   useEffect(() => {
-    if (!options || !view || prompting.current) return;
-    const id = ++backgroundRead.current;
+    if (!options || !view) return;
     let active = true;
-    const current = () => active && backgroundRead.current === id && !isProjectReplacing();
+    const current = () => active && !isProjectReplacing();
     void readExportTarget(current, last.current).then((next) => {
-      if (current()) updateTarget(next);
+      if (current()) showTarget(next);
     }, (error) => { if (current()) failedRead(error); });
     return () => { active = false; };
   }, [options, view, retry]);
 
   const start = async () => {
     if (!target || emptySong || prompting.current || isProjectReplacing()) return;
-    // Supersede an in-flight refresh. Recorded notes can refresh the view during the
-    // file prompt, but only this operation may recheck the target until it finishes.
     prompting.current = true;
-    ++backgroundRead.current;
     const generation = projectGeneration();
     const current = () => alive.current && generation === projectGeneration() && !isProjectReplacing();
     let path: string | null;
     try {
-      // The file picker can outlive a change of playback mode. Never write a different
-      // target on the strength of the earlier confirmation.
+      // The view can refresh during the picker. Both checks use the target from this
+      // click, even when the dialog already displays a different one.
       const before = await readExportTarget(current, target);
-      if (!current() || !updateTarget(before)) return;
+      if (!current()) return;
+      if (!sameTarget(target, before)) return changedTarget(before);
       try {
         path = await saveDialog({
           title: "Export WAV",
@@ -108,7 +106,8 @@ export function ExportDialog({ name, onClose }: Props) {
       }
       if (!current()) return;
       const after = await readExportTarget(current, before);
-      if (!current() || !updateTarget(after)) return;
+      if (!current()) return;
+      if (!sameTarget(target, after)) return changedTarget(after);
       if (!path) {
         setPhase({ kind: "options", error: null });
         return;
@@ -213,7 +212,7 @@ export function ExportDialog({ name, onClose }: Props) {
               aria-label="Loops"
             />
           </label>}
-          {phase.error && (
+          {phase.error && !emptySong && (
             <p className="modal-message warn" role="alert">
               {phase.error}
             </p>

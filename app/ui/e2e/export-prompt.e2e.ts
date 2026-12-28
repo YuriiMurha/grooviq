@@ -56,7 +56,7 @@ test("a recorded note during the file prompt still exports the chosen pattern", 
   await dialog.getByRole("button", { name: "Export…" }).click();
   await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
   const reads = (await mock.calls("pattern_notes")).length;
-  await mock.eval("m => m.emitEvent('notes-changed', ++m.state.notesRevision)");
+  await mock.eval("m => m.addNote({ channel: 1, tick: 480, key: 60, length: 240, velocity: 0.8 })");
   // Wait for the rack to adopt the changed view before accepting the file.
   await expect.poll(async () => (await mock.calls("pattern_notes")).length).toBeGreaterThan(reads);
   await mock.eval("m => m.releaseCommand('plugin:dialog|save')");
@@ -75,8 +75,8 @@ test.describe("empty Playlist in Song mode", () => {
     await expect(start).toBeEnabled();
     await mock.eval("m => { m.state.project.playMode = 'song'; }");
     await start.press("Enter");
-    await expect(dialog.getByRole("alert")).toBeVisible();
     await expect(start).toBeDisabled();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
     await app.keyboard.press("Enter");
     await dialog.getByRole("button", { name: "Close" }).click();
     expect(await mock.calls("plugin:dialog|save")).toHaveLength(0);
@@ -101,6 +101,10 @@ test("a playback mode change during the file prompt requires a fresh export deci
     return invoke("arrangement_mode", { generation, revision, mode: "song" });
   });
   expect(reply.status).toBe("applied");
+  // Recording refreshes the underlying dialog before the save prompt answers.
+  await mock.eval("m => m.addNote({ channel: 1, tick: 480, key: 60, length: 240, velocity: 0.8 })");
+  await expect(repeats).toHaveCount(0);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
   await mock.eval("m => m.releaseCommand('plugin:dialog|save')");
   await expect(dialog.getByRole("alert")).toBeVisible();
   await expect(repeats).toHaveCount(0);
