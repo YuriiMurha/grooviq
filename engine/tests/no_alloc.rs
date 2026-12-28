@@ -1596,3 +1596,52 @@ fn active_insert_meter_capture_is_realtime_safe() {
         );
     }
 }
+
+#[test]
+fn sampler_revision_swaps_retire_audio_only_on_the_control_thread() {
+    use grooviq_dsp::sampler::{KeyMode, Region, RegionBank};
+    let id = ChannelId(1);
+    let initial = EngineState {
+        channels: vec![ChannelSetup::sampler(
+            id,
+            None,
+            vec![],
+            ChannelMix::default(),
+        )],
+        ..EngineState::default()
+    };
+    let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, initial);
+    let mut out = [0.; 128];
+    let mut owners = Vec::new();
+    for index in 0..100 {
+        let bank = Arc::new(
+            RegionBank::new(
+                tone_sample(16000),
+                &[Region::new(index, 60, 0..16000)],
+                KeyMode::Slices,
+            )
+            .unwrap(),
+        );
+        owners.push(Arc::downgrade(&bank));
+        c.set_sampler_revision(id, bank).unwrap();
+        c.send(Command::ChannelNote {
+            channel: id,
+            key: 60,
+            velocity: 1.,
+            on: true,
+            id: NoteId(index + 1),
+        })
+        .unwrap();
+        realtime(|| p.process(&mut out, 2));
+        c.check_health();
+    }
+    assert!(out.iter().any(|v| v.abs() > 0.01));
+    assert!(owners[0].upgrade().is_none());
+    assert!(owners.last().unwrap().upgrade().is_some());
+    c.remove_channel(id).unwrap();
+    for _ in 0..8 {
+        realtime(|| p.process(&mut out, 2));
+    }
+    c.check_health();
+    assert!(owners.iter().all(|w| w.upgrade().is_none()));
+}

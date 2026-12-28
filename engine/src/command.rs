@@ -5,7 +5,7 @@ use crate::graph::Graph;
 use crate::state::{
     BPM_RANGE, ChannelId, ChannelMix, MAX_CHOKE_GROUP, PatternData, time_signature_ok,
 };
-use grooviq_dsp::sampler::SampleBuf;
+use grooviq_dsp::sampler::{RegionBank, SampleBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -292,6 +292,11 @@ pub(crate) enum Msg {
         channel: ChannelId,
         sample: Option<Arc<SampleBuf>>,
     },
+    /// A complete revision for future triggers. The current voices keep their source.
+    SetSamplerRevision {
+        channel: ChannelId,
+        bank: Arc<RegionBank>,
+    },
     /// The pattern to play; the old one goes back through the trash queue.
     SetPattern(Box<PatternData>),
     SetSong(Box<crate::SongData>),
@@ -398,7 +403,11 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
                 cut.push(id);
                 continue;
             }
-            Msg::AddChannel(_) | Msg::SetPattern(_) | Msg::SetSong(_) | Msg::SetMix(_) => {
+            Msg::AddChannel(_)
+            | Msg::SetSamplerRevision { .. }
+            | Msg::SetPattern(_)
+            | Msg::SetSong(_)
+            | Msg::SetMix(_) => {
                 continue;
             }
             // The rebuilt graph already has its sources and mix; only its transport
@@ -502,6 +511,7 @@ pub(crate) enum Trash {
     Graph(Box<Graph>),
     Channel(Box<ChannelNode>),
     Sample(Arc<SampleBuf>),
+    SamplerRevision(Arc<RegionBank>),
     Pattern(Box<PatternData>),
     Song(Box<crate::SongData>),
     Timeline(Box<TimelineUpdate>),

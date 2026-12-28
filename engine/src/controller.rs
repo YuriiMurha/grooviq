@@ -15,7 +15,7 @@ use crate::state::{
     ChannelId, ChannelSetup, EngineState, Instrument, InstrumentKind, MAX_CHANNELS, PatternData,
 };
 use crate::{EngineConfig, QUEUE_CAPACITY};
-use grooviq_dsp::sampler::SampleBuf;
+use grooviq_dsp::sampler::{RegionBank, SampleBuf};
 use rtrb::{Consumer, Producer};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -537,10 +537,40 @@ impl Controller {
             channel: id,
             sample: sample.clone(),
         })?;
-        if let Instrument::Sampler { sample: held, .. } = &mut self.state.channels[index].instrument
-        {
-            *held = sample;
+        let instrument = &mut self.state.channels[index].instrument;
+        let params = std::mem::take(instrument.params_mut());
+        *instrument = Instrument::Sampler { sample, params };
+        Ok(())
+    }
+
+    /// Publish immutable audio and its keyboard map at the same block boundary.
+    /// No state is mirrored until admission succeeds. Keep one return slot per
+    /// queued message (an upper bound even when a message produces no trash).
+    pub fn set_sampler_revision(
+        &mut self,
+        channel: ChannelId,
+        bank: Arc<RegionBank>,
+    ) -> Result<(), ControlError> {
+        let index = self.channel_index(channel)?;
+        if self.state.channels[index].instrument.kind() != InstrumentKind::Sampler {
+            return Err(ControlError::WrongInstrument);
         }
+        let queued = QUEUE_CAPACITY - self.commands.slots();
+        if self.trash.slots() + queued >= crate::TRASH_CAPACITY {
+            return Err(ControlError::Full);
+        }
+        self.push(Msg::SetSamplerRevision {
+            channel,
+            bank: bank.clone(),
+        })?;
+        let instrument = &mut self.state.channels[index].instrument;
+        let sample = instrument.sample().cloned();
+        let params = std::mem::take(instrument.params_mut());
+        *instrument = Instrument::EditedSampler {
+            sample,
+            bank,
+            params,
+        };
         Ok(())
     }
 
