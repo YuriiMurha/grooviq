@@ -1,7 +1,9 @@
 import type { Locator, Page } from "@playwright/test";
 import { colourDistance, expect, pixelsAt, project, soundsFor, test } from "./fixture";
 
-test.use({ seed: { project: project(["Kick"]), files: soundsFor(["Kick"]) } });
+const longPattern = project(["Kick"]);
+longPattern.pattern.steps = 17;
+test.use({ seed: { project: longPattern, files: soundsFor(["Kick"]) } });
 
 const canvasFor = (page: Page) => page.getByRole("application", { name: "Playlist clips" });
 const sourceFor = (page: Page) => page.getByRole("complementary", { name: "Patterns" })
@@ -15,19 +17,19 @@ async function openPlaylist(page: Page) {
   const canvas = canvasFor(page);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   const box = await canvas.boundingBox();
-  if (!box || box.width < 260 || box.height < 60) throw new Error("Missing playlist input area");
+  if (!box || box.width < 450 || box.height < 60) throw new Error("Missing playlist input area");
   return { canvas, point: { x: box.x + 70, y: box.y + 40 } };
 }
 
-// At 192 px per bar, x=70 snaps back to x=48. A one-bar ghost ends at x=240.
-const samplePoints = [43, 55, 232, 248].map(x => ({ x, y: 55 }));
+// At 192 px per bar, x=70 snaps back to x=48. The 17-step pattern spans two bars, ending at x=432.
+const samplePoints = [43, 55, 424, 440].map(x => ({ x, y: 55 }));
 const paint = (canvas: Locator) => pixelsAt(canvas.page(), canvas, samplePoints);
 
-async function expectGhost(canvas: Locator, background: number[][]) {
+async function expectTwoBars(canvas: Locator, background: number[][]) {
   await expect.poll(async () => {
     const pixels = await paint(canvas);
     return pixels.map((pixel, index) => colourDistance(pixel, background[index]) > 5);
-  }, { message: "one-bar ghost occupies the snapped rectangle before release" })
+  }, { message: "two bars occupy the snapped rectangle" })
     .toEqual([false, true, true, false]);
 }
 
@@ -51,7 +53,7 @@ async function protectedHover(page: Page, canvas: Locator, point: { x: number; y
   await transfer.dispose();
 }
 
-test("paints a snapped pattern ghost before one atomic placement and Undo", async ({ app, mock }) => {
+test("matches the two-bar ghost and placed clip in one edit, then undoes the drop", async ({ app, mock }) => {
   const { canvas, point } = await openPlaylist(app);
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const emptyHint = playlist.locator(".playlist-empty");
@@ -65,7 +67,7 @@ test("paints a snapped pattern ghost before one atomic placement and Undo", asyn
   await app.mouse.move(point.x, point.y, { steps: 12 });
   // WebKit and Chromium can dispatch dragover on the next move after dragenter.
   await app.mouse.move(point.x + 1, point.y);
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
   await expect(emptyHint).toBeHidden();
   expect((await mock.calls()).filter(({ cmd }) => arrangementCommands(cmd))).toEqual(before);
 
@@ -77,9 +79,10 @@ test("paints a snapped pattern ghost before one atomic placement and Undo", asyn
   expect(JSON.parse(String(edits[0].args.editsJson))).toEqual([
     { kind: "createTrack", name: "Track 1", color: 0 },
     { kind: "createClipOnCreatedTrack", trackOperation: 0, name: "Pattern 1", startTick: 960, muted: false,
-      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } },
+      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 7680 } },
   ]);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await expectTwoBars(canvas, background);
   await app.keyboard.press("ControlOrMeta+z");
   await expect(status).toHaveText("0 clips");
   await expect(emptyHint).toBeVisible();
@@ -97,12 +100,12 @@ test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) 
 
   const first = await transferFrom(app);
   await hover();
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
   await canvas.dispatchEvent("dragleave");
   await expectClear();
   await expect(app.getByRole("region", { name: "Playlist", exact: true }).locator(".playlist-empty")).toBeVisible();
   await hover();
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
   await app.keyboard.press("Escape");
   await expectClear();
   await hover();
@@ -111,7 +114,7 @@ test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) 
 
   const second = await transferFrom(app);
   await hover();
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
   await sourceFor(app).dispatchEvent("dragend", { dataTransfer: second });
   await expectClear();
   await hover();
@@ -120,7 +123,7 @@ test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) 
 
   const third = await transferFrom(app);
   await hover();
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
   await app.keyboard.press("F5");
   await expect(canvas).toHaveCount(0);
   const reopened = await openPlaylist(app);
@@ -139,7 +142,7 @@ test("refuses a held pattern payload during and after project replacement", asyn
   expect(await transfer.evaluate((data, type) => JSON.parse(data.getData(type)), mime))
     .toEqual({ generation: before.generation, pattern: 0 });
   await protectedHover(app, canvas, point);
-  await expectGhost(canvas, background);
+  await expectTwoBars(canvas, background);
 
   const drop = (dataTransfer: typeof transfer, target = point) => canvas.dispatchEvent("drop", {
     dataTransfer, clientX: target.x, clientY: target.y,
@@ -174,6 +177,7 @@ test("refuses a held pattern payload during and after project replacement", asyn
   const edits = await mock.calls("arrangement_edit");
   expect(edits).toHaveLength(1);
   expect(edits[0].args.generation).toBe(before.generation + 1);
+  expect(JSON.parse(String(edits[0].args.editsJson))[1].content.lengthTicks).toBe(3840);
   await transfer.dispose();
   await current.dispose();
 });
