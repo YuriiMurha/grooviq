@@ -44,17 +44,7 @@ impl Workers {
         if self.slot(root).is_some() {
             return Err(Busy::Folder);
         }
-        if self.0.len() >= MAX_WORKERS
-            || self
-                .0
-                .iter()
-                .filter(|slot| {
-                    !slot.cancelled
-                        && now.saturating_duration_since(slot.last_report) < SILENT_AFTER
-                })
-                .count()
-                >= MAX_ANSWERING
-        {
+        if self.0.len() >= MAX_WORKERS || self.answering(now) >= MAX_ANSWERING {
             return Err(Busy::AllWorkers);
         }
         let worker = Worker(Arc::new(root.to_owned()));
@@ -64,6 +54,28 @@ impl Workers {
             cancelled: false,
         });
         Ok(worker)
+    }
+
+    fn answering(&self, now: Instant) -> usize {
+        self.0
+            .iter()
+            .filter(|slot| {
+                slot.owner.strong_count() > 0
+                    && !slot.cancelled
+                    && now.saturating_duration_since(slot.last_report) < SILENT_AFTER
+            })
+            .count()
+    }
+
+    // A drive returning while all four replacement jobs are busy must
+    // reacquire capacity at its next progress or completion boundary.
+    pub(super) fn must_wait(&self, worker: &Worker, now: Instant) -> bool {
+        self.activity(&worker.0, now) == Activity::NotAnswering
+            && self.answering(now) >= MAX_ANSWERING
+    }
+
+    pub(super) fn needs_timer(&self, now: Instant) -> bool {
+        self.0.len() < MAX_WORKERS && self.answering(now) >= MAX_ANSWERING
     }
 
     fn slot(&self, root: &Path) -> Option<&Slot> {
@@ -146,6 +158,8 @@ mod tests {
         for n in 4..8 {
             leases.push(jobs.start(Path::new(&n.to_string()), later).unwrap());
         }
+        assert!(jobs.must_wait(&leases[0], later));
+        assert!(!jobs.must_wait(&leases[4], later));
         assert!(matches!(
             jobs.start(Path::new("1"), later),
             Err(Busy::Folder)
@@ -154,6 +168,8 @@ mod tests {
             jobs.start(Path::new("other"), later + SILENT_AFTER),
             Err(Busy::AllWorkers)
         ));
+        leases.pop();
+        assert!(!jobs.must_wait(&leases[0], later));
     }
 
     #[test]

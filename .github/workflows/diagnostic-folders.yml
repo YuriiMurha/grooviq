@@ -45,3 +45,23 @@ jobs:
         run: cargo test --manifest-path folder-proof/Cargo.toml --lib
       - if: always()
         run: 'cargo test --locked -p grooviq-sound-index --lib cache::'
+      - if: runner.os == 'Linux'
+        name: Require each removal and cancellation test to detect its own mutation
+        shell: python
+        run: |
+          import pathlib, subprocess
+          path = pathlib.Path('folder-proof/src/library.rs')
+          src = path.read_text()
+          for pattern, replacement, name in [
+              ("if !lock(&shared.state).lists.contains_key(&id)", "if false", "a_remove_that_wins"),
+              ("if !state.workers.report(worker, Instant::now())", "if false", "cancelled_workers_late_error"),
+              ("storage.save(&next, false).map_err(|_| Error::Storage)?;", "", "failed_remove_does_not_change"),
+          ]:
+              assert src.count(pattern) == 1
+              try:
+                  path.write_text(src.replace(pattern,replacement))
+                  run = subprocess.run(["cargo","test","--manifest-path","folder-proof/Cargo.toml","--lib",name],capture_output=True,text=True)
+                  assert run.returncode and "1 failed" in run.stdout and name in run.stdout, run.stderr
+                  print("Caught",name)
+              finally:
+                  path.write_text(src)
