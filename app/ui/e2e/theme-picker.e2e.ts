@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { brightness, cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { brightness, gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import type { MockNote } from "./mockTauri";
 import { at, canvas, lane, local, settled, token } from "./rollHelpers";
 import { REQUIRED_THEME_TOKENS, themeTokenProblems } from "../src/theme/contract";
@@ -100,6 +100,7 @@ test("selecting each theme repaints both mounted editors and survives a reload",
     const ink = await token(app, "--ink-1");
     const selection = await token(app, "--roll-select");
     await expect.poll(async () => {
+      const cellPoint = await gridCells(app);
       const [stepPixel] = await pixelsAt(app, steps, [cellPoint(1, 1)]);
       const [notePixel] = await pixelsAt(app, roll, [rollPoint]);
       const [selectedBarPixel] = await pixelsAt(app, velocity, [barPoint]);

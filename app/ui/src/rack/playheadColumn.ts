@@ -18,9 +18,9 @@ export const TOP_SHARE = 0.5;
 const BAND_SIDE = 3;
 
 // The band of a step's column, in the cell records' space.
-export const bandLeft = (layout: GridLayout, step: number) => step * (layout.cell + layout.gap) - BAND_SIDE;
-export const bandWidth = (layout: GridLayout) => layout.cell + 2 * BAND_SIDE;
-export const bandHeight = (layout: GridLayout) => layout.rows * (layout.cell + layout.gap) - layout.gap + 2 * EDGE;
+export const bandLeft = (layout: GridLayout, step: number) => layout.steps[step].left - BAND_SIDE;
+export const bandWidth = (layout: GridLayout, step: number) => layout.steps[step].width + 2 * BAND_SIDE;
+export const bandHeight = (layout: GridLayout) => layout.height + 2 * EDGE;
 /** Its corners run parallel to the cells' corners; square cells have a square band. */
 export const bandRadius = (cellRadius: number) => (cellRadius === 0 ? 0 : cellRadius + BAND_SIDE);
 
@@ -87,7 +87,7 @@ export function createRepaint(canvas: { readonly width: number; readonly height:
     width = canvas.width;
     height = canvas.height;
     span.from = whole ? 0 : Math.floor((bandLeft(layout, first) + EDGE) * layout.dpr);
-    span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout) + EDGE) * layout.dpr));
+    span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout, last) + EDGE) * layout.dpr));
     return span;
   };
 }

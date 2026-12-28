@@ -1,9 +1,10 @@
+import { rackLayout } from "./rackLayout";
 import { expect, test } from "vitest";
 import { createCanvasRenderer } from "./canvasRenderer";
 import { buildInstances, type GridLayout } from "./gridModel";
 import type { Palette, Rgba } from "./palette";
 
-const layout: GridLayout = { rows: 1, steps: 1, cell: 28, gap: 6, dpr: 1 };
+const layout: GridLayout = { ...rackLayout({ rowCount: 1, steps: 1, availableWidth: 28, rowSize: "full", compact: false, openRow: null, openHeight: 0 }), dpr: 1 };
 const surface: Rgba = [0, 0, 0, 1];
 const cases: { offset: Palette["offset"]; secondInk: boolean }[] = [
   { offset: [0, 0], secondInk: false },

@@ -16,6 +16,8 @@ interface Mix {
 }
 
 interface Props {
+  row?: { readonly height: number };
+  after?: number;
   channel: ChannelView;
   /** Sends the channel's whole mix with these changes. */
   onMix: (change: Partial<Mix>) => Promise<unknown>;
@@ -32,7 +34,7 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemove }: Props) {
+export function ChannelRow({ row, after, channel, onMix, onError, selected, onSelect, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
@@ -148,7 +150,10 @@ export function ChannelRow({ channel, onMix, onError, selected, onSelect, onRemo
       className={`channel-row${channel.mute ? " muted" : ""}${selected ? " selected" : ""}`}
       role="group"
       aria-label={name}
-      style={{ "--ink": `var(--ink-${channel.color + 1})` } as CSSProperties}
+      style={{
+        "--ink": `var(--ink-${channel.color + 1})`, "--cell": `${Math.min(30, row?.height ?? 28)}px`,
+        height: row?.height, marginBottom: after,
+      } as CSSProperties}
       onPointerDownCapture={(e) => {
         if (e.button === 0) onSelect();
       }}

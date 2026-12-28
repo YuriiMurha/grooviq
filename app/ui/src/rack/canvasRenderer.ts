@@ -59,7 +59,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
 
       // Without a playhead no cell is inside the band.
       const left = playhead === null ? Infinity : bandLeft(layout, playhead);
-      const width = bandWidth(layout);
+      const width = playhead === null ? 0 : bandWidth(layout, playhead);
       if (playhead !== null && instances.length > 0) {
         ctx.globalAlpha = BAND_ALPHA;
         ctx.fillStyle = WHITE;
@@ -129,6 +129,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
           ctx.stroke();
         }
       }
+      if (layout.open) ctx.clearRect(-EDGE, layout.open.top, layout.width + 2 * EDGE, layout.open.height);
       ctx.restore();
     },
     dispose() {},

@@ -4,6 +4,7 @@ import type { PatternStamp } from "../api/patterns";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -19,14 +20,11 @@ import { useProject } from "../project/context";
 import type { SongReader } from "../transport/songPlayhead";
 import { heardTicks } from "../transport/position";
 import {
-  CELL,
   EDGE,
-  GAP,
   GRID_HINT,
   backingScale,
   buildInstances,
   cellAt,
-  gridSize,
   nextFocus,
   rollHint,
   stepHint,
@@ -40,6 +38,7 @@ import { createCanvasRenderer } from "./canvasRenderer";
 import { createGlRenderer } from "./glRenderer";
 import { createGridWake } from "./gridWake";
 import { TICKS_PER_STEP, hitOnset, silentRows, type PlayedRows } from "./playheadColumn";
+import { pageForStep, type RackLayout } from "./rackLayout";
 import { rollInstances } from "./rollPreview";
 
 /** Pixels a press must move before it counts as a velocity drag. */
@@ -65,6 +64,8 @@ function paletteOf(root: Element): Palette {
 }
 
 interface Props {
+  layout: RackLayout;
+  scroller?: RefObject<HTMLDivElement | null>;
   channels: ChannelView[];
   pattern: PatternView;
   bpm: number;
@@ -115,6 +116,8 @@ interface Scene extends PlayedRows {
 /** The channel rack's step grid: one canvas for every channel's steps. The cells, playhead and
  * focus are drawn by a `GridRenderer`; React only handles input and sizing. */
 export function StepGrid({
+  layout: bounds,
+  scroller,
   channels,
   pattern,
   bpm,
@@ -145,11 +148,10 @@ export function StepGrid({
   const steps = pattern.steps;
   const cells = channels.map((c) => pattern.cells[c.id] ?? []);
   const focusCell = nextFocus(focus, "", rows, steps);
-  const size = gridSize({ rows, steps, cell: CELL, gap: GAP, dpr: 1 });
-  const cssWidth = size.width + 2 * EDGE;
-  const cssHeight = size.height + 2 * EDGE;
+  const cssWidth = bounds.width + 2 * EDGE;
+  const cssHeight = bounds.height + 2 * EDGE;
   const scale = backingScale(cssWidth, cssHeight, dpr);
-  const layout: GridLayout = { rows, steps, cell: CELL, gap: GAP, dpr: scale };
+  const layout = useMemo<GridLayout>(() => ({ ...bounds, dpr: scale }), [bounds, scale]);
 
   const scene = useRef<Scene | null>(null);
   const wake = useRef<ReturnType<typeof createGridWake> | null>(null);
@@ -181,21 +183,20 @@ export function StepGrid({
       override.current = null;
       settled.current = false;
     }
-    const sceneLayout = { rows: channels.length, steps: pattern.steps, cell: CELL, gap: GAP, dpr: scale };
     scene.current = {
       cells: channels.map((c) => pattern.cells[c.id] ?? []),
-      roll: channels.map((c, i) => (c.roll ? rollInstances(sceneLayout, i, notes, c.id, c.color, focusRow === i) : null)),
+      roll: channels.map((c, i) => (c.roll ? rollInstances(layout, i, notes, c.id, c.color, focusRow === i) : null)),
       silent: silentRows(channels),
       swing: pattern.swing,
       playMode,
       inks: channels.map((c) => c.color),
-      layout: sceneLayout,
+      layout,
       focus: focusRow >= 0 ? { row: focusRow, step: focusStep } : null,
       bpm,
       sampleRate,
     };
     markDirty();
-  }, [channels, pattern, notes, scale, focusRow, focusStep, bpm, sampleRate, playMode, markDirty]);
+  }, [channels, pattern, notes, layout, focusRow, focusStep, bpm, sampleRate, playMode, markDirty]);
 
   useEffect(() => {
     if (!reveal.current || !hasFocus) return;
@@ -260,7 +261,7 @@ export function StepGrid({
       read: () => {
         const frame = latest.current;
         const s = scene.current;
-        if (!frame?.playing || !s || s.layout.steps <= 0) return null;
+        if (!frame?.playing || !s || s.layout.steps.length === 0) return null;
         if (s.playMode === "song") {
           const position = songReader?.read(frame, s.bpm, s.sampleRate);
           if (!position) return undefined;
@@ -270,11 +271,17 @@ export function StepGrid({
         earliest = 0;
         const ticks = Number(heardTicks(frame.positionTicks, frame.outputLatencyFrames, s.bpm, s.sampleRate));
         // Not wrapped before the start: a loop shorter than the latency would come round to it early.
-        return ticks < 0 ? ticks : ticks % (s.layout.steps * TICKS_PER_STEP);
+        return ticks < 0 ? ticks : ticks % (s.layout.steps.length * TICKS_PER_STEP);
       },
       onset: (step: number) => scene.current && hitOnset(scene.current, step, earliest),
       still: () => motion?.matches ?? false,
     };
+    // Scroll events keep the position current without a layout read in the playhead loop.
+    const element = scroller?.current;
+    let left = element?.scrollLeft ?? 0;
+    const scrolled = () => { left = element?.scrollLeft ?? 0; };
+    element?.addEventListener("scroll", scrolled);
+    let followed: number | null = null;
     let instances: Float32Array = new Float32Array(0);
     const draw = (step: number | null, flash: number, changed: boolean) => {
       const s = scene.current;
@@ -293,6 +300,12 @@ export function StepGrid({
           : s.cells;
         instances = buildInstances(s.layout, shownCells, s.inks, s.focus, s.roll, s.silent);
       }
+      if (step !== null && !s.layout.steps[step]) step = null;
+      if (element && step !== null && !press.current && (step !== followed || changed)) {
+        const page = pageForStep(s.layout, step, left);
+        if (page !== left) element.scrollLeft = left = page;
+      }
+      followed = step;
       r.draw(instances, s.layout, p, step, flash);
       return true;
     };
@@ -303,9 +316,10 @@ export function StepGrid({
     return () => {
       unsubscribe();
       wake.current = null;
+      element?.removeEventListener("scroll", scrolled);
       scheduler.cancel();
     };
-  }, [latest, songReader]);
+  }, [latest, songReader, scroller]);
 
   const valueAt = (cell: Cell): number | null => cells[cell.row]?.[cell.step] ?? null;
   const channelAt = (cell: Cell) => channels[cell.row];
@@ -501,10 +515,10 @@ export function StepGrid({
         className="step-grid-anchor"
         aria-hidden
         style={{
-          left: EDGE + focusCell.step * (CELL + GAP),
-          top: EDGE + focusCell.row * (CELL + GAP),
-          width: CELL,
-          height: CELL,
+          left: EDGE + (bounds.steps[focusCell.step]?.left ?? 0),
+          top: EDGE + (bounds.cells[focusCell.row]?.top ?? 0),
+          width: bounds.steps[focusCell.step]?.width ?? 0,
+          height: bounds.cells[focusCell.row]?.height ?? 0,
         }}
       />
       <span id="step-grid-keys" className="visually-hidden">
