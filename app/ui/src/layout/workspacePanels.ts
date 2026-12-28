@@ -70,18 +70,17 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
   }
   const compact = isCompactWindow(width);
   const size = compact ? small : large;
-  const collapsed = state.open !== null && width <= 640;
   const area = Math.floor(height);
   // Keep the mixer tools, fader, level and pan in view when the rack can spare the room.
   const lower = state.lower === "mixer" ? Math.max(size.lower, Math.min(area >= 600 ? 348 : 280, area - 80)) : size.lower;
-  const minimum = collapsed ? size.playlistStrip : state.open ? size.editing : lower;
-  return { area, compact, collapsed, maxRack: Math.max(0, area - minimum) };
+  const minimum = state.open ? size.editing : lower;
+  return { area, compact, maxRack: Math.max(0, area - minimum) };
 }
 
 export function fitWorkspace(budget: ReturnType<typeof workspaceBudget>, contentHeight: number) {
   if (!Number.isFinite(contentHeight) || contentHeight < 0) throw new RangeError("Invalid rack height");
   const content = Math.ceil(contentHeight);
-  const rack = budget.collapsed ? budget.maxRack : Math.min(budget.maxRack, content);
+  const rack = Math.min(budget.maxRack, content);
   return { rack, lower: budget.area - rack, scroll: content > rack };
 }
 
@@ -99,7 +98,7 @@ export function fitEditors(
   // Preserve the old half-window editor until the in-row roll has its own sizing.
   const roll = Math.max(minimum.roll, Math.ceil(budget.area / 2));
   const playlist = Math.max(minimum.playlist, budget.area - budget.maxRack);
-  const collapsed = budget.collapsed || budget.area - playlist - Math.max(minimum.rack, Math.ceil(rackContent)) < roll;
+  const collapsed = budget.area - playlist - Math.max(minimum.rack, Math.ceil(rackContent)) < roll;
   const lower = collapsed ? (budget.compact ? small : large).playlistStrip : playlist;
   const rack = Math.max(0, budget.area - lower);
   const channels = Math.max(minimum.rack, Math.min(Math.ceil(rackContent), rack - roll));

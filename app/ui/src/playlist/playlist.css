@@ -14,7 +14,7 @@
 .playlist-snap { color: var(--muted); font-variant-numeric: tabular-nums; }
 .playlist-ruler { position: relative; height: 20px; flex-shrink: 0; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .playlist-ruler span { position: absolute; padding-left: 4px; top: 2px; border-left: 1px solid var(--line); }
-.playlist-scroll { flex: 1; min-width: 0; min-height: 64px; overflow: auto; scrollbar-color: var(--line) var(--panel); overscroll-behavior: contain; }
+.playlist-scroll { flex: 1; min-width: 0; min-height: var(--playlist-track-min, 64px); overflow: auto; scrollbar-color: var(--line) var(--panel); overscroll-behavior: contain; }
 .playlist-space { position: relative; }
 .playlist-camera { position: absolute; }
 .playlist canvas { display: block; width: 100%; height: 100%; touch-action: none; }

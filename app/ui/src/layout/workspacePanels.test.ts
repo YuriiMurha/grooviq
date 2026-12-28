@@ -101,13 +101,13 @@ describe("workspace height", () => {
     expect(fitEditors(workspaceBudget(mixer, 900, 712), 2_500, null).lower).toBe(348);
   });
 
-  it("rule 8: at 200% zoom the Playlist title brings back the lower area", () => {
-    const budget = workspaceBudget(notes, 640, 288);
-    expect(budget.collapsed).toBe(true);
-    expect(workspaceBudget(notes, 641, 288).collapsed).toBe(false);
-    expect(workspaceBudget(INITIAL_WORKSPACE, 640, 288).collapsed).toBe(false);
-    expect(fitWorkspace(budget, 344)).toEqual({ lower: 26, rack: 262, scroll: true });
-    const restored = changePanels(notes, panelShortcut("F5", 2, budget.collapsed)!);
+  it("rule 8: equal widths at 640 × 1000 and 640 × 400 fold by available height alone", () => {
+    const minimum = { rack: 88, roll: 330, playlist: 180 };
+    const atHeight = (height: number) => fitEditors(workspaceBudget(notes, 640, height - 112), 134, minimum);
+    expect(atHeight(1000)).toMatchObject({ collapsed: false, lower: 180 });
+    const short = atHeight(400);
+    expect(short).toMatchObject({ collapsed: true, lower: 26, rack: 262 });
+    const restored = changePanels(notes, panelShortcut("F5", 2, short.collapsed)!);
     expect(fitWorkspace(workspaceBudget(restored, 640, 288), 344).lower).toBe(170);
   });
 });
