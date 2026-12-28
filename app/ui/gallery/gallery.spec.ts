@@ -188,7 +188,21 @@ test("disabled device controls retain focus and reject edits until re-enabled", 
   const box = (await saw.boundingBox())!;
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(sine).toBeChecked();
-  for (const slider of [level, amount]) await expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+  for (const slider of [level, amount]) {
+    await slider.hover();
+    await page.mouse.wheel(0, -400);
+    // Let the wheel reach the control before grabbing it at its current position.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+    const bounds = (await slider.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 60, { steps: 4 });
+    await page.mouse.up();
+    await expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+  }
   await page.getByRole("switch", { name: "Gallery power" }).click();
   await expect(page.getByRole("switch", { name: "Gallery power" })).toBeChecked();
 
@@ -203,6 +217,11 @@ test("disabled device controls retain focus and reject edits until re-enabled", 
   }
   await sine.press("End");
   await expect(saw).toBeChecked();
+  await disable.check();
+  for (const slider of [level, amount]) {
+    await slider.dblclick({ force: true });
+    await expect(slider).toHaveAttribute("aria-valuenow", "1");
+  }
 });
 
 test("actual controls update generated state", async ({ page, browser, galleryErrors }, info) => {

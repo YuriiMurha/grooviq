@@ -24,7 +24,7 @@ export const catalog = [
     states: ["normal", "keyboard-focus", "hover", "compact", "dragging", "disabled"], notApplicable: { error: leafExclusions.error },
     specimenIds: ["device.parameter.knob", "device.parameter.field"], referenceScope: "isolated-local-state" },
   { id: "device.choice", title: "Device choices", sources: ["src/devices/controls/Segmented.tsx", "src/devices/controls/Toggle.tsx"],
-    semantics: "The roving radio group supports disabled choices. The separate power switch has no disabled input.",
+    semantics: "The roving radio group can be disabled as a whole. The separate power switch has no disabled input.",
     states: ["normal", "keyboard-focus", "hover", "compact", "selected", "disabled"], notApplicable: { error: leafExclusions.error },
     specimenIds: ["device.choice", "device.switch"], referenceScope: "isolated-local-state" },
   { id: "rack.parameter", title: "Rack parameter", sources: ["src/rack/Knob.tsx"],
