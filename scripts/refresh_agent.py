@@ -15,11 +15,12 @@ import subprocess
 import sys
 import uuid
 
-from refresh_install import (AppRunning, InstallerFetchDeferred, LockBusy, Refresh, SourceChanged,
+from refresh_install import (PRODUCT_CRATES, AppRunning, InstallerFetchDeferred, LockBusy, Refresh, SourceChanged,
                              atomic_json, atomic_text, fetch_main, full_sha, git_environment,
                              locked, safe_path)
 
 LABEL = 'io.github.yuriimurha.grooviq.refresh'
+PRODUCT_PREFIXES = tuple(crate + '/' for crate in PRODUCT_CRATES) + ('app/src-tauri/', 'app/ui/src/', 'app/ui/public/')
 SNAPSHOT_FILES = ('refresh_agent.py', 'refresh_install.py')
 TERMINAL = ('closed', 'withdrawn', 'expired_notrun', 'completed')
 RECOVERY_RECEIPT = 'exact-main-qualification.json'
@@ -49,7 +50,7 @@ def product_path(name):
     if name.endswith(('.test.ts', '.spec.ts', '.md')):
         return False
     return (name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml')
-            or name.startswith(('dsp/', 'engine/', 'project/', 'app/src-tauri/', 'app/ui/src/', 'app/ui/public/'))
+            or name.startswith(PRODUCT_PREFIXES)
             or name in ('app/ui/package.json', 'app/ui/package-lock.json', 'app/ui/index.html')
             or (name.startswith('app/ui/vite') and name.endswith(('.ts', '.js', '.mjs')))
             or (name.startswith('app/ui/tsconfig') and name.endswith('.json')))

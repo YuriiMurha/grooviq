@@ -17,6 +17,8 @@ import time
 import uuid
 
 MAIN_REF = 'refs/remotes/origin/main'
+# Both refresh paths run from a pinned snapshot, independent of the checkout.
+PRODUCT_CRATES = ('dsp', 'engine', 'project', 'offline', 'sound-index', 'tools/starter-sounds')
 FULL_SHA = re.compile(r'[0-9a-f]{40}')
 FETCH_TIMEOUT = 30
 FETCH_TRANSPORT = re.compile(
@@ -181,6 +183,10 @@ class Refresh:
     def git(self, *args):
         return self.run(['git', '--no-replace-objects', '-C', str(self.repo), *args], capture_output=True,
                         text=True, timeout=FETCH_TIMEOUT if args[0] == 'fetch' else None).stdout.strip()
+
+    def changed_inputs(self, installed, revision):
+        return self.git('diff', '--name-only', installed, revision, '--',
+                        'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'app', *PRODUCT_CRATES)
 
     def idle(self):
         installed = self.app.resolve()
@@ -362,13 +368,10 @@ class Refresh:
                     raise RuntimeError('Installed application differs from receipt')
             if prior.get('source_sha') == revision and self.app.exists():
                 return {'status': 'unchanged', 'source_sha': revision}
-            if prior.get('source_sha') and self.app.exists():
-                changed = self.git('diff', '--name-only', prior['source_sha'], revision, '--',
-                                   'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
-                                   'app', 'dsp', 'engine', 'project')
-                if not changed:
-                    return {'status': 'no app-relevant changes', 'source_sha': prior['source_sha'],
-                            'main_sha': revision}
+            if (prior.get('source_sha') and self.app.exists()
+                    and not self.changed_inputs(prior['source_sha'], revision)):
+                return {'status': 'no app-relevant changes', 'source_sha': prior['source_sha'],
+                        'main_sha': revision}
             stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
             start = time.monotonic()
             with safe_path(self.ops / 'refresh-build.log').open('w') as log:

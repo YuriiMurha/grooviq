@@ -485,6 +485,26 @@ class TransactionTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_refresh_diff_includes_workspace_product_crates(self):
+        import tomllib
+        with (pathlib.Path(__file__).resolve().parents[1] / 'Cargo.toml').open('rb') as manifest:
+            members = set(tomllib.load(manifest)['workspace']['members'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            refresh = m.Refresh(root, root / 'cache', root / 'ops', root / 'app')
+            refresh.git('init', '--quiet', '--template=')
+            empty = refresh.git('write-tree')
+            for crate in members | {'sound-index', 'tools/starter-sounds', 'offline-docs'}:
+                with self.subTest(crate=crate):
+                    source = root / crate / 'src/lib.rs'
+                    source.parent.mkdir(parents=True)
+                    source.write_text('pub fn example() {}')
+                    refresh.git('read-tree', empty)
+                    refresh.git('add', '--', str(source.relative_to(root)))
+                    changed = refresh.changed_inputs(empty, refresh.git('write-tree'))
+                    product = crate not in {'tests/golden', 'tools/qa-fixture', 'offline-docs'}
+                    self.assertEqual(bool(changed), product)
+
     def test_immutable_archive_and_dependency_reuse(self):
         import io
         with tempfile.TemporaryDirectory() as tmp:
