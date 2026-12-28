@@ -1608,3 +1608,55 @@ fn active_insert_meter_capture_is_realtime_safe() {
         );
     }
 }
+
+#[test]
+fn preview_start_replace_stop_and_retirement_are_realtime_safe() {
+    let (controller, processor) = engine(EngineConfig { sample_rate: SR });
+    let opened = Arc::new(Mutex::new(None));
+    let output = AudioOutput::start(
+        Box::new(OneDevice(Arc::clone(&opened))),
+        Arc::new(Mutex::new(controller)),
+        processor,
+        OutputChoice::SystemDefault,
+        true,
+        Box::new(|_| {}),
+    );
+    let slot = opened.lock().unwrap().clone().unwrap();
+    let mut pcm = [0.; 256];
+    let start = |frames| {
+        let sample = Arc::new(SampleBuf {
+            rate: SR,
+            l: vec![1.; frames],
+            r: vec![1.; frames],
+        });
+        let id = output.begin_preview().unwrap();
+        assert_eq!(output.play_preview(id, &sample), Ok(true));
+        // The callback receives the only remaining strong reference.
+        id
+    };
+    realtime(|| slot.process(&mut pcm, 2));
+    assert_eq!(pcm, [0.; 256]);
+    let first = start(2048);
+    realtime(|| slot.process(&mut pcm, 2));
+    assert_eq!(pcm[128], 0.5);
+    let next = start(64);
+    assert!(!output.preview_current(first));
+    realtime(|| slot.process(&mut pcm, 2));
+    assert!(!output.preview_current(next));
+    assert!(pcm[0] > 0.);
+    assert!(pcm[128] > 0.);
+    assert_eq!(pcm[224], 0.);
+    start(2048);
+    realtime(|| slot.process(&mut pcm, 2));
+    start(2048);
+    start(2048);
+    output.stop_preview();
+    realtime(|| slot.process(&mut pcm, 2));
+    assert!(pcm[0] > 0.);
+    assert!(pcm[96..].iter().all(|&x| x == 0.));
+    start(2048);
+    realtime(|| slot.process(&mut pcm, 2));
+    drop(output);
+    realtime(|| slot.process(&mut pcm, 2));
+    assert_eq!(pcm, [0.; 256]);
+}
