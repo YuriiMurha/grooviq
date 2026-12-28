@@ -91,10 +91,11 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
   const size = compact ? small : large;
   const area = Math.floor(height);
   const editor = editorFrame(compact).minimum;
-  const collapsed = state.open !== null && (width <= 640 || state.full || area < playlist + editor);
+  const track = Math.max(size.editing, playlist);
+  const collapsed = state.open !== null && (state.full || area < track + editor);
   // Keep the mixer tools, fader, level and pan in view when the rack can spare the room.
   const lower = state.lower === "mixer" ? Math.max(size.lower, Math.min(area >= 600 ? 348 : 280, area - 80)) : size.lower;
-  const minimum = collapsed ? size.playlistStrip : state.open ? Math.max(size.editing, playlist) : lower;
+  const minimum = collapsed ? size.playlistStrip : state.open ? track : lower;
   return { area, compact, collapsed, maxRack: Math.max(0, area - minimum) };
 }
 

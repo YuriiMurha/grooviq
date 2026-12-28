@@ -20,8 +20,12 @@ export function editorFrame(compact: boolean) {
 /** Reconstruct the space with a regular transport before deciding. Testing the
  * enlarged workspace against the same threshold would alternate on every resize.
  * Below 890 px the project, transport and output already wrap for high zoom. */
-export function shortTransport(width: number, area: number, playlist: number, toolbar: number, regular: number) {
-  if (width < 890 || !isCompactWindow(width)) return false;
+export function fitTransport(width: number, area: number, playlist: number, toolbar: number, regular: number) {
+  if (width < 890 || !isCompactWindow(width) || !Number.isFinite(regular)) return { short: false, height: area };
   const needed = editorFrame(true).minimum + 6 * openRowMinimum(true).other + playlist;
-  return area + toolbar - regular < needed;
+  const normal = area + toolbar - regular;
+  const short = normal < needed;
+  // Use the final height on the first frame. A second canvas resize between
+  // drawing and presentation would clear the step grid for a frame.
+  return { short, height: normal + (short ? 24 : 0) };
 }

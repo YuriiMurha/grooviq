@@ -108,9 +108,9 @@ describe("workspace height", () => {
   );
 
   it("rule 8: at 200% zoom the Playlist title brings back the lower area", () => {
-    const budget = workspaceBudget(notes, 640, 288);
+    const budget = workspaceBudget(notes, 640, 288, 180);
     expect(budget.collapsed).toBe(true);
-    expect(workspaceBudget(notes, 641, 488, 148).collapsed).toBe(false);
+    expect(workspaceBudget(notes, 640, 888, 180).collapsed).toBe(false);
     expect(workspaceBudget(INITIAL_WORKSPACE, 640, 288).collapsed).toBe(false);
     expect(fitWorkspace(budget, 344)).toEqual({ lower: 26, rack: 262, scroll: true });
     const restored = changePanels(notes, panelShortcut("F5", 2, budget.collapsed)!);

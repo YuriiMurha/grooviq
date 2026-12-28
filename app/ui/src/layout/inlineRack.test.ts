@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitRowEditor, revealRow } from "./inlineRack";
-import { shortTransport } from "./panelLayout";
+import { fitTransport } from "./panelLayout";
 import { changePanels, INITIAL_WORKSPACE, workspaceBudget } from "./workspacePanels";
 
 const ids = (count: number) => Array.from({ length: count }, (_, i) => 100 + 2 * i);
@@ -15,12 +15,13 @@ describe("notes inside a channel", () => {
     const area = 560 - 56 - 32;
     const before = workspaceBudget(notes, 900, area, playlist);
     expect(fitRowEditor(notes, before, ids(7))!.scroll).toBe(true);
-    const saved = shortTransport(900, area, playlist, 56, 56) ? 24 : 0;
-    const after = workspaceBudget(notes, 900, area + saved, playlist);
+    const first = fitTransport(900, area, playlist, 56, 56);
+    const after = workspaceBudget(notes, 900, first.height, playlist);
     expect(fitRowEditor(notes, after, ids(7))).toMatchObject({
       lower: 148, scroll: false, rowSize: "thin", vertical: { open: { height: 171 } },
     });
-    expect(shortTransport(900, area + saved, playlist, 56 - saved, 56)).toBe(true);
+    expect(first).toEqual({ short: true, height: 496 });
+    expect(fitTransport(900, area + 24, playlist, 32, 56)).toEqual(first);
   });
 
   it.each([
