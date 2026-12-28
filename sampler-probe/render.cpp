@@ -121,6 +121,79 @@ static void stream(const Audio &x, Audio &y, double pitch, int rate, int block) 
     if (written != m) throw std::runtime_error("incomplete stream");
 }
 
+// Each note owns its DSP state. The silent context cannot leak a neighboring hit.
+static Audio slice(const Audio &x, int id) {
+    constexpr int lead = 4096, length = 32000;
+    const double pitch[] = {0.5, 1., 2.};
+    if (id < 0 || id >= 3 || x[0].size() != 3 * length) throw std::runtime_error("slice input");
+    Audio input(2, std::vector<float>(lead + length));
+    for (int k = 0; k < 2; ++k)
+        std::copy_n(x[k].data() + id * length, length, input[k].data() + lead);
+    Audio result(2, std::vector<float>((lead + length) * 5 / 4));
+    bungee(input, result, pitch[id]);
+    for (auto &row : result) row.erase(row.begin(), row.begin() + lead * 5 / 4);
+    return result;
+}
+
+static void sequence(const Audio &x, Audio &y, const std::string &order) {
+    bool parallel = order.front() == 'p';
+    std::string ids = order.substr(parallel ? 1 : 0);
+    y.assign(2, std::vector<float>(40000 * ids.size()));
+    auto put = [&](int pos) {
+        auto part = slice(x, ids[pos] - '0');
+        for (int k = 0; k < 2; ++k)
+            std::copy_n(part[k].data(), 40000, y[k].data() + pos * 40000);
+    };
+    if (parallel) {
+        if (ids.size() != 2) throw std::runtime_error("two threads expected");
+        std::barrier gate(2);
+        std::thread second([&] { gate.arrive_and_wait(); put(1); });
+        gate.arrive_and_wait();
+        put(0);
+        second.join();
+    } else {
+        for (int j = 0; j < int(ids.size()); ++j) put(j);
+    }
+}
+
+// Pull from a preloaded source. Retain the unused portion of just one internal
+// output block across host calls. Feed exactly 256 frames even on the last call.
+static void buffered(const Audio &x, Audio &y, double pitch, int host) {
+    constexpr int quantum = 256;
+    int c = x.size(), n = x[0].size(), m = y[0].size();
+    if (n % quantum || host < 1) throw std::runtime_error("fixture geometry");
+    double ratio = double(m) / n;
+    Bungee::Stretcher<Bungee::Basic> engine({48000, 48000}, c);
+    Bungee::Stream<Bungee::Basic> driver(engine, quantum, c);
+    Audio buf(c, std::vector<float>(int(std::ceil(quantum * ratio)) + 1));
+    auto dest = channels(buf);
+    std::vector<const float *> src(c);
+    int input = 0, skip = -1, pos = 0, end = 0, first = -1, initialDrop = 0, peak = 0;
+    for (int base = 0; base < m; base += host) {
+        for (int written = base; written < std::min(base + host, m);) {
+            if (pos == end) {
+                if (input > n + 96000) throw std::runtime_error("buffer failed to drain");
+                if (input < n) for (int k = 0; k < c; ++k) src[k] = x[k].data() + input;
+                end = driver.process(input < n ? src.data() : nullptr, dest.data(),
+                                     quantum, quantum * ratio, pitch);
+                input += quantum;
+                if (skip < 0) initialDrop = skip = std::max(0, int(std::round(end - driver.outputPosition()*ratio)));
+                pos = std::min(skip, end);
+                skip -= pos;
+                if (pos == end) continue;
+                if (first < 0) first = input;
+            }
+            int take = std::min(end - pos, std::min(base + host, m) - written);
+            for (int k = 0; k < c; ++k)
+                std::copy_n(buf[k].data() + pos, take, y[k].data() + written);
+            written += take;
+            pos += take;
+        }
+        peak = std::max(peak, end - pos);
+    }
+    std::cout << first << ' ' << initialDrop << ' ' << peak << ' ' << buf[0].size() * c * sizeof(float) << '\n';
+}
+
 int main(int argc, char **argv) {
     if (argc != 9 && argc != 12) return 1;
     int c = std::stoi(argv[4]), count = std::stoi(argv[8]);
@@ -140,7 +213,12 @@ int main(int argc, char **argv) {
         using Clock = std::chrono::steady_clock;
         auto t = count > 1 ? Clock::now() : Clock::time_point{};
         Audio y(c, std::vector<float>(m));
-        if (mode == "parallel") {
+        if (mode == "slices") {
+            if (c != 2) return 6;
+            sequence(x, y, argv[11]);
+            m = y[0].size();
+        } else if (mode == "buffered") buffered(x, y, pitch, std::stoi(argv[11]));
+        else if (mode == "parallel") {
             Audio other(c, std::vector<float>(m));
             std::barrier start(2);
             auto work = [&](Audio &dst) { start.arrive_and_wait(); bungee(x, dst, pitch, rate); };

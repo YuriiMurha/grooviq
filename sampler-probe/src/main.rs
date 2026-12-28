@@ -35,6 +35,40 @@ fn stream(input: &[f32], mut config: SessionConfig, block: usize) -> Vec<f32> {
     output
 }
 
+fn sequence(samples: &[f32], config: &SessionConfig, order: &str) -> Vec<f32> {
+    const LEAD: usize = 4096;
+    const LEN: usize = 32000;
+    assert_eq!(samples.len(), LEN * 3 * 2);
+    let slice = |key: u8| {
+        let id = (key - b'0') as usize;
+        let mut cfg = config.clone();
+        cfg.parameters.pitch = PitchRatio::new([0.5, 1., 2.][id]).unwrap();
+        cfg.parameters.constraint = RatioConstraint::PreserveDuration;
+        let mut input = vec![0.; LEAD * 2];
+        input.extend_from_slice(&samples[id * LEN * 2..(id + 1) * LEN * 2]);
+        let result = render(&input, cfg).unwrap();
+        assert_eq!(result.samples.len(), (LEN + LEAD) * 2 * 5 / 4);
+        result.samples[LEAD * 2 * 5 / 4..].to_vec()
+    };
+    if let Some(keys) = order.strip_prefix('p') {
+        let ids = keys.as_bytes();
+        assert_eq!(ids.len(), 2);
+        let gate = Barrier::new(2);
+        thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                gate.wait();
+                slice(ids[1])
+            });
+            gate.wait();
+            let mut first = slice(ids[0]);
+            first.extend(other.join().unwrap());
+            first
+        })
+    } else {
+        order.bytes().flat_map(slice).collect()
+    }
+}
+
 fn main() {
     let a: Vec<_> = env::args().collect();
     let samples: Vec<_> = fs::read(&a[2])
@@ -64,6 +98,7 @@ fn main() {
     for trial in 0..a[8].parse().unwrap() {
         let start = (a[8] != "1").then(Instant::now);
         let y = match mode {
+            "slices" => sequence(&samples, &settings, &a[11]),
             "stream" => stream(&samples, settings.clone(), a[11].parse().unwrap()),
             "parallel" => thread::scope(|scope| {
                 let barrier = std::sync::Arc::new(Barrier::new(2));

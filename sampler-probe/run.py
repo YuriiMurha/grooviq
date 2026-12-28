@@ -4,6 +4,7 @@ import hashlib
 from itertools import zip_longest
 import variants
 import wide
+import isolated
 import time
 import json
 import math
@@ -211,10 +212,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "compare":
         compare()
         wide.compare(sys.modules[__name__])
+        isolated.compare(sys.modules[__name__])
     elif sys.argv[1] == "render":
         build()
         timed = os.getenv("GITHUB_ACTIONS") == "true"
         render(4 if timed else 1)
         wide.render(sys.modules[__name__], timed)
+        isolated.render(sys.modules[__name__])
     else:
         raise ValueError("use render or compare")
