@@ -192,10 +192,3 @@
     display: none;
   }
 }
-
-@container (max-width: 220px) {
-  .character-delay [data-density="compact"],
-  .character-delay [data-density="mid"] {
-    display: none;
-  }
-}

@@ -12,6 +12,10 @@ test.use({ seed: { project: beat, files: soundsFor(["Percussion"]) }, reducedMot
 async function measure(root: Locator, theme: string) {
   return root.evaluate(async (panel, id) => {
     document.documentElement.dataset.theme = id;
+    // A cold font request can start after fonts.ready has already resolved.
+    const title = panel.querySelector(".insert-editor-heading h2, .device-title") ?? panel;
+    const style = getComputedStyle(title);
+    await document.fonts.load(`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, "Bass");
     await new Promise(requestAnimationFrame);
     await document.fonts.ready;
     await new Promise(requestAnimationFrame);
