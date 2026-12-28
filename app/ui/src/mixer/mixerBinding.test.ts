@@ -57,6 +57,14 @@ const outputIds = (binding: MixerBinding, track: number) =>
   node(binding, track).outputs.map((option) => binding.resolveTrack(option.id));
 
 describe("mixer binding", () => {
+  it("uses channel ink including palette zero and preserves the legacy track palette", () => {
+    const snapshot = fixture();
+    const tracks = snapshot.mixer.tracks.map((t) => t.id === 1 ? { ...t, color: 0 } : t);
+    const binding = bindMixerSnapshot({ ...snapshot, mixer: { ...snapshot.mixer, tracks } });
+    expect(node(binding, 1).ink).toBe(1);
+    expect(node(binding, 9).ink).toBe(4);
+  });
+
   it("walks a mixed diamond backward and admits routes only in the safe direction", () => {
     const binding = bindMixerSnapshot(fixture());
     expect(outputIds(binding, 6)).toEqual([0, 9]);

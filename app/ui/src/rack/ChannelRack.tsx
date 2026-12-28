@@ -2,7 +2,7 @@ import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
-import { channelAdd, errorText, projectView, type ChannelView } from "../api/project";
+import { channelAdd, errorText, projectView, type ChannelView, type ProjectView } from "../api/project";
 import { useSelection } from "../layout/selection";
 import type { LiveFrame } from "../live/decode";
 import { ConfirmDialog } from "../project/ConfirmDialog";
@@ -86,14 +86,30 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const rowsRef = useRef<HTMLDivElement>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
 
+  // Both fresh additions append exactly one row. Only the successful command can
+  // report a full Mixer, never a project refresh, duplicate, or history step.
+  const addInstrument = useCallback(async (at: ProjectStamp, add: (generation: number) => Promise<ProjectView>) => {
+    let reply: ProjectView | undefined;
+    const added = await runFor(at, async (generation) => {
+      reply = await add(generation);
+      return reply;
+    });
+    const channel = reply?.channels.at(-1);
+    if (!added || !channel) return;
+    if (reply?.mixerFallback === channel.id) {
+      onError(`All mixer tracks are in use. ${channel.name} plays straight to the Master.`);
+    }
+    return channel.id;
+  }, [runFor, onError]);
+
   // Each file becomes a channel, in order, in the project shown when the files were dropped or
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
   // after a New, Open or Restore (or while one is on its way) the rest are dropped.
   const addFiles = useCallback(
     async (paths: string[], at: ProjectStamp) => {
-      for (const path of paths) await runFor(at, (g) => channelAdd(path, g));
+      for (const path of paths) await addInstrument(at, (g) => channelAdd(path, g));
     },
-    [runFor],
+    [addInstrument],
   );
   const dropFiles = useCallback((paths: string[]) => void addFiles(paths, stamp()), [addFiles, stamp]);
   useFileDrop(dropFiles, setDropping);
@@ -117,14 +133,8 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   };
   // The new synth becomes the selected channel: the one the typing keyboard plays.
   const addSynth = (preset: string) => {
-    const before = new Set(channels.map((c) => c.id));
-    let made: number | null = null;
-    void runFor(stamp(), async (g) => {
-      const next = await channelAddSynth(preset, g);
-      made = next.channels.find((c) => !before.has(c.id))?.id ?? null;
-      return next;
-    }).then((added) => {
-      if (added && made !== null) select(made);
+    void addInstrument(stamp(), (g) => channelAddSynth(preset, g)).then((made) => {
+      if (made !== undefined) select(made);
     });
   };
 
