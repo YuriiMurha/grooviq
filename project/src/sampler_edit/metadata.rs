@@ -158,9 +158,11 @@ fn filename_key(
         .iter()
         .all(|w| !w.bytes().any(|b| b.is_ascii_lowercase()));
     let mut weak_root = None;
+    let mut plain_roots = 0;
     let mut confidence = Confidence::High;
     let mut i = 0;
     while i < words.len() {
+        let key_of = i >= 2 && lower[i - 2..i] == ["key", "of"];
         let raw = words[i];
         let word = lower[i];
         i += 1;
@@ -230,18 +232,21 @@ fn filename_key(
             continue;
         }
         if scale.is_none() && !octave {
-            // A whole chord progression or an explicit "key of" is ambiguous.
-            // A single variant letter (Side A, Part B) is not.
-            if i >= 3
-                && (lower[i - 3..i - 1] == ["key", "of"]
-                    || lower[i - 3..i]
-                        .iter()
-                        .all(|w| matches!(*w, "a" | "b" | "c" | "d" | "e" | "f" | "g")))
-            {
+            // One bare letter can label a variant. Two can be chords in a progression.
+            plain_roots += 1;
+            if plain_roots > 1 || key_of {
                 return Err(());
             }
             if one_shot && (accidental || signal == Some(&KeyHint::Root(root))) {
-                weak_root = Some(KeyHint::Root(root));
+                weak_root = Some(Proposal {
+                    value: KeyHint::Root(root),
+                    provenance: Provenance::Filename,
+                    confidence: if raw.as_bytes()[0].is_ascii_lowercase() {
+                        Confidence::Low
+                    } else {
+                        Confidence::High
+                    },
+                });
             }
             continue;
         }
@@ -258,16 +263,18 @@ fn filename_key(
         if found.as_ref().is_some_and(|previous| previous != &hint) {
             return Err(());
         }
-        if raw.as_bytes()[0].is_ascii_lowercase() {
+        if raw_mode == "M" || raw.as_bytes()[0].is_ascii_lowercase() {
             confidence = Confidence::Low;
         }
         found = Some(hint);
     }
-    Ok(found.or(weak_root).map(|value| Proposal {
-        value,
-        provenance: Provenance::Filename,
-        confidence,
-    }))
+    Ok(found
+        .map(|value| Proposal {
+            value,
+            provenance: Provenance::Filename,
+            confidence,
+        })
+        .or(weak_root))
 }
 
 fn agrees(bpm: f32, reading: f32) -> bool {
@@ -444,10 +451,14 @@ pub fn suggest(
                 if reading.is_some_and(|b| !agrees(bpm, b)) {
                     sound
                 } else {
+                    let supported = pulse.is_some_and(|p| agrees(bpm, p))
+                        || sound
+                            .as_ref()
+                            .is_some_and(|s| s.confidence == Confidence::Medium);
                     closest(bpm, song_bpm).map(|value| Proposal {
                         value,
                         provenance: Provenance::Filename,
-                        confidence: if reading.is_some() {
+                        confidence: if supported {
                             Confidence::Medium
                         } else {
                             Confidence::Low

@@ -371,3 +371,59 @@ fn apply_hold_off_to_the_true_onset_even_when_the_peak_is_later() {
         );
     }
 }
+
+#[test]
+fn accented_threes_need_three_complete_groups_and_one_dominant_hit() {
+    // Impulse strength is proportional to squared amplitude. Start after the hold-off.
+    let grouped = |count: usize, quiet: f32, tail: f32| {
+        let mut pcm = vec![0.; (count + 1) * 8000];
+        for i in 0..count {
+            pcm[(i + 1) * 8000] = if i == 9 {
+                tail
+            } else if i % 3 == 0 {
+                1.
+            } else {
+                quiet
+            };
+        }
+        let analysis = grooviq_offline::analyse(&pcm, &pcm, RATE).unwrap();
+        assert_eq!(analysis.cuts.hits.len(), count);
+        assert_eq!(analysis.pulse_bpm, Some(360.));
+        analysis.accented_threes
+    };
+    assert!(!grouped(8, 0.6, 0.));
+    assert!(grouped(9, 0.6, 0.));
+    assert!(!grouped(9, 0.75, 0.));
+    // Counting the extra downbeat would push the other positions below half the peak.
+    assert!(!grouped(10, 0.75, 1.));
+}
+
+#[test]
+fn pulse_steadiness_and_equal_half_energy_have_inclusive_limits() {
+    let measured = |periods: &[usize]| {
+        let mut pcm = vec![0.; periods.iter().sum::<usize>() + 16000];
+        let mut frame = 8000;
+        pcm[frame] = 1.;
+        for (i, &period) in periods.iter().enumerate() {
+            frame += period;
+            pcm[frame] = if i % 3 == 2 { 1. } else { 0.3 };
+        }
+        grooviq_offline::analyse(&pcm, &pcm, RATE).unwrap()
+    };
+    assert_eq!(measured(&[7800, 8000, 8000, 8400]).pulse_bpm, Some(360.));
+    let uneven = measured(&[7500, 8000, 8000, 8500, 7500, 8000, 8000, 8500]);
+    assert!(uneven.pulse_bpm.is_none());
+    assert!(!uneven.accented_threes);
+    // The two quieter hits have a click in one channel, exactly half the stereo energy.
+    let mut left = vec![0.; 80000];
+    let mut right = left.clone();
+    for i in 0..9 {
+        left[(i + 1) * 8000] = 1.;
+        if i % 3 == 0 {
+            right[(i + 1) * 8000] = 1.;
+        }
+    }
+    let half = grooviq_offline::analyse(&left, &right, RATE).unwrap();
+    assert_eq!(half.pulse_bpm, Some(360.));
+    assert!(!half.accented_threes);
+}
