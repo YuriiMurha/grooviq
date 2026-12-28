@@ -8,8 +8,14 @@ jobs:
     if: github.ref == 'refs/heads/diagnostic/1246-workspace'
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
-        browser: [chromium, webkit]
+        include:
+          - { browser: webkit, shard: 1, total: 3 }
+          - { browser: webkit, shard: 2, total: 3 }
+          - { browser: webkit, shard: 3, total: 3 }
+          - { browser: chromium, shard: 1, total: 2 }
+          - { browser: chromium, shard: 2, total: 2 }
     runs-on: ubuntu-latest
     timeout-minutes: 22
     container:
@@ -27,20 +33,120 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --no-fund --no-audit
-      - name: Check preview release, drawn cursor, inspector bounds and theme reload
+      - name: Run every case in this shard
         env:
           GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/browser-accounting/report.json
         run: |
           mkdir -p browser-accounting
-          sed -i '/^      await app.reload();/i\      await app.waitForLoadState("networkidle");' e2e/theme-variants.e2e.ts
-          npm run e2e -- --project=${{ matrix.browser }} --workers=2 m2-panels.e2e.ts roll-draw-keyboard.e2e.ts playlist-zoom.e2e.ts m3-automation-editor.e2e.ts theme-variants.e2e.ts
+          npm run --silent e2e -- --list --project=webkit --project=chromium --reporter=json > browser-accounting/inventory.json
+          npm run e2e -- --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.total }} --workers=2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: workspace-${{ matrix.browser }}
+          name: workspace-${{ matrix.browser }}-${{ matrix.shard }}
           path: |
             app/ui/browser-accounting/report.json
             app/ui/e2e-results/**/error-context.md
-            app/ui/e2e-results/**/draw-cursor*.png
           retention-days: 7
           if-no-files-found: warn
+  pictures:
+    needs: browser
+    if: github.ref == 'refs/heads/diagnostic/1246-workspace'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --init --ipc=host
+    defaults:
+      run:
+        working-directory: app/ui
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-fund --no-audit
+      - name: Record five views at three window sizes
+        run: |
+          export STAGE=draft4 PICTURES="$PWD/pictures"
+          mkdir -p "$PICTURES"
+          cat > e2e/zz-review.e2e.ts <<'END'
+          import {test, expect, project, soundsFor, presetValues} from "./fixture";
+          const names=["Kick","Snare","Closed hat","Open hat","Clap","Percussion","Bass"];
+          const beat=project(names,{1:[0,6,8,11],2:[4,12],3:[0,2,4,6,8,10,12,14],4:[2,10],5:[12],6:[3,7,10,15]},{
+            name:"After Hours",nextId:120,bpm:116,playMode:"pattern",
+            arrangement:{tracks:["Drums","Bass","Breaks"].map((name,i)=>({id:40+i,name,mute:false,color:i})),audioAssets:[],loopRegion:null,
+              clips:[0,1,2,3,5,6].map((n,i)=>({id:50+i,track:40+(n>3?1:0),name:n>3?"Bass":"Main beat",muted:false,startTick:(n%4)*3840,content:{type:"pattern",pattern:0,offsetTick:0,lengthTicks:3840}}))}
+          });
+          beat.pattern.name="Main beat";
+          Object.assign(beat.channels[6],{kind:"synth",sample:null,preset:"Sub Bass",synth:presetValues("Sub Bass")});
+          beat.pattern.notes.push({channel:7,tick:0,length:800,velocity:0.65,key:48},{channel:7,tick:1440,length:360,velocity:0.72,key:44});
+          test.use({seed:{project:beat,files:soundsFor(names),audioLog:[]},reducedMotion:"reduce"});
+          const first=process.env.STAGE==="before";
+          for(const [width,height]of [[900,560],[1280,800],[1680,1050]])test("Workspace "+width,async({app,mock},info)=>{
+            await app.setViewportSize({width,height});
+            await app.evaluate(()=>document.fonts.ready);
+            await app.evaluate((names)=>{
+              const wire=window.__TAURI_INTERNALS__;const invoke=wire.invoke.bind(wire);
+              const tracks=["Master",...names].map((name,id)=>({id,name,output:id?0:null,inserts:[],mute:false,solo:false,pan:0,level:{db:id?-id:0}}));
+              const state={generation:window.__grooviqMock.state.generation,revision:0,routeInputs:tracks.map(t=>({track:t.id,from:t.id?[]:tracks.slice(1).map(x=>x.id)})),
+              mixer:{mode:"routed",tracks,sources:names.map((name,i)=>({source:{channel:i+1},destination:i+1})),sends:[],sidechains:[],nextTrackId:9,nextInsertId:1,nextSendId:1},
+              sources:names.map((name,i)=>({source:{channel:i+1},name,instrument:i===6?"synth":"sampler"})),effects:["eq","comp","half_time"],
+              unsupported:{mute:"Mute unavailable.",solo:"Solo unavailable.",bypass:"Bypass unavailable.",detector:"Detector unavailable."}};
+              wire.invoke=(cmd,...args)=>cmd==="mixer_view"?Promise.resolve(structuredClone(state)):invoke(cmd,...args);
+            },names);
+            const take=async(mode:string)=>{
+              await app.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+              await app.screenshot({path:process.env.PICTURES+"/"+process.env.STAGE+"-"+mode+"-"+width+"-"+info.project.name+".png",scale:"css"});
+              const bounds=await app.evaluate(()=>Object.fromEntries([".panel-rack",".rack",".playlist",".playlist-scroll",".mx-workspace-mixer",".mx-strip.master .mx-fader",".roll-wrap",".device-frame"].map(sel=>{const el=document.querySelector(sel);if(!el)return [sel,null];const r=el.getBoundingClientRect();return [sel,[r.x,r.y,r.width,r.height,el.scrollHeight-el.clientHeight]];})));
+              console.log("geom",info.project.name,width,mode,JSON.stringify(bounds));
+            };
+            await app.getByRole("button",{name:/^Kick Kick/}).focus();
+            if(!first)await expect(app.getByRole("region",{name:"Playlist",exact:true})).toBeVisible();
+            await take("rack");
+            await app.keyboard.press("F7");
+            await expect(app.getByLabel("Piano roll notes",{exact:true})).toBeVisible();
+            await take("notes");
+            if(width===900||width===1280){
+              await expect(app.locator(".playlist-restore")).toBeInViewport({ratio:1});
+              const noteHeight=(await app.locator(".roll-wrap").boundingBox())!.height;
+              expect.soft(noteHeight).toBeGreaterThanOrEqual(width===900?112:164.5);
+            }
+            if(width===1680) {
+              await expect(app.getByRole("region",{name:"Playlist",exact:true})).toBeVisible();
+              await expect.poll(()=>app.locator(".playlist-scroll").evaluate(el=>Math.min(el.clientHeight, el.closest(".playlist")!.getBoundingClientRect().bottom - el.getBoundingClientRect().top))).toBeGreaterThanOrEqual(64);
+            }
+            if(first)await app.keyboard.press("F7");
+            await app.keyboard.press("F9");
+            await expect(app.getByRole("button",{name:"Add track",exact:true})).toBeVisible();
+            await take("mixer");
+            if(width>=900){
+              const add=app.getByRole("button",{name:"Add track",exact:true});
+              await expect(add).toBeInViewport({ratio:1});
+              await expect(app.locator(".mx-strip.master .mx-fader")).toBeInViewport({ratio:1});
+              await expect(app.locator(".mx-strip.master .mx-pan")).toBeInViewport({ratio:1,timeout:1000});
+              await app.locator(".mx-workspace-mixer").evaluate(e=>e.scrollBy(0,160));
+              await expect(add).toBeInViewport({ratio:1});
+              if(width>850)await expect(app.locator(".mx-ihead h2")).toBeInViewport({ratio:1});
+            }
+            await app.keyboard.press("F9");
+            await app.getByRole("button",{name:"Edit the Bass synth",exact:true}).evaluate(el=>el.click());
+            await expect(app.getByRole("dialog",{name:"Bass synth"})).toBeVisible();
+            await expect(app.getByRole("button",{name:"Play",exact:true})).toBeInViewport({ratio:1});await take("synth");
+            await app.keyboard.press("Escape");
+            await app.getByRole("button",{name:"Edit the Kick sampler",exact:true}).evaluate(el=>el.click());
+            await expect(app.getByRole("dialog",{name:"Kick sampler"})).toBeVisible();
+            await take("sampler");
+          });
+          END
+          npm run e2e -- zz-review.e2e.ts --project=chromium --workers=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-pictures
+          path: app/ui/pictures/*.png
+          retention-days: 7
+          if-no-files-found: error

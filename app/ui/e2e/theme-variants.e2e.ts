@@ -164,6 +164,9 @@ for (const { id } of themes) {
         } as typeof get;
       }, renderer === "canvas2d");
       await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+      // Reloading during the first idle menu import can strand its module
+      // preload in WebKit. Finish the initial page's requests before navigating.
+      await app.waitForLoadState("networkidle");
       await app.reload();
       await workspaceReady(app);
       await expect(app.locator("html")).toHaveAttribute("data-theme", id);
