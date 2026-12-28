@@ -7,6 +7,8 @@ export interface SegmentedProps {
   name: string;
   /** One label per value, from `min` up. */
   options: string[];
+  /** Stable option identities when a label can change without changing its value. */
+  keys?: readonly (string | number)[];
   /** Drawn instead of the label (the label stays the button's name). */
   icons?: ReactNode[];
   min: number;
@@ -22,7 +24,7 @@ export interface SegmentedProps {
 
 /** A row of buttons for an enum parameter, one per value: click, or the arrow keys (a radio
  * group, so Tab enters and leaves it as one stop). */
-export function Segmented({ id, name, options, icons, min, value, does, onChange, className, disabled = false, describedBy }: SegmentedProps) {
+export function Segmented({ id, name, options, keys, icons, min, value, does, onChange, className, disabled = false, describedBy }: SegmentedProps) {
   const group = useRef<HTMLDivElement>(null);
   const index = Math.round(value) - min;
 
@@ -56,7 +58,7 @@ export function Segmented({ id, name, options, icons, min, value, does, onChange
     >
       {options.map((label, i) => (
         <button
-          key={i}
+          key={keys?.[i] ?? label}
           type="button"
           role="radio"
           aria-checked={i === index}

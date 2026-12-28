@@ -4,7 +4,7 @@ import type { LiveFrame } from "../../live/decode";
 
 export const EFFECT = "half_time";
 const bars = ["¼ bar", "½ bar", "1 bar", "2 bars"];
-const quarters = [1, 2, 4, 8];
+export const quarters = [1, 2, 4, 8];
 const notes = quarters.map(n => `${n} quarter note${n === 1 ? "" : "s"}`);
 
 export function windowUnits(signature: TimeSignature) {

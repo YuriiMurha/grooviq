@@ -175,11 +175,13 @@ test("Half-time edits a Mixer slot and shows only fresh, playing insert peaks", 
   await smooth.press("ArrowUp");
   await expect.poll(() => mock.eval("m => !!m.releaseWrite")).toBe(true);
   await expect(editor.getByText("Updating insert…")).toBeVisible();
+  await expect(editor.getByRole("status")).toHaveText("Playback stopped");
   await app.screenshot({ path: info.outputPath("stopped-write.png"), scale: "css" });
   await app.setViewportSize({ width: 1280, height: 800 });
   await app.screenshot({ path: info.outputPath("desktop-write.png"), scale: "css" });
   await app.setViewportSize({ width: 900, height: 560 });
   await mock.eval("m => { m.holdWrite = false; m.releaseWrite(); m.releaseWrite = undefined; }");
+  await expect(editor.getByText("Updating insert…")).toHaveCount(0);
   await expect(editor.getByText("Playback stopped")).toBeVisible();
   await app.getByRole("button", { name: "Play", exact: true }).click();
   await expect(peaks).toBeVisible();

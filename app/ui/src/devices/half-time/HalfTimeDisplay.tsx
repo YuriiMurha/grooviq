@@ -118,7 +118,12 @@ function db(peak: number) {
 export function Signal(props: SignalProps) {
   const reading = useSignal(props);
   if (typeof reading === "string") {
-    return <div className="ht-plot ht-empty" role="status">{props.pending ? "Updating insert…" : reading}</div>;
+    return (
+      <div className="ht-plot ht-empty">
+        <span role="status" className={props.pending ? "visually-hidden" : undefined}>{reading}</span>
+        {props.pending && <span aria-hidden="true">Updating insert…</span>}
+      </div>
+    );
   }
   const { plot, point, seconds, held } = reading;
   const last = plot[plot.length - 1];
