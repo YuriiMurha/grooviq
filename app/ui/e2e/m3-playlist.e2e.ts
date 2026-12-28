@@ -82,6 +82,30 @@ test("places, moves, resizes and duplicates a linked pattern with actual global 
   await test.info().attach("m3-playlist-ui-trace", { body: JSON.stringify(trace), contentType: "application/json" });
 });
 
+test("moving one pattern clip and undoing it publish without rereading the project", async ({ app, mock }) => {
+  const { box, playlist, canvas } = await place(app);
+  const selected = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+  const reads = async () => (await mock.calls()).filter(({ cmd }) =>
+    cmd === "arrangement_view" || cmd === "pattern_list" || cmd === "project_view").length;
+  const settledAt = async (tick: number) => {
+    await expect(selected).toHaveAccessibleName(new RegExp(` · Track 1 · ${tick} ticks$`));
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    // Include any automatic reload triggered by observing the adopted project view.
+    await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  };
+  await settledAt(960);
+  const before = await reads();
+  await app.mouse.move(box.x + 144, box.y + 40);
+  await app.mouse.down();
+  await app.mouse.move(box.x + 240, box.y + 40, { steps: 6 });
+  await app.mouse.up();
+  await settledAt(2880);
+  expect(await reads()).toBe(before);
+  await app.keyboard.press("ControlOrMeta+z");
+  await settledAt(960);
+  expect(await reads()).toBe(before);
+});
+
 for (const cancellation of ["Escape", "capture loss", "F5"] as const) test(`a real held playlist move cancels on ${cancellation} without a native edit`, async ({ app, mock }) => {
   const { box, canvas } = await place(app);
   const before = await state(app), calls = await mock.calls("arrangement_edit");
