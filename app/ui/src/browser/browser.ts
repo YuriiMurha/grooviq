@@ -56,6 +56,19 @@ export function visibleRange(count: number, top: number, height: number, pitch: 
   return { first, end };
 }
 
+const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function soundName(name: string) {
+  return name.replace(/\.(?:wav|aiff?|flac|mp3|ogg)$/i, "") || name;
+}
+
+// Let CSS shorten only the prefix. Keep take numbers, keys and combined
+// characters intact without measuring text on every resize.
+export function nameParts(stem: string) {
+  const end = Array.from(characters.segment(stem), part => part.index).at(-8) ?? 0;
+  return [stem.slice(0, end), stem.slice(end)] as const;
+}
+
 export function time(seconds: number) {
   if (seconds < 1) return Math.round(seconds * 1000) + " ms";
   if (seconds < 60) return seconds.toFixed(2) + " s";

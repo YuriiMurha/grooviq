@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { BrowserModel, pageSize, visibleRange, type BrowserHost, type Folder, type Page, type Sound } from "./browser";
+import { BrowserModel, nameParts, pageSize, soundName, visibleRange, type BrowserHost, type Folder, type Page, type Sound } from "./browser";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -143,4 +143,12 @@ test("reselecting the same sound during placement keeps the new audition alive",
   await added;
   expect(f.model.playing).toBe(true);
   expect(f.model.selected?.id).toBe("0");
+});
+
+test("sound names keep variant suffixes and only strip known file extensions", () => {
+  expect(soundName("Kit.v2 - 03_C#.AIFF")).toBe("Kit.v2 - 03_C#");
+  expect(soundName("Hat.wav.bak")).toBe("Hat.wav.bak");
+  expect(nameParts("Kick")).toEqual(["", "Kick"]);
+  expect(nameParts("Take_Jazz_e\u0301_007_F#")).toEqual(["Take_Jazz_", "e\u0301_007_F#"]);
+  expect(nameParts("Drums_🥁_123_C#")).toEqual(["Drums_", "🥁_123_C#"]);
 });

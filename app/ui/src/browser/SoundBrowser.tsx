@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import type { KeyboardEvent, RefObject } from "react";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
-import { BrowserModel, busy, categories, problem, time, visibleRange } from "./browser";
+import { BrowserModel, busy, categories, nameParts, problem, soundName, time, visibleRange } from "./browser";
 import type { BrowserHost, Detail, Folder, Sound } from "./browser";
 import "./browser.css";
 
@@ -24,7 +24,7 @@ function useDetail(host: BrowserHost, sound: Sound, unavailable: boolean) {
 
 function Wave({ detail, large = false }: { detail?: Detail; large?: boolean }) {
   if (detail === "online") return <span className="sb-cloud" title="Only in the cloud"><Glyph name="cloud" /></span>;
-  if (!detail || detail === "unreadable") return <span aria-hidden="true" />;
+  if (!detail || detail === "unreadable") return <span className="sb-unavailable" aria-hidden="true">—</span>;
   const peaks = detail.peaks;
   const bars = Math.min(large ? 106 : 29, peaks.length);
   const path = Array.from({ length: bars }, (_, i) => {
@@ -50,6 +50,8 @@ function Row({ model, sound, index, id, pitch }: {
 }) {
   const missing = model.folder?.status === "missing";
   const detail = useDetail(model.host, sound, missing);
+  const name = soundName(sound.name);
+  const [start, end] = useMemo(() => nameParts(name), [name]);
   const selected = model.selected?.id === sound.id;
   const playing = selected && model.playing;
 
@@ -57,10 +59,13 @@ function Row({ model, sound, index, id, pitch }: {
     <div className="sb-row" role="option" aria-selected={selected}
       id={id} aria-posinset={index + 1} aria-setsize={model.count}
       data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
-      aria-label={[sound.name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
-      title={sound.folder ? sound.folder + " / " + sound.name : sound.name}
+      aria-label={[name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
+      title={sound.folder ? sound.folder + " / " + name : name}
       onClick={() => model.audition(index, true)}>
-      <span className="sb-name">{playing && <Glyph name="square" />}{sound.name}</span>
+      <span className="sb-name">
+        {playing && <Glyph name="square" />}
+        <span>{start}</span><span>{end}</span>
+      </span>
       <span className="sb-path">{sound.folder || model.folder?.name}</span>
       <Wave detail={detail} />
       <span className="sb-time">{duration(detail)}</span>
@@ -132,6 +137,7 @@ function Results({ model, list, pitch }: {
 
 function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
   const missing = model.folder?.status === "missing";
+  const name = soundName(sound.name);
   const detail = useDetail(model.host, sound, missing);
   const unavailable = missing || typeof detail === "string";
   const action = model.playing ? "Stop preview" : "Play preview";
@@ -143,7 +149,7 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
           <Glyph name={model.playing ? "square" : "play"} />
         </button>
         <div className="sb-caption">
-          <strong title={sound.name}>{sound.name}</strong>
+          <strong title={name}>{name}</strong>
           <span title={sound.folder}>{sound.folder || model.folder?.name}</span>
         </div>
         <button type="button" className="sb-icon sb-add" title="Add to rack · Enter"

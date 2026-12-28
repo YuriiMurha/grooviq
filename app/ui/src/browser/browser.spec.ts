@@ -3,14 +3,25 @@ import { expect, test } from "@playwright/test";
 test("walk a silent library, place the chosen sound and recover from unavailable media", async ({ page }) => {
   for (const [width, height] of [[1280, 800], [900, 560]]) {
     await page.setViewportSize({ width, height });
-    await page.goto("/src/browser/fixture.html?state=empty");
     const rail = page.getByRole("button", { name: "Sounds", exact: true });
+    await page.goto("/src/browser/fixture.html");
+    if (width === 900) await rail.press("Enter");
+    const tuned = page.getByRole("option", { name: /Analog_Kick_Tuned_Punch_02_G/ });
+    await tuned.click();
+    const card = page.getByRole("region", { name: "Preview" });
+    await expect(card).toContainText("Analog_Kick_Tuned_Punch_02_G");
+    await page.getByRole("listbox").press("ArrowDown");
+    await expect(card).toContainText("Analog_Kick_Tuned_Punch_03_A");
+    await page.getByRole("listbox").press("Enter");
+    await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Analog_Kick_Tuned_Punch_03_A");
+
+    await page.goto("/src/browser/fixture.html?state=empty");
     if (width === 900) await rail.press("Enter");
     await page.getByRole("button", { name: "Add folder" }).press("Enter");
     const list = page.getByRole("listbox", { name: "Sounds" });
     await expect(list.getByRole("option").first()).toBeVisible();
 
-    await page.goto("/src/browser/fixture.html?density=" + (width === 900 ? "roomy" : "compact"));
+    await page.goto("/src/browser/fixture.html?names=short&density=" + (width === 900 ? "roomy" : "compact"));
     if (width === 900) await rail.press("Enter");
     const search = page.getByRole("textbox", { name: "Search sounds" });
     if (width === 900) await expect(search).toBeFocused();

@@ -7,7 +7,8 @@ import { createRoot } from "react-dom/client";
 import { KitProvider } from "../kit/KitProvider";
 import { paintTheme } from "../theme/apply";
 import { SoundBrowser, type Density } from "./SoundBrowser";
-import { pageSize, type BrowserHost, type Category, type Folder, type Sound } from "./browser";
+import { pack } from "./pack";
+import { pageSize, soundName, type BrowserHost, type Category, type Folder, type Sound } from "./browser";
 import "./fixture.css";
 
 const params = new URLSearchParams(location.search);
@@ -31,8 +32,13 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
     { id: 3, revision: 1, name: "External drive", sounds: 830, status: "missing" },
   ];
   if (state === "missing") folders.reverse();
+  if (folders.length) {
+    const long: Folder = { id: 4, name: "Midnight sessions", revision: 1, sounds: pack.length, status: "ready" };
+    if (state === "library" && params.get("names") !== "short") folders.unshift(long);
+    else folders.push(long);
+  }
   let update: (folders: Folder[]) => void = () => {};
-  let sequence = 3;
+  let sequence = 4;
   let playing: { ticket: number; end: () => void } | undefined;
 
   function change(id: number, patch: Partial<Folder>) {
@@ -48,7 +54,7 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
     },
     async choose() {
       const id = ++sequence;
-      folders = [...folders, { id, name: "New pack " + (id - 3), revision: 1, sounds: 672, status: "ready" }];
+      folders = [...folders, { id, name: "New pack " + (id - 4), revision: 1, sounds: 672, status: "ready" }];
       update(folders);
     },
     async remove(id) {
@@ -64,10 +70,13 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
       let i = start;
       while (i < count && hits.length < pageSize) {
         const n = i++;
-        const [kind, stem, dir] = groups[Math.floor(n * groups.length / count)];
+        const [group, stem, dir] = groups[Math.floor(n * groups.length / count)];
+        const [kind, folder, name] = root === 4 ? pack[n] : [
+          group,
+          (n === 14 ? "Tape" : n % 3 ? "Studio" : "Live room") + " / " + dir,
+          n < names.length && group === "Drums" ? names[n] : stem + " " + String(n + 1).padStart(5, "0"),
+        ];
         if (category !== "All" && kind !== category) continue;
-        const name = n < names.length && kind === "Drums" ? names[n] : stem + " " + String(n + 1).padStart(5, "0");
-        const folder = (n === 14 ? "Tape" : n % 3 ? "Studio" : "Live room") + " / " + dir;
         const key = (name + " " + folder).toLowerCase();
         if (words.every(word => key.includes(word))) hits.push({ root, revision, id: root + "-" + n, name, folder });
       }
@@ -76,19 +85,22 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
     async describe(sound) {
       const n = Number(sound.id.split("-")[1]);
       if (n === 9) return "online";
+      if (sound.root === 4 && n === 11) return "unreadable";
       let seed = ((n + 11) * 2654435761) >>> 0;
       const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
       const decay = 2.8 + random() * 5;
+      const sustained = sound.root === 4 ? pack[n][0] !== "Drums" : n >= 20000;
       const peaks = Array.from({ length: 116 }, (_, i) => {
         const t = i / 116;
         const hit = Math.exp(-t * decay) + (n % 4) * .12 * Math.exp(-Math.abs(t - .17 - (n % 4) * .07) * 13);
-        const shape = n >= 20000 ? 0.4 + 0.4 * Math.cos(t * 21) ** 2 : hit;
+        const shape = sustained ? 0.4 + 0.4 * Math.cos(t * 21) ** 2 : hit;
         return (.36 + random() * .76) * shape;
       });
-      return { peaks, seconds: (n >= 20000 ? 2 : .12) + .64 * random() };
+      return { peaks, seconds: (sustained ? 2 : .12) + .64 * random() };
     },
     preview(sound, ticket) {
       if (sound.id.endsWith("-9")) return Promise.reject("online");
+      if (sound.id === "4-11") return Promise.reject("missing");
       return new Promise<void>(resolve => {
         const end = () => {
           window.clearTimeout(timer);
@@ -103,6 +115,7 @@ function silentHost(waiting: BrowserHost["waiting"], place: BrowserHost["place"]
     waiting,
     async place(sound) {
       if (sound.id.endsWith("-9")) throw "online";
+      if (sound.id === "4-11") throw "missing";
       await place(sound);
     },
   };
@@ -116,8 +129,8 @@ export function Fixture() {
   const [rows, setRows] = useState(["Kick", "Snare", "Closed hat", "Open hat", "Rim", "Sub bass"]);
   const [action, setAction] = useState("Pick a sound");
   const host = useMemo(() => silentHost(setWaiting, async sound => {
-    setRows(old => [...old, sound.name]);
-    setAction("Added " + sound.name);
+    setRows(old => [...old, soundName(sound.name)]);
+    setAction("Added " + soundName(sound.name));
   }), []);
   useEffect(() => {
     const changed = () => setNarrow(narrowScreen.matches);
@@ -144,7 +157,7 @@ export function Fixture() {
           <b>{name}</b>
           {Array.from({ length: 16 }, (_, j) => <i key={j} data-hit={i < 6 && [0x1111,0x1010,0x4545,0x400,0x8080,0x101][i] & (1 << j) ? "" : undefined} />)}
         </div>)}
-        <output aria-label="Waiting sound">{waiting?.name ?? "Add a channel"}</output>
+        <output aria-label="Waiting sound">{waiting ? soundName(waiting.name) : "Add a channel"}</output>
       </section>
     </div>
     <footer><span>↑ ↓ &nbsp; Listen &nbsp; · &nbsp; Enter &nbsp; Add to rack &nbsp; · &nbsp; Esc &nbsp; Stop</span><output aria-label="Last action">{action}</output></footer>
