@@ -8,8 +8,9 @@ const STALE_AFTER: Duration = Duration::from_secs(3600);
 const VERSION: &[u8] = b"GQSI\x02";
 const HEADER: usize = VERSION.len() + 32 + 3 * 4 + 1;
 const DIGEST: usize = 4;
+const RECORD_HEADER: usize = 16 + 1 + 1 + 2 + 2;
 // UTF-16 takes at most twice the encoded OS string length.
-const MAX_CACHE: usize = HEADER + MAX_SOUNDS * 22 + MAX_TEXT_BYTES * 2 + DIGEST;
+const MAX_CACHE: usize = HEADER + MAX_SOUNDS * RECORD_HEADER + MAX_TEXT_BYTES * 2 + DIGEST;
 #[derive(Debug, Eq, PartialEq)]
 pub enum Source {
     Cache,
@@ -100,6 +101,11 @@ impl Index {
             limits,
             sounds: 0,
         };
+        let payload = data
+            .len()
+            .checked_sub(count * RECORD_HEADER)
+            .ok_or_else(invalid)?;
+        index.text.reserve_exact(payload.min(MAX_TEXT_BYTES));
         index.entries.reserve_exact(count);
         let mut parents = HashSet::new();
         for _ in 0..count {
@@ -108,17 +114,18 @@ impl Index {
             let categories = take(&mut data, 1)?[0];
             let native = take(&mut data, 1)?[0];
             let path = field(&mut data)?;
+            let decoded;
             let relative = match native {
                 0 => {
                     let text = std::str::from_utf8(path).map_err(|_| invalid())?;
                     let relative = Path::new(text);
                     validate(relative, &mut parents)?;
-                    relative.to_owned()
+                    relative
                 }
                 1 => {
-                    let relative = platform::decode(path)?;
-                    validate(&relative, &mut HashSet::new())?;
-                    relative
+                    decoded = platform::decode(path)?;
+                    validate(&decoded, &mut HashSet::new())?;
+                    &decoded
                 }
                 _ => return Err(invalid()),
             };
@@ -127,12 +134,7 @@ impl Index {
                 return Err(invalid());
             }
             index
-                .insert(Entry {
-                    id,
-                    relative,
-                    key: key.to_owned(),
-                    categories,
-                })
+                .insert(relative, id, key, categories)
                 .map_err(|_| invalid())?;
         }
         if !data.is_empty() {
@@ -204,8 +206,9 @@ impl Index {
     }
 
     fn serialize(&self) -> Vec<u8> {
-        let mut data =
-            Vec::with_capacity(HEADER + self.text_bytes + self.entries.len() * 22 + DIGEST);
+        let mut data = Vec::with_capacity(
+            HEADER + self.text_bytes + self.entries.len() * RECORD_HEADER + DIGEST,
+        );
         data.extend_from_slice(VERSION);
         data.extend_from_slice(&self.folder_key);
         for n in [
@@ -221,14 +224,15 @@ impl Index {
         for entry in &self.entries {
             data.extend_from_slice(&entry.id.0);
             data.push(entry.categories);
-            if let Some(path) = entry.relative.to_str() {
+            let relative = entry.path(&self.text);
+            if let Some(path) = relative.to_str() {
                 data.push(0);
                 write_field(&mut data, path.as_bytes());
             } else {
                 data.push(1);
-                write_field(&mut data, platform::encode(&entry.relative));
+                write_field(&mut data, platform::encode(relative));
             }
-            write_field(&mut data, entry.key.as_bytes());
+            write_field(&mut data, &self.text.as_bytes()[entry.key.clone()]);
         }
         data.extend_from_slice(&crc32fast::hash(&data).to_le_bytes());
         data
@@ -354,7 +358,9 @@ mod tests {
         index.progress.visited = 1;
         let id = index.entries[0].id;
         assert!(index.open(id).is_ok());
-        index.entries[0].relative = "two.wav".into();
+        index.entries.clear();
+        index.push("two.wav".into()).unwrap();
+        index.entries[0].id = id;
         index.save(&storage).unwrap();
         let cached = index.read_cache(&storage, &Cancel::default()).unwrap();
         assert_eq!(cached.entries[0].id, id);

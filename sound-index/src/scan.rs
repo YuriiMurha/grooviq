@@ -93,8 +93,11 @@ impl Index {
         report(next.progress);
         cancel.check()?;
         next.entries.sort_unstable_by(|a, b| {
-            names::compare(&a.key, &b.key)
-                .then_with(|| a.relative.as_os_str().cmp(b.relative.as_os_str()))
+            names::compare(&next.text[a.key.clone()], &next.text[b.key.clone()]).then_with(|| {
+                a.path(&next.text)
+                    .as_os_str()
+                    .cmp(b.path(&next.text).as_os_str())
+            })
         });
         cancel.check()?;
         // A removed volume may end enumeration as if the folder were empty.

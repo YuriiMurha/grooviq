@@ -14,6 +14,7 @@ mod scan;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 pub use cache::Source;
@@ -106,11 +107,27 @@ impl Limits {
     }
 }
 
+// One allocation for text on cache load, even for 100,000 sounds. Only
+// non-text native spellings need their own platform-specific storage.
+enum Relative {
+    Text(Range<usize>),
+    Native(PathBuf),
+}
+
 struct Entry {
     id: SoundId,
-    relative: PathBuf,
-    key: String,
+    relative: Relative,
+    key: Range<usize>,
     categories: u8,
+}
+
+impl Entry {
+    fn path<'a>(&'a self, text: &'a str) -> &'a Path {
+        match &self.relative {
+            Relative::Text(range) => Path::new(&text[range.clone()]),
+            Relative::Native(path) => path,
+        }
+    }
 }
 
 pub struct Hit<'a> {
@@ -129,6 +146,7 @@ pub struct Index {
     root: PathBuf,
     folder_key: [u8; 32],
     entries: Vec<Entry>,
+    text: String,
     text_bytes: usize,
     progress: Progress,
 }
@@ -153,6 +171,7 @@ impl Index {
             root: root.into(),
             folder_key: Sha256::digest(platform::encode(root)).into(),
             entries: Vec::new(),
+            text: String::new(),
             text_bytes: 0,
             progress: Progress::default(),
         })
@@ -174,23 +193,38 @@ impl Index {
         let id = self.id(platform::encode(&relative));
         let key = names::key(&relative.to_string_lossy());
         let categories = names::categories(&key);
-        self.insert(Entry {
-            relative,
-            id,
-            key,
-            categories,
-        })
+        self.insert(&relative, id, &key, categories)
     }
 
-    fn insert(&mut self, entry: Entry) -> Result<(), Limit> {
+    fn insert(
+        &mut self,
+        relative: &Path,
+        id: SoundId,
+        key: &str,
+        categories: u8,
+    ) -> Result<(), Limit> {
         if self.entries.len() >= MAX_SOUNDS {
             return Err(Limit::Sounds);
         }
-        let size = entry.relative.as_os_str().len() + entry.key.len();
+        let size = relative.as_os_str().len() + key.len();
         if self.text_bytes + size > MAX_TEXT_BYTES {
             return Err(Limit::Memory);
         }
-        self.entries.push(entry);
+        let mut append = |value: &str| {
+            let start = self.text.len();
+            self.text.push_str(value);
+            start..self.text.len()
+        };
+        let relative = match relative.to_str() {
+            Some(path) => Relative::Text(append(path)),
+            None => Relative::Native(relative.to_owned()),
+        };
+        self.entries.push(Entry {
+            relative,
+            id,
+            key: append(key),
+            categories,
+        });
         self.text_bytes += size;
         self.progress.sounds += 1;
         Ok(())
@@ -217,9 +251,10 @@ impl Index {
         let mut hits = Vec::new();
         for (i, entry) in self.entries.iter().enumerate().skip(start) {
             if category.is_some_and(|c| entry.categories & (1 << c as u8) == 0)
-                || words
-                    .iter()
-                    .any(|word| word.find(entry.key.as_bytes()).is_none())
+                || words.iter().any(|word| {
+                    word.find(&self.text.as_bytes()[entry.key.clone()])
+                        .is_none()
+                })
             {
                 continue;
             }
@@ -229,18 +264,11 @@ impl Index {
                     next: Some(i),
                 });
             }
+            let relative = entry.path(&self.text);
             hits.push(Hit {
                 id: entry.id,
-                folder: entry
-                    .relative
-                    .parent()
-                    .ok_or_else(invalid)?
-                    .to_string_lossy(),
-                name: entry
-                    .relative
-                    .file_name()
-                    .ok_or_else(invalid)?
-                    .to_string_lossy(),
+                folder: relative.parent().ok_or_else(invalid)?.to_string_lossy(),
+                name: relative.file_name().ok_or_else(invalid)?.to_string_lossy(),
             });
         }
         Ok(Page { hits, next: None })
@@ -256,11 +284,12 @@ impl Index {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         // A cached ID is a lookup hint. Bind it to the native spelling again
         // before opening anything, even for a well-formed cache.
-        if self.id(platform::encode(&entry.relative)) != id {
+        let relative = entry.path(&self.text);
+        if self.id(platform::encode(relative)) != id {
             return Err(invalid().into());
         }
         let mut parent = platform::root(&self.root)?;
-        let mut parts = entry.relative.components().peekable();
+        let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {
             let Component::Normal(name) = part else {
                 return Err(invalid().into());

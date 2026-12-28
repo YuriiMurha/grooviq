@@ -118,7 +118,7 @@ fn stable_native_identity_is_separate_from_search_and_display() {
     assert_ne!(loaded.entries[2].id, loaded.entries[3].id);
     for (a, b) in index.entries.iter().zip(&loaded.entries) {
         assert_eq!(a.id, b.id);
-        assert_eq!(a.relative, b.relative);
+        assert_eq!(a.path(&index.text), b.path(&loaded.text));
     }
 }
 
@@ -292,10 +292,14 @@ fn generated_catalogue() {
         assert!(index.search("missing", None, 0).unwrap().hits.is_empty());
         let miss = now.elapsed();
         let heap = index.entries.capacity() * size_of::<Entry>()
+            + index.text.capacity()
             + index
                 .entries
                 .iter()
-                .map(|e| e.key.capacity() + e.relative.capacity())
+                .map(|e| match &e.relative {
+                    Relative::Text(_) => 0,
+                    Relative::Native(path) => path.capacity(),
+                })
                 .sum::<usize>();
         eprintln!(
             "100k {length} bytes cache+page {startup:?}, last {search:?}, miss {miss:?}, retained {heap} bytes"

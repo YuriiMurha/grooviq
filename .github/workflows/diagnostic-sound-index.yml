@@ -26,10 +26,10 @@ jobs:
         run: |
           import pathlib, subprocess
           cases = [
-              ("lib", "if self.id(platform::encode(&entry.relative)) != id", "if false", "valid_crc_cannot_assign"),
+              ("lib", "if self.id(platform::encode(relative)) != id", "if false", "valid_crc_cannot_assign"),
               ("lib", "matches!(c, Component::ParentDir | Component::CurDir)", "matches!(c, Component::CurDir)", "parent_components_are_not_native_roots"),
-              ("cache", "validate(&relative, &mut HashSet::new())?;", "", "rejects_escape_package"),
-              ("lib", ".any(|word| word.find", ".take(1).any(|word| word.find", "words_across_folders"),
+              ("cache", "validate(&decoded, &mut HashSet::new())?;", "", "rejects_escape_package"),
+              ("lib", "words.iter().any(|word|", "words.iter().take(1).any(|word|", "words_across_folders"),
               ("cache", "clean_temps(storage, &path, Some(cutoff))", "clean_temps(storage, &path, None)", "a_concurrent_load"),
           ]
           for module, pattern, replacement, test in cases:
