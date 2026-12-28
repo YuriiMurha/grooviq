@@ -22,9 +22,9 @@ pub enum Timing {
 pub struct Region {
     pub id: u64,
     pub key: u8,
-    /// Half-open range in the original sample, after intersecting with trim.
+    /// Half-open range in the untrimmed original. Start and End apply at note-on.
     pub source: Range<usize>,
-    /// Fixed duration in output sample frames when playing continuously.
+    /// Continuous duration in frames at the source rate.
     pub slot_frames: usize,
     pub timing: Timing,
     pub cents: i16,
@@ -90,6 +90,28 @@ pub struct RegionBank {
     by_key: [u8; MAX_REGIONS],
     pub(super) mode: KeyMode,
     one: Option<usize>,
+    pub(super) level: f32,
+    pub(super) fade_in: usize,
+    pub(super) fade_out: usize,
+}
+
+impl SampleBuf {
+    /// Measure once on the control side when enabling Full level.
+    pub fn peak(&self) -> f32 {
+        self.l
+            .iter()
+            .chain(&self.r)
+            .fold(0.0f32, |peak, x| peak.max(x.abs()))
+    }
+
+    pub fn full_level(&self) -> f32 {
+        let peak = self.peak();
+        if peak == 0.0 {
+            1.0
+        } else {
+            peak.recip().min(f32::MAX)
+        }
+    }
 }
 
 impl RegionBank {
@@ -98,7 +120,7 @@ impl RegionBank {
         slots: &[Region],
         mode: KeyMode,
     ) -> Result<Self, RegionError> {
-        Self::prepare(source, slots, mode, 0, 0, false)
+        Self::prepare(source, slots, mode, 0, 0, 1.0)
     }
 
     pub fn prepare(
@@ -107,7 +129,7 @@ impl RegionBank {
         mode: KeyMode,
         fade_in: usize,
         fade_out: usize,
-        full_level: bool,
+        level: f32,
     ) -> Result<Self, RegionError> {
         if slots.is_empty() || slots.len() > MAX_REGIONS {
             return Err(RegionError::Count);
@@ -163,7 +185,19 @@ impl RegionBank {
             ),
             _ => None,
         };
-        let mut audio = if mode == KeyMode::Whole
+        if !level.is_finite() || level <= 0. || slots.iter().any(|s| !(level * s.gain).is_finite())
+        {
+            return Err(RegionError::Settings);
+        }
+        let length = if mode == KeyMode::Whole {
+            total
+        } else {
+            source.len()
+        };
+        if fade_in > length || fade_out > length {
+            return Err(RegionError::Range);
+        }
+        let audio = if mode == KeyMode::Whole
             && (slots[0].source.start != 0
                 || next != source.len()
                 || slots.iter().any(|s| !s.unchanged()))
@@ -172,35 +206,15 @@ impl RegionBank {
         } else {
             source
         };
-        if fade_in > audio.len() || fade_out > audio.len() {
-            return Err(RegionError::Range);
-        }
-        if fade_in != 0 || fade_out != 0 || full_level {
-            let buf = Arc::make_mut(&mut audio);
-            let peak = if full_level {
-                buf.l
-                    .iter()
-                    .chain(&buf.r)
-                    .fold(0.0f32, |peak, x| peak.max(x.abs()))
-            } else {
-                1.0
-            };
-            let len = buf.len();
-            for channel in [&mut buf.l, &mut buf.r] {
-                for (i, x) in channel.iter_mut().enumerate() {
-                    if peak > 0.0 {
-                        *x /= peak;
-                    }
-                    *x *= fade(i, fade_in) * fade(len - 1 - i, fade_out);
-                }
-            }
-        }
         Ok(Self {
             audio,
             slots: slots.iter().map(|s| (s.clone(), s.rate())).collect(),
             by_key,
             mode,
             one,
+            level,
+            fade_in,
+            fade_out,
         })
     }
 
@@ -236,6 +250,10 @@ fn continuous(
     slots: &[Region],
     total: usize,
 ) -> Result<SampleBuf, RegionError> {
+    const MAX_FRAMES: usize = 512 * 1024 * 1024 / size_of::<[f32; 2]>();
+    if total > MAX_FRAMES {
+        return Err(RegionError::Capacity);
+    }
     let mut l = Vec::new();
     let mut r = Vec::new();
     for channel in [&mut l, &mut r] {
@@ -244,10 +262,14 @@ fn continuous(
             .map_err(|_| RegionError::Capacity)?;
         channel.resize(total, 0.);
     }
+    let release = (source.rate * 0.002).round() as usize;
+    let mut gaps: Vec<Range<usize>> = Vec::new();
     let mut base = 0;
     for s in slots {
         let end = base + s.slot_frames;
+        let mut written = 0;
         if s.unchanged() {
+            written = s.slot_frames;
             l[base..end].copy_from_slice(&source.l[s.source.clone()]);
             r[base..end].copy_from_slice(&source.r[s.source.clone()]);
         } else if !s.muted && s.gain > 0. {
@@ -266,7 +288,6 @@ fn continuous(
                 // Avoid a false tail fade from rounding the exact fit ratio.
                 Timing::Tape => s.cents < 0,
             };
-            let release = (source.rate * 0.002).round() as usize;
             for i in 0..s.slot_frames {
                 let distance = i as f64 * speed;
                 if distance >= s.source.len() as f64 {
@@ -287,9 +308,41 @@ fn continuous(
                 }
                 l[base + i] = x * gain;
                 r[base + i] = y * gain;
+                written += 1;
+            }
+        }
+        if written < s.slot_frames {
+            let at = base + written;
+            if let Some(last) = gaps.last_mut()
+                && last.end == at
+            {
+                last.end = end;
+            } else {
+                gaps.push(at..end);
             }
         }
         base = end;
+    }
+    for (i, gap) in gaps.iter().enumerate() {
+        let next = gaps.get(i + 1).map_or(total, |g| g.start);
+        for channel in [&mut l, &mut r] {
+            // Correct only the discontinuity. Never read through a muted slot.
+            if gap.start > 0 {
+                let last = channel[gap.start - 1];
+                let n = release.min(gap.len());
+                for (i, x) in channel[gap.start..gap.start + n].iter_mut().enumerate() {
+                    *x = last * (1.0 - fade(i + 1, n));
+                }
+            }
+            if gap.end < next {
+                let first = channel[gap.end];
+                if first != 0.0 {
+                    for (i, x) in channel[gap.end..next].iter_mut().take(release).enumerate() {
+                        *x -= first * (1.0 - fade(i, release));
+                    }
+                }
+            }
+        }
     }
     if !l.iter().chain(&r).all(|s| s.is_finite()) {
         return Err(RegionError::Source);

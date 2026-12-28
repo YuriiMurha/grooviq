@@ -232,6 +232,7 @@ struct Voice {
     start: f64,
     end: f64,
     bounded: bool,
+    start_fade: f64,
     end_fade: f64,
     env: f32,
     vel: f32,
@@ -284,6 +285,7 @@ impl Voice {
         start: 0.0,
         end: 0.0,
         bounded: false,
+        start_fade: 0.0,
         end_fade: 0.0,
         env: 0.0,
         vel: 0.0,
@@ -533,7 +535,7 @@ fn slide_ms(p: &[f32; PARAMS]) -> f32 {
     }
 }
 
-/// Resolve trim before stealing a voice. A hidden or muted target leaves held notes alone.
+/// Resolve trim before stealing a voice. A mapped but silent hit still cuts a mono note.
 struct Trigger {
     start: f64,
     end: f64,
@@ -541,6 +543,7 @@ struct Trigger {
     base: f64,
     gain: f32,
     bounded: bool,
+    start_fade: f64,
     end_fade: f64,
 }
 
@@ -569,6 +572,7 @@ impl Trigger {
             base: buf.rate as f64 / sr as f64,
             gain: 1.0,
             bounded: false,
+            start_fade: 0.0,
             end_fade: 0.0,
         };
         if let Some((slot, rate)) = region {
@@ -620,6 +624,7 @@ impl Voices {
             base,
             gain,
             bounded,
+            start_fade,
             end_fade,
         } = trigger;
         // The loop: the played region's tail from `loop_start` (in play order), a whole number
@@ -649,6 +654,7 @@ impl Voices {
             step: if reverse { -1.0 } else { 1.0 },
             base,
             bounded,
+            start_fade,
             end_fade,
             root: p[ROOT],
             tune: p[TUNE],
@@ -849,7 +855,6 @@ impl Voices {
         if buf.is_empty() || !(buf.rate.is_finite() && buf.rate > 0.0) {
             return;
         }
-        let bank = bank.filter(|b| b.mode != KeyMode::Whole);
         let slices = bank.is_some_and(|b| b.mode == KeyMode::Slices);
         let mode = p[VOICE_MODE] as u8;
         self.counter += 1;
@@ -877,16 +882,28 @@ impl Voices {
                 return;
             }
         }
-        let region = match bank {
+        let region = match bank.filter(|b| b.mode != KeyMode::Whole) {
             Some(b) => match b.playback(e.key) {
                 Some(region) => Some(region),
                 None => return,
             },
             None => None,
         };
-        let Some(trigger) = Trigger::new(p, sr, buf, region) else {
+        let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
+            if slices && mode != 0 {
+                self.park(self.v[0]);
+                self.v[0] = Voice::OFF;
+                self.mono = false;
+            }
             return;
         };
+        if let Some(bank) = bank {
+            trigger.gain *= bank.level;
+            if bank.mode == KeyMode::Whole {
+                trigger.start_fade = bank.fade_in as f64;
+                trigger.end_fade = bank.fade_out as f64;
+            }
+        }
         let mut fixed;
         let p = if slices {
             // The assigned key is the root of this hit. Only a slide bends it.
@@ -1335,7 +1352,15 @@ impl Sampler {
                 if let Some(fade) = fade {
                     amp *= fade;
                 }
-                if v.end_fade > 0.0 {
+                if v.start_fade > 0.0 && !v.wrapped {
+                    let distance = if v.step > 0.0 {
+                        v.pos - v.start
+                    } else {
+                        v.end - 1.0 - v.pos
+                    };
+                    amp *= (distance / v.start_fade).clamp(0.0, 1.0) as f32;
+                }
+                if v.end_fade > 0.0 && !v.looping {
                     amp *= (v.distance_to_edge() / v.end_fade).clamp(0.0, 1.0) as f32;
                 }
                 if declick {
