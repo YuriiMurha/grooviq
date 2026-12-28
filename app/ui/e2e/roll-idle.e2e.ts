@@ -308,10 +308,6 @@ for (const fallback of [false, true]) {
         await app.keyboard.press("F7");
         await expect(canvas(app)).toBeVisible();
         await expect(grid(app)).toBeVisible();
-        // Let the Draw cursor lose focus before measuring the idle canvases.
-        // Removing the cursor needs one real draw, unlike compositing Settings.
-        await app.keyboard.press("Shift+Tab");
-        await expect(tool(app, "Humanize")).toBeFocused();
         await settled(app);
         for (const surface of [canvas(app), grid(app)]) {
           const kind = await surface.evaluate((el: HTMLCanvasElement) => {

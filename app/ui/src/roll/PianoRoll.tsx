@@ -1,6 +1,6 @@
 import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
@@ -44,6 +44,8 @@ const EMPTY_HINT = "Click to draw a note, right-click to delete it. F6 goes back
 /** What Mod+C copied, kept while the roll is closed and reopened. */
 let clipboard: Clip | null = null;
 interface Props {
+  /** Opening Notes gives the grid focus without choosing a Draw cell. */
+  focusRef?: Ref<() => void>;
   /** The channel being edited. */
   channel: number | null;
   /** The live stream's latest frame, read every animation frame for the playhead. */
@@ -61,7 +63,7 @@ interface Props {
 
 /** The piano roll: the channel's notes on a WebGL2 canvas (2D without it), edited with five
  * tools, beside a column of keys that plays the channel. */
-export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
+export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
   const { view: project, setView, apply } = useProject();
   const store = useMemo(() => new NoteStore(), []);
   const queue = useMemo(() => new CommitQueue(store, api), [store, api]);
@@ -71,7 +73,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   const focusedNote = useRef<WireNote | null>(null);
   const focusBounds = useRef<NoteBounds | null>(null);
   const drawCell = useRef<DrawCell | null>(null);
-  const drawInput = useRef<"cursor" | "dismissed" | "selection">("dismissed");
+  const drawInput = useRef<"cursor" | "dismissed">("dismissed");
   // The project the roll edits now: every edit carries it, and the engine refuses one made for a
   // project that was replaced since.
   const generation = project?.generation ?? 0;
@@ -98,6 +100,12 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
   const wrap = useRef<HTMLDivElement>(null);
   const ownsEdits = useRef(true);
   const pointerFocus = useRef(false);
+  const opening = useRef(false);
+  useImperativeHandle(focusRef, () => () => {
+    opening.current = true;
+    wrap.current?.focus({ preventScroll: true });
+    opening.current = false;
+  }, []);
   const strip = useRef<HTMLDivElement>(null);
   const renderer = useRef<RollRenderer | null>(null);
   const palette = useRef<RollPalette | null>(null);
@@ -597,11 +605,11 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     return step.gesture;
   };
 
-  // Pointer edits and selection commands hand Delete to the selection until the
-  // next arrow key. An explicitly dismissed cursor still ignores Delete.
+  // Pointer edits and selection commands hand Delete to the selection until
+  // an arrow key actively moves the Draw cursor again.
   const editSelection = () => {
-    if (drawInput.current === "selection") return;
-    drawInput.current = "selection";
+    if (drawInput.current !== "cursor") return;
+    drawInput.current = "dismissed";
     if (scene.current.tool === "draw") refreshFocus("never");
   };
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -763,7 +771,7 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
     else if (!e.shiftKey && e.key === "Enter") action = "enter";
     else if (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) action = "remove";
     if (!move && !action) return;
-    if (action === "remove" && drawInput.current === "selection") return;
+    if (action === "remove" && drawInput.current !== "cursor") return;
     e.preventDefault();
     const ctx = context();
     const origin = queue.stamp();
@@ -794,11 +802,10 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
       if (!cursor && store.selectedIds().length === 0) return;
       e.preventDefault();
       if (e.repeat) return;
+      store.setSelection([]);
       if (cursor) {
         drawInput.current = "dismissed";
         showDrawFocus("never");
-      } else {
-        store.setSelection([]);
       }
       return;
     }
@@ -861,14 +868,14 @@ export function PianoRoll({ channel, latest, songReader, sampleRate = 48000, key
           aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
           onFocus={() => {
             if (pointerFocus.current) { drawInput.current = "pointer"; return; }
-            if (!gesture.current) drawInput.current = "cursor";
+            if (!gesture.current) drawInput.current = opening.current ? "dismissed" : "cursor";
             refreshFocus("always");
           }}
           onBlur={() => {
             drawInput.current = "dismissed";
+            if (focusBounds.current) invalidate();
             focusBounds.current = null;
             focusedNote.current = null;
-            invalidate();
             setAnnouncement("");
           }}>
           <span id={keyboardHelp} className="visually-hidden">

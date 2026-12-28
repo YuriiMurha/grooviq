@@ -351,6 +351,13 @@ input[type="checkbox"] {
   flex: 1;
 }
 
+/* Keep the tools at their real wrapping width while the Playlist sleeps. */
+.workspace-playlist[inert] {
+  flex: 0 0 0;
+  overflow: clip;
+  visibility: hidden;
+}
+
 /* Leave the editor its intrinsic height, borrowing only from a closed rack.
    At high zoom both sides can still scroll, independently of track count. */
 .workspace-viewport:not(:has(.panel-roll)):has(+ .workspace-playlist:not([hidden]) :is(.automation-dock, .playlist-audio-inspector)) {

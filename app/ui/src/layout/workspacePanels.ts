@@ -1,7 +1,6 @@
 import { isCompactWindow } from "./compactWindow";
 
-export type RowFace = "notes" | "sound";
-type OpenRow = Readonly<{ channel: number; face: RowFace }>;
+type OpenRow = Readonly<{ channel: number }>;
 export type WorkspacePanels = Readonly<{
   lower: "playlist" | "mixer";
   open: OpenRow | null;
@@ -9,36 +8,24 @@ export type WorkspacePanels = Readonly<{
 
 export const INITIAL_WORKSPACE: WorkspacePanels = { lower: "playlist", open: null };
 
-export type EscapeLayers = Readonly<{
+type EscapeLayers = Readonly<{
   dragging: boolean;
   menu: boolean;
-  search: boolean;
-  browserOverlay: boolean;
-  previewing: boolean;
-  waitingSound: boolean;
 }>;
 
 /** Rule 3. Resolve one target before dismissing anything, including when a drag
  * ends synchronously and the same key would otherwise reach an underlying panel. */
-function escapeTarget(state: WorkspacePanels, layers: EscapeLayers) {
+export function escapeAction(state: WorkspacePanels, layers: EscapeLayers) {
   if (layers.dragging) return "drag";
   if (layers.menu) return "menu";
-  if (layers.search) return "search";
-  if (layers.browserOverlay) return "browser";
-  if (state.open) return "row";
-  if (layers.waitingSound && !layers.previewing) return "sound";
-  return null;
-}
-
-export function escapeAction(state: WorkspacePanels, layers: EscapeLayers) {
-  return { silencePreview: layers.previewing, dismiss: escapeTarget(state, layers) } as const;
+  return state.open ? "row" : null;
 }
 
 export type PanelAction =
   | { type: "playlist"; collapsed?: boolean }
   | { type: "mixer" }
   | { type: "rack" }
-  | { type: "face"; channel: number; face: RowFace }
+  | { type: "notes"; channel: number }
   | { type: "select"; channel: number | null };
 
 /** Map keys to the same actions as the panel and row buttons (rules 2–5). The caller
@@ -47,7 +34,7 @@ export function panelShortcut(key: string, selected: number | null, collapsed = 
   switch (key) {
     case "F5": return { type: "playlist", collapsed };
     case "F6": return { type: "rack" };
-    case "F7": return selected === null ? null : { type: "face", channel: selected, face: "notes" };
+    case "F7": return selected === null ? null : { type: "notes", channel: selected };
     case "F9": return { type: "mixer" };
     default: return null;
   }
@@ -64,14 +51,11 @@ export function changePanels(state: WorkspacePanels, action: PanelAction): Works
       return { ...close(), lower: state.lower === "mixer" ? "playlist" : "mixer" };
     case "rack":
       return close();
-    case "face": {
-      const { channel, face } = action;
-      if (state.open?.channel === channel && state.open.face === face) return close();
-      return { ...state, lower: "playlist", open: { channel, face } };
-    }
+    case "notes":
+      return state.open?.channel === action.channel ? close() : { lower: "playlist", open: { channel: action.channel } };
     case "select":
       if (!state.open || state.open.channel === action.channel) return state;
-      return action.channel === null ? close() : { ...state, open: { ...state.open, channel: action.channel } };
+      return action.channel === null ? close() : { ...state, open: { channel: action.channel } };
   }
 }
 
@@ -106,7 +90,7 @@ export function fitWorkspace(budget: ReturnType<typeof workspaceBudget>, content
 export function fitEditors(
   budget: ReturnType<typeof workspaceBudget>,
   rackContent: number,
-  minimum: { rack: number; roll: number } | null,
+  minimum: { rack: number; roll: number; playlist: number } | null,
 ) {
   if (!minimum) {
     const fit = fitWorkspace(budget, rackContent);
@@ -114,8 +98,9 @@ export function fitEditors(
   }
   // Preserve the old half-window editor until the in-row roll has its own sizing.
   const roll = Math.max(minimum.roll, Math.ceil(budget.area / 2));
-  const collapsed = budget.collapsed || budget.compact || budget.maxRack - Math.ceil(rackContent) < roll;
-  const lower = collapsed ? (budget.compact ? small : large).playlistStrip : budget.area - budget.maxRack;
+  const playlist = Math.max(minimum.playlist, budget.area - budget.maxRack);
+  const collapsed = budget.collapsed || budget.area - playlist - Math.max(minimum.rack, Math.ceil(rackContent)) < roll;
+  const lower = collapsed ? (budget.compact ? small : large).playlistStrip : playlist;
   const rack = Math.max(0, budget.area - lower);
   const channels = Math.max(minimum.rack, Math.min(Math.ceil(rackContent), rack - roll));
   return { rack, lower: budget.area - rack, collapsed, scroll: rackContent > channels,

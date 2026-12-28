@@ -37,15 +37,22 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const measure = (beforePaint: boolean) => {
       const body = area.querySelector(".rack-body");
       const padding = editing && body ? getComputedStyle(body) : null;
+      const tracks = editing ? area.querySelector<HTMLElement>(".playlist-scroll") : null;
+      // The folded Playlist stays measurable at its actual width. Include the
+      // border and any space taken by a non-overlay horizontal scrollbar.
+      const playlistChrome = tracks ? height(".playlist-tools") + height(".playlist-error") +
+        height(".playlist-seek-ruler") + height(".playlist-ruler:not(.playlist-seek-ruler)") +
+        tracks.offsetHeight - tracks.clientHeight + 1 : 0;
       const minimum = editing ? panelMinimums({
         rackHeader: height(".panel-rack .rack-head"), firstRackRow: height(".channel-row"),
         rackPadding: padding ? parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) : 0,
         rollHeader: height(".panel-roll > .rack-head"), tools: height(".roll-tools"),
-        velocity: height(".roll-lane"),
+        velocity: height(".roll-lane"), playlistChrome,
       }) : null;
       const next = { width: window.innerWidth, height: area.clientHeight, rack: height(".rack"), minimum };
       if (last && last.width === next.width && last.height === next.height && last.rack === next.rack &&
-          last.minimum?.rack === minimum?.rack && last.minimum?.roll === minimum?.roll) return;
+          last.minimum?.rack === minimum?.rack && last.minimum?.roll === minimum?.roll &&
+          last.minimum?.playlist === minimum?.playlist) return;
       last = next;
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
@@ -54,7 +61,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const bind = () => {
       observer.disconnect();
       observer.observe(area);
-      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane")) {
+      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error")) {
         observer.observe(node);
       }
     };
@@ -63,7 +70,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const resize = () => measure(true);
     window.addEventListener("resize", resize);
     const structure = new MutationObserver(() => { bind(); measure(true); });
-    for (const node of area.querySelectorAll(".roll, .rack, .rack-rows")) structure.observe(node, { childList: true });
+    for (const node of area.querySelectorAll(".roll, .rack, .rack-rows, .playlist")) structure.observe(node, { childList: true });
     return () => { window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
   }, [root, editing]);
   return size;
@@ -149,6 +156,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const mixerId = useId();
   const playlistId = useId();
   const mixerToggle = useRef<HTMLButtonElement>(null);
+  const focusNotes = useRef<() => void>(null);
   const mixerFocus = useRef<HTMLElement>(null);
   const mixerOpener = useRef<HTMLElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
@@ -195,7 +203,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const openRoll = useCallback((id: number) => {
     setChosen(id);
     focus.current = "notes";
-    setPanels((state) => changePanels(state, { type: "face", channel: id, face: "notes" }));
+    setPanels((state) => changePanels(state, { type: "notes", channel: id }));
   }, []);
 
   const dispatch = useCallback((action: PanelAction, opener?: HTMLElement) => {
@@ -230,7 +238,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     } else if (target === "playlist") {
       root.querySelector<HTMLElement>(".playlist-seek-ruler")?.focus();
     } else if (target === "notes" && editing) {
-      root.querySelector<HTMLElement>(".roll-wrap")?.focus({ preventScroll: true });
+      focusNotes.current?.();
     } else {
       const button = root.querySelector<HTMLElement>('.channel-name[aria-current="true"], .add-channel');
       if (document.activeElement === button) button?.blur();
@@ -247,10 +255,9 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
         event.preventDefault();
         if (!event.repeat) dispatch(action);
       } else if (event.key === "Escape" && editing && !event.repeat) {
-        const { dismiss } = escapeAction(panels, {
+        const dismiss = escapeAction(panels, {
           dragging: historyDragActive(),
           menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not([hidden]), .roll-feel[open]'),
-          search: false, browserOverlay: false, previewing: false, waitingSound: false,
         });
         if (dismiss !== "row") return;
         event.preventDefault();
@@ -297,14 +304,14 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
                         </span>
                       )}
                     </header>
-                    <Roll songReader={playMode === "song" ? songReader : undefined} channel={rollChannel?.id ?? null}
+                    <Roll focusRef={focusNotes} songReader={playMode === "song" ? songReader : undefined} channel={rollChannel?.id ?? null}
                       latest={latest} sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
                   </section>
                 )}
               </div>
             </div>
           </ProjectContext.Provider>
-          <div id={playlistId} className="workspace-playlist" hidden={!playlistVisible}>
+          <div id={playlistId} className="workspace-playlist" hidden={mixerVisible} inert={collapsed}>
             <PlaylistVisible.Provider value={playlistVisible}>{playlist}</PlaylistVisible.Provider>
           </div>
           {collapsed && (

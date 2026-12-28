@@ -6,31 +6,21 @@ const key = (state: WorkspacePanels, input: string, selected = 2) =>
 const notes = key(INITIAL_WORKSPACE, "F7");
 
 describe("workspace actions", () => {
-  it("rule 3: Escape resolves the topmost action before the open row or a waiting sample", () => {
-    const layers = { dragging: true, menu: true, search: true, browserOverlay: true, previewing: true, waitingSound: true };
-    expect(escapeAction(notes, layers)).toEqual({ silencePreview: true, dismiss: "drag" });
+  it("rule 3: Escape dismisses a drag or a menu before the open row", () => {
+    const layers = { dragging: true, menu: true };
+    expect(escapeAction(notes, layers)).toBe("drag");
     layers.dragging = false;
-    expect(escapeAction(notes, layers).dismiss).toBe("menu");
+    expect(escapeAction(notes, layers)).toBe("menu");
     layers.menu = false;
-    expect(escapeAction(notes, layers).dismiss).toBe("search");
-    layers.search = false;
-    expect(escapeAction(notes, layers)).toEqual({ silencePreview: true, dismiss: "browser" });
-    layers.browserOverlay = false;
-    expect(escapeAction(notes, layers).dismiss).toBe("row");
-    expect(escapeAction(INITIAL_WORKSPACE, layers)).toEqual({ silencePreview: true, dismiss: null });
-    layers.previewing = false;
-    expect(escapeAction(INITIAL_WORKSPACE, layers)).toEqual({ silencePreview: false, dismiss: "sound" });
-    layers.waitingSound = false;
-    expect(escapeAction(INITIAL_WORKSPACE, layers).dismiss).toBeNull();
+    expect(escapeAction(notes, layers)).toBe("row");
+    expect(escapeAction(INITIAL_WORKSPACE, layers)).toBeNull();
   });
 
-  it("rules 1 and 2: one face follows selection and toggles closed on its own row", () => {
-    expect(notes).toEqual(changePanels(INITIAL_WORKSPACE, { type: "face", channel: 2, face: "notes" }));
+  it("rules 1 and 2: notes follow selection and toggle closed on their own row", () => {
+    expect(notes).toEqual(changePanels(INITIAL_WORKSPACE, { type: "notes", channel: 2 }));
     const moved = changePanels(notes, { type: "select", channel: 8 });
-    expect(moved.open).toEqual({ channel: 8, face: "notes" });
-    const sound = { type: "face", channel: 8, face: "sound" } as const;
-    expect(changePanels(moved, sound).open?.face).toBe("sound");
-    expect(changePanels(changePanels(moved, sound), sound)).toEqual(INITIAL_WORKSPACE);
+    expect(moved.open).toEqual({ channel: 8 });
+    expect(key(moved, "F7", 8)).toEqual(INITIAL_WORKSPACE);
     expect(changePanels(moved, { type: "select", channel: null })).toEqual(INITIAL_WORKSPACE);
     expect(panelShortcut("F7", null)).toBeNull();
   });
@@ -67,21 +57,29 @@ describe("workspace height", () => {
   });
 
   it("reserves the roll floor and scrolls the editors together only when their minima cannot fit", () => {
-    const minimum = { rack: 88, roll: 320 };
+    const minimum = { rack: 88, roll: 320, playlist: 180 };
     const compact = fitEditors(workspaceBudget(notes, 900, 472), 350, minimum);
     expect(compact).toMatchObject({ rack: 446, channels: 126, notes: 320, lower: 26, collapsed: true });
     const zoom = fitEditors(workspaceBudget(notes, 640, 288), 350, minimum);
     expect(zoom).toMatchObject({ rack: 262, channels: 88, notes: 320, lower: 26 });
   });
 
-  it("folds the Playlist only when the full rack would cost note space on a desktop", () => {
-    const minimum = { rack: 84, roll: 298 };
+  it("shows a complete track and folds one pixel before it would take note space", () => {
+    const minimum = { rack: 84, roll: 298, playlist: 148 };
     const normal = workspaceBudget(notes, 1280, 712);
     expect(fitEditors(normal, 342, minimum)).toMatchObject({ notes: 356, lower: 30, collapsed: true });
-    expect(fitEditors(normal, 238, minimum)).toMatchObject({ notes: 356, lower: 118, collapsed: false });
-    expect(fitEditors(workspaceBudget(notes, 1680, 962), 342, minimum)).toMatchObject({
-      notes: 502, lower: 118, collapsed: false,
+    expect(fitEditors(normal, 208, minimum)).toMatchObject({ notes: 356, lower: 148, collapsed: false });
+    expect(fitEditors(normal, 208.1, minimum).collapsed).toBe(true);
+    expect(fitEditors(workspaceBudget(notes, 1680, 962), 325.2, minimum)).toMatchObject({
+      notes: 488, lower: 148, collapsed: false,
     });
+  });
+
+  it("keeps a full track in a tall compact window even when the tools wrap", () => {
+    const budget = workspaceBudget(notes, 960, 962);
+    const minimum = { rack: 84, roll: 330, playlist: 180 };
+    expect(fitEditors(budget, 301, minimum)).toMatchObject({ lower: 180, notes: 481, collapsed: false });
+    expect(fitEditors(budget, 302, minimum)).toMatchObject({ lower: 26, collapsed: true });
   });
 
   it.each([[1280, 716, 246, 118], [900, 488, 170, 62]])(
