@@ -23,17 +23,40 @@ type RackInput = Readonly<{
 
 const normal = { full: 40, slim: 31, thin: 17, hair: 10 };
 const compact = { full: 31, slim: 23, thin: 17, hair: 10 };
+const MIN_MAXIMIZED_HEIGHT = 240;
 const MIN_STEP = 18;
 const GAP = 5;
 
-/** Only the maximized editor can trade the other rows' names for more room.
- * The height here excludes the rack title, padding and collapsed lower strip. */
-export function maximizedRows(rowCount: number, isCompact: boolean, availableHeight: number) {
+/** Both sizing functions take the room below the rack title, excluding the
+ * 12 px of base padding and the lower panel or its collapsed strip. */
+export function openRows(rowCount: number, isCompact: boolean, availableHeight: number, draggedHeight?: number) {
   const heights = isCompact ? compact : normal;
+  const minimum = isCompact ? 170 : 215;
+  const requested = draggedHeight === undefined ? minimum : Math.max(minimum, Math.round(draggedHeight));
+  const preferred = draggedHeight === undefined ? (isCompact ? 250 : 330) : requested;
   const room = Math.floor(availableHeight) - heights.full;
   const others = Math.max(0, rowCount - 1);
-  const rowSize = room - others * heights.thin < 240 ? "hair" : "thin";
-  return { rowSize, openHeight: Math.max(0, room - others * heights[rowSize]) } as const;
+
+  // The add-channel row and 9 px of extra padding disappear in thin mode.
+  const slimRoom = room - others * heights.slim - heights.slim - 9;
+  if (!isCompact) {
+    const fullRoom = room - others * heights.full - (heights.slim + 1) - 9;
+    if (fullRoom >= requested) return { rowSize: "full", openHeight: Math.min(preferred, fullRoom) } as const;
+  }
+  if (slimRoom >= requested) return { rowSize: "slim", openHeight: Math.min(preferred, slimRoom) } as const;
+  const thinRoom = room - others * heights.thin;
+  return { rowSize: "thin", openHeight: Math.max(minimum, Math.min(preferred, thinRoom)) } as const;
+}
+
+/** Only the maximized editor can trade the other rows' names for more room.
+ * Once the strips no longer fit, the rack scrolls instead of hiding the notes. */
+export function maximizedRows(rowCount: number, isCompact: boolean, availableHeight: number) {
+  const heights = isCompact ? compact : normal;
+  const room = Math.max(0, Math.floor(availableHeight) - heights.full);
+  const others = Math.max(0, rowCount - 1);
+  const rowSize = room - others * heights.thin < MIN_MAXIMIZED_HEIGHT ? "hair" : "thin";
+  const openHeight = Math.max(Math.min(MIN_MAXIMIZED_HEIGHT, room), room - others * heights[rowSize]);
+  return { rowSize, openHeight } as const;
 }
 
 /** Integer CSS pixels. Row heights include the spacing between channels.
