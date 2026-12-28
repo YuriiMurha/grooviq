@@ -5,7 +5,7 @@ Object.assign(beat.channels[1], { kind:"synth", sample:null, synth:presetValues(
 const revision=process.env.REVISION;
 const shots=process.env.PICTURES;
 const looks=["riso","taste","luminous","industrial","slate-system","console"];
-test.use({seed:{project:beat,files:soundsFor(["Percussion"]),audioLog:[]},viewport:{width:1440,height:900},reducedMotion:"reduce"});
+test.use({seed:{project:beat,files:soundsFor(["Percussion"]),audioLog:[]},viewport:{width:1440,height:900},deviceScaleFactor:2,reducedMotion:"reduce"});
 
 async function capture(page:Page, editor:Locator, name:string, engine:string) {
   const boxes:Record<string,number[][]>={};
@@ -20,11 +20,11 @@ async function capture(page:Page, editor:Locator, name:string, engine:string) {
         const text=document.createRange();
         text.selectNodeContents(el);
         const box=el.getBoundingClientRect(), ink=text.getBoundingClientRect();
-        return {width:box.width,ink:ink.width,room:box.right-ink.right,spacing:getComputedStyle(el).wordSpacing,lines:text.getClientRects().length};
+        return {width:box.width,ink:ink.width,room:box.right-ink.right,spacing:getComputedStyle(el).wordSpacing,lines:new Set([...text.getClientRects()].map(rect=>Math.round(rect.top))).size};
       });
       console.log(engine,look,JSON.stringify(measurement));
-      expect.soft(measurement.lines).toBe(1);
-      expect.soft(measurement.room).toBeGreaterThanOrEqual(-0.5);
+      if(revision==="after")expect.soft(measurement.lines).toBe(1);
+      if(revision==="after")expect.soft(measurement.room).toBeGreaterThanOrEqual(-0.5);
     }
     boxes[look]=await editor.evaluate(el=>{
       const root=el.getBoundingClientRect();
@@ -34,6 +34,31 @@ async function capture(page:Page, editor:Locator, name:string, engine:string) {
     });
   }
   writeFileSync(shots+"/"+revision+"-"+engine+"-"+name+".json",JSON.stringify(boxes));
+  if(engine==="chromium" && name!=="sampler"){
+    const browser=page.context().browser()!;
+    const knob=editor.getByRole("slider",{name:name==="delay"?"Mix":"Filter cutoff",exact:true});
+    const k=(await knob.boundingBox())!;
+    const x=k.x+k.width/2,y=k.y+14;
+    const runs=[];
+    for(let i=0;i<3;i++){
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await browser.startTracing(page,{screenshots:false,categories:["devtools.timeline","disabled-by-default-devtools.timeline","cc"]});
+      const times=page.evaluate(()=>new Promise<number[]>(resolve=>{
+        const frames:number[]=[];
+        const frame=(now:number)=>{frames.push(now);if(now-frames[0]>=420)resolve(frames);else requestAnimationFrame(frame)};
+        requestAnimationFrame(frame);
+      }));
+      for(let j=0;j<22;j++){await page.mouse.move(x,y-60*Math.sin(j/5));await page.waitForTimeout(13)}
+      const t=await times;
+      const trace=JSON.parse((await browser.stopTracing()).toString()).traceEvents;
+      await page.mouse.up();
+      const elapsed=(t.at(-1)!-t[0])/1000;
+      const cost=(name:string)=>trace.filter(e=>e.ph==="X"&&e.name===name).reduce((sum,e)=>sum+(e.dur??0)/1000,0)/elapsed/60;
+      runs.push({paint:cost("Paint"),raster:cost("RasterTask"),fps:(t.length-1)/elapsed});
+    }
+    console.log("Frame sample",revision,name,JSON.stringify(runs));
+  }
 }
 for(const [kind,name] of [["synth","Bass synth"],["sampler","Percussion sampler"]]){
   test("silent "+kind+" comparison",async({app,browserName})=>{

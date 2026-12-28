@@ -10,17 +10,17 @@
 
 /* the synth's bar */
 :root .device-dot { width: 10px; height: 10px; margin: -1px; }
-:root .device-bar:has(.synth-presets) .device-title { flex: none; width: 72px; }
+:root .device-bar:has(.synth-presets) .device-title { flex: none; width: 54px; }
 :root .device-bar:has(.synth-presets) .device-kind { flex: none; width: 40px; }
 :root .synth-presets { display: grid; grid-template-columns: 36px 68px 66px 50px 66px 65px 47px 70px; }
 :root .preset { padding-inline: 0; text-align: center; }
 :root .synth-volume .dknob { grid-template-columns: auto 57px; }
 
 /* number boxes: wide enough for -12 st and -100 ct, so they also hold still while you turn them */
-:root .synth .osc .dcard-head .dfield { flex: none; width: 55px; }
+:root .synth .osc .dcard-head .dfield { flex: none; width: 55px; padding-inline: 5px; }
 :root .synth .osc .dcard-head .dfield:nth-of-type(2) { width: 78px; }
-:root .synth .osc .dcard-head .dfield:nth-of-type(3) { width: 82px; }
-:root .synth .osc .dcard-head .dfield:nth-of-type(4) { width: 45px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(3) { width: 80px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(4) { width: 44px; }
 :root .synth .env-fields .dfield { padding-inline: 3px; }
 :root .synth .env-fields .dk-value { font-size: 11.5px; }
 :root .synth .env-fields { grid-template-columns: minmax(0, 60fr) minmax(0, 58fr) minmax(0, 47fr) minmax(0, 59fr); }
