@@ -3396,6 +3396,9 @@ impl Session {
         } = loaded;
         warnings.extend(project.validate());
         warnings.extend(decoded.warnings);
+        project
+            .sampler_edits
+            .check_decoded(&decoded.samples, &mut warnings);
         for asset in &project.arrangement.audio_assets {
             if let Some(sample) = decoded.samples.get(&asset.id)
                 && (sample.rate != asset.source_rate as f32
@@ -3558,6 +3561,11 @@ impl Session {
     }
 
     pub fn checked_export_state(&self) -> Result<EngineState, SessionError> {
+        if self.project.sampler_edits.has_quarantine() {
+            return Err(SessionError::InvalidValue(
+                "Resolve damaged sampler edits before exporting.".into(),
+            ));
+        }
         if self.project.play_mode == crate::PlayMode::Song
             && let Some(error) = &self.song_error
         {

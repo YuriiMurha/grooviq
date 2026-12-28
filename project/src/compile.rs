@@ -149,7 +149,41 @@ pub(crate) fn channel_setups(
             };
             let setup = match c.instrument {
                 InstrumentKind::Sampler => {
-                    ChannelSetup::sampler(id, samples.get(&c.id).cloned(), sampler_values(c), mix)
+                    let mut params = sampler_values(c);
+                    let source = samples.get(&c.id);
+                    if let Some(edit) = project.sampler_edits.get(c.id) {
+                        let Some(bank) = source.and_then(|pcm| {
+                            crate::sampler_edit::compile_edit(edit, pcm.clone()).ok()
+                        }) else {
+                            return ChannelSetup::sampler(id, None, params, mix);
+                        };
+                        let trim = edit.map.trim_range();
+                        let frames = edit.map.frames() as f64;
+                        for (name, tick) in [("start", trim.start), ("end", trim.end)] {
+                            if !c.sampler.contains_key(name) {
+                                let index = sampler::PARAM_IDS
+                                    .iter()
+                                    .position(|&id| id == name)
+                                    .unwrap();
+                                params[index] = (tick as f64 / frames) as f32;
+                            }
+                        }
+                        ChannelSetup {
+                            id,
+                            mix,
+                            choke: 0,
+                            instrument: grooviq_engine::Instrument::EditedSampler {
+                                sample: source.cloned(),
+                                bank: Arc::new(bank),
+                                params,
+                            },
+                        }
+                    } else {
+                        let sample = source
+                            .filter(|_| !project.sampler_edits.quarantined(c.id))
+                            .cloned();
+                        ChannelSetup::sampler(id, sample, params, mix)
+                    }
                 }
                 InstrumentKind::Synth => ChannelSetup::synth(id, synth_values(c), mix),
             };

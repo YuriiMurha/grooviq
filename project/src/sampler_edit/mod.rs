@@ -1,6 +1,11 @@
+mod codec;
 mod map;
 mod metadata;
 
+pub use codec::{
+    Accepted, EditError, Playback, SamplerEdit, SamplerEdits, SliceSettings, SourceIdentity,
+    compile_edit,
+};
 pub use map::{MapError, Slice, SliceMap};
 pub use metadata::{
     AnalysisError, Confidence, KeyHint, Proposal, Provenance, SourceView, Suggestions, match_shift,
