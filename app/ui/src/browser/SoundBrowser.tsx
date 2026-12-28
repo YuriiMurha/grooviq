@@ -8,11 +8,10 @@ import "./browser.css";
 
 export type Density = "compact" | "roomy";
 
-function useDetail(model: BrowserModel, sound: Sound, unavailable: boolean) {
+function useDetailRequest(model: BrowserModel, sound: Sound, unavailable: boolean) {
   useEffect(() => {
     if (!unavailable) return model.details.request(sound);
   }, [model, sound, unavailable]);
-  return unavailable ? undefined : model.details.get(sound);
 }
 
 const Wave = memo(function Wave({ detail, large = false }: { detail?: Detail; large?: boolean }) {
@@ -40,7 +39,8 @@ function Row({ model, sound, index, id, pitch, inView }: {
   model: BrowserModel; sound: Sound; index: number; id: string; pitch: number; inView: boolean;
 }) {
   const missing = model.folder?.status === "missing";
-  const detail = useDetail(model, sound, missing || !inView);
+  useDetailRequest(model, sound, missing || !inView);
+  const detail = missing || !inView ? undefined : model.details.get(sound);
   const name = soundName(sound.name);
   const [start, end] = useMemo(() => nameParts(name), [name]);
   const selected = model.isSelected(sound);
@@ -48,7 +48,7 @@ function Row({ model, sound, index, id, pitch, inView }: {
 
   return (
     <div className="sb-row" role="option" aria-selected={selected}
-      id={id} aria-posinset={index + 1} aria-setsize={model.hasMore ? -1 : model.count}
+      id={id} aria-posinset={index + 1} aria-setsize={model.resultSize}
       data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
       aria-label={[name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
       title={sound.folder ? sound.folder + " / " + name : name}
@@ -134,7 +134,8 @@ function Results({ model, list, pitch }: {
 function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
   const missing = model.unavailable;
   const name = soundName(sound.name);
-  const detail = useDetail(model, sound, missing);
+  useDetailRequest(model, sound, missing);
+  const detail = model.selectedDetail;
   const unavailable = missing || typeof detail === "string";
   const action = model.playing ? "Stop preview" : "Play preview";
   return (
@@ -148,12 +149,14 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
           <strong dir="auto" title={name}>{name}</strong>
           <span dir="auto" title={sound.folder}>{sound.folder || model.selectedFolder?.name}</span>
         </div>
-        <button type="button" className="sb-icon sb-add" title="Add to rack · Enter"
-          aria-label="Add to rack" disabled={unavailable || model.placing} onClick={() => void model.place()}>
+        <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
+          aria-label="Add to rack" disabled={!model.canPlace} onClick={() => void model.place()}>
           <Glyph name="plus" />
         </button>
       </div>
-      {!unavailable && <div className="sb-detail"><Wave detail={detail} large /><span>{duration(detail)}</span></div>}
+      {!unavailable && <div className="sb-detail">
+        <Wave detail={detail} large />{detail && <span>{duration(detail)}</span>}
+      </div>}
     </section>
   );
 }
@@ -210,12 +213,19 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
   const panel = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const addFolder = useRef<HTMLButtonElement>(null);
+  const hadFolder = useRef(false);
   const open = !narrow || expanded;
   const folder = model.folder;
   const status = folder && problem(folder);
   const showEmpty = folder && !model.count && !model.loading && !model.error && !busy(folder);
   const pitch = density === "compact" ? 34 : 50;
   const panelId = useId();
+
+  useLayoutEffect(() => {
+    if (hadFolder.current && !folder) addFolder.current?.focus();
+    hadFolder.current = !!folder;
+  }, [folder]);
 
   const close = useCallback(() => {
     model.stop();
@@ -324,7 +334,7 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
           <p>Browse your own sounds</p>
-          <button type="button" className="sb-choose" onClick={() => void model.manage("choose")}>
+          <button type="button" className="sb-choose" ref={addFolder} onClick={() => void model.manage("choose")}>
             <Glyph name="folder-plus" />Add folder
           </button>
         </div>}

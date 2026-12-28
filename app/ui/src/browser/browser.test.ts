@@ -281,13 +281,17 @@ test("cloud failures keep the reference and an explicit gone clears it", async (
   f.plays[0].reply.reject("online");
   await Promise.resolve();
   expect(f.model.error).toBeTruthy();
+  await f.model.place();
+  expect(f.placements).toEqual([]);
+  f.model.listen(f.row(1));
   const placed = f.model.place();
   f.place.reject("online");
   await placed;
   expect(f.model.error).toBeTruthy();
-  expect(f.waiting).toEqual([f.row(0)]);
+  expect(f.waiting).toEqual([f.row(0), f.row(1)]);
+  expect(f.model.canPlace).toBe(false);
   f.model.listen(f.row(0));
-  f.plays[1].reply.reject("gone");
+  f.plays[2].reply.reject("gone");
   await Promise.resolve();
   expect(f.waiting.at(-1)).toBeNull();
 });
@@ -325,7 +329,9 @@ test("three reads maximum, newest visible first, shared card and revision-aware 
   f.model.host.describe = sound => { reads.push(sound.id); return gate.promise; };
   const details = f.model.details;
   const leave = f.first.slice(0, 12).map(row => details.request(row));
-  vi.advanceTimersByTime(60);
+  vi.advanceTimersByTime(59);
+  expect(reads).toEqual([]);
+  vi.advanceTimersByTime(1);
   expect(reads).toEqual(["11", "10", "9"]);
   leave.forEach(stop => stop());
   for (let n = 12; n < 39999; n++) details.request(f.row(n))();
@@ -362,7 +368,11 @@ test("preserve RTL runs, intact words at full width and UTF-8 search boundaries"
 test("a missing description can revoke its own waiting sound but not a later pick", async () => {
   vi.useFakeTimers();
   const f = fixture();
-  f.model.host.describe = async () => { throw "gone"; };
+  const gone = new Set(["0", "1"]);
+  f.model.host.describe = async sound => {
+    if (gone.delete(sound.id)) throw "gone";
+    return "unreadable";
+  };
   f.model.listen(f.row(1));
   f.model.details.request(f.row(0));
   await vi.advanceTimersByTimeAsync(60);
@@ -376,6 +386,7 @@ test("the detail cache retires older screens and keeps a mounted card", async ()
   vi.useFakeTimers();
   const f = fixture();
   const details = f.model.details;
+  const read = vi.spyOn(f.model.host, "describe");
   details.request(f.row(0));
   for (let first = 1; first < 200; first += 10) {
     const leave = Array.from({ length: 10 }, (_, n) => details.request(f.row(first + n)));
@@ -385,4 +396,192 @@ test("the detail cache retires older screens and keeps a mounted card", async ()
   expect(details.get(f.row(0))).toBeDefined();
   expect(details.get(f.row(1))).toBeUndefined();
   expect(details.get(f.row(200))).toBeDefined();
+  expect(read.mock.calls.filter(([sound]) => sound.id === "0")).toHaveLength(1);
+});
+
+test("failed descriptions stay retryable without spinning or blocking the next visible row", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const card = f.row(7);
+  const calls: string[] = [];
+  const summary = { seconds: 1, peaks: [0.5] };
+  f.model.host.describe = async sound => {
+    calls.push(sound.id);
+    // A second call succeeds so losing the retry guard fails rather than hanging this test.
+    if (sound.id === card.id && calls.filter(id => id === card.id).length === 1) throw "busy";
+    return summary;
+  };
+  f.model.listen(card);
+  const details = f.model.details;
+  details.request(f.row(2));
+  details.request(card);
+  const leave = details.request(card);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(calls).toEqual(["7", "2"]);
+  expect(details.get(card)).toBeUndefined();
+  expect(f.model.selectedDetail).toBeUndefined();
+  expect(f.model.canPlace).toBe(true);
+  expect(f.model.selected).toEqual(card);
+  details.request(f.row(3));
+  await vi.advanceTimersByTimeAsync(60);
+  expect(calls).toEqual(["7", "2", "3"]);
+  leave();
+  details.request(card);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(calls).toEqual(["7", "2", "3", "7"]);
+  expect(f.model.selectedDetail).toEqual(summary);
+});
+
+test("an unavailable waiting drive cannot cancel a held move in the current folder", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const missing: Folder = { ...f.folder, id: 9, status: "missing" };
+  f.update([f.folder, missing]);
+  f.model.listen({ ...f.row(3), root: 9 });
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  f.model.move(4, true);
+  f.update([{ ...f.folder, status: "scanning" }, missing]);
+  f.model.release();
+  expect(f.plays.map(p => p.sound.id)).toEqual(["4"]);
+});
+
+test("an update while checking another drive keeps the pending page audition", async () => {
+  const f = fixture();
+  const second = { ...f.folder, id: 9 };
+  f.update([f.folder, second]);
+  f.model.listen({ ...f.row(3), root: 9 });
+  const check = deferred<boolean>();
+  f.model.host.contains = () => check.promise;
+  const revised = { ...second, revision: 2 };
+  f.update([f.folder, revised]);
+  f.model.move(5);
+  f.update([f.folder, revised]);
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  expect(f.plays.at(-1)?.sound.id).toBe("5");
+  check.resolve(false);
+  await Promise.resolve();
+  expect(f.model.selected).toEqual(f.row(5));
+});
+
+test.each(["online", "unreadable"] as const)("Enter and Add both refuse %s without calling place", async detail => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.model.host.describe = async () => detail;
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  f.model.move(0);
+  expect(f.model.enterAdds).toBe(true);
+  f.model.details.request(f.row(0));
+  await vi.advanceTimersByTimeAsync(60);
+  expect(f.model.canPlace).toBe(false);
+  expect(f.model.enterAdds).toBe(false);
+  f.model.enter();
+  expect(f.placements).toEqual([]);
+  if (detail === "online") expect(f.model.error).toBeTruthy();
+});
+
+test("the filtered result size is unknown until the final cursor, even for full pages", async () => {
+  const f = fixture();
+  expect(f.model.resultSize).toBe(40000);
+  f.model.filter("hat");
+  f.searches[1].reply.resolve({ hits: f.first, next: 2048 });
+  await Promise.resolve();
+  expect(f.model.resultSize).toBe(-1);
+  f.model.range(120, pageSize);
+  f.searches[2].reply.resolve({ hits: f.first.map((_, n) => f.row(n + 2048)), next: null });
+  await Promise.resolve();
+  expect(f.model.resultSize).toBe(pageSize * 2);
+});
+
+test("search Enter always returns to the first result from a later active row", async () => {
+  const f = fixture();
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  f.model.move(15);
+  f.model.enter(true);
+  expect(f.plays.map(p => p.sound.id)).toEqual(["15", "0"]);
+  expect(f.placements).toHaveLength(0);
+  expect(f.model.enterAdds).toBe(true);
+  f.model.filter("hat");
+  expect(f.model.enterAdds).toBe(false);
+});
+
+test("losing the card's drive stops its ticket even while browsing another folder", () => {
+  const f = fixture();
+  const other = { ...f.folder, id: 9 };
+  f.update([f.folder, other]);
+  f.model.listen(f.row(0));
+  f.model.selectFolder(other.id);
+  f.model.listen(f.model.selected!);
+  expect(f.model.playing).toBe(true);
+  f.update([{ ...f.folder, status: "missing" }, other]);
+  expect(f.stops).toEqual(f.plays.map(p => p.ticket));
+  expect(f.model.playing).toBe(false);
+  expect(f.model.selected).toEqual(f.row(0));
+});
+
+test("a failed membership check leaves the waiting sound intact", async () => {
+  const f = fixture();
+  f.model.listen(f.row(3));
+  f.model.host.contains = async () => { throw "busy"; };
+  f.update([{ ...f.folder, revision: 2 }]);
+  await Promise.resolve();
+  expect(f.model.error).toBeTruthy();
+  expect(f.model.selected).toEqual(f.row(3));
+  expect(f.waiting).toEqual([f.row(3)]);
+  expect(f.model.canPlace).toBe(false);
+});
+
+test("drive gone and back starts a new check and ignores the earlier answer", async () => {
+  const f = fixture();
+  const first = deferred<boolean>();
+  const second = deferred<boolean>();
+  const contains = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  f.model.host.contains = contains;
+  f.model.listen(f.row(7));
+  const revised = { ...f.folder, revision: 2 };
+  f.update([revised]);
+  f.update([revised]);
+  expect(contains).toHaveBeenCalledTimes(1);
+  f.update([{ ...revised, status: "missing" }]);
+  f.update([revised]);
+  expect(contains).toHaveBeenCalledTimes(2);
+  first.resolve(false);
+  await Promise.resolve();
+  expect(f.model.selected).toEqual(f.row(7));
+  second.resolve(true);
+  await Promise.resolve();
+  expect(f.waiting.at(-1)).toEqual({ ...f.row(7), revision: 2 });
+  expect(f.model.canPlace).toBe(true);
+});
+
+test("Escape sees the held-key delay as an audition and preserves the waiting sound", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.searches[0].reply.resolve({ hits: f.first, next: 128 });
+  await Promise.resolve();
+  f.model.move(3);
+  f.model.move(4, true);
+  expect(f.model.playing).toBe(false);
+  expect(f.model.auditionPending).toBe(true);
+  f.model.stop();
+  vi.advanceTimersByTime(120);
+  expect(f.model.auditionPending).toBe(false);
+  expect(f.waiting).toEqual([f.row(3)]);
+});
+
+test("holding an arrow at the end neither stops nor replays the last sound", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.model.filter("one");
+  f.searches[1].reply.resolve({ hits: [f.row(50)], next: null });
+  await Promise.resolve();
+  f.model.move(0);
+  f.model.move(0, true);
+  vi.advanceTimersByTime(120);
+  f.model.release();
+  expect(f.stops).toEqual([]);
+  expect(f.plays).toHaveLength(1);
 });

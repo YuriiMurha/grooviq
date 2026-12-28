@@ -53,6 +53,7 @@ export interface BrowserHost {
 }
 
 export const pageSize = 128;
+const cloudNotice = "Only in the cloud. Download it first.";
 
 export function visibleRange(count: number, top: number, height: number, pitch: number) {
   const first = Math.max(0, Math.floor(top / pitch) - 1);
@@ -136,6 +137,7 @@ export class BrowserModel {
   private failedPage?: number;
   private repeatTimer?: ReturnType<typeof setTimeout>;
   private checking?: Sound;
+  private online?: Sound;
   readonly details: Details;
 
   get error() {
@@ -145,6 +147,21 @@ export class BrowserModel {
   get selectedFolder() { return this.folders.find(f => f.id === this.selected?.root); }
   get unavailable() {
     return this.selectedFolder?.status === "missing" || this.selectedFolder?.revision !== this.selected?.revision;
+  }
+
+  get selectedDetail() {
+    if (!this.selected || this.unavailable) return undefined;
+    return this.online === this.selected ? "online" : this.details.get(this.selected);
+  }
+
+  get canPlace() {
+    return !!this.selected && !this.placing && !this.unavailable && typeof this.selectedDetail !== "string";
+  }
+
+  get enterAdds() {
+    if (this.active < 0) return false;
+    const row = this.row(this.active);
+    return !!row && this.isSelected(row) && this.canPlace;
   }
 
   isSelected(sound: SoundRef) {
@@ -191,7 +208,7 @@ export class BrowserModel {
       const source = this.selectedFolder;
       if (this.selected && !source) this.clearSelection();
       if (this.selected && source && this.unavailable) {
-        this.stop();
+        if (this.playing) this.stop();
         if (source.status === "missing") this.checking = undefined;
         else this.refreshSelection(this.selected, source.revision);
       }
@@ -236,6 +253,7 @@ export class BrowserModel {
 
   get filtered() { return this.category !== "All" || !!this.text.trim(); }
   get hasMore() { return this.filtered && this.count > 0 && this.count % pageSize === 0 && this.cursors.has(this.count / pageSize); }
+  get resultSize() { return this.hasMore ? -1 : this.count; }
   get auditionPending() { return this.playing || this.pendingPlay >= 0 || this.repeatTimer !== undefined; }
   get loading() { return this.pending.size > 0; }
 
@@ -314,7 +332,7 @@ export class BrowserModel {
   }
 
   move(index: number, repeat = false) {
-    if (index < 0 || index >= this.count || index === this.active && !repeat) return;
+    if (index < 0 || index >= this.count || index === this.active) return;
     this.stop();
     this.active = index;
     if (repeat) {
@@ -365,6 +383,7 @@ export class BrowserModel {
     if (stop) return;
     this.message = "";
     this.pick++;
+    this.online = undefined;
     this.checking = undefined;
     this.selected = sound;
     this.host.waiting(sound);
@@ -385,7 +404,8 @@ export class BrowserModel {
     if (ticket !== this.ticket) return;
     this.playing = false;
     if (message === "gone") return this.clearSelection();
-    this.message = message === "online" ? "Only in the cloud. Download it first." :
+    if (message === "online") this.online = this.selected;
+    this.message = message === "online" ? cloudNotice :
       message ? "Can’t play this sound. Try another file." : "";
     this.changed();
   }
@@ -405,6 +425,7 @@ export class BrowserModel {
     this.stop();
     if (this.selected) this.host.waiting(null);
     this.checking = undefined;
+    this.online = undefined;
     this.selected = undefined;
     this.message = "";
     this.changed();
@@ -412,7 +433,13 @@ export class BrowserModel {
 
   async place() {
     const sound = this.selected;
-    if (!sound || this.placing || this.unavailable) return;
+    if (!sound || !this.canPlace) {
+      if (this.selectedDetail === "online") {
+        this.message = cloudNotice;
+        this.changed();
+      }
+      return;
+    }
     this.stop();
     const pick = this.pick;
     this.placing = true;
@@ -426,7 +453,8 @@ export class BrowserModel {
     } catch (reason) {
       if (this.connected && this.pick === pick && this.selected) {
         if (reason === "gone") return this.clearSelection();
-        this.message = reason === "online" ? "Only in the cloud. Download it first." : "Couldn’t add this sound. Try again.";
+        if (reason === "online") this.online = sound;
+        this.message = reason === "online" ? cloudNotice : "Couldn’t add this sound. Try again.";
       }
     } finally {
       this.placing = false;

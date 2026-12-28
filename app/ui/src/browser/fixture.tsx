@@ -38,6 +38,12 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
     else folders.push(long);
   }
   let update: (folders: Folder[]) => void = () => {};
+  const scans = new Map<number, number>();
+  function stopScan(id: number) {
+    window.clearTimeout(scans.get(id));
+    scans.delete(id);
+  }
+
   let sequence = 4;
   let picked: Sound | null = null;
   let playing: { ticket: number; end: () => void } | undefined;
@@ -51,7 +57,10 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
     watch(next) {
       update = next;
       next(folders);
-      return () => { update = () => {}; };
+      return () => {
+        update = () => {};
+        for (const id of scans.keys()) stopScan(id);
+      };
     },
     async choose() {
       const id = ++sequence;
@@ -59,11 +68,24 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
       update(folders);
     },
     async remove(id) {
+      stopScan(id);
       folders = folders.filter(f => f.id !== id);
       update(folders);
     },
-    async refresh(id) { change(id, { status: "scanning", scanned: 274 }); },
-    async cancel(id) { change(id, { status: "cancelled" }); },
+    async refresh(id) {
+      const folder = folders.find(f => f.id === id);
+      if (!folder) return;
+      stopScan(id);
+      change(id, { status: "scanning", scanned: 274 });
+      scans.set(id, window.setTimeout(() => {
+        scans.delete(id);
+        change(id, { status: "ready", scanned: undefined, revision: folder.revision + 1 });
+      }, 800));
+    },
+    async cancel(id) {
+      stopScan(id);
+      change(id, { status: "cancelled" });
+    },
     async search({ root, revision, text, category, start }) {
       const words = text.toLowerCase().trim().split(/\s+/);
       const hits: Sound[] = [];

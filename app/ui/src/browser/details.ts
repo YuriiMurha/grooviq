@@ -10,6 +10,8 @@ export class Details {
   private cache = new Map<string, Detail>();
   private running = new Set<string>();
   private visible = new Set<SoundRef>();
+  // A failed read belongs to these subscriptions, never to the sound itself.
+  private failed = new WeakSet<SoundRef>();
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private host: BrowserHost, private changed: (gone?: SoundRef) => void) {}
@@ -39,26 +41,32 @@ export class Details {
     for (const ref of [...this.visible].reverse().slice(0, 128)) {
       if (this.running.size >= 3) break;
       const id = key(ref);
-      if (this.running.has(id) || this.cache.has(id)) continue;
+      if (this.running.has(id) || this.cache.has(id) || this.failed.has(ref)) continue;
       this.running.add(id);
       void this.host.describe(ref).then(
         detail => this.finish(id, detail),
-        reason => this.finish(id, "unreadable", reason === "gone" ? ref : undefined),
+        reason => this.finish(id, undefined, reason === "gone" ? ref : undefined),
       );
     }
   }
 
-  private finish(id: string, detail: Detail, gone?: SoundRef) {
+  private finish(id: string, detail?: Detail, gone?: SoundRef) {
     this.running.delete(id);
     const needed = new Set(Array.from(this.visible, key).reverse().slice(0, 128));
-    if (needed.has(id)) {
+    if (detail === undefined) {
+      // Mark both row and card before pumping. A new mount can retry.
+      for (const ref of this.visible) {
+        if (key(ref) === id) this.failed.add(ref);
+      }
+      if (gone && needed.has(id)) this.changed(gone);
+    } else if (needed.has(id)) {
       this.cache.set(id, detail);
       if (this.cache.size > 128) {
         for (const old of this.cache.keys()) {
           if (!needed.has(old)) { this.cache.delete(old); break; }
         }
       }
-      this.changed(gone);
+      this.changed();
     }
     this.pump();
   }

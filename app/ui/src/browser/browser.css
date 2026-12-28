@@ -207,7 +207,9 @@
 .sb-controls .sb-add:not(.menu-item) { background: var(--raised); color: var(--text); }
 .sb-controls .sb-add:not(.menu-item):hover { box-shadow: inset 0 0 0 1px var(--sb-signal); }
 .sb-detail { margin-top: 9px; gap: 10px; }
-.sb-detail .sb-wave { width: 0; flex: 1; height: 34px; color: var(--sb-signal); }
+.sb-detail :is(.sb-wave, .sb-unavailable) { width: 0; flex: 1; height: 34px; }
+.sb-detail .sb-wave { color: var(--sb-signal); }
+.sb-detail .sb-unavailable { display: grid; place-items: center; }
 .sb-detail span { color: var(--muted); }
 .sb-empty, .sb-nothing { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 11px; flex: 1; }
 .sb-empty > svg { height: 32px; width: 32px; color: var(--faint); }
@@ -220,7 +222,7 @@
   .sb-folders { margin-block: 3px; }
   .sb-preview { margin: 6px; padding: 8px; }
   .sb-detail { margin-top: 5px; }
-  .sb-detail .sb-wave { height: 24px; }
+  .sb-detail :is(.sb-wave, .sb-unavailable) { height: 24px; }
   .sb-count { padding-block: 6px; }
 }
 

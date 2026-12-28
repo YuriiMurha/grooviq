@@ -20,6 +20,20 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await page.getByRole("button", { name: "Add folder" }).press("Enter");
     const list = page.getByRole("listbox", { name: "Sounds" });
     await expect(list.getByRole("option").first()).toBeVisible();
+    const refresh = page.getByRole("button", { name: "Refresh folder" });
+    await refresh.click();
+    await list.press("End");
+    await expect(card).toContainText("Clap 00672");
+    await expect(page.getByRole("button", { name: "Cancel scan" })).toBeVisible();
+    await expect(list).toBeFocused();
+    await expect(refresh).toBeVisible();
+    await expect(list.getByRole("option", { name: /Kick Air/ })).toBeVisible();
+    await expect(list).toBeFocused();
+    await expect(card).toContainText("Clap 00672");
+    await expect(page.getByRole("button", { name: "Add to rack" })).toBeEnabled();
+    await page.getByRole("button", { name: "New pack 1" }).press("Enter");
+    await page.getByRole("menuitem", { name: "Remove from library" }).click();
+    await expect(page.getByRole("button", { name: "Add folder" })).toBeFocused();
 
     await page.goto("/src/browser/fixture.html?names=short&density=" + (width === 900 ? "roomy" : "compact"));
     if (width === 900) await rail.press("Enter");
