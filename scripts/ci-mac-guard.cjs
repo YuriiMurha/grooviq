@@ -267,7 +267,7 @@ function selectRuns(runs, trigger) {
   const trees = new Set(Array.from(selected, r => r.head_commit.tree_id));
   // A subsequent batch can finish while the landed main job waits for a runner.
   for (const run of runs) {
-    if (source(run) === "main" && run.status === "in_progress") trees.add(run.head_commit.tree_id);
+    if (source(run) === "main" && run.status !== "completed") trees.add(run.head_commit.tree_id);
   }
   for (const run of runs) if (trees.has(run.head_commit.tree_id) && run.status === "completed") selected.add(run);
   return [...selected];

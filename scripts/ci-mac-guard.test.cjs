@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
+const { githubReads, readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
 
@@ -629,16 +629,61 @@ function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
   }));
 }
 
-test("a later unrelated batch does not displace proof for an active main tree", async () => {
+test("the archive redirect shares the 120-request limit even with concurrent reads", async t => {
+  let requests = 0, downloads = 0;
+  const archive = "https://fixture.invalid/archive";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url) === archive) {
+      downloads++;
+      assert.equal(options.headers, undefined);
+      return new Response("zip");
+    }
+    requests++;
+    return url.endsWith("/artifacts/70/zip") ? Response.redirect(archive, 302) : Response.json({});
+  });
+  const api = githubReads("fixture-token");
+  const results = await Promise.allSettled([
+    ...Array.from({ length: 119 }, () => api.get("actions/runs/12")),
+    api.download(70), api.get("actions/runs/13"),
+  ]);
+  assert.equal(requests, 120);
+  assert.equal(downloads, 1);
+  assert.equal(api.metrics().guardReads, 120);
+  assert.equal(results.filter(r => r.status === "rejected").length, 1);
+  assert.equal(results.at(-1).status, "rejected");
+});
+
+test("a later unrelated batch does not displace proof for an unfinished main tree", async () => {
   const f = fixture();
   const newer = { ...f.run, id: 81, head_sha: base, head_commit: { id: base, tree_id: base },
-    created_at: at("12:01:00"), updated_at: at("12:22:02") };
+    created_at: at("12:01:00"), updated_at: at("12:22:02"), conclusion: "failure" };
   Object.assign(f.mainRun, { created_at: at("12:22:01"), updated_at: at("12:22:01") });
   f.context.upstream = newer;
   f.routes[ci] = list([f.mainRun, newer, f.run]);
   f.routes["actions/runs/81/attempts/2/jobs?per_page=30"] = { total_count: 0, jobs: [] };
+  for (const status of ["pending", "queued", "waiting", "requested", "in_progress"]) {
+    f.mainRun.status = status;
+    const audit = await f.produce();
+    assert.deepEqual(audit.records.map(r => r.id), [81, f.run.id], status);
+    f.publish(audit);
+    f.routes[ci] = list([f.mainRun, newer, f.run]);
+    if (status !== "in_progress") assert.equal(await f.approve(), false, status);
+    f.mainRun.status = "in_progress";
+    assert.equal(await f.approve(), true, status);
+  }
+});
+
+test("a scheduled audit recovers a missed rerun by update time, not creation time", async () => {
+  const f = fixture();
+  f.guard.event = f.context.event = "schedule";
+  delete f.context.upstream;
+  const newer = { ...f.run, id: 81, run_attempt: 1, head_sha: base, head_commit: { id: base, tree_id: base },
+    created_at: at("12:01:00"), updated_at: at("12:21:00") };
+  f.routes[ci] = list([newer, f.run]);
+  f.routes["actions/runs/81/attempts/1/jobs?per_page=30"] = { total_count: 1,
+    jobs: [{ ...f.job, id: 82, run_id: 81, run_attempt: 1, head_sha: base }] };
   const audit = await f.produce();
-  assert.deepEqual(audit.records.map(r => r.id), [81, f.run.id]);
+  assert.deepEqual(audit.records.map(r => [r.id, r.attempt, r.result]), [[f.run.id, 2, "full"]]);
   f.publish(audit);
   f.routes[ci] = list([f.mainRun, newer, f.run]);
   assert.equal(await f.approve(), true);
