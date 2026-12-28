@@ -45,6 +45,9 @@ export function channelPreviewOff(channel: number, press: number): Promise<null>
 export function channelPreviewOff(channel: number, press: number): Promise<number | null> {
   return invokeCommand("channel_preview", { channel, on: false, press });
 }
+/** Engine-only preview. Null restores the tempo stored by this project. */
+export const tempoLive = (generation: number, bpm: number | null) =>
+  invokeCommand("tempo_live", { generation, bpm });
 export const transportPlay = () => invokeCommand("transport_play");
 export const transportStop = () => invokeCommand("transport_stop");
 export const projectNew = () => invokeCommand("project_new");

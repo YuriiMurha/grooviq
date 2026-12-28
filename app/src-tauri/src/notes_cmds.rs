@@ -115,6 +115,18 @@ pub async fn channel_note(
         .map_err(text)
 }
 
+/// Preview a tempo without editing the project. Null cancels the gesture.
+#[tauri::command]
+pub async fn tempo_live(
+    audio: State<'_, Audio>,
+    generation: u64,
+    bpm: Option<f32>,
+) -> Result<(), String> {
+    lock(&audio.session)
+        .tempo_live(generation, bpm)
+        .map_err(text)
+}
+
 /// Sets an instrument parameter in the engine only, while a control moves.
 #[tauri::command]
 pub async fn channel_param_live(

@@ -39,6 +39,8 @@ test("tempo previews are transient and each completed gesture has one inverse", 
   await app.mouse.wheel(0, -80);
   await app.mouse.wheel(0, -80);
   await expect.poll(stored).toBe(114);
+  // WebKit can leave the text field focused after a wheel gesture. Undo there edits text.
+  await field.blur();
   for (const bpm of [110, 120]) {
     await app.keyboard.press("ControlOrMeta+z");
     await expect.poll(stored).toBe(bpm);
@@ -109,3 +111,47 @@ for (const target of ["volume", "filter", "marker"] as const) {
     await expect.poll(read).toBe(start);
   });
 }
+
+test("renaming an inactive pattern refreshes its row through Undo and Redo and leaves the roll alone", async ({ app, mock }) => {
+  const rail = app.getByRole("complementary", { name: "Patterns" });
+  const row = (name: string) => rail.getByRole("button", { name, exact: true });
+  await row("New").click();
+  await row("New pattern").click();
+  await row("Rename").click();
+  await rail.getByRole("textbox", { name: "Pattern name" }).fill("Bridge");
+  await row("Save name").click();
+  await expect(row("Bridge")).toHaveAttribute("aria-current", "true");
+  await row("Pattern 1").click();
+  await expect(row("Pattern 1")).toHaveAttribute("aria-current", "true");
+  await app.keyboard.press("F7");
+  await expect(app.getByLabel("Piano roll notes")).toBeVisible();
+  const active = await mock.view();
+  const reads = (await mock.calls("pattern_notes")).length;
+  for (const [shortcut, expected] of [["ControlOrMeta+z", "New pattern"], ["ControlOrMeta+Shift+z", "Bridge"]] as const) {
+    await app.keyboard.press(shortcut);
+    await expect(row(expected)).toBeVisible();
+    await expect(row("Pattern 1")).toHaveAttribute("aria-current", "true");
+    expect((await mock.view()).notesRevision).toBe(active.notesRevision);
+    expect(await mock.calls("pattern_notes")).toHaveLength(reads);
+  }
+});
+
+test("Undo of the selected new pattern waits for recording to stop and retries its token", async ({ app, mock }) => {
+  const rail = app.getByRole("complementary", { name: "Patterns" });
+  await rail.getByRole("button", { name: "New", exact: true }).click();
+  const added = rail.getByRole("button", { name: "New pattern", exact: true });
+  await added.click();
+  await expect(added).toHaveAttribute("aria-current", "true");
+  await app.getByRole("button", { name: "Record", exact: true }).click();
+  await expect.poll(async () => (await mock.view()).recording).toBe(true);
+  const token = await app.evaluate(async () => {
+    const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke(name: string, args: object): Promise<{ token: string }> } }).__TAURI_INTERNALS__;
+    return (await ipc.invoke("history_head", { undo: true })).token;
+  });
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(added).toHaveCount(0);
+  expect((await mock.view()).recording).toBe(false);
+  expect((await mock.calls("step_history_head")).map(call => call.args.token)).toEqual([token]);
+  await app.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(added).toBeVisible();
+});

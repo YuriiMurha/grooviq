@@ -2899,11 +2899,13 @@
       ],
       "reply": {
         "ok": {
+          "channel": 1,
           "effect": {
             "kind": "notes",
             "pattern": 0
           },
           "generation": 0,
+          "pattern": 0,
           "revision": 8,
           "status": "applied"
         }
@@ -3065,11 +3067,13 @@
       ],
       "reply": {
         "ok": {
+          "channel": 1,
           "effect": {
             "kind": "notes",
             "pattern": 0
           },
           "generation": 0,
+          "pattern": 0,
           "revision": 9,
           "status": "applied"
         }

@@ -292,6 +292,7 @@ fn signature(
                 | "project_cmds::channel_set_sample"
                 | "notes_cmds::channel_add_synth"
                 | "notes_cmds::synth_meter"
+                | "notes_cmds::tempo_live"
                 | "patterns_cmds::pattern_edit",
             ) => (
                 "number".into(),
@@ -480,6 +481,9 @@ fn ts_type(
             "Array<{}>",
             render_type(value, imports, declarations)?
         )),
+        ("grooviq_project::session::HistoryHead", []) => {
+            Ok(declarations.reference::<grooviq_project::session::HistoryHead>())
+        }
         ("grooviq_project::session::Edit", []) => {
             Ok(declarations.reference::<grooviq_project::session::Edit>())
         }

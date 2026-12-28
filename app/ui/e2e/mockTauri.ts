@@ -7,7 +7,7 @@
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import type {
   ArrangementEdit, ArrangementReply, AudioAsset, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
-  Edit, ExportFormat, ExportRequest, HistoryEffect, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
+  Edit, ExportFormat, ExportRequest, HistoryEffect, HistoryHead, HistoryValue, InstrumentParam, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
   PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
 } from "../src/api/generated/contract";
@@ -97,6 +97,7 @@ interface NoteChange {
   stepsBefore: number;
   stepsAfter: number;
   take?: number | null;
+  recorded?: boolean;
   order?: number;
 }
 
@@ -278,6 +279,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     livePaused: false,
     /** `channel_param_live` calls, last value per "channel:param". */
     liveParams: new Map<string, number>(),
+    liveTempo: null as number | null,
     dialogCalls: [] as { kind: string; options: unknown }[],
     /** Note changes for undo and redo (undo.rs): the notes and length before and after each. */
     history: { undo: [] as NoteChange[], redo: [] as NoteChange[], notes: 0 },
@@ -298,9 +300,17 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     before: [number | undefined, number | undefined]; after: [number | undefined, number | undefined] };
   let trimUndo: TrimChange[] = [];
   let trimRedo: TrimChange[] = [];
-  type Signature = Project["timeSignature"];
-  type SignatureChange = { order: number; before: Signature; after: Signature };
-  let signatureUndo: SignatureChange[] = [], signatureRedo: SignatureChange[] = [];
+  type ProjectChange = {
+    order: number;
+    channel?: number;
+    pattern?: number;
+    label: string;
+    effect?: HistoryEffect;
+    value?: (undo: boolean) => HistoryValue;
+    removes?: (undo: boolean) => number | undefined;
+    apply: (undo: boolean) => void;
+  };
+  let editUndo: ProjectChange[] = [], editRedo: ProjectChange[] = [];
   type Arrangement = NonNullable<Project["arrangement"]>;
   // Copy clip metadata for edits and history while retaining immutable point data.
   // Save/Open carries explicit source IDs across the JSON round trip.
@@ -492,8 +502,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       recording: s.recording,
       canUndo: localNoteChange(s.history, true) !== undefined,
       canRedo: localNoteChange(s.history, false) !== undefined,
-      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || arrangementUndo.length > 0 || signatureUndo.length > 0,
-      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || arrangementRedo.length > 0 || signatureRedo.length > 0,
+      projectCanUndo: noteHistories().some((history) => history.undo.length > 0) || trimUndo.length > 0 || arrangementUndo.length > 0 || editUndo.length > 0,
+      projectCanRedo: noteHistories().some((history) => history.redo.length > 0) || trimRedo.length > 0 || arrangementRedo.length > 0 || editRedo.length > 0,
       generation: s.generation,
       patternRevision: patternsRevision,
     };
@@ -588,15 +598,15 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const pruneWorkspaceHistory = () => {
     const histories = noteHistories();
     while (histories.reduce((count, history) => count + history.undo.length + history.redo.length, 0)
-      + trimUndo.length + trimRedo.length + arrangementUndo.length + arrangementRedo.length + signatureUndo.length + signatureRedo.length > MAX_UNDO) {
+      + trimUndo.length + trimRedo.length + arrangementUndo.length + arrangementRedo.length + editUndo.length + editRedo.length > MAX_UNDO) {
       const note = histories.flatMap((history) => [...history.undo,...history.redo].map((step) => ({ history, step })))
         .sort((a,b) => (a.step.order ?? 0)-(b.step.order ?? 0))[0];
       const trim = [...trimUndo,...trimRedo].sort((a,b) => a.order-b.order)[0];
       const clip = [...arrangementUndo,...arrangementRedo].sort((a,b) => a.order-b.order)[0];
-      const signature = [...signatureUndo, ...signatureRedo].sort((a, b) => a.order - b.order)[0];
-      if (signature && signature.order < Math.min(note?.step.order ?? Infinity, trim?.order ?? Infinity, clip?.order ?? Infinity)) {
-        signatureUndo = signatureUndo.filter(entry => entry !== signature);
-        signatureRedo = signatureRedo.filter(entry => entry !== signature);
+      const edit = [...editUndo, ...editRedo].sort((a, b) => a.order - b.order)[0];
+      if (edit && edit.order < Math.min(note?.step.order ?? Infinity, trim?.order ?? Infinity, clip?.order ?? Infinity)) {
+        editUndo = editUndo.filter(entry => entry !== edit);
+        editRedo = editRedo.filter(entry => entry !== edit);
       } else if (clip && (!note || clip.order < (note.step.order ?? 0)) && (!trim || clip.order < trim.order)) {
         arrangementUndo = arrangementUndo.filter(entry => entry !== clip); arrangementRedo = arrangementRedo.filter(entry => entry !== clip);
       } else if (trim && (!note || trim.order < (note.step.order ?? 0))) {
@@ -615,17 +625,18 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     for (const h of noteHistories()) if (h !== s.history) clearRedo(h);
     arrangementRedo = [];
     trimRedo = [];
-    signatureRedo = [];
+    editRedo = [];
   };
   const clearWorkspaceRedo = () => {
     for (const h of noteHistories()) clearRedo(h);
     trimRedo = [];
     arrangementRedo = [];
-    signatureRedo = [];
+    editRedo = [];
   };
   const addHistory = (c: NoteChange, take: number | null) => {
     clearWorkspaceRedo();
     c.take = take;
+    c.recorded = take !== null;
     c.order = historyOrder++;
     s.history.notes += sizeOf(c);
     s.history.undo.push(c);
@@ -743,8 +754,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     state.edit = ++trimEpoch;
     if (sample) state.sample = trimEpoch;
     trimIdentities.set(channel,state);
-    trimUndo = trimUndo.filter((entry) => entry.channel !== channel);
-    trimRedo = trimRedo.filter((entry) => entry.channel !== channel);
+    // The local capability expires, but the ordered inverse can still be reached.
   };
   const trimView = (channel: number): TrimView => {
     const c = s.project.channels[channelIndex(channel)];
@@ -768,7 +778,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     }
   };
   const moveTrimHistory = (entry: TrimChange, undo: boolean) => {
-    if (trimView(entry.channel).stamp !== entry.stamp) throw "Sample or trim changed; reload trim";
     putTrimPair(entry.channel, undo ? entry.before : entry.after);
     // History movement must not call invalidateTrim: that removes the entry being moved.
     advanceTrimIdentity(entry.channel); entry.stamp = trimView(entry.channel).stamp;
@@ -791,7 +800,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const candidate = clone(s.project); candidate.channels[channelIndex(channel)].sampler = { ...c.sampler, start: 0, end: 1 };
         workspaceAdmit(candidate, false);
         clearWorkspaceRedo();
-        trimUndo = trimUndo.filter((entry) => entry.channel !== channel);
         putTrimPair(channel, [0,1]); advanceTrimIdentity(channel);
         trimUndo.push({ channel, order: historyOrder++, stamp: trimView(channel).stamp, before: original, after: [0,1] });
         trimHistory(); pruneWorkspaceHistory(); changed();
@@ -809,6 +817,48 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     return reply;
   };
 
+  // Only saved changes go on these stacks. A preview never consumes an order.
+  const remember = (entry: Omit<ProjectChange, "order">) => {
+    clearWorkspaceRedo();
+    editUndo.push({ ...entry, order: historyOrder++ });
+    pruneWorkspaceHistory();
+  };
+  const restoreTempo = (bpm: number) => {
+    reanchor();
+    s.liveTempo = null;
+    s.project.bpm = bpm;
+  };
+  const paramEdit = (channel: number, inputs: InstrumentParam[], strict: boolean) => {
+    if (!inputs.length || inputs.length > 8 || new Set(inputs.map(v => v.param)).size !== inputs.length) {
+      throw "Expected one to eight distinct parameters";
+    }
+    const c = s.project.channels[channelIndex(channel)];
+    const instrument = c.kind === "synth" ? "synth" : "sampler";
+    const store = instrument === "synth" ? c.synth : c.sampler;
+    const changes = inputs.map(({ param, value }) => {
+      const checked = instrumentParam(c, param, value);
+      if (strict && checked.value !== value) throw "Parameter outside range";
+      return { param, before: store?.[param], after: checked.value, fallback: checked.spec[3] };
+    }).filter(({ before, after }) => before !== after);
+    if (!changes.length) return false;
+    const apply = (undo: boolean) => {
+      const target = s.project.channels[channelIndex(channel)];
+      const bank = instrument === "synth" ? (target.synth ??= {}) : target.sampler;
+      for (const { param, before, after } of changes) {
+        const value = undo ? before : after;
+        if (value === undefined) delete bank[param]; else bank[param] = value;
+      }
+      if (instrument === "sampler" && changes.some(v => v.param === "start" || v.param === "end")) invalidateTrim(channel);
+    };
+    apply(false);
+    remember({
+      channel, label: changes[0].param.replaceAll("_", " ") + " of " + c.name, apply,
+      value: undo => ({ kind: "instrument", instrument, values: changes.map(({ param, before, after, fallback }) =>
+        ({ param, value: undo ? before ?? fallback : after })) }),
+    });
+    return true;
+  };
+
   const applyEdit = (e: Edit): boolean => {
     const p = s.project;
     switch (e.kind) {
@@ -818,28 +868,32 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         historyOrder++;
         return true;
       }
-      case "setInstrumentParam": {
-        const c = p.channels[channelIndex(e.channel)];
-        const { spec, value } = instrumentParam(c, e.param, e.value);
-        const store = c.kind === "synth" ? (c.synth ??= {}) : c.sampler;
-        if (store[spec[0]] === value) return false;
-        store[spec[0]] = value;
-        if (c.kind !== "synth" && (spec[0] === "start" || spec[0] === "end")) invalidateTrim(c.id);
-        return true;
-      }
+      case "setInstrumentParam":
+        return paramEdit(e.channel, [{ param: e.param, value: e.value }], false);
+      case "setInstrumentParams":
+        return paramEdit(e.channel, e.values, true);
       case "loadSynthPreset": {
         const c = p.channels[channelIndex(e.channel)];
         if (c.kind !== "synth") throw `${c.name} is not a synth channel.`;
         if (!PRESETS.includes(String(e.preset))) throw `There is no synth preset called "${String(e.preset)}".`;
-        c.synth = presetValues(String(e.preset));
-        c.preset = String(e.preset);
+        const before = { synth: c.synth, preset: c.preset };
+        const after = { synth: presetValues(e.preset), preset: e.preset };
+        if (JSON.stringify(before) === JSON.stringify(after)) return false;
+        const apply = (undo: boolean) => Object.assign(s.project.channels[channelIndex(e.channel)], clone(undo ? before : after));
+        apply(false);
+        remember({ label: "Preset of " + c.name, channel: e.channel, apply,
+          value: undo => ({ kind: "preset", name: (undo ? before : after).preset ?? null }) });
         return true;
       }
       case "setChoke": {
         const c = p.channels[channelIndex(e.channel)];
         const group = clamp(Math.trunc(Number(e.group)), 0, MAX_CHOKE);
         if ((c.choke ?? 0) === group) return false;
+        const old = c.choke ?? 0;
         c.choke = group;
+        remember({ label: "Choke group of " + c.name, channel: e.channel,
+          apply: undo => { s.project.channels[channelIndex(e.channel)].choke = undo ? old : group; },
+          value: undo => ({ kind: "choke", group: undo ? old : group }) });
         return true;
       }
       case "setProjectKey": {
@@ -848,7 +902,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           throw `${String(k.scale)} on ${String(k.root)} is not a key Grooviq knows.`;
         }
         if (JSON.stringify(p.key ?? null) === JSON.stringify(k)) return false;
+        const old = p.key ?? null;
         p.key = k ? { root: k.root, scale: k.scale } : null;
+        remember({ label: "Project key", apply: undo => { s.project.key = undo ? old : k; },
+          value: undo => ({ kind: "key", key: undo ? old : k }) });
         return true;
       }
       case "setChannelMix": {
@@ -858,19 +915,19 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const mute = Boolean(e.mute);
         const solo = Boolean(e.solo);
         if (c.volume === volume && c.pan === pan && c.mute === mute && c.solo === solo) return false;
-        Object.assign(c, { volume, pan, mute, solo });
+        const before = { volume: c.volume, pan: c.pan, mute: c.mute, solo: c.solo };
+        const after = { volume, pan, mute, solo };
+        const control = volume !== c.volume ? "Volume of " : pan !== c.pan ? "Pan of "
+          : mute !== c.mute ? (mute ? "Mute " : "Unmute ") : (solo ? "Solo " : "Unsolo ");
+        Object.assign(c, after);
+        remember({ label: control + c.name, channel: e.channel,
+          apply: undo => Object.assign(s.project.channels[channelIndex(e.channel)], undo ? before : after),
+          value: undo => ({ kind: "mix", ...(undo ? before : after) }) });
         return true;
       }
-      case "setSamplerParam": {
-        const c = p.channels[channelIndex(e.channel)];
-        const spec = PARAMS.find(([id]) => id === e.param);
-        if (!spec) throw `The sampler has no setting called "${String(e.param)}".`;
-        const value = clamp(finite(e.value, "sampler value"), spec[1], spec[2]);
-        if (c.sampler[spec[0]] === value) return false;
-        c.sampler[spec[0]] = value;
-        if (spec[0] === "start" || spec[0] === "end") invalidateTrim(c.id);
-        return true;
-      }
+      case "setSamplerParam":
+        if (p.channels[channelIndex(e.channel)].kind === "synth") throw "Not a sampler channel";
+        return paramEdit(e.channel, [{ param: e.param, value: e.value }], false);
       case "toggleStep": {
         const tick = stepTick(e.channel, e.step);
         return editPattern((pat) => {
@@ -910,15 +967,30 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }
       case "setSwing": {
         const swing = clamp(finite(e.swing, "swing"), 0, 1);
-        return editPattern((pat) => {
-          pat.swing = swing;
-        });
+        const pattern = p.pattern.id;
+        const old = p.pattern.swing;
+        if (old === swing) return false;
+        const apply = (undo: boolean) => {
+          const entry = patternBank.get(pattern)!;
+          entry.pattern.swing = undo ? old : swing;
+          if (s.project.pattern.id === pattern) {
+            s.project.pattern.swing = entry.pattern.swing;
+            notesChanged(); entry.revision = s.notesRevision;
+          } else entry.revision++;
+        };
+        saveActivePattern();
+        apply(false);
+        remember({ pattern, label: "Swing", effect: { kind: "notes", pattern }, apply,
+          value: undo => ({ kind: "swing", swing: undo ? old : swing }) });
+        return true;
       }
       case "setTempo": {
         const bpm = clamp(finite(e.bpm, "tempo"), bpmMin, bpmMax);
-        if (p.bpm === bpm) return false;
-        reanchor();
-        p.bpm = bpm;
+        const old = p.bpm;
+        restoreTempo(bpm);
+        if (old === bpm) return false;
+        remember({ label: "Tempo " + bpm, apply: undo => restoreTempo(undo ? old : bpm),
+          value: undo => ({ kind: "tempo", bpm: undo ? old : bpm }) });
         return true;
       }
       case "setTimeSignature": {
@@ -930,10 +1002,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (p.timeSignature.beats === beats && p.timeSignature.unit === unit) return false;
         const timeSignature = { beats, unit };
         workspaceAdmit({ ...p, timeSignature });
-        clearWorkspaceRedo();
-        signatureUndo.push({ order: historyOrder++, before: p.timeSignature, after: timeSignature });
+        const old = p.timeSignature;
         p.timeSignature = timeSignature;
-        pruneWorkspaceHistory();
+        remember({ label: "Time signature " + beats + "/" + unit, apply: undo => {
+          const next = undo ? old : timeSignature;
+          workspaceAdmit({ ...s.project, timeSignature: next });
+          s.project.timeSignature = next;
+        } });
         return true;
       }
       default: {
@@ -1008,7 +1083,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     midiDiscardKeys();
     s.generation += 1;
     trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; workspaceRefusal = null;
-    signatureUndo = []; signatureRedo = [];
+    editUndo = []; editRedo = []; s.liveTempo = null; s.liveParams.clear();
     s.project = normalise(clone(p));
     for (const intent of pendingMedia.values()) intent.cancelled = true;
     pendingMedia.clear();
@@ -1040,7 +1115,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (!s.transport.playing) return 0;
     if (s.transport.held !== null) return s.transport.held;
     const seconds = (performance.now() - s.transport.startMs) / 1000;
-    return Math.floor(s.transport.startTicks + (seconds * s.project.bpm * PPQ) / 60);
+    return Math.floor(s.transport.startTicks + (seconds * (s.liveTempo ?? s.project.bpm) * PPQ) / 60);
   };
   const reanchor = () => {
     if (!s.transport.playing) return;
@@ -1296,6 +1371,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (s.recording) return disarmForSettlement();
       return { status: "applied", state: patternsView(), settlement };
     }
+    const beforeBank = new Map(patternBank);
     const candidate = new Map([...patternBank].map(([id, entry]) => [id, { pattern: clone(entry.pattern), revision: entry.revision, history: entry.history }]));
     let nextId = s.project.nextId;
     const reservedArrangementIds = new Set(arrangementIds(s.project.arrangement));
@@ -1305,9 +1381,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return nextId++;
     };
     let selected = s.project.pattern.id;
-    const clips = clone(s.project.patternClips ?? []);
-    if (edit.kind === "delete" && s.project.arrangement?.clips.some(c => c.content.type === "pattern" && c.content.pattern === edit.pattern)) return refuse("referencedPattern", "This pattern is still used by a clip.");
-    if ((edit.kind === "select" || edit.kind === "delete" || edit.kind === "rename" || edit.kind === "duplicate")
+    const previousClips = s.project.patternClips ?? [];
+    let clips = clone(previousClips);
+    const previousRows = s.project.arrangement?.clips;
+    let rows = previousRows;
+    let removedCount = 0;
+    if ((edit.kind === "select" || edit.kind === "delete" || edit.kind === "deleteWithClips" || edit.kind === "rename" || edit.kind === "duplicate")
       && !candidate.has(edit.pattern)) {
       return refuse("unknownPattern", `Pattern ${edit.pattern} no longer exists. Reload the pattern list.`);
     }
@@ -1323,9 +1402,16 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (clip) clip.pattern = id;
     } else if (edit.kind === "rename") candidate.get(edit.pattern)!.pattern.name = edit.name;
     else if (edit.kind === "select") selected = edit.pattern;
-    else if (edit.kind === "delete") {
+    else if (edit.kind === "delete" || edit.kind === "deleteWithClips") {
+      if (edit.kind === "deleteWithClips" && edit.arrangementRevision !== arrangementRevision) return refuse("staleRevision", "The clips changed.");
       if (candidate.size === 1) return refuse("lastPattern", "Keep at least one pattern.");
-      if (clips.some((c) => c.pattern === edit.pattern)) return refuse("referencedPattern", "Remove this pattern's playlist clips before deleting it.");
+      clips = clips.filter(c => c.pattern !== edit.pattern);
+      rows = previousRows?.filter(c => c.content.type !== "pattern" || c.content.pattern !== edit.pattern);
+      removedCount = previousClips.length - clips.length + (previousRows?.length ?? 0) - (rows?.length ?? 0);
+      if (removedCount !== (edit.kind === "deleteWithClips" ? edit.clipCount : 0)) {
+        return { status: "refused", reason: "referencedPattern", clipCount: removedCount,
+          message: "This pattern is still used by a clip.", state: patternsView(), settlement };
+      }
       candidate.delete(edit.pattern);
       if (selected === edit.pattern) selected = candidate.keys().next().value!;
     }
@@ -1337,36 +1423,51 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const current = patternBank.get(selected)!;
     s.project.pattern = current.pattern; s.notesRevision = current.revision; s.history = current.history;
     s.project.nextId = nextId; s.project.patternClips = clips;
-    if (edit.kind === "delete") {
-      for (const change of [...arrangementUndo, ...arrangementRedo]) {
-        if ("channel" in change) change.notes.delete(edit.pattern);
+    if (s.project.arrangement && rows) s.project.arrangement.clips = rows;
+    if (edit.kind !== "select") {
+      for (const history of noteHistories()) closeTakes(history);
+      if (edit.kind === "rename") {
+        const pattern = edit.pattern;
+        const old = beforeBank.get(pattern)!.pattern.name;
+        remember({ label: "Rename " + old + " to " + edit.name, pattern, effect: { kind: "patternList", pattern },
+          value: undo => ({ kind: "rename", name: undo ? old : edit.name }),
+          apply: undo => {
+            patternBank.get(pattern)!.pattern.name = undo ? old : edit.name;
+            patternsRevision++;
+          } });
+      } else {
+        const removed = edit.kind === "delete" || edit.kind === "deleteWithClips";
+        const id = removed ? edit.pattern : nextId - 1;
+        const bank = removed ? beforeBank : candidate;
+        const index = [...bank.keys()].indexOf(id);
+        let dormant = bank.get(id)!;
+        const label = removed ? (removedCount ? "Delete pattern and clips" : "Delete pattern")
+          : edit.kind === "makeUnique" ? "Make pattern unique" : edit.kind === "duplicate" ? "Copy pattern" : "Add pattern";
+        remember({ label, pattern: id, removes: undo => undo !== removed ? id : undefined, apply: undo => {
+          if (undo !== removed) {
+            dormant = patternBank.get(id)!;
+            patternBank.delete(id);
+            if (s.project.pattern.id === id) {
+              const next = patternBank.values().next().value!;
+              s.project.pattern = next.pattern;
+              s.notesRevision = next.revision;
+              s.history = next.history;
+            }
+          } else {
+            const entries = [...patternBank.entries()];
+            dormant.revision++;
+            entries.splice(index, 0, [id, dormant]);
+            patternBank.clear();
+            for (const [key, entry] of entries) patternBank.set(key, entry);
+          }
+          if (removedCount || edit.kind === "makeUnique") {
+            s.project.patternClips = clone(undo ? previousClips : clips);
+            if (s.project.arrangement && previousRows && rows) s.project.arrangement.clips = undo ? previousRows : rows;
+          }
+          patternsRevision++;
+        } });
       }
-      const prune = (stack: WorkspaceChange[]) => {
-        let playlistBlocked = false;
-        let loopBlocked = false;
-        return [...stack].reverse().filter(change => {
-          if (!("before" in change)) return true;
-          const { loopRegion: beforeLoop, ...before } = change.before;
-          const { loopRegion: afterLoop, ...after } = change.after;
-          const playlist = change.addedPatterns.length > 0 || change.media !== undefined || JSON.stringify(before) !== JSON.stringify(after);
-          const loop = JSON.stringify(beforeLoop) !== JSON.stringify(afterLoop);
-          const beforeClips = new Map(before.clips.map(clip => [clip.id, clip]));
-          const afterClips = new Map(after.clips.map(clip => [clip.id, clip]));
-          const changedReference = (clip: Arrangement["clips"][number], other: Arrangement["clips"][number] | undefined) =>
-            clip.content.type === "pattern" && clip.content.pattern === edit.pattern && JSON.stringify(clip) !== JSON.stringify(other);
-          const touches = before.clips.some(clip => changedReference(clip, afterClips.get(clip.id))) ||
-            after.clips.some(clip => changedReference(clip, beforeClips.get(clip.id))) ||
-            change.addedPatterns.some(({ initial }) => initial.id === edit.pattern);
-          if (!touches && !(playlist && playlistBlocked) && !(loop && loopBlocked)) return true;
-          playlistBlocked ||= playlist;
-          loopBlocked ||= loop;
-          return false;
-        }).reverse();
-      };
-      arrangementUndo = prune(arrangementUndo);
-      arrangementRedo = prune(arrangementRedo);
     }
-    if (edit.kind === "delete" || edit.kind === "makeUnique") { trimUndo = []; trimRedo = []; }
     patternsRevision++; changed();
     return { status: "applied", state: patternsView(), settlement };
   };
@@ -1511,7 +1612,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const stamp = change.channel.kind === "synth" ? null : trimView(channel).stamp;
       const suspend = (entries: TrimChange[]) => entries.flatMap(entry => {
         if (entry.channel !== channel) return [entry];
-        return stamp !== null && entry.stamp === stamp ? [{ ...entry, stamp: null }] : [];
+        return stamp !== null && entry.stamp === stamp ? [{ ...entry, stamp: null }] : [entry];
       });
       trimUndo = suspend(trimUndo);
       trimRedo = suspend(trimRedo);
@@ -1533,7 +1634,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (notesChangedInAnyPattern) patternsRevision++;
     if (restore && change.channel.kind !== "synth") {
       const stamp = trimView(channel).stamp;
-      for (const entry of [...trimUndo, ...trimRedo]) if (entry.channel === channel) entry.stamp = stamp;
+      for (const entry of [...trimUndo, ...trimRedo]) if (entry.channel === channel && entry.stamp === null) entry.stamp = stamp;
     }
     if (newEdit) {
       arrangementUndo.push(change);
@@ -1541,7 +1642,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     }
   };
   const admitTrimInverse = (entry: TrimChange, undo: boolean, scoped = true) => {
-    if (trimView(entry.channel).stamp !== entry.stamp) throw "Sample or trim changed; reload trim";
+    if (trimView(entry.channel).stamp !== entry.stamp) {
+      const expected = undo ? entry.after : entry.before;
+      const { sampler } = s.project.channels[channelIndex(entry.channel)];
+      if (!scoped || sampler.start !== expected[0] || sampler.end !== expected[1]) throw "Sample or trim changed; reload trim";
+    }
     const candidate = clone(s.project); const c = candidate.channels[channelIndex(entry.channel)];
     for (const [index, key] of ["start", "end"].entries()) {
       const value = (undo ? entry.before : entry.after)[index];
@@ -1602,34 +1707,104 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return arrangementReply(null, changedMode, []);
     } catch (error) { return arrangementReply(null, false, [], String(error)); }
   };
-  const stepProjectHistory = (args: CommandArgs<"arrangement_history">): CommandReply<"arrangement_history"> => {
+  type Choice =
+    | { kind: "edit"; item: ProjectChange }
+    | { kind: "trim"; item: TrimChange }
+    | { kind: "workspace"; item: WorkspaceChange }
+    | { kind: "notes"; item: NoteChange; pattern: number };
+  const nextChange = (undo: boolean): Choice | undefined => {
+    saveActivePattern();
+    const choices: Choice[] = [];
+    const edit = (undo ? editUndo : editRedo).at(-1);
+    const trim = (undo ? trimUndo : trimRedo).at(-1);
+    const clip = (undo ? arrangementUndo : arrangementRedo).at(-1);
+    if (edit) choices.push({ kind: "edit", item: edit });
+    if (trim) choices.push({ kind: "trim", item: trim });
+    if (clip) choices.push({ kind: "workspace", item: clip });
+    for (const [pattern, { history }] of patternBank) {
+      const item = (undo ? history.undo : history.redo).at(-1);
+      if (item) choices.push({ kind: "notes", item, pattern });
+    }
+    choices.sort((a, b) => (a.item.order ?? 0) - (b.item.order ?? 0));
+    return undo ? choices.at(-1) : choices[0];
+  };
+  const historyHead = (undo: boolean, choice = nextChange(undo)): HistoryHead | null => {
+    if (!choice) return null;
+    const token = [s.generation, Number(undo), choice.item.order].join(":");
+    const name = (id: number) => s.project.channels.find(c => c.id === id)?.name ?? "instrument";
+    let label: string;
+    let value: HistoryValue | null = null;
+    let pattern: number | null = null;
+    let channel: number | null = null;
+    switch (choice.kind) {
+      case "edit":
+        label = choice.item.label;
+        value = choice.item.value?.(undo) ?? null;
+        pattern = choice.item.pattern ?? null;
+        channel = choice.item.channel ?? null;
+        break;
+      case "notes": {
+        pattern = choice.pattern;
+        const { before, after, stepsBefore, stepsAfter, recorded } = choice.item;
+        const channels = new Set([...before, ...after].map(n => n.channel));
+        if (channels.size === 1) channel = channels.values().next().value!;
+        if (recorded) label = "Record on " + (channel === null ? channels.size + " instruments" : name(channel));
+        else if (!before.length && !after.length) {
+          value = { kind: "length", steps: undo ? stepsBefore : stepsAfter };
+          label = "Pattern length " + value.steps + " steps";
+        } else if (before.length && after.length) label = "Edit notes";
+        else {
+          const notes = after.length ? after : before;
+          const one = notes[0];
+          label = (after.length ? "Add " : "Remove ") + (notes.length === 1
+            ? (plain(one) ? "step " + (one.tick / STEP_TICKS + 1) : "note") + " on " + name(one.channel)
+            : notes.length + " notes");
+        }
+        break;
+      }
+      case "trim": channel = choice.item.channel; label = "Trim " + name(channel); break;
+      case "workspace": {
+        const c = choice.item;
+        if ("addedChannel" in c) { channel = c.addedChannel; label = "Add channel " + name(channel); }
+        else if ("channel" in c) { channel = c.channel.id; label = (c.isAddition ? "Add " : "Remove ") + "channel " + c.channel.name; }
+        else { label = "Edit Playlist"; pattern = c.addedPatterns[0]?.initial.id ?? null; }
+      }
+    }
+    return { token, label: Array.from(label.trim()).slice(0, 40).join(""), value, pattern, channel };
+  };
+  const stepProjectHistory = (args: CommandArgs<"arrangement_history">, token?: string): CommandReply<"arrangement_history"> => {
     try {
       if (s.project.patternClips?.length) requireEmptyArrangement();
-      workspaceStamp(args); saveActivePattern();
-      const undo = args.undo === true;
-      const notes = [...patternBank].flatMap(([pattern, entry]) => {
-        const next = (undo ? entry.history.undo : entry.history.redo).at(-1);
-        return next ? [{ pattern, change: next }] : [];
-      }).sort((a,b) => (a.change.order ?? 0)-(b.change.order ?? 0));
-      const note = undo ? notes.at(-1) : notes[0];
-      const trim = (undo ? trimUndo : trimRedo).at(-1);
+      workspaceStamp(args);
+      const undo = args.undo;
+      const choice = nextChange(undo);
+      const head = historyHead(undo, choice);
+      if (token !== undefined && head?.token !== token) throw "The next history action changed. Refresh and try again.";
       const [arrangementSource, arrangementDestination] = undo ? [arrangementUndo, arrangementRedo] : [arrangementRedo, arrangementUndo];
-      const clip = arrangementSource.at(-1);
-      const [signatureSource, signatureDestination] = undo ? [signatureUndo, signatureRedo] : [signatureRedo, signatureUndo];
-      const signature = signatureSource.at(-1);
-      const earlier = (a: number, b: number) => undo ? a > b : a < b;
+      const targets = () => ({
+        ...(head?.pattern != null && patternBank.has(head.pattern) && { pattern: head.pattern }),
+        ...(head?.channel != null && s.project.channels.some(c => c.id === head.channel) && { channel: head.channel }),
+      });
+      const removesSelected = choice?.kind === "edit" ? choice.item.removes?.(undo) === s.project.pattern.id
+        : choice?.kind === "workspace" && "addedPatterns" in choice.item && undo &&
+          choice.item.addedPatterns.some(a => a.initial.id === s.project.pattern.id);
+      if (removesSelected && s.recording && head) {
+        for (const press of [...s.recordOpen.keys()]) closeRecorded(press, ticksNow());
+        s.recording = false;
+        return { status: "refused", generation: s.generation, revision: arrangementRevision, message: "Recording is ending.",
+          reload: true, reason: "recordingSettling", token: head.token };
+      }
       let effect: HistoryEffect = { kind: "empty" };
-      if (signature && (!note || earlier(signature.order, note.change.order ?? 0))
-        && (!trim || earlier(signature.order, trim.order)) && (!clip || earlier(signature.order, clip.order))) {
-        const timeSignature = undo ? signature.before : signature.after;
-        workspaceAdmit({ ...s.project, timeSignature });
+      if (choice?.kind === "edit") {
+        const entry = choice.item;
+        entry.apply(undo);
         for (const history of noteHistories()) closeTakes(history);
-        s.project.timeSignature = timeSignature;
-        signatureSource.pop();
-        signatureDestination.push(signature);
+        (undo ? editUndo : editRedo).pop();
+        (undo ? editRedo : editUndo).push(entry);
         changed();
-        effect = { kind: "arrangement" };
-      } else if (clip && (!note || earlier(clip.order, note.change.order ?? 0)) && (!trim || earlier(clip.order, trim.order))) {
+        effect = entry.effect ?? { kind: "arrangement" };
+      } else if (choice?.kind === "workspace") {
+        const clip = choice.item;
         if ("addedChannel" in clip || "channel" in clip) {
           const change = "addedChannel" in clip ? captureChannel(clip.addedChannel, clip.order, true)
             : clip.isAddition || undo ? clip : captureChannel(clip.channel.id, clip.order, false);
@@ -1639,7 +1814,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           arrangementDestination.push(change.isAddition && restore
             ? { order: change.order, addedChannel: change.channel.id } : change);
           changed();
-          return { status: "applied", generation: s.generation, revision: arrangementRevision, effect: { kind: "arrangement" } };
+          return { status: "applied", generation: s.generation, revision: arrangementRevision, effect: { kind: "arrangement" }, ...targets() };
         }
         const previous = s.project.arrangement ?? emptyArrangement();
         const candidate: Project = { ...s.project, arrangement: cloneArrangement(undo ? clip.before : clip.after) };
@@ -1685,9 +1860,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           return { status: "applied", generation: s.generation, revision: arrangementRevision, effect,
             ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
         }
-      } else if (trim && (!note || earlier(trim.order, note.change.order ?? 0))) {
+      } else if (choice?.kind === "trim") {
+        const trim = choice.item;
         admitTrimInverse(trim, undo); moveTrimHistory(trim, undo); effect = { kind: "samplerTrim", channel: trim.channel };
-      } else if (note) {
+      } else if (choice?.kind === "notes") {
+        const note = { pattern: choice.pattern, change: choice.item };
         const entry = patternBank.get(note.pattern)!;
         if (!localNoteChange(entry.history, undo)) throw "Restore the missing instrument before applying its note history.";
         const candidate = clone(s.project); const [out, put] = undo ? [note.change.after, note.change.before] : [note.change.before, note.change.after];
@@ -1700,7 +1877,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (new TextEncoder().encode(JSON.stringify(candidate)).length > 64 * 1024 * 1024) throw "The project is too big to save.";
         stepPatternHistory(note.pattern, undo); effect = { kind: "notes", pattern: note.pattern };
       }
-      return { status: "applied", generation: s.generation, revision: arrangementRevision, effect };
+      return { status: "applied", generation: s.generation, revision: arrangementRevision, effect, ...targets() };
     } catch (error) { return { status: "refused", generation: s.generation, revision: arrangementRevision, message: String(error), reload: true }; }
   };
   const sameAutomationTarget = (left: AutomationTarget, right: AutomationTarget) =>
@@ -2418,7 +2595,15 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const commands = {
     arrangement_view: workspaceView,
     arrangement_edit: editArrangement,
-    arrangement_history: stepProjectHistory,
+    arrangement_history: (a) => stepProjectHistory(a),
+    history_head: (a) => historyHead(a.undo),
+    step_history_head: (a) => stepProjectHistory({ ...a, revision: arrangementRevision }, a.token),
+    tempo_live: (a) => {
+      sameProject(a.generation);
+      reanchor();
+      s.liveTempo = a.bpm == null ? null : clamp(a.bpm, bpmMin, bpmMax);
+      return null;
+    },
     arrangement_curve: arrangementCurve,
     audio_import: (a) => prepareAudio(a, { kind: "import", track: a.track, startTick: a.startTick, name: a.name }),
     audio_relink: (a) => prepareAudio(a, { kind: "relink", asset: a.asset }),
@@ -2513,12 +2698,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       readSample(path);
       sameProject(a.generation);
       const c = s.project.channels[channelIndex(a.channel)];
-      c.sample = path;
-      c.embedded = true;
-      delete c.decodeFailed;
-      // session.rs: the length is the new file's (a seeded length belonged to the old one).
-      delete c.frames;
-      invalidateTrim(c.id,true);
+      const before = { sample: c.sample, embedded: c.embedded, frames: c.frames, decodeFailed: c.decodeFailed };
+      const after = { sample: path, embedded: true, frames: undefined, decodeFailed: undefined };
+      const apply = (undo: boolean) => {
+        Object.assign(s.project.channels[channelIndex(a.channel)], undo ? before : after);
+        invalidateTrim(a.channel, true);
+      };
+      apply(false);
+      remember({ label: "Sample of " + c.name, channel: a.channel, apply });
       changed();
       return view();
     },
@@ -2916,6 +3103,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const fields = <S extends Record<string, RawCheck>>(spec: S) =>
     validator<{ [K in keyof S]: Checked<S[K]> }>((v) => checkFields(spec, v));
   const nullable = <T>(check: Check<T>) => validator<T | null>((v) => v === null ? null : check(v));
+  const list = <T>(check: Check<T>) => validator<T[]>((v) => {
+    if (!Array.isArray(v)) return `invalid type: ${JSON.stringify(v ?? null)}, expected a sequence`;
+    for (const item of v) {
+      const why = check(item);
+      if (why) return why;
+    }
+    return null;
+  });
   const EDITS = {
     removeChannel: { channel: u32 },
     setChannelMix: { channel: u32, volume: f32, pan: f32, mute: bool, solo: bool },
@@ -2928,20 +3123,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     setTempo: { bpm: f32 },
     setTimeSignature: { beats: u8, unit: u8 },
     setInstrumentParam: { channel: u32, param: str, value: f32 },
+    setInstrumentParams: { channel: u32, values: list(fields({ param: str, value: f32 })) },
     loadSynthPreset: { channel: u32, preset: str },
     setChoke: { channel: u32, group: u8 },
     setProjectKey: { key: nullable(fields({ root: u8, scale: str })) },
   } satisfies { [K in Edit["kind"]]: Checks<Omit<Extract<Edit, { kind: K }>, "kind">> };
   const optional = <T>(check: Check<T>) =>
     validator<T | null | undefined>((v) => v === null || v === undefined ? null : check(v));
-  const list = <T>(check: Check<T>) => validator<T[]>((v) => {
-    if (!Array.isArray(v)) return `invalid type: ${JSON.stringify(v ?? null)}, expected a sequence`;
-    for (const item of v) {
-      const why = check(item);
-      if (why) return why;
-    }
-    return null;
-  });
   // Serde defaults missing keys on note edits but still rejects explicit nulls.
   const defaulted = <T>(check: Check<T>) =>
     validator<T | undefined>((v) => v === undefined ? null : check(v));
@@ -2967,6 +3155,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     rename: { pattern: u32, name: str },
     select: { pattern: u32 },
     delete: { pattern: u32 },
+    deleteWithClips: { pattern: u32, clipCount: u32, arrangementRevision: u64 },
     makeUnique: { clip: u32 },
   } satisfies { [K in PatternEdit["kind"]]: Checks<Omit<Extract<PatternEdit, { kind: K }>, "kind">> };
   const patternEditArg = validator<PatternEdit>((v) => {
@@ -3003,6 +3192,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_view: { offset: u64, limit: u64 },
     arrangement_mode: { generation: u64, revision: u64, mode: playMode },
     arrangement_history: { generation: u64, revision: u64, undo: bool },
+    history_head: { undo: bool },
+    step_history_head: { generation: u64, undo: bool, token: str },
+    tempo_live: { generation: u64, bpm: optional(f32) },
     arrangement_edit: { generation: u64, revision: u64, editsJson: str },
     arrangement_curve: { generation: u64, revision: u64, clip: u32 },
     arrangement_loop: { generation: u64, revision: u64, region: optional(loopRegion) },
