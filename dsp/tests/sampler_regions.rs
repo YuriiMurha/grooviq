@@ -1,10 +1,7 @@
 use assert_no_alloc::assert_no_alloc;
 use grooviq_dsp::{
     Device, NoteEvent,
-    sampler::{
-        KeyMode, PARAM_IDS, Region, RegionBank, RegionError, RegionSampler, SampleBuf, Sampler,
-        Timing,
-    },
+    sampler::{KeyMode, PARAM_IDS, Region, RegionBank, RegionError, SampleBuf, Sampler, Timing},
 };
 use std::sync::Arc;
 
@@ -66,7 +63,7 @@ fn unchanged_cut_is_continuous() {
     )
     .unwrap();
     assert!(Arc::ptr_eq(&audio, bank.audio()));
-    let mut whole = RegionSampler::new(RATE, Arc::new(bank));
+    let mut whole = with_bank(Arc::new(bank));
     for d in [&mut legacy as &mut dyn Device, &mut whole] {
         set(d, "filter_type", 1.);
         set(d, "cutoff", 2700.);
@@ -83,9 +80,15 @@ fn unchanged_cut_is_continuous() {
     );
 }
 
-fn instrument(pcm: Vec<f32>, slots: &[Region], mode: KeyMode) -> RegionSampler {
+fn with_bank(bank: Arc<RegionBank>) -> Sampler {
+    let mut device = Sampler::new(RATE);
+    assert!(device.set_revision(bank).is_none());
+    device
+}
+
+fn instrument(pcm: Vec<f32>, slots: &[Region], mode: KeyMode) -> Sampler {
     let bank = RegionBank::new(source(pcm), slots, mode).unwrap();
-    let mut device = RegionSampler::new(RATE, Arc::new(bank));
+    let mut device = with_bank(Arc::new(bank));
     set(&mut device, "declick", 0.);
     device
 }
@@ -148,7 +151,7 @@ fn whole_shapes_only_the_outer_edges_and_preserves_the_original() {
         )
         .unwrap();
         assert!(Arc::ptr_eq(&original, bank.audio()));
-        let mut device = RegionSampler::new(RATE, Arc::new(bank));
+        let mut device = with_bank(Arc::new(bank));
         set(&mut device, "declick", 0.);
         let x = play(&mut device, 8, &[on(60, 1)]);
         assert_eq!(
@@ -202,7 +205,7 @@ fn one_uses_the_stored_id_on_every_key_and_tracks_pitch() {
     let other = RegionBank::new(pcm, &slots, KeyMode::One(99)).unwrap();
     assert_eq!(other.lookup(43).unwrap().id, 99);
     assert_eq!(bank.lookup(43).unwrap().id, 5);
-    let mut d = RegionSampler::new(RATE, Arc::new(bank));
+    let mut d = with_bank(Arc::new(bank));
     set(&mut d, "declick", 0.);
     let x = play(&mut d, 64, &[on(72, 7)]);
     assert!(x[..32].iter().all(|&y| y < -0.49));
@@ -256,7 +259,7 @@ fn cubic_and_fir_taps_stay_inside_even_a_single_frame() {
     }
 }
 
-fn held(mode: f32) -> RegionSampler {
+fn held(mode: f32) -> Sampler {
     let mut pcm = vec![0.25; 512];
     pcm[256..].fill(-0.5);
     let mut d = instrument(
@@ -474,7 +477,7 @@ fn busy_region_playback_is_bit_identical_across_callback_sizes() {
         ..off(72, 40)
     });
     let render = |block| {
-        let mut d = RegionSampler::new(RATE, bank.clone());
+        let mut d = with_bank(bank.clone());
         set(&mut d, "loop", 1.);
         set(&mut d, "loop_start", 0.7);
         set(&mut d, "filter_type", 1.);
@@ -572,7 +575,7 @@ fn whole_fades_follow_trim_in_both_directions_and_never_repeat_in_a_loop() {
     )
     .unwrap();
     assert!(Arc::ptr_eq(&source, bank.audio()));
-    let mut d = RegionSampler::new(RATE, Arc::new(bank));
+    let mut d = with_bank(Arc::new(bank));
     set(&mut d, "declick", 0.);
     set(&mut d, "start", 0.25);
     set(&mut d, "end", 0.75);
@@ -604,7 +607,7 @@ fn level_is_stored_once_and_whole_fades_do_not_shape_individual_hits() {
         if mode != KeyMode::Whole {
             assert!(Arc::ptr_eq(&original, bank.audio()));
         }
-        let mut d = RegionSampler::new(RATE, Arc::new(bank));
+        let mut d = with_bank(Arc::new(bank));
         set(&mut d, "declick", 0.);
         if mode == KeyMode::Whole {
             let x = play(&mut d, 16, &[on(60, 1)]);

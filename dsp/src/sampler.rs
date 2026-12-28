@@ -27,7 +27,7 @@
 mod regions;
 mod resample;
 
-pub use regions::{KeyMode, Region, RegionBank, RegionError, RegionSampler, Timing};
+pub use regions::{KeyMode, Region, RegionBank, RegionError, Timing};
 
 use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
@@ -849,25 +849,15 @@ impl Voices {
 
     #[cfg(test)]
     fn event(&mut self, p: &[f32; PARAMS], sr: f32, buf: &SampleBuf, e: &NoteEvent) {
-        self.event_in(p, sr, Some(buf), None, e);
+        self.event_in(p, sr, Some(buf), e);
     }
 
-    fn event_in(
-        &mut self,
-        p: &[f32; PARAMS],
-        sr: f32,
-        buf: Option<&SampleBuf>,
-        bank: Option<&RegionBank>,
-        e: &NoteEvent,
-    ) {
+    fn event_in(&mut self, p: &[f32; PARAMS], sr: f32, buf: Option<&SampleBuf>, e: &NoteEvent) {
         if !e.on {
             self.note_off(p, sr, e.key, e.id);
             return;
         }
-        let bank = self
-            .current
-            .and_then(|i| self.banks[i as usize].as_deref())
-            .or(bank);
+        let bank = self.current.and_then(|i| self.banks[i as usize].as_deref());
         let Some(buf) = bank.map(|b| b.audio().as_ref()).or(buf) else {
             return;
         };
@@ -1228,9 +1218,9 @@ impl Sampler {
         // scan entirely for ordinary samplers that have never held a bank.
         if self.voices.current.is_some() || (self.voices.occupied != 0 && self.voices.pinned() != 0)
         {
-            self.render_bank::<EAGER, true>(l, r, events, None);
+            self.render_bank::<EAGER, true>(l, r, events);
         } else {
-            self.render_bank::<EAGER, false>(l, r, events, None);
+            self.render_bank::<EAGER, false>(l, r, events);
         }
     }
 
@@ -1240,7 +1230,6 @@ impl Sampler {
         l: &mut [f32],
         r: &mut [f32],
         events: &[NoteEvent],
-        bank: Option<&RegionBank>,
     ) {
         let loaded = REGIONS || self.sample.is_some();
         let mut span = if loaded { self.voices.span() } else { VOICES };
@@ -1260,11 +1249,11 @@ impl Sampler {
                     .nth(2)
                     .is_some()
             {
-                self.render_block::<EAGER, true, REGIONS>(l, r, events, span, bank);
+                self.render_block::<EAGER, true, REGIONS>(l, r, events, span);
                 return;
             }
         }
-        self.render_block::<EAGER, false, REGIONS>(l, r, events, span, bank);
+        self.render_block::<EAGER, false, REGIONS>(l, r, events, span);
     }
 
     fn render_block<const EAGER: bool, const NOTES_ONLY: bool, const REGIONS: bool>(
@@ -1273,7 +1262,6 @@ impl Sampler {
         r: &mut [f32],
         events: &[NoteEvent],
         mut span: usize,
-        bank: Option<&RegionBank>,
     ) {
         l.fill(0.0);
         r.fill(0.0);
@@ -1320,7 +1308,7 @@ impl Sampler {
             if !NOTES_ONLY {
                 let mut evented = false;
                 while let Some(e) = ev.next_if(|e| e.offset as usize <= f) {
-                    voices.event_in(p, *sr, buf, bank, e);
+                    voices.event_in(p, *sr, buf, e);
                     evented = true;
                 }
                 if evented {
@@ -1503,7 +1491,7 @@ impl Sampler {
         // Events past the block's end still apply (at its end).
         if !NOTES_ONLY {
             for e in ev {
-                voices.event_in(p, *sr, buf, bank, e);
+                voices.event_in(p, *sr, buf, e);
             }
         }
     }
