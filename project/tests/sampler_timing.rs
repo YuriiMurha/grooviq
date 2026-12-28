@@ -308,3 +308,72 @@ fn off_drag_uses_the_last_legal_tick_and_snap_ties_go_up() {
         Err(TimingError::Collision { interval: 2 })
     );
 }
+
+#[test]
+fn the_nearest_flag_wins_a_shared_target_in_either_direction() {
+    for (first, second, expected) in [
+        (130, 250, [0, 130, 240, 3840]),
+        (3590, 3710, [0, 3600, 3710, 3840]),
+        (220, 260, [0, 240, 260, 3840]),
+    ] {
+        let map = cuts(96000, &[0, first * 25, second * 25]);
+        let timing = resolve_timing(&map, &Fit::linked(120., Off), 120., 48000).unwrap();
+        let result = tighten(&timing).unwrap();
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.timing.destination_ticks().unwrap(), expected);
+        assert_eq!(tighten(&result.timing).unwrap(), result);
+    }
+    for (a, b, expected) in [
+        (5000, 6500, [0, 5000, 6000, 96000]),
+        (89500, 91000, [0, 90000, 91000, 96000]),
+    ] {
+        let map = cuts(96000, &[0, a, b]);
+        let timing = resolve_timing(&map, &Fit::unlinked(Off), 120., 48000).unwrap();
+        let result = tighten(&timing).unwrap();
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.timing.boundaries(), expected);
+    }
+}
+
+#[test]
+fn failures_identify_the_affected_interval_and_preserve_the_last_map() {
+    let fit = Fit::linked(120., Prepared);
+    let map = cuts(96000, &[0, 25, 50, 100]);
+    let valid = resolve_timing(&map, &fit, 120., 48000).unwrap();
+    // Two odd 25-frame intervals round to 13 then 12 at double tempo.
+    let pending = valid.at_tempo(240.).unwrap();
+    assert_eq!(
+        pending.unresolved_cause(),
+        Some(TimingError::Stretch { interval: 1 })
+    );
+    assert_eq!(pending.boundaries(), valid.boundaries());
+    // An odd end tick keeps the final interval exactly at half its length.
+    let legal = cuts(96025, &[0, 25, 75, 125]);
+    let half = resolve_timing(&legal, &fit, 240., 48000).unwrap();
+    assert_eq!(half.boundaries(), [0, 13, 38, 63, 48013]);
+    let tiny = legal.trim(124..125).unwrap();
+    assert_eq!(
+        resolve_timing(&tiny, &fit, 240., 48000),
+        Err(TimingError::Collision { interval: 2 })
+    );
+    let collision = cuts(96000, &[0, 25, 26, 125]);
+    assert_eq!(
+        resolve_timing(&collision, &fit, 120., 48000),
+        Err(TimingError::Collision { interval: 1 })
+    );
+}
+
+#[test]
+fn drag_bounds_include_the_last_frame_and_the_first_reachable_tick() {
+    let map = cuts(96000, &[0, 24000, 48000]).trim(24000..96000).unwrap();
+    let off = resolve_timing(&map, &Fit::unlinked(Off), 120., 48000).unwrap();
+    assert_eq!(off.drag(1, u64::MAX, false).unwrap().boundaries()[1], 47999);
+    let slow = resolve_timing(&map, &Fit::linked(120., Off), 60., 48000).unwrap();
+    assert_eq!(slow.trim(), 48000..192000);
+    for start in (24000..=25400).step_by(25) {
+        let map = cuts(96000, &[0, start, 48000]);
+        let timing = resolve_timing(&map, &Fit::linked(120., Prepared), 120., 48000).unwrap();
+        let first = timing.drag(1, 0, false).unwrap();
+        assert_eq!(first.destination_ticks().unwrap()[1], start.div_ceil(50));
+    }
+}
