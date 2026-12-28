@@ -1,15 +1,5 @@
 /* Parts the drawing changes add. They stay out of sight until a theme asks for them, so without
    an identity file every theme looks as it does today. */
-.dk-dial {
-  grid-area: svg;
-  position: relative;
-  display: block;
-  width: var(--ks, 30px);
-  height: var(--ks, 30px);
-}
-
-.dk-cap,
-.dk-scale,
 .dw-plate,
 .lfo-display .dw-fill,
 .glide-display .dw-fill,
@@ -58,20 +48,6 @@
     transform: none;
     clip-path: inset(0 calc(100% - var(--peak-level) * 100%) 0 0);
   }
-}
-
-/* The knob's place, 0..1. Registered, so a theme can say how it travels after a preset. */
-@property --n {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0;
-}
-
-.dk-arc {
-  --from: min(var(--n), var(--zero));
-  --to: max(var(--n), var(--zero));
-  stroke-dasharray: calc((var(--to) - var(--from)) * 270px) 1000px;
-  stroke-dashoffset: calc(var(--from) * -270px);
 }
 
 .dknob.dragging {

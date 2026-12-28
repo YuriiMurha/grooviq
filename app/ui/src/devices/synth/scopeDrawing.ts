@@ -28,12 +28,14 @@ export function readScopeLook(canvas: HTMLCanvasElement): ScopeLook {
 
 /** Match the backing store to displayed pixels, keeping drawing units in device CSS pixels. */
 export function fitScope(canvas: HTMLCanvasElement, scale: number): number {
-  const ratio = scale * (window.devicePixelRatio || 1);
-  const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
-  const h = Math.max(1, Math.round(canvas.clientHeight * ratio));
+  const density = window.devicePixelRatio || 1;
+  // The rendered box includes the window transform and preserves fractional CSS pixels.
+  const box = canvas.getBoundingClientRect();
+  const w = Math.max(1, Math.round(box.width * density));
+  const h = Math.max(1, Math.round(box.height * density));
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
-  return ratio;
+  return scale * density;
 }
 
 export function drawScope(ctx: CanvasRenderingContext2D, scope: readonly number[], look: ScopeLook, ratio: number) {

@@ -112,7 +112,8 @@ export function Knob({ id, param, value, label, name, format, does, variant = "k
           <svg viewBox="0 0 64 64">
             <path className="dk-scale" d={SCALE} />
             <path className="dk-track" d={TRACK} />
-            {Math.abs(to - from) >= 0.8 && <path className="dk-arc" d={TRACK} pathLength={ARC_SWEEP} />}
+            <path className="dk-arc" d={TRACK} pathLength={ARC_SWEEP}
+              visibility={Math.abs(to - from) < 0.8 ? "hidden" : undefined} />
             <circle className="dk-body" cx="32" cy="32" r="19" />
             <line className="dk-ptr" x1="32" y1="25" x2="32" y2="15" transform={`rotate(${(to - 270).toFixed(2)} 32 32)`} />
           </svg>

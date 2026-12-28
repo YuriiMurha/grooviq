@@ -1,26 +1,40 @@
 /* Type may change, boxes may not. In the app many widths and heights come from the text inside
    them, so a new face, weight or case would move the controls next to it. Here every such box
    gets its size from the longest text it can hold, and all six themes share one layout. */
-:root { --lh: 1.35; }
-:root .insert-editor { --lh: 1.4; }
-:root .dk-label { line-height: calc(11.5px * var(--lh)); }
-:root .dk-value { line-height: calc(12px * var(--lh)); }
-:root :is(.dcard-title, .character-delay__title) { line-height: calc(11.5px * var(--lh)); }
-:root .insert-editor-heading h2 { line-height: 19.6px; }
+.device-frame:has(.synth-presets) { --lh: 1.35; }
+.character-delay-mounted { --lh: 1.4; }
+:is(.device-frame:has(.synth-presets), .character-delay-mounted) :is(.dk-label, .dcard-title, .character-delay__title) {
+  line-height: calc(11.5px * var(--lh));
+}
+:is(.device-frame:has(.synth-presets), .character-delay-mounted) .dk-value {
+  line-height: calc(12px * var(--lh));
+}
+.character-delay-mounted .insert-editor-heading h2 { line-height: 19.6px; }
 
-/* the synth's bar */
-:root .device-dot { width: 10px; height: 10px; margin: -1px; }
-:root .device-bar:has(.synth-presets) .device-title { flex: none; width: 72px; }
-:root .device-bar:has(.synth-presets) .device-kind { flex: none; width: 40px; }
-:root .synth-presets { display: grid; grid-template-columns: 36px 68px 66px 50px 66px 65px 47px 70px; }
-:root .preset { padding-inline: 0; text-align: center; }
+/* Let the name use its normal 120px limit. The space after the instrument
+   type absorbs shorter names without moving the preset bank. */
+.device-bar:has(.synth-presets) .device-title { flex: none; }
+.device-bar:has(.synth-presets) .device-kind { flex: none; margin-right: auto; }
+.device-bar:has(.synth-presets) > .dspacer { flex: 0 0 31px; }
+.synth-presets {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: 36px 68px 66px 50px 66px 65px 47px 70px;
+  grid-auto-columns: max-content;
+  flex: 0 0 489px;
+  margin-left: 0;
+  overflow-x: auto;
+  padding-block: 4px;
+  scrollbar-width: none;
+}
+.synth-presets .preset { padding-inline: 0; text-align: center; }
 :root .synth-volume .dknob { grid-template-columns: auto 57px; }
 
 /* number boxes: wide enough for -12 st and -100 ct, so they also hold still while you turn them */
-:root .synth .osc .dcard-head .dfield { flex: none; width: 55px; }
+:root .synth .osc .dcard-head .dfield { flex: none; width: 55px; padding-inline: 5px; }
 :root .synth .osc .dcard-head .dfield:nth-of-type(2) { width: 78px; }
-:root .synth .osc .dcard-head .dfield:nth-of-type(3) { width: 82px; }
-:root .synth .osc .dcard-head .dfield:nth-of-type(4) { width: 45px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(3) { width: 80px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(4) { width: 44px; }
 :root .synth .env-fields .dfield { padding-inline: 3px; }
 :root .synth .env-fields .dk-value { font-size: 11.5px; }
 :root .synth .env-fields { grid-template-columns: minmax(0, 60fr) minmax(0, 58fr) minmax(0, 47fr) minmax(0, 59fr); }
@@ -37,16 +51,11 @@
 :root .synth .sub .dcard-head { gap: 2px; }
 :root .synth .sub .dseg { flex: none; width: 48px; }
 :root .synth .lfo .dcard-head .dseg { width: 120px; }
-:root .synth .voice-glide .dknob { width: 52px; }
-
-/* The sampler also uses .voice-glide, but its knob has a side label and no graph. */
-:root .synth .voice-glide { flex: 1; display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; }
-:root .synth .voice-glide .dknob { align-self: start; }
 :root .synth .sn-knob .dknob { flex: 1; }
 
 /* the delay */
-:root .insert-editor .btn { min-width: 66px; }
-:root .insert-editor .list-picker { min-width: 78px; }
+.character-delay-mounted .insert-editor .btn { min-width: 66px; }
+.character-delay-mounted .insert-editor .list-picker { min-width: 78px; }
 :root .character-delay-choice .dseg button { flex: 1 0 40px; padding-inline: 0; }
 :root .character-delay-choice [data-param="mode"] button,
 :root .character-delay-choice [data-param="division"] button:nth-child(-n + 7):nth-child(n + 3):not(:nth-child(5)) { flex-basis: 82px; }
@@ -58,6 +67,10 @@
   :root .character-delay-choice [data-param="mode"] button:nth-child(2) { flex-grow: 43; }
   :root .character-delay-choice [data-param="mode"] button:nth-child(3) { flex-grow: 69; }
 
-  :root .insert-editor.insert-editor .dcard-title.dcard-title,
-  :root .insert-editor.insert-editor .character-delay__title.character-delay__title { font-size: var(--narrow-title, 11px); letter-spacing: var(--narrow-space, 0); white-space: nowrap; }
+  :root .character-delay-mounted .insert-editor :is(.dcard-title, .character-delay__title) {
+    font-size: var(--narrow-title, 11px);
+    letter-spacing: var(--narrow-space, 0);
+    word-spacing: 0.12em;
+    white-space: nowrap;
+  }
 }
