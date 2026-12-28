@@ -1,7 +1,7 @@
 /** Leave the 5 px handle and its stroke inside the graph at both ends.
  * Use the same three decades (20 Hz to 20 kHz) for the curve and the drag. */
 export function frequencyAxis(width: number) {
-  const inset = Math.min(7, width / 2);
+  const inset = Math.min(8, width / 2);
   const span = Math.max(1, width - 2 * inset);
   const fx = (frequency: number) => inset + Math.log10(frequency / 20) / 3 * span;
   const xf = (x: number) => 20 * Math.pow(10, Math.max(0, Math.min(1, (x - inset) / span)) * 3);
