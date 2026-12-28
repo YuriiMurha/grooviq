@@ -10,7 +10,8 @@ pub struct SourceView<'a> {
     pub one_shot: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Provenance {
     LoopTag,
     Filename,
