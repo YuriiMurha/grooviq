@@ -10,7 +10,7 @@ const bass = twoChannels([{ channel: 1, tick: 0, key: 48, length: 240, velocity:
 } });
 
 test.describe("routed synth", () => {
-  test.use({ seed: { project: bass } });
+  test.use({ seed: { project: bass, audioLog: [] } });
 
   test("keyboard duplication selects a fresh routed instrument, and Undo preserves the original and its inserts", async ({ app, mock }) => {
     const source = app.getByRole("button", { name: /^Bass Init/ });
