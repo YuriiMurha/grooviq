@@ -90,6 +90,7 @@ pub struct RegionBank {
     by_key: [u8; MAX_REGIONS],
     pub(super) mode: KeyMode,
     one: Option<usize>,
+    pub(super) trim: Option<Range<usize>>,
     pub(super) level: f32,
     pub(super) fade_in: usize,
     pub(super) fade_out: usize,
@@ -212,10 +213,24 @@ impl RegionBank {
             by_key,
             mode,
             one,
+            trim: None,
             level,
             fade_in,
             fade_out,
         })
+    }
+
+    /// Exact saved frames take precedence over the legacy normalized controls.
+    pub fn with_trim(mut self, range: Range<usize>) -> Result<Self, RegionError> {
+        if range.is_empty() || range.end > self.audio.len() {
+            return Err(RegionError::Range);
+        }
+        self.trim = Some(range);
+        Ok(self)
+    }
+
+    pub fn trim(&self) -> Option<Range<usize>> {
+        self.trim.clone()
     }
 
     pub fn lookup(&self, key: u8) -> Option<&Region> {

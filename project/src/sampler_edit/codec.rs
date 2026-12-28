@@ -1,28 +1,76 @@
 use super::{Provenance, Slice, SliceMap};
 use crate::{Project, ProjectKey, SCALES, SampleFile, SampleFiles, model::BPM, reading::Named};
 use grooviq_dsp::sampler::{KeyMode, Region, RegionBank, SampleBuf};
-use grooviq_engine::{InstrumentKind, MAX_CHANNELS};
-use serde::de::{self, MapAccess, Visitor};
+use grooviq_engine::InstrumentKind;
+use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fmt,
     ops::Range,
-    sync::Arc,
+    path::Path,
+    sync::{Arc, Weak},
 };
 
 const RECIPE_VERSION: u32 = 1;
 const MAX_RECIPE_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+struct Original {
+    bytes: Weak<Vec<u8>>,
+    sha256: [u8; 32],
+    channels: u8,
+}
+
+impl Original {
+    fn inspect(file: &SampleFile) -> Result<Self, EditError> {
+        let ext = Path::new(&file.name).extension().and_then(|s| s.to_str());
+        let channels =
+            grooviq_engine::source_channel_count(&file.bytes, ext).ok_or(EditError::Source)?;
+        Ok(Self {
+            bytes: Arc::downgrade(&file.bytes),
+            sha256: Sha256::digest(&*file.bytes).into(),
+            channels,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SourceIdentity {
     pub sha256: [u8; 32],
     pub rate: u32,
     pub frames: u64,
-    /// The decoder exposes two planes, including for a mono source.
     pub channels: u8,
+    // A weak identity never pins audio. Arc::make_mut detaches it on any write.
+    #[serde(skip)]
+    verified: Option<Original>,
+}
+
+impl PartialEq for SourceIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256
+            && self.rate == other.rate
+            && self.frames == other.frames
+            && self.channels == other.channels
+    }
+}
+
+impl SourceIdentity {
+    fn matches(&self, original: &Original) -> bool {
+        self.sha256 == original.sha256 && self.channels == original.channels
+    }
+
+    fn verified_file(&self, file: &SampleFile) -> bool {
+        if let Some(original) = &self.verified
+            && Weak::ptr_eq(&original.bytes, &Arc::downgrade(&file.bytes))
+        {
+            return self.matches(original);
+        }
+        Original::inspect(file).is_ok_and(|original| self.matches(&original))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,25 +110,18 @@ pub struct Accepted<T> {
     pub provenance: Provenance,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SamplerEdit {
     version: u32,
-    #[serde(deserialize_with = "crate::reading::named")]
     pub source: SourceIdentity,
-    #[serde(deserialize_with = "restore_map")]
     pub map: SliceMap<SliceSettings>,
     pub mode: Playback,
     pub fade_in: u64,
     pub fade_out: u64,
     pub level: f32,
-    #[serde(default, deserialize_with = "crate::reading::named_option")]
     pub tempo: Option<Accepted<f32>>,
-    #[serde(default, deserialize_with = "crate::reading::named_option")]
     pub key: Option<Accepted<ProjectKey>>,
-    /// Absolute Off-mode trigger frames. The original duration fixes the final edge.
-    #[serde(deserialize_with = "bounded_list")]
-    pub triggers: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,25 +157,57 @@ fn bounded_list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<
     d.deserialize_seq(Items(std::marker::PhantomData))
 }
 
-fn restore_map<'de, D: Deserializer<'de>>(d: D) -> Result<SliceMap<SliceSettings>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Saved {
-        frames: u64,
-        #[serde(deserialize_with = "crate::reading::named")]
-        trim: Range<u64>,
-        next_id: u64,
-        #[serde(deserialize_with = "bounded_list")]
-        slices: Vec<Named<Slice<SliceSettings>>>,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedMap {
+    #[serde(deserialize_with = "crate::reading::named")]
+    trim: Range<u64>,
+    next_id: u64,
+    #[serde(deserialize_with = "bounded_list")]
+    slices: Vec<Named<Slice<SliceSettings>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Recipe {
+    version: u32,
+    #[serde(deserialize_with = "crate::reading::named")]
+    source: SourceIdentity,
+    #[serde(deserialize_with = "crate::reading::named")]
+    map: SavedMap,
+    mode: Playback,
+    fade_in: u64,
+    fade_out: u64,
+    level: f32,
+    #[serde(default, deserialize_with = "crate::reading::named_option")]
+    tempo: Option<Accepted<f32>>,
+    #[serde(default, deserialize_with = "crate::reading::named_option")]
+    key: Option<Accepted<ProjectKey>>,
+}
+
+impl Recipe {
+    fn restore(self) -> Option<SamplerEdit> {
+        let map = SliceMap::restore(
+            self.source.frames,
+            self.map.trim,
+            self.map.slices.into_iter().map(|n| n.0).collect(),
+            self.map.next_id,
+        )
+        .ok()?;
+        let edit = SamplerEdit {
+            version: self.version,
+            source: self.source,
+            map,
+            mode: self.mode,
+            fade_in: self.fade_in,
+            fade_out: self.fade_out,
+            level: self.level,
+            tempo: self.tempo,
+            key: self.key,
+        };
+        edit.validate().ok()?;
+        Some(edit)
     }
-    let saved: Saved = crate::reading::named(d)?;
-    SliceMap::restore(
-        saved.frames,
-        saved.trim,
-        saved.slices.into_iter().map(|n| n.0).collect(),
-        saved.next_id,
-    )
-    .map_err(|_| de::Error::custom("invalid slice map"))
 }
 
 impl SamplerEdit {
@@ -142,13 +215,15 @@ impl SamplerEdit {
         if !(8000..=384000).contains(&rate) || frames == 0 || frames > u64::from(rate) * 600 {
             return Err(EditError::Source);
         }
+        let original = Original::inspect(file)?;
         Ok(Self {
             version: RECIPE_VERSION,
             source: SourceIdentity {
-                sha256: Sha256::digest(&*file.bytes).into(),
+                sha256: original.sha256,
                 rate,
                 frames,
-                channels: 2,
+                channels: original.channels,
+                verified: Some(original),
             },
             map: SliceMap::new(frames, SliceSettings::default()).map_err(|_| EditError::Bounds)?,
             mode: Playback::Whole,
@@ -157,16 +232,17 @@ impl SamplerEdit {
             level: 1.,
             tempo: None,
             key: None,
-            triggers: vec![0],
         })
     }
 
     /// Unchanged Whole joins and all triggered modes borrow the decoded PCM.
     pub(crate) fn buffer_bytes(&self) -> usize {
         if self.mode == Playback::Whole
-            && self.map.slices().iter().enumerate().any(|(i, s)| {
-                self.triggers.get(i) != Some(&s.start) || s.settings != SliceSettings::default()
-            })
+            && self
+                .map
+                .slices()
+                .iter()
+                .any(|s| s.trigger_offset != 0 || s.settings != SliceSettings::default())
         {
             (self.map.frames() as usize).saturating_mul(size_of::<[f32; 2]>())
         } else {
@@ -185,7 +261,7 @@ impl SamplerEdit {
             ..
         } = self.source;
         if !(8000..=384000).contains(&rate)
-            || channels != 2
+            || channels == 0
             || frames == 0
             || frames > u64::from(rate) * 600
             || frames != self.map.frames()
@@ -196,10 +272,7 @@ impl SamplerEdit {
             return Err(EditError::Capacity);
         }
         let slots = self.map.slices();
-        if self.triggers.len() != slots.len()
-            || self.triggers.first() != Some(&0)
-            || self.triggers.windows(2).any(|p| p[0] >= p[1])
-            || self.triggers.last().is_none_or(|&n| n >= frames)
+        if self.map.triggers().is_err()
             || self.fade_in > frames
             || self.fade_out > frames
             || matches!(self.mode, Playback::One(id) if !slots.iter().any(|s| s.id == id))
@@ -250,19 +323,16 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         Playback::Whole => KeyMode::Whole,
     };
     let slots = edit.map.slices();
+    let triggers = edit.map.triggers().map_err(|_| EditError::Bounds)?;
     let regions: Vec<_> = slots
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let end = slots.get(i + 1).map_or(edit.source.frames, |n| n.start);
-            let next = edit
-                .triggers
-                .get(i + 1)
-                .copied()
-                .unwrap_or(edit.source.frames);
+            let next = triggers.get(i + 1).copied().unwrap_or(edit.source.frames);
             let v = &s.settings;
             Region {
-                slot_frames: (next - edit.triggers[i]) as usize,
+                slot_frames: (next - triggers[i]) as usize,
                 cents: v.cents,
                 gain: v.gain,
                 muted: v.muted,
@@ -272,6 +342,7 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
             }
         })
         .collect();
+    let trim = edit.map.trim_range();
     RegionBank::prepare(
         source,
         &regions,
@@ -280,131 +351,196 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         edit.fade_out as usize,
         edit.level,
     )
+    .and_then(|bank| bank.with_trim(trim.start as usize..trim.end as usize))
     .map_err(|_| EditError::Capacity)
 }
 
-/// An absent key means legacy playback. A present but invalid recipe must
-/// never silently turn into the original sound or replace the recoverable file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct SamplerEdits(BTreeMap<u32, Option<Box<SamplerEdit>>>);
+/// A loaded recipe stays available verbatim until its source has been verified.
+/// Damaged recipes round-trip without ever selecting dry playback.
+#[derive(Clone, Debug)]
+pub struct ChannelEdit {
+    recipe: Option<SamplerEdit>,
+    raw: Option<Arc<RawValue>>,
+}
 
-impl SamplerEdits {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-    pub fn insert(&mut self, channel: u32, edit: SamplerEdit) {
-        self.0.insert(channel, Some(Box::new(edit)));
-    }
-    pub fn get(&self, channel: u32) -> Option<&SamplerEdit> {
-        self.0.get(&channel)?.as_deref()
-    }
-    pub fn quarantined(&self, channel: u32) -> bool {
-        matches!(self.0.get(&channel), Some(None))
-    }
-    pub fn has_quarantine(&self) -> bool {
-        self.0.values().any(Option::is_none)
-    }
-    pub fn remove(&mut self, channel: u32) {
-        self.0.remove(&channel);
-    }
-    pub(crate) fn quarantine_all(channels: impl Iterator<Item = u32>) -> Self {
-        Self(channels.map(|id| (id, None)).collect())
-    }
-
-    pub(crate) fn check_decoded(
-        &mut self,
-        decoded: &HashMap<u32, Arc<SampleBuf>>,
-        warnings: &mut Vec<String>,
-    ) {
-        for (&id, entry) in &mut self.0 {
-            if let Some(edit) = entry
-                && decoded.get(&id).is_none_or(|pcm| !edit.matches_audio(pcm))
-            {
-                *entry = None;
-                warnings.push(format!(
-                    "Sampler {id} is silent because its audio does not match the saved edit."
-                ));
-            }
+impl From<SamplerEdit> for ChannelEdit {
+    fn from(edit: SamplerEdit) -> Self {
+        Self {
+            recipe: Some(edit),
+            raw: None,
         }
+    }
+}
+
+impl PartialEq for ChannelEdit {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.recipe, &other.recipe) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => {
+                self.raw.as_ref().map(|r| r.get()) == other.raw.as_ref().map(|r| r.get())
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Serialize for ChannelEdit {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(edit) = &self.recipe {
+            return edit.serialize(s);
+        }
+        self.raw
+            .as_deref()
+            .ok_or_else(|| serde::ser::Error::custom("Missing original sampler recipe"))?
+            .serialize(s)
+    }
+}
+
+impl ChannelEdit {
+    pub(crate) fn read(raw: Box<RawValue>) -> Self {
+        Self {
+            recipe: None,
+            raw: Some(Arc::from(raw)),
+        }
+    }
+    pub fn recipe(&self) -> Option<&SamplerEdit> {
+        self.recipe.as_ref()
+    }
+    pub fn quarantined(&self) -> bool {
+        self.recipe.is_none()
+    }
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.raw.as_ref().map_or(0, |r| r.get().len())
+            + self.recipe.as_ref().map_or(0, |r| {
+                r.map.slices().len() * size_of::<Slice<SliceSettings>>()
+                    + r.key.as_ref().map_or(0, |k| k.value.scale.capacity())
+            })
+    }
+
+    fn parse(&self) -> Option<SamplerEdit> {
+        if let Some(edit) = &self.recipe {
+            return Some(edit.clone());
+        }
+        let raw = self.raw.as_ref()?.get();
+        if raw.len() > MAX_RECIPE_BYTES {
+            return None;
+        }
+        serde_json::from_str::<Named<Recipe>>(raw).ok()?.0.restore()
+    }
+
+    pub(crate) fn relink(&mut self, file: &SampleFile, pcm: &SampleBuf) -> Result<(), EditError> {
+        let mut recipe = self.parse().ok_or(EditError::Settings)?;
+        let original = Original::inspect(file)?;
+        if !recipe.source.matches(&original) || !recipe.matches_audio(pcm) {
+            return Err(EditError::Source);
+        }
+        recipe.source.verified = Some(original);
+        self.recipe = Some(recipe);
+        self.raw = None;
+        Ok(())
+    }
+}
+
+impl crate::Channel {
+    pub fn recipe(&self) -> Option<&SamplerEdit> {
+        self.sampler_edit.as_deref()?.recipe()
+    }
+    pub fn sampler_quarantined(&self) -> bool {
+        self.instrument == InstrumentKind::Sampler
+            && self
+                .sampler_edit
+                .as_deref()
+                .is_some_and(ChannelEdit::quarantined)
+    }
+    pub(crate) fn sampler_warning(&self) -> String {
+        format!(
+            "Channel \"{}\": its sampler edit could not be verified. The channel is silent, and the edit is kept for recovery.",
+            crate::model::warning_label(&self.name)
+        )
     }
 }
 
 impl Project {
-    fn invalid_sampler_edits(&self, files: &SampleFiles) -> Vec<u32> {
-        let mut bad = Vec::new();
-        let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
-        let mut hashes = HashMap::new();
-        for (&id, entry) in &self.sampler_edits.0 {
-            let valid = entry.as_ref().is_some_and(|edit| {
-                edit.validate().is_ok()
-                    && edit.buffer_bytes() <= remaining
-                    && self.channels.iter().any(|c| {
-                        c.id == id && c.instrument == InstrumentKind::Sampler && c.sample.is_some()
-                    })
-                    && files.get(&id).is_some_and(|file| {
-                        let digest = hashes
-                            .entry(Arc::as_ptr(&file.bytes))
-                            .or_insert_with(|| <[u8; 32]>::from(Sha256::digest(&*file.bytes)));
-                        *digest == edit.source.sha256
-                    })
-            });
-            if !valid {
-                bad.push(id);
-            } else if let Some(edit) = entry {
-                remaining -= edit.buffer_bytes();
-            }
-        }
-        bad
-    }
-
     pub(crate) fn quarantine_sampler_edits(
         &mut self,
         files: &SampleFiles,
         warnings: &mut Vec<String>,
     ) {
-        for id in self.invalid_sampler_edits(files) {
-            self.sampler_edits.0.insert(id, None);
-            warnings.push(format!("Sampler {id} is silent. Its edit could not be verified. Notes and any available original audio have been retained."));
+        let mut seen = HashMap::new();
+        let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
+        for c in &mut self.channels {
+            if c.instrument != InstrumentKind::Sampler {
+                c.sampler_edit = None;
+                continue;
+            }
+            let Some(entry) = c.sampler_edit.as_deref_mut() else {
+                continue;
+            };
+            entry.recipe = entry.parse().and_then(|mut recipe| {
+                let file = files.get(&c.id)?;
+                let original = seen
+                    .entry(Arc::as_ptr(&file.bytes))
+                    .or_insert_with(|| Original::inspect(file).ok())
+                    .as_ref()?;
+                if !recipe.source.matches(original) {
+                    return None;
+                }
+                remaining = remaining.checked_sub(recipe.buffer_bytes())?;
+                recipe.source.verified = Some(original.clone());
+                Some(recipe)
+            });
+            if entry.quarantined() {
+                warnings.push(c.sampler_warning());
+            }
+        }
+    }
+
+    pub(crate) fn check_sampler_audio(
+        &mut self,
+        decoded: &HashMap<u32, Arc<SampleBuf>>,
+        warnings: &mut Vec<String>,
+    ) {
+        for c in &mut self.channels {
+            let Some(entry) = c.sampler_edit.as_deref_mut() else {
+                continue;
+            };
+            if let Some(edit) = entry.recipe() {
+                if decoded
+                    .get(&c.id)
+                    .is_none_or(|pcm| !edit.matches_audio(pcm))
+                {
+                    entry.recipe = None;
+                    warnings.push(c.sampler_warning());
+                } else {
+                    entry.raw = None;
+                }
+            }
         }
     }
 
     pub(crate) fn validate_sampler_edits(&self, files: &SampleFiles) -> std::io::Result<()> {
-        if !self.invalid_sampler_edits(files).is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Resolve invalid sampler edits before saving.",
-            ));
+        let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
+        for c in &self.channels {
+            let Some(edit) = c.recipe() else { continue };
+            if c.instrument != InstrumentKind::Sampler
+                || c.sample.is_none()
+                || edit.validate().is_err()
+                || files
+                    .get(&c.id)
+                    .is_none_or(|file| !edit.source.verified_file(file))
+                || edit.buffer_bytes() > remaining
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Channel \"{}\": invalid sampler edit.",
+                        crate::model::warning_label(&c.name)
+                    ),
+                ));
+            }
+            remaining -= edit.buffer_bytes();
         }
         Ok(())
-    }
-}
-
-impl<'de> Deserialize<'de> for SamplerEdits {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Edits;
-        impl<'de> Visitor<'de> for Edits {
-            type Value = SamplerEdits;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("sampler edits by channel")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = SamplerEdits::default();
-                while let Some(id) = map.next_key::<u32>()? {
-                    if out.0.len() >= MAX_CHANNELS {
-                        return Err(de::Error::custom("too many edits"));
-                    }
-                    let raw = map.next_value::<&serde_json::value::RawValue>()?.get();
-                    let edit = (raw.len() <= MAX_RECIPE_BYTES)
-                        .then(|| serde_json::from_str::<Named<SamplerEdit>>(raw).ok())
-                        .flatten();
-                    if out.0.insert(id, edit.map(|v| Box::new(v.0))).is_some() {
-                        out.0.insert(id, None);
-                    }
-                }
-                Ok(out)
-            }
-        }
-        d.deserialize_map(Edits)
     }
 }

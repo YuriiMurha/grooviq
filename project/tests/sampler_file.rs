@@ -77,8 +77,8 @@ fn fixture() -> (Project, SampleFiles) {
         },
         provenance: Provenance::Manual,
     });
-    edit.triggers = vec![0, 80, 150];
-    project.sampler_edits.insert(1, edit);
+    edit.map = edit.map.with_triggers(&[0, 80, 150]).unwrap();
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
     (project, SampleFiles::from([(1, file)]))
 }
 
@@ -102,7 +102,7 @@ fn rewrite(path: &Path, change: impl FnOnce(&mut Value)) {
 }
 
 #[test]
-fn older_reader_refuses_saved_slice_map() {
+fn saved_slice_map_declares_the_chop_version() {
     let (project, files) = fixture();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chop.grooviq");
@@ -116,7 +116,7 @@ fn older_reader_refuses_saved_slice_map() {
     }
     let header: Header = serde_json::from_reader(zip.by_name("project.json").unwrap()).unwrap();
     assert_eq!(header.format, grooviq_project::FORMAT);
-    assert!(header.version > 5);
+    assert_eq!(header.version, 7);
 }
 
 #[test]
@@ -130,18 +130,25 @@ fn a_joined_key_stays_reserved_across_patterns_and_an_interrupted_save() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     let loaded = load(&path).unwrap();
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
-    assert_eq!(loaded.project.sampler_edits, project.sampler_edits);
+    assert_eq!(
+        loaded.project.channels[0].sampler_edit,
+        project.channels[0].sampler_edit
+    );
     assert_eq!(loaded.project.patterns, project.patterns);
     assert_eq!(loaded.samples[&1].bytes, files[&1].bytes);
-    let edit = loaded.project.sampler_edits.get(1).unwrap();
+    let edit = loaded.project.channels[0].recipe().unwrap();
     assert_eq!(edit.map.range_for_key(61), None);
     let split = edit.map.split(200, 2).unwrap();
     assert_eq!(split.range_for_key(61), None);
     assert_eq!(split.range_for_key(64), Some(200..240));
-    assert_eq!(
-        manifest(&path)["samplerEdits"]["1"]["triggers"],
-        json!([0, 80, 150])
-    );
+    assert_eq!(edit.map.triggers().unwrap(), [0, 80, 150]);
+    assert_eq!(edit.source.channels, 1);
+    let doc = manifest(&path);
+    let map = &doc["channels"][0]["samplerEdit"]["map"];
+    assert!(map.get("frames").is_none());
+    assert_eq!(map["slices"][1]["triggerOffset"], -16);
+    assert_eq!(split.triggers().unwrap(), [0, 80, 150, 222]);
+    assert_eq!(split.join(200).unwrap().triggers().unwrap(), [0, 80, 150]);
 }
 
 #[test]
@@ -164,7 +171,8 @@ fn invalid_edits_do_not_erase_notes_or_substitute_the_original() {
         ("/source/rate", json!(0)),
         ("/map/slices/0/settings/gain", json!(null)),
         ("/level", json!(-1)),
-        ("/triggers", json!([0, 100, 100])),
+        ("/map/slices/1/triggerOffset", json!(54)),
+        ("/source/channels", json!(2)),
         ("/key/value/root", json!(12)),
         ("/tempo/value", json!(401)),
         ("/fadeOut", json!(u64::MAX)),
@@ -172,14 +180,16 @@ fn invalid_edits_do_not_erase_notes_or_substitute_the_original() {
     for (field, bad) in cases {
         save(&project, &files, &path).unwrap();
         rewrite(&path, |doc| {
-            *doc["samplerEdits"]["1"].pointer_mut(field).unwrap() = bad.clone();
+            *doc["channels"][0]["samplerEdit"]
+                .pointer_mut(field)
+                .unwrap() = bad.clone();
         });
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.project.patterns, project.patterns);
         assert_eq!(loaded.samples[&1].bytes, files[&1].bytes);
-        assert!(loaded.project.sampler_edits.quarantined(1), "{field}");
+        assert!(loaded.project.channels[0].sampler_quarantined(), "{field}");
         assert!(!loaded.warnings.is_empty());
-        assert!(validate_save(&loaded.project, &loaded.samples).is_err());
+        validate_save(&loaded.project, &loaded.samples).unwrap();
         let decoded = decode_samples(&loaded);
         let state = engine_state(&loaded.project, &decoded.samples).unwrap();
         assert!(state.channels[0].instrument.sample().is_none(), "{field}");
@@ -192,15 +202,19 @@ fn the_previous_format_ignores_future_edits_and_keeps_legacy_audio() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.grooviq");
     save(&project, &files, &path).unwrap();
-    rewrite(&path, |doc| {
-        doc["version"] = json!(5);
-        doc["samplerEdits"] = json!({"1":{"version":99}});
-    });
+    for version in 1..=6 {
+        rewrite(&path, |doc| {
+            doc["version"] = json!(version);
+            doc["channels"][0]["samplerEdit"] = json!({"version":99});
+        });
+        let old = load(&path).unwrap();
+        assert!(old.project.channels[0].sampler_edit.is_none());
+    }
     let loaded = load(&path).unwrap();
-    assert!(loaded.project.sampler_edits.is_empty());
+    assert!(loaded.project.channels[0].sampler_edit.is_none());
     assert!(loaded.warnings.is_empty());
     let pcm = decode_samples(&loaded);
-    project.sampler_edits.remove(1);
+    project.channels[0].sampler_edit = None;
     let expected = engine_state(&project, &pcm.samples).unwrap();
     assert!(expected.channels[0].instrument.sample().is_some());
     assert_eq!(
@@ -208,7 +222,7 @@ fn the_previous_format_ignores_future_edits_and_keeps_legacy_audio() {
         expected
     );
     save(&loaded.project, &loaded.samples, &path).unwrap();
-    assert!(manifest(&path).get("samplerEdits").is_none());
+    assert!(manifest(&path)["channels"][0].get("samplerEdit").is_none());
 }
 
 #[test]
@@ -221,25 +235,22 @@ fn oversized_recipes_and_wrong_originals_are_quarantined_without_losing_other_ch
     project.channels.push(second);
     project.next_id = 4;
     files.insert(3, original());
-    project
-        .sampler_edits
-        .insert(3, project.sampler_edits.get(1).unwrap().clone());
     for case in 0..4 {
         save(&project, &files, &path).unwrap();
         rewrite(&path, |doc| {
-            let edit = &mut doc["samplerEdits"]["1"];
+            let edit = &mut doc["channels"][0]["samplerEdit"];
             match case {
                 0 => {
                     edit["map"]["slices"] = Value::Array(vec![edit["map"]["slices"][0].clone(); 65])
                 }
-                1 => edit["triggers"] = json!(vec![0; 65]),
+                1 => edit["map"]["slices"][1]["triggerOffset"] = json!(i64::MAX),
                 2 => edit["source"]["sha256"] = json!(vec![0; 32]),
                 _ => edit["key"]["value"]["scale"] = json!("x".repeat(40000)),
             }
         });
         let loaded = load(&path).unwrap();
-        assert!(loaded.project.sampler_edits.quarantined(1));
-        assert!(loaded.project.sampler_edits.get(3).is_some());
+        assert!(loaded.project.channels[0].sampler_quarantined());
+        assert!(loaded.project.channels[1].recipe().is_some());
         let state = engine_state(&loaded.project, &decode_samples(&loaded).samples).unwrap();
         assert!(state.channels[0].instrument.sample().is_none());
         assert!(state.channels[1].instrument.sampler_revision().is_some());
@@ -257,7 +268,7 @@ fn invalid_in_memory_values_cannot_replace_a_good_file() {
     let before = std::fs::read(&path).unwrap();
     for case in 0..5 {
         let mut bad = project.clone();
-        let mut edit = bad.sampler_edits.get(1).unwrap().clone();
+        let mut edit = bad.channels[0].recipe().unwrap().clone();
         match case {
             0 => edit.level = f32::NAN,
             1 => edit.tempo.as_mut().unwrap().value = f32::INFINITY,
@@ -276,7 +287,7 @@ fn invalid_in_memory_values_cannot_replace_a_good_file() {
                     .unwrap()
             }
         }
-        bad.sampler_edits.insert(1, edit);
+        bad.channels[0].sampler_edit = Some(Box::new(edit.into()));
         assert!(validate_save(&bad, &files).is_err());
         assert!(save(&bad, &files, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -284,7 +295,7 @@ fn invalid_in_memory_values_cannot_replace_a_good_file() {
 }
 
 #[test]
-fn decoded_geometry_mismatch_is_silent_and_blocks_export_and_save() {
+fn decoded_geometry_mismatch_is_silent_and_blocks_only_export() {
     use grooviq_engine::{EngineConfig, engine};
     use grooviq_project::session::Session;
     let (project, files) = fixture();
@@ -292,7 +303,7 @@ fn decoded_geometry_mismatch_is_silent_and_blocks_export_and_save() {
     let path = dir.path().join("wrong-rate.grooviq");
     save(&project, &files, &path).unwrap();
     rewrite(&path, |doc| {
-        doc["samplerEdits"]["1"]["source"]["rate"] = json!(44100)
+        doc["channels"][0]["samplerEdit"]["source"]["rate"] = json!(44100)
     });
     let loaded = load(&path).unwrap();
     let pcm = decode_samples(&loaded);
@@ -315,7 +326,7 @@ fn decoded_geometry_mismatch_is_silent_and_blocks_export_and_save() {
         project.patterns[0].notes
     );
     assert!(session.checked_export_state().is_err());
-    assert!(session.save(None, dir.path()).is_err());
+    session.save(None, dir.path()).unwrap();
 }
 
 #[test]
@@ -323,9 +334,9 @@ fn a_new_whole_buffer_needs_room_before_the_session_changes() {
     use grooviq_engine::{EngineConfig, engine, media_budget::MediaBudget};
     use grooviq_project::session::Session;
     let (mut project, files) = fixture();
-    let mut edit = project.sampler_edits.get(1).unwrap().clone();
+    let mut edit = project.channels[0].recipe().unwrap().clone();
     edit.mode = Playback::Whole;
-    project.sampler_edits.insert(1, edit);
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("edited.grooviq");
     save(&project, &files, &path).unwrap();
@@ -345,6 +356,12 @@ fn a_new_whole_buffer_needs_room_before_the_session_changes() {
     assert!(session.open(&path, loaded, pcm).is_err());
     assert_eq!(session.project(), &before);
     assert_eq!(controller.lock().unwrap().state(), &previous);
+    assert_eq!(session.media_budget().used(), 0);
+    session.set_media_budget(MediaBudget::with_limit(input_bytes + 256 * 8));
+    let loaded = load(&path).unwrap();
+    let pcm = decode_samples(&loaded);
+    session.open(&path, loaded, pcm).unwrap();
+    assert_eq!(session.media_budget().used(), input_bytes + 256 * 8);
 }
 
 #[test]
@@ -355,9 +372,9 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
     let path = dir.path().join("playable.grooviq");
     for mode in [Playback::Whole, Playback::Slices, Playback::One(2)] {
         let (mut project, files) = fixture();
-        let mut edit = project.sampler_edits.get(1).unwrap().clone();
+        let mut edit = project.channels[0].recipe().unwrap().clone();
         edit.mode = mode;
-        project.sampler_edits.insert(1, edit);
+        project.channels[0].sampler_edit = Some(Box::new(edit.into()));
         save(&project, &files, &path).unwrap();
         let loaded = load(&path).unwrap();
         let pcm = decode_samples(&loaded);
@@ -373,6 +390,7 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
         let instrument = &live.channels[0].instrument;
         assert_eq!(&instrument.params()[3..5], &[0.0625, 0.9375]);
         let bank = instrument.sampler_revision().unwrap();
+        assert_eq!(bank.trim(), Some(16..240));
         match mode {
             Playback::Whole => assert!(!Arc::ptr_eq(bank.audio(), instrument.sample().unwrap())),
             Playback::One(id) => assert_eq!(bank.lookup(70).unwrap().id, id),
@@ -383,4 +401,312 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
             }
         }
     }
+}
+
+use grooviq_engine::{AudioProcessor, Controller, EngineConfig, engine};
+use grooviq_project::session::{Edit, Session};
+use std::{sync::Mutex, time::Instant};
+
+fn open_session(path: &Path) -> (Session, Arc<Mutex<Controller>>, AudioProcessor) {
+    let loaded = load(path).unwrap();
+    let decoded = decode_samples(&loaded);
+    let (controller, mut p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(controller));
+    let mut session = Session::new(c.clone());
+    session.open(path, loaded, decoded).unwrap();
+    p.process(&mut [0.; 128], 2);
+    (session, c, p)
+}
+
+const BROKEN: &str = r#"{ "version" : 999,  "nested": [1.50,  2], "extra" : "recover" }"#;
+
+fn broken_archive(path: &Path) {
+    let (mut project, files) = fixture();
+    project.patterns[0].notes.clear();
+    save(&project, &files, path).unwrap();
+    let mut doc = manifest(path);
+    doc["channels"][0]["samplerEdit"] = json!("replace");
+    let json = serde_json::to_string(&doc)
+        .unwrap()
+        .replace(r#""replace""#, BROKEN);
+    let mut zip = ZipWriter::new(std::fs::File::create(path).unwrap());
+    zip.start_file("project.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(json.as_bytes()).unwrap();
+    zip.start_file(
+        doc["channels"][0]["sample"]["file"].as_str().unwrap(),
+        SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&original().bytes).unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn damaged_recipe_does_not_block_note_edits_or_autosave() {
+    use grooviq_project::{
+        autosave::{AutosaveTick, autosave_tick},
+        recovery::RecoveryDir,
+        session::AUTOSAVE_PERIOD,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.grooviq");
+    broken_archive(&path);
+    let (mut session, c, _p) = open_session(&path);
+    assert!(
+        c.lock().unwrap().state().channels[0]
+            .instrument
+            .sample()
+            .is_none()
+    );
+    let now = Instant::now();
+    session
+        .apply(
+            Edit::ToggleStep {
+                channel: 1,
+                step: 2,
+            },
+            now,
+        )
+        .unwrap();
+    session.apply(Edit::SetTempo { bpm: 121. }, now).unwrap();
+    let error = session.checked_export_state().unwrap_err().to_string();
+    assert!(error.contains("Loop"));
+    let session = Mutex::new(session);
+    let root = dir.path().join("recovery");
+    let (recovery, _) = RecoveryDir::start(&root).unwrap();
+    let recovery = Mutex::new(Some(recovery));
+    assert!(matches!(
+        autosave_tick(&session, &recovery, now + AUTOSAVE_PERIOD),
+        AutosaveTick::Written(_)
+    ));
+    drop(recovery);
+    let (_recovery, found) = RecoveryDir::start(&root).unwrap();
+    let manual = dir.path().join("manual.grooviq");
+    session
+        .lock()
+        .unwrap()
+        .save(Some(&manual), dir.path())
+        .unwrap();
+    for file in [&manual, &found[0].file] {
+        use std::io::Read;
+        let mut archive = ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("project.json")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.contains(BROKEN));
+        let loaded = load(file).unwrap();
+        assert_eq!(loaded.project.bpm, 121.);
+        assert_eq!(loaded.project.patterns[0].notes[0].tick, 480);
+        assert_eq!(loaded.samples[&1].bytes, original().bytes);
+        assert!(loaded.project.channels[0].sampler_quarantined());
+    }
+}
+
+#[test]
+fn remove_and_undo_restore_the_edited_sampler() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remove.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let before = c.lock().unwrap().state().channels[0].clone();
+    assert!(before.instrument.sampler_revision().is_some());
+    s.apply(Edit::RemoveChannel { channel: 1 }, Instant::now())
+        .unwrap();
+    assert!(s.project().channels.is_empty());
+    p.process(&mut [0.; 1024], 2);
+    let (g, r) = s.mixer_stamp();
+    s.step_project_history(g, r, true, Instant::now()).unwrap();
+    assert_eq!(c.lock().unwrap().state().channels[0], before);
+    assert_eq!(s.project().patterns[0].notes, project.patterns[0].notes);
+}
+
+#[test]
+fn same_bytes_relink_keeps_the_live_and_exported_bank_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let expected = s.checked_export_state().unwrap();
+    assert!(expected.channels[0].instrument.sampler_revision().is_some());
+    s.set_channel_sample(
+        1,
+        Path::new("relocated.wav"),
+        original(),
+        s.sample(1).unwrap(),
+        Instant::now(),
+    )
+    .unwrap();
+    assert_eq!(c.lock().unwrap().state().channels, expected.channels);
+    let exported = s.checked_export_state().unwrap();
+    assert_eq!(exported.channels, expected.channels);
+    let note = grooviq_engine::Command::ChannelNote {
+        channel: grooviq_engine::ChannelId(1),
+        key: 60,
+        on: true,
+        velocity: 1.,
+        id: grooviq_engine::NoteId(101),
+    };
+    c.lock().unwrap().send(note).unwrap();
+    let mut out = [0.; 512];
+    p.process(&mut out, 2);
+    let reference = grooviq_engine::render_offline_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        exported,
+        &[(0, note)],
+        256,
+        64,
+    );
+    assert!(reference.iter().any(|s| s.abs() > 0.01));
+    assert_eq!(&out[..], reference);
+}
+
+#[test]
+fn duplicate_plays_the_same_edit_and_keeps_independent_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dupe.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, _p) = open_session(&path);
+    let (g, r) = s.mixer_stamp();
+    let (copy, _) = s.duplicate_instrument(g, r, 1, Instant::now()).unwrap();
+    let before = s.checked_export_state().unwrap();
+    assert!(before.channels[0].instrument.sampler_revision().is_some());
+    assert_eq!(before.channels[0].instrument, before.channels[1].instrument);
+    assert_eq!(c.lock().unwrap().state().channels, before.channels);
+    s.apply(
+        Edit::SetSamplerParam {
+            channel: copy,
+            param: "gain".into(),
+            value: -6.,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let after = s.checked_export_state().unwrap();
+    assert_eq!(after.channels[0], before.channels[0]);
+    assert_ne!(after.channels[1].instrument, before.channels[1].instrument);
+    let mut independent = s.project().clone();
+    let mut changed = independent.channels[1].recipe().unwrap().clone();
+    changed.level = 0.25;
+    independent.channels[1].sampler_edit = Some(Box::new(changed.into()));
+    assert_eq!(independent.channels[0].recipe().unwrap().level, 2.);
+    assert_eq!(independent.channels[1].recipe().unwrap().level, 0.25);
+}
+
+#[test]
+fn correct_bytes_recover_a_missing_recipe_without_accepting_a_different_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let pcm = decode_samples(&load(&path).unwrap())
+        .samples
+        .remove(&1)
+        .unwrap();
+    let doc = manifest(&path);
+    let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file("project.json", SimpleFileOptions::default())
+        .unwrap();
+    serde_json::to_writer(&mut zip, &doc).unwrap();
+    zip.finish().unwrap();
+    let (mut s, c, _p) = open_session(&path);
+    assert!(s.project().channels[0].sampler_quarantined());
+    let before = s.project().clone();
+    let mut other = original();
+    Arc::make_mut(&mut other.bytes)[64] ^= 1;
+    assert!(
+        s.set_channel_sample(
+            1,
+            Path::new("other.wav"),
+            other,
+            pcm.clone(),
+            Instant::now()
+        )
+        .is_err()
+    );
+    assert_eq!(s.project(), &before);
+    assert!(s.checked_export_state().is_err());
+    s.set_channel_sample(1, Path::new("found.wav"), original(), pcm, Instant::now())
+        .unwrap();
+    let state = s.checked_export_state().unwrap();
+    assert_eq!(state.channels, c.lock().unwrap().state().channels);
+    assert!(state.channels[0].instrument.sampler_revision().is_some());
+    assert_eq!(
+        s.project().channels[0].recipe(),
+        project.channels[0].recipe()
+    );
+    s.save(None, dir.path()).unwrap();
+    assert_eq!(
+        load(&path).unwrap().project.channels[0].recipe(),
+        project.channels[0].recipe()
+    );
+}
+
+#[test]
+fn an_edit_owns_trim_even_with_conflicting_legacy_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trim.grooviq");
+    let (mut project, files) = fixture();
+    project.channels[0].sampler.insert("start".into(), 0.5);
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, _p) = open_session(&path);
+    let before = c.lock().unwrap().state().clone();
+    let view = s.sampler_trim_view(1).unwrap();
+    assert_eq!((view.start, view.end), (0.0625, 0.9375));
+    assert!(
+        s.sampler_trim_reset(1, &view.stamp, Instant::now())
+            .is_err()
+    );
+    for name in ["start", "end"] {
+        assert!(s.param_live(1, name, 0.4).is_err());
+        for command in [
+            Edit::SetSamplerParam {
+                channel: 1,
+                param: name.into(),
+                value: 0.4,
+            },
+            Edit::SetInstrumentParam {
+                channel: 1,
+                param: name.into(),
+                value: 0.4,
+            },
+        ] {
+            assert!(s.apply(command, Instant::now()).is_err());
+        }
+    }
+    assert_eq!(c.lock().unwrap().state(), &before);
+    assert_eq!(
+        before.channels[0]
+            .instrument
+            .sampler_revision()
+            .unwrap()
+            .trim(),
+        Some(16..240)
+    );
+}
+
+#[test]
+fn a_synth_ignores_a_sampler_recipe_and_remains_playable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synth.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    rewrite(&path, |doc| {
+        doc["channels"][0]["instrument"] = json!("synth");
+        doc["channels"][0]["samplerEdit"] = json!({"version":999});
+    });
+    let loaded = load(&path).unwrap();
+    assert!(!loaded.project.channels[0].sampler_quarantined());
+    let (s, _, _) = open_session(&path);
+    assert!(s.checked_export_state().is_ok());
 }

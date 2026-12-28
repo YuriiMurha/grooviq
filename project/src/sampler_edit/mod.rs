@@ -3,7 +3,7 @@ mod map;
 mod metadata;
 
 pub use codec::{
-    Accepted, EditError, Playback, SamplerEdit, SamplerEdits, SliceSettings, SourceIdentity,
+    Accepted, ChannelEdit, EditError, Playback, SamplerEdit, SliceSettings, SourceIdentity,
     compile_edit,
 };
 pub use map::{MapError, Slice, SliceMap};

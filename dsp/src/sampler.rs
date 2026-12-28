@@ -561,11 +561,14 @@ impl Trigger {
         sr: f32,
         buf: &SampleBuf,
         region: Option<(&Region, f64)>,
+        trim: Option<&std::ops::Range<usize>>,
     ) -> Option<Self> {
         let len = buf.len() as f64;
         // The region, in either order of start and end, at least one frame long.
-        let a = p[START] as f64 * len;
-        let b = p[END] as f64 * len;
+        let (a, b) = match trim {
+            Some(range) => (range.start as f64, range.end as f64),
+            None => (p[START] as f64 * len, p[END] as f64 * len),
+        };
         let mut start = a.min(b);
         let mut end = a.max(b);
         if end - start < 1.0 {
@@ -900,7 +903,9 @@ impl Voices {
             },
             None => None,
         };
-        let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
+        let Some(mut trigger) =
+            Trigger::new(p, sr, buf, region, bank.and_then(|b| b.trim.as_ref()))
+        else {
             // A silent One hit also cuts Legato and slide notes, without a return key.
             if mode != 0 {
                 self.park(self.v[0]);

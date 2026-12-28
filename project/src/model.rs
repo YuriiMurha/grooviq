@@ -15,7 +15,7 @@ use std::path::PathBuf;
 pub const FORMAT: &str = "grooviq-project";
 /// The file format version this build writes and reads.
 pub const VERSION: u32 = CHOP_VERSION;
-pub(crate) const CHOP_VERSION: u32 = 5 + 1;
+pub(crate) const CHOP_VERSION: u32 = 7;
 /// A project file's extension, without the dot.
 pub const EXTENSION: &str = "grooviq";
 /// Velocity of a hit added with a click.
@@ -94,12 +94,6 @@ pub struct Project {
     /// In mixing order.
     #[serde(default, deserialize_with = "crate::reading::named_vec")]
     pub channels: Vec<Channel>,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::sampler_edit::SamplerEdits::is_empty",
-        deserialize_with = "crate::reading::sampler_edits"
-    )]
-    pub sampler_edits: crate::sampler_edit::SamplerEdits,
     #[serde(default, deserialize_with = "crate::reading::named_vec")]
     pub patterns: Vec<Pattern>,
     /// The `id` of the pattern the engine plays.
@@ -162,6 +156,12 @@ pub struct Channel {
     /// A sampler's sample.
     #[serde(default, deserialize_with = "crate::reading::named_option")]
     pub sample: Option<SampleRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::reading::sampler_edit"
+    )]
+    pub sampler_edit: Option<Box<crate::sampler_edit::ChannelEdit>>,
     /// Sampler parameters by `grooviq_dsp::sampler::PARAM_IDS` name; absent ones are defaults.
     #[serde(default)]
     pub sampler: BTreeMap<String, f32>,
@@ -349,7 +349,6 @@ impl Project {
             bpm: BPM.2,
             time_signature: TimeSignature::default(),
             channels: Vec::new(),
-            sampler_edits: Default::default(),
             patterns: vec![Pattern::new(0, "Pattern 1")],
             current_pattern: 0,
             next_id: 1,

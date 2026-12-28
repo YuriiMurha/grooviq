@@ -90,6 +90,7 @@ fn an_untitled_project_recovers_without_a_path_and_with_its_samples() {
     let (session, _) = RecoveryDir::start(dir.path()).unwrap();
     let mut p = project(90.0);
     p.channels.push(grooviq_project::Channel {
+        sampler_edit: None,
         id: 1,
         name: "Kick".into(),
         color: 0,

@@ -142,6 +142,11 @@ impl ChannelSnapshot {
                 + pairs.iter().map(|(key, _)| key.capacity()).sum::<usize>()
         };
         std::mem::size_of::<Self>()
+            + self
+                .channel
+                .sampler_edit
+                .as_ref()
+                .map_or(0, |edit| edit.retained_bytes())
             + self.channel.name.capacity()
             + self.channel.preset.as_ref().map_or(0, String::capacity)
             + self.channel.sample.as_ref().map_or(0, |sample| {
