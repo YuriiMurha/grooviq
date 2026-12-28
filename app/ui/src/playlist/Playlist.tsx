@@ -629,7 +629,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
           setSelected({ generation: snapshot.generation, ids: [cursorTarget.id] });
         } else {
           const clip = placementAt(snapshot, drawCell.tick, drawCell.trackIndex);
-          if (!clip || (clip.startTick !== drawCell.tick && clipAtDrawCell(clips, { ...drawCell, tick: clip.startTick }))) return;
+          if (!clip) return;
+          const occupied = clip.startTick !== drawCell.tick && clipAtDrawCell(clips, { ...drawCell, tick: clip.startTick });
+          if (occupied) {
+            setSelected({ generation: snapshot.generation, ids: [occupied.id] });
+            return;
+          }
           const placement = makePlacement(snapshot, 0, drawCell.tick, drawCell.trackIndex, clip);
           const batch = placement.gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() });
           if (batch?.length) void commit(snapshot, batch);

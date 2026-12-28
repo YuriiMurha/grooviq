@@ -59,9 +59,9 @@ export class PatternGesture {
     if (input.kind === "place") {
       const { clip } = input;
       const end = snapTick(tick, input.quantum);
-      const lengthTicks = Math.min(MAX_SONG_TICKS - clip.startTick, Math.max(input.quantum, end - clip.startTick));
-      this.value = tick > input.originTick
-        ? { ...clip, content: { ...clip.content, lengthTicks } }
+      // Crossing a snap midpoint with a slight wobble is still a full-pattern click.
+      this.value = tick - input.originTick >= input.quantum / 2 && end > clip.startTick
+        ? { ...clip, content: { ...clip.content, lengthTicks: end - clip.startTick } }
         : clip;
       return;
     }

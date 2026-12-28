@@ -112,11 +112,33 @@ describe("one native batch per released playlist gesture", () => {
     ]);
   });
 
+  it("requires half a snap of travel even if a small wobble crosses the midpoint", () => {
+    const clip = { ...input.clip, id: null, startTick: 0, content: { ...input.clip.content, offsetTick: 0, lengthTicks: 15360 } };
+    // 48 pixels per snap. Press at 0.45 snap and move four pixels to the right.
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: 432, quantum: 960, clip });
+    gesture.update(512, 0);
+    expect(gesture.preview).toEqual(clip);
+    gesture.update(912, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(960);
+    gesture.update(960, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(960);
+    gesture.update(432, 0);
+    expect(gesture.preview).toEqual(clip);
+    expect(gesture.take(current)).toMatchObject([{ startTick: 0, content: { lengthTicks: 15360 } }]);
+  });
+
+  it("caps a pencil drag at the song end even when the pointer leaves the grid", () => {
+    const startTick = MAX_SONG_TICKS - 3840;
+    const clip = { ...input.clip, id: null, startTick, content: { ...input.clip.content, offsetTick: 0 } };
+    const gesture = new PatternGesture({ ...input, kind: "place", originTick: startTick, clip });
+    gesture.update(MAX_SONG_TICKS + 960, 0);
+    expect(gesture.preview.content.lengthTicks).toBe(3840);
+    expect(gesture.take(current)).toMatchObject([{ startTick, content: { lengthTicks: 3840 } }]);
+  });
+
   it("snaps a pencil drag to its end and keeps the original row and start", () => {
     const clip = { ...input.clip, id: null, content: { ...input.clip.content, offsetTick: 0 } };
     const gesture = new PatternGesture({ ...input, kind: "place", originTick: 2030, clip });
-    gesture.update(2038, 0);
-    expect(gesture.preview.content.lengthTicks).toBe(240);
     gesture.update(2900, 1);
     expect(gesture.preview).toMatchObject({ startTick: 1920, trackIndex: 0, content: { lengthTicks: 960 } });
     gesture.update(2030, 0);
