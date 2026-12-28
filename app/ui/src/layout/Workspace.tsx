@@ -17,12 +17,13 @@ import { PianoRoll } from "../roll/PianoRoll";
 import { panelMinimums } from "./panelLayout";
 import { changePanels, escapeAction, fitEditors, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
+import { TRACK_HEIGHT } from "../playlist/viewport";
 import { historyDragActive } from "../project/noteHistory";
 import { rollTarget } from "./panels";
 import { SelectionContext, type Selection } from "./selection";
 
 type PanelMeasurement = Readonly<{
-  width: number; height: number; rack: number;
+  width: number; height: number; rack: number; scrollbar: number;
   minimum: ReturnType<typeof panelMinimums> | null;
 }>;
 
@@ -40,17 +41,19 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
       const tracks = editing ? area.querySelector<HTMLElement>(".playlist-scroll") : null;
       // The folded Playlist stays measurable at its actual width. Include the
       // border and any space taken by a non-overlay horizontal scrollbar.
-      const playlistChrome = tracks ? height(".playlist-tools") + height(".playlist-error") +
+      const scrollbar = tracks ? tracks.offsetHeight - tracks.clientHeight : 0;
+      const playlistChrome = tracks ? height(".playlist-tools") + height(".playlist-error:has(+ .playlist-tools)") +
         height(".playlist-seek-ruler") + height(".playlist-ruler:not(.playlist-seek-ruler)") +
-        tracks.offsetHeight - tracks.clientHeight + 1 : 0;
+        scrollbar + 1 : 0;
       const minimum = editing ? panelMinimums({
         rackHeader: height(".panel-rack .rack-head"), firstRackRow: height(".channel-row"),
         rackPadding: padding ? parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) : 0,
         rollHeader: height(".panel-roll > .rack-head"), tools: height(".roll-tools"),
         velocity: height(".roll-lane"), playlistChrome,
       }) : null;
-      const next = { width: window.innerWidth, height: area.clientHeight, rack: height(".rack"), minimum };
+      const next = { width: window.innerWidth, height: area.clientHeight, rack: height(".rack"), scrollbar, minimum };
       if (last && last.width === next.width && last.height === next.height && last.rack === next.rack &&
+          last.scrollbar === scrollbar &&
           last.minimum?.rack === minimum?.rack && last.minimum?.roll === minimum?.roll &&
           last.minimum?.playlist === minimum?.playlist) return;
       last = next;
@@ -61,7 +64,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const bind = () => {
       observer.disconnect();
       observer.observe(area);
-      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error")) {
+      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)")) {
         observer.observe(node);
       }
     };
@@ -309,7 +312,8 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
               </div>
             </div>
           </ProjectContext.Provider>
-          <div id={playlistId} className="workspace-playlist" hidden={mixerVisible} inert={collapsed}>
+          <div id={playlistId} className="workspace-playlist" hidden={mixerVisible} inert={collapsed}
+            style={editing && playlistVisible && size ? { "--playlist-track-min": `${TRACK_HEIGHT + size.scrollbar}px` } as CSSProperties : undefined}>
             <PlaylistVisible.Provider value={playlistVisible}>{playlist}</PlaylistVisible.Provider>
           </div>
           {collapsed && (
