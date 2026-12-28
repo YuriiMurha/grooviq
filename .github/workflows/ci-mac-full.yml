@@ -32,6 +32,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
+        timeout-minutes: 3
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

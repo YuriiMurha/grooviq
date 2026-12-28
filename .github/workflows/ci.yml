@@ -76,6 +76,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps: &rust_steps
       - uses: actions/checkout@v5
+        timeout-minutes: 3
       - name: Windows Python UTF-8 workflow policy
         if: runner.os == 'macOS'
         run: make test-windows-python-policy
