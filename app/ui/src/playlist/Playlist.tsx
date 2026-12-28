@@ -60,6 +60,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const tabFocus = useRef(false);
   const drawButtonHandoff = useRef(false);
   const [selectedState, setSelected] = useState<{ generation: number; ids: number[] } | null>(null);
+  // Keep the original inspector mounted until release. Closing it during capture can
+  // clamp the panel scroll and move the canvas under a stationary pointer.
+  const [heldInspector, setHeldInspector] = useState<{ generation: number; id: number | null } | null>(null);
   const liveIds = useMemo(() => new Set(snapshot?.clips.map(clip => clip.id)), [snapshot]);
   // Only live IDs the user selected (or the copies a duplicate just made) are ever selected.
   // Never fall back to other clips: Delete acts on this selection.
@@ -125,20 +128,25 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   const clipSummaries = useMemo(() => new Map(snapshot?.clips.map(clip => [clip.id, clip])), [snapshot]);
   const audioAssets = useMemo(() => new Map(snapshot?.audioAssets.map(asset => [asset.id, asset])), [snapshot]);
   const selectedClip = selected === null ? null : clipSummaries.get(selected);
-  const selectedAutomation = selectedClip?.content.type === "automation" ? { ...selectedClip, content: selectedClip.content } : null;
-  const automationCurve = useAutomationCurve(snapshot, selectedAutomation?.id ?? null, selectedAutomation?.content.pointCount ?? null);
+  const inspectorId = heldInspector && heldInspector.generation === snapshot?.generation ? heldInspector.id : selected;
+  const inspected = inspectorId === null ? null : clipSummaries.get(inspectorId);
+  const inspectedAutomation = inspected?.content.type === "automation" ? { ...inspected, content: inspected.content } : null;
+  const automationCurve = useAutomationCurve(snapshot, inspectedAutomation?.id ?? null, inspectedAutomation?.content.pointCount ?? null);
   const cursorTarget = cursorClip ? clipSummaries.get(cursorClip.id) : undefined;
-  const cursorAutomation = cursorTarget?.content.type === "automation" && cursorTarget.id !== selected ? cursorTarget : null;
+  const cursorAutomation = cursorTarget?.content.type === "automation" && cursorTarget.id !== inspectorId ? cursorTarget : null;
   const cursorCurve = useAutomationCurve(snapshot, cursorAutomation?.id ?? null,
     cursorAutomation?.content.type === "automation" ? cursorAutomation.content.pointCount : null);
+  // Selection may change while another pointer still holds the previous inspector.
+  const pointsFor = (id: number, fromCursor = false) => id === inspectorId ? automationCurve.points
+    : fromCursor && id === cursorAutomation?.id ? cursorCurve.points : undefined;
   const selectedPattern = selectedClip?.content.type === "pattern" ? selectedClip : null;
-  const sourceId = selectedAutomation?.content.sourceId;
+  const sourceId = selectedClip?.content.type === "automation" ? selectedClip.content.sourceId : undefined;
   const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
     clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [snapshot, selected, sourceId]);
-  const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedAutomation : null);
+  const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedClip : null);
   const missingAssets = useMemo(() => new Set(snapshot?.audioAssets.filter(asset => asset.missing).map(asset => asset.id)), [snapshot]);
-  const selectedAudio = selectedClip?.content.type === "audio" ? { ...selectedClip, content: selectedClip.content } : null;
-  const selectedAsset = selectedAudio ? audioAssets.get(selectedAudio.content.asset) : null;
+  const inspectedAudio = inspected?.content.type === "audio" ? { ...inspected, content: inspected.content } : null;
+  const selectedAsset = inspectedAudio ? audioAssets.get(inspectedAudio.content.asset) : null;
   const missingAsset = selectedAsset?.missing ? selectedAsset.id : null;
   const selectedIndex = useMemo(() => selected === null ? -1 : clips.findIndex(clip => clip.id === selected), [clips, selected]);
   const cancel = useCallback(() => {
@@ -149,7 +157,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     if (seeking && seekRuler.current?.hasPointerCapture(seeking.pointerId)) seekRuler.current.releasePointerCapture(seeking.pointerId);
     const owned = active.current;
     const pointerId = owned?.pointerId ?? marquee.current?.pointerId;
-    marquee.current = null; setSelectionRect(null); setGroupPreview(null); setCapturedMembers(null);
+    marquee.current = null; setSelectionRect(null); setGroupPreview(null); setCapturedMembers(null); setHeldInspector(null);
     active.current = null; owned?.gesture.cancel(); setPreview(null); setPreviewIndex(-1); setSliceGuide(null);
     const element = canvas.current;
     if (pointerId !== undefined && element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
@@ -261,6 +269,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   }, [snapshot, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips]);
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
   const busy = state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
+  const inspectorDisabled = busy || inspectorId !== selected;
   useAudioDrop({
     canvas, snapshot, view, quantum, busy,
     showPreview: clip => {
@@ -320,6 +329,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     const moved = input.kind !== "move" && input.kind !== "copy" && input.kind !== "place";
     active.current = { gesture, start, clickId, moved, pointerId: input.pointerId, stamp: { ...input.stamp }, kind: input.kind };
     try { element.setPointerCapture(input.pointerId); } catch { cancel(); return; }
+    setHeldInspector({ generation: input.stamp.generation, id: inspectorId });
     if (gesture instanceof ClipGroupGesture) setCapturedMembers(gesture.memberIds);
     else { showClipPreview(gesture); setPreviewIndex(index); }
   };
@@ -426,13 +436,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
         const input: ClipGroupInput = { ...timing, kind };
         begin(new ClipGroupGesture(input, members), input, index, start, id);
       } else {
-        const gesture = editClip(timing, kind, hit.clip, clip, automationCurve.points);
+        const gesture = editClip(timing, kind, hit.clip, clip, pointsFor(id));
         if (gesture) begin(gesture, { ...timing, kind }, index, start, id);
       }
       return;
     }
     setSelected(null);
     if (tool === "select") {
+      setHeldInspector({ generation: snapshot.generation, id: inspectorId });
       marquee.current = { pointerId: event.pointerId, start: point, clientStart: { x: event.clientX, y: event.clientY }, moved: false,
         stamp: { generation: snapshot.generation, revision: snapshot.revision }, replacements: projectGeneration() };
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { cancel(); }
@@ -644,7 +655,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       if (cursorTarget && cursorClip) {
         const timing = { pointerId: 0, stamp: snapshot, replacements: projectGeneration(), originTick: drawCell.tick,
           originTrack: drawCell.trackIndex, quantum, tracks: snapshot.tracks };
-        const points = cursorTarget.id === selected ? automationCurve.points : cursorCurve.points;
+        const points = pointsFor(cursorTarget.id, true);
         const gesture = editClip(timing, "resizeEnd", cursorClip, cursorTarget, points);
         gesture?.update(drawCell.tick + (pressed === "ArrowLeft" ? -quantum : quantum), drawCell.trackIndex);
         const batch = gesture?.take({ ...timing, replacements: projectGeneration() });
@@ -773,7 +784,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     snapshot?.tracks[drawCell.trackIndex]?.name ?? `New track ${drawCell.trackIndex + 1}`,
     `bar ${Math.floor(drawCell.tick / barTicks) + 1}, snap ${Math.floor((drawCell.tick % barTicks) / quantum) + 1}`,
     cursorClip ? `${cursorClip.name}, ${cursorClip.kind} clip` : "empty",
-    cursorClip?.kind === "automation" && !(cursorClip.id === selected ? automationCurve.points : cursorCurve.points) ? "Automation points unavailable for resizing" : null,
+    cursorClip?.kind === "automation" && !pointsFor(cursorClip.id, true) ? "Automation points unavailable for resizing" : null,
   ].filter(Boolean).join(". ") : "";
   let status = `${snapshot?.total ?? 0} clips`;
   if (state.media === "import") status = "Importing audio…";
@@ -853,15 +864,15 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
       <button type="button" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
-      {missingAsset !== null && <button type="button" disabled={busy} onClick={() => { void relink(); }}>Relink missing audio</button>}
+      {missingAsset !== null && <button type="button" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>
-    {snapshot && selectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${selectedAudio.id}`}
-      clip={selectedAudio} asset={selectedAsset} stamp={snapshot} disabled={busy} bpm={bpm} beats={beats} unit={unit}
+    {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}
+      clip={inspectedAudio} asset={selectedAsset} stamp={snapshot} disabled={inspectorDisabled} bpm={bpm} beats={beats} unit={unit}
       onEdit={(stamp, operation) => { cancel(); void commit(stamp, [operation], false); }} />}
-    {snapshot && selectedAutomation &&
-      <AutomationPointEditor key={`${snapshot.generation}:${selectedAutomation.id}`}
-        clip={selectedAutomation} stamp={snapshot} curve={automationCurve} disabled={busy}
+    {snapshot && inspectedAutomation &&
+      <AutomationPointEditor key={`${snapshot.generation}:${inspectedAutomation.id}`}
+        clip={inspectedAutomation} stamp={snapshot} curve={automationCurve} disabled={inspectorDisabled}
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}

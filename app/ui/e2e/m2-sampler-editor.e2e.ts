@@ -323,10 +323,10 @@ test.describe("the sampler editor", () => {
     expect((await stored(mock)).sampler).toMatchObject({ filter_type: 1, voice_mode: 2 });
   });
 
-  /** The centre of a point (a circle) of a graph, in page px. */
+  /** The centre of a point on a graph, in page px. */
   const point = (graph: Locator, i: number) =>
     graph.evaluate((svg, i) => {
-      const c = svg.querySelectorAll("circle")[i].getBoundingClientRect();
+      const c = svg.querySelectorAll(".env-pt")[i].getBoundingClientRect();
       return { x: c.x + c.width / 2, y: c.y + c.height / 2 };
     }, i);
 

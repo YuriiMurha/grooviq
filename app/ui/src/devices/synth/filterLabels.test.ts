@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { filterAxis, zeroDbLabel } from "./filterLabels";
+import { filterAxis, frequencyAxis, zeroDbLabel } from "./filterLabels";
 import { filterDb, FILTER_BP, FILTER_LP24 } from "./waveShapes";
 
 describe("filter frequency axis", () => {
+  it.each([172, 256])("keeps the handle inside a %d px plot and maps drags back to the same frequency", (width) => {
+    const { fx, xf } = frequencyAxis(width);
+    expect(fx(20)).toBeGreaterThan(6);
+    expect(fx(20000)).toBeLessThan(width - 6);
+    for (const hz of [20, 200, 650, 2000, 20000]) expect(xf(fx(hz))).toBeCloseTo(hz);
+    expect(xf(-1)).toBe(20);
+    expect(xf(width + 1)).toBe(20000);
+  });
+
   it("reserves 16 px at the bottom and insets the tick baseline", () => {
     const axis = filterAxis(140);
     expect(axis.bandTop).toBe(124);

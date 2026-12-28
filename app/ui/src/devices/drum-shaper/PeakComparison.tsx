@@ -1,5 +1,7 @@
 import { useId, useRef, useState } from "react";
 import type { MixerInsertTarget } from "../../api/mixer";
+import { DisplayInk } from "../controls/DisplayInk";
+import { inkVars, useInkId } from "../controls/inkPaint";
 import { DEMO_PEAKS } from "./demoPeaks";
 import { peakPlot, peakY, PLOT_HEIGHT, PLOT_WIDTH } from "./peakPlot";
 import { useLivePeaks } from "./useLivePeaks";
@@ -30,6 +32,7 @@ type ScopeProps = {
 };
 
 function Scope({ plot, message, demoRun }: ScopeProps) {
+  const ink = useInkId();
   const source = useId();
   const clip = useId();
   const demo = demoRun !== undefined;
@@ -43,8 +46,10 @@ function Scope({ plot, message, demoRun }: ScopeProps) {
           aria-label={demo
             ? `Aligned dry and processed peaks. Dry peak ${dryPeak} dBFS. Processed peak ${processedPeak} dBFS.`
             : "Dry and processed peak comparison"}
+          style={inkVars(ink)}
           aria-describedby={source}
         >
+          <DisplayInk id={ink} h={PLOT_HEIGHT} base={PLOT_HEIGHT} top={0} bottom={PLOT_HEIGHT} />
           <g transform={`translate(${AXIS_GUTTER} 5)`}>
             {GRID.map((level) => (
               <g key={level}>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { subscribeThemeChange } from "../../theme/changes";
 import { drawnScale, useBoxSize, useLatest } from "../controls/gesture";
+import { waveformInk } from "./waveformInk";
 import { useDeviceScale } from "../deviceScale";
 import type { Gesture } from "../paramGestures";
 import { dragMarker, markerAt, markerPosition, markerRange, nudgeMarker, peaksToPoints, type Marker, type Region } from "./waveform";
@@ -99,7 +100,19 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
     g.beginPath();
     g.rect(x0, 0, Math.max(1, x1 - x0), H);
     g.clip();
-    g.globalAlpha = 0.9;
+    const under = style.getPropertyValue("--wave-under").trim();
+    if (under) {
+      g.save();
+      g.translate(2 * scale, 2 * scale);
+      outline();
+      g.strokeStyle = under;
+      g.lineWidth = Math.max(1, 2 * scale);
+      g.globalAlpha = 1;
+      g.stroke();
+      g.restore();
+      g.fillStyle = waveformInk(g, scale, H, ink, style.getPropertyValue("--well").trim());
+    }
+    g.globalAlpha = under ? 1 : 0.9;
     outline();
     g.fill();
     g.lineWidth = Math.max(1, scale);

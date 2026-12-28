@@ -330,27 +330,15 @@ test.describe("settings the shell keeps", () => {
   });
 });
 
-test.describe("autosave disabled at startup", () => {
-  const disabled = "Autosave is off in this window.";
-  test.use({ seed: { audioLog: [], autosave: { disabled } } });
+test.describe("autosave trouble at startup", () => {
+  test.use({ seed: { audioLog: [], autosave: { disabled: "Autosave is off in this window.", failure: "Autosave is failing." } } });
 
-  test("a disabled window reports its startup warning", async ({ app }) => {
-    await expect(app.getByRole("status", { name: "Messages" }).getByRole("button")).toHaveCount(1);
-    expect(await call(app, "autosave_status")).toEqual({ disabled, failure: null });
-  });
-});
-
-test.describe("autosave failure at startup", () => {
-  const failure = "Autosave is failing.";
-  test.use({ seed: { project: project(["Kick"]), audioLog: [], autosave: { failure } } });
-
-  test("a subsequent successful backup clears the retained failure", async ({ app, mock }) => {
-    await expect(app.getByRole("status", { name: "Messages" }).getByRole("button")).toHaveCount(1);
-    expect(await call(app, "autosave_status")).toEqual({ disabled: null, failure });
-    await app.getByRole("button", { name: "Mute Kick" }).click();
-    await expect.poll(async () => (await mock.view()).dirty).toBe(true);
-    await mock.eval("m => m.autosave()");
-    expect(await call(app, "autosave_status")).toEqual({ disabled: null, failure: null });
+  test("the_ui_warns_of_a_disabled_and_a_failing_autosave", async ({ app }) => {
+    const warnings = app.getByRole("status", { name: "Messages" }).locator(".toast.warn");
+    await expect(warnings).toHaveCount(2);
+    // A successful autosave ends the failure; the disabled state stays.
+    await app.evaluate(() => (window as unknown as { __grooviqMock: { autosave: () => void } }).__grooviqMock.autosave());
+    expect(await call(app, "autosave_status")).toEqual({ disabled: "Autosave is off in this window.", failure: null });
   });
 });
 
