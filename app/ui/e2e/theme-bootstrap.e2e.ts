@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { cellPoint, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { gridCells, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { REQUIRED_THEME_TOKENS, THEME_COLOR_TOKENS, themeTokenProblems } from "../src/theme/contract";
 import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { parseThemeDeclarations, resolveThemeDeclarations } from "../src/theme/themeSource";
@@ -49,6 +49,7 @@ for (const [id, name, tokens] of [["riso", "Riso", risoTokens], ["taste", "Taste
     await expect.poll(async () => (await mock.view()).pattern.cells["1"][1]).toBeGreaterThan(0);
     const ink = rgbaBytes(tokens.get("--ink-1"))!.slice(0, 3);
     await expect.poll(async () => {
+      const cellPoint = await gridCells(app);
       const [pixel] = await pixelsAt(app, grid(app), [cellPoint(0, 1)]);
       return colourDistance(pixel, ink);
     }, { message: `the lit step uses ${name} ink` }).toBeLessThan(4);

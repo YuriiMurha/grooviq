@@ -8,13 +8,18 @@ import {
   buildInstances,
   cellAt,
   fillHeight,
-  gridSize,
   nextFocus,
   velocityFromDrag,
   type GridLayout,
 } from "./gridModel";
 
-const LAYOUT: GridLayout = { rows: 2, steps: 4, cell: 20, gap: 4, dpr: 2 };
+import { rackLayout } from "./rackLayout";
+
+const grid = (rowCount: number, steps: number, pitch = 25): GridLayout => ({
+  ...rackLayout({ rowCount, steps, rowSize: "full", compact: false, openRow: null, openHeight: 0, availableWidth: steps * pitch - 5 }),
+  dpr: 2,
+});
+const LAYOUT = grid(2, 4);
 
 /** One record of the instance buffer as an object, for readable assertions. */
 function record(data: Float32Array, index: number) {
@@ -32,24 +37,24 @@ function record(data: Float32Array, index: number) {
 
 describe("cellAt", () => {
   it("cell_at_maps_points_to_cells_and_gaps_to_null", () => {
-    expect(cellAt(LAYOUT, 0, 0)).toEqual({ row: 0, step: 0 });
-    expect(cellAt(LAYOUT, 19.9, 19.9)).toEqual({ row: 0, step: 0 });
+    expect(cellAt(LAYOUT, 0, 4)).toEqual({ row: 0, step: 0 });
+    expect(cellAt(LAYOUT, 19.9, 35.9)).toEqual({ row: 0, step: 0 });
     // The gap after the first column and after the first row.
     expect(cellAt(LAYOUT, 20, 5)).toBeNull();
-    expect(cellAt(LAYOUT, 23.9, 5)).toBeNull();
-    expect(cellAt(LAYOUT, 5, 21)).toBeNull();
-    expect(cellAt(LAYOUT, 24, 0)).toEqual({ row: 0, step: 1 });
-    expect(cellAt(LAYOUT, 3 * 24 + 10, 24 + 10)).toEqual({ row: 1, step: 3 });
+    expect(cellAt(LAYOUT, 24.9, 5)).toBeNull();
+    expect(cellAt(LAYOUT, 5, 38)).toBeNull();
+    expect(cellAt(LAYOUT, 25, 4)).toEqual({ row: 0, step: 1 });
+    expect(cellAt(LAYOUT, 3 * 25 + 10, 40 + 10)).toEqual({ row: 1, step: 3 });
     // Outside the grid.
     expect(cellAt(LAYOUT, -1, 5)).toBeNull();
     expect(cellAt(LAYOUT, 5, -0.5)).toBeNull();
-    expect(cellAt(LAYOUT, 4 * 24, 5)).toBeNull();
-    expect(cellAt(LAYOUT, 5, 2 * 24)).toBeNull();
+    expect(cellAt(LAYOUT, 4 * 25, 5)).toBeNull();
+    expect(cellAt(LAYOUT, 5, 2 * 40)).toBeNull();
   });
 
   it("the grid is as big as its cells and the gaps between them", () => {
-    expect(gridSize(LAYOUT)).toEqual({ width: 4 * 20 + 3 * 4, height: 2 * 20 + 4 });
-    expect(gridSize({ ...LAYOUT, rows: 0 })).toEqual({ width: 92, height: 0 });
+    expect(LAYOUT).toMatchObject({ width: 4 * 20 + 3 * 5, height: 80 });
+    expect(grid(0, 4)).toMatchObject({ width: 95, height: 0 });
   });
 });
 
@@ -78,11 +83,11 @@ describe("buildInstances", () => {
     const data = buildInstances(LAYOUT, cells, [0, 4], null);
     expect(data.length).toBe(2 * 4 * STRIDE);
 
-    expect(record(data, 0)).toEqual({ x: 0, y: 0, w: 20, h: 20, ink: 0, velocity: 1, flags: 0 });
+    expect(record(data, 0)).toEqual({ x: 0, y: 4, w: 20, h: 32, ink: 0, velocity: 1, flags: 0 });
     expect(record(data, 1).velocity).toBe(-1);
-    expect(record(data, 2)).toMatchObject({ x: 48, y: 0, velocity: 0.5 });
+    expect(record(data, 2)).toMatchObject({ x: 50, y: 4, velocity: 0.5 });
     // Second row: its ink, its y.
-    expect(record(data, 5)).toMatchObject({ x: 24, y: 24, ink: 4, velocity: 0.25 });
+    expect(record(data, 5)).toMatchObject({ x: 25, y: 44, ink: 4, velocity: 0.25 });
     expect(record(data, 7).velocity).toBe(-1);
 
     // Lit cells fill from the bottom by velocity.
@@ -97,7 +102,7 @@ describe("buildInstances", () => {
       [null, null, null, null],
       [null, null, null, null],
     ];
-    const layout = { ...LAYOUT, steps: 8 };
+    const layout = grid(2, 8);
     const data = buildInstances(layout, cells, [0, 1], { row: 1, step: 2 });
     const flags = (row: number, step: number) => record(data, row * 8 + step).flags;
     expect(flags(1, 2) & FLAG_FOCUS).toBe(FLAG_FOCUS);
@@ -112,37 +117,37 @@ describe("buildInstances", () => {
   });
 
   it("marks_the_steps_of_a_channel_that_is_not_heard", () => {
-    const layout = { ...LAYOUT, steps: 16 };
-    const bar = Array.from({ length: layout.steps }, (_, step) => step % 4 === 1 ? null : 1);
+    const layout = grid(2, 16);
+    const bar = Array.from({ length: layout.steps.length }, (_, step) => step % 4 === 1 ? null : 1);
     const data = buildInstances(layout, [bar, bar], [0, 1], { row: 0, step: 0 }, [], [true, false]);
-    for (let step = 0; step < layout.steps; step++) {
+    for (let step = 0; step < layout.steps.length; step++) {
       expect(record(data, step).flags & FLAG_SILENT).toBe(FLAG_SILENT);
-      expect(record(data, layout.steps + step).flags & FLAG_SILENT).toBe(0);
+      expect(record(data, layout.steps.length + step).flags & FLAG_SILENT).toBe(0);
     }
     expect(record(data, 0).flags & FLAG_FOCUS, "beside the other flags").toBe(FLAG_FOCUS);
   });
 
   it("the_largest_grid_reads_each_cell_once", () => {
-    const layout: GridLayout = { rows: 256, steps: 256, cell: 28, gap: 6, dpr: 2 };
-    const cells = Array.from({ length: layout.rows }, (_, row) =>
-      Array.from({ length: layout.steps }, (_, step) => ((row + step) % 3 === 0 ? 0.8 : null)),
+    const layout: GridLayout = grid(256, 256, 34);
+    const cells = Array.from({ length: layout.rows.length }, (_, row) =>
+      Array.from({ length: layout.steps.length }, (_, step) => ((row + step) % 3 === 0 ? 0.8 : null)),
     );
-    const inks = Array.from({ length: layout.rows }, (_, row) => row % 6);
-    const readsByRow = cells.map(() => new Uint32Array(layout.steps));
+    const inks = Array.from({ length: layout.rows.length }, (_, row) => row % 6);
+    const readsByRow = cells.map(() => new Uint32Array(layout.steps.length));
     let reads = 0;
     const observed = cells.map((row, rowIndex) => new Proxy(row, {
       get(target, key, receiver) {
         if (typeof key === "string" && /^\d+$/.test(key)) {
           reads++;
           const step = Number(key);
-          if (step < layout.steps && String(step) === key) readsByRow[rowIndex][step]++;
+          if (step < layout.steps.length && String(step) === key) readsByRow[rowIndex][step]++;
         }
         return Reflect.get(target, key, receiver);
       },
     }));
     const data = buildInstances(layout, observed, inks, { row: 3, step: 3 });
     const mismatches: string[] = [];
-    const cellCount = layout.rows * layout.steps;
+    const cellCount = layout.rows.length * layout.steps.length;
     const expectedLength = cellCount * STRIDE;
     if (data.length !== expectedLength) {
       mismatches.push(`buffer length expected ${expectedLength}, received ${data.length}`);
@@ -154,15 +159,15 @@ describe("buildInstances", () => {
     const fields = ["x", "y", "w", "h", "ink", "velocity", "flags"] as const;
     // Cap the failure output while still checking every cell.
     const mismatchLimit = 8;
-    for (let row = 0; row < layout.rows; row++) {
-      for (let step = 0; step < layout.steps; step++) {
+    for (let row = 0; row < layout.rows.length; row++) {
+      for (let step = 0; step < layout.steps.length; step++) {
         const cellReads = readsByRow[row][step];
         if (cellReads !== 1 && mismatches.length < mismatchLimit) {
           mismatches.push(`row ${row}, step ${step}, reads expected 1, received ${cellReads}`);
         }
-        const actual = record(data, row * layout.steps + step);
+        const actual = record(data, row * layout.steps.length + step);
         const expected = {
-          x: step * 34, y: row * 34, w: 28, h: 28, ink: row % 6,
+          x: step * 34, y: row * 40 + 4, w: 29, h: 32, ink: row % 6,
           velocity: (row + step) % 3 === 0 ? Math.fround(0.8) : -1,
           flags: (Math.floor(step / 4) % 2 === 1 ? FLAG_BEAT_B : 0)
             | (row === 3 && step === 3 ? FLAG_FOCUS : 0),
@@ -212,13 +217,57 @@ describe("nextFocus", () => {
 describe("roll rows", () => {
   it("roll_rows_replace_their_steps_with_the_preview", async () => {
     const { rollInstances } = await import("./rollPreview");
-    const layout: GridLayout = { rows: 3, steps: 4, cell: 28, gap: 6, dpr: 1 };
+    const layout: GridLayout = grid(3, 4, 34);
     const note = { id: 1, channel: 7, tick: 240, length: 480, velocity: 1, key: 62, slide: false };
     const preview = rollInstances(layout, 1, [note], 7, 2, false);
     const out = buildInstances(layout, [[0.5], [1, 1, 1, 1], []], [0, 2, 3], null, [null, preview]);
     // Rows 0 and 2 keep a record per step; row 1 is its well and one bar, and none of its steps.
     expect(out.length).toBe((4 + 2 + 4) * STRIDE);
     expect(Array.from(out.subarray(4 * STRIDE, 6 * STRIDE))).toEqual(Array.from(preview));
-    expect(out[6 * STRIDE + 1]).toBe(2 * 34);
+    expect(out[6 * STRIDE + 1]).toBe(2 * 40 + 4);
+  });
+});
+
+describe("shared rack geometry", () => {
+  it.each([1, 1.5, 2])("hits exactly the painted cells across an open row at %sx", async dpr => {
+    const { rollInstances } = await import("./rollPreview");
+    for (const rowSize of ["slim", "thin", "hair"] as const) {
+      const layout = { ...rackLayout({ rowCount: 4, steps: 16, rowSize, compact: false,
+        openRow: 1, openHeight: 215, availableWidth: 813 }), dpr };
+      const data = buildInstances(layout, [[], [], [], []], [], { row: 2, step: 13 });
+      const { top, height } = layout.open!;
+      expect(cellAt(layout, 10, top)).toBeNull();
+      expect(cellAt(layout, 10, top + height - 1)).toBeNull();
+      for (let row = 0; row < 4; row++) {
+        const { top: y, height: h } = layout.cells[row];
+        for (let step = 0; step < 16; step++) {
+          const { left: x, width: w } = layout.steps[step];
+          const cell = record(data, row * 16 + step);
+          expect(cell).toMatchObject({ x, y, w, h });
+          expect(Boolean(cell.flags & FLAG_FOCUS)).toBe(row === 2 && step === 13);
+          expect(cellAt(layout, x, y)).toEqual({ row, step });
+          expect(cellAt(layout, x + w - 1 / dpr, y + h - 1 / dpr)).toEqual({ row, step });
+          expect(cellAt(layout, x + w, y)).toBeNull();
+          expect(cellAt(layout, x, y + h)).toBeNull();
+        }
+        const note = { id: 1, channel: 7, tick: 13 * 240, length: 240, velocity: 1, key: 62, slide: false };
+        const bars = rollInstances(layout, row, [note], 7, 2, true);
+        expect(record(bars, 0)).toMatchObject({ y, h, flags: FLAG_FOCUS });
+        const bar = record(bars, 1);
+        expect(bar.x).toBe(layout.steps[13].left);
+        expect(bar.w).toBe(layout.steps[13].width);
+        expect(bar.y).toBeGreaterThanOrEqual(y);
+        expect(bar.y + bar.h).toBeLessThanOrEqual(y + h);
+      }
+    }
+  });
+
+  it("keeps rounded backing stores within both dimension and pixel limits", () => {
+    for (const [width, height] of [[5891, 10463], [3489, 5531], [12800, 10460], [5342, 4421]]) {
+      const scale = backingScale(width, height, 2);
+      const w = Math.round(width * scale), h = Math.round(height * scale);
+      expect(Math.max(w, h)).toBeLessThanOrEqual(8192);
+      expect(w * h).toBeLessThanOrEqual(4096 ** 2);
+    }
   });
 });

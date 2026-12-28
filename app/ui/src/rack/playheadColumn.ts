@@ -1,5 +1,6 @@
+import { EDGE } from "./rackLayout";
 import type { PlayMode } from "../api/generated/contract";
-import { EDGE, type GridLayout } from "./gridModel";
+import type { GridLayout } from "./gridModel";
 
 // How the playhead's column looks: a light band behind it, its empty steps lighter, and a flash
 // on each hit. It is all white mixed in, so no theme colour can clash with it. Both renderers
@@ -18,9 +19,9 @@ export const TOP_SHARE = 0.5;
 const BAND_SIDE = 3;
 
 // The band of a step's column, in the cell records' space.
-export const bandLeft = (layout: GridLayout, step: number) => step * (layout.cell + layout.gap) - BAND_SIDE;
-export const bandWidth = (layout: GridLayout) => layout.cell + 2 * BAND_SIDE;
-export const bandHeight = (layout: GridLayout) => layout.rows * (layout.cell + layout.gap) - layout.gap + 2 * EDGE;
+export const bandLeft = (layout: GridLayout, step: number) => layout.steps[step].left - BAND_SIDE;
+export const bandWidth = (layout: GridLayout, step: number) => layout.steps[step].width + 2 * BAND_SIDE;
+export const bandHeight = (layout: GridLayout) => layout.height + 2 * EDGE;
 /** Its corners run parallel to the cells' corners; square cells have a square band. */
 export const bandRadius = (cellRadius: number) => (cellRadius === 0 ? 0 : cellRadius + BAND_SIDE);
 
@@ -70,9 +71,12 @@ export function hitOnset({ cells, roll, silent, swing, playMode }: PlayedRows, s
 
 /** Tells a renderer what a draw has to repaint, in whole device pixels from the canvas's left
  * edge: everything for new cells or a resized (so cleared) canvas, else the span between the old
- * and new columns, inclusive. The rings and shadows of the cells beside a band end where it starts.
+ * and new columns, inclusive. Canvas 2D can clip out the untouched area between distant bands.
  * The span returned is reused, so that a frame allocates nothing. */
-export function createRepaint(canvas: { readonly width: number; readonly height: number }) {
+export function createRepaint(
+  canvas: { readonly width: number; readonly height: number },
+  untouched?: { from: number; to: number },
+) {
   const span = { from: 0, to: 0 };
   let cells: Float32Array | null = null;
   let column: number | null = null;
@@ -87,7 +91,12 @@ export function createRepaint(canvas: { readonly width: number; readonly height:
     width = canvas.width;
     height = canvas.height;
     span.from = whole ? 0 : Math.floor((bandLeft(layout, first) + EDGE) * layout.dpr);
-    span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout) + EDGE) * layout.dpr));
+    span.to = whole ? width : Math.min(width, Math.ceil((bandLeft(layout, last) + bandWidth(layout, last) + EDGE) * layout.dpr));
+    if (untouched) {
+      const jump = !whole && last - first > 1;
+      untouched.from = jump ? Math.ceil((bandLeft(layout, first) + bandWidth(layout, first) + EDGE) * layout.dpr) : 0;
+      untouched.to = jump ? Math.floor((bandLeft(layout, last) + EDGE) * layout.dpr) : 0;
+    }
     return span;
   };
 }

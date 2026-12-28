@@ -1,6 +1,8 @@
 import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import type { RackLayout } from "../rack/rackLayout";
 import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
@@ -28,7 +30,8 @@ import { rollStats } from "./stats";
 import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes, type Gesture, type Pointer, type Step, type Tool, type ToolContext } from "./tools";
 import { changed, humanize, quantize, strum } from "./transforms";
 import { VelocityLane } from "./VelocityLane";
-import { Playhead, clampView, revealNote, scrollBy, toWorld, zoomAt, type NoteBounds, type RollView } from "./view";
+import { Playhead, clampView, revealNote, toWorld, type NoteBounds, type RollView } from "./view";
+import { alignSteps, wheelView } from "./stepAxis";
 
 const API: NotesApi = { notesEdit, patternNotes };
 /** The counters (`stats.ts`) are kept outside production builds only: there this is a constant
@@ -44,6 +47,8 @@ const EMPTY_HINT = "Click to draw a note, right-click to delete it. F6 goes back
 /** What Mod+C copied, kept while the roll is closed and reopened. */
 let clipboard: Clip | null = null;
 interface Props {
+  /** Omitted by the standalone editor and renderer benchmarks. */
+  rack?: { layout: RackLayout; scroller: RefObject<HTMLDivElement | null>; toolbar: HTMLElement | null };
   /** Opening Notes gives the grid focus without choosing a Draw cell. */
   focusRef?: Ref<() => void>;
   /** The channel being edited. */
@@ -63,7 +68,7 @@ interface Props {
 
 /** The piano roll: the channel's notes on a WebGL2 canvas (2D without it), edited with five
  * tools, beside a column of keys that plays the channel. */
-export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
+export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleRate = 48000, keyboard = false, onError = () => {}, api = API, releaseKeys = 0 }: Props) {
   const { view: project, setView, apply } = useProject();
   const store = useMemo(() => new NoteStore(), []);
   const queue = useMemo(() => new CommitQueue(store, api), [store, api]);
@@ -109,8 +114,19 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
   const palette = useRef<RollPalette | null>(null);
   const view = useRef<RollView>({ tickPx: 0.1, keyPx: 14, scrollTick: 0, topKey: 84, width: 0, height: 0 });
   const laneViewChangedRef = useRef<(() => void) | null>(null);
-  const setRollView = useCallback((next: RollView) => {
+  const [detached, setDetached] = useState(false);
+  const linked = useRef(false);
+  const setRollView = useCallback((next: RollView, source: "editor" | "wheel" | "rack" = "editor") => {
     const previous = view.current;
+    if (linked.current && source !== "rack") {
+      if (source === "wheel" || next.scrollTick !== previous.scrollTick) {
+        linked.current = false;
+        setDetached(true);
+      } else {
+        // Recentering the keys clamps manual zoom, including on one-step patterns.
+        next = { ...next, tickPx: previous.tickPx };
+      }
+    }
     view.current = next;
     if (previous.scrollTick !== next.scrollTick || previous.tickPx !== next.tickPx) laneViewChangedRef.current?.();
   }, []);
@@ -120,6 +136,26 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
     dirty.current = true;
     drawFrame.current?.();
   }, []);
+  const columns = rack?.layout;
+  const scroller = rack?.scroller;
+  useLayoutEffect(() => {
+    const element = scroller?.current;
+    if (!columns || !element || detached) return;
+    linked.current = true;
+    const align = () => {
+      if (!linked.current) return;
+      const next = alignSteps(view.current, columns, element.scrollLeft);
+      if (next === view.current) return;
+      setRollView(next, "rack");
+      invalidate();
+    };
+    align();
+    element.addEventListener("scroll", align);
+    return () => {
+      linked.current = false;
+      element.removeEventListener("scroll", align);
+    };
+  }, [columns, detached, invalidate, scroller, setRollView]);
   const centred = useRef<number | null | undefined>(undefined);
   /** The key the view was centred on, kept in the middle as the roll is resized until the person scrolls or zooms. */
   const centreKey = useRef<number | null>(null);
@@ -536,17 +572,11 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
       e.preventDefault();
       centreKey.current = null;
       const scale = e.deltaMode === 1 ? 16 : 1;
-      const v = view.current;
-      let next: RollView;
-      if (e.ctrlKey || e.metaKey) {
-        const x = e.clientX - el.getBoundingClientRect().left;
-        next = clampView(zoomAt(v, Math.exp(-e.deltaY * scale * 0.002), x));
-      } else if (e.shiftKey) {
-        next = scrollBy(v, (e.deltaY || e.deltaX) * scale, 0);
-      } else {
-        next = scrollBy(v, e.deltaX * scale, e.deltaY * scale);
-      }
-      setRollView(next);
+      const zoom = e.ctrlKey || e.metaKey;
+      const dx = !zoom && e.shiftKey ? (e.deltaY || e.deltaX) : e.deltaX;
+      const dy = !zoom && e.shiftKey ? 0 : e.deltaY;
+      const next = wheelView(view.current, dx * scale, dy * scale, zoom ? e.clientX - el.getBoundingClientRect().left : undefined);
+      setRollView(next.view, next.detached ? "wheel" : "editor");
       invalidate();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -724,7 +754,8 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || modalIsOpen()) return;
-      if ((e.target as Element | null)?.closest?.(".panel-rack")) return;
+      const target = e.target as Element | null;
+      if (target?.closest?.(".panel-rack") && !target.closest(".panel-roll, .roll-tools")) return;
       const action = rollShortcutFor(e, navigator.platform);
       if (!action) return;
       e.preventDefault();
@@ -808,9 +839,10 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
   const keyAt = useCallback((y: number) => Math.floor(view.current.topKey - y / view.current.keyPx), []);
   const reportKey = useCallback((m: string) => report.current(m), []);
 
-  return (
-    <div className="roll">
+  const tools = (
       <RollToolbar
+        onAlign={rack ? () => setDetached(false) : undefined}
+        aligned={!detached}
         amounts={amounts}
         tool={tool}
         onTool={setTool}
@@ -834,6 +866,10 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
         onStrum={actions.strum}
         onHumanize={actions.humanize}
       />
+  );
+  return (
+    <div className="roll">
+      {rack ? rack.toolbar && createPortal(tools, rack.toolbar) : tools}
       <div className="roll-body">
         <KeyColumn projectKey={project?.key ?? null} channel={channel} keyAt={keyAt} strip={strip} onError={reportKey} releaseKeys={releaseKeys} />
         <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"

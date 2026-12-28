@@ -1,6 +1,6 @@
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import type { Page } from "@playwright/test";
-import { test, expect, project, soundsFor, clickCell } from "./fixture";
+import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
 import type { PatternsView, PatternReply } from "../src/api/patterns";
 import type { ArrangementPage, ArrangementReply, ProjectHistoryReply } from "../src/api/arrangement";
 import type { TrimState, TrimReply } from "../src/api/samplerTrim";
@@ -241,7 +241,8 @@ test("T9 picker selection cancels the held gesture before switching its native p
   const grid = app.getByLabel("Step grid");
   const box = (await grid.boundingBox())!;
   const edits = (await mock.calls("project_edit")).length;
-  await app.mouse.move(box.x + 18, box.y + 18);
+  const firstCell = (await gridCells(app))(0, 0);
+  await app.mouse.move(box.x + firstCell.x, box.y + firstCell.y);
   await app.mouse.down();
   const b = app.getByRole("complementary", { name: "Patterns" }).getByRole("button", { name: "B", exact: true });
   await b.focus();

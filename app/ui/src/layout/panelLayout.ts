@@ -1,22 +1,17 @@
 import { TRACK_HEIGHT } from "../playlist/viewport";
+import { openRowMinimum } from "../rack/rackLayout";
 
-export const NOTE_MIN = 112;
-const RACK_MIN = 80;
+/** Reserve a complete track under the measured toolbar and both rulers. */
+export function playlistMinimum(chrome: number) {
+  if (!Number.isFinite(chrome) || chrome < 0) throw new RangeError("Invalid Playlist measurements");
+  return Math.ceil(chrome + TRACK_HEIGHT);
+}
 
-export type PanelChrome = Readonly<{
-  rackHeader: number; firstRackRow: number; rackPadding: number;
-  rollHeader: number; tools: number; velocity: number;
-  playlistChrome: number;
-}>;
-
-/** Round up measured chrome so fractional toolbar heights never clip the final note. */
-export function panelMinimums(chrome: PanelChrome) {
-  for (const value of Object.values(chrome)) {
-    if (!Number.isFinite(value) || value < 0) throw new RangeError("Panel geometry must be finite and nonnegative");
-  }
-  return {
-    rack: Math.max(RACK_MIN, Math.ceil(chrome.rackHeader + chrome.firstRackRow + chrome.rackPadding)),
-    roll: Math.ceil(chrome.rollHeader + chrome.tools + chrome.velocity + NOTE_MIN),
-    playlist: Math.ceil(chrome.playlistChrome + TRACK_HEIGHT),
-  };
+export function editorFrame(compact: boolean) {
+  const title = compact ? 32 : 38;
+  const inset = 6;
+  const grip = 9;
+  const velocity = compact ? 36 : 48;
+  const { plate, editor } = openRowMinimum(compact);
+  return { title, inset, velocity, grip, minimum: title + 2 * inset + plate + editor };
 }

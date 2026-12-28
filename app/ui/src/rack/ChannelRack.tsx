@@ -1,5 +1,8 @@
+import { RollIcon } from "../roll/RollIcon";
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { isCompactWindow } from "../layout/compactWindow";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView } from "../api/project";
@@ -12,12 +15,18 @@ import { AddChannelMenu } from "./AddChannelMenu";
 import { pickSounds } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { useFileDrop } from "./fileDrop";
-import { CELL, EDGE, GAP } from "./gridModel";
+import { EDGE, rackColumns, rackRows } from "./rackLayout";
+import { PianoRoll } from "../roll/PianoRoll";
+import { EditorResize } from "../layout/EditorResize";
+import { InlineInstrument } from "./InlineInstrument";
+import type { fitRowEditor } from "../layout/inlineRack";
+import "./inlineNotes.css";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
 
 const STEPS_MIN = 1;
 const STEPS_MAX = IPC_LIMITS.maxSteps;
+const Roll = memo(PianoRoll);
 
 export const EMPTY_RACK = "Drop a sound here to make a channel";
 
@@ -31,6 +40,14 @@ interface Props {
   onError?: (message: string) => void;
   /** Opens the piano roll on a channel (a click on a roll channel's preview). */
   onOpenRoll?: (channel: number) => void;
+  onExpand?: (channel: number) => void;
+  onAdded?: (channel: number, kind: "synth" | "sampler") => void;
+  editor?: ReturnType<typeof fitRowEditor>;
+  onPreviewHeight?: (value: number | null) => void;
+  onCommitHeight?: (value: number) => void;
+  focusNotes?: RefObject<(() => void) | null>;
+  keyboard?: boolean;
+  releaseKeys?: number;
   createRenderer?: (canvas: HTMLCanvasElement) => GridRenderer;
 }
 
@@ -78,13 +95,16 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
+  onExpand, onAdded, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
+  const editorId = useId();
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
   const selectedRef = useRef(selected);
   const pendingCopy = useRef<{ generation: number; id: number; trigger: HTMLElement | null } | null>(null);
@@ -110,15 +130,52 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   // after a New, Open or Restore (or while one is on its way) the rest are dropped.
   const addFiles = useCallback(
     async (paths: string[], at: ProjectStamp) => {
-      for (const path of paths) await runFor(at, (g) => channelAdd(path, g));
+      for (const path of paths) {
+        let last: number | undefined;
+        const added = await runFor(at, async (g) => {
+          const next = await channelAdd(path, g);
+          last = next.channels.at(-1)?.id;
+          return next;
+        });
+        if (added && last !== undefined && stamp().replacements === at.replacements) onAdded?.(last, "sampler");
+      }
     },
-    [runFor],
+    [runFor, onAdded, stamp],
   );
   const dropFiles = useCallback((paths: string[]) => void addFiles(paths, stamp()), [addFiles, stamp]);
   useFileDrop(dropFiles, setDropping);
 
+  const grid = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, compact: false });
+  const hasRows = Boolean(view?.channels.length);
+  useLayoutEffect(() => {
+    const element = grid.current;
+    if (!element) return;
+    const measure = (beforePaint: boolean) => {
+      const width = Math.max(0, element.clientWidth - 2 * EDGE);
+      const compact = isCompactWindow(window.innerWidth);
+      const update = () => setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
+      if (beforePaint) flushSync(update);
+      else update();
+    };
+    measure(false);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measure(true));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasRows]);
+  const rowCount = view?.channels.length ?? 0;
+  const steps = view?.pattern.steps ?? 0;
+  const layout = useMemo(() => ({
+    ...(editor?.vertical ?? rackRows({ rowCount, rowSize: "full", compact: size.compact, openRow: null, openHeight: 0 })),
+    ...rackColumns(size.width, steps),
+  }), [editor, rowCount, size, steps]);
+  const axis = useMemo(() => ({ layout, scroller: grid, toolbar }), [layout, toolbar]);
+
   if (!view) return null;
   const { channels, pattern } = view;
+  const open = layout.open;
+  const instrument = open ? channels[open.row] : null;
 
   const mix = (ch: ChannelView, change: Partial<Pick<ChannelView, "volume" | "pan" | "mute" | "solo">>) =>
     apply({
@@ -136,14 +193,16 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   };
   // The new synth becomes the selected channel: the one the typing keyboard plays.
   const addSynth = (preset: string) => {
-    const before = new Set(channels.map((c) => c.id));
+    const at = stamp();
     let made: number | null = null;
-    void runFor(stamp(), async (g) => {
+    void runFor(at, async (g) => {
       const next = await channelAddSynth(preset, g);
-      made = next.channels.find((c) => !before.has(c.id))?.id ?? null;
+      made = next.channels.at(-1)?.id ?? null;
       return next;
     }).then((added) => {
-      if (added && made !== null) select(made);
+      if (!added || made === null || at.replacements !== stamp().replacements) return;
+      if (onAdded) onAdded(made, "synth");
+      else select(made);
     });
   };
 
@@ -175,8 +234,13 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   return (
     <section
       className={`rack${dropping ? " drop-over" : ""}`}
+      data-density={editor?.rowSize}
+      style={editor ? {
+        "--lane-height": `${editor.velocity}px`, "--grip-height": `${editor.grip}px`,
+        "--rack-title": `${editor.title}px`, "--rack-inset": `${editor.inset}px`,
+        "--rack-footer": `${editor.footer}px`, "--rack-grid-width": `${layout.viewportWidth}px`,
+      } as CSSProperties : undefined}
       aria-label="Channel rack"
-      style={{ "--cell": `${CELL}px`, "--gap": `${GAP}px` } as CSSProperties}
     >
       <header className="rack-head">
         <h2>Channel rack</h2>
@@ -184,25 +248,41 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
           Pattern <b>{pattern.name}</b>
         </span>
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
+        {editor && instrument && <>
+          <div className="rack-note-tools" ref={setToolbar} />
+          <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range}
+            aria-label="Maximize notes" aria-controls={editorId}
+            data-hint={editor.range ? "Give the notes all available space." : "Restore the previous height and Playlist."}
+            onClick={() => onExpand?.(instrument.id)}>
+            <RollIcon name={editor.range ? "maximize" : "restore"} />
+          </button>
+          <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
+        </>}
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
-          <div className="rack-rows" ref={rowsRef}>
-            {channels.map((ch) => (
+          <div className="rack-rows" ref={rowsRef} style={{ height: layout.height }}>
+            {channels.map((ch, index) => (
               <ChannelRow
+                height={layout.rows[index].height}
+                after={layout.open?.row === index ? layout.open.height : 0}
                 key={ch.id}
                 channel={ch}
                 onMix={(change) => mix(ch, change)}
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
+                onNotes={() => onOpenRoll(ch.id)}
+                onExpand={() => onExpand?.(ch.id)}
                 onDuplicate={(trigger) => duplicate(ch.id, trigger)}
                 onRemove={() => setRemoving(ch)}
               />
             ))}
           </div>
-          <div className="rack-grid" style={{ margin: -EDGE }}>
+          <div className="rack-grid" ref={grid} style={{ margin: -EDGE, flex: 1 }}>
             <StepGrid
+              layout={layout}
+              scroller={grid}
               channels={channels}
               pattern={pattern}
               bpm={view.bpm}
@@ -215,13 +295,27 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
               createRenderer={createRenderer}
             />
           </div>
+          {open && instrument && editor && (
+            <section className="panel-roll inline-notes" id={editorId} aria-label="Piano roll"
+              data-hint={`Notes for ${instrument.name}. F6 returns to the rack.`}
+              style={{ top: editor.inset + open.top, height: open.height }}>
+              <InlineInstrument key={`${view.generation}:${instrument.id}`} channel={instrument} onError={onError} />
+              <Roll rack={axis} focusRef={focusNotes} channel={instrument.id}
+                songReader={playMode === "song" ? songReader : undefined} latest={latest}
+                sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
+              {editor.range && onPreviewHeight && onCommitHeight && (
+                <EditorResize controls={editorId} height={open.height} range={editor.range}
+                  onPreview={onPreviewHeight} onCommit={onCommitHeight} />
+              )}
+            </section>
+          )}
         </div>
       )}
-      <footer className="rack-foot">
+      {editor?.footer !== 0 && <footer className="rack-foot">
         <AddChannelMenu onSample={addSamples} onSynth={addSynth} />
         <span className="rack-drop">{EMPTY_RACK}</span>
-        <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
-      </footer>
+        {!editor && <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />}
+      </footer>}
       {removing && (
         <ConfirmDialog
           title={`Remove ${removing.name}?`}

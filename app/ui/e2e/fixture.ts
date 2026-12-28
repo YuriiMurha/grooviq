@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type deviceParams from "../../../tests/fixtures/device-params.json";
 import { IPC_LIMITS } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
+import { isCompactWindow } from "../src/layout/compactWindow";
 import { keepWebglFrames } from "./webglProbe";
 import { installMockTauri, type MockChannel, type MockProject, type MockSeed } from "./mockTauri";
 
@@ -28,11 +29,6 @@ export const mockSeed = (seed: MockSeed = {}) => ({
 /** A preset's values by parameter id. */
 export const presetValues = (name: string): Record<string, number> =>
   Object.fromEntries(SYNTH_PARAMS.map((p, i) => [p.id, SYNTH_PRESETS[name][i]]));
-
-// Grid geometry (src/rack/gridModel.ts): 28 px cells, 6 px gaps, 4 px edge.
-const CELL = 28;
-const GAP = 6;
-const EDGE = 4;
 
 /** A project with these channels (named after their sample files) and hits. */
 export function project(
@@ -225,14 +221,28 @@ export { expect };
 /** The step grid canvas. */
 export const grid = (page: Page): Locator => page.getByLabel("Step grid");
 
-/** The centre of a grid cell, relative to the canvas. */
-export function cellPoint(row: number, step: number) {
-  return { x: EDGE + step * (CELL + GAP) + CELL / 2, y: EDGE + row * (CELL + GAP) + CELL / 2 };
+/** Sample the rendered width and pattern length together. Re-read after resizing. */
+export async function gridCells(page: Page) {
+  const { width, steps, windowWidth } = await grid(page).evaluate(canvas => {
+    const length = document.querySelector<HTMLInputElement>('.pattern-length input');
+    if (!length) throw new Error("Missing pattern length");
+    return { width: canvas.clientWidth - 8, steps: length.valueAsNumber, windowWidth: innerWidth };
+  });
+  const pitch = isCompactWindow(windowWidth) ? 31 : 40;
+  const gap = steps > 1 ? 5 : 0;
+  const edge = (step: number) => 4 + Math.round(step * (width + gap) / steps);
+  return (row: number, step: number) => {
+    const left = edge(step), right = edge(step + 1) - gap;
+    const top = 4 + row * pitch + (pitch === 40 ? 4 : 3);
+    return { x: Math.floor((left + right) / 2), y: 4 + row * pitch + Math.floor(pitch / 2),
+      left, right, top, bottom: top + (pitch === 40 ? 32 : 25) };
+  };
 }
 
 /** Clicks a grid cell with the left (default) or right button. */
 export async function clickCell(page: Page, row: number, step: number, button: "left" | "right" = "left") {
-  await grid(page).click({ position: cellPoint(row, step), button });
+  const { x, y } = (await gridCells(page))(row, step);
+  await grid(page).click({ position: { x, y }, button });
 }
 
 /** The position readout ("bar.beat.step"). */

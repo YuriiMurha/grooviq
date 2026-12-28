@@ -1,3 +1,4 @@
+import { rackLayout } from "./rackLayout";
 import { describe, expect, it } from "vitest";
 import type { GridLayout } from "./gridModel";
 import { createRepaint, flashAt, hitOnset, silentRows, type PlayedRows } from "./playheadColumn";
@@ -69,31 +70,45 @@ describe("hitOnset", () => {
 });
 
 describe("createRepaint", () => {
-  const layout = (dpr: number): GridLayout => ({ rows: 2, steps: 16, cell: 28, gap: 6, dpr });
+  const layout = (dpr: number): GridLayout => ({ ...rackLayout({ rowCount: 2, steps: 16, availableWidth: 539, rowSize: "full", compact: false, openRow: null, openHeight: 0 }), dpr });
   const cells = new Float32Array(7);
 
   it("repaints everything for new cells, then the span from the old column to the new one", () => {
     const canvas = { width: 1092, height: 140 };
     const repaint = createRepaint(canvas);
     const all = { from: 0, to: 1092 };
-    // Step 3's band starts at 3 * 34 - 3 + 4 = 103 CSS pixels and is 34 wide.
+    // Step 3's band starts at 3 * 34 - 3 + 4 = 103 CSS pixels and is 35 wide.
     expect(repaint(cells, layout(2), 3)).toEqual(all);
-    expect(repaint(cells, layout(2), 3), "a fading hit").toEqual({ from: 206, to: 274 });
-    expect(repaint(cells, layout(2), 4), "the next step").toEqual({ from: 206, to: 342 });
-    expect(repaint(cells, layout(2), 0), "a loop").toEqual({ from: 2, to: 342 });
-    expect(repaint(cells, layout(2), null), "a stop").toEqual({ from: 2, to: 70 });
-    expect(repaint(cells, layout(2), 1), "a start").toEqual({ from: 70, to: 138 });
+    expect(repaint(cells, layout(2), 3), "a fading hit").toEqual({ from: 206, to: 276 });
+    expect(repaint(cells, layout(2), 4), "the next step").toEqual({ from: 206, to: 344 });
+    expect(repaint(cells, layout(2), 0), "a loop").toEqual({ from: 2, to: 344 });
+    expect(repaint(cells, layout(2), null), "a stop").toEqual({ from: 2, to: 72 });
+    expect(repaint(cells, layout(2), 1), "a start").toEqual({ from: 70, to: 140 });
     expect(repaint(cells.slice(), layout(2), 1), "an edit").toEqual(all);
     canvas.height = 208; // a resize clears the canvas
     expect(repaint(cells, layout(2), 1)).toEqual(all);
   });
 
+  it("skips only the untouched interior of a jump, never a new scene or a stop", () => {
+    const gap = { from: 0, to: 0 };
+    const repaint = createRepaint({ width: 684, height: 110 }, gap);
+    repaint(cells, layout(1.25), 15);
+    expect(gap).toEqual({ from: 0, to: 0 });
+    repaint(cells, layout(1.25), 1);
+    expect(gap).toEqual({ from: 88, to: 638 });
+    repaint(cells, layout(1.25), null);
+    expect(gap).toEqual({ from: 0, to: 0 });
+    repaint(cells, layout(1.25), 0);
+    repaint(cells.slice(), layout(1.25), 15);
+    expect(gap).toEqual({ from: 0, to: 0 });
+  });
+
   it("takes whole device pixels at a fractional scale, inside the canvas", () => {
     const repaint = createRepaint({ width: 683, height: 88 });
     repaint(cells, layout(1.25), 1);
-    // 35 and 69 CSS pixels are 43.75 and 86.25 device pixels.
-    expect(repaint(cells, layout(1.25), 1)).toEqual({ from: 43, to: 87 });
+    // 35 and 70 CSS pixels are 43.75 and 87.5 device pixels.
+    expect(repaint(cells, layout(1.25), 1)).toEqual({ from: 43, to: 88 });
     repaint(cells, layout(1.25), 15);
-    expect(repaint(cells, layout(1.25), 15)).toEqual({ from: 638, to: 682 });
+    expect(repaint(cells, layout(1.25), 15)).toEqual({ from: 638, to: 683 });
   });
 });

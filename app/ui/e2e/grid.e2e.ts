@@ -1,6 +1,6 @@
 // Owner checklist 1, 2 and 11: the step grid draws, lines up with the rows, and takes keys.
 import type { Page } from "@playwright/test";
-import { brightness, cellPoint, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { brightness, gridCells, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import type { MockProject } from "./mockTauri";
 
 const KIT = ["Kick", "Snare", "Hat", "Clap"];
@@ -25,6 +25,7 @@ test.describe("drawing (check 1)", () => {
   test("lit steps, velocity fill, beat shading, the focus ring and the playhead", async ({ app, mock }, info) => {
     const g = grid(app);
     // A point in cell (row, step), offset from its centre.
+    const cellPoint = await gridCells(app);
     const at = (row: number, step: number, dx = 0, dy = 0) => ({ x: cellPoint(row, step).x + dx, y: cellPoint(row, step).y + dy });
     await g.focus();
     for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight"]) await app.keyboard.press(key);
@@ -35,13 +36,13 @@ test.describe("drawing (check 1)", () => {
       at(0, 1), // an empty step in the first beat
       at(0, 5), // an empty step in the second beat
       at(0, 0), // a kick
-      at(0, 0, 15, 0), // just right of the kick: its offset second ink
-      at(0, 1, 15, 0), // the gap right of an empty step
+      { x: cellPoint(0, 0).right + 1, y: cellPoint(0, 0).y }, // just right of the kick: its offset second ink
+      { x: cellPoint(0, 1).right + 1, y: cellPoint(0, 1).y }, // the gap right of an empty step
       at(2, 2, 0, -10), // a hat at 25 %: the top stays dark
       at(2, 2, 0, 10), // ... the bottom is lit
       at(2, 0, 0, -10), // a hat at 100 %: lit to the top
-      at(2, 2, -16, 0), // left of the focused hat: the focus ring
-      at(3, 6, -16, 0), // left of an unfocused empty step
+      { x: cellPoint(2, 2).left - 2, y: cellPoint(2, 2).y }, // left of the focused hat: the focus ring
+      { x: cellPoint(3, 6).left - 2, y: cellPoint(3, 6).y }, // left of an unfocused empty step
     ]);
     expect(colourDistance(lit, empty1), "a lit step stands out").toBeGreaterThan(150);
     expect(colourDistance(shadow, gap), "the lit step's offset shadow").toBeGreaterThan(100);
@@ -75,8 +76,9 @@ test.describe("drawing (check 1)", () => {
 test.describe("rows line up with the grid (check 2)", () => {
   /** Each row's centre against the centre of its grid row, in CSS pixels. One synchronous read in
    * the page: separate `boundingBox` calls per row race a scroll that is still settling. */
-  const offsets = (page: Page, names: string[]) =>
-    page.evaluate(
+  const offsets = async (page: Page, names: string[]) => {
+    const cellPoint = await gridCells(page);
+    return page.evaluate(
       ({ names, centres }) => {
         const box = document.querySelector('canvas[aria-label="Step grid"]')?.getBoundingClientRect();
         if (!box) throw new Error("no grid");
@@ -88,6 +90,7 @@ test.describe("rows line up with the grid (check 2)", () => {
       },
       { names, centres: names.map((_, row) => cellPoint(row, 0).y) },
     );
+  };
 
   for (const count of [1, 4, 12]) {
     const names = Array.from({ length: count }, (_, i) => `Sound ${i + 1}`);
@@ -129,6 +132,60 @@ test.describe("rows line up with the grid (check 2)", () => {
         }
         return [left, top];
       });
+
+    test("playback pages the steps without moving names or interrupting a velocity drag", async ({ app, mock }) => {
+      const rack = app.getByRole("region", { name: "Channel rack" });
+      const name = rack.getByRole("group", { name: "Sound 1", exact: true });
+      const x = (await name.boundingBox())!.x;
+      const scroll = () => rack.locator(".rack-grid").evaluate(el => el.scrollLeft);
+      const canvas = grid(app);
+      const first = (await gridCells(app))(0, 0);
+      const box = (await canvas.boundingBox())!;
+      await app.mouse.move(box.x + first.x, box.y + first.y);
+      await app.mouse.down();
+      await app.mouse.move(box.x + first.x, box.y + first.y + 12);
+      try {
+        await mock.eval("m => { m.pauseLive(true); m.state.transport.playing = true; m.hold(63 * 240); m.injectLive(true); }");
+        await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        expect(await scroll()).toBe(0);
+      } finally { await app.mouse.up(); }
+      await expect.poll(scroll).toBeGreaterThan(0);
+      expect((await name.boundingBox())!.x).toBe(x);
+      await mock.eval("m => { m.hold(0); m.injectLive(true); }");
+      await expect.poll(scroll).toBe(0);
+      await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); }");
+    });
+
+    test("manual scrolling pauses paging until the playhead catches up or Play starts", async ({ app, mock }) => {
+      const area = app.locator(".rack-grid");
+      const left = () => area.evaluate(el => el.scrollLeft);
+      const settle = () => app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const play = async (step: number) => {
+        await mock.eval(`m => { m.pauseLive(true); m.state.transport.playing = true; m.hold(${step * 240}); m.injectLive(true); }`);
+        await settle();
+      };
+      await play(0);
+      await area.evaluate(el => { el.scrollLeft = 460; });
+      await settle();
+      const chosen = await left();
+      expect(chosen).toBe(460);
+      for (const step of [1, 2, 3, 4]) {
+        await play(step);
+        expect(await left()).toBe(chosen);
+      }
+      await play(22);
+      expect(await left()).toBe(chosen);
+      await play(63);
+      await expect.poll(left).toBeGreaterThan(chosen);
+      await area.evaluate(el => { el.scrollLeft = 0; });
+      await settle();
+      await play(62);
+      expect(await left()).toBe(0);
+      await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); }");
+      await settle();
+      await play(62);
+      await expect.poll(left).toBeGreaterThan(0);
+    });
 
     test("rows stay aligned after vertical and horizontal scrolls", async ({ app }, info) => {
       const g = grid(app);
@@ -204,7 +261,7 @@ test.describe("grid keys and the right button (check 11)", () => {
     await expect.poll(() => mock.view().then((v) => v.pattern.cells["3"][5])).toBe(0.8);
     const box = await grid(app).boundingBox();
     if (!box) throw new Error("no grid");
-    const p = cellPoint(2, 5);
+    const p = (await gridCells(app))(2, 5);
     await app.mouse.move(box.x + p.x, box.y + p.y);
     await app.mouse.down();
     await app.mouse.move(box.x + p.x, box.y + p.y + 40, { steps: 8 });

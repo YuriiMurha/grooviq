@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { PlayMode, ProjectKey, TimeSignature } from "../api/generated/contract";
 import { channelSelect } from "../api/notes";
@@ -13,9 +13,10 @@ import { ProjectContext, useProject } from "../project/context";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
-import { PianoRoll } from "../roll/PianoRoll";
-import { panelMinimums } from "./panelLayout";
-import { changePanels, escapeAction, fitEditors, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
+import { playlistMinimum } from "./panelLayout";
+import { fitRowEditor, revealRow } from "./inlineRack";
+import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
+import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
 import { historyDragActive } from "../project/noteHistory";
 import { rollTarget } from "./panels";
@@ -23,7 +24,7 @@ import { SelectionContext, type Selection } from "./selection";
 
 type PanelMeasurement = Readonly<{
   width: number; height: number; rack: number;
-  minimum: ReturnType<typeof panelMinimums> | null;
+  playlist: number;
 }>;
 
 /** Watch intrinsic content and the outer viewport, never the panels being sized. */
@@ -35,24 +36,18 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     let last: PanelMeasurement | undefined;
     const height = (selector: string) => area.querySelector(selector)?.getBoundingClientRect().height ?? 0;
     const measure = (beforePaint: boolean) => {
-      const body = area.querySelector(".rack-body");
-      const padding = editing && body ? getComputedStyle(body) : null;
       const tracks = editing ? area.querySelector<HTMLElement>(".playlist-scroll") : null;
       // The folded Playlist stays measurable at its actual width. Include the
       // border and any space taken by a non-overlay horizontal scrollbar.
       const playlistChrome = tracks ? height(".playlist-tools") + height(".playlist-error") +
         height(".playlist-seek-ruler") + height(".playlist-ruler:not(.playlist-seek-ruler)") +
         tracks.offsetHeight - tracks.clientHeight + 1 : 0;
-      const minimum = editing ? panelMinimums({
-        rackHeader: height(".panel-rack .rack-head"), firstRackRow: height(".channel-row"),
-        rackPadding: padding ? parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) : 0,
-        rollHeader: height(".panel-roll > .rack-head"), tools: height(".roll-tools"),
-        velocity: height(".roll-lane"), playlistChrome,
-      }) : null;
-      const next = { width: window.innerWidth, height: area.clientHeight, rack: height(".rack"), minimum };
-      if (last && last.width === next.width && last.height === next.height && last.rack === next.rack &&
-          last.minimum?.rack === minimum?.rack && last.minimum?.roll === minimum?.roll &&
-          last.minimum?.playlist === minimum?.playlist) return;
+      const next = {
+        width: window.innerWidth, height: area.clientHeight, rack: editing ? 0 : height(".rack"),
+        playlist: playlistMinimum(playlistChrome),
+      };
+      if (last && last.width === next.width && last.height === next.height &&
+          last.rack === next.rack && last.playlist === next.playlist) return;
       last = next;
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
@@ -61,7 +56,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const bind = () => {
       observer.disconnect();
       observer.observe(area);
-      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error")) {
+      for (const node of area.querySelectorAll(editing ? ".playlist-tools, .playlist-ruler, .playlist-error" : ".rack")) {
         observer.observe(node);
       }
     };
@@ -70,14 +65,13 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const resize = () => measure(true);
     window.addEventListener("resize", resize);
     const structure = new MutationObserver(() => { bind(); measure(true); });
-    for (const node of area.querySelectorAll(".roll, .rack, .rack-rows, .playlist")) structure.observe(node, { childList: true });
+    for (const node of area.querySelectorAll(".playlist")) structure.observe(node, { childList: true });
     return () => { window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
   }, [root, editing]);
   return size;
 }
 
 const Rack = memo(ChannelRack);
-const Roll = memo(PianoRoll);
 
 // A Playlist acknowledgement republishes the entire view. Require an explicit
 // comparison policy for new fields before caching the editors' context.
@@ -149,7 +143,8 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const { view, runFor, stamp } = project;
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
-  const [panels, setPanels] = useState(INITIAL_WORKSPACE);
+  const [panels, setPanels] = useState(() => ({ ...INITIAL_WORKSPACE, height: readEditorHeight() }));
+  const [previewHeight, setPreviewHeight] = useState<number | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const mixerId = useId();
   const playlistId = useId();
@@ -160,32 +155,34 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const area = useRef<HTMLDivElement>(null);
   const focus = useRef<"rack" | "notes" | "mixer" | "playlist" | "opener" | null>(null);
 
-  const ids = useMemo(() => (view?.channels ?? []).map((c) => c.id), [view?.channels]);
+  const ids = useMemo(() => (editor.view?.channels ?? []).map((c) => c.id), [editor.view?.channels]);
   const channel = rollTarget(chosen, ids);
   const selection: Selection = useMemo(() => ({ channel, select: setChosen }), [channel]);
   if (panels.open && panels.open.channel !== channel) setPanels(changePanels(panels, { type: "select", channel }));
   const editing = panels.open !== null;
   const mixerVisible = panels.lower === "mixer";
   const size = usePanelMeasurement(area, editing);
-  const budget = size && workspaceBudget(panels, size.width, size.height);
-  const layout = budget && fitEditors(budget, size.rack, editing ? size.minimum : null);
-  const collapsed = layout?.collapsed ?? false;
+  const budget = useMemo(() => size && workspaceBudget(panels, size.width, size.height, size.playlist), [panels, size]);
+  const inline = useMemo(() => budget && fitRowEditor(
+    previewHeight === null ? panels : { ...panels, height: previewHeight }, budget, ids,
+  ), [budget, ids, panels, previewHeight]);
+  const layout = inline ?? (budget && size && fitWorkspace(budget, size.rack));
+  const collapsed = budget?.collapsed ?? false;
   const playlistVisible = !mixerVisible && !collapsed;
   const previousChannel = useRef(channel);
+  // A note edit republishes the channel array. Only a new position, selection
+  // or viewport should take the rack away from the user's manual scroll.
+  const revealEditor = useEffectEvent(() => {
+    const viewport = area.current?.querySelector<HTMLElement>(".panel-rack");
+    if (viewport && inline) viewport.scrollTop = revealRow(inline.vertical, viewport.scrollTop, viewport.clientHeight - inline.title, inline.inset);
+  });
 
   useLayoutEffect(() => {
     const empty = previousChannel.current !== null && channel === null;
     previousChannel.current = channel;
     if (empty && document.activeElement === document.body) area.current?.querySelector<HTMLElement>(".add-channel")?.focus();
-    if (!editing) return;
-    const viewport = area.current?.querySelector<HTMLElement>(".panel-rack");
-    const plate = viewport?.querySelector<HTMLElement>('.channel-name[aria-current="true"]');
-    if (!viewport || !plate) return;
-    const row = plate.getBoundingClientRect();
-    const box = viewport.getBoundingClientRect();
-    if (row.top < box.top) viewport.scrollTop += row.top - box.top;
-    else if (row.bottom > box.bottom) viewport.scrollTop += row.bottom - box.bottom;
-  }, [channel, editing, layout?.channels, size?.width]);
+    revealEditor();
+  }, [channel, inline?.vertical.open?.top, inline?.vertical.open?.height, inline?.title, inline?.rack, size?.width]);
 
   useEffect(() => {
     channelSelect(channel).catch((e: unknown) => onError(errorText(e)));
@@ -203,6 +200,21 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     focus.current = "notes";
     setPanels((state) => changePanels(state, { type: "notes", channel: id }));
   }, []);
+
+  const expandRoll = useCallback((id: number) => {
+    setChosen(id);
+    focus.current = "notes";
+    setPanels((state) => changePanels(state, { type: "expand", channel: id }));
+  }, []);
+  const addChannel = useCallback((id: number, kind: "synth" | "sampler") => {
+    setChosen(id);
+    focus.current = kind === "synth" ? "notes" : "rack";
+    setPanels((state) => ({ ...changePanels(state, { type: "add", channel: id, kind }) }));
+  }, []);
+  const commitHeight = useCallback((height: number) => {
+    setPanels((state) => changePanels(state, { type: "resize", height }));
+    if (!rememberEditorHeight(height)) onError("Notes resized for this session. Local storage is unavailable.");
+  }, [onError]);
 
   const dispatch = useCallback((action: PanelAction, opener?: HTMLElement) => {
     const next = changePanels(panels, action);
@@ -266,7 +278,6 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [channel, collapsed, dispatch, editing, panels]);
   if (!view) return null;
-  const rollChannel = view.channels.find((c) => c.id === channel) ?? null;
 
   return (
     <SelectionContext.Provider value={selection}>
@@ -286,26 +297,12 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>
               <div className="workspace">
-                <div className="panel panel-rack" style={layout ? { flexBasis: layout.channels } : undefined}>
+                <div className="panel panel-rack" style={{ flex: "1 1 0" }}>
                   <Rack songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
-                    onError={onError} onOpenRoll={openRoll} />
+                    onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel}
+                    editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}
+                    focusNotes={focusNotes} keyboard={keyboard} releaseKeys={releaseKeys} />
                 </div>
-                {editing && (
-                  <section className="panel panel-roll" aria-label="Piano roll"
-                    style={layout ? { minHeight: layout.notes } : undefined}
-                    data-hint={`The piano roll for ${rollChannel?.name}. F7 closes it. F6 returns to the rack.`}>
-                    <header className="rack-head">
-                      <h2>Piano roll</h2>
-                      {rollChannel && (
-                        <span className="meta-chip" style={{ "--ink": `var(--ink-${rollChannel.color + 1})` } as CSSProperties}>
-                          <b>{rollChannel.name}</b>
-                        </span>
-                      )}
-                    </header>
-                    <Roll focusRef={focusNotes} songReader={playMode === "song" ? songReader : undefined} channel={rollChannel?.id ?? null}
-                      latest={latest} sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
-                  </section>
-                )}
               </div>
             </div>
           </ProjectContext.Provider>

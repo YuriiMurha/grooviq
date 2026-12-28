@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { canvas, local, nextFrame, settled, twoChannels } from "./rollHelpers";
 
 const drum = project(["Kick"], { 1: [6] });
@@ -56,6 +56,7 @@ test("the idle WebGL roll and step grid retain their pixels through recompositio
     await nextFrame(app);
     expect(await draws(app), `${phase}: both canvases are idle`).toEqual(before);
     const roll = await pixelsAt(app, canvas(app), [await local(app, 1680, 60), await local(app, 2160, 60)]);
+    const cellPoint = await gridCells(app);
     const steps = await pixelsAt(app, grid(app), [cellPoint(1, 6), cellPoint(1, 7)]);
     expect.soft(colourDistance(roll[0], roll[1]), `${phase}: note vs. empty space in the same row`).toBeGreaterThan(35);
     expect.soft(colourDistance(steps[0], steps[1]), `${phase}: filled vs. empty step in the same row`).toBeGreaterThan(35);

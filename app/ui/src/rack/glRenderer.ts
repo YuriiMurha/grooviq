@@ -1,4 +1,5 @@
-import { EDGE, STRIDE, type GridLayout } from "./gridModel";
+import { EDGE } from "./rackLayout";
+import { STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette } from "./palette";
 import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 
@@ -256,7 +257,7 @@ export function createGlRenderer(canvas: HTMLCanvasElement): GridRenderer | null
       if (playhead === null) {
         gl.uniform4f(uniforms.u_band, 0, 0, 0, 0);
       } else {
-        gl.uniform4f(uniforms.u_band, bandLeft(layout, playhead), -EDGE, bandWidth(layout), bandHeight(layout));
+        gl.uniform4f(uniforms.u_band, bandLeft(layout, playhead), -EDGE, bandWidth(layout, playhead), bandHeight(layout));
         gl.uniform1i(uniforms.u_pass, PASS_BAND);
         gl.uniform2f(uniforms.u_offset, 0, 0);
         gl.uniform1f(uniforms.u_margin, 1);
@@ -280,6 +281,12 @@ export function createGlRenderer(canvas: HTMLCanvasElement): GridRenderer | null
       gl.uniform2f(uniforms.u_offset, 0, 0);
       gl.uniform1f(uniforms.u_margin, RING_GAP + RING_WIDTH + 1);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      if (layout.open) {
+        const top = Math.round((layout.open.top + EDGE) * layout.dpr);
+        const bottom = Math.round((layout.open.top + EDGE + layout.open.height) * layout.dpr);
+        gl.scissor(from, canvas.height - bottom, to - from, bottom - top);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
       gl.bindVertexArray(null);
     },
     dispose() {

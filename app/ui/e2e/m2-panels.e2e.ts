@@ -2,7 +2,7 @@
 // keyboard, record and metronome, removing a channel (#69) and the rack items of #73. Assertions
 // read the mock session's command log and state.
 import type { Page, TestInfo } from "@playwright/test";
-import { brightness, cellPoint, clickCell, colourDistance, expect, grid, pixelsAt, presetValues, project, soundsFor, test, type Mock } from "./fixture";
+import { brightness, gridCells, clickCell, colourDistance, expect, grid, pixelsAt, presetValues, project, soundsFor, test, type Mock } from "./fixture";
 import type { MockProject } from "./mockTauri";
 import type { ProjectView } from "../src/api/project";
 
@@ -376,17 +376,18 @@ test.describe("roll channels in the rack", () => {
     // The preview: the long note's bar spans steps 1-4 low in the row; the slide sits higher in
     // steps 9-10; no step squares (the gaps between steps are well, not background).
     const bassRow = 3;
+    const cellPoint = await gridCells(app);
     const at = (step: number, dy: number) => ({ x: cellPoint(bassRow, step).x, y: cellPoint(bassRow, step).y + dy });
-    const gapBetween = (step: number) => ({ x: cellPoint(bassRow, step).x + 17, y: cellPoint(bassRow, step).y });
+    const gapBetween = (step: number) => ({ x: cellPoint(bassRow, step).right + 2, y: cellPoint(bassRow, step).y });
     await expect
       .poll(async () => {
         const [low, lowEnd, wellAbove, well, gap, kickGap] = await pixelsAt(app, g, [
-          at(1, 8), // the long note (key 36, the lowest): bottom of the row
-          at(3, 8),
+          at(1, 10), // the long note (key 36, the lowest): bottom of the row
+          at(3, 10),
           at(1, -8),
           at(6, 0), // no note here
           gapBetween(5), // between two steps of the roll row: still the well
-          { x: cellPoint(0, 5).x + 17, y: cellPoint(0, 5).y }, // between two kick steps: the page
+          { x: cellPoint(0, 5).right + 2, y: cellPoint(0, 5).y }, // between two kick steps: the page
         ]);
         return {
           bar: colourDistance(low, wellAbove) > 100 && colourDistance(lowEnd, wellAbove) > 100,
@@ -669,7 +670,7 @@ test.describe("long patterns (#73)", () => {
     const visible = async (row: number, step: number) => {
       const box = await g.boundingBox();
       if (!box) throw new Error("no grid");
-      const p = cellPoint(row, step);
+      const p = (await gridCells(app))(row, step);
       return app.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute("aria-label") === "Step grid", {
         x: box.x + p.x,
         y: box.y + p.y,

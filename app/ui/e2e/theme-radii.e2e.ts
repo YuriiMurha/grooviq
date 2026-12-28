@@ -1,7 +1,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import type { MixerSnapshot } from "../src/api/mixer";
 import { themes, type ThemeId } from "../src/theme/preference";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import { canvas, local, nextFrame, sessionNotes, settled, stats, token, tool } from "./rollHelpers";
 
 const generated = project(["Kick", "Bass"]);
@@ -81,12 +81,14 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       const element = await rack.elementHandle();
       const contexts = await contextCalls(rack);
       expect(contexts?.[0]).toBe(backend === "webgl2" ? "webgl2" : "2d");
-      const { x, y } = cellPoint(0, 1);
-      // The 28px step, the high note's 3px preview bar, and the ring around the first step.
-      const fill = [{ x, y }, { x: x - 14, y: y - 14 }];
-      const preview = [{ x: 220, y: 42 }, { x: 208, y: 42 }];
+      const cellPoint = await gridCells(app);
+      const { x, y, left, top, right, bottom } = cellPoint(0, 1);
+      // The step, the high note's 3px preview bar, and the ring around the first step.
+      const fill = [{ x, y }, { x: left, y: top }];
+      const note = cellPoint(1, 6);
+      const preview = [{ x: note.x, y: note.top + 4 }, { x: note.left, y: note.top + 4 }];
       // Sample the outer miter at 1,1. At the stroke centerline a round join can still cover it.
-      const focus = [{ x: 18, y: 2 }, { x: 1, y: 1 }];
+      const focus = [{ x: cellPoint(0, 0).x, y: top - 2 }, { x: 1, y: top - 3 }];
       const points = [...fill, ...preview, ...focus];
       const pixels = () => pixelsAt(app, rack, points);
       await captureRounded(app, rack, info);
@@ -111,13 +113,14 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await nextFrame(app);
       await setTheme(app, "industrial");
       await nextFrame(app);
-      const [shadowCorner] = await pixelsAt(app, rack, [{ x: x + 15, y: y + 15 }]);
+      const [shadowCorner] = await pixelsAt(app, rack, [{ x: right + 1, y: bottom + 1 }]);
       expect.soft(colourDistance(shadowCorner, await token(app, "--ink-1b")), "offset second ink reaches its corner").toBeLessThan(8);
       await offset.evaluate((style) => { style.parentNode?.removeChild(style); });
 
       // The playhead's band behind step 2: its top and bottom edges with a corner of each, and the
       // top edge off the column.
-      const band = [{ x, y: 0 }, { x: x - 17, y: 0 }, { x, y: 69 }, { x: x - 17, y: 69 }, { x: x + 68, y: 0 }];
+      const last = await rack.evaluate(el => el.clientHeight - 1);
+      const band = [{ x, y: 0 }, { x: left - 3, y: 0 }, { x, y: last }, { x: left - 3, y: last }, { x: cellPoint(0, 3).x, y: 0 }];
       const bandCorners = async () => {
         const [top, topCorner, bottom, bottomCorner, clear] = await pixelsAt(app, rack, band);
         const cuts = [colourDistance(top, topCorner), colourDistance(bottom, bottomCorner)];
@@ -138,7 +141,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
 
     test("roll note corners repaint in place while focus and selection survive", async ({ app, mock }, info) => {
       // Opening the second row's preview keeps the steps in view.
-      await grid(app).click({ position: cellPoint(1, 2) });
+      await grid(app).click({ position: (await gridCells(app))(1, 2) });
       const roll = canvas(app);
       await expect(roll).toBeVisible();
       await expect(rackRegion(app)).toBeVisible();

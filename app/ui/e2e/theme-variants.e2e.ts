@@ -1,6 +1,5 @@
-import type { Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { boxSelect, canvas, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
 import { parseColor } from "../src/rack/palette";
 import { contrastRatio, oklabDeltaE } from "../src/theme/contrast";
@@ -51,22 +50,11 @@ function nearestVelocityShadeDistance(primary: number[], slide: number[]) {
   return colourDistance(primary.map((channel) => channel * strength), slide);
 }
 
-async function reloadWithTheme(app: Page, id: string) {
-  // An idle import may not have started when the network goes quiet. Open
-  // the project menu once so a reload cannot interrupt its first preload.
-  const menu = app.getByRole("menu", { name: "Project" });
-  await app.getByRole("button", { name: beat.name, exact: true }).click();
-  await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  await app.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
-  await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
-  await app.reload();
-  await workspaceReady(app);
-}
-
 for (const { id } of themes) {
   test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }, info) => {
-    await reloadWithTheme(app, id);
+    await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+    await app.reload();
+    await workspaceReady(app);
     await expect(app.locator("html")).toHaveAttribute("data-theme", id);
 
     const values = await app.locator("html").evaluate((root) => {
@@ -175,7 +163,9 @@ for (const { id } of themes) {
           return context;
         } as typeof get;
       }, renderer === "canvas2d");
-      await reloadWithTheme(app, id);
+      await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+      await app.reload();
+      await workspaceReady(app);
       await expect(app.locator("html")).toHaveAttribute("data-theme", id);
 
       const { values, missingOverrides } = await app.evaluate(({ names, id }) => {
@@ -298,6 +288,7 @@ for (const { id } of themes) {
       const stepGrid = grid(app);
       await expect.poll(() => stepGrid.evaluate((element: HTMLCanvasElement) =>
         (window as RenderProbe).themeTestRenderers?.get(element))).toBe(renderer);
+      const cellPoint = await gridCells(app);
       const kick = cellPoint(2, 0);
       const [lit, cap, empty] = await pixelsAt(app, stepGrid, [kick, { ...kick, y: kick.y - 11 }, cellPoint(2, 1)]);
       expect(colourDistance(lit, bytes("--ink-1")), "lit Kick step").toBeLessThan(8);
@@ -307,10 +298,10 @@ for (const { id } of themes) {
         expect(values["--reg-x"]).toBe("0px");
         expect(values["--reg-y"]).toBe("0px");
         const [right, below, clearRight, clearBelow] = await pixelsAt(app, stepGrid, [
-          { ...kick, x: kick.x + 15 },
-          { ...kick, y: kick.y + 15 },
-          { ...cellPoint(2, 1), x: cellPoint(2, 1).x + 15 },
-          { ...cellPoint(2, 1), y: cellPoint(2, 1).y + 15 },
+          { ...kick, x: kick.right + 1 },
+          { ...kick, y: kick.bottom + 1 },
+          { ...cellPoint(2, 1), x: cellPoint(2, 1).right + 1 },
+          { ...cellPoint(2, 1), y: cellPoint(2, 1).bottom + 1 },
         ]);
         expect(colourDistance(right, clearRight), "no second ink in the gap to the right").toBeLessThan(8);
         expect(colourDistance(below, clearBelow), "no second ink in the gap below").toBeLessThan(8);
@@ -318,12 +309,14 @@ for (const { id } of themes) {
       await app.screenshot({ path: info.outputPath("rack.png"), scale: "css", animations: "disabled" });
       if (id === "taste" || id === "luminous") {
         const compactViewport = { width: 900, height: 560 };
-        const gutter = { ...kick, x: kick.x + 16 };
         const pixelRgb = ([red, green, blue]: number[]) => [red / 255, green / 255, blue / 255] as const;
         for (const viewport of [rackViewport, compactViewport]) {
           await app.setViewportSize(viewport);
+          await nextFrame(app);
+          const resized = await gridCells(app);
+          const gutter = { x: resized(2, 0).right + 2, y: resized(2, 0).y };
           const [emptyA, emptyB, gap] = (await pixelsAt(app, stepGrid,
-            [cellPoint(2, 1), cellPoint(2, 5), gutter])).map(pixelRgb);
+            [resized(2, 1), resized(2, 5), gutter])).map(pixelRgb);
           const firstBeat = contrastRatio(emptyA, gap);
           const secondBeat = contrastRatio(emptyB, gap);
           if (viewport === compactViewport) {
@@ -336,17 +329,18 @@ for (const { id } of themes) {
             `${viewport.width}px alternating empty beat shades`).toBeGreaterThanOrEqual(1.08);
         }
         await app.setViewportSize(rackViewport);
+        await nextFrame(app);
       }
 
       // Put the focus on Kick's step 5 and the playhead on the same step. Kick and Snare are lit
       // there, Hat is empty, and a note of the Bass runs through.
       const at = (row: number, step: number, dx = 0, dy = 0) => ({ x: cellPoint(row, step).x + dx, y: cellPoint(row, step).y + dy });
-      const besideKick = at(2, 4, -16);
+      const besideKick = { x: cellPoint(2, 4).left - 2, y: cellPoint(2, 4).y };
       await stepGrid.focus();
       for (const key of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight"]) await app.keyboard.press(key);
       await expect.poll(async () => colourDistance((await pixelsAt(app, stepGrid, [besideKick]))[0], bytes("--grid-focus")),
         { message: "focused Kick step" }).toBeLessThan(8);
-      const [kickOff, snareOff, gap] = await pixelsAt(app, stepGrid, [at(2, 0), at(3, 12), at(2, 5, 0, 17)]);
+      const [kickOff, snareOff, gap] = await pixelsAt(app, stepGrid, [at(2, 0), at(3, 12), at(2, 5, 0, 20)]);
       const band = lightened(gap, 0.1);
       const well = lightened(bytes("--step-a"), emptyWhite);
       await app.keyboard.press("Space");
@@ -359,13 +353,13 @@ for (const { id } of themes) {
           ["Snare", at(3, 4), lightened(bytes("--ink-2"), white)],
           ["empty Hat step", at(4, 4), lightened(bytes("--step-b"), emptyWhite)],
           ["Kick's unfilled top", at(2, 4, 0, -11), lightened(bytes("--step-lit"), white / 2)],
-          ["band between the rows", at(2, 4, 0, 17), band],
-          ["band beside Snare, with no outline", at(3, 4, -16), band],
+          ["band between the rows", at(2, 4, 0, 20), band],
+          ["band beside Snare, with no outline", { x: cellPoint(3, 4).left - 2, y: cellPoint(3, 4).y }, band],
           ["focus ring on Kick", besideKick, bytes("--grid-focus")],
           ["Bass well", at(0, 4), well],
-          ["Bass well at the band's edge", at(0, 4, -16), well],
-          ["Bass well beside the band", at(0, 4, -19), bytes("--step-a")],
-          ["Bass note over the band", at(0, 4, 0, 8), bytes("--ink-4")],
+          ["Bass well at the band's edge", { x: cellPoint(0, 4).left - 2, y: cellPoint(0, 4).y }, well],
+          ["Bass well beside the band", { x: cellPoint(0, 4).left - 5, y: cellPoint(0, 4).y }, bytes("--step-a")],
+          ["Bass note over the band", at(0, 4, 0, 10), bytes("--ink-4")],
         ];
         const painted = await pixelsAt(app, stepGrid, column.map(([, point]) => point));
         for (const [index, [name, , color]] of column.entries()) {
