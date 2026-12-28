@@ -890,9 +890,10 @@ impl Voices {
             None => None,
         };
         let Some(mut trigger) = Trigger::new(p, sr, buf, region) else {
-            if slices && mode != 0 {
+            if mode != 0 {
                 self.park(self.v[0]);
                 self.v[0] = Voice::OFF;
+                self.stack_len = 0;
                 self.mono = false;
             }
             return;

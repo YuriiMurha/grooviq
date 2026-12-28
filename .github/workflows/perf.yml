@@ -25,7 +25,7 @@ jobs:
           cargo fmt -p grooviq-dsp --check
           cargo clippy --locked -p grooviq-dsp --test sampler_regions -- -D warnings
           cargo test --locked -p grooviq-dsp --test sampler_regions | tee "$RUNNER_TEMP/regions"
-          grep 'test result: ok. 22 passed' "$RUNNER_TEMP/regions"
+          grep 'test result: ok. 26 passed' "$RUNNER_TEMP/regions"
           cargo test --locked -p grooviq-dsp --lib sampler::
           cargo test --locked -p grooviq-dsp --test sampler
           cargo test --locked -p grooviq-golden --test golden -- --test-threads=1 | tee "$RUNNER_TEMP/golden"
@@ -39,12 +39,11 @@ jobs:
           import subprocess as sp
           d=Path("/tmp")
           mutations=[
-          ('sampler.rs','trigger.gain *= bank.level;', 'trigger.gain *= 1.0;', 'level_is_stored_once_and_whole_fades_do_not_shape_individual_hits'),
-          ('sampler.rs','v.end_fade > 0.0 && !v.looping', 'v.end_fade > 0.0', 'triggered_end_fade_is_inactive_inside_a_loop'),
-          ('sampler.rs','if slices && mode != 0 {','if false {','mapped_silence_cuts_mono_but_an_unassigned_key_does_nothing'),
-          ('sampler.rs','v.start_fade > 0.0 && !v.wrapped','v.start_fade > 0.0','whole_fades_follow_trim_in_both_directions_and_never_repeat_in_a_loop'),
-          ('sampler/regions.rs','*x -= first *','*x -= 0.0 *','both_sides_of_muted_audio_are_continuous_without_leaking_the_hit'),
-          ('sampler.rs','const DEFAULT_SLIDE_MS: f32 = 60.0;', 'const DEFAULT_SLIDE_MS: f32 = 30.0;', 'slide_bends_a_held_slice_without_retrigger_even_on_an_unmapped_key')]
+          ('sampler/regions.rs','if truncated && written == s.slot_frames {','if false {','off_and_tape_keep_the_next_hit_fixed'),
+          ('sampler/regions.rs','*x += last *','*x = last *','short_gaps_carry_the_runout_over_the_next_attack'),
+          ('sampler/regions.rs','fade(i + 1, release)','fade(i + 1, release.min(gap.len()))','short_gaps_carry_the_runout_over_the_next_attack'),
+          ('sampler.rs','if mode != 0 {','if slices && mode != 0 {','muted_poly_hit_preserves_other_voices_and_a_trimmed_one_hit_cuts_mono'),
+          ('sampler/regions.rs','level <= 0.','level < 0.','full_level_refuses_zero_and_nonfinite_gains')]
           for i,(file,old,new,test) in enumerate(mutations):
               p=Path('dsp/src')/file
               s=p.read_text()
