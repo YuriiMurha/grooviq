@@ -257,6 +257,22 @@ impl<S: Clone> SliceMap<S> {
                 next_id = next_id.checked_add(1).ok_or(MapError::IdExhausted)?;
             }
         }
+        // Preserve surviving triggers. Work from the right so each new half
+        // has room even when several cuts inherit the same positive offset.
+        let mut limit = self.frames;
+        for slice in slices.iter_mut().rev() {
+            if slice.id >= self.next_id {
+                let last = limit.checked_sub(1).ok_or(MapError::InvalidBoundary)?;
+                let position = slice
+                    .start
+                    .saturating_add_signed(slice.trigger_offset)
+                    .min(last);
+                slice.trigger_offset =
+                    i64::try_from(i128::from(position) - i128::from(slice.start))
+                        .map_err(|_| MapError::InvalidBoundary)?;
+            }
+            limit = slice.trigger().ok_or(MapError::InvalidBoundary)?;
+        }
         Self::restore(self.frames, self.trim.clone(), slices, next_id)
     }
 }

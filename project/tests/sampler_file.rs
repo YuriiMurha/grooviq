@@ -710,3 +710,29 @@ fn a_synth_ignores_a_sampler_recipe_and_remains_playable() {
     let (s, _, _) = open_session(&path);
     assert!(s.checked_export_state().is_ok());
 }
+
+#[test]
+fn a_split_limits_only_the_inherited_offset_and_explicit_crossings_are_refused() {
+    use grooviq_project::sampler_edit::{MapError, SliceMap};
+    let map = SliceMap::new(300, ())
+        .unwrap()
+        .recut(&[0, 100, 200], 0)
+        .unwrap()
+        .with_triggers(&[0, 150, 180])
+        .unwrap();
+    let split = map.split(199, 0).unwrap();
+    assert_eq!(split.triggers().unwrap(), [0, 150, 179, 180]);
+    assert_eq!(split.slices()[2].trigger_offset, -20);
+    assert_eq!(split.join(199).unwrap().triggers().unwrap(), [0, 150, 180]);
+    assert_eq!(
+        split.with_triggers(&[0, 150, 180, 180]),
+        Err(MapError::InvalidBoundary)
+    );
+    assert_eq!(
+        split.with_triggers(&[0, 150, 181, 180]),
+        Err(MapError::InvalidBoundary)
+    );
+    let many = map.recut(&[0, 100, 197, 198, 199, 200], 0).unwrap();
+    assert_eq!(many.triggers().unwrap(), [0, 150, 177, 178, 179, 180]);
+    assert_eq!(map.triggers().unwrap(), [0, 150, 180]);
+}
