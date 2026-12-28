@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { cpus } from "node:os";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test, type Mock } from "../e2e/fixture";
@@ -19,7 +20,19 @@ test.beforeEach(async ({ browserName, page }, testInfo) => {
 });
 
 type PassUniform = "waveformPass" | "groupPass";
+// Timestamps share the page's clock. A later edit can supersede an undrawn update.
+type EditSample = {
+  released: number;
+  invoked: number;
+  replied: number | null;
+  pages: number;
+  pageMs: number;
+  readbackEnd: number | null;
+  enabled: number | null;
+  submitted: number | null;
+};
 type FrameWindow = {
+  edits: EditSample[];
   intervalsMs: number[];
   elapsedMs: number;
   draws: number;
@@ -62,6 +75,44 @@ async function instrument(canvas: Locator) {
     const drawArrays = gl.drawArrays.bind(gl);
     const uniform1i = gl.uniform1i.bind(gl);
     let active: FrameWindow | undefined;
+    let released = 0;
+    element.addEventListener("pointerup", () => { released = performance.now(); }, true);
+    const shell = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (name: string, ...args: unknown[]) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = shell.invoke.bind(shell);
+    shell.invoke = (name, ...args) => {
+      if (!active) return invoke(name, ...args);
+      const start = performance.now();
+      if (name === "arrangement_edit") {
+        active.edits.push({ released, invoked: start, replied: null, pages: 0, pageMs: 0,
+          readbackEnd: null, enabled: null, submitted: null });
+      }
+      const edit = active.edits.at(-1);
+      const result = invoke(name, ...args);
+      // Observe the existing promise. Do not insert waits between the controller's reads.
+      if (edit && edit.enabled === null && ["arrangement_edit", "arrangement_view", "pattern_list", "project_view"].includes(name)) {
+        void result.then(() => {
+          const end = performance.now();
+          if (name === "arrangement_edit") edit.replied = end;
+          else if (edit.replied !== null) {
+            edit.readbackEnd = end;
+            if (name === "arrangement_view") {
+              edit.pages++;
+              edit.pageMs += end - start;
+            }
+          }
+        }, () => { /* The edit assertions below check the actual outcome. */ });
+      }
+      return result;
+    };
+    new MutationObserver(() => {
+      const edit = active?.edits.at(-1);
+      if (edit && edit.replied !== null && edit.enabled === null && element.getAttribute("aria-disabled") === "false") {
+        edit.enabled = performance.now();
+      }
+    }).observe(element, { attributes: true, attributeFilter: ["aria-disabled"] });
+
     let mainClipPassPending = false, waveform = false, copy = false;
     // Only the playlist context. No synchronous readbacks or per-frame GL queries.
     gl.uniform1i = (location, value) => {
@@ -91,6 +142,9 @@ async function instrument(canvas: Locator) {
       if (mainClipPassPending) {
         mainClipPassPending = false;
         if (!active) return;
+        // First primary clip submission after re-enable, not GPU completion or presentation.
+        const edit = active.edits.at(-1);
+        if (edit && edit.enabled !== null && edit.submitted === null) edit.submitted = performance.now();
         active.draws++;
         active.minClipInstances = Math.min(active.minClipInstances ?? instances, instances);
         active.maxClipInstances = Math.max(active.maxClipInstances, instances);
@@ -106,7 +160,7 @@ async function instrument(canvas: Locator) {
     window.playlistTiming = {
       start() {
         if (active) throw new Error("A playlist timing phase is already running");
-        active = { intervalsMs: [], elapsedMs: 0, draws: 0, minClipInstances: null, maxClipInstances: 0, groupCopyPasses: 0,
+        active = { edits: [], intervalsMs: [], elapsedMs: 0, draws: 0, minClipInstances: null, maxClipInstances: 0, groupCopyPasses: 0,
           waveformPasses: 0, maxWaveformInstances: 0 };
         previous = null;
         start = performance.now();
@@ -126,6 +180,33 @@ async function instrument(canvas: Locator) {
       vendor: debug ? String(gl.getParameter(debug.UNMASKED_VENDOR_WEBGL)) : null,
       contextAttributes: gl.getContextAttributes(), userAgent: navigator.userAgent };
   });
+}
+
+function editSummary(samples: EditSample[], expected: number) {
+  expect(samples).toHaveLength(expected);
+  const completed = samples.map(edit => {
+    const { released, invoked, replied, readbackEnd, enabled, submitted } = edit;
+    if (!released || replied === null || released > invoked || invoked > replied) throw new Error("Missing edit receipt");
+    const lastRead = readbackEnd ?? replied;
+    if (lastRead < replied || (enabled !== null && lastRead > enabled) ||
+        (submitted !== null && (enabled === null || submitted < enabled))) throw new Error("Out-of-order edit observations");
+    return { beforeInvoke: invoked - released, command: replied - invoked, readback: lastRead - replied,
+      publication: enabled === null ? null : enabled - lastRead,
+      releaseToEnabled: enabled === null ? null : enabled - released,
+      enabledToSubmit: submitted === null || enabled === null ? null : submitted - enabled,
+      releaseToSubmit: submitted === null ? null : submitted - released,
+      pages: edit.pages, pageMs: edit.pageMs };
+  });
+  const stats = (key: keyof typeof completed[number]) => {
+    const sorted = completed.map(row => row[key]).filter(value => value !== null).sort((a, b) => a - b);
+    if (!sorted.length) return { count: 0 };
+    return { count: sorted.length, min: sorted[0], median: sorted[Math.ceil(sorted.length / 2) - 1],
+      p95: sorted[Math.ceil(sorted.length * 0.95) - 1], max: sorted.at(-1) };
+  };
+  return { beforeInvokeMs: stats("beforeInvoke"), mockCommandMs: stats("command"),
+    readbackMs: stats("readback"), pages: stats("pages"), mockPageMsWithinReadback: stats("pageMs"),
+    lastReadToEnabledMs: stats("publication"), releaseToEnabledMs: stats("releaseToEnabled"),
+    enabledToSubmitMs: stats("enabledToSubmit"), releaseToSubmitMs: stats("releaseToSubmit") };
 }
 
 async function afterPaint(page: Page) {
@@ -443,7 +524,8 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
     return [name, { intervalMs, p95LimitMs: 1.05 * intervalMs, maxLimitMs: 2 * intervalMs,
       withinBudget: frames.p95Ms <= 1.05 * intervalMs && frames.maxMs <= 2 * intervalMs }];
   }));
-  const report = { schemaVersion: 1, mode, gpuRequested: gpu, namedHardware, configuration: testInfo.config.metadata,
+  const editTiming = { resize: editSummary(resize.edits, resizeClips.length), draw: editSummary(draw.edits, drawTargets.length) };
+  const report = { schemaVersion: 2, cpu: cpus()[0]?.model, editTiming, mode, gpuRequested: gpu, namedHardware, configuration: testInfo.config.metadata,
     browser: { version: browser.version(), ...identity },
     phases, budgets,
     layoutOverrides: { automationPreview: automationLayout, tallTimeline: tallLayout },
@@ -457,6 +539,6 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   const json = JSON.stringify(report);
   await writeFile(testInfo.outputPath("playlist-timing.json"), json + "\n");
   await testInfo.attach("playlist-timing", { body: json, contentType: "application/json" });
-  console.log(`playlist-timing ${json}`);
+  console.log(`playlist-timing ${JSON.stringify(report, (key, value) => key === "edits" ? undefined : value)}`);
   if (gpu) expect(mode, `Hardware WebGL required. Renderer: ${identity.renderer}`).toBe("owner-gpu");
 });
