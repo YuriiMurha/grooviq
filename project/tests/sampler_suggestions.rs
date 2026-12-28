@@ -310,3 +310,220 @@ fn suggestions_and_project_key_changes_preserve_accepted_metadata_and_notes_afte
     );
     assert_eq!(reopened.project.patterns[0].notes, before.patterns[0].notes);
 }
+
+#[test]
+fn accidentals_case_and_conflicting_keys_are_distinct() {
+    let pcm = [0.; 128];
+    let named = |file| {
+        suggest(view(&pcm, file), 120., TimeSignature::default())
+            .unwrap()
+            .key
+    };
+    for (name, root) in [
+        ("Pad_F♯m_120bpm", 6),
+        ("Bass_B♭_minor", 10),
+        ("Lead_C♯_Minor", 1),
+        ("Bass_B_♭_minor", 10),
+        ("F_sharp_minor", 6),
+        ("A_flat_Min", 8),
+        ("Vocal_Loop_I_Am_Free_128bpm_Cmin", 0),
+        ("Am", 9),
+        ("Fm", 5),
+        ("Gm", 7),
+    ] {
+        let proposal = named(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(proposal.value, KeyHint::Scale(key(root, "minor")), "{name}");
+        assert_eq!(proposal.confidence, Confidence::High);
+    }
+    for name in [
+        "FM_Bass",
+        "AM_Radio",
+        "GM_Drum",
+        "I_Am_Free",
+        "Em_Dm",
+        "Am-F-C-G",
+        "Dm_Key_of_F",
+        "C_major_C_minor",
+        "F##m",
+        "F♮_minor",
+        "B_flat_sharp_minor",
+    ] {
+        assert!(named(name).is_none(), "{name}");
+    }
+    assert_eq!(named("keys_am_loop").unwrap().confidence, Confidence::Low);
+}
+
+#[test]
+fn pack_names_support_a_single_tempo_and_octave_but_not_drum_variants() {
+    let silence = [0.; 128];
+    let named = |name, one_shot| {
+        let mut v = view(&silence, name);
+        v.one_shot = one_shot;
+        suggest(v, 120., TimeSignature::default()).unwrap()
+    };
+    for (name, expected) in [
+        ("XY_128_Am_Synth_Loop", 128.),
+        ("140_Gm_Guitar", 140.),
+        ("Guitar Loop - 100 - E minor", 100.),
+    ] {
+        let bpm = named(name, false).tempo.unwrap();
+        assert_eq!((bpm.value, bpm.confidence), (expected, Confidence::Medium));
+    }
+    for file in ["808", "59", "201", "128_140", "01_take_2"] {
+        assert!(named(file, false).tempo.is_none(), "{file}");
+    }
+    for (name, root) in [
+        ("808_F#1", 6),
+        ("Bell_Eb5", 3),
+        ("Tom_Low_E2", 4),
+        ("Bass_F_sharp_minor_140", 6),
+    ] {
+        let k = named(name, true).key.unwrap();
+        assert_eq!(
+            (k.value, k.confidence),
+            (KeyHint::Root(root), Confidence::High)
+        );
+    }
+    for name in ["Clap_A", "Hat_C", "Kick_D", "Snare_E", "a.wav", "b.wav"] {
+        assert!(named(name, true).key.is_none(), "{name}");
+    }
+    let tone = tones(&[440, 440]);
+    let mut v = view(&tone, "pluck_A_120BPM.wav");
+    v.one_shot = true;
+    v.loop_bpm = Some(120.);
+    let s = suggest(v, 120., TimeSignature::default()).unwrap();
+    assert!(s.tempo.is_none());
+    assert_eq!(s.key.unwrap().provenance, Provenance::Filename);
+    v.filename = "pluck_C.wav";
+    let k = suggest(v, 120., TimeSignature::default())
+        .unwrap()
+        .key
+        .unwrap();
+    assert_eq!(
+        (k.value, k.provenance),
+        (KeyHint::Root(9), Provenance::Signal)
+    );
+    assert_eq!(KeyHint::Root(9).shift_to(Some(&key(1, "unknown"))), None);
+}
+
+fn tones(notes: &[i32]) -> Vec<f32> {
+    notes
+        .iter()
+        .flat_map(|&hz| (0..4800).map(move |i| ((i * hz % 48000) as f32 / 24000. - 1.).abs() - 0.5))
+        .collect()
+}
+
+#[test]
+fn unpitched_detuned_and_incomplete_signal_evidence_is_rejected() {
+    let estimate = |notes: &[i32], one_shot| {
+        let pcm = tones(notes);
+        let mut v = view(&pcm, "test.wav");
+        v.one_shot = one_shot;
+        suggest(v, 120., TimeSignature::default())
+            .unwrap()
+            .key
+            .map(|p| p.value)
+    };
+    for notes in [
+        &[262, 262, 392][..],
+        &[262, 262, 330],
+        &[262, 262, 311, 330, 392],
+        &[262, 262, 330, 392, 277],
+        &[262, 330, 392],
+    ] {
+        assert!(estimate(notes, false).is_none(), "{notes:?}");
+    }
+    assert_eq!(
+        estimate(&[262, 262, 311, 392], false),
+        Some(KeyHint::Scale(key(0, "minor")))
+    );
+    assert!(estimate(&[440, 440, 330], true).is_none());
+    assert_eq!(
+        estimate(&[440, 440, 440, 330], true),
+        Some(KeyHint::Root(9))
+    );
+    for hz in [30, 452, 429, 1976] {
+        assert!(estimate(&[hz], true).is_none(), "{hz}");
+    }
+    assert_eq!(estimate(&[448], true), Some(KeyHint::Root(9)));
+}
+
+fn clicks(frames: usize, step: usize, accent: usize) -> Vec<f32> {
+    let mut x = vec![0.; frames];
+    for (i, s) in x.iter_mut().step_by(step).enumerate() {
+        *s = if i % accent == 0 { 1. } else { 0.25 };
+    }
+    x
+}
+
+#[test]
+fn a_long_pulse_is_measured_before_ranking_the_strongest_63_hits() {
+    let mut x = clicks(48000 * 60, 30968, 1);
+    // Vary the strength so the 63 retained hits do not form a steady rhythm.
+    for (i, s) in x.iter_mut().step_by(30968).enumerate() {
+        *s = 0.25 + ((i * 37) % 97) as f32 / 150.;
+    }
+    let s = suggest(view(&x, "beat.wav"), 120., TimeSignature::default()).unwrap();
+    assert_eq!(s.cuts.hits.len(), 63);
+    assert!(s.cuts.omitted > 20);
+    let b = s.tempo.unwrap();
+    assert!((b.value - 93.).abs() < 0.01);
+    assert_eq!(
+        (b.provenance, b.confidence),
+        (Provenance::Signal, Confidence::Low)
+    );
+}
+
+#[test]
+fn pulse_and_duration_must_agree_before_proposing_whole_bars() {
+    let estimate = |pcm: &[f32]| {
+        suggest(view(pcm, "kit.wav"), 120., TimeSignature::default())
+            .unwrap()
+            .tempo
+    };
+    let quiet = vec![0.; 96000];
+    assert!(estimate(&quiet).is_none());
+    let sound = vec![0.25; 96000];
+    let b = estimate(&sound).unwrap();
+    assert_eq!((b.value, b.confidence), (120., Confidence::Low));
+    assert!(estimate(&vec![0.25; 94001]).is_none());
+    assert!(estimate(&vec![0.25; 82400]).is_none());
+    let exact = estimate(&clicks(512000, 32000, 1)).unwrap();
+    assert_eq!(
+        (exact.value, exact.provenance, exact.confidence),
+        (90., Provenance::WholeBars, Confidence::Medium)
+    );
+    let contrary = estimate(&clicks(192000, 28800, 1)).unwrap();
+    assert_eq!(
+        (contrary.value, contrary.provenance),
+        (100., Provenance::Signal)
+    );
+    for (step, accent) in [(7200, 4), (9600, 3), (7200, 1)] {
+        let b = estimate(&clicks(480000, step, accent)).unwrap();
+        assert_eq!(b.value, 100., "{step} / {accent}");
+    }
+    let mut uneven = vec![0.; 82400];
+    for i in [1000, 12000, 33000, 44000, 69000] {
+        uneven[i] = 0.5;
+    }
+    assert!(estimate(&uneven).is_none());
+}
+
+#[test]
+fn plausible_whole_bars_have_limited_tolerance_and_confidence() {
+    let estimate = |seconds: f64| {
+        let wav = vec![0.1; (seconds * 48000.).round() as usize];
+        suggest(view(&wav, "untagged"), 120., TimeSignature::default())
+            .unwrap()
+            .tempo
+    };
+    let close = estimate(240. / 120.8).unwrap();
+    assert_eq!(close.confidence, Confidence::Low);
+    assert!((close.value - 120.8).abs() < 0.01);
+    assert!(estimate(240. / 122.4).is_none());
+    assert!(estimate(240. / 90.015).is_some());
+    assert!(estimate(240. / 90.035).is_none());
+    assert!(estimate(0.1).is_none());
+    assert!(estimate(64.).is_some());
+    assert!(estimate(500.).is_none());
+}
