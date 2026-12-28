@@ -211,6 +211,7 @@ pub struct Controller {
     /// The revision of the mix the queued messages lead to; never reused (a loaded state
     /// takes a new one), so an install prepared against any other revision is stale.
     mix_revision: u64,
+    mix_latency: crate::mixer::PreparedLatency,
     master_ramp: Option<MasterRamp>,
     mix_transition: Option<TransitionTicket>,
     /// Counts `reconfigure` calls. Every graph carries the generation it was built in, and the
@@ -276,6 +277,7 @@ impl Controller {
             last_seek_id: 0,
             generation: 0,
             mix_revision: 0,
+            mix_latency: crate::mixer::PreparedLatency::default(),
             master_ramp: None,
             mix_transition: None,
             fades: Vec::new(),
@@ -634,11 +636,12 @@ impl Controller {
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let install = self.prepare_mix_install(&mix, prepared, || true)?;
+        let latency = install.prepared_latency();
         let revision = install.revision;
         let ticket = install.transition_ticket();
         self.push(Msg::SetMix(Box::new(install)))?;
         self.mix_transition = ticket;
-        self.mirror_mix(mix, revision);
+        self.mirror_mix(mix, revision, latency);
         Ok(revision)
     }
 
@@ -793,6 +796,7 @@ impl Controller {
         // Reinstalling an identical timeline would still restart its sequencers
         // and flag a host discontinuity. Keep it intact during the fade.
         let replace_timeline = timeline.is_some() && ticket.is_none();
+        let latency = install.prepared_latency();
         let transaction = crate::command::SourceTransaction {
             removes: remove,
             adds,
@@ -830,7 +834,7 @@ impl Controller {
             self.state.playback_mode = mode;
             self.state.song_loop = region;
         }
-        self.mirror_mix(mix, revision);
+        self.mirror_mix(mix, revision, latency);
         Ok(revision)
     }
 
@@ -879,13 +883,19 @@ impl Controller {
         }
     }
 
-    fn mirror_mix(&mut self, mix: crate::mixer::MixSetup, revision: u64) {
+    fn mirror_mix(
+        &mut self,
+        mix: crate::mixer::MixSetup,
+        revision: u64,
+        latency: crate::mixer::PreparedLatency,
+    ) {
         if !mix.has_neutral_master() || self.state.mix.routed().is_none() {
             self.master_ramp = None;
         } else if !self.state.mix.has_neutral_master() {
             self.master_ramp = Some(MasterRamp::Pending(revision));
         }
         self.mix_revision = revision;
+        self.mix_latency = latency;
         self.state.mix = mix;
     }
 
@@ -916,6 +926,18 @@ impl Controller {
     /// The revision of the latest accepted mix (see [`Self::set_mix`]).
     pub fn mix_revision(&self) -> u64 {
         self.mix_revision
+    }
+
+    /// Capture the routing and the latencies of the same accepted mix. Direct
+    /// projects have no mixer processing and return `None`. Call off-thread.
+    pub fn mixer_latency_snapshot(&self) -> Option<crate::mixer::MixerLatencySnapshot> {
+        let mix = self.state.mix.routed()?;
+        Some(crate::mixer::MixerLatencySnapshot {
+            revision: self.mix_revision,
+            sample_rate: self.sample_rate,
+            mixer: mix.mixer.clone(),
+            prepared: self.mix_latency.clone(),
+        })
     }
 
     pub fn set_pattern(&mut self, pattern: PatternData) -> Result<(), ControlError> {
@@ -1502,10 +1524,15 @@ impl Controller {
         mix: Option<Box<crate::mixer::live::LiveMix>>,
     ) -> Result<Box<Graph>, ControlError> {
         self.graph_epoch += 1;
-        catch_unwind(AssertUnwindSafe(|| self.replay_with_mix(mix))).map_err(|_| {
+        let graph = catch_unwind(AssertUnwindSafe(|| self.replay_with_mix(mix))).map_err(|_| {
             self.graph_epoch -= 1;
             ControlError::BuildFailed
-        })
+        })?;
+        self.mix_latency = graph
+            .mixer_kernel()
+            .map(|kernel| kernel.prepared_latency())
+            .unwrap_or_default();
+        Ok(graph)
     }
 
     #[cfg(test)]

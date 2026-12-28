@@ -698,3 +698,130 @@ fn actual_device_latency_after_parameter_setup_times_the_plan() {
         assert_eq!(p.master_frames, 49 + u64::from(limiter));
     }
 }
+
+fn live_delay_mix(oversampling: f32) -> MixSetup {
+    let device = |id, kind: &str, params| InsertDevice {
+        insert: InsertId(id),
+        kind: kind.into(),
+        params,
+        seed: 1,
+    };
+    // The dry branch and detector arrive at the compressor at different times.
+    // The drive remains compensated even when the effect is bypassed.
+    MixSetup::Controlled {
+        mix: RoutedMix {
+            mixer: Mixer {
+                tracks: vec![
+                    track(0, None, &[(1, 1024)]),
+                    track(1, Some(0), &[(10, 49)]),
+                    track(2, Some(0), &[(20, 0)]),
+                    track(3, Some(0), &[]),
+                ],
+                sources: vec![source(1, 1), source(2, 2), source(3, 3)],
+                sidechains: vec![sidechain(1, 20, Tap::PreFader)],
+                ..Default::default()
+            },
+            devices: vec![
+                device(1, "limiter", vec![]),
+                device(10, "drive", vec![1.0, 6.0, 0.0, 1.0, 0.0, oversampling]),
+                device(20, "comp", vec![]),
+            ],
+            gains: vec![],
+        },
+        controls: MixerControls {
+            bypass: vec![InsertBypass {
+                insert: InsertId(10),
+                bypassed: true,
+            }],
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn mixer_snapshot_uses_prepared_delays_and_rebuilds_at_the_effective_rate() {
+    use grooviq_engine::{EngineConfig, EngineState, engine_with};
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig {
+            sample_rate: 48_000.0,
+        },
+        EngineState {
+            mix: live_delay_mix(1.0),
+            ..Default::default()
+        },
+    );
+    let old = controller.mixer_latency_snapshot().unwrap();
+    assert_eq!(old.sample_rate, 48_000.0);
+    assert_eq!(old.master_frames(), 114);
+    assert!(old.inserts().contains(&ActualLatency {
+        insert: InsertId(10),
+        frames: 43
+    }));
+    let plan = old.plan().unwrap();
+    assert_eq!(arrival(&plan, 1), (0, 43));
+    assert_eq!(arrival(&plan, 2), (0, 43));
+    assert_eq!(delay(&plan, stage(2, 20)), 43);
+    assert_eq!(delay(&plan, detector(2, 20, 1, Tap::PreFader)), 0);
+    assert_eq!(delay(&plan, main_in(0, 3)), 43);
+    assert_eq!(arrival(&plan, 0), (43, 114));
+
+    assert!(controller.reconfigure(
+        &mut processor,
+        EngineConfig {
+            sample_rate: 96_000.0
+        }
+    ));
+    let new = controller.mixer_latency_snapshot().unwrap();
+    assert_eq!(old.revision, new.revision);
+    assert_eq!(new.sample_rate, 96_000.0);
+    assert_eq!(new.plan().unwrap().master_frames, 186);
+    assert_eq!(old.plan().unwrap(), plan);
+}
+
+#[test]
+fn mixer_snapshot_tracks_accepted_source_and_mix_edits_only() {
+    use grooviq_engine::{
+        ChannelId, ChannelMix, ChannelSetup, Command, ControlError, EngineConfig, EngineState,
+        SourceEdit, engine,
+    };
+    let (mut c, mut p) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    assert!(c.mixer_latency_snapshot().is_none());
+    let revision = c.set_mix(live_delay_mix(0.0)).unwrap();
+    let first = c.mixer_latency_snapshot().unwrap();
+    assert_eq!(first.revision, revision);
+    assert_eq!(first.plan().unwrap().master_frames, 71);
+    p.process(&mut [0.0; 128], 2);
+    let source_edit = || SourceEdit {
+        add: vec![ChannelSetup::synth(
+            ChannelId(1),
+            vec![],
+            ChannelMix::default(),
+        )],
+        remove: vec![],
+        timeline: None,
+        mix: live_delay_mix(2.0),
+    };
+    while c.send(Command::Stop).is_ok() {}
+    assert_eq!(
+        c.set_sources_and_mix(source_edit()),
+        Err(ControlError::Full)
+    );
+    assert_eq!(c.mixer_latency_snapshot(), Some(first));
+    p.process(&mut [0.0; 128], 2);
+    let revision = c.set_sources_and_mix(source_edit()).unwrap();
+    let next = c.mixer_latency_snapshot().unwrap();
+    assert_eq!(next.revision, revision);
+    let plan = next.plan().unwrap();
+    assert_eq!(plan.master_frames, 120);
+    assert!(!plan.delays.iter().any(|d| matches!(
+        d.at,
+        PdcPoint::Audible {
+            input: InputId::Source(SourceId::Instance(_)),
+            ..
+        }
+    )));
+    c.load_state(EngineState::default()).unwrap();
+    assert!(c.mixer_latency_snapshot().is_none());
+}

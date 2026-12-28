@@ -341,7 +341,7 @@ impl MixSetup {
     }
 }
 
-fn budget() -> Budget {
+pub(super) fn budget() -> Budget {
     Budget {
         block_frames: BLOCK as u32,
         ..Budget::default()
@@ -433,6 +433,13 @@ pub(crate) struct MixInstall {
 }
 
 impl MixInstall {
+    pub(crate) fn prepared_latency(&self) -> super::PreparedLatency {
+        self.live
+            .as_ref()
+            .map(|mix| mix.kernel.prepared_latency())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn transition_ticket(&self) -> Option<TransitionTicket> {
         self.transition.as_ref().map(|owner| owner.ticket)
     }
