@@ -284,6 +284,19 @@
   outline-offset: 1px;
 }
 
+.dk-dial {
+  grid-area: svg;
+  position: relative;
+  display: block;
+  width: var(--ks, 30px);
+  height: var(--ks, 30px);
+}
+
+.dk-cap,
+.dk-scale {
+  display: none;
+}
+
 .dknob svg {
   grid-area: svg;
   display: block;
@@ -314,7 +327,18 @@
   stroke-linecap: round;
 }
 
+/* The knob's place, 0..1. Registered, so a theme can say how it travels after a preset. */
+@property --n {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 .dk-arc {
+  --from: min(var(--n), var(--zero));
+  --to: max(var(--n), var(--zero));
+  stroke-dasharray: calc((var(--to) - var(--from)) * 270px) 1000px;
+  stroke-dashoffset: calc(var(--from) * -270px);
   fill: none;
   stroke: var(--kc, var(--accent));
   stroke-width: 4.5;
@@ -882,6 +906,14 @@
   flex: none;
   display: flex;
   min-height: 0;
+}
+
+.choke-label {
+  align-self: flex-end;
+  margin-left: auto;
+  margin-right: 4px;
+  color: var(--muted);
+  font-weight: 650;
 }
 
 .dseg.choke {

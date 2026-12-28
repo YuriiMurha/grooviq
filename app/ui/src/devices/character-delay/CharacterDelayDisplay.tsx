@@ -1,8 +1,12 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import type { MixerInsertDetail } from "../../api/mixer";
 import { echoTimeline, feedbackTone } from "./characterDelayModel";
 import { readCharacterDelayBank } from "./characterDelayParams";
 import "./characterDelayDisplay.css";
+
+import { useBoxSize } from "../controls/gesture";
+import { DisplayInk, PlotPoint } from "../controls/DisplayInk";
+import { inkVars, useInkId } from "../controls/inkPaint";
 
 type Props = Readonly<{
   detail: Pick<MixerInsertDetail, "effectId" | "active" | "params"> | null;
@@ -10,7 +14,7 @@ type Props = Readonly<{
   sampleRate?: number;
 }>;
 
-type Tick = Readonly<{ x: number; label: string; density?: "wide" | "compact" | "interior" | "high-end" }>;
+type Tick = Readonly<{ x: number; label: string; density?: "wide" | "compact" | "interior" | "high-end" | "mid" }>;
 
 const formatMs = (ms: number) => ms >= 1000 ? `${Number((ms / 1000).toFixed(2))} s` : `${Number(ms.toFixed(2))} ms`;
 const formatHz = (hz: number) => hz >= 1000 ? `${Number((hz / 1000).toFixed(2))} kHz` : `${hz} Hz`;
@@ -40,6 +44,8 @@ const timelineMessages = {
 
 function Timeline({ timeline }: { timeline: ReturnType<typeof echoTimeline> }) {
   const { echoes, pingPong, repeatMs, status, windowMs } = timeline;
+  const host = useRef<HTMLDivElement>(null);
+  const { w } = useBoxSize(host);
   const ticks: Tick[] = windowMs === null ? [] : [0, 25, 50, 75, 100].map((x) => ({
     x,
     label: formatMs(x / 100 * windowMs),
@@ -49,30 +55,25 @@ function Timeline({ timeline }: { timeline: ReturnType<typeof echoTimeline> }) {
 
   return (
     <>
-      <div className="character-delay__timeline">
-        <svg viewBox="0 0 100 80" preserveAspectRatio="none" role="img" aria-label={
+      <div ref={host} className="character-delay__timeline">
+        <svg viewBox={`0 0 ${Math.max(1, w)} 80`} preserveAspectRatio="none" role="img" aria-label={
           status === "echoes" && repeatMs !== null
             ? `Nominal echo timing and decay, ${formatMs(repeatMs)} per repeat. ${description}.`
             : "Echo timing and decay"
         }>
           {ticks.map(({ x }) => (
-            <line key={x} className="character-delay__grid" x1={x} x2={x} y1={0} y2={79} />
+            <line key={x} className="character-delay__grid" x1={x * w / 100} x2={x * w / 100} y1={0} y2={79} />
           ))}
-          <line className="character-delay__grid" x1={0} x2={100} y1={79} y2={79} />
+          <line className="character-delay__grid" x1={0} x2={w} y1={79} y2={79} />
           {windowMs !== null && echoes.map(({ ms, channel, gain }) => {
-            const x = 100 * ms / windowMs;
+            const x = w * ms / windowMs;
             const top = 79 - 73 * gain;
             return (
-              <line
-                key={ms}
-                className="character-delay__echo"
-                data-channel={channel}
-                x1={x}
-                x2={x}
-                y1={top}
-                y2={79}
-                opacity={Math.min(1, gain * 73)}
-              />
+              <g key={ms} data-channel={channel} opacity={Math.min(1, gain * 73)}>
+                <line className="character-delay__echo-plate" data-channel={channel} x1={x} x2={x} y1={top} y2={79} />
+                <line className="character-delay__echo" data-channel={channel} x1={x} x2={x} y1={top} y2={79} />
+                <PlotPoint className="character-delay__head" x={x} y={top} r={4} />
+              </g>
             );
           })}
         </svg>
@@ -85,36 +86,43 @@ function Timeline({ timeline }: { timeline: ReturnType<typeof echoTimeline> }) {
 
 function Tone({ tone }: { tone: ReturnType<typeof feedbackTone> }) {
   const { lowCutHz, highCutHz, minHz, maxHz, sampleRate, points } = tone;
+  const host = useRef<HTMLDivElement>(null);
+  const { w } = useBoxSize(host);
+  const ink = useInkId();
   const position = (hz: number) => 100 * Math.log(hz / minHz) / Math.log(maxHz / minHz);
   const ticks: Tick[] = [
     { x: 0, label: "20 Hz" },
     { x: position(100), label: "100 Hz", density: "wide" },
     { x: position(200), label: "200 Hz", density: "compact" },
     { x: position(500), label: "500 Hz", density: "wide" },
-    { x: position(2000), label: "2 kHz" },
+    { x: position(2000), label: "2 kHz", density: "mid" },
     ...(maxHz === 20000 ? [{ x: position(10000), label: "10 kHz", density: "high-end" as const }] : []),
     { x: 100, label: formatHz(maxHz) },
   ];
   // Keep the -36 dB floor at the fill baseline.
   const path = points.map(({ x, db }, i) => {
     const y = 60 - 54 * Math.max(0, (36 + db) / 36);
-    return `${i ? "L" : "M"}${(x * 100).toFixed(3)} ${y.toFixed(2)}`;
+    return `${i ? "L" : "M"}${(x * w).toFixed(2)} ${y.toFixed(2)}`;
   }).join("");
 
   return (
     <>
-      <svg className="character-delay__tone" viewBox="0 0 100 60" preserveAspectRatio="none" role="img" aria-label={
-        `Estimated wet filter response at ${formatHz(sampleRate)} sample rate. Low cut ${formatHz(lowCutHz)}, high cut ${formatHz(highCutHz)}.`
-      }>
-        {ticks.map(({ x, density }) => (
-          <line key={x} className="character-delay__grid" data-density={density} x1={x} x2={x} y1={0} y2={60} />
-        ))}
-        <path className="character-delay__tone-fill" d={`${path}V60H0Z`} />
-        <path className="character-delay__tone-line" d={path} />
-        {[lowCutHz, highCutHz].map((hz, index) => (
-          <line key={index} className="character-delay__cut" x1={position(hz)} x2={position(hz)} y1={0} y2={60} />
-        ))}
-      </svg>
+      <div ref={host}>
+        <svg className="character-delay__tone" viewBox={`0 0 ${Math.max(1, w)} 60`} preserveAspectRatio="none" role="img" style={inkVars(ink)} aria-label={
+          `Estimated wet filter response at ${formatHz(sampleRate)} sample rate. Low cut ${formatHz(lowCutHz)}, high cut ${formatHz(highCutHz)}.`
+        }>
+          <DisplayInk id={ink} h={60} base={60} top={4} bottom={60} />
+          {ticks.map(({ x, density }) => (
+            <line key={x} className="character-delay__grid" data-density={density} x1={x * w / 100} x2={x * w / 100} y1={0} y2={60} />
+          ))}
+          <path className="character-delay__tone-fill" d={`${path}V60H0Z`} />
+          <path className="character-delay__tone-plate" d={path} />
+          <path className="character-delay__tone-line" d={path} />
+          {[lowCutHz, highCutHz].map((hz, index) => (
+            <line key={index} className="character-delay__cut" x1={position(hz) * w / 100} x2={position(hz) * w / 100} y1={0} y2={60} />
+          ))}
+        </svg>
+      </div>
       <Axis ticks={ticks} />
     </>
   );

@@ -9,12 +9,10 @@ const WORKFLOW_PATH = ".github/workflows/ci.yml";
 const BATCH = "merge-train/batch";
 const MAC_JOB = "rust (macos-latest)";
 const MAX_RUNS = 48;
-const MAX_BATCH_ATTEMPT = 30;
-const MAX_MEMBERS = 8;
+const MAX_ATTEMPT = 4;
+const MAX_MEMBERS = 4;
 const MAX_JOBS = 30;
-// Ten reads for a singleton, three per extra squash. A carry needs the prior
-// attempt headers and one matching job page. Ambiguous histories can run out.
-const MAX_READS = 10 + 3 * (MAX_MEMBERS - 1) + MAX_BATCH_ATTEMPT;
+const MAX_READS = 24;
 const READ_LIMIT = new Error("read limit");
 const LOOKBACK_MS = 6 * 60 * 60 * 1000;
 const REQUIRED_STEPS = [
@@ -47,8 +45,7 @@ const wouldRun = (reason) => ({ decision: "would-run", reason });
 
 function limitEvidenceReads(get) {
   let reads = 0;
-  // Reject through Promise.all even if a parallel group crosses the budget.
-  return async path => {
+  return path => {
     if (++reads > MAX_READS) throw READ_LIMIT;
     return get(path);
   };
@@ -110,11 +107,7 @@ async function landingStart(get, main, synthetic, actor, cutoff, landing) {
     const syntheticParent = singleParent(synthetic);
     if (!mainParent || !syntheticParent || main.committer?.email !== "noreply@github.com" ||
         main.verification?.verified !== true || main.verification.reason !== "valid") return null;
-    const [pr, previousMain, previousSynthetic] = await Promise.all([
-      get(`pulls/${number}`),
-      index > 0 && get(`git/commits/${mainParent}`),
-      index > 0 && get(`git/commits/${syntheticParent}`),
-    ]);
+    const pr = await get(`pulls/${number}`);
     const merged = time(pr?.merged_at);
     const committed = time(main.committer.date);
     if (pr?.number !== number || pr.merged !== true || pr.merge_commit_sha !== main.sha ||
@@ -125,8 +118,7 @@ async function landingStart(get, main, synthetic, actor, cutoff, landing) {
     next = committed;
     if (index === 0) return mainParent === base && syntheticParent === base ? next : null;
 
-    main = previousMain;
-    synthetic = previousSynthetic;
+    [main, synthetic] = await Promise.all([get(`git/commits/${mainParent}`), get(`git/commits/${syntheticParent}`)]);
     if (!commitMatches(main, mainParent) || !commitMatches(synthetic, syntheticParent) ||
         synthetic.tree.sha !== main.tree.sha ||
         synthetic.message?.trimEnd() !== `Train squash of #${members[index - 1].number}`) return null;
@@ -174,19 +166,13 @@ async function executionAttempt(get, job, run, effectiveAttempt, policy) {
   if (jobStart >= attemptStart) return run.run_attempt;
   if (jobEnd > attemptStart) return null;
   const matches = [];
-  // Bound concurrent reads while proving every prior attempt within the same receipt deadline.
-  const width = 6;
-  for (let start = 1; start < run.run_attempt; start += width) {
-    const count = Math.min(width, run.run_attempt - start);
-    const paths = Array.from({ length: count }, (_, i) => `actions/runs/${run.id}/attempts/${start + i}`);
-    const attempts = await Promise.all(paths.map(get));
-    for (const [i, earlier] of attempts.entries()) {
-      const prior = start + i;
-      if (!sameRun(earlier, run, prior) || earlier.status !== "completed") return null;
-      if (!(time(earlier.run_started_at) <= jobStart && jobEnd <= time(earlier.updated_at))) continue;
-      const origin = acquiredJob(await get(`${paths[i]}/jobs?per_page=${MAX_JOBS}`), run, prior, policy);
-      if (origin && sameExecution(origin, job)) matches.push(prior);
-    }
+  for (let prior = 1; prior < run.run_attempt; prior++) {
+    const path = `actions/runs/${run.id}/attempts/${prior}`;
+    const earlier = await get(path);
+    if (!sameRun(earlier, run, prior) || earlier.status !== "completed") return null;
+    if (!(time(earlier.run_started_at) <= jobStart && jobEnd <= time(earlier.updated_at))) continue;
+    const origin = acquiredJob(await get(`${path}/jobs?per_page=${MAX_JOBS}`), run, prior, policy);
+    if (origin && sameExecution(origin, job)) matches.push(prior);
   }
   return matches.length === 1 ? matches[0] : null;
 }
@@ -241,7 +227,7 @@ async function decideRustShadow(input, policy) {
     const firstSquash = await landingStart(get, main, synthetic, run.actor.id, cutoff, landing);
     if (!firstSquash) return wouldRun("landing-unproven");
 
-    if (!success(run) || run.run_attempt > MAX_BATCH_ATTEMPT || !(time(run.updated_at) < firstSquash)) {
+    if (!success(run) || run.run_attempt > MAX_ATTEMPT || !(time(run.updated_at) < firstSquash)) {
       return wouldRun("landing-attempt-unproven");
     }
     const runPath = `actions/runs/${run.id}`;
@@ -300,8 +286,6 @@ async function observe() {
   }).trim();
   const policy = env.RUNNER_OS === "Windows" ? WINDOWS : MAC;
   let result, evidence;
-  const started = performance.now();
-  let receiptReads = 0, receiptMs;
   let approved = false;
   let guardResult = "not-checked";
   let archive = "not-read";
@@ -317,11 +301,9 @@ async function observe() {
       runnerOs: env.RUNNER_OS, sha: env.GITHUB_SHA, after: event.after, before: event.before,
       checkoutSha: checkout("HEAD^{commit}"), checkoutTree: checkout("HEAD^{tree}"),
       runId: Number(env.GITHUB_RUN_ID), runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
-      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT,
-      get: path => { receiptReads++; return api.get(path); },
+      rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get: api.get,
       onReceipt: value => { evidence = value; },
     }, policy);
-    receiptMs = Math.round(performance.now() - started);
     // Give the two history snapshots the unused receipt time, reserving
     // ten seconds of the one-minute step for process startup and reporting.
     const remaining = Math.floor(deadline - performance.now());
@@ -334,7 +316,6 @@ async function observe() {
   } catch {
     result = wouldRun("evidence-unavailable");
   }
-  result = { ...result, receiptReads, receiptMs: receiptMs ?? Math.round(performance.now() - started) };
   if (policy === WINDOWS) {
     // Shadow only. A matching receipt alone is not guard approval. Never emit a step output.
     const eligible = approved && result.decision === "would-skip" && env.RECEIPT_REUSE_READY === "true";
@@ -374,6 +355,6 @@ async function observe() {
 
 module.exports = {
   MAC, WINDOWS, decideMacRustShadow, decideWindowsRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS,
-  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID,
+  acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
 };
 if (require.main === module) void observe();

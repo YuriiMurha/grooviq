@@ -1,0 +1,91 @@
+/* Type may change, boxes may not. In the app many widths and heights come from the text inside
+   them, so a new face, weight or case would move the controls next to it. Here every such box
+   gets its size from the longest text it can hold, and all six themes share one layout. */
+.device-frame { --lh: 1.35; }
+.insert-editor { --lh: 1.4; }
+.drum-shaper { --lh: 1.3; }
+:root :is(.device-frame, .insert-editor, .drum-shaper) :is(.dk-label, .dcard-title, .character-delay__title) {
+  line-height: calc(11.5px * var(--lh));
+}
+:root :is(.device-frame, .insert-editor, .drum-shaper) .dk-value {
+  line-height: calc(12px * var(--lh));
+}
+:root :is(.insert-editor-heading h2, .ds-heading h3) { line-height: calc(14px * var(--lh)); }
+:root :is(.ds-knobs, .saturation-knobs) :is(.dk-label, .dk-value) { line-height: calc(11px * var(--lh)); }
+:root :is(.algorithmic-reverb-knobs, .shimmer-reverb-knobs) .dk-label,
+:root .algorithmic-reverb-knobs [data-param="colour"] .dk-value { line-height: calc(11px * var(--lh)); }
+:root .mx-send .dk-value { line-height: 15px; }
+:root .pitch-body > .dfield .dk-value { font-size: 16px; line-height: 1.35; }
+
+/* Let the name use its normal 120px limit. The space after the instrument
+   type absorbs shorter names without moving the preset bank. */
+.device-bar:has(.synth-presets) .device-title { flex: none; }
+.device-bar:has(.synth-presets) .device-kind { flex: none; margin-right: auto; }
+.device-bar:has(.synth-presets) > .dspacer { flex: 0 0 31px; }
+.synth-presets {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: 36px 68px 66px 50px 66px 65px 47px 70px;
+  grid-auto-columns: max-content;
+  flex: 0 0 489px;
+  margin-left: 0;
+}
+.synth-presets .preset { padding-inline: 0; text-align: center; }
+:root .synth-volume .dknob { grid-template-columns: auto 57px; }
+
+/* number boxes: wide enough for -12 st and -100 ct, so they also hold still while you turn them */
+:root .synth .osc .dcard-head .dfield { flex: none; width: 55px; padding-inline: 5px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(2) { width: 78px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(3) { width: 80px; }
+:root .synth .osc .dcard-head .dfield:nth-of-type(4) { width: 44px; }
+:root .synth .env-fields .dfield { padding-inline: 3px; }
+:root .synth .env-fields .dk-value { font-size: 11.5px; }
+:root .synth .env-fields { grid-template-columns: minmax(0, 60fr) minmax(0, 58fr) minmax(0, 47fr) minmax(0, 59fr); }
+
+/* columns */
+:root .synth .osc-knobs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root .synth .filter-knobs { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.12fr) minmax(0, 1fr); }
+:root .synth .dseg.full { grid-auto-columns: minmax(0, 1fr); }
+:root .synth .dseg.full button { padding-inline: 0; }
+:root .synth .filter .dseg { width: 162px; }
+:root .synth .filter .dseg button { flex: 46 1 0; padding-inline: 0; }
+:root .synth .filter .dseg button:nth-child(n + 3) { flex-grow: 32; }
+:root .synth .dseg:has(.dseg-glyph) button { flex: 1 1 0; padding-inline: 0; }
+:root .synth .sub .dcard-head { gap: 2px; }
+:root .synth .sub .dseg { flex: none; width: 48px; }
+:root .synth .lfo .dcard-head .dseg { width: 120px; }
+:root .synth .sn-knob .dknob { flex: 1; }
+
+/* the delay */
+.character-delay-mounted .insert-editor .btn { min-width: 66px; }
+.character-delay-mounted .insert-editor .list-picker { min-width: 78px; }
+:root .character-delay-choice .dseg button { flex: 1 0 40px; padding-inline: 0; }
+:root .character-delay-choice [data-param="mode"] button,
+:root .character-delay-choice [data-param="division"] button:nth-child(-n + 7):nth-child(n + 3):not(:nth-child(5)) { flex-basis: 82px; }
+
+/* The mixer's column is about 205 px wide. Card titles tighten there, so the longest stays on one
+   line, and the three modes share one row as they do today. */
+@container character-delay-insert (max-width: 280px) {
+  :root .character-delay-choice [data-param="mode"] button { flex: 54 1 0; }
+  :root .character-delay-choice [data-param="mode"] button:nth-child(2) { flex-grow: 43; }
+  :root .character-delay-choice [data-param="mode"] button:nth-child(3) { flex-grow: 69; }
+
+  :root .character-delay-mounted .insert-editor :is(.dcard-title, .character-delay__title) {
+    font-size: var(--narrow-title, 11px);
+    letter-spacing: var(--narrow-space, 0);
+    word-spacing: 0.12em;
+    white-space: nowrap;
+  }
+}
+
+/* The sampler shares the synth's controls in a narrower filter card. */
+.sampler .filter .dseg {
+  display: grid;
+  grid-template-columns: repeat(4, 26px);
+}
+
+.sampler .filter .dseg button { padding-inline: 0; }
+.sampler .voice-glide .dknob { width: 88px; }
+.sampler .env-fields {
+  grid-template-columns: minmax(0, 58fr) minmax(0, 58fr) minmax(0, 49fr) minmax(0, 58fr);
+}

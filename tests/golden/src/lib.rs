@@ -6,14 +6,13 @@
 use std::path::Path;
 
 use grooviq_dsp::synth::preset;
-use grooviq_engine::{Command, EngineConfig, EngineState, NoteId, render_offline};
+use grooviq_engine::{Command, EngineConfig, NoteId, render_offline};
 
 pub mod devices;
 pub mod drums;
 pub mod nested;
 pub mod notes;
 pub mod perf;
-pub mod sampler_legacy;
 pub mod song;
 pub mod synth_presets;
 
@@ -31,7 +30,6 @@ pub const TOLERANCE: f32 = 1e-4;
 pub struct Scene {
     pub name: &'static str,
     pub seconds: f32,
-    pub state: Option<fn() -> EngineState>,
     pub events: Vec<(u64, Command)>,
 }
 
@@ -39,7 +37,6 @@ pub struct Scene {
 pub fn scenes() -> Vec<Scene> {
     let tone = Scene {
         name: "tone_440",
-        state: None,
         seconds: 1.0,
         events: vec![(
             0,
@@ -71,11 +68,10 @@ pub fn scenes() -> Vec<Scene> {
     ]);
     let synth = Scene {
         name: "synth_808_glide",
-        state: None,
         seconds: 2.0,
         events,
     };
-    vec![tone, synth, sampler_legacy::scene()]
+    vec![tone, synth]
 }
 
 /// Renders a scene as interleaved stereo, calling the engine `callback` frames at a time.
@@ -84,15 +80,6 @@ pub fn render(scene: &Scene, callback: usize) -> Vec<f32> {
         sample_rate: SAMPLE_RATE as f32,
     };
     let frames = (scene.seconds * SAMPLE_RATE as f32).round() as usize;
-    if let Some(state) = scene.state {
-        return grooviq_engine::render_offline_with(
-            config,
-            state(),
-            &scene.events,
-            frames,
-            callback,
-        );
-    }
     render_offline(config, &scene.events, frames, callback)
 }
 

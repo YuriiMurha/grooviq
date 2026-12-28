@@ -1,0 +1,419 @@
+/* Riso Ink, full identity. A print shop: flat plates of ink on midnight stock, no light and no
+   shadow. Depth is one thing only: the second plate, 2 px out of register. Pressing closes it. */
+:root[data-theme="riso"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  --radius-s: 2px;
+  --radius-m: 4px;
+  --radius-l: 6px;
+  --radius-pill: 3px;
+  --stock: #12152f; /* bare stock showing through a plate: type and pointers on ink */
+  --plate: 2px 2px 0;
+  --font-display: "Unbounded", var(--font);
+  --label-pad: 6px;
+  --kc2: var(--ink-1b);
+  --press: 70ms;
+  --keyline: #5a64a8;
+  --screen: radial-gradient(circle, color-mix(in srgb, var(--accent) 42%, transparent) 0 0.8px, transparent 1.2px) 0 0 / 4px 4px;
+
+  .dcard.o1 { --kc2: var(--ink-5b); }
+  .dcard.o2 { --kc2: var(--ink-6b); }
+  .dcard:is(.filter, .flt) { --kc2: var(--ink-3b); }
+  .dcard.amp { --kc2: var(--ink-1); }
+  .dcard:is(.lfo, .character-delay-section) { --kc2: var(--ink-4b); }
+  .dcard:is(.sub, .noise, .character-delay-filters) { --kc2: var(--ink-2b); }
+
+  &.drum-shaper {
+    --kc: var(--ink-2);
+    --kc2: var(--ink-2b);
+  }
+
+  .ds-scope { border-color: var(--keyline); box-shadow: var(--plate) var(--ink-2b); }
+  .ds-difference { fill: var(--dw-dots); fill-opacity: 1; }
+  .ds-processed { stroke-width: 2.4; }
+  .ds-selector > span:first-child { color: var(--kc); }
+
+  /* ---- type ---- */
+  :is(.device-title, .insert-editor-heading h2, .ds-heading h3) {
+    font-family: var(--font-display);
+    font-weight: 600;
+  }
+
+  .device-kind,
+  .dk-label {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .device-kind { font-weight: 600; }
+  .dk-label { font-weight: 600; color: var(--muted); }
+  .dk-value { font-weight: 750; color: var(--text); }
+
+  /* A section title is a solid ink label, like a clip in the playlist. */
+  .dcard-title,
+  .character-delay__title {
+    align-self: flex-start;
+    width: fit-content;
+    margin-block: -0.75px;
+    padding: 0.75px var(--label-pad, 7px);
+    background: var(--kc);
+    border-radius: 2px;
+    box-shadow: var(--plate) var(--kc2);
+    color: var(--stock);
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .character-delay__title { --kc: var(--delay-left); --kc2: var(--ink-4b); }
+
+  .dcard-head > .dcard-title { align-self: center; }
+
+  .synth-output .dcard-title {
+    margin: 0;
+    padding: 0; /* not a label here: it stands inside the display */
+    background: none;
+    box-shadow: none;
+    color: var(--kc);
+  }
+
+  /* ---- the sheet ---- */
+  .device-dot {
+    box-shadow: var(--plate) var(--ink-4b);
+  }
+
+  /* The proof strip every sheet carries: a register target and the six inks. */
+  .device-bar:has(.sampler-out) > .dspacer {
+    --mark: rgba(var(--paper-rgb), 0.55);
+    align-self: stretch;
+    margin-inline: 0;
+    background:
+      radial-gradient(circle closest-side, transparent 58%, var(--mark) 60% 80%, transparent 84%) right 69px center / 13px 13px,
+      linear-gradient(var(--mark) 0 0) right 67px center / 17px 1px,
+      linear-gradient(var(--mark) 0 0) right 75px center / 1px 17px,
+      linear-gradient(var(--ink-1) 0 0) right 50px center / 7px 7px,
+      linear-gradient(var(--ink-2) 0 0) right 40px center / 7px 7px,
+      linear-gradient(var(--ink-3) 0 0) right 30px center / 7px 7px,
+      linear-gradient(var(--ink-4) 0 0) right 20px center / 7px 7px,
+      linear-gradient(var(--ink-5) 0 0) right 10px center / 7px 7px,
+      linear-gradient(var(--ink-6) 0 0) right 0 center / 7px 7px;
+    background-repeat: no-repeat;
+  }
+
+  .dcard { box-shadow: inset 0 0 0 1px var(--line-soft); }
+
+  /* The synth has a fixed gap for three paired registration marks. */
+  .device-bar:has(.synth-presets) > .dspacer {
+    height: 7px;
+    background: linear-gradient(90deg, var(--ink-1) 0 7px, transparent 7px 12px,
+      var(--ink-3) 12px 19px, transparent 19px 24px, var(--ink-5) 24px);
+    box-shadow: var(--plate) var(--well);
+  }
+
+  .dcard.sample { --kc2: var(--ink-5b); }
+  .dcard.pitch { --kc2: var(--ink-6b); }
+  .dcard.velocity { --kc2: var(--ink-2b); }
+  .sampler-out { --kc2: var(--ink-3b); }
+  &.mx-send { --kc2: var(--ink-2b); }
+
+  /* ---- knob: dots of a screen turn solid up to the value; the cap is one plate over another ---- */
+  :is(.dk-body, .dk-ptr) { display: none; }
+
+  .dk-track {
+    stroke: color-mix(in srgb, var(--kc) 62%, var(--dev-card));
+    stroke-width: 3.8;
+    stroke-dasharray: 0.01 6.795;
+  }
+
+  .dk-arc {
+    stroke-width: 5.6;
+    stroke-linecap: butt;
+  }
+
+  .dk-cap {
+    display: block;
+    inset: 21%;
+    background: var(--kc);
+    box-shadow: var(--plate) var(--kc2);
+    transition: translate var(--press) var(--ease);
+  }
+
+  .dk-cap::before {
+    background: linear-gradient(var(--stock) 0 0) 50% 8% / max(2px, 15%) 46% no-repeat;
+  }
+
+  .synth-volume { --kc: var(--paper); --kc2: var(--accent); }
+
+  @media (hover: hover) {
+    .dknob:not([aria-disabled="true"], :active, .dragging):hover .dk-cap { box-shadow: 3px 3px 0 var(--kc2); }
+  }
+
+  .dknob.dragging .dk-cap { transition: none; }
+
+  .dknob:not([aria-disabled="true"]):is(:active, .dragging) .dk-cap {
+    translate: 2px 2px;
+    box-shadow: 0 0 0 var(--kc2);
+  }
+
+  /* ---- displays: the fill is a graded screen, the line is printed twice ---- */
+  .dwell { background: var(--well); }
+  .sample-wave { --wave-under: var(--kc2); }
+  .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
+  .dw-fill { fill: var(--dw-dots); }
+  :is(.lfo-display, .glide-display) .dw-fill { display: block; }
+  .dw-line { stroke-width: 2.4; }
+  .dw-ghost { stroke: var(--kc2); }
+
+  .dw-plate {
+    display: block;
+    fill: none;
+    stroke: var(--kc2);
+    stroke-width: 2.4;
+    stroke-linejoin: round;
+    translate: 2px 2px;
+  }
+
+  .dw-point {
+    fill: var(--paper);
+    stroke: var(--kc);
+    stroke-width: 2.4;
+  }
+
+  .env-pt.hot,
+  .filter-display:is(:hover, .dragging) .dw-node { fill: var(--kc2); stroke: var(--paper); }
+
+  /* Where the sound is now: a dot of the second ink. The paper ones are for dragging. */
+  [data-synth-meter] { fill: var(--kc2); }
+  .lfo-display [data-synth-meter] { fill: var(--paper); } /* nothing to drag here */
+
+  .synth-scope {
+    --scope-under: var(--ink-1b);
+    --scope-under-width: 2.2px;
+    --scope-width: 2.2px;
+    --scope-shift: 2px;
+  }
+
+  /* ---- fields: a blank to fill in, ruled in the section's ink ---- */
+  :where(.dfield) {
+    background: var(--well);
+    border-radius: 2px;
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--kc) 55%, var(--well));
+  }
+
+  @media (hover: hover) {
+    .dfield:not([aria-disabled="true"], :active, .dragging):hover { box-shadow: inset 0 -2px 0 var(--kc); }
+  }
+
+  .dfield.dragging {
+    background: radial-gradient(circle, color-mix(in srgb, var(--kc) 45%, var(--well)) 0 0.9px, transparent 1.3px) 0 0 / 4px 4px var(--well);
+    box-shadow: inset 0 -2px 0 var(--kc);
+  }
+
+  .dfield.dragging .dk-label { color: var(--text); }
+
+  /* ---- choices: blank, then a tint under the pointer, then a solid paper plate ---- */
+  :is(.dseg button, .preset) {
+    border-radius: 2px;
+    color: var(--muted);
+    transition: translate var(--press) var(--ease);
+  }
+
+  .preset {
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  @media (hover: hover) {
+    :is(.dseg button:not(.on, [aria-disabled="true"]), .preset:not([aria-pressed="true"]), .dtoggle:not(.on, [aria-disabled="true"])):not(:active):hover {
+      background: var(--screen);
+      color: var(--text);
+    }
+  }
+
+  :is(.dseg button.on, .preset[aria-pressed="true"]) {
+    background: var(--paper);
+    box-shadow: var(--plate) var(--kc, var(--accent));
+    color: var(--stock);
+  }
+
+  :is(.dseg button:not([aria-disabled="true"]), .preset):active {
+    translate: 2px 2px;
+    box-shadow: inset 0 0 0 1px var(--kc, var(--accent));
+  }
+
+  /* Type over a screen is knocked out of it. */
+  :is(.dw-axis, .dw-label) {
+    paint-order: stroke;
+    stroke: var(--well);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
+
+  /* ---- switch: an empty register target, or a printed dot ---- */
+  .dtoggle { border-radius: 3px; color: var(--muted); }
+
+  .dtoggle-led {
+    width: 6px;
+    height: 6px;
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--muted);
+  }
+
+  .dtoggle.on { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
+
+  .dtoggle.on .dtoggle-led {
+    background: var(--kc);
+    box-shadow: var(--plate) var(--kc2);
+  }
+
+  .dtoggle:not([aria-disabled="true"]):active .dtoggle-led { translate: 2px 2px; box-shadow: 0 0 0 var(--kc2), inset 0 0 0 1.5px var(--muted); }
+
+  /* ---- buttons and menus ---- */
+  :is(.btn, .list-picker) {
+    background: var(--raised);
+    border: 1px solid var(--keyline);
+    border-radius: 3px;
+    box-shadow: var(--plate) var(--keyline);
+    transition: translate var(--press) var(--ease);
+  }
+
+  @media (hover: hover) {
+    :is(.btn, .list-picker):not([aria-disabled="true"], :disabled, :active):hover { border-color: var(--accent); box-shadow: 3px 3px 0 var(--accent); }
+  }
+
+  :is(.btn, .list-picker):not([aria-disabled="true"], :disabled):active { translate: 2px 2px; box-shadow: 0 0 0 var(--accent); }
+
+  .list-picker[aria-expanded="true"] {
+    box-shadow: inset 0 -2px 0 var(--accent);
+    border-color: var(--accent);
+  }
+
+  .list-picker-popup {
+    border: 1px solid var(--keyline);
+    border-radius: 3px;
+    box-shadow: 4px 4px 0 var(--accent);
+  }
+
+  .list-picker-option { border: 0; border-radius: 2px; }
+  .list-picker-option[data-active] { background: var(--screen); }
+  .list-picker-option[aria-selected="true"] { background: var(--paper); color: var(--stock); }
+
+  /* ---- meters: an empty screen that prints solid ---- */
+  .character-delay-peak-well {
+    --gap: repeating-linear-gradient(var(--meter-dir), transparent 0 4px, var(--well) 4px 6px);
+    --meter: linear-gradient(var(--meter-dir), var(--ok) 0 80%, var(--ink-3) 80% 95%, var(--error) 95%);
+    background: radial-gradient(circle, #56609f 0 1px, transparent 1.4px) 0 0 / 4px 4px;
+    border-color: transparent;
+  }
+
+  /* ---- the delay's display ---- */
+  .character-delay__plot { border-color: var(--line-soft); }
+  .character-delay__echo { stroke-width: 7; }
+
+  .character-delay__echo-plate {
+    display: block;
+    stroke: var(--ink-4b);
+    stroke-width: 7;
+    translate: 2px 2px;
+  }
+
+  .character-delay__echo-plate[data-channel="right"] { stroke: var(--ink-2b); stroke-dasharray: 3 2; }
+  .character-delay__tone-fill { --kc: var(--delay-tone); fill: var(--dw-dots); }
+  .character-delay__tone .dw-dots { fill: var(--delay-tone); }
+
+  .character-delay__tone-plate {
+    display: block;
+    fill: none;
+    stroke: var(--ink-3b);
+    stroke-width: 2.4;
+    translate: 2px 2px;
+  }
+
+  .character-delay__tone-line { stroke-width: 2.4; }
+
+  /* ---- keyboard focus: trim marks at the corners of whatever has it ---- */
+  :where(.dctl, .dseg button, .preset, .dtoggle, .btn, .list-picker, .device-close):focus-visible {
+    outline: 2px solid transparent; /* seen in forced colours */
+    outline-offset: 2px;
+  }
+
+  :where(.dctl, .dseg button, .preset, .dtoggle, .btn, .list-picker, .device-close) { position: relative; }
+
+  :where(.dctl, .dseg button, .preset, .dtoggle, .btn, .list-picker, .device-close):focus-visible::after {
+    --c: linear-gradient(var(--corner-ink, var(--select)) 0 0);
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: -2px;
+    margin-inline: 1px;
+    background: var(--c) 0 0 / 6px 2px, var(--c) 0 0 / 2px 6px, var(--c) 100% 0 / 6px 2px, var(--c) 100% 0 / 2px 6px,
+      var(--c) 0 100% / 6px 2px, var(--c) 0 100% / 2px 6px, var(--c) 100% 100% / 6px 2px, var(--c) 100% 100% / 2px 6px;
+    background-repeat: no-repeat;
+    pointer-events: none;
+  }
+
+  /* Paper marks disappear on a selected paper key. Cut these corners in dark ink. */
+  :is(.preset[aria-pressed="true"], .dseg button.on:not([aria-disabled="true"])) {
+    --corner-ink: var(--stock);
+  }
+
+  :is(.preset, .dseg button):focus-visible {
+    outline-color: var(--select);
+    outline-offset: 1px;
+  }
+
+  /* ---- disabled: the keyline without the ink ---- */
+  .dctl[aria-disabled="true"] { cursor: default; }
+  .dctl[aria-disabled="true"] .dk-arc { display: none; }
+  .dctl[aria-disabled="true"] .dk-track { stroke: var(--keyline); }
+  .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: var(--faint); font-weight: 500; }
+  .dfield[aria-disabled="true"] { background: repeating-linear-gradient(90deg, var(--keyline) 0 4px, transparent 4px 7px) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+
+  .dctl[aria-disabled="true"] .dk-cap {
+    background: none;
+    border: 1.5px dashed var(--faint);
+    box-shadow: none;
+  }
+
+  .dctl[aria-disabled="true"] .dk-cap::before { display: none; }
+
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled) {
+    background: none;
+    position: relative;
+    box-shadow: none;
+    color: var(--faint);
+    cursor: default;
+  }
+
+  /* Keep the outline free for keyboard focus, including in forced colours. */
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border: 1px dashed var(--faint);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .dseg button.on[aria-disabled="true"] { background: rgba(var(--paper-rgb), 0.1); }
+  .dseg button.on[aria-disabled="true"]::before { border-style: solid; }
+
+  /* ---- display typeface ---- */
+  .device-title { font-size: 12.5px; font-weight: 600; }
+  .insert-editor-heading h2 { font-size: 13.5px; font-weight: 600; }
+
+  @media (prefers-reduced-motion: reduce) {
+    :is(.dk-cap, .dseg button, .preset, .btn, .list-picker, .dtoggle-led) { transition: none; }
+  }
+
+  /* The wide face doesn't fit the mixer's narrow column. */
+  @container character-delay-insert (max-width: 280px) {
+    :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 800; }
+  }
+
+
+  @container (max-width: 200px) {
+    .character-delay__axis [data-density="compact"],
+    .character-delay__axis [data-density="mid"] { display: none; }
+  }
+}

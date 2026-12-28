@@ -6,7 +6,6 @@ The owner and coding agents work in parallel threads and worktrees.
 | Path             | Owns                                                                  |
 | ---------------- | --------------------------------------------------------------------- |
 | `dsp`            | `grooviq-dsp`: instruments and effects, allocation-free.              |
-| `offline`        | `grooviq-offline`: offline sample analysis, never on the audio thread. |
 | `engine`         | `grooviq-engine`: real-time core, output devices, live-state stream.  |
 | `project`        | `grooviq-project`: the project file format, saving and recovery.      |
 | `tests/golden`   | `grooviq-golden`: offline reference renders compared byte for byte.   |
