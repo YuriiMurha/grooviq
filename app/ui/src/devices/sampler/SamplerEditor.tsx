@@ -292,7 +292,10 @@ export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, o
               "voice",
               <>
                 {slot("voice", "side")}
-                <div className="voice-glide">{slot("voice", "foot", { row: true, size: 28 })}</div>
+                <div className="voice-glide">
+                  {slot("voice", "foot", { row: true, size: 28 })}
+                  <span className="choke-label" aria-hidden="true">Choke</span>
+                </div>
                 <Segmented
                   name="Choke group"
                   options={CHOKE_OPTIONS}
