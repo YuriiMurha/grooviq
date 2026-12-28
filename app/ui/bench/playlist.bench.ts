@@ -36,6 +36,7 @@ type EditSample = {
 type FrameWindow = {
   edits: EditSample[];
   intervalsMs: number[];
+  stamps: number[];
   elapsedMs: number;
   draws: number;
   minClipInstances: number | null;
@@ -174,13 +175,14 @@ async function instrument(canvas: Locator) {
     const sample = (now: number) => {
       if (!active) return;
       if (previous !== null) active.intervalsMs.push(now - previous);
+      active.stamps.push(now);
       previous = now;
       frame = requestAnimationFrame(sample);
     };
     window.playlistTiming = {
       start() {
         if (active) throw new Error("A playlist timing phase is already running");
-        active = { edits: [], intervalsMs: [], elapsedMs: 0, draws: 0, minClipInstances: null, maxClipInstances: 0, groupCopyPasses: 0,
+        active = { edits: [], stamps: [], intervalsMs: [], elapsedMs: 0, draws: 0, minClipInstances: null, maxClipInstances: 0, groupCopyPasses: 0,
           waveformPasses: 0, maxWaveformInstances: 0 };
         previous = null;
         start = performance.now();
@@ -303,7 +305,7 @@ async function afterPaint(page: Page) {
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }
 
-async function phase<T>(page: Page, operation: () => Promise<T>) {
+async function phase<T>(page: Page, label: string, operation: () => Promise<T>) {
   await page.evaluate(() => window.playlistTiming.start());
   let frames: FrameWindow;
   let result: T;
@@ -314,7 +316,10 @@ async function phase<T>(page: Page, operation: () => Promise<T>) {
     frames = await page.evaluate(() => window.playlistTiming.stop());
   }
   expect(frames.intervalsMs.length).toBeGreaterThanOrEqual(3);
-  expect(frames.intervalsMs.every(ms => Number.isFinite(ms) && ms > 0)).toBe(true);
+  const invalid = frames.intervalsMs.flatMap((ms, index) => Number.isFinite(ms) && ms > 0 ? [] :
+    [{ index, ms, stamps: frames.stamps.slice(Math.max(0, index - 1), index + 3) }]);
+  console.log("FRAME " + JSON.stringify({ label, samples: frames.intervalsMs.length, invalid }));
+  expect.soft(frames.intervalsMs.every(ms => Number.isFinite(ms) && ms > 0)).toBe(true);
   const sorted = [...frames.intervalsMs].sort((a, b) => a - b);
   const percentile = (fraction: number) => sorted[Math.ceil(fraction * sorted.length) - 1];
   return { ...frames, samples: sorted.length, medianMs: percentile(0.5), p95Ms: percentile(0.95),
@@ -394,12 +399,12 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   const before = await canonical(mock);
   expect(before.clips).toHaveLength(CLIP_COUNT);
   const regular = await geometry(canvas, zoom, before.clips);
-  const baseline = await phase(app, () => delay(900));
+  const baseline = await phase(app, "baseline", () => delay(900));
   const movedPointer = { x: regular.box.x + Math.floor(regular.box.width / 2), y: regular.box.y + 50 };
 
   await play.click();
   await expect(play).toHaveAttribute("aria-pressed", "true");
-  const scroll = await phase(app, async () => {
+  const scroll = await phase(app, "scroll", async () => {
     await app.mouse.move(movedPointer.x, movedPointer.y);
     for (let index = 0; index < 4; index++) {
       await app.mouse.wheel(24, ROW_HEIGHT);
@@ -414,7 +419,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
     return [scroll.scrollLeft, scroll.scrollTop];
   })).toEqual([0, 0]);
   const zoomSteps = [["ArrowRight", 216], ["ArrowRight", 240], ["ArrowLeft", 216], ["ArrowLeft", 192], ["Home", 96]] as const;
-  const zoomChange = await phase(app, async () => {
+  const zoomChange = await phase(app, "zoomChange", async () => {
     for (const [key, pixelsPerBar] of zoomSteps) {
       await zoom.press(key);
       await expect(zoom).toHaveValue(String(pixelsPerBar));
@@ -436,7 +441,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   await afterPaint(app);
   const graph = playlist.getByRole("group", { name: "Automation curve" });
   const point = graph.getByRole("button", { name: /^Point at tick 480,/ });
-  const automationPreview = await phase(app, async () => {
+  const automationPreview = await phase(app, "automationPreview", async () => {
     await app.mouse.click(zoomed.box.x + 60, zoomed.box.y + 32);
     await expect(graph).toHaveAttribute("aria-disabled", "false");
     await point.scrollIntoViewIfNeeded();
@@ -485,7 +490,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   expect(tall.box.height).toBeGreaterThan(GROUP_ROWS * ROW_HEIGHT);
   expect(marqueeEnd.y).toBeLessThan(tallViewport.height);
 
-  const tallBaseline = await phase(app, () => delay(900));
+  const tallBaseline = await phase(app, "tallBaseline", () => delay(900));
   const marqueeStart = at(84, 6);
   await app.mouse.move(marqueeStart.x, marqueeStart.y);
   await app.mouse.down();
@@ -509,7 +514,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   const snapPx = SNAP * tall.pixelsPerBar / BAR;
   const requestedHoldMs = 2_000;
   let heldAt = 0;
-  const groupDrag = await phase(app, async () => {
+  const groupDrag = await phase(app, "groupDrag", async () => {
     await app.mouse.move(anchor.x, anchor.y);
     await app.mouse.down();
     heldAt = performance.now();
@@ -559,7 +564,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
     await afterPaint(app);
     currentEditRow = row;
   };
-  const resize = await phase(app, async () => {
+  const resize = await phase(app, "resize", async () => {
     for (const clip of resizeClips) {
       await scrollToEditRow(clip.track - trackId(0));
       const centre = editPoint(clip.startTick + SNAP);
@@ -582,7 +587,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   }));
   await app.mouse.move(editGeometry.box.x + 40, editGeometry.box.y + 40);
   await scrollToEditRow(0);
-  const draw = await phase(app, async () => {
+  const draw = await phase(app, "draw", async () => {
     for (const { tick, row } of drawTargets) {
       await scrollToEditRow(row);
       const point = editPoint(tick, 6);
