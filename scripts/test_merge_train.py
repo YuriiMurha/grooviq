@@ -2270,9 +2270,10 @@ class GitIntegrationTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             def git(*args):
-                return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
-                                                *args], cwd=root, text=True, timeout=10).strip()
+                return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=10).strip()
             git("init", "-q")
+            git("config", "user.name", "CI")
+            git("config", "user.email", "ci@example.invalid")
             (root / "scripts").mkdir()
             script = root / "scripts/ci-paths.cjs"
             shutil.copyfile(Path(__file__).with_name("ci-paths.cjs"), script)
