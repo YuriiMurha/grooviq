@@ -1402,10 +1402,7 @@ impl Session {
                     }
                     self.publish_control(&control, undo, histories)
                         .map_err(|e| e.to_string())?;
-                    self.changed(
-                        matches!(control.as_ref(), Control::Sample(..) | Control::Length(..)),
-                        now,
-                    );
+                    self.changed(matches!(control.as_ref(), Control::Sample(..)), now);
                     return Ok(control
                         .pattern()
                         .map_or(HistoryEffect::Arrangement, |pattern| HistoryEffect::Notes {
