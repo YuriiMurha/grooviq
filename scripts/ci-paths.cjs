@@ -1,11 +1,15 @@
 const { execFileSync } = require("node:child_process");
 
 const ALL_JOBS = { rust: "true", wasm: "true", e2e: "true" };
-const RUST_CRATE_DIRS = ["dsp/", "engine/", "project/", "tests/golden/", "app/src-tauri/", "tools/qa-fixture/"];
+const RUST_CRATE_DIRS = [
+  "dsp/", "engine/", "project/", "offline/", "sound-index/", "tests/golden/",
+  "app/src-tauri/", "tools/qa-fixture/", "tools/starter-sounds/",
+];
 const SHARED_DIRS = [".github/", ".config/", ".cargo/", ".githooks/", "scripts/", "tests/fixtures/"];
 // Only existing tools exercised by the required Linux UI job. Keep new tools,
 // removals and renames on the full path until their coverage has been checked.
 const UI_TESTED_SCRIPTS = new Set([
+  "scripts/grid-budget.mjs",
   "scripts/merge_train.py", "scripts/test_merge_train.py",
   "scripts/merge_train_agent.py", "scripts/test_merge_train_agent.py",
   "scripts/refresh_agent.py", "scripts/test_refresh_agent.py",

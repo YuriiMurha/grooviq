@@ -1,6 +1,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { selectJobs, gitReader } = require("./ci-paths.cjs");
+
+// Read the manifest only in tests. The train runs the selector without a checkout.
+const workspaceMembers = JSON.parse(execFileSync("python3", ["-I", "-c",
+  'import json, tomllib; print(json.dumps(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["members"]))',
+], { cwd: require("node:path").dirname(__dirname), encoding: "utf8" }));
 
 const all = { mac: "true", rust: "true", wasm: "true", e2e: "true" };
 const uiOnly = { mac: "false", rust: "false", wasm: "false", e2e: "true" };
@@ -24,12 +30,17 @@ const check = async (expected, ...paths) =>
 
 test("UI, Rust, and inert paths skip only unrelated checks", async () => {
   await check(uiOnly, "app/ui/src/App.tsx", "app/ui/public/icon.svg", "README.md");
-  for (const path of ["dsp/src/lib.rs", "engine/tests/data/blip.mp3", "project/src/lib.rs",
-    "tests/golden/src/lib.rs", "tools/qa-fixture/src/main.rs"]) {
-    await check(rustOnly, path, "docs/images/banner.png");
-  }
+  await check(rustOnly, "engine/tests/data/blip.mp3", "docs/images/banner.png");
   await check(inertOnly, "README.md", "docs/design.md", "LICENSE");
   await check({ ...all, mac: "false" }, "engine/src/lib.rs", "app/ui/src/App.tsx");
+});
+
+test("portable edits in every workspace crate keep native coverage without browsers", async () => {
+  for (const member of workspaceMembers) await check(rustOnly, `${member}/src/portable.rs`);
+  for (const path of ["offline/src/hits.rs", "sound-index/src/cache.rs", "tools/starter-sounds/src/main.rs"]) {
+    await check(rustOnly, path);
+  }
+  await check({ ...rustOnly, mac: "true" }, "sound-index/src/unix.rs");
 });
 
 test("shared inputs, tooling and unknown paths retain all checks", async () => {
@@ -104,6 +115,7 @@ test("non-PR events, API exceptions and malformed responses run everything", asy
 
 test("only edits to named UI-tested tools skip native PR jobs", async () => {
   const script = "scripts/test_qa_roll_check.py";
+  await check(inertOnly, "scripts/grid-budget.mjs");
   await check(inertOnly, script, "scripts/merge_train.py", "docs/note.md");
   await check(uiOnly, script, "app/ui/src/App.tsx");
   await check(rustOnly, script, "engine/src/lib.rs");
@@ -185,7 +197,6 @@ test("Mac build inputs, unreadable content and ambiguous changes keep Mac covera
 });
 
 test("Git reads the pinned blob and rejects missing, linked and non-UTF8 inputs", t => {
-  const { execFileSync } = require("node:child_process");
   const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
   const { tmpdir } = require("node:os");
   const { join } = require("node:path");
@@ -247,7 +258,7 @@ test("Mac-gated modules and embedded files select Mac when edited on their own",
       if (entry.isFile()) gated.add(relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
     }
   }
-  for (const file of globSync("{engine,dsp,project,app/src-tauri,tests/golden,tools/qa-fixture}/**/*.rs", { cwd: root })) {
+  for (const file of globSync(workspaceMembers.map(dir => `${dir}/**/*.rs`), { cwd: root })) {
     const source = readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
     const path = file.replaceAll("\\", "/");
     const dir = posix.dirname(path);
