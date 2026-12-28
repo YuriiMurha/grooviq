@@ -651,6 +651,9 @@ fn an_edit_ends_the_take() {
         "the step edit"
     );
     undo(&mut session);
+    assert!(!session.project().channels.iter().any(|c| c.id == drums));
+    assert!(keys(&session).contains(&71));
+    undo(&mut session);
     assert_eq!(keys(&session), vec![60, 62, 64, 70, 90]);
     undo(&mut session);
     assert_eq!(keys(&session), vec![60, 62, 64, 70], "the roll edit");
@@ -1573,7 +1576,6 @@ fn a_generated_sequence_keeps_the_undo_invariants() {
 
 #[test]
 fn the_live_fixtures_length_case_matches() {
-    // app/ui/e2e/m2-undo.e2e.ts `follows_the_shells_length_log` runs the same steps on the mock.
     let (mut s, _, _, ch, _) = three_notes();
     let note = |tick| NewNote {
         length: 240,
@@ -1896,9 +1898,15 @@ fn nested_presses_of_one_key_record_their_own_lengths_and_each_take_undoes_in_on
             got[i].2
         );
     }
-    // Each take is one step.
-    assert_eq!(undo_all(&mut session), 2);
+    // Two takes, followed by the instrument they were recorded on.
+    undo(&mut session);
+    assert_eq!(notes(&session).len(), 2);
+    undo(&mut session);
     assert!(notes(&session).is_empty());
+    assert_eq!(session.project().channels.len(), 1);
+    undo(&mut session);
+    assert!(session.project().channels.is_empty());
+    assert!(!session.view().project_can_undo);
 }
 
 #[test]

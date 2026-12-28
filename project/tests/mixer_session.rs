@@ -1099,10 +1099,10 @@ fn instrument_add_redo_restores_shared_audio_and_authored_pattern_notes() {
     assert!(Arc::ptr_eq(&session.sample(first).unwrap(), sample));
     assert_eq!(session.project().patterns.len(), 1);
     assert!(!session.view().can_redo);
-    assert!(matches!(
-        history(&mut session, false),
-        grooviq_project::arrangement_edit::HistoryEffect::Empty
-    ));
+    assert!(
+        session.view().project_can_redo,
+        "the instrument comes back before its notes"
+    );
     assert!(session.sampler_trim_reset(second, &stale, now).is_err());
     assert!(session.view().dirty);
 
