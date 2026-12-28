@@ -15,7 +15,7 @@ interface Props {
 
 const IDLE = "1.1.01";
 
-/** Coalesces live position changes into one DOM update per frame. */
+/** Coalesces position changes during playback. A stopped seek updates immediately. */
 export function PositionReadout({ latest, positionChangedRef, bpm, signature, sampleRate, playMode }: Props) {
   const timer = useRef<HTMLSpanElement>(null);
   const text = useRef<HTMLSpanElement>(null);
@@ -49,7 +49,6 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
       readout.setAttribute("aria-label", `Position ${next}`);
       previous = next;
     };
-    show(label.textContent || IDLE);
     let raf: number | null = null;
     const draw = () => {
       raf = null;
@@ -63,7 +62,10 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
       show(next);
     };
     const schedule = () => {
-      if (raf === null) raf = requestAnimationFrame(draw);
+      if (!latest.current?.playing) {
+        if (raf !== null) cancelAnimationFrame(raf);
+        draw();
+      } else if (raf === null) raf = requestAnimationFrame(draw);
     };
     positionChangedRef.current = schedule;
     schedule();
