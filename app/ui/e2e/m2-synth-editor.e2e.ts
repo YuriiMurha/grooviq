@@ -327,6 +327,9 @@ test.describe("the synth editor", () => {
     const during = Number(await knob.getAttribute("aria-valuenow"));
     expect(during).toBeGreaterThan(650);
 
+    // The last real move may still be waiting for its animation frame.
+    await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeCloseTo(during, 3);
+
     // A burst of moves inside one frame sends one live value, the last.
     const before = (await liveCalls(mock, "filter_cutoff")).length;
     await knob.evaluate((el, y) => {
