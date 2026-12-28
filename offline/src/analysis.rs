@@ -1,16 +1,18 @@
-use crate::{AnalysisError, Hit, detect_hits};
+use crate::{AnalysisError, Hit, HitSuggestions, hits};
 
 /// Signal evidence only. The caller knows the meter, filenames and loop tags.
 pub struct Analysis {
     pub audible: bool,
+    pub cuts: HitSuggestions,
     pub pulse_bpm: Option<f32>,
     /// Stable monophonic pitch classes, C = 0. No forced classification for noise.
     pub pitches: [u32; 12],
 }
 
 pub fn analyse(left: &[f32], right: &[f32], rate: u32) -> Result<Analysis, AnalysisError> {
-    let attacks = detect_hits(left, right, rate, 50)?;
-    let pulse_bpm = pulse(&attacks.hits, rate);
+    // Rank only after estimating the pulse. Dropping quiet beats changes the rhythm.
+    let attacks = hits::onsets(left, right, rate, 50)?;
+    let pulse_bpm = pulse(&attacks, rate);
     let mut pitches = [0; 12];
     let mut audible = false;
     let size = (rate as usize).div_ceil(10);
@@ -28,6 +30,7 @@ pub fn analyse(left: &[f32], right: &[f32], rate: u32) -> Result<Analysis, Analy
     }
     Ok(Analysis {
         audible,
+        cuts: hits::rank(attacks),
         pulse_bpm,
         pitches,
     })
@@ -44,7 +47,33 @@ fn pulse(hits: &[Hit], rate: u32) -> Option<f32> {
         .iter()
         .filter(|&&n| n.abs_diff(median) * 100 <= median * 3)
         .count();
-    (steady * 4 >= periods.len() * 3).then(|| (60. * f64::from(rate) / median as f64) as f32)
+    if steady * 4 < periods.len() * 3 {
+        return None;
+    }
+    // A consistently accented group tells triplets from straight subdivisions.
+    // Test only complete groups so a final partial group cannot bias the sums.
+    let mut pulse = (60. * f64::from(rate) / median as f64) as f32;
+    if accented(hits, 3) {
+        pulse /= 3.;
+    } else if accented(hits, 4) {
+        pulse /= 4.;
+    }
+    Some(pulse)
+}
+
+fn accented(hits: &[Hit], size: usize) -> bool {
+    let groups = hits.len() / size;
+    if groups < 3 {
+        return false;
+    }
+    let mut energy = [0.; 4];
+    for group in hits.chunks_exact(size) {
+        for (sum, hit) in energy.iter_mut().zip(group) {
+            *sum += f64::from(hit.strength);
+        }
+    }
+    let peak = energy[..size].iter().copied().fold(0., f64::max);
+    energy[..size].iter().filter(|&&e| e * 2. >= peak).count() == 1
 }
 
 /// Reject transients and noise before naming a note. Count positive crossings
@@ -96,5 +125,9 @@ fn pitch_class(x: &[f32], rate: u32) -> Option<usize> {
     while hz >= 508.36 {
         hz *= 0.5;
     }
-    (0..12).min_by(|&a, &b| (NOTES[a] - hz).abs().total_cmp(&(NOTES[b] - hz).abs()))
+    let class = (0..12).min_by(|&a, &b| (NOTES[a] - hz).abs().total_cmp(&(NOTES[b] - hz).abs()))?;
+    // 2^(35/1200). Leave notes between pitch classes unnamed.
+    const LIMIT: f64 = 1.020422532745685;
+    let ratio = hz / NOTES[class];
+    (1. / LIMIT..=LIMIT).contains(&ratio).then_some(class)
 }
