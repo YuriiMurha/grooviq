@@ -1,8 +1,8 @@
-//! One visible-track lease. The controller owns request writes; the processor owns result
-//! writes, including invalidation. All payload fields are atomic, so a racing read can make
-//! one attempt and discard the snapshot if a write overlapped it.
+//! One visible-track lease. The controller writes the request and claims complete
+//! intervals. The processor alone publishes the rows and invalidates them.
 
 use crate::BLOCK;
+use crate::meter_interval::MeterInterval;
 use crate::mixer::{MASTER, MixerTrackId};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
@@ -11,18 +11,20 @@ pub const MIXER_METER_MAX_TRACKS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MixerMeter {
-    /// The revision installed on the audio thread when this block rendered.
+    /// The revision installed on the audio thread for the interval.
     pub mix_revision: u64,
-    /// End of the captured block on the engine's sample clock.
+    /// End of the last block in the interval on the engine's sample clock.
     pub frames: u64,
     /// In track ID order. Master has its own meter in the live stream.
     pub tracks: Vec<MixerTrackMeter>,
 }
 
+/// Independent post-fader channel maxima since the last completed read,
+/// over at most half a second of rendered audio.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixerTrackMeter {
     pub track: MixerTrackId,
-    /// Peak magnitude of each guarded post-fader channel over this block.
+    /// Peak magnitude of each guarded post-fader channel.
     pub peak: [f32; 2],
     /// End frame of the latest block that reached full scale on either channel in this lease.
     pub clip_frame: Option<u64>,
@@ -44,6 +46,7 @@ pub(crate) struct MixerMeterShared {
 struct Request {
     stamp: AtomicU64,
     until: AtomicU64,
+    lease_frames: AtomicU64,
     revision: AtomicU64,
     epoch: AtomicU64,
     count: AtomicU64,
@@ -55,6 +58,7 @@ impl Default for Request {
         Self {
             stamp: AtomicU64::new(0),
             until: AtomicU64::new(0),
+            lease_frames: AtomicU64::new(0),
             revision: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
             count: AtomicU64::new(0),
@@ -119,6 +123,7 @@ impl Request {
         let odd = stamp.wrapping_add(1);
         self.stamp.store(odd, SeqCst);
         self.until.store(until, SeqCst);
+        self.lease_frames.store(lease_frames, SeqCst);
         self.revision.store(graph.revision, SeqCst);
         self.epoch.store(graph.epoch, SeqCst);
         for (dst, id) in self.ids.iter().zip(tracks) {
@@ -162,10 +167,8 @@ struct Row {
 
 #[derive(Debug)]
 struct ResultSlot {
-    stamp: AtomicU64,
-    lease: AtomicU64,
+    interval: MeterInterval,
     revision: AtomicU64,
-    frames: AtomicU64,
     count: AtomicU64,
     rows: [Row; MIXER_METER_MAX_TRACKS],
 }
@@ -173,10 +176,8 @@ struct ResultSlot {
 impl Default for ResultSlot {
     fn default() -> Self {
         Self {
-            stamp: AtomicU64::new(0),
-            lease: AtomicU64::new(0),
+            interval: MeterInterval::default(),
             revision: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
             count: AtomicU64::new(0),
             rows: std::array::from_fn(|_| Row::default()),
         }
@@ -184,50 +185,41 @@ impl Default for ResultSlot {
 }
 
 impl ResultSlot {
-    fn begin_write(&self) -> u64 {
-        let odd = self.stamp.load(SeqCst).wrapping_add(1);
-        self.stamp.store(odd, SeqCst);
-        odd.wrapping_add(1)
-    }
-
     fn read(&self, lease: u64, revision: u64) -> Option<MixerMeter> {
-        let stamp = self.stamp.load(SeqCst);
-        if !stamp.is_multiple_of(2)
-            || lease == 0
-            || self.lease.load(SeqCst) != lease
-            || self.revision.load(SeqCst) != revision
-        {
-            return None;
-        }
-        let frames = self.frames.load(SeqCst);
-        let count = self.count.load(SeqCst) as usize;
-        let tracks = self.rows[..count]
-            .iter()
-            .map(|row| {
-                let peak = row.peak.load(SeqCst);
-                let clip = row.clip.load(SeqCst);
-                MixerTrackMeter {
-                    track: MixerTrackId(row.id.load(SeqCst)),
-                    peak: [
-                        f32::from_bits(peak as u32),
-                        f32::from_bits((peak >> 32) as u32),
-                    ],
-                    clip_frame: (clip != 0).then_some(clip),
-                }
+        self.interval.read(lease, |frames| {
+            let count = self.count.load(SeqCst) as usize;
+            if count == 0 || self.revision.load(SeqCst) != revision {
+                return None;
+            }
+            let tracks = self.rows[..count]
+                .iter()
+                .map(|row| {
+                    let peak = row.peak.load(SeqCst);
+                    let clip = row.clip.load(SeqCst);
+                    MixerTrackMeter {
+                        track: MixerTrackId(row.id.load(SeqCst)),
+                        peak: [
+                            f32::from_bits(peak as u32),
+                            f32::from_bits((peak >> 32) as u32),
+                        ],
+                        clip_frame: (clip != 0).then_some(clip),
+                    }
+                })
+                .collect();
+            Some(MixerMeter {
+                mix_revision: revision,
+                frames,
+                tracks,
             })
-            .collect();
-        (count != 0 && self.stamp.load(SeqCst) == stamp).then_some(MixerMeter {
-            mix_revision: revision,
-            frames,
-            tracks,
         })
     }
 }
 
-/// Callback-owned clip history indexed by the canonical request rows.
+/// Callback-owned peak and clip history indexed by the canonical request rows.
 pub(crate) struct MixerMeterObserver {
     lease: u64,
     clips: [u64; MIXER_METER_MAX_TRACKS],
+    peaks: [[f32; 2]; MIXER_METER_MAX_TRACKS],
 }
 
 impl Default for MixerMeterObserver {
@@ -235,6 +227,7 @@ impl Default for MixerMeterObserver {
         Self {
             lease: 0,
             clips: [0; MIXER_METER_MAX_TRACKS],
+            peaks: [[0.0; 2]; MIXER_METER_MAX_TRACKS],
         }
     }
 }
@@ -256,36 +249,44 @@ impl MixerMeterObserver {
         }
         let frames = start + BLOCK as u64;
         let result = &shared.result;
-        let stamp = result.begin_write();
-        let mut count = 0;
-        for (i, &id) in selection.ids[..selection.count].iter().enumerate() {
-            if let Some(peak) = tap(id) {
-                if peak[0] >= 1.0 || peak[1] >= 1.0 {
-                    self.clips[i] = frames;
+        result.interval.publish(
+            selection.stamp,
+            frames,
+            shared.request.lease_frames.load(SeqCst),
+            |fold| {
+                let mut count = 0;
+                for (i, &id) in selection.ids[..selection.count].iter().enumerate() {
+                    let Some(mut peak) = tap(id) else {
+                        self.peaks[i] = [0.0; 2];
+                        continue;
+                    };
+                    if peak[0] >= 1.0 || peak[1] >= 1.0 {
+                        self.clips[i] = frames;
+                    }
+                    if fold {
+                        peak[0] = peak[0].max(self.peaks[i][0]);
+                        peak[1] = peak[1].max(self.peaks[i][1]);
+                    }
+                    self.peaks[i] = peak;
+                    let row = &result.rows[count];
+                    row.id.store(id.0, SeqCst);
+                    row.peak.store(
+                        u64::from(peak[0].to_bits()) | (u64::from(peak[1].to_bits()) << 32),
+                        SeqCst,
+                    );
+                    row.clip.store(self.clips[i], SeqCst);
+                    count += 1;
                 }
-                let row = &result.rows[count];
-                row.id.store(id.0, SeqCst);
-                row.peak.store(
-                    u64::from(peak[0].to_bits()) | (u64::from(peak[1].to_bits()) << 32),
-                    SeqCst,
-                );
-                row.clip.store(self.clips[i], SeqCst);
-                count += 1;
-            }
-        }
-        result.lease.store(selection.stamp, SeqCst);
-        result.revision.store(graph.revision, SeqCst);
-        result.frames.store(frames, SeqCst);
-        result.count.store(count as u64, SeqCst);
-        result.stamp.store(stamp, SeqCst);
+                result.revision.store(graph.revision, SeqCst);
+                result.count.store(count as u64, SeqCst);
+            },
+        );
     }
 
     pub(crate) fn clear(&mut self, shared: &MixerMeterShared) {
         if self.lease != 0 {
             self.lease = 0;
-            let stamp = shared.result.begin_write();
-            shared.result.lease.store(0, SeqCst);
-            shared.result.stamp.store(stamp, SeqCst);
+            shared.result.interval.clear();
         }
     }
 }
@@ -298,6 +299,73 @@ mod tests {
         revision: 1,
         epoch: 2,
     };
+
+    #[test]
+    fn mixer_meter_unread_peaks_follow_the_track_across_missing_taps() {
+        let shared = MixerMeterShared::default();
+        let mut observer = MixerMeterObserver::default();
+        let a = MixerTrackId(1);
+        let b = MixerTrackId(7);
+        let poll = |end| shared.poll(GRAPH, end, 24_000, &[a, b]);
+        assert!(poll(0).is_none());
+        observer.observe(&shared, GRAPH, 0, |id| {
+            Some(if id == a { [0.99; 2] } else { [1.2, 0.0] })
+        });
+        observer.observe(&shared, GRAPH, 64, |id| (id == b).then_some([0.0, 0.8]));
+        observer.observe(&shared, GRAPH, 128, |_| Some([0.0; 2]));
+        let first = poll(192).unwrap();
+        assert_eq!(first.frames, 192);
+        assert_eq!(first.tracks[0].peak, [0.0; 2]);
+        assert_eq!(first.tracks[1].peak, [1.2, 0.8]);
+        assert_eq!(first.tracks[1].clip_frame, Some(64));
+        observer.observe(&shared, GRAPH, 192, |_| Some([0.0; 2]));
+        let second = poll(256).unwrap();
+        assert_eq!(second.tracks[1].peak, [0.0; 2]);
+        assert_eq!(second.tracks[1].clip_frame, Some(64));
+    }
+
+    #[test]
+    fn mixer_meter_continuous_reads_keep_short_hits_across_many_renewals() {
+        let shared = MixerMeterShared::default();
+        let mut observer = MixerMeterObserver::default();
+        let poll = |clock| shared.poll(GRAPH, clock, 24_000, &[MixerTrackId(1)]);
+        assert!(poll(0).is_none());
+        // 65,536 frames, well past two lease lengths. Each hit is quieter than the
+        // last and followed by 31 silent blocks before the reader claims it.
+        let mut start = 0;
+        for hit in (1..=32).rev() {
+            let peak = [hit as f32 / 64.0, 0.0];
+            observer.observe(&shared, GRAPH, start, |_| Some(peak));
+            start += BLOCK as u64;
+            for _ in 1..32 {
+                observer.observe(&shared, GRAPH, start, |_| Some([0.0; 2]));
+                start += BLOCK as u64;
+            }
+            let meter = poll(start).unwrap();
+            assert_eq!(meter.frames, start);
+            assert_eq!(meter.tracks[0].peak, peak, "read at frame {start}");
+        }
+    }
+
+    #[test]
+    fn mixer_meter_bounds_unread_peaks_while_the_request_is_still_active() {
+        // The deadline at frame 356 covers all five blocks. The accumulation
+        // window only covers four, even though the same request remains active.
+        let hit = [0.8, 0.6];
+        for (frames, expected) in [(256, hit), (320, [0.0; 2])] {
+            let shared = MixerMeterShared::default();
+            let mut observer = MixerMeterObserver::default();
+            let poll = |clock| shared.poll(GRAPH, clock, 256, &[MixerTrackId(1)]);
+            assert!(poll(100).is_none());
+            observer.observe(&shared, GRAPH, 0, |_| Some(hit));
+            for start in (64..frames).step_by(64) {
+                observer.observe(&shared, GRAPH, start, |_| Some([0.0; 2]));
+            }
+            let meter = poll(200).unwrap();
+            assert_eq!(meter.frames, frames);
+            assert_eq!(meter.tracks[0].peak, expected);
+        }
+    }
 
     #[test]
     fn mixer_meter_attempts_only_leased_taps_and_skips_stale_or_contended_requests() {
@@ -367,8 +435,9 @@ mod tests {
                 }
             });
             first.wait();
-            check(shared.result.read(lease, GRAPH.revision).unwrap());
+            let initial = shared.result.read(lease, GRAPH.revision);
             first.wait();
+            check(initial.unwrap());
             for _ in 0..6000 {
                 if let Some(meter) = shared.result.read(lease, GRAPH.revision) {
                     check(meter);

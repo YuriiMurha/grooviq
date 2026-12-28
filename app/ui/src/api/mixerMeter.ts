@@ -98,7 +98,7 @@ export async function requestMixerMeter(request: MixerMeterRequest): Promise<Mix
   return decodeMixerMeter(raw, request);
 }
 
-/** Both peaks must come from the requested editor lease and the same rendered block. */
+/** Both peaks must come from the requested editor lease and the same unread interval. */
 export function decodeMixerInsertMeter(raw: unknown, request: MixerInsertMeterRequest): MixerInsertMeterCapture | null {
   if (!request.active || !record(raw)) return null;
   const { generation, revision, track, insert } = request;
