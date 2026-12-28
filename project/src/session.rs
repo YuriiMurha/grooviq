@@ -1091,10 +1091,16 @@ impl Session {
         }
         Ok(())
     }
+    /// Project generation and arrangement revision without copying the clip list.
+    pub fn arrangement_version(&self) -> (u64, u64) {
+        (self.generation, self.arrangement_revision)
+    }
+
     pub fn arrangement_view(&self) -> crate::arrangement_edit::ArrangementView {
+        let (generation, revision) = self.arrangement_version();
         crate::arrangement_edit::ArrangementView {
-            generation: self.generation,
-            revision: self.arrangement_revision,
+            generation,
+            revision,
             arrangement: self.project.arrangement.clone(),
             next_id: self.project.next_id,
         }
