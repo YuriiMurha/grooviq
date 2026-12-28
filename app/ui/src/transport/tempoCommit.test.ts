@@ -144,3 +144,35 @@ it("a rejected commit frees the field to observe the next project tempo", async 
   expect(state.target).toBe(103);
   expect(live).toHaveBeenLastCalledWith(null);
 });
+
+it("a blocked session queue reads only the newest waiting preview and drops it on release", async () => {
+  const { ProjectCommandQueue } = await import("../project/pending");
+  const queue = new ProjectCommandQueue();
+  const { state, live, commit } = gesture();
+  const commands = {
+    enqueue: (work: () => Promise<boolean>) => queue.enqueue(work, false),
+    live,
+    commit: (bpm: number) => queue.enqueue(() => commit(bpm)),
+  };
+  const block = () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    void queue.enqueue(() => held);
+    return release;
+  };
+  const release = block();
+  for (let bpm = 121; bpm <= 160; bpm++) state.preview(bpm, commands);
+  expect(live).not.toHaveBeenCalled();
+  release();
+  await queue.flush();
+  expect(live.mock.calls).toEqual([[160]]);
+  const next = block();
+  state.preview(165, commands);
+  state.preview(170, commands);
+  const done = state.finish();
+  next();
+  await done;
+  await queue.flush();
+  expect(live.mock.calls).toEqual([[160]]);
+  expect(commit.mock.calls).toEqual([[170]]);
+});

@@ -1,9 +1,19 @@
 import { ADJUSTMENT_PAUSE_MS } from "../project/keyAdjustment";
 
 export interface TempoCommands {
-  /** Queue on the same lane as commit. Null restores the project's current tempo. */
+  /** Share the project command queue. Standalone controls can preview immediately. */
+  enqueue?(work: () => Promise<boolean>): Promise<boolean>;
+  /** Null restores the project's current tempo. */
   live(bpm: number | null): Promise<boolean>;
   commit(bpm: number): Promise<boolean>;
+}
+
+function enqueue(commands: TempoCommands, work: () => Promise<boolean>) {
+  return commands.enqueue ? commands.enqueue(work) : work();
+}
+
+function restore(commands: TempoCommands) {
+  void enqueue(commands, () => commands.live(null)).catch(() => false);
 }
 
 interface Preview {
@@ -48,9 +58,13 @@ export class TempoCommit {
     if (!gesture.sending) this.flush(gesture);
   }
   private flush(gesture: Preview) {
-    const value = gesture.value;
+    let value: number;
     gesture.sending = true;
-    void gesture.commands.live(value).catch(() => false).then(() => {
+    void enqueue(gesture.commands, () => {
+      if (gesture !== this.active) return Promise.resolve(false);
+      value = gesture.value;
+      return gesture.commands.live(value);
+    }).catch(() => false).then(() => {
       gesture.sending = false;
       if (gesture === this.active && gesture.value !== value) this.flush(gesture);
     });
@@ -64,7 +78,7 @@ export class TempoCommit {
   cancel() {
     const gesture = this.take();
     if (!gesture) return;
-    void gesture.commands.live(null).catch(() => false);
+    restore(gesture.commands);
     this.shown(null);
   }
   async finish() {
@@ -72,9 +86,9 @@ export class TempoCommit {
     if (!gesture) return;
     if (gesture.value === this.requested) return this.cancel();
     this.take();
-    await this.send(gesture.value, gesture.commands.commit, gesture.commands.live);
+    await this.send(gesture.value, gesture.commands.commit, () => restore(gesture.commands));
   }
-  async send(next: number, commit: TempoCommands["commit"], restore?: TempoCommands["live"]): Promise<void> {
+  async send(next: number, commit: TempoCommands["commit"], onRefusal?: () => void): Promise<void> {
     if (next === this.requested) return;
     this.requested = next;
     const request = ++this.serial;
@@ -86,7 +100,7 @@ export class TempoCommit {
     if (ok) this.accepted = next;
     this.requested = this.accepted;
     if (!this.active) {
-      if (!ok) void restore?.(null).catch(() => false);
+      if (!ok) onRefusal?.();
       this.shown(null);
     }
   }

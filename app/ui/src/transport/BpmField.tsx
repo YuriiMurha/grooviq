@@ -16,18 +16,18 @@ interface Props {
   bpm: number;
   /** Called with a new tempo (clamped, two decimals) when it differs from `bpm`. */
   onCommit: TempoCommands["commit"];
-  onPreview?: TempoCommands["live"];
+  preview?: Pick<TempoCommands, "enqueue" | "live">;
 }
 
 /** The tempo: type it (Enter or leaving the field sets it, and Enter leaves it; Escape gives up),
  * scroll over it, drag it up or down, or use the arrow keys. Shift makes the steps 0.1. */
-export function BpmField({ bpm, onCommit, onPreview }: Props) {
+export function BpmField({ bpm, onCommit, preview }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   // What the tempo is meant to be right now: `bpm` lags a round trip behind drags and scrolls.
   const [shown, show] = useState<number | null>(null);
   const [tempo] = useState(() => new TempoCommit(bpm, show));
   const keys = useKeyAdjustment();
-  const commands = { commit: onCommit, live: onPreview ?? (async () => true) };
+  const commands = { commit: onCommit, live: preview?.live ?? (async () => true), enqueue: preview?.enqueue };
   const draftRef = useRef<string | null>(null);
   const updateDraft = (value: string | null) => { draftRef.current = value; setDraft(value); };
   const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
@@ -40,7 +40,7 @@ export function BpmField({ bpm, onCommit, onPreview }: Props) {
   const send = (value: number) => {
     if (isProjectReplacing()) return;
     void tempo.finish();
-    void tempo.send(round2(clamp(value)), onCommit, onPreview);
+    void tempo.send(round2(clamp(value)), onCommit);
   };
 
   const commitText = (text: string) => {
