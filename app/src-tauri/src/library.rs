@@ -15,7 +15,13 @@ use std::time::Instant;
 use storage::Storage;
 use workers::{Activity, Busy, Worker, Workers};
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ipc-contract",
+    derive(ts_rs::TS),
+    ts(rename = "LibraryError")
+)]
 pub enum Error {
     InvalidFolder,
     TooManyFolders,
@@ -38,7 +44,13 @@ impl From<FolderError> for Error {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ipc-contract",
+    derive(ts_rs::TS),
+    ts(rename = "LibraryStatus")
+)]
 pub enum Status {
     Queued,
     Scanning,
@@ -162,7 +174,7 @@ impl State {
 }
 
 impl Library {
-    fn start_private(private: Option<&Path>) -> Self {
+    pub(crate) fn start_private(private: Option<&Path>) -> Self {
         Self::init(
             private,
             #[cfg(test)]
@@ -355,6 +367,15 @@ impl Library {
             .collect()
     }
 
+    pub fn snapshot(&self, id: u32, revision: u64) -> Result<Arc<Index>, Error> {
+        let state = lock(&self.0.state);
+        let list = state.lists.get(&id).ok_or(Error::UnknownFolder)?;
+        if list.revision != revision {
+            return Err(Error::StalePage);
+        }
+        Ok(Arc::clone(&list.index))
+    }
+
     /// Search without holding the manager lock. Cursors never cross snapshots.
     pub fn search(
         &self,
@@ -364,15 +385,7 @@ impl Library {
         category: Option<Category>,
         start: usize,
     ) -> Result<Results, Error> {
-        let snapshot = || {
-            let state = lock(&self.0.state);
-            let list = state.lists.get(&id).ok_or(Error::UnknownFolder)?;
-            if list.revision != revision {
-                return Err(Error::StalePage);
-            }
-            Ok(Arc::clone(&list.index))
-        };
-        let index = snapshot()?;
+        let index = self.snapshot(id, revision)?;
         let page = index
             .search(query, category, start)
             .map_err(|_| Error::InvalidQuery)?;
@@ -385,7 +398,7 @@ impl Library {
                 folder: display(&hit.folder),
             })
             .collect();
-        snapshot()?;
+        self.snapshot(id, revision)?;
         Ok(Results {
             revision,
             hits,

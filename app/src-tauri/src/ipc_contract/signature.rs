@@ -547,6 +547,12 @@ fn ts_type(
         ("crate::events::OutputDto", []) => {
             Ok(declarations.reference::<crate::events::OutputDto>())
         }
+        ("crate::library_cmds::LibraryPage", []) => {
+            Ok(declarations.reference::<crate::library_cmds::LibraryPage>())
+        }
+        ("crate::library_cmds::LibrarySnapshot", []) => {
+            Ok(declarations.reference::<crate::library_cmds::LibrarySnapshot>())
+        }
         ("crate::midi_cmds::MidiInputView", []) => {
             Ok(declarations.reference::<crate::midi_cmds::MidiInputView>())
         }

@@ -1,19 +1,10 @@
 //! Native dialog adapter. Run on a blocking worker, never the main thread.
 
 use super::{Error, Library};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 impl Library {
-    pub fn start(app: &AppHandle) -> Self {
-        let private = app
-            .path()
-            .app_config_dir()
-            .ok()
-            .map(|dir| dir.join("sound-library"));
-        Self::start_private(private.as_deref())
-    }
-
     pub fn choose(&self, app: &AppHandle) -> Result<(), Error> {
         self.writable()?;
         let selection = app

@@ -274,20 +274,29 @@ impl Index {
         Ok(Page { hits, next: None })
     }
 
-    /// Rewalk from a directory handle, even on a cache hit. Do not turn the
-    /// result back into a path and reopen it in a decoder.
-    pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
+    fn resolve(&self, id: SoundId) -> io::Result<&Path> {
         let entry = self
             .entries
             .iter()
             .find(|e| e.id == id)
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        // A cached ID is a lookup hint. Bind it to the native spelling again
-        // before opening anything, even for a well-formed cache.
+        // A cached ID is a lookup hint. Bind it to the native spelling again.
         let relative = entry.path(&self.text);
         if self.id(platform::encode(relative)) != id {
-            return Err(invalid().into());
+            return Err(invalid());
         }
+        Ok(relative)
+    }
+
+    /// Check the published list even when the drive is disconnected.
+    pub fn contains(&self, id: SoundId) -> bool {
+        self.resolve(id).is_ok()
+    }
+
+    /// Rewalk from a directory handle, even on a cache hit. Do not turn the
+    /// result back into a path and reopen it in a decoder.
+    pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
+        let relative = self.resolve(id)?;
         let mut parent = platform::root(&self.root)?;
         let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {

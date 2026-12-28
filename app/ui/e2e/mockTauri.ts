@@ -2584,6 +2584,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     } catch (error) { return { status: "refused", message: String(error) }; }
   };
   const nativeArrangementOnly = () => { throw "Arrangement/media commands are not simulated by this browser fixture; use native offline acceptance."; };
+  const unknownSoundFolder = () => { throw "unknownFolder"; };
   const nativeMixerOnly = () => { throw "Mixer commands require a generated mixer fixture or native offline acceptance."; };
   type RawArgs = Record<string, unknown>;
   type RawHandler = (args: RawArgs) => unknown;
@@ -2637,6 +2638,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return null;
     },
     synth_note: () => null,
+    library_folders: () => ({ folders: [], notice: null }),
+    library_choose: () => null,
+    library_cancel: unknownSoundFolder,
+    library_contains: unknownSoundFolder,
+    library_refresh: unknownSoundFolder,
+    library_remove: unknownSoundFolder,
+    library_search: unknownSoundFolder,
     live_endpoint: () => ({ port: LIVE_PORT, token: "e2e" }),
     audio_log: () => seed.audioLog ?? [
       { id: 1, atMs: Date.now(), level: "warn", message: "Silent QA mode (mock engine): no audio device" },
@@ -3188,7 +3196,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const playMode = validator<PlayMode>((v) =>
     typeof v === "string" && Object.hasOwn(playModes, v) ? null : "expected pattern or song");
   const loopRegion = fields({ startTick: wireU64, endTick: wireU64, enabled: bool } satisfies Checks<LoopRegion>);
+  const soundRef = { root: u32, revision: str, id: str };
   const ARGS = {
+    library_cancel: { root: u32 },
+    library_contains: soundRef,
+    library_refresh: { root: u32 },
+    library_remove: { root: u32 },
+    library_search: { root: u32, revision: str, text: str, category: str, start: u32 },
     arrangement_view: { offset: u64, limit: u64 },
     arrangement_mode: { generation: u64, revision: u64, mode: playMode },
     arrangement_history: { generation: u64, revision: u64, undo: bool },

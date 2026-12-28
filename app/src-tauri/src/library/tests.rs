@@ -679,3 +679,112 @@ fn returning_drive_waits_for_a_permit_and_reports_queued() {
         );
     }
 }
+
+#[test]
+fn library_folders_round_trip_restores_generated_grants_without_exposing_paths() {
+    use crate::library_cmds::{self, LibraryState};
+    use serde_json::{Value, json};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+    let f = Fixture::new();
+    drop(f.populated());
+    let app = mock_builder()
+        .manage(LibraryState::new(Some(f.storage.clone())))
+        .invoke_handler(tauri::generate_handler![
+            library_cmds::library_folders,
+            library_cmds::library_search,
+            library_cmds::library_contains,
+            library_cmds::library_refresh,
+            library_cmds::library_cancel,
+            library_cmds::library_remove,
+        ])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let invoke = |cmd: &str, body: Value| {
+        get_ipc_response(
+            &window,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let snapshot = || invoke("library_folders", json!({})).unwrap();
+    until(|| {
+        let response = snapshot();
+        let folders = response["folders"].as_array().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert!(response["notice"].is_null());
+        let folder = &folders[0];
+        assert_eq!(folder["name"], "pack");
+        assert!(
+            !response
+                .to_string()
+                .contains(f._temp.path().file_name().unwrap().to_str().unwrap())
+        );
+        folder["status"] == "ready"
+    });
+    let folder = &snapshot()["folders"][0];
+    assert_eq!(folder["sounds"], 1);
+    let revision = folder["revision"].as_str().unwrap();
+    assert!(revision.parse::<u64>().unwrap() > 0);
+    let root = &folder["id"];
+    let mut query =
+        json!({"root":root,"revision":revision,"text":"kick","category":"Drums","start":0});
+    let page = invoke("library_search", query.clone()).unwrap();
+    let hit = &page["hits"][0];
+    assert_eq!(hit["name"], "kick.wav");
+    assert_eq!(hit["folder"], "");
+    assert_eq!(hit["id"].as_str().unwrap().len(), 32);
+    let sound = json!({"root":root, "revision":revision, "id":hit["id"]});
+    assert_eq!(invoke("library_contains", sound.clone()), Ok(json!(true)));
+    for bad in [
+        "../kick.wav",
+        "/pack/kick.wav",
+        "0123456789ABCDEF0123456789ABCDEF",
+    ] {
+        assert_eq!(
+            invoke(
+                "library_contains",
+                json!({"root":root,"revision":revision,"id":bad})
+            ),
+            Err(json!("invalidId"))
+        );
+    }
+    query["category"] = json!("invalid");
+    assert_eq!(invoke("library_search", query), Err(json!("invalidQuery")));
+    assert_eq!(
+        invoke("library_cancel", json!({"root":root})),
+        Ok(json!(false))
+    );
+    fs::remove_file(f.root.join("kick.wav")).unwrap();
+    invoke("library_refresh", json!({"root":root})).unwrap();
+    until(|| snapshot()["folders"][0]["revision"] != revision);
+    assert_eq!(
+        invoke("library_contains", sound.clone()),
+        Err(json!("stale"))
+    );
+    let mut refreshed = sound.clone();
+    refreshed["revision"] = snapshot()["folders"][0]["revision"].clone();
+    assert_eq!(invoke("library_contains", refreshed), Ok(json!(false)));
+    invoke("library_remove", json!({"root":root})).unwrap();
+    assert_eq!(
+        invoke("library_contains", sound),
+        Err(json!("unknownFolder"))
+    );
+    assert_eq!(snapshot()["folders"], json!([]));
+}

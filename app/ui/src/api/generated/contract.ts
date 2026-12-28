@@ -315,6 +315,18 @@ export type InstrumentParam = { param: string, value: number, };
 
 export type Level = "info" | "warn" | "error";
 
+export type LibraryError = "invalidFolder" | "tooManyFolders" | "unknownFolder" | "storage" | "damagedSettings" | "otherInstance" | "cacheCleanup" | "stalePage" | "invalidQuery";
+
+export type LibraryFolder = { id: number, name: string, revision: string, status: LibraryStatus, sounds: number, scanned: number | null, unreadable: number, limits: Array<string>, };
+
+export type LibraryHit = { id: string, name: string, folder: string, };
+
+export type LibraryPage = { revision: string, hits: Array<LibraryHit>, next: number | null, };
+
+export type LibrarySnapshot = { folders: Array<LibraryFolder>, notice: LibraryError | null, };
+
+export type LibraryStatus = "queued" | "scanning" | "notAnswering" | "ready" | "cancelled" | "missing" | "unreadable" | "saveFailed" | "workerFailed";
+
 export type LiveEndpoint = { port: number, token: string, };
 
 export type LogEntry = {
@@ -630,6 +642,13 @@ export type CommandMap = {
   channel_select: { args: { channel?: number | null }; reply: null };
   channel_set_sample: { args: { channel: number; path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   history_head: { args: { undo: boolean }; reply: HistoryHead | null };
+  library_cancel: { args: { root: number }; reply: boolean };
+  library_choose: { args: undefined; reply: null };
+  library_contains: { args: { root: number; revision: string; id: string }; reply: boolean };
+  library_folders: { args: undefined; reply: LibrarySnapshot };
+  library_refresh: { args: { root: number }; reply: null };
+  library_remove: { args: { root: number }; reply: null };
+  library_search: { args: { root: number; revision: string; text: string; category: string; start: number }; reply: LibraryPage };
   live_endpoint: { args: undefined; reply: LiveEndpoint };
   metronome_set: { args: { on: boolean }; reply: null };
   midi_inputs: { args: undefined; reply: Array<MidiInputView> };
