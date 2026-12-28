@@ -43,15 +43,31 @@ function mark(px) {
   <circle fill="${navy}" cx="512" cy="512" r="${hole}"/>`;
 }
 
-// Standalone ICNS artwork needs the inset and continuous corners baked in.
-const macPlate = `<path fill="${navy}" d="M320 0H704
-  C864 0 908 20 956 68S1024 160 1024 320V704
-  C1024 864 1004 908 956 956S864 1024 704 1024H320
-  C160 1024 116 1004 68 956S0 864 0 704V320
-  C0 160 20 116 68 68S160 0 320 0Z"/>`;
+// Standalone ICNS artwork needs the inset and continuous corners baked in. Each corner eases
+// from the straight edge into a short arc, so the curvature never jumps as in a plain
+// rounded rectangle: 60 % of the quarter turn goes to the two easing curves.
+function macPlate(r = 1024 * 185.4 / 824, ease = 0.6) {
+  const half = Math.PI / 4 * (1 - ease); // half the arc
+  const turn = Math.PI / 4 * ease; // turned by one easing curve
+  const arc = 2 * r * Math.sin(half) * Math.SQRT1_2;
+  const c = r * Math.tan(turn / 2) * Math.cos(turn);
+  const d = c * Math.tan(turn);
+  const b = ((1 + ease) * r - arc - c - d) / 3;
+  const long = 3 * b + c;
+  // One corner in its own axes: u runs along the edge, v turns into the next one.
+  const corner = (u, v) => {
+    const by = (x, y) => `${round(x * u[0] + y * v[0])} ${round(x * u[1] + y * v[1])}`;
+    return `c${by(2 * b, 0)} ${by(3 * b, 0)} ${by(long, d)}a${round(r)} ${round(r)} 0 0 1 ${by(arc, arc)}` +
+      `c${by(d, c)} ${by(d, b + c)} ${by(d, long)}`;
+  };
+  const edge = round(1024 - 2 * (1 + ease) * r);
+  const [e, s, w, n] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  return `<path fill="${navy}" d="M${round((1 + ease) * r)} 0h${edge}${corner(e, s)}v${edge}${corner(s, w)}` +
+    `h${-edge}${corner(w, n)}v${-edge}${corner(n, e)}Z"/>`;
+}
 const plate = radius => `<rect width="1024" height="1024" rx="${radius}" fill="${navy}"/>`;
 
-const mac = { inset: 100, shape: macPlate }; // 824 on 1024
+const mac = { inset: 100, shape: macPlate() }; // 824 on 1024
 const win = { inset: 64, shape: plate(1024 * 2 / 42) }; // 42 on 48, 2 px corners
 
 function svg(px, { inset, shape } = { inset: 0, shape: plate(224) }) {
