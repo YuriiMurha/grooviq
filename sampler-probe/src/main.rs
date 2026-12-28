@@ -1,35 +1,100 @@
-use std::{env, fs, time::Instant};
-use timestretch::{Backend, DurationRatio, Parameters, PitchRatio, SessionConfig, render};
+use std::{env, fs, sync::Barrier, thread, time::Instant};
+use timestretch::{
+    Backend, DurationRatio, Parameters, PitchRatio, PreparedSession, ProcessStatus,
+    RatioConstraint, SessionConfig, SourceAccess, render,
+};
+
+fn stream(input: &[f32], mut config: SessionConfig, block: usize) -> Vec<f32> {
+    let c = config.channels;
+    config.source_frames = Some((input.len() / c) as u64);
+    config.source_access = SourceAccess::Seekable;
+    let mut session = PreparedSession::new(config).unwrap().activate();
+    let mut output = Vec::new();
+    let mut buf = vec![0.; block * c];
+    while !session.finished() {
+        match session.advance(32).status {
+            ProcessStatus::Fault => panic!("stream fault"),
+            ProcessStatus::NeedSource => {
+                let req = session.source_request().unwrap();
+                let start = req.start_frame as usize * c;
+                let end = (start + req.frames.min(block) * c).min(input.len());
+                if start == end {
+                    session.finish_input().unwrap();
+                } else {
+                    session.supply(req, &input[start..end]).unwrap();
+                }
+            }
+            _ => {}
+        }
+        let stamp = session.read_output(&mut buf).unwrap();
+        output.extend_from_slice(&buf[..stamp.frames * c]);
+        session
+            .acknowledge(stamp.consumed(stamp.frames).unwrap())
+            .unwrap();
+    }
+    output
+}
 
 fn main() {
     let a: Vec<_> = env::args().collect();
-    let x = fs::read(&a[2]).unwrap();
-    let samples: Vec<_> = x
+    let samples: Vec<_> = fs::read(&a[2])
+        .unwrap()
         .chunks_exact(4)
         .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
         .collect();
+    let rate = a.get(9).map_or(48000, |s| s.parse().unwrap());
+    let mode = a.get(10).map_or("base", String::as_str);
     let settings = SessionConfig {
-        source_sample_rate: 48000,
-        output_sample_rate: 48000,
+        source_sample_rate: rate,
+        output_sample_rate: rate,
         backend: Backend::Portable,
         channels: a[4].parse().unwrap(),
         parameters: Parameters {
             tempo: DurationRatio::new(a[5].parse().unwrap()).unwrap().tempo(),
             pitch: PitchRatio::new(a[6].parse().unwrap()).unwrap(),
-            ..Default::default()
+            constraint: if mode == "duration" {
+                RatioConstraint::PreserveDuration
+            } else {
+                RatioConstraint::PreservePitch
+            },
         },
         ..Default::default()
     };
+    let once = || render(&samples, settings.clone()).unwrap().samples;
     for trial in 0..a[8].parse().unwrap() {
         let start = (a[8] != "1").then(Instant::now);
-        let y = render(&samples, settings.clone()).unwrap();
+        let y = match mode {
+            "stream" => stream(&samples, settings.clone(), a[11].parse().unwrap()),
+            "parallel" => thread::scope(|scope| {
+                let barrier = std::sync::Arc::new(Barrier::new(2));
+                let gate = barrier.clone();
+                let b = scope.spawn(move || {
+                    gate.wait();
+                    once()
+                });
+                barrier.wait();
+                let left = once();
+                let right = b.join().unwrap();
+                assert!(
+                    left.iter()
+                        .map(|x| x.to_bits())
+                        .eq(right.iter().map(|x| x.to_bits()))
+                );
+                left
+            }),
+            "duration" => {
+                let rendered = render(&samples, settings.clone()).unwrap();
+                println!("{}", rendered.report.parameters.achieved_pitch);
+                rendered.samples
+            }
+            _ => once(),
+        };
         if let Some(start) = start {
             println!("{}", start.elapsed().as_secs_f64() * 1000.);
         }
-        let bytes: Vec<_> = y.samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let bytes: Vec<_> = y.iter().flat_map(|x| x.to_le_bytes()).collect();
         if trial == 0 {
             fs::write(&a[3], bytes).unwrap();
-            eprintln!("{:?}", y.report.memory);
         } else {
             assert_eq!(fs::read(&a[3]).unwrap(), bytes);
         }

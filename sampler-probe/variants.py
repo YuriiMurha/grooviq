@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import os
 import shutil
-import subprocess
 
 GEN = Path("portable/gen")
 LIBM = '\n[dependencies.libm]\nversion = "=0.2.16"\ndefault-features = false\n'
@@ -66,8 +65,7 @@ def prepare(command):
 def scalar(command):
     prepare(command)
     env = dict(os.environ, RUSTFLAGS="-Cno-vectorize-loops -Cno-vectorize-slp")
-    subprocess.run(["cargo", "build", "--release", "--locked", "-j2", "--manifest-path", "portable/Cargo.toml"],
-                   check=True, env=env, timeout=180)
+    command("cargo", "build", "--release", "--locked", "-j2", "--manifest-path", "portable/Cargo.toml", env=env)
     flags = ["-O3", "-fno-fast-math", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize",
              "-DNDEBUG", "-D_USE_MATH_DEFINES", "-DNOMINMAX", "-DPFFFT_SIMD_DISABLE", "-Ideps/pffft", "-w"]
     command("clang", *flags, "-c", GEN / "pffft.c", "-o", "build/plain.o")

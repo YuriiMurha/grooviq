@@ -1,12 +1,15 @@
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <thread>
+#include <barrier>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "bungee/Bungee.h"
+#include "bungee/Stream.h"
 #ifndef BUNGEE_SCALAR
 #include "rubberband/RubberBandStretcher.h"
 #include "signalsmith-stretch.h"
@@ -22,9 +25,9 @@ static Pointers channels(Audio &x, int offset = 0) {
     return ptrs;
 }
 
-static void bungee(Audio &x, Audio &y, double pitch) {
+static void bungee(const Audio &x, Audio &y, double pitch, int rate = 48000) {
     int c = x.size(), n = x[0].size(), m = y[0].size();
-    Bungee::Stretcher<Bungee::Basic> engine({48000, 48000}, c);
+    Bungee::Stretcher<Bungee::Basic> engine({rate, rate}, c);
     Bungee::Request request{};
     request.position = 0;
     request.speed = double(n) / m;
@@ -33,7 +36,7 @@ static void bungee(Audio &x, Audio &y, double pitch) {
     int written = 0;
     const int stride = engine.maxInputFrameCount();
     std::vector<float> buf(c * stride);
-    for (int grain = 0; grain < 4000 && written < m; ++grain) {
+    for (int grain = 0; grain < 100000 && written < m; ++grain) {
         auto in = engine.specifyGrain(request);
         if (in.end - in.begin > stride) throw std::runtime_error("grain too large");
         for (int k = 0; k < c; ++k)
@@ -92,12 +95,40 @@ static void render(const std::string &name, Audio &x, Audio &y, double pitch, bo
 #endif
 }
 
+// A separate test drives Bungee's real streaming API at different host quanta.
+// Trim its initial latency using the reported source position, then drain with silence.
+static void stream(const Audio &x, Audio &y, double pitch, int rate, int block) {
+    int c = x.size(), n = x[0].size(), m = y[0].size();
+    Bungee::Stretcher<Bungee::Basic> engine({rate, rate}, c);
+    Bungee::Stream<Bungee::Basic> driver(engine, block, c);
+    const double ratio = double(m) / n;
+    Audio buf(c, std::vector<float>(int(std::ceil(block * ratio)) + 1));
+    auto dest = channels(buf);
+    std::vector<const float *> src(c);
+    int written = 0, skip = -1;
+    for (int i = 0; i < n + 2 * rate && written < m; i += block) {
+        int take = i >= n ? block : std::min(n-i, block);
+        if (i < n) for (int k = 0; k < c; ++k) src[k] = x[k].data()+i;
+        int got = driver.process(i < n ? src.data() : nullptr, dest.data(), take, take*ratio, pitch);
+        if (skip < 0) skip = std::max(0, int(std::round(got - driver.outputPosition()*ratio)));
+        int drop = std::min(got, skip);
+        skip -= drop;
+        int copy = std::min(m-written, got-drop);
+        for (int k = 0; k < c; ++k)
+            std::copy_n(buf[k].data()+drop, copy, y[k].data()+written);
+        written += copy;
+    }
+    if (written != m) throw std::runtime_error("incomplete stream");
+}
+
 int main(int argc, char **argv) {
-    if (argc != 9) return 1;
+    if (argc != 9 && argc != 12) return 1;
     int c = std::stoi(argv[4]), count = std::stoi(argv[8]);
     std::ifstream input(argv[2], std::ios::binary | std::ios::ate);
-    if (!input || input.tellg() != 96000 * c * 4) return 2;
-    int n = 96000, m = std::round(n * std::stod(argv[5]));
+    if (!input || c < 1 || c > 2 || input.tellg() <= 0 || input.tellg() % (c * 4)) return 2;
+    const int rate = argc == 12 ? std::stoi(argv[9]) : 48000;
+    const std::string mode = argc == 12 ? argv[10] : "base";
+    int n = int(input.tellg()) / (c * 4), m = std::round(n * std::stod(argv[5]));
     double pitch = std::stod(argv[6]);
     std::vector<float> data(n * c);
     input.seekg(0);
@@ -109,7 +140,18 @@ int main(int argc, char **argv) {
         using Clock = std::chrono::steady_clock;
         auto t = count > 1 ? Clock::now() : Clock::time_point{};
         Audio y(c, std::vector<float>(m));
-        render(argv[1], x, y, pitch, argv[7][0] == '1');
+        if (mode == "parallel") {
+            Audio other(c, std::vector<float>(m));
+            std::barrier start(2);
+            auto work = [&](Audio &dst) { start.arrive_and_wait(); bungee(x, dst, pitch, rate); };
+            std::thread second(work, std::ref(other));
+            work(y);
+            second.join();
+            for (int k=0; k<c; ++k)
+                if (std::memcmp(y[k].data(), other[k].data(), m*4)) return 5;
+        } else if (mode == "stream") stream(x, y, pitch, rate, std::stoi(argv[11]));
+        else if (mode == "wide") bungee(x, y, pitch, rate);
+        else render(argv[1], x, y, pitch, argv[7][0] == '1');
         if (count > 1) std::cout << std::chrono::duration<double, std::milli>(Clock::now()-t).count() << '\n';
         data.resize(m*c);
         for (int i = 0; i < m; ++i) for (int k = 0; k < c; ++k) data[i*c+k] = y[k][i];

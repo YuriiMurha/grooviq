@@ -3,6 +3,8 @@ from array import array
 import hashlib
 from itertools import zip_longest
 import variants
+import wide
+import time
 import json
 import math
 import os
@@ -32,10 +34,10 @@ OUT = Path("output")
 BUILD = Path("build")
 
 
-def command(*args, capture=False, cwd=None):
+def command(*args, capture=False, cwd=None, env=None):
     if os.name == "nt" and args[0] == "clang++":
         args = ("clang", "--driver-mode=g++", *args[1:])
-    return subprocess.run(args, cwd=cwd, check=True, text=True, timeout=180,
+    return subprocess.run(args, cwd=cwd, env=env, check=True, text=True, timeout=300,
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
@@ -80,7 +82,24 @@ def build():
             *files, "-o", BUILD / ("cpp" + EXE))
 
 
-    variants.scalar(command)
+    def measured(*args, **kwargs):
+        if not timed:
+            return command(*args, **kwargs)
+        start = time.perf_counter()
+        result = command(*args, **kwargs)
+        measurements.setdefault(args[0], []).append(time.perf_counter() - start)
+        return result
+
+    timed = os.getenv("GITHUB_ACTIONS") == "true"
+    measurements = {}
+    variants.scalar(measured)
+    sizes = {str(f.name): f.stat().st_size for f in [
+        BUILD / ("plain" + EXE),
+        Path("portable/target/release") / ("scalar-probe" + EXE),
+        BUILD / "probe_math.dll" if EXE else Path("portable/target/release/libprobe_math.dylib"),
+    ]}
+    OUT.mkdir(exist_ok=True)
+    (OUT / "build.json").write_text(json.dumps({"bytes": sizes, "seconds": measurements}, indent=2))
 
 
 def inputs():
@@ -191,8 +210,11 @@ def compare():
 if __name__ == "__main__":
     if sys.argv[1] == "compare":
         compare()
+        wide.compare(sys.modules[__name__])
     elif sys.argv[1] == "render":
         build()
-        render(4 if os.getenv("GITHUB_ACTIONS") == "true" else 1)
+        timed = os.getenv("GITHUB_ACTIONS") == "true"
+        render(4 if timed else 1)
+        wide.render(sys.modules[__name__], timed)
     else:
         raise ValueError("use render or compare")
