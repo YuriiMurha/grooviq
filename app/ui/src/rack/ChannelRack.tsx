@@ -88,6 +88,7 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const selectedRef = useRef(selected);
   const pendingCopy = useRef<{ generation: number; id: number; trigger: HTMLElement | null } | null>(null);
 
+  useEffect(() => () => { selectedRef.current = null; }, []);
   useLayoutEffect(() => {
     selectedRef.current = selected;
     const copy = pendingCopy.current;
