@@ -22,7 +22,7 @@ jobs:
           rustup toolchain install
       - run: cargo clippy --locked -p grooviq-engine --tests -- -D warnings
       - if: always()
-        run: cargo test --locked -p grooviq-engine --lib output::backend:: -- --test-threads=1
+        run: 'cargo test --locked -p grooviq-engine --lib output::backend:: -- --test-threads=1'
       - if: always()
         run: cargo test --locked -p grooviq-engine --test no_alloc preview_start
       - if: always()
