@@ -333,7 +333,8 @@ test("visible sends use host options and send their own pre/post, amount and rem
   expect(cmds).toEqual([
     { type: "setSendPre", nodeId: "n-snare", sendId: expect.any(String), pre: true },
     { type: "addSend", nodeId: "n-snare", destinationId: "n-echo", pre: false, amount: 0 },
-    { type: "param", target: echoAmount?.target, value: expect.closeTo(0.4, 5), phase: "commit" },
+    { type: "param", target: echoAmount?.target, value: expect.closeTo(0.4, 5), phase: "live" },
+    { type: "param", target: echoAmount?.target, value: echoAmount?.value, phase: "commit" },
     { type: "removeSend", nodeId: "n-snare", sendId: echoAmount?.target.kind === "send" ? echoAmount.target.sendId : "" },
     { type: "removeSend", nodeId: "n-snare", sendId: expect.any(String) },
   ]);
@@ -349,11 +350,17 @@ test("a saved send above unity takes keyboard edits up to 4", async ({ fixture }
   }
   await amount.press("PageUp");
   await expect(amount).toHaveAttribute("aria-valuetext", "400%");
-  expect(await log(page)).toEqual(
-    [1.65, 2.05, 2.45, 2.85, 3.25, 3.65, 4].map((value) => ({
-      type: "param", phase: "commit", target: { kind: "send", nodeId: "n-snare", sendId: expect.any(String) },
-      value: expect.closeTo(value, 5),
-    })),
+  const commands = await log(page);
+  const target = commands.find(c => c.type === "param")?.target;
+  expect(target).toEqual({ kind: "send", nodeId: "n-snare", sendId: expect.any(String) });
+  expect(commands).toEqual(
+    [1.65, 2.05, 2.45, 2.85, 3.25, 3.65, 4].flatMap((value, i) => {
+      const preview = commands[2 * i];
+      return [
+        { type: "param", phase: "live", target, value: expect.closeTo(value, 5) },
+        { type: "param", phase: "commit", target, value: preview.type === "param" ? preview.value : undefined },
+      ];
+    }),
   );
 });
 
