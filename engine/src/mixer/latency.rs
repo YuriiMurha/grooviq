@@ -116,6 +116,59 @@ pub struct LatencyPlan {
     pub resources: PdcResources,
 }
 
+/// One small control-side record per insert. No DSP or delay lines are retained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreparedLatency {
+    pub(crate) master_frames: u64,
+    pub(crate) inserts: Vec<ActualLatency>,
+}
+
+/// The latest accepted routing and actual device delays, independent of the
+/// callback's progress through a transition. A rate change can keep the revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixerLatencySnapshot {
+    pub revision: u64,
+    pub sample_rate: f32,
+    pub(crate) mixer: super::Mixer,
+    pub(crate) prepared: PreparedLatency,
+}
+
+impl MixerLatencySnapshot {
+    pub fn sends(&self) -> &[super::Send] {
+        &self.mixer.sends
+    }
+
+    pub fn inserts(&self) -> &[ActualLatency] {
+        &self.prepared.inserts
+    }
+
+    pub fn master_frames(&self) -> u64 {
+        self.prepared.master_frames
+    }
+
+    /// Reconstruct the same plan off the control lock. System sources arrive
+    /// at frame zero and participate in alignment even when hidden in the UI.
+    pub fn plan(&self) -> Result<LatencyPlan, crate::ControlError> {
+        let budget = super::live::budget();
+        let compiled =
+            super::compile(&self.mixer, budget).map_err(|_| crate::ControlError::Rejected)?;
+        let plan = plan_latency(
+            &compiled,
+            self.inserts(),
+            PdcBudget {
+                descriptors: u64::MAX,
+                ring_samples: u64::MAX,
+                memory_bytes: budget.memory_bytes,
+            },
+        )
+        .map_err(|_| crate::ControlError::Rejected)?;
+        if plan.master_frames != self.master_frames() {
+            return Err(crate::ControlError::Rejected);
+        }
+        Ok(plan)
+    }
+}
+
 fn add(a: u64, b: u64) -> Result<u64, LatencyError> {
     a.checked_add(b).ok_or(LatencyError::Overflow)
 }
