@@ -96,6 +96,7 @@ jobs:
         run: cargo clippy -p grooviq-engine --tests --locked -- -D warnings
       - name: Default-feature no_alloc run
         id: default_no_alloc
+        shell: bash
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
       - name: Upload failed Rust test results
         if: >-

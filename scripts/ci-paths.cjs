@@ -85,19 +85,24 @@ function gitReader(cwd = process.cwd()) {
 }
 
 const NATIVE_BUILD = /(?:^|\/)(?:Cargo\.(?:toml|lock)|build\.rs|rust-toolchain(?:\.toml)?|\.cargo\/.*)$/;
+const TAURI_BUILD = /(?:^|\/)(?:tauri(?:\.\w+)?\.conf\.json5?|Tauri(?:\.\w+)?\.toml)$|\.(?:plist|entitlements|icns)$/i;
 const MAC_PATH = /(?:^|\/)(?:macos|darwin|unix|apple)(?:[._/]|$)|\.(?:m|mm|swift)$/i;
-const MAC_CODE = /\b(?:target_(?:os|vendor|family|arch)|aarch64|objc2\w*|core_?audio\w*)\b/i;
-// Match platform predicates and OS imports, not slice.windows(2) or Unix timestamps.
-const PLATFORM = /\bunix\b\s*(?:[,)]|\/\*|\/\/|::)|::\s*unix\b|\bnot\s*\(\s*windows\b/i;
+// The platform gates for these files live in their parents.
+const MAC_CHILD = /^(?:engine\/src\/rt_workers\/workgroup\.rs$|app\/src-tauri\/src\/qa_driver\/)/;
+const MAC_CODE = /\b(?:target_(?:os|vendor|family|arch|feature|env)|aarch64|objc2\w*|core_?audio\w*|macos|darwin|apple)\b/i;
+const SIMD = /\b(?:wide\s*::|(?:std|core)\s*::\s*arch\b|[fiu](?:8|16|32|64|128)x\d+\b)/;
+// Match cfg predicates and OS imports, not slice.windows(2) or prose about time windows.
+const PLATFORM = /::\s*(?:unix|windows)\b|\bcfg(?:_attr|!)?\s*\([^\];{}]*?\b(?:unix|windows)\b/;
 
 function needsMac(files, pull, read) {
   // Bound selector work even when a large PR contains many small files.
   const deadline = Date.now() + 15_000;
   function sensitive(sha, path) {
-    if (NATIVE_BUILD.test(path) || MAC_PATH.test(path) || Date.now() >= deadline) return true;
+    if (NATIVE_BUILD.test(path) || TAURI_BUILD.test(path) || MAC_PATH.test(path) ||
+        MAC_CHILD.test(path) || Date.now() >= deadline) return true;
     const source = read(sha, path);
-    return typeof source !== "string" || source.includes("\0") || MAC_CODE.test(source) || PLATFORM.test(source) ||
-      (path.endsWith(".rs") && /\b(?:macos|darwin|apple)\b|\bwindows\b(?!\s*\()/i.test(source));
+    return typeof source !== "string" || source.includes("\0") || MAC_CODE.test(source) ||
+      PLATFORM.test(source) || SIMD.test(source);
   }
   try {
     return files.length > 128 || files.some(({ filename, previous_filename, status }) => {
@@ -125,7 +130,7 @@ async function selectJobs({ eventName, pullRequest, repo, rest, paginate, read =
         current.changed_files !== files.length) return full;
     const jobs = classifyFiles(files);
     if (jobs === ALL_JOBS) return full;
-    return { ...jobs, mac: String(needsMac(files, pullRequest, read)) };
+    return { ...jobs, mac: jobs.rust === "false" ? "false" : String(needsMac(files, pullRequest, read)) };
   } catch {
     return full;
   }
