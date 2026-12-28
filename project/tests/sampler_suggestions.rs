@@ -758,3 +758,137 @@ fn conflicting_or_unreadable_keys_block_even_a_clear_signal() {
         KeyHint::Root(0)
     );
 }
+
+#[test]
+fn progressions_and_conflicting_hit_names_do_not_choose_a_key() {
+    let chord = tones(&[262, 262, 330, 392]);
+    for file in [
+        "Dm_G_C",
+        "Am_D_G",
+        "Em_A_D",
+        "Gm_C_F",
+        "Bm_E_A",
+        "Fm_Bb_Eb",
+        "F_G_Em",
+        "Dm.G.C.wav",
+        "key_of_F",
+        "key_of_B_flat",
+    ] {
+        assert!(
+            suggest(view(&chord, file), 120., TimeSignature::default())
+                .unwrap()
+                .key
+                .is_none(),
+            "{file}"
+        );
+    }
+    let tone = tones(&[440, 440]);
+    for file in ["Bb_F#_kick", "Kick_A_Bb"] {
+        let mut v = view(&tone, file);
+        v.one_shot = true;
+        assert!(
+            suggest(v, 120., TimeSignature::default())
+                .unwrap()
+                .key
+                .is_none(),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn uncertain_case_lowers_only_the_key_it_qualifies() {
+    let named = |file, one_shot| {
+        let mut v = view(&[0.; 128], file);
+        v.one_shot = one_shot;
+        suggest(v, 120., TimeSignature::default()).unwrap().key
+    };
+    for (name, root) in [("kick_bb", 10), ("kick_f#", 6), ("Hit_eb", 3)] {
+        let proposal = named(name, true).unwrap();
+        assert_eq!(
+            (proposal.value, proposal.confidence),
+            (KeyHint::Root(root), Confidence::Low),
+            "{name}"
+        );
+    }
+    for (name, root) in [
+        ("SYNTH_CM_CHORD", 0),
+        ("BASS_LOOP_CM", 0),
+        ("PAD_BM_90", 11),
+        ("E_M.wav", 4),
+        ("C_M", 0),
+    ] {
+        let proposal = named(name, false).unwrap();
+        assert_eq!(
+            (proposal.value, proposal.confidence),
+            (KeyHint::Scale(key(root, "minor")), Confidence::Low),
+            "{name}"
+        );
+    }
+    assert!(named("Loop_C_M.wav", false).is_none());
+    assert!(named("Bass_F#", false).is_none());
+    let specific = named("kick_bb_C4.wav", true).unwrap();
+    assert_eq!(
+        (specific.value, specific.confidence),
+        (KeyHint::Root(0), Confidence::High)
+    );
+    let dotted = suggest(
+        view(&[0.; 128], "Loop_120.Am.wav"),
+        120.,
+        TimeSignature::default(),
+    )
+    .unwrap();
+    assert_eq!(dotted.tempo.unwrap().value, 120.);
+    assert_eq!(dotted.key.unwrap().value, KeyHint::Scale(key(9, "minor")));
+}
+
+#[test]
+fn a_plain_number_needs_a_matching_pulse_for_medium_confidence() {
+    let estimate = |pcm: &[f32], file, song| {
+        suggest(view(pcm, file), song, TimeSignature::default())
+            .unwrap()
+            .tempo
+    };
+    for (file, seconds, bpm) in [
+        ("Sample_96.wav", 5, 96.),
+        ("Vol_120", 8, 120.),
+        ("Kit_80", 6, 80.),
+    ] {
+        let pad = vec![0.25; seconds * 48000];
+        let t = estimate(&pad, file, bpm).unwrap();
+        assert_eq!(
+            (t.value, t.confidence, t.provenance),
+            (bpm, Confidence::Low, Provenance::Filename)
+        );
+    }
+    let pad = vec![0.25; 96000];
+    let contradicted = estimate(&pad, "Take 95", 120.).unwrap();
+    assert_eq!(
+        (contradicted.value, contradicted.provenance),
+        (120., Provenance::WholeBars)
+    );
+    assert!(estimate(&vec![0.25; 16 * 96000], "pad", 120.).is_none());
+    // Neither a binary reading nor a whole bar resolves this pulse on its own.
+    let fill = clicks(43_200, 12_000, 1);
+    assert!(estimate(&fill, "fill", 80.).is_none());
+    let pulse = estimate(&fill, "fill_120", 80.).unwrap();
+    assert_eq!(
+        (pulse.confidence, pulse.provenance),
+        (Confidence::Medium, Provenance::Filename)
+    );
+    // A whole-bar reading also corroborates a label when the pulses are sixteenths.
+    let sixteenths = clicks(384_000, 6_000, 1);
+    let labeled = estimate(&sixteenths, "loop_120", 120.).unwrap();
+    assert_eq!(
+        (labeled.provenance, labeled.confidence),
+        (Provenance::Filename, Confidence::Medium)
+    );
+    let quarters = clicks(96_000, 24_000, 1);
+    let nearby = estimate(&quarters, "loop_122", 120.).unwrap();
+    assert_eq!(
+        (nearby.value, nearby.confidence),
+        (122., Confidence::Medium)
+    );
+    let outside = estimate(&fill, "fill", 81.).unwrap();
+    assert_eq!((outside.value, outside.confidence), (60., Confidence::Low));
+}
