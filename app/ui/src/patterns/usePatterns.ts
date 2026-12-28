@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { patternAction, patternList, type PatternsView } from "../api/patterns";
 import { arrangementMode, arrangementView, type ArrangementPage } from "../api/arrangement";
 import { errorText, projectView, type ProjectView } from "../api/project";
@@ -59,7 +59,12 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
     } finally { if (request.current === identity) setLoading(false); }
   }, [generation, enqueue, publishPatterns, still, update]);
   useEffect(() => onProjectReplaceFailed(() => { void reload(); }), [reload]);
-  useEffect(() => { void reload(); }, [reload, revision, notesRevision, selected]);
+  // An accepted bank already contains the exact view we published. Observe identity
+  // only when a pattern dependency changes, not on unrelated project edits.
+  const observePatterns = useEffectEvent(() => {
+    if (view !== current.current.canonical?.view) void reload();
+  });
+  useEffect(() => { observePatterns(); }, [reload, revision, notesRevision, selected]);
 
   const act = useCallback(async (action: PickerAction): Promise<boolean> => {
     const base = current.current.canonical;
