@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { reconcile, authorize } = require("./ci-mac-guard.cjs");
-const { REQUIRED_STEPS } = require("./ci-mac-rust-shadow.cjs");
+const { REQUIRED_STEPS, WINDOWS } = require("./ci-mac-rust-shadow.cjs");
 
 const repo = 1459356589;
 const tree = "7".repeat(40);
@@ -17,7 +17,14 @@ const guards = "actions/workflows/99/runs";
 const workflow = "actions/workflows/ci-mac-guard.yml";
 const artifact = "actions/runs/50/artifacts?name=mac-audit-50-1&per_page=2";
 
-function fixture() {
+function windowsJob(job) {
+  return {
+    ...job, name: "rust (windows-latest)", labels: ["windows-latest"],
+    steps: WINDOWS.steps.map((name, i) => ({ number: i + 1, name, status: "completed", conclusion: "success" })),
+  };
+}
+
+function fixture({ windows = false } = {}) {
   const run = {
     id: 12, run_attempt: 2, check_suite_id: 22, head_sha: "5".repeat(40),
     repository: { id: repo }, head_repository: { id: repo }, event: "push",
@@ -47,6 +54,7 @@ function fixture() {
   const fullJob = {
     ...job, name: job.name + " (full verification)", id: 61, run_id: 60, run_attempt: 1, head_sha: canary.head_sha,
   };
+  if (windows) Object.assign(job, windowsJob(job));
   const context = { id: 50, attempt: 1, sha: base, event: guard.event, upstream: structuredClone(run) };
   const file = {
     id: 70, name: "mac-audit-50-1", expired: false, created_at: at("12:23:20"), expires_at: at("18:00:00"),
@@ -95,8 +103,9 @@ with zipfile.ZipFile(sys.stdout.buffer, 'w', compression=zipfile.ZIP_DEFLATED) a
   return {
     api, context, guard, routes, run, mainRun, job, canary, fullJob, file, publish,
     produce: () => reconcile(api.get, context, auditTime, async () => {}),
-    approve: (time = now) => authorize(api, evidence, typeof time === "function" ? time : () => time),
+    approve: (time = now) => authorize(api, evidence, typeof time === "function" ? time : () => time,
+      windows ? WINDOWS : undefined),
   };
 }
 
-module.exports = { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact };
+module.exports = { windowsJob, fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact };

@@ -21,6 +21,22 @@ const REQUIRED_STEPS = [
   "Run ./.github/actions/setup-ui-node", "Run workspace tests", "Run workspace doctests", "Complete job",
 ];
 
+const MAC = { name: MAC_JOB, label: "macos-latest", os: "macOS", steps: REQUIRED_STEPS };
+const WINDOWS = {
+  name: "rust (windows-latest)", label: "windows-latest", os: "Windows",
+  steps: [
+    "Set up job", "Run actions/checkout@v5", "Key the Rust cache on the root manifest",
+    "Run rustup toolchain install", "Run Swatinem/rust-cache@v2", "Run ./.github/actions/setup-ui-node",
+    "Run npm ci", "Run npm run build", "Run cargo fmt --all --check",
+    "Run cargo clippy --workspace --all-targets --all-features -- -D warnings", "Install cargo-nextest",
+    "Run actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1",
+    "Verify Windows Python UTF-8 stdout and stderr", "Test the replay report verifier",
+    "Run workspace tests", "Verify native semantic replays in the workspace Nextest report",
+    "Run workspace doctests", "Note-edit budget runner tests", "Optimized 10,000-note edit budget",
+    "Optimized 8-second export budget", "Complete job",
+  ],
+};
+
 const isSha = (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) && value !== "0".repeat(40);
 const isId = (value) => Number.isSafeInteger(value) && value > 0;
 const time = (value) => typeof value === "string" ? Date.parse(value) : NaN;
@@ -116,7 +132,7 @@ function sameRun(snapshot, run, attempt) {
     snapshot.actor?.id === run.actor.id && snapshot.run_attempt === attempt;
 }
 
-function acquiredJob(receipt, run, attempt, name = MAC_JOB) {
+function acquiredJob(receipt, run, attempt, policy, name = policy.name) {
   if (!Array.isArray(receipt?.jobs) || receipt.jobs.length > MAX_JOBS ||
       receipt.total_count !== receipt.jobs.length) return null;
   const matches = receipt.jobs.filter(job => job?.name === name);
@@ -125,11 +141,11 @@ function acquiredJob(receipt, run, attempt, name = MAC_JOB) {
   const started = time(job.started_at);
   const completed = time(job.completed_at);
   if (!success(job) || !isId(job.id) || !isId(job.runner_id) ||
-      job.runner_group_name !== "GitHub Actions" || !isDeepStrictEqual(job.labels, ["macos-latest"]) ||
+      job.runner_group_name !== "GitHub Actions" || !isDeepStrictEqual(job.labels, [policy.label]) ||
       job.run_id !== run.id || job.run_attempt !== attempt || job.head_sha !== run.head_sha ||
       !(started < completed) || !Array.isArray(job.steps) || job.steps.length > 100) return null;
   let previous = 0;
-  for (const name of REQUIRED_STEPS) {
+  for (const name of policy.steps) {
     const steps = job.steps.filter(step => step?.name === name);
     if (steps.length !== 1 || !success(steps[0]) || !isId(steps[0].number) || steps[0].number <= previous) return null;
     previous = steps[0].number;
@@ -143,7 +159,7 @@ function sameExecution(a, b) {
     a.runner_id === b.runner_id && isDeepStrictEqual(a.steps, b.steps);
 }
 
-async function executionAttempt(get, job, run, effectiveAttempt) {
+async function executionAttempt(get, job, run, effectiveAttempt, policy) {
   const jobStart = time(job.started_at);
   const jobEnd = time(job.completed_at);
   const attemptStart = time(effectiveAttempt.run_started_at);
@@ -155,18 +171,21 @@ async function executionAttempt(get, job, run, effectiveAttempt) {
     const earlier = await get(path);
     if (!sameRun(earlier, run, prior) || earlier.status !== "completed") return null;
     if (!(time(earlier.run_started_at) <= jobStart && jobEnd <= time(earlier.updated_at))) continue;
-    const origin = acquiredJob(await get(`${path}/jobs?per_page=${MAX_JOBS}`), run, prior);
+    const origin = acquiredJob(await get(`${path}/jobs?per_page=${MAX_JOBS}`), run, prior, policy);
     if (origin && sameExecution(origin, job)) matches.push(prior);
   }
   return matches.length === 1 ? matches[0] : null;
 }
 
-async function decideMacRustShadow(input) {
+const decideMacRustShadow = input => decideRustShadow(input, MAC);
+const decideWindowsRustShadow = input => decideRustShadow(input, WINDOWS);
+
+async function decideRustShadow(input, policy) {
   const { sha, before, runId, runAttempt, checkoutTree } = input;
   if (input.eventName !== "push" || input.ref !== "refs/heads/main" || input.repoId !== REPO_ID ||
-      input.runnerOs !== "macOS" || input.regularPush !== true || !isSha(sha) || !isSha(before) || input.after !== sha ||
+      input.runnerOs !== policy.os || input.regularPush !== true || !isSha(sha) || !isSha(before) || input.after !== sha ||
       input.checkoutSha !== sha || !isSha(checkoutTree) || !isId(runId) || !isId(runAttempt)) {
-    return wouldRun("outside-main-macos-push");
+    return wouldRun(`outside-main-${policy.os.toLowerCase()}-push`);
   }
   const cacheMiss = cacheReason("rust", input.rustCacheHit) ?? cacheReason("npm", input.npmCacheHit);
   if (cacheMiss) return wouldRun(cacheMiss);
@@ -224,12 +243,13 @@ async function decideMacRustShadow(input) {
       get(`${attemptPath}/jobs?per_page=${MAX_JOBS}`),
       get(`${runPath}/jobs?filter=latest&per_page=${MAX_JOBS}`),
     ]);
-    const job = acquiredJob(receipt, run, run.run_attempt);
-    const latestJob = acquiredJob(latestJobs, run, run.run_attempt);
+    const unproven = policy === MAC ? "mac-job-unproven" : "windows-job-unproven";
+    const job = acquiredJob(receipt, run, run.run_attempt, policy);
+    const latestJob = acquiredJob(latestJobs, run, run.run_attempt, policy);
     if (!job || !latestJob || latestJob.id !== job.id || !sameExecution(latestJob, job) ||
-        !(time(job.completed_at) <= completed)) return wouldRun("mac-job-unproven");
-    const execution = await executionAttempt(get, job, run, effective);
-    if (!execution) return wouldRun("mac-job-unproven");
+        !(time(job.completed_at) <= completed)) return wouldRun(unproven);
+    const execution = await executionAttempt(get, job, run, effective, policy);
+    if (!execution) return wouldRun(unproven);
 
     params.set("head_sha", run.head_sha);
     params.set("per_page", "2");
@@ -264,15 +284,18 @@ async function observe() {
   const checkout = (object) => execFileSync("git", ["rev-parse", "--verify", object], {
     encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
   }).trim();
+  const policy = env.RUNNER_OS === "Windows" ? WINDOWS : MAC;
   let result, evidence;
   let approved = false;
+  let guardResult = "not-checked";
+  let archive = "not-read";
   try {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
     const deadline = performance.now() + 50_000;
     const signal = AbortSignal.timeout(20_000);
     const { githubReads, authorize } = require("./ci-mac-guard.cjs");
     const api = githubReads(env.GITHUB_TOKEN, signal);
-    result = await decideMacRustShadow({
+    result = await decideRustShadow({
       eventName: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF, repoId: event.repository?.id,
       regularPush: event.created === false && event.deleted === false && event.forced === false,
       runnerOs: env.RUNNER_OS, sha: env.GITHUB_SHA, after: event.after, before: event.before,
@@ -280,16 +303,36 @@ async function observe() {
       runId: Number(env.GITHUB_RUN_ID), runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
       rustCacheHit: env.RUST_CACHE_HIT, npmCacheHit: env.NPM_CACHE_HIT, get: api.get,
       onReceipt: value => { evidence = value; },
-    });
+    }, policy);
     // Give the two history snapshots the unused receipt time, reserving
     // ten seconds of the one-minute step for process startup and reporting.
     const remaining = Math.floor(deadline - performance.now());
     if (evidence && remaining > 0) {
       const guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
-      approved = await authorize(guard, evidence);
+      if (policy === WINDOWS) guard.onArchive = state => { archive = state; };
+      approved = await authorize(guard, evidence, Date.now, policy);
+      guardResult = approved ? "pass" : "unproven";
     }
   } catch {
     result = wouldRun("evidence-unavailable");
+  }
+  if (policy === WINDOWS) {
+    // Shadow only. A matching receipt alone is not guard approval. Never emit a step output.
+    const eligible = approved && result.decision === "would-skip" && env.RECEIPT_REUSE_READY === "true";
+    const report = {
+      ...result, guard: guardResult, archive: archive === "reading" ? "reader-error" : archive,
+      eligible, appliedMode: "full",
+    };
+    const line = `Windows Rust shadow: ${JSON.stringify(report)}\n`;
+    process.stdout.write(line);
+    try {
+      if (env.GITHUB_STEP_SUMMARY) {
+        appendFileSync(env.GITHUB_STEP_SUMMARY, line, { flag: constants.O_WRONLY | constants.O_APPEND });
+      }
+    } catch {
+      process.stderr.write("Unable to publish Windows Rust shadow summary. Running the full body.\n");
+    }
+    return;
   }
   const { line, summary } = formatShadowReport(result);
   process.stdout.write(`${line}\n`);
@@ -311,7 +354,7 @@ async function observe() {
 }
 
 module.exports = {
-  decideMacRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS,
+  MAC, WINDOWS, decideMacRustShadow, decideWindowsRustShadow, formatShadowReport, limitEvidenceReads, REQUIRED_STEPS,
   acquiredJob, canonicalRun, isId, isSha, success, REPO, REPO_ID, BATCH, MAC_JOB, WORKFLOW_ID, MAX_ATTEMPT,
 };
 if (require.main === module) void observe();
