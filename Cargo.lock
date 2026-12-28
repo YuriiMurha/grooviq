@@ -1531,6 +1531,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "grooviq-offline"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "grooviq-project"
 version = "0.1.0"
 dependencies = [
