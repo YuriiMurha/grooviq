@@ -39,7 +39,8 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
     console.error("The step grid has no canvas to draw on.");
     return { draw() {}, dispose() {} };
   }
-  const repaint = createRepaint(canvas);
+  const untouched = { from: 0, to: 0 };
+  const repaint = createRepaint(canvas, untouched);
   return {
     draw(instances: Float32Array, layout: GridLayout, palette: Palette, playhead: number | null, flash: number) {
       const dpr = layout.dpr;
@@ -47,7 +48,10 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.save();
       ctx.beginPath();
-      ctx.rect(from, 0, to - from, canvas.height);
+      if (untouched.to > untouched.from) {
+        ctx.rect(from, 0, untouched.from - from, canvas.height);
+        ctx.rect(untouched.to, 0, to - untouched.to, canvas.height);
+      } else ctx.rect(from, 0, to - from, canvas.height);
       ctx.clip();
       ctx.clearRect(from, 0, to - from, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, EDGE * dpr, EDGE * dpr);
@@ -56,10 +60,12 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
       // Skip the cells that paint nothing there: a ring or a shadow reaches up to EDGE past its cell.
       const first = from / dpr - 2 * EDGE;
       const last = to / dpr;
+      const skipAfter = untouched.from / dpr;
+      const skipBefore = untouched.to / dpr - 2 * EDGE;
 
       // Without a playhead no cell is inside the band.
       const left = playhead === null ? Infinity : bandLeft(layout, playhead);
-      const width = bandWidth(layout);
+      const width = playhead === null ? 0 : bandWidth(layout, playhead);
       if (playhead !== null && instances.length > 0) {
         ctx.globalAlpha = BAND_ALPHA;
         ctx.fillStyle = WHITE;
@@ -74,7 +80,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
           const x = instances[o];
           const w = instances[o + 2];
           const velocity = instances[o + 5];
-          if (velocity < 0 || instances[o + 6] & FLAG_BAR || x + w < first || x > last) continue;
+          if (velocity < 0 || instances[o + 6] & FLAG_BAR || x + w < first || x > last || (x > skipAfter && x + w < skipBefore)) continue;
           ctx.fillStyle = css(palette.inksB[instances[o + 4]] ?? palette.inksB[0]);
           roundRect(ctx, x + ox, instances[o + 1] + oy, w, instances[o + 3], radius);
           ctx.fill();
@@ -85,7 +91,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
         const x = instances[o];
         const y = instances[o + 1];
         const w = instances[o + 2];
-        if (x + w < first || x > last) continue;
+        if (x + w < first || x > last || (x > skipAfter && x + w < skipBefore)) continue;
         const h = instances[o + 3];
         const ink = palette.inks[instances[o + 4]] ?? palette.inks[0];
         const velocity = instances[o + 5];
@@ -129,6 +135,7 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
           ctx.stroke();
         }
       }
+      if (layout.open) ctx.clearRect(-EDGE, layout.open.top, layout.width + 2 * EDGE, layout.open.height);
       ctx.restore();
     },
     dispose() {},

@@ -1,5 +1,5 @@
 import type { WireNote } from "../api/notes";
-import { FLAG_BAR, FLAG_FOCUS, STRIDE, gridSize, type GridLayout } from "./gridModel";
+import { FLAG_BAR, FLAG_FOCUS, STRIDE, type GridLayout } from "./gridModel";
 
 // A roll channel's row in the step grid: one well across the row and a thin bar per note, in the
 // same records the grid's renderers draw (so it is drawn in the same pass as the steps).
@@ -21,12 +21,16 @@ export function rollInstances(
   ink: number,
   focused: boolean,
 ): Float32Array {
-  const pitch = layout.cell + layout.gap;
-  const end = layout.steps * TICKS_PER_STEP;
+  const end = layout.steps.length * TICKS_PER_STEP;
+  const edge = (tick: number) => {
+    if (tick >= end) return layout.width + layout.gap;
+    const column = layout.steps[Math.floor(tick / TICKS_PER_STEP)];
+    return column.left + (tick % TICKS_PER_STEP) / TICKS_PER_STEP * (column.width + layout.gap);
+  };
   const mine = notes.filter((n) => n.channel === channel && n.tick < end);
   const out = new Float32Array((1 + mine.length) * STRIDE);
-  const top = row * pitch;
-  out.set([0, top, gridSize(layout).width, layout.cell, ink, -1, focused ? FLAG_FOCUS : 0], 0);
+  const { top, height } = layout.cells[row];
+  out.set([0, top, layout.width, height, ink, -1, focused ? FLAG_FOCUS : 0], 0);
   if (mine.length === 0) return out;
 
   let lo = 127;
@@ -35,12 +39,13 @@ export function rollInstances(
     lo = Math.min(lo, n.key);
     hi = Math.max(hi, n.key);
   }
-  const room = layout.cell - 2 * PAD - BAR_HEIGHT;
+  const pad = Math.min(PAD, (height - BAR_HEIGHT) / 2);
+  const room = height - 2 * pad - BAR_HEIGHT;
   let o = STRIDE;
   for (const n of mine) {
-    const x = (n.tick / TICKS_PER_STEP) * pitch;
-    const right = (Math.min(n.tick + n.length, end) / TICKS_PER_STEP) * pitch - layout.gap;
-    const y = top + PAD + (hi === lo ? room / 2 : ((hi - n.key) / (hi - lo)) * room);
+    const x = Math.min(layout.width - MIN_BAR, edge(n.tick));
+    const right = edge(n.tick + n.length) - layout.gap;
+    const y = top + pad + (hi === lo ? room / 2 : ((hi - n.key) / (hi - lo)) * room);
     out.set([x, y, Math.max(MIN_BAR, right - x), BAR_HEIGHT, ink, n.velocity, FLAG_BAR], o);
     o += STRIDE;
   }

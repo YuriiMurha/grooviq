@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { maximizedRows, openRows, rackLayout } from "./rackLayout";
+import { maximizedRows, openRows, pageForStep, rackLayout } from "./rackLayout";
 
 const rack = {
   rowCount: 3, rowSize: "slim", compact: false, openRow: 1, openHeight: 215, availableWidth: 800, steps: 16,
@@ -107,4 +107,14 @@ describe("shared step edges", () => {
     expect(rackLayout({ ...rack, steps: 1, availableWidth: 0 }).steps).toEqual([{ left: 0, width: 18 }]);
     expect(rackLayout({ ...rack, steps: 0 })).toMatchObject({ steps: [], width: 0 });
   });
+});
+
+it("pages only when a whole step falls outside the viewport, including the last page and loop", () => {
+  const layout = rackLayout({ ...rack, availableWidth: 461, steps: 64 });
+  expect(pageForStep(layout, 19, 0)).toBe(0);
+  expect(pageForStep(layout, 20, 0)).toBe(460);
+  expect(pageForStep(layout, 25, 460)).toBe(460);
+  expect(pageForStep(layout, 63, 460)).toBe(layout.width - 461);
+  expect(pageForStep(layout, 0, layout.width - 461)).toBe(0);
+  expect(pageForStep(layout, 6, 70)).toBe(70);
 });

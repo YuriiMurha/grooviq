@@ -4,6 +4,8 @@ type Step = Readonly<{ left: number; width: number }>;
 
 export type RackLayout = Readonly<{
   rows: readonly Row[];
+  cells: readonly Row[];
+  viewportWidth: number;
   open: (Row & { readonly row: number }) | null;
   height: number;
   steps: readonly Step[];
@@ -67,11 +69,14 @@ export function rackLayout(input: RackInput): RackLayout {
   const hasOpenRow = openRow !== null && openRow >= 0 && openRow < rowCount;
   const closedHeight = rowSize === "hair" && !hasOpenRow ? heights.thin : heights[rowSize];
   const rows: Row[] = [];
+  const cells: Row[] = [];
   let open: RackLayout["open"] = null;
   let height = 0;
   for (let row = 0; row < rowCount; row++) {
     const rowHeight = row === openRow ? heights.full : closedHeight;
     rows.push({ top: height, height: rowHeight });
+    const inset = rowHeight === 40 ? 4 : rowHeight === 10 ? 2 : 3;
+    cells.push({ top: height + inset, height: rowHeight - 2 * inset });
     height += rowHeight;
     if (row === openRow) {
       open = { row, top: height, height: Math.max(0, Math.round(input.openHeight)) };
@@ -89,5 +94,15 @@ export function rackLayout(input: RackInput): RackLayout {
     columns.push({ left, width: next - left - gap });
     left = next;
   }
-  return { rows, open, height, steps: columns, gap, width };
+  return { rows, cells, open, height, steps: columns, gap, width, viewportWidth: Math.floor(availableWidth) };
+}
+
+/** Scroll by whole pages only when a step leaves the visible columns. Overflow
+ * layouts use the minimum step width, so every page has the same pitch. */
+export function pageForStep(layout: RackLayout, step: number, left: number): number {
+  const column = layout.steps[step];
+  if (!column || layout.width <= layout.viewportWidth || layout.viewportWidth <= 0) return 0;
+  if (column.left >= left && column.left + column.width <= left + layout.viewportWidth) return left;
+  const count = Math.max(1, Math.floor((layout.viewportWidth + layout.gap) / (column.width + layout.gap)));
+  return Math.min(layout.width - layout.viewportWidth, layout.steps[step - step % count].left);
 }

@@ -1,5 +1,5 @@
 import type { ElementHandle, Locator, Page } from "@playwright/test";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import { at, canvas, lane, local, openRoll, sessionNotes, stats, token } from "./rollHelpers";
 
 const PROBE = {
@@ -69,6 +69,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
         const g = grid(app);
         const original = await addProbe(app);
         await g.focus();
+        const cellPoint = await gridCells(app);
         const sample = () => pixelsAt(app, g, [cellPoint(0, 1)]).then(([pixel]) => pixel);
         const ink = await token(app, "--ink-1");
         await expect.poll(async () => colourDistance(await sample(), ink)).toBeLessThan(8);
