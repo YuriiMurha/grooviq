@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Modal } from "./Modal";
 
 export interface ConfirmAction {
@@ -18,9 +19,10 @@ interface Props {
 
 /** A question with a row of answers ("Save changes?", the crash recovery offer). */
 export function ConfirmDialog({ title, message, actions, onDismiss }: Props) {
+  const messageId = useId();
   return (
-    <Modal title={title} onDismiss={onDismiss}>
-      <p className="modal-message">{message}</p>
+    <Modal title={title} descriptionId={messageId} onDismiss={onDismiss}>
+      <p id={messageId} className="modal-message">{message}</p>
       <div className="modal-actions">
         {actions.map((a) => (
           <button

@@ -401,6 +401,20 @@ test.describe("recovery (check 8, the UI's part)", () => {
     await expect.poll(() => mock.view().then((v) => [v.path, v.dirty])).toEqual(["/qa/projects/Beat.grooviq", true]);
   });
 
+  test("holding Enter on Discard cannot answer the next prompt", async ({ app, mock }) => {
+    await app.getByRole("button", { name: "Discard" }).focus();
+    await app.keyboard.down("Enter");
+    const cancel = app.getByRole("button", { name: "Cancel deletion" });
+    await expect(cancel).toBeFocused();
+    for (let i = 0; i < 3; i++) await app.keyboard.down("Enter");
+    await app.keyboard.up("Enter");
+    await expect(cancel).toBeFocused();
+    expect(await mock.calls("recovery_restore")).toHaveLength(0);
+    expect(await mock.calls("recovery_discard")).toHaveLength(0);
+    await app.keyboard.press("Enter");
+    await expect(app.getByRole("button", { name: "Restore", exact: true })).toBeFocused();
+  });
+
   test("a second click at Discard cannot delete the autosave", async ({ app, mock }) => {
     await app.setViewportSize({ width: 900, height: 560 });
     await app.getByRole("button", { name: "Discard" }).dblclick();
