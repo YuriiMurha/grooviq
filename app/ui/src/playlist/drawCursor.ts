@@ -1,4 +1,5 @@
 import { MAX_SONG_TICKS, snapTick, type PatternPreview, type PlaylistView, type Rect } from "./geometry";
+import { patternPlacement } from "./patternDrop";
 import type { RenderClip } from "./viewport";
 
 export type DrawCell = Readonly<{ tick: number; trackIndex: number }>;
@@ -36,12 +37,12 @@ export function clipAtDrawCell(clips: readonly RenderClip[], cell: DrawCell): (R
 }
 
 export function drawPlacement(
-  source: Readonly<{ id: number; name: string }>, tick: number, row: number, trackCount: number, quantum: number, barTicks: number,
+  source: Readonly<{ id: number; name: string; steps: number }>, tick: number, row: number, trackCount: number, quantum: number, barTicks: number,
 ): PatternPreview {
+  const { startTick, trackIndex, lengthTicks } = patternPlacement(tick, row, trackCount, quantum, barTicks, source.steps);
   return {
-    id: null, trackIndex: Math.min(row, lastTrack(trackCount)), name: source.name,
-    startTick: snapTick(tick, quantum, 0, MAX_SONG_TICKS - barTicks), muted: false,
-    content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks: barTicks },
+    id: null, trackIndex, name: source.name, startTick, muted: false,
+    content: { type: "pattern", pattern: source.id, offsetTick: 0, lengthTicks },
   };
 }
 

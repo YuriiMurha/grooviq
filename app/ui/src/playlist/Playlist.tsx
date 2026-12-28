@@ -18,7 +18,7 @@ import { ListPicker } from "../layout/ListPicker";
 import { isProjectReplacing, onProjectReplacing, projectGeneration } from "../project/replacement";
 import { registerGestureCancellation } from "../project/pending";
 import { modalIsOpen } from "../project/shortcuts";
-import { localPoint, tickAtX, type PlaylistView, type Point, type Rect } from "./geometry";
+import { localPoint, tickAtX, type PatternPreview, type PlaylistView, type Point, type Rect } from "./geometry";
 import { clipAtDrawCell, drawCellRect, drawPlacement, moveDrawCell, startDrawCell, type DrawCell } from "./drawCursor";
 import { PatternGesture, type GestureGuard, type GestureInput } from "./gesture";
 import { createPlaylistRenderer, readPlaylistPalette, type PlaylistRenderer, type PlaylistScene } from "./renderer";
@@ -317,7 +317,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
   };
   const begin = (gesture: Active["gesture"], input: GestureGuard & { kind: Active["kind"] }, index: number, start: Point, clickId: number | null) => {
     const element = canvas.current; if (!element) return;
-    active.current = { gesture, start, clickId, moved: input.kind !== "move" && input.kind !== "copy", pointerId: input.pointerId, stamp: { ...input.stamp }, kind: input.kind };
+    const moved = input.kind !== "move" && input.kind !== "copy" && input.kind !== "place";
+    active.current = { gesture, start, clickId, moved, pointerId: input.pointerId, stamp: { ...input.stamp }, kind: input.kind };
     try { element.setPointerCapture(input.pointerId); } catch { cancel(); return; }
     if (gesture instanceof ClipGroupGesture) setCapturedMembers(gesture.memberIds);
     else { showClipPreview(gesture); setPreviewIndex(index); }
@@ -382,12 +383,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       ...geometry, kind, content, sourceRate: asset.sourceRate, sourceFrames: asset.sourceFrames, bpm,
     }) : null;
   };
-  const makePlacement = (stamp: NonNullable<typeof snapshot>, pointerId: number, tick: number, row: number) => {
-    const source = patterns?.generation === stamp.generation ? patterns.patterns.find(pattern => pattern.id === patterns.selected) : undefined;
-    if (!source) return null;
+  const drawSource = useMemo(() => patterns?.patterns.find(pattern => pattern.id === patterns.selected), [patterns]);
+  const placementAt = (stamp: NonNullable<typeof snapshot>, tick: number, row: number) =>
+    drawSource && patterns?.generation === stamp.generation
+      ? drawPlacement(drawSource, tick, row, stamp.tracks.length, quantum, barTicks) : null;
+  const makePlacement = (stamp: NonNullable<typeof snapshot>, pointerId: number, tick: number, row: number, clip: PatternPreview) => {
     const input: GestureInput = {
       kind: "place", pointerId, stamp, replacements: projectGeneration(), originTick: tick, originTrack: row, quantum, tracks: stamp.tracks,
-      clip: drawPlacement(source, tick, row, stamp.tracks.length, quantum, barTicks),
+      clip,
     };
     return { input, gesture: new PatternGesture(input) };
   };
@@ -399,7 +402,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     cancel();
     focusFromPointer();
     const { point, tick, row } = coordinates(event);
-    const hit = hitClip(clips, point.x, point.y, view);
+    const preview = tool === "draw" ? placementAt(snapshot, tick, row) : null;
+    const hit = hitClip(clips, point.x, point.y, view, preview);
     if (hit) {
       const { id } = hit.clip;
       if (id === null) return;
@@ -411,7 +415,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       const keepGroup = tool !== "draw" && selection.has(id);
       const ids = keepGroup ? selectedIds : [id];
       if (!keepGroup) setSelected({ generation: snapshot.generation, ids });
-      if (!clip || (tool === "slice" && ids.length > 1)) return;
+      if (hit.snappedOnly || !clip || (tool === "slice" && ids.length > 1)) return;
       const kind = tool === "slice" ? "slice" : event.altKey ? "copy" : ids.length === 1 && selected === id && hit.edge ? hit.edge === "start" ? "resizeStart" : "resizeEnd" : "move";
       const timing = { pointerId: event.pointerId, stamp: snapshot, replacements: projectGeneration(), originTick: tick, originTrack: row, quantum, tracks: snapshot.tracks };
       const start = { x: event.clientX, y: event.clientY };
@@ -434,10 +438,13 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { cancel(); }
       return;
     }
-    if (tool !== "draw") return;
-    const placement = makePlacement(snapshot, event.pointerId, tick, row);
-    if (placement) begin(placement.gesture, placement.input, -1, { x: event.clientX, y: event.clientY }, null);
+    if (!preview) return;
+    const placement = makePlacement(snapshot, event.pointerId, tick, row, preview);
+    begin(placement.gesture, placement.input, -1, { x: event.clientX, y: event.clientY }, null);
   };
+  const isDrag = (owned: Active, event: PointerEvent<HTMLCanvasElement>) => owned.moved || crossedThreshold(owned.start, {
+    x: event.clientX, y: owned.kind === "place" ? owned.start.y : event.clientY,
+  });
   const move = (event: PointerEvent<HTMLCanvasElement>, released = false) => {
     const box = marquee.current;
     if (box && box.pointerId === event.pointerId) {
@@ -452,7 +459,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     }
     const owned = active.current; if (!owned || owned.pointerId !== event.pointerId) return;
     if (isProjectReplacing() || modalIsOpen() || !event.currentTarget.hasPointerCapture(owned.pointerId)) { cancel(); return; }
-    if (!owned.moved && !crossedThreshold(owned.start, { x: event.clientX, y: event.clientY })) return;
+    if (!isDrag(owned, event)) return;
     owned.moved = true;
     const { tick, row } = coordinates(event); owned.gesture.update(tick, row);
     if (owned.gesture instanceof ClipGroupGesture) setGroupPreview(owned.gesture.preview);
@@ -463,11 +470,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
     const owned = active.current; if (!owned || owned.pointerId !== event.pointerId || !snapshot) return;
     // Pending capture can be released before got/lostpointercapture is dispatched.
     if (isProjectReplacing() || modalIsOpen() || !event.currentTarget.hasPointerCapture(owned.pointerId)) { cancel(); return; }
-    if (!owned.moved && !crossedThreshold(owned.start, { x: event.clientX, y: event.clientY })) {
+    if (isDrag(owned, event)) {
+      const { tick, row } = coordinates(event); owned.gesture.update(tick, row);
+    } else if (owned.kind !== "place") {
       if (owned.clickId !== null) setSelected({ generation: snapshot.generation, ids: [owned.clickId] });
       cancel(); return;
     }
-    const { tick, row } = coordinates(event); owned.gesture.update(tick, row);
     const batch = owned.gesture.take({ pointerId: event.pointerId, stamp: snapshot, replacements: projectGeneration() });
     const stamp = owned.stamp; cancel();
     // Slice keeps the original left fragment selected; copy/place select their new ID.
@@ -620,8 +628,15 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerPosition, rul
         if (cursorTarget) {
           setSelected({ generation: snapshot.generation, ids: [cursorTarget.id] });
         } else {
-          const placement = makePlacement(snapshot, 0, drawCell.tick, drawCell.trackIndex);
-          const batch = placement?.gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() });
+          const clip = placementAt(snapshot, drawCell.tick, drawCell.trackIndex);
+          if (!clip) return;
+          const occupied = clip.startTick !== drawCell.tick && clipAtDrawCell(clips, { ...drawCell, tick: clip.startTick });
+          if (occupied) {
+            setSelected({ generation: snapshot.generation, ids: [occupied.id] });
+            return;
+          }
+          const placement = makePlacement(snapshot, 0, drawCell.tick, drawCell.trackIndex, clip);
+          const batch = placement.gesture.take({ pointerId: 0, stamp: snapshot, replacements: projectGeneration() });
           if (batch?.length) void commit(snapshot, batch);
         }
         return;
