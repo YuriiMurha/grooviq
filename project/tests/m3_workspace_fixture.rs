@@ -234,7 +234,7 @@ fn project_menu_availability_includes_inactive_notes_and_trim_without_changing_l
 }
 
 #[test]
-fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
+fn shared_history_rejects_stale_requests_and_targets_the_most_recent_pattern() {
     let mut r = rig();
     let channel = r.channels[0];
     r.apply(Edit::ToggleStep { channel, step: 0 });
@@ -262,61 +262,11 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
             .is_err()
     );
     assert_eq!(r.state(), before);
-    let ack =
-        r.s.step_project_history(at.generation, at.revision, true, Instant::now())
-            .unwrap();
-    r.drain();
-    assert!(matches!(
-        ack.effect,
-        grooviq_project::arrangement_edit::HistoryEffect::Notes { pattern: 0 }
-    ));
-    assert_eq!(r.s.view().pattern.id, 0);
-    assert!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == 0)
-            .unwrap()
-            .notes
-            .is_empty()
-    );
-    assert_eq!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == r.other)
-            .unwrap(),
-        &original_b
-    );
-    r.s.step_project_history(
-        ack.state.generation,
-        ack.state.revision,
-        false,
-        Instant::now(),
-    )
-    .unwrap();
-    r.drain();
-    let restored_a =
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == 0)
-            .unwrap()
-            .clone();
-    assert_eq!(restored_a.notes, original_a.notes);
-    assert_eq!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == r.other)
-            .unwrap(),
-        &original_b
-    );
     assert!(matches!(r.step(true), HistoryEffect::Notes { pattern } if pattern == r.other));
     assert_eq!(r.s.patterns().selected, 0);
     assert_eq!(
         r.s.project().patterns.iter().find(|p| p.id == 0).unwrap(),
-        &restored_a
+        &original_a
     );
     assert!(
         r.s.project()
