@@ -7,7 +7,7 @@
 use crate::BLOCK;
 use crate::graph::Ramp;
 use crate::state::{ChannelId, ChannelMix, ChannelSetup, Instrument};
-use grooviq_dsp::sampler::{SampleBuf, Sampler};
+use grooviq_dsp::sampler::{RegionBank, SampleBuf, Sampler};
 use grooviq_dsp::synth::Synth;
 use grooviq_dsp::{Device, NoteEvent};
 use std::sync::Arc;
@@ -87,9 +87,12 @@ impl ChannelNode {
         any_solo: bool,
     ) -> Self {
         let mut source = match &setup.instrument {
-            Instrument::Sampler { sample, .. } => {
+            Instrument::Sampler { sample, .. } | Instrument::EditedSampler { sample, .. } => {
                 let mut sampler = Sampler::new(sample_rate);
                 sampler.set_sample(sample.clone());
+                if let Some(bank) = setup.instrument.sampler_revision() {
+                    sampler.set_revision(bank.clone());
+                }
                 Source::Sampler(sampler)
             }
             Instrument::Synth { .. } => Source::Synth(Box::new(Synth::new(sample_rate))),
@@ -264,6 +267,23 @@ impl ChannelNode {
             Source::Synth(_) => sample,
             #[cfg(test)]
             Source::Recording(_) => sample,
+        }
+    }
+
+    pub(crate) fn set_sampler_revision(
+        &mut self,
+        bank: Arc<RegionBank>,
+    ) -> Option<Arc<RegionBank>> {
+        match &mut self.source {
+            Source::Sampler(sampler) => sampler.set_revision(bank),
+            _ => Some(bank),
+        }
+    }
+
+    pub(crate) fn take_retired_revision(&mut self) -> Option<Arc<RegionBank>> {
+        match &mut self.source {
+            Source::Sampler(sampler) => sampler.take_retired_revision(),
+            _ => None,
         }
     }
 
