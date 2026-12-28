@@ -272,6 +272,21 @@ test.describe("the synth editor", () => {
     expect(box.y + box.height).toBeLessThanOrEqual(800);
   });
 
+  test("the Glide curve stays visible and follows the knob in a small window", async ({ app }, info) => {
+    await app.setViewportSize({ width: 900, height: 560 });
+    await open(app);
+    const glide = control(app, "glide");
+    const curve = editor(app).getByRole("img", { name: "Glide" });
+    await expect(curve).toBeInViewport({ ratio: 1 });
+    await shot(app, info, "synth-narrow");
+    await glide.press("Home");
+    await expect(glide).toHaveAttribute("aria-valuenow", String(spec("glide").min));
+    const short = await curve.screenshot();
+    await glide.press("End");
+    await expect(glide).toHaveAttribute("aria-valuenow", String(spec("glide").max));
+    await expect.poll(async () => (await curve.screenshot()).equals(short)).toBe(false);
+  });
+
   test("a_knob_drag_previews_live_and_commits_once", async ({ app, mock }) => {
     await open(app);
     const knob = control(app, "filter_cutoff");
