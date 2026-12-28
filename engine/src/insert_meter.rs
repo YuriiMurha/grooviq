@@ -254,6 +254,41 @@ mod tests {
     }
 
     #[test]
+    fn insert_meter_bounds_unread_peaks_even_before_the_reader_sees_expiry() {
+        let graph = MeterGraph {
+            revision: 1,
+            epoch: 2,
+        };
+        let target = InsertMeterTarget {
+            track: MixerTrackId(3),
+            insert: InsertId(4),
+        };
+        // Hold the selection fixed to exercise the publication bound independently
+        // of the request deadline and the reader's clock.
+        let hit = [0.8, 0.6];
+        for (frames, expected) in [(256, hit), (320, [0.0; 2])] {
+            let shared = InsertMeterShared::default();
+            let poll = |clock| shared.poll(target, NonZeroU64::MIN, graph, clock, 256);
+            assert!(poll(0).is_none());
+            let (lease, _) = shared.selected(graph, 0).unwrap();
+            for end in (64..=frames).step_by(64) {
+                let peak = if end == 64 { hit } else { [0.0; 2] };
+                shared.publish(
+                    lease,
+                    end,
+                    Some(InsertPeaks {
+                        before: peak,
+                        after: peak,
+                    }),
+                );
+            }
+            let meter = poll(200).unwrap();
+            assert_eq!(meter.frames, frames);
+            assert_eq!((meter.before, meter.after), (expected, expected));
+        }
+    }
+
+    #[test]
     fn insert_meter_expired_lease_drops_unread_peaks() {
         let shared = InsertMeterShared::default();
         let graph = MeterGraph {

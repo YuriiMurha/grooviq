@@ -1,5 +1,6 @@
-//! Single audio writer, one serialized control reader. The reader claims the
-//! publication it copied, never individual channels. All payload fields are atomic.
+//! One processor writer at a time, one serialized control reader. The reader claims
+//! the publication it copied, never individual channels. All payload fields are atomic.
+//! Restart and drop can clear from the control thread after the processor handoff.
 use crate::BLOCK;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
@@ -94,15 +95,23 @@ mod tests {
     }
 
     #[test]
+    fn meter_interval_restarts_after_a_gap_in_the_same_lease() {
+        let slot = MeterInterval::default();
+        slot.publish(1, 64, 512, |fold| assert!(!fold));
+        slot.publish(1, 192, 512, |fold| assert!(!fold));
+    }
+
+    #[test]
     fn meter_interval_never_folds_past_a_lease_even_if_renewals_keep_racing() {
         let slot = MeterInterval::default();
         for i in 1..=375 {
             slot.publish(1, i * 64, 24_000, |fold| assert_eq!(fold, i != 1));
         }
         slot.publish(1, 24_064, 24_000, |fold| assert!(!fold));
-        slot.publish(2, 24_128, 24_000, |fold| assert!(!fold));
+        slot.publish(1, 24_128, 24_000, |fold| assert!(fold));
+        slot.publish(2, 24_192, 24_000, |fold| assert!(!fold));
         assert_eq!(slot.read(1, Some), None);
-        assert_eq!(slot.read(2, Some), Some(24_128));
+        assert_eq!(slot.read(2, Some), Some(24_192));
         slot.clear();
         assert_eq!(slot.read(2, Some), None);
     }

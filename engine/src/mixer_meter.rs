@@ -325,6 +325,49 @@ mod tests {
     }
 
     #[test]
+    fn mixer_meter_continuous_reads_keep_short_hits_across_many_renewals() {
+        let shared = MixerMeterShared::default();
+        let mut observer = MixerMeterObserver::default();
+        let poll = |clock| shared.poll(GRAPH, clock, 24_000, &[MixerTrackId(1)]);
+        assert!(poll(0).is_none());
+        // 65,536 frames, well past two lease lengths. Each hit is quieter than the
+        // last and followed by 31 silent blocks before the reader claims it.
+        let mut start = 0;
+        for hit in (1..=32).rev() {
+            let peak = [hit as f32 / 64.0, 0.0];
+            observer.observe(&shared, GRAPH, start, |_| Some(peak));
+            start += BLOCK as u64;
+            for _ in 1..32 {
+                observer.observe(&shared, GRAPH, start, |_| Some([0.0; 2]));
+                start += BLOCK as u64;
+            }
+            let meter = poll(start).unwrap();
+            assert_eq!(meter.frames, start);
+            assert_eq!(meter.tracks[0].peak, peak, "read at frame {start}");
+        }
+    }
+
+    #[test]
+    fn mixer_meter_bounds_unread_peaks_while_the_request_is_still_active() {
+        // The deadline at frame 356 covers all five blocks. The accumulation
+        // window only covers four, even though the same request remains active.
+        let hit = [0.8, 0.6];
+        for (frames, expected) in [(256, hit), (320, [0.0; 2])] {
+            let shared = MixerMeterShared::default();
+            let mut observer = MixerMeterObserver::default();
+            let poll = |clock| shared.poll(GRAPH, clock, 256, &[MixerTrackId(1)]);
+            assert!(poll(100).is_none());
+            observer.observe(&shared, GRAPH, 0, |_| Some(hit));
+            for start in (64..frames).step_by(64) {
+                observer.observe(&shared, GRAPH, start, |_| Some([0.0; 2]));
+            }
+            let meter = poll(200).unwrap();
+            assert_eq!(meter.frames, frames);
+            assert_eq!(meter.tracks[0].peak, expected);
+        }
+    }
+
+    #[test]
     fn mixer_meter_attempts_only_leased_taps_and_skips_stale_or_contended_requests() {
         let shared = MixerMeterShared::default();
         let mut meter = MixerMeterObserver::default();
@@ -392,8 +435,9 @@ mod tests {
                 }
             });
             first.wait();
-            check(shared.result.read(lease, GRAPH.revision).unwrap());
+            let initial = shared.result.read(lease, GRAPH.revision);
             first.wait();
+            check(initial.unwrap());
             for _ in 0..6000 {
                 if let Some(meter) = shared.result.read(lease, GRAPH.revision) {
                     check(meter);
