@@ -5,7 +5,7 @@ import { Knob } from "../controls/Knob";
 import { Segmented } from "../controls/Segmented";
 import { InsertEditorSection, InsertEditorShell } from "../insert-editor/InsertEditorShell";
 import { useInsertBank } from "../insert-editor/useInsertBank";
-import { INIT, PARAMS, timing, validBank, windowUnits } from "./halfTime";
+import { INIT, PARAMS, quarters, timing, validBank, windowUnits } from "./halfTime";
 import { Signal, TimingDiagram } from "./HalfTimeDisplay";
 import "./halfTime.css";
 
@@ -67,7 +67,7 @@ export function HalfTimeEditor({ editor, trackName, bpm, timeSignature, latestLi
             disabled={bank.locked} onChange={v => bank.set(0, v)} />
         </InsertEditorSection>
         <InsertEditorSection title={units.counts ? "Window · quarter notes" : "Window"}>
-          <Segmented id="window" name="Window length" min={0} value={model.window} options={units.labels} icons={units.counts}
+          <Segmented id="window" name="Window length" min={0} value={model.window} keys={quarters} options={units.labels} icons={units.counts}
             does="Restart capture every one, two, four or eight quarter notes."
             disabled={bank.locked} onChange={v => bank.set(1, v)} />
         </InsertEditorSection>

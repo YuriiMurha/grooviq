@@ -25,7 +25,7 @@ const editor: MixerPanelInsertEditor = {
   applyPreset: async () => true,
   close: () => {},
 };
-const context = { trackName: "Kick", bpm: 120, sampleRate: 48_000 };
+const context = { trackName: "Kick", bpm: 120, timeSignature: { beats: 4, unit: 4 }, sampleRate: 48_000 };
 const registration = {
   effectId: "lofi_colour",
   render: () => { throw new Error("Registry construction must not render an editor"); },

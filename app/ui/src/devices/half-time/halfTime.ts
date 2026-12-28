@@ -4,11 +4,11 @@ import type { LiveFrame } from "../../live/decode";
 
 export const EFFECT = "half_time";
 const bars = ["¼ bar", "½ bar", "1 bar", "2 bars"];
-const quarters = [1, 2, 4, 8];
+export const quarters = [1, 2, 4, 8];
 const notes = quarters.map(n => `${n} quarter note${n === 1 ? "" : "s"}`);
 
-export function windowUnits(signature?: TimeSignature) {
-  return signature?.beats === 4 && signature.unit === 4
+export function windowUnits(signature: TimeSignature) {
+  return signature.beats === 4 && signature.unit === 4
     ? { labels: bars, counts: undefined }
     : { labels: notes, counts: quarters };
 }
@@ -49,6 +49,11 @@ export function ticks(model: Timing, playback: boolean) {
 export function transport(frame: LiveFrame | null | undefined, now: number) {
   if (frame?.receivedAt === undefined || now - frame.receivedAt >= 250) return "unavailable";
   return frame.playing ? "playing" : "stopped";
+}
+
+// Only a snapshot labelled during a write can bridge the wait for the next meter lease.
+export function keepLastReading(held: boolean, resumedAt: number, now: number) {
+  return held && now - resumedAt < 250;
 }
 
 export type Point = { time: number; before: number; after: number };

@@ -5,7 +5,7 @@ import type { InsertEditorContext } from "../../mixer/insertEditorRegistry";
 import { openMixerInsertMeter } from "../../mixer/mixerInsertMeter";
 import { MIXER_METER_POLL_MS } from "../../mixer/mixerMeterDriver";
 import { isProjectReplacementPending, onProjectReplacing } from "../../project/replacement";
-import { sample, signalPlot, ticks, transport, type Point, type Timing } from "./halfTime";
+import { keepLastReading, sample, signalPlot, ticks, transport, type Point, type Timing } from "./halfTime";
 
 const duration = (s: number) => `${Number(s.toFixed(3))} s`;
 
@@ -49,7 +49,7 @@ function useSignal({ target, latestLive, seconds, pending }: SignalProps) {
     let meter: ReturnType<typeof openMixerInsertMeter> | null = null;
     let previous: MixerInsertMeterCapture | null = null;
     let lastPaint = -Infinity;
-    const resumeUntil = performance.now() + 250;
+    const resumedAt = performance.now();
     const history: Point[] = [];
     function clear() {
       history.length = 0;
@@ -84,7 +84,7 @@ function useSignal({ target, latestLive, seconds, pending }: SignalProps) {
       void meter.poll();
       if (!capture) {
         clear();
-        setReading(last => typeof last === "object" && last.held && now < resumeUntil ? last : "Levels unavailable");
+        setReading(last => typeof last === "object" && keepLastReading(last.held, resumedAt, now) ? last : "Levels unavailable");
         return;
       }
       if (previous === capture) return;
@@ -117,7 +117,14 @@ function db(peak: number) {
 
 export function Signal(props: SignalProps) {
   const reading = useSignal(props);
-  if (typeof reading === "string") return <div className="ht-plot ht-empty" role="status">{reading}</div>;
+  if (typeof reading === "string") {
+    return (
+      <div className="ht-plot ht-empty">
+        <span role="status" className={props.pending ? "visually-hidden" : undefined}>{reading}</span>
+        {props.pending && <span aria-hidden="true">Updating insert…</span>}
+      </div>
+    );
+  }
   const { plot, point, seconds, held } = reading;
   const last = plot[plot.length - 1];
   return (
