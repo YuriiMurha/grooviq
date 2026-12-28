@@ -4602,6 +4602,7 @@ fn duplicate_instrument_synth_copies_authored_state_and_route_but_no_notes_or_au
 
 #[test]
 fn duplicate_instrument_sampler_shares_media_and_restores_exact_pcm() {
+    use grooviq_project::mixer::{Assignment, MASTER, SourceKey};
     let (mut session, _, mut processor) = rig();
     let now = Instant::now();
     session.set_media_budget(grooviq_engine::media_budget::MediaBudget::with_limit(
@@ -4662,7 +4663,14 @@ fn duplicate_instrument_sampler_shares_media_and_restores_exact_pcm() {
     expected.name = "Kick copy".into();
     assert_eq!(session.project().channels[1], expected);
     assert_eq!(session.project().patterns, before.patterns);
-    assert_eq!(session.project().mixer, before.mixer);
+    let mut expected_mixer = before.mixer.clone();
+    let destination = before.mixer.destination(SourceKey::Channel(source));
+    assert_ne!(destination, MASTER);
+    expected_mixer.sources.push(Assignment {
+        source: SourceKey::Channel(id),
+        destination,
+    });
+    assert_eq!(session.project().mixer, expected_mixer);
     assert!(Arc::ptr_eq(&session.sample(id).unwrap(), &original));
     let (_, files, _) = session.autosave_snapshot(now).unwrap();
     assert!(Arc::ptr_eq(&files[&id].bytes, &file.bytes));
@@ -4670,10 +4678,12 @@ fn duplicate_instrument_sampler_shares_media_and_restores_exact_pcm() {
     assert_eq!(duplicate_pcm(&session), pcm);
     processor.process(&mut [0.0; 128], 2);
     duplicate_history(&mut session, true);
+    assert_eq!(session.project().mixer, before.mixer);
     assert!(session.sample(id).is_none());
     assert!(Arc::ptr_eq(&session.sample(source).unwrap(), &original));
     processor.process(&mut [0.0; 128], 2);
     duplicate_history(&mut session, false);
+    assert_eq!(session.project().mixer, expected_mixer);
     assert!(Arc::ptr_eq(&session.sample(id).unwrap(), &original));
     assert_eq!(session.project().channels[1], expected);
     assert_eq!(duplicate_pcm(&session), pcm);
@@ -4705,6 +4715,7 @@ fn duplicate_instrument_sampler_shares_media_and_restores_exact_pcm() {
     ));
     let (mut reopened, _, _) = rig();
     reopened.open(&path, loaded, decoded).unwrap();
+    assert_eq!(reopened.project().mixer, expected_mixer);
     assert_eq!(duplicate_pcm(&reopened), pcm);
 }
 
