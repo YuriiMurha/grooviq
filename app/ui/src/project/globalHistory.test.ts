@@ -94,3 +94,74 @@ it("active drag beginning during the native stamp read aborts before mutation", 
     stamp: async () => { drag = true; return { generation: 7, revision: 11 }; } });
   expect(result).toEqual({ status: "blocked" }); expect(invoke).not.toHaveBeenCalled();
 });
+
+const settling = (token: string) => ({
+  generation: 7, revision: 11, status: "refused" as const, reload: true as const,
+  message: "Recording", reason: "recordingSettling" as const, token,
+});
+
+it("waits inside the ordered command and retries only the original history entry", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter, refresh } = harness();
+    const ordered = vi.fn(adapter.ordered);
+    const invoke = vi.fn(async () => settling("take-A"));
+    const invokeHead = vi.fn().mockResolvedValueOnce(settling("take-A")).mockResolvedValue({
+      generation: 7, revision: 13, status: "applied", effect: { kind: "arrangement" },
+    });
+    const result = dispatchGlobalHistory(origin, false, { ...adapter, ordered, invoke, invokeHead });
+    await vi.advanceTimersByTimeAsync(15);
+    expect(invokeHead).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(17);
+    expect(await result).toMatchObject({ status: "applied", requested: { generation: 7, revision: 11 } });
+    expect(invokeHead.mock.calls).toEqual([[7, true, "take-A"], [7, true, "take-A"]]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(ordered).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a labelled redo cannot switch tokens while recording settles", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter, invoke } = harness();
+    const invokeHead = vi.fn().mockResolvedValueOnce(settling("original")).mockResolvedValue(settling("different"));
+    const result = dispatchGlobalHistory(origin, true, { ...adapter, invokeHead }, "original");
+    await vi.advanceTimersByTimeAsync(48);
+    expect(await result).toMatchObject({ status: "refused" });
+    expect(invokeHead.mock.calls).toEqual([[7, false, "original"], [7, false, "original"]]);
+    expect(invoke).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["replacement", "drag"] as const)("a %s while recording settles cancels the retry", async (cause) => {
+  vi.useFakeTimers();
+  try {
+    const { adapter } = harness();
+    let interrupted = false;
+    const invokeHead = vi.fn(async () => settling("original"));
+    const result = dispatchGlobalHistory(origin, false, {
+      ...adapter, invokeHead, blocked: () => cause === "drag" && interrupted,
+      isCurrent: () => cause !== "replacement" || !interrupted,
+    }, "original");
+    await vi.advanceTimersByTimeAsync(8);
+    interrupted = true;
+    await vi.advanceTimersByTimeAsync(16);
+    expect(await result).toEqual({ status: cause === "drag" ? "blocked" : "stale" });
+    expect(invokeHead).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("returns the refusal after two seconds without dispatching a different action", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter } = harness();
+    const invokeHead = vi.fn(async () => settling("original"));
+    const result = dispatchGlobalHistory(origin, false, { ...adapter, invokeHead }, "original");
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(await result).toMatchObject({ status: "refused" });
+    expect(invokeHead.mock.calls.length).toBeGreaterThan(1);
+    expect(invokeHead.mock.calls.length).toBeLessThanOrEqual(126);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
