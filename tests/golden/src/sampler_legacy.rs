@@ -55,8 +55,9 @@ pub fn scene() -> Scene {
         state: Some(state),
         seconds: 0.25,
         events: vec![
-            // Keep the reverse reads fractional even at the natural rate.
+            // Three cents sweeps the cubic interpolation phases across each loop.
             param("pitch_track", 0.0),
+            param("fine", 3.0),
             param("start", 0.1234),
             param("end", 0.8765),
             param("reverse", 1.0),
