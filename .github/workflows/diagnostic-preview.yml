@@ -1,0 +1,47 @@
+name: Live preview proof
+on:
+  push:
+    branches: [diagnostic/1343-sound-preview]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2-dev
+          rustup toolchain install
+      - run: cargo clippy --locked -p grooviq-engine --tests -- -D warnings
+      - if: always()
+        run: cargo test --locked -p grooviq-engine --lib output::backend:: -- --test-threads=1
+      - if: always()
+        run: cargo test --locked -p grooviq-engine --test no_alloc preview_start
+      - if: always()
+        name: RealtimeSanitizer
+        run: RTSAN_ENABLE=1 RTSAN_OPTIONS= cargo test --locked -p grooviq-engine --test no_alloc preview_start
+      - if: always()
+        name: Loom
+        run: RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo test --locked -p grooviq-engine --lib -- output::backend::loom --test-threads=1
+      - name: Require Loom to catch early publication
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("engine/src/output/preview.rs")
+          s = p.read_text()
+          signal = "        self.work.store(true, Release);"
+          assert s.count(signal) == 1
+          s = s.replace(signal, "").replace("        queue_boundary();\n        if control.send.push", signal + "\n        queue_boundary();\n        if control.send.push")
+          assert s.count(signal) == 1
+          p.write_text(s)
+          PY
+          if RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target/loom cargo test --locked -p grooviq-engine --lib output::backend::loom::publication_racing > mutation.txt 2>&1; then exit 1; fi
+          grep -F '1 failed' mutation.txt

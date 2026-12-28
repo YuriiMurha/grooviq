@@ -12,6 +12,14 @@
 //! `set_guard` leave word for the next look, and events are delivered after the lock is
 //! released.
 
+#[path = "preview.rs"]
+mod preview;
+
+#[cfg(all(test, loom))]
+use ::loom::sync::atomic::AtomicBool as ClaimFlag;
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::AtomicBool as ClaimFlag;
+
 use super::{OutputChoice, OutputEvent, OutputInfo, OutputMonitor, lock};
 use crate::controller::ReconfigureError;
 use crate::{AudioProcessor, BLOCK, Command, ControlError, Controller, EngineConfig, LiveShared};
@@ -61,8 +69,9 @@ pub trait OutputBackend: Send {
 /// What an open stream's callback pulls audio from: the processor (absent while no stream
 /// plays), and where the stream reports its latency and its failures.
 pub struct AudioSlot {
-    processor: UnsafeCell<Option<AudioProcessor>>,
-    busy: AtomicBool,
+    audio: UnsafeCell<SlotAudio>,
+    busy: ClaimFlag,
+    preview: preview::Preview,
     live: Arc<LiveShared>,
     /// The open stream reported a failure that the next look must handle.
     failed: AtomicBool,
@@ -70,28 +79,51 @@ pub struct AudioSlot {
     poller: OnceLock<Thread>,
 }
 
-// SAFETY: every shared access to processor is through a unique SlotClaim, obtained by
-// Acquire CAS and released by a Release store. AudioProcessor is Send (checked below),
-// so ownership may cross threads; it need not be Sync. References cannot outlive the
-// claim's mutable borrow. Claim Drop also releases during unwinding and never touches
-// the processor. The callback only borrows it: put/take and replacement destruction
-// belong to control callers. Shutdown closes/joins the backend before take; surviving
-// callback Arcs then hold an empty slot. Final cell destruction requires exclusive
-// ownership, so cannot overlap a claim even during unwinding.
+struct SlotAudio {
+    processor: Option<AudioProcessor>,
+    preview: preview::Render,
+}
+
+// SAFETY: the processor, voice and callback queue endpoints share ONE unique
+// SlotClaim. Acquire CAS and Release on Drop serialize both processing and
+// control handoff, even during unwinding. SlotAudio is Send, and references
+// cannot outlive the mutable claim. Producers only touch the other queue ends
+// under a control mutex and never borrow the cell. Stop advances an atomic
+// epoch. The callback moves retired owners back without freeing them. Control
+// disables publication inside the claim before clearing the slot. Preview
+// itself is Send + Sync (atomics and a mutex around control queue endpoints),
+// checked independently below. Shutdown closes/joins
+// the backend before take, so surviving callback Arcs see an empty slot.
+// Final destruction requires exclusive ownership and cannot overlap a claim.
 unsafe impl Sync for AudioSlot {}
 
 const _: fn() = || {
     fn send<T: Send>() {}
-    send::<AudioProcessor>();
+    send::<SlotAudio>();
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<preview::Preview>();
 };
 
 struct SlotClaim<'a>(&'a AudioSlot);
 
 impl SlotClaim<'_> {
-    fn processor(&mut self) -> &mut Option<AudioProcessor> {
+    fn audio(&mut self) -> &mut SlotAudio {
         // SAFETY: only the successful claimant can reach this cell; the mutable borrow
         // prevents two references from this claim, and cannot outlive its release.
-        unsafe { &mut *self.0.processor.get() }
+        unsafe { &mut *self.0.audio.get() }
+    }
+
+    fn processor(&mut self) -> &mut Option<AudioProcessor> {
+        &mut self.audio().processor
+    }
+
+    fn reset_preview(&mut self, rate: u32) {
+        let preview = &self.0.preview;
+        preview.set_rate(0);
+        self.audio().preview.clear(preview);
+        if rate != 0 {
+            preview.set_rate(rate);
+        }
     }
 }
 
@@ -103,9 +135,14 @@ impl Drop for SlotClaim<'_> {
 
 impl AudioSlot {
     pub(super) fn new(live: Arc<LiveShared>) -> Self {
+        let (preview, render) = preview::channel();
         Self {
-            processor: UnsafeCell::new(None),
-            busy: AtomicBool::new(false),
+            audio: UnsafeCell::new(SlotAudio {
+                processor: None,
+                preview: render,
+            }),
+            preview,
+            busy: ClaimFlag::new(false),
             live,
             failed: AtomicBool::new(false),
             poller: OnceLock::new(),
@@ -118,9 +155,16 @@ impl AudioSlot {
             out.fill(0.0);
             return;
         };
-        match claim.processor().as_mut() {
-            Some(processor) => processor.process(out, channels),
-            None => out.fill(0.0),
+        let audio = claim.audio();
+        let Some(processor) = audio.processor.as_mut() else {
+            out.fill(0.0);
+            return;
+        };
+        processor.process(out, channels);
+        if self.preview.has_work() {
+            audio
+                .preview
+                .mix(&self.preview, out, channels, processor.faulted());
         }
     }
 
@@ -137,6 +181,9 @@ impl AudioSlot {
             if let Some(claim) = self.try_claim() {
                 return claim;
             }
+            #[cfg(all(test, loom))]
+            ::loom::thread::yield_now();
+            #[cfg(not(all(test, loom)))]
             thread::yield_now();
         }
     }
@@ -152,6 +199,7 @@ impl AudioSlot {
     /// an xrun: that is a glitch, not a failure.
     pub fn stream_failed(&self) {
         self.failed.store(true, Ordering::Release);
+        self.preview.stop();
         self.wake();
     }
 
@@ -161,14 +209,24 @@ impl AudioSlot {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn put(&self, processor: AudioProcessor) {
-        let old = self.claim_control().processor().replace(processor);
+        self.install(processor, 48_000);
+    }
+
+    fn install(&self, processor: AudioProcessor, rate: u32) {
+        let mut claim = self.claim_control();
+        let old = claim.processor().replace(processor);
+        claim.reset_preview(rate);
+        drop(claim);
         // Replacement destruction belongs to this control caller, outside the claim.
         drop(old);
     }
 
     fn take(&self) -> Option<AudioProcessor> {
-        self.claim_control().processor().take()
+        let mut claim = self.claim_control();
+        claim.reset_preview(0);
+        claim.processor().take()
     }
 }
 
@@ -376,10 +434,39 @@ impl AudioOutput {
         lock(&self.shared.seen).current.clone()
     }
 
+    /// Reserve a live audition before starting decode. Replacing a request
+    /// silences its predecessor. No device means no ticket.
+    pub fn begin_preview(&self) -> Option<u64> {
+        let slot = &self.shared.slot;
+        let id = slot.preview.begin()?;
+        (!slot.failed.load(Ordering::Acquire)).then_some(id)
+    }
+
+    /// Submit decoded audio on a control worker. Ok(false) means the bounded
+    /// queue is busy. Retry only the latest request, off the audio thread.
+    pub fn play_preview(
+        &self,
+        id: u64,
+        sample: &Arc<crate::SampleBuf>,
+    ) -> Result<bool, &'static str> {
+        self.shared.slot.preview.play(id, sample)
+    }
+
+    /// True while the ticket is loading, queued or playing.
+    pub fn preview_current(&self, id: u64) -> bool {
+        self.shared.slot.preview.current(id)
+    }
+
+    /// Silence only the browser, even with both queues full.
+    pub fn stop_preview(&self) {
+        self.shared.slot.preview.stop();
+    }
+
     /// Asks for `choice`: the poll thread switches at once, and the events follow. A move this
     /// causes to the chosen device is the user's own, so the guard lets it play on. A device
     /// that failed to open is tried again at once. Never waits.
     pub fn select(&self, choice: OutputChoice) {
+        self.stop_preview();
         *lock(&self.shared.requested) = Some(choice);
         self.shared.slot.wake();
     }
@@ -392,6 +479,7 @@ impl AudioOutput {
 
 impl Drop for AudioOutput {
     fn drop(&mut self) {
+        self.stop_preview();
         self.shared.quit.store(true, Ordering::Release);
         if let Some(poller) = self.poller.take() {
             // Out of its 500 ms wait at once.
@@ -406,6 +494,7 @@ impl Drop for AudioOutput {
 impl Shared {
     /// One look, then the delivery of its events (and of any other look's still waiting).
     fn look(&self) {
+        self.slot.preview.collect();
         {
             let mut state = lock(&self.state);
             // A panicking backend (cpal's enumeration can panic while devices come and go) must
@@ -615,6 +704,7 @@ impl State {
             let mut claim = slot.claim_control();
             if let Some(processor) = claim.processor().as_mut() {
                 silence(&mut lock(&self.controller), processor, false);
+                claim.reset_preview(info.sample_rate);
                 events.push(OutputEvent::GuardStopped { to: info.clone() });
             }
         }
@@ -964,7 +1054,7 @@ impl State {
             #[cfg(target_os = "macos")]
             controller.set_output_workgroup(|| self.backend.output_workgroup(target));
         }
-        slot.put(processor);
+        slot.install(processor, rate);
         Ok(OutputInfo {
             sample_rate: rate,
             ..target.clone()
@@ -976,6 +1066,7 @@ impl State {
     /// until the fade is over, so not even the fade reaches the next device. That render calls
     /// `process` off the audio thread, so `in_audio_callback` is true during it as well.
     fn stop_sound(&mut self, slot: &AudioSlot) {
+        slot.claim_control().reset_preview(0);
         let stopped = lock(&self.controller).send(Command::AllSoundOff).is_ok();
         self.close(slot);
         if let Some(processor) = self.processor.as_mut() {
@@ -1042,6 +1133,142 @@ mod tests {
         let slot = Arc::new(AudioSlot::new(c.live_shared()));
         slot.put(p);
         (c, slot)
+    }
+
+    #[test]
+    fn preview_leaves_recording_transport_and_project_pcm_alone() {
+        for playing in [false, true] {
+            let (mut reference, reference_slot) = populated_slot();
+            let (mut control, slot) = populated_slot();
+            for c in [&mut reference, &mut control] {
+                c.send(Command::SetRecording { on: true }).unwrap();
+                if playing {
+                    c.send(Command::Play).unwrap();
+                }
+            }
+            let sample = Arc::new(crate::SampleBuf {
+                rate: 48_000.,
+                l: vec![0.4; 4096],
+                r: vec![0.4; 4096],
+            });
+            let id = slot.preview.begin().unwrap();
+            assert_eq!(slot.preview.play(id, &sample), Ok(true));
+            let mut heard = [0.; 257];
+            let mut clean = [0.; 257];
+            for i in 0..8 {
+                if i == 4 {
+                    slot.preview.stop();
+                }
+                reference_slot.process(&mut clean, 2);
+                slot.process(&mut heard, 2);
+                assert_eq!(control.live(), reference.live());
+                assert_eq!(control.live().playing, playing);
+                assert_eq!(control.recording_armed(), reference.recording_armed());
+                assert_eq!(control.take_recorded(&mut vec![]), 0);
+                assert_eq!(heard[256], 0.);
+                if i < 4 {
+                    assert_ne!(heard, clean);
+                } else if i == 4 {
+                    assert_eq!(heard[96..], clean[96..]);
+                } else {
+                    assert_eq!(heard, clean);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preview_cannot_enter_the_exported_pattern() {
+        use crate::{
+            ChannelId, ChannelMix, ChannelSetup, EngineState, ExportOptions, PatternData,
+            STEP_TICKS, SampleBuf, SeqNote, engine_with, export_wav,
+        };
+
+        let audio = |value| {
+            Arc::new(SampleBuf {
+                rate: 48_000.,
+                l: vec![value; 1024],
+                r: vec![value; 1024],
+            })
+        };
+        let (control, processor) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.,
+            },
+            EngineState {
+                channels: vec![ChannelSetup::sampler(
+                    ChannelId(1),
+                    Some(audio(0.25)),
+                    Vec::new(),
+                    ChannelMix::default(),
+                )],
+                pattern: PatternData {
+                    length: STEP_TICKS,
+                    notes: vec![SeqNote {
+                        channel: ChannelId(1),
+                        tick: 0,
+                        length: STEP_TICKS,
+                        key: 60,
+                        velocity: 1.,
+                        slide: false,
+                    }],
+                },
+                ..EngineState::default()
+            },
+        );
+        let slot = AudioSlot::new(control.live_shared());
+        slot.put(processor);
+        let temp = tempfile::tempdir().unwrap();
+        let exported = |name: &str| {
+            let path = temp.path().join(name);
+            let report = export_wav(
+                control.state().clone(),
+                &ExportOptions::default(),
+                &path,
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(report.peak > 0.);
+            std::fs::read(path).unwrap()
+        };
+        let before = exported("before.wav");
+        let id = slot.preview.begin().unwrap();
+        assert_eq!(slot.preview.play(id, &audio(-1.)), Ok(true));
+        let mut out = [0.; 128];
+        slot.process(&mut out, 2);
+        assert!(out[126] < 0.);
+        assert!(!control.live().playing);
+        assert_eq!(exported("during.wav"), before);
+        assert!(slot.preview.current(id));
+    }
+
+    #[test]
+    fn preview_failure_reopen_and_detach_invalidate_every_old_owner() {
+        let (_c, slot) = populated_slot();
+        let sample = Arc::new(crate::SampleBuf {
+            rate: 48_000.,
+            l: vec![1.; 1024],
+            r: vec![1.; 1024],
+        });
+        let id = slot.preview.begin().unwrap();
+        assert_eq!(slot.preview.play(id, &sample), Ok(true));
+        let claim = slot.claim_control();
+        let mut out = [1.; 128];
+        slot.process(&mut out, 2);
+        assert_eq!(out, [0.; 128]);
+        drop(claim);
+        slot.process(&mut out, 2);
+        assert!(slot.preview.current(id));
+        slot.stream_failed();
+        assert!(!slot.preview.current(id));
+        let pending = slot.preview.begin().unwrap();
+        let processor = slot.take().unwrap();
+        assert_eq!(Arc::strong_count(&sample), 1);
+        assert!(slot.preview.begin().is_none());
+        slot.put(processor);
+        assert!(slot.preview.play(pending, &sample).is_err());
+        assert!(!slot.preview.has_work());
     }
 
     #[test]
@@ -2228,6 +2455,13 @@ mod tests {
             f.shared.guard.store(guard, Ordering::Release);
             assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
             f.assert_refused_and_restored(&f.select(&f.new));
+            let sample = Arc::new(crate::SampleBuf {
+                rate: 48_000.,
+                l: vec![0.5; 1024],
+                r: vec![0.5; 1024],
+            });
+            let id = f.shared.slot.preview.begin().unwrap();
+            assert_eq!(f.shared.slot.preview.play(id, &sample), Ok(true));
             let mut pcm = [0.0; BLOCK * 2];
             f.shared.slot.process(&mut pcm, 2);
             assert!(pcm.iter().any(|&sample| sample != 0.0));
@@ -2253,6 +2487,8 @@ mod tests {
                 assert!(events.is_empty());
             }
             assert_eq!(lock(&f.shared.seen).current.as_ref(), Some(&speakers));
+            assert_eq!(f.shared.slot.preview.current(id), !guard);
+            assert_eq!(Arc::strong_count(&sample), if guard { 1 } else { 2 });
 
             f.shared.slot.process(&mut pcm, 2);
             assert_eq!(
@@ -2260,6 +2496,13 @@ mod tests {
                 !guard,
                 "guard enabled: {guard}"
             );
+            if guard {
+                // A deliberate request after the guard is allowed on the active device.
+                let next = f.shared.slot.preview.begin().unwrap();
+                assert_eq!(f.shared.slot.preview.play(next, &sample), Ok(true));
+                f.shared.slot.process(&mut pcm, 2);
+                assert!(pcm.iter().any(|&v| v != 0.0));
+            }
             assert!(f.retry_due().is_empty());
             f.assert_calls(&["old", "new", "old"], 3);
             assert_eq!(lock(&f.controller).sample_rate(), 48_000.0);
@@ -2702,5 +2945,147 @@ mod tests {
         );
         assert_eq!(events.get(1025), Some(&RecordEvent::Mark { id: 77 }));
         assert!(!lock(&c).live().playing);
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom {
+    use super::*;
+    use ::loom::{cell::UnsafeCell, sync::Arc as ModelArc, thread as model_thread};
+
+    // AudioSlot contains the processor inline. Build it on a model thread
+    // with an ordinary Rust thread's stack instead of the tiny root coroutine.
+    fn model(check: fn()) {
+        ::loom::model(move || {
+            model_thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(check)
+                .unwrap()
+                .join()
+                .unwrap();
+        });
+    }
+
+    // Use the real claim and preview epoch. A checked witness stands in for
+    // both mutable fields protected by the claim, including across handoffs.
+    struct Route {
+        slot: AudioSlot,
+        device: UnsafeCell<u32>,
+    }
+
+    impl Route {
+        fn callback(&self, id: u64) {
+            let Some(mut claim) = self.slot.try_claim() else {
+                return;
+            };
+            self.device.with_mut(|device| {
+                // SAFETY: this access is guarded by the production claim.
+                let current = unsafe { *device };
+                let mut out = [0.; 2];
+                if self.slot.preview.has_work() {
+                    claim
+                        .audio()
+                        .preview
+                        .mix(&self.slot.preview, &mut out, 2, false);
+                }
+                if current != 1 {
+                    assert!(!self.slot.preview.current(id));
+                    assert_eq!(out, [0.; 2]);
+                }
+            });
+        }
+
+        fn change(&self, device: u32) {
+            let mut claim = self.slot.claim_control();
+            self.device.with_mut(|cell| {
+                // SAFETY: this access is guarded by the production claim.
+                unsafe {
+                    *cell = device;
+                }
+                claim.reset_preview(if device == 0 { 0 } else { 48_000 });
+            });
+        }
+    }
+
+    #[test]
+    fn preview_claim_excludes_output_change_and_shutdown() {
+        model(|| {
+            let route = ModelArc::new(Route {
+                slot: AudioSlot::new(Arc::new(LiveShared::default())),
+                device: UnsafeCell::new(1),
+            });
+            route.slot.preview.set_rate(48_000);
+            let id = route.slot.preview.begin().unwrap();
+            let sample = Arc::new(crate::SampleBuf {
+                rate: 48_000.,
+                l: vec![1.; 4],
+                r: vec![1.; 4],
+            });
+            assert_eq!(route.slot.preview.play(id, &sample), Ok(true));
+            let other = ModelArc::clone(&route);
+            let callback = model_thread::spawn(move || other.callback(id));
+            route.change(2);
+            assert!(route.slot.preview.play(id, &sample).is_err());
+            route.change(0);
+            assert!(route.slot.preview.begin().is_none());
+            callback.join().unwrap();
+            assert_eq!(Arc::strong_count(&sample), 1);
+        });
+    }
+
+    #[test]
+    fn publication_racing_the_idle_check_cannot_strand_a_request() {
+        model(|| {
+            let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
+            slot.preview.set_rate(48_000);
+            let id = slot.preview.begin().unwrap();
+            let other = ModelArc::clone(&slot);
+            let publish = model_thread::spawn(move || {
+                let sample = Arc::new(crate::SampleBuf {
+                    rate: 48_000.,
+                    l: vec![1.; 128],
+                    r: vec![1.; 128],
+                });
+                assert_eq!(other.preview.play(id, &sample), Ok(true));
+            });
+            let mut claim = slot.try_claim().unwrap();
+            let mut out = [0.; 2];
+            if slot.preview.has_work() {
+                claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            }
+            publish.join().unwrap();
+            assert!(slot.preview.current(id));
+            assert!(slot.preview.has_work());
+            claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            assert!(out[0] > 0.);
+        });
+    }
+
+    #[test]
+    fn stop_racing_a_callback_cannot_restart_a_voice() {
+        model(|| {
+            let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
+            slot.preview.set_rate(48_000);
+            let id = slot.preview.begin().unwrap();
+            let sample = Arc::new(crate::SampleBuf {
+                rate: 48_000.,
+                l: vec![1.; 4],
+                r: vec![1.; 4],
+            });
+            assert_eq!(slot.preview.play(id, &sample), Ok(true));
+            let other = ModelArc::clone(&slot);
+            let stop = model_thread::spawn(move || other.preview.stop());
+            let mut claim = slot.try_claim().unwrap();
+            claim
+                .audio()
+                .preview
+                .mix(&slot.preview, &mut [0.; 2], 2, false);
+            stop.join().unwrap();
+            let mut out = [0.; 2];
+            claim.audio().preview.mix(&slot.preview, &mut out, 2, false);
+            assert_eq!(out, [0.; 2]);
+            assert!(!slot.preview.current(id));
+            assert!(!slot.preview.has_work());
+        });
     }
 }
