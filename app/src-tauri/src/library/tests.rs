@@ -1,0 +1,509 @@
+use super::*;
+use grooviq_sound_index::Source;
+use std::fs;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Duration;
+
+fn start(private: &Path) -> Library {
+    Library::start_private(Some(private))
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    storage: PathBuf,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("pack");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("kick.wav"), b"kick").unwrap();
+        Self {
+            _temp: temp,
+            storage: base.join("private"),
+            root,
+        }
+    }
+
+    fn populated(&self) -> Library {
+        let library = start(&self.storage);
+        library.picked(Some(vec![self.root.clone()])).unwrap();
+        idle(&library);
+        library
+    }
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !done() {
+        assert!(Instant::now() < deadline, "folder worker failed to settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn idle(library: &Library) {
+    until(|| {
+        let state = lock(&library.0.state);
+        !state.restoring
+            && state.queue.is_empty()
+            && Arc::strong_count(&library.0) == 1
+            && state
+                .folders
+                .entries()
+                .all(|(_, root)| state.workers.activity(root, Instant::now()) == Activity::Idle)
+    });
+}
+
+// Pause a real worker between cache publication and scan, or during a
+// serialized save, so the test chooses the ordering without racing the disk.
+fn pause(
+    event: Event,
+) -> (
+    impl Fn(u32, Event) + Send + Sync,
+    Receiver<()>,
+    SyncSender<()>,
+) {
+    let (arrive, waiting) = mpsc::sync_channel(1);
+    let (resume, continued) = mpsc::sync_channel(1);
+    let gate = Mutex::new(Some(continued));
+    let hook = move |id, at| {
+        if id == 1
+            && at == event
+            && let Some(gate) = lock(&gate).take()
+        {
+            arrive.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+    };
+    (hook, waiting, resume)
+}
+
+#[test]
+fn cancel_picker_and_failed_settings_write_do_not_change_live_selection() {
+    let f = Fixture::new();
+    let library = start(&f.storage);
+    library.picked(None).unwrap();
+    assert!(library.folders().is_empty());
+    assert_eq!(
+        library.picked(Some(vec![f.storage.clone()])),
+        Err(Error::InvalidFolder)
+    );
+    assert_eq!(
+        library.picked(Some(vec![f.root.parent().unwrap().into()])),
+        Err(Error::InvalidFolder)
+    );
+    assert_eq!(
+        library.picked(Some(vec![f.root.join("kick.wav")])),
+        Err(Error::InvalidFolder)
+    );
+    fs::create_dir(f.storage.join(storage::NAME)).unwrap();
+    assert_eq!(
+        library.picked(Some(vec![f.root.clone()])),
+        Err(Error::Storage)
+    );
+    assert!(library.folders().is_empty());
+}
+
+#[test]
+fn cached_list_is_available_during_refresh_and_old_cursors_are_refused() {
+    let f = Fixture::new();
+    drop(f.populated());
+    fs::write(f.root.join("bass.wav"), []).unwrap();
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    let folder = &library.folders()[0];
+    assert_eq!(folder.status, Status::Scanning);
+    let page = library
+        .search(folder.id, folder.revision, "", None, 0)
+        .unwrap();
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].name, "kick.wav");
+    resume.send(()).unwrap();
+    idle(&library);
+    let fresh = &library.folders()[0];
+    assert_eq!(fresh.status, Status::Ready);
+    assert_eq!(fresh.indexed.sounds, 2);
+    assert!(matches!(
+        library.search(folder.id, page.revision, "", None, 0),
+        Err(Error::StalePage)
+    ));
+}
+
+#[test]
+fn missing_drive_keeps_its_cache_until_removed() {
+    let f = Fixture::new();
+    drop(f.populated());
+    let away = f.root.with_file_name("away");
+    fs::rename(&f.root, &away).unwrap();
+    let library = start(&f.storage);
+    idle(&library);
+    let folder = &library.folders()[0];
+    assert_eq!(folder.status, Status::Missing);
+    assert_eq!(folder.indexed.sounds, 1);
+    library.remove(folder.id).unwrap();
+    assert!(library.folders().is_empty());
+    assert_eq!(fs::read_dir(f.storage.join("indexes")).unwrap().count(), 0);
+    assert_eq!(fs::read(away.join("kick.wav")).unwrap(), b"kick");
+    drop(library);
+    assert!(start(&f.storage).folders().is_empty());
+}
+
+#[test]
+fn remove_during_a_blocked_refresh_does_not_wait_or_publish_into_a_new_selection() {
+    let f = Fixture::new();
+    drop(f.populated());
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    let second = f.root.with_file_name("second");
+    fs::create_dir(&second).unwrap();
+    library.picked(Some(vec![second])).unwrap();
+    until(|| library.folders()[1].status == Status::Ready);
+    library.remove(1).unwrap();
+    assert!(matches!(
+        library.search(1, 1, "", None, 0),
+        Err(Error::UnknownFolder)
+    ));
+    fs::write(f.root.join("new.wav"), []).unwrap();
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    assert_eq!(library.folders()[1].status, Status::Queued);
+    resume.send(()).unwrap();
+    idle(&library);
+    let fresh = &library.folders()[1];
+    assert_eq!(fresh.id, 3);
+    assert_eq!(fresh.revision, 1);
+    assert_eq!(fresh.indexed.sounds, 2);
+}
+
+#[test]
+fn cancel_preserves_the_published_cache_and_a_later_refresh_succeeds() {
+    let f = Fixture::new();
+    drop(f.populated());
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    fs::write(f.root.join("new.wav"), []).unwrap();
+    assert!(library.cancel(1).unwrap());
+    assert!(!library.cancel(1).unwrap());
+    assert_eq!(library.folders()[0].status, Status::Cancelled);
+    assert_eq!(library.folders()[0].indexed.sounds, 1);
+    library.refresh(1).unwrap();
+    resume.send(()).unwrap();
+    idle(&library);
+    assert_eq!(library.folders()[0].revision, 2);
+    assert_eq!(library.folders()[0].indexed.sounds, 2);
+}
+
+#[test]
+fn saves_finish_in_acceptance_order_and_an_older_save_cannot_restore_a_removed_cache() {
+    for remove in [false, true] {
+        let f = Fixture::new();
+        let (hook, waiting, resume) = pause(Event::Saving);
+        let library = Library::init(Some(&f.storage), Box::new(hook));
+        library.picked(Some(vec![f.root.clone()])).unwrap();
+        waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+        fs::write(f.root.join("new.wav"), []).unwrap();
+        library.refresh(1).unwrap();
+        assert_eq!(library.folders()[0].status, Status::Queued);
+        if remove {
+            std::thread::scope(|scope| {
+                let removing = scope.spawn(|| library.remove(1));
+                until(|| library.folders().is_empty());
+                resume.send(()).unwrap();
+                removing.join().unwrap().unwrap();
+            });
+            assert_eq!(fs::read_dir(f.storage.join("indexes")).unwrap().count(), 0);
+        } else {
+            resume.send(()).unwrap();
+            idle(&library);
+            assert_eq!(library.folders()[0].revision, 2);
+            let (cached, source) = Index::new(&f.root)
+                .unwrap()
+                .load_or_scan(&f.storage.join("indexes"), &Cancel::default(), |_| {})
+                .unwrap();
+            assert_eq!(source, Source::Cache);
+            assert_eq!(cached.accept().unwrap().progress().sounds, 2);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn canonical_paths_deduplicate_picker_aliases_and_restore_native_names() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let alias = f.root.with_file_name("alias");
+    symlink(&f.root, &alias).unwrap();
+    let library = start(&f.storage);
+    library.picked(Some(vec![alias, f.root.clone()])).unwrap();
+    idle(&library);
+    assert_eq!(library.folders().len(), 1);
+    assert_eq!(library.folders()[0].name, "pack");
+    assert_eq!(
+        library
+            .0
+            .storage
+            .as_ref()
+            .unwrap()
+            .load()
+            .unwrap()
+            .root(1)
+            .unwrap(),
+        f.root
+    );
+}
+
+#[test]
+fn more_folders_than_workers_are_drained_and_searchable() {
+    let f = Fixture::new();
+    let roots: Vec<_> = (0..8)
+        .map(|id| {
+            let root = f.root.with_file_name(format!("pack-{id}"));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("kick.wav"), []).unwrap();
+            root
+        })
+        .collect();
+    let library = start(&f.storage);
+    library.picked(Some(roots)).unwrap();
+    idle(&library);
+    let folders = library.folders();
+    assert_eq!(folders.len(), 8);
+    for folder in folders {
+        assert_eq!(folder.status, Status::Ready);
+        let page = library
+            .search(folder.id, folder.revision, "kick", Some(Category::Drums), 0)
+            .unwrap();
+        assert_eq!(page.hits.len(), 1);
+        assert!(page.next.is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_private_directory_cannot_create_files_inside_a_pack() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink(&f.root, &f.storage).unwrap();
+    assert_eq!(start(&f.storage).notice(), Some(Error::Storage));
+    assert!(!f.root.join("indexes").exists());
+}
+
+#[test]
+fn unavailable_private_directory_starts_empty_and_refuses_changes() {
+    let f = Fixture::new();
+    fs::write(&f.storage, []).unwrap();
+    let library = start(&f.storage);
+    assert_eq!(library.notice(), Some(Error::Storage));
+    assert!(library.folders().is_empty());
+    assert_eq!(
+        library.picked(Some(vec![f.root.clone()])),
+        Err(Error::Storage)
+    );
+    assert_eq!(library.remove(1), Err(Error::Storage));
+}
+
+#[test]
+fn damaged_settings_and_caches_survive_until_a_real_choice() {
+    let f = Fixture::new();
+    drop(f.populated());
+    let path = f.storage.join(storage::NAME);
+    fs::write(&path, b"{bad").unwrap();
+    let library = start(&f.storage);
+    assert!(library.folders().is_empty());
+    assert_eq!(library.notice(), Some(Error::DamagedSettings));
+    assert_eq!(fs::read_dir(f.storage.join("indexes")).unwrap().count(), 1);
+    library.picked(None).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{bad");
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    idle(&library);
+    assert_eq!(library.notice(), None);
+    assert_eq!(
+        fs::read(f.storage.join("folders-v1.damaged.json")).unwrap(),
+        b"{bad"
+    );
+    drop(library);
+    let restored = start(&f.storage);
+    idle(&restored);
+    assert_eq!(restored.folders()[0].indexed.sounds, 1);
+}
+
+#[test]
+fn second_instance_can_search_and_refresh_but_cannot_edit_or_sweep() {
+    let f = Fixture::new();
+    let writer = f.populated();
+    let cache = f.storage.join("indexes");
+    let orphan = cache.join(format!("{}.gqsi", "a".repeat(64)));
+    fs::write(&orphan, []).unwrap();
+    let reader = start(&f.storage);
+    idle(&reader);
+    assert_eq!(reader.notice(), Some(Error::OtherInstance));
+    assert!(orphan.exists());
+    assert_eq!(reader.remove(1), Err(Error::OtherInstance));
+    assert_eq!(
+        reader.picked(Some(vec![f.root.clone()])),
+        Err(Error::OtherInstance)
+    );
+    writer.remove(1).unwrap();
+    reader.refresh(1).unwrap();
+    idle(&reader);
+    let folder = &reader.folders()[0];
+    assert_eq!(
+        reader
+            .search(1, folder.revision, "kick", None, 0)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    drop(writer);
+    let next = start(&f.storage);
+    assert_eq!(next.notice(), None);
+    assert!(next.folders().is_empty());
+    assert!(!orphan.exists());
+}
+
+#[test]
+fn every_cache_is_visible_before_the_first_four_drives_answer() {
+    use std::sync::Condvar;
+    let f = Fixture::new();
+    let roots: Vec<_> = (0..8)
+        .map(|id| {
+            let root = f.root.with_file_name(format!("set{id}"));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("kick.wav"), []).unwrap();
+            root
+        })
+        .collect();
+    let first = start(&f.storage);
+    first.picked(Some(roots)).unwrap();
+    idle(&first);
+    drop(first);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let block = Arc::clone(&gate);
+    let restored = Library::init(
+        Some(&f.storage),
+        Box::new(move |id, event| {
+            if event == Event::Scanning && id <= 4 {
+                let _guard = block
+                    .1
+                    .wait_timeout_while(lock(&block.0), Duration::from_secs(15), |open| !*open)
+                    .unwrap();
+            }
+        }),
+    );
+    until(|| restored.folders().iter().all(|f| f.indexed.sounds == 1));
+    until(|| {
+        let folders = restored.folders();
+        folders[..4]
+            .iter()
+            .all(|f| f.status == Status::NotAnswering)
+            && folders[4..]
+                .iter()
+                .all(|f| f.status == Status::Ready && f.revision == 2)
+    });
+    *lock(&gate.0) = true;
+    gate.1.notify_all();
+    idle(&restored);
+}
+
+#[test]
+fn a_remove_that_wins_the_writer_lock_cannot_be_undone_by_a_late_save() {
+    let f = Fixture::new();
+    let (hook, waiting, resume) = pause(Event::Accepted);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    library.remove(1).unwrap();
+    resume.send(()).unwrap();
+    idle(&library);
+    assert_eq!(fs::read_dir(f.storage.join("indexes")).unwrap().count(), 0);
+}
+
+#[test]
+fn failed_remove_does_not_change_the_live_list() {
+    let f = Fixture::new();
+    let library = f.populated();
+    let target = f.storage.join(storage::NAME);
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(target).unwrap();
+    assert_eq!(library.remove(1), Err(Error::Storage));
+    assert_eq!(library.folders()[0].indexed.sounds, 1);
+    assert_eq!(fs::read_dir(f.storage.join("indexes")).unwrap().count(), 1);
+}
+
+#[test]
+fn cancelled_workers_late_error_does_not_replace_a_queued_refresh() {
+    let f = Fixture::new();
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let (settled, completed, finish) = pause(Event::Settled);
+    let library = Library::init(
+        Some(&f.storage),
+        Box::new(move |id, event| {
+            hook(id, event);
+            settled(id, event);
+        }),
+    );
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    library.cancel(1).unwrap();
+    library.refresh(1).unwrap();
+    assert_eq!(library.folders()[0].status, Status::Queued);
+    resume.send(()).unwrap();
+    completed.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(library.folders()[0].status, Status::Queued);
+    finish.send(()).unwrap();
+    idle(&library);
+    let folder = &library.folders()[0];
+    assert_eq!(folder.status, Status::Ready);
+    assert_eq!(folder.revision, 1);
+}
+
+#[test]
+fn worker_panic_releases_the_lease_and_allows_refresh() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let first = AtomicBool::new(true);
+    let library = Library::init(
+        Some(&f.storage),
+        Box::new(move |_, event| {
+            if event == Event::Scanning && first.swap(false, Ordering::Relaxed) {
+                panic!("simulated scan panic");
+            }
+        }),
+    );
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    idle(&library);
+    assert_eq!(library.folders()[0].status, Status::WorkerFailed);
+    library.refresh(1).unwrap();
+    idle(&library);
+    assert_eq!(library.folders()[0].status, Status::Ready);
+}
+
+#[test]
+fn display_names_cannot_reorder_text_but_search_and_identity_keep_originals() {
+    let f = Fixture::new();
+    let name = "ab\u{202e}cd.wav";
+    fs::write(f.root.join(name), []).unwrap();
+    let library = f.populated();
+    let folder = &library.folders()[0];
+    let results = library
+        .search(folder.id, folder.revision, name, None, 0)
+        .unwrap();
+    assert_eq!(results.hits.len(), 1);
+    assert!(!results.hits[0].name.contains('\u{202e}'));
+    assert!(!display("x\ny\t").contains(['\n', '\t']));
+    let state = lock(&library.0.state);
+    assert!(state.lists[&1].index.open(results.hits[0].id).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn drive_and_share_labels_omit_native_device_paths() {
+    assert_eq!(label(Path::new(r"\\?\D:\")), "D:");
+    assert_eq!(label(Path::new(r"\\?\UNC\server\share\")), "share");
+}

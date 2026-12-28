@@ -1,0 +1,47 @@
+name: Native folder state proof
+on:
+  push:
+    branches: [diagnostic/1342-folder-state]
+permissions:
+  contents: read
+jobs:
+  folders:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Isolate the native state without Tauri
+        run: |
+          mkdir -p folder-proof/src
+          cp -R app/src-tauri/src/library app/src-tauri/src/library.rs folder-proof/src/
+          # Only the native dialog adapter needs the shell.
+          : > folder-proof/src/library/picker.rs
+          cp Cargo.lock folder-proof/
+          printf '#[cfg(test)]\npub mod library;\n' > folder-proof/src/lib.rs
+          cat > folder-proof/Cargo.toml <<'TOML'
+          [workspace]
+          [package]
+          name = "folder-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          grooviq-sound-index = { path = "../sound-index" }
+          tempfile = "3"
+          serde = { version = "1", features = ["derive"] }
+          serde_json = "1"
+          TOML
+      - run: cargo clippy --manifest-path folder-proof/Cargo.toml --tests -- -D warnings
+      - if: always()
+        run: cargo test --manifest-path folder-proof/Cargo.toml --lib
+      - if: always()
+        run: 'cargo test --locked -p grooviq-sound-index --lib cache::'
