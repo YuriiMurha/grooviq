@@ -36,6 +36,21 @@ pub struct Region {
     pub fade_out: usize,
 }
 
+fn pitch_ratio(cents: i16) -> f64 {
+    libm::pow(2.0, f64::from(cents) / 1200.0)
+}
+
+/// Map an Off boundary to the first output frame at or beyond it. A cut
+/// belongs to the next trigger. Reverse changes play order inside the trim.
+pub fn map_off_frame(frame: u64, source: Range<u64>, slot: Range<u64>, cents: i16) -> u64 {
+    if frame >= source.end {
+        return slot.end;
+    }
+    let distance = frame.saturating_sub(source.start);
+    let elapsed = (distance as f64 / pitch_ratio(cents)).ceil() as u64;
+    slot.start.saturating_add(elapsed).min(slot.end)
+}
+
 impl Region {
     pub fn new(id: u64, key: u8, source: Range<usize>) -> Self {
         Self {
@@ -57,7 +72,7 @@ impl Region {
             Timing::Off => 1.0,
             Timing::Tape => self.source.len() as f64 / self.slot_frames as f64,
         };
-        tape * libm::pow(2.0, f64::from(self.cents) / 1200.0)
+        tape * pitch_ratio(self.cents)
     }
 
     fn unchanged(&self) -> bool {
@@ -132,6 +147,19 @@ impl RegionBank {
         fade_out: usize,
         level: f32,
     ) -> Result<Self, RegionError> {
+        Self::prepare_trimmed(source, slots, mode, fade_in, fade_out, level, None)
+    }
+
+    /// The saved trim always refers to original PCM, before timing and pitch.
+    pub fn prepare_trimmed(
+        source: Arc<SampleBuf>,
+        slots: &[Region],
+        mode: KeyMode,
+        fade_in: usize,
+        fade_out: usize,
+        level: f32,
+        trim: Option<Range<usize>>,
+    ) -> Result<Self, RegionError> {
         if slots.is_empty() || slots.len() > MAX_REGIONS {
             return Err(RegionError::Count);
         }
@@ -198,12 +226,47 @@ impl RegionBank {
         if fade_in > length || fade_out > length {
             return Err(RegionError::Range);
         }
+        if trim
+            .as_ref()
+            .is_some_and(|r| r.is_empty() || r.end > source.len())
+        {
+            return Err(RegionError::Range);
+        }
+        let playback_trim = if mode == KeyMode::Whole {
+            trim.as_ref().map(|r| {
+                let map = |frame: usize| {
+                    let mut base = 0;
+                    for s in slots {
+                        let end = base + s.slot_frames;
+                        if frame <= s.source.end {
+                            return map_off_frame(
+                                frame as u64,
+                                s.source.start as u64..s.source.end as u64,
+                                base as u64..end as u64,
+                                s.cents,
+                            ) as usize;
+                        }
+                        base = end;
+                    }
+                    total
+                };
+                map(r.start)..map(r.end)
+            })
+        } else {
+            trim.clone()
+        };
         let audio = if mode == KeyMode::Whole
             && (slots[0].source.start != 0
                 || next != source.len()
                 || slots.iter().any(|s| !s.unchanged()))
         {
-            Arc::new(continuous(&source, slots, total)?)
+            Arc::new(continuous(
+                &source,
+                slots,
+                total,
+                trim.as_ref(),
+                playback_trim.clone().unwrap_or(0..total),
+            )?)
         } else {
             source
         };
@@ -213,20 +276,19 @@ impl RegionBank {
             by_key,
             mode,
             one,
-            trim: None,
+            // A fully discarded source tail still has a one-frame silent voice.
+            trim: playback_trim.map(|r| {
+                if r.is_empty() {
+                    let start = r.start.min(total - 1);
+                    start..start + 1
+                } else {
+                    r
+                }
+            }),
             level,
             fade_in,
             fade_out,
         })
-    }
-
-    /// Exact saved frames take precedence over the legacy normalized controls.
-    pub fn with_trim(mut self, range: Range<usize>) -> Result<Self, RegionError> {
-        if range.is_empty() || range.end > self.audio.len() {
-            return Err(RegionError::Range);
-        }
-        self.trim = Some(range);
-        Ok(self)
     }
 
     pub fn trim(&self) -> Option<Range<usize>> {
@@ -264,6 +326,8 @@ fn continuous(
     source: &SampleBuf,
     slots: &[Region],
     total: usize,
+    trim: Option<&Range<usize>>,
+    output: Range<usize>,
 ) -> Result<SampleBuf, RegionError> {
     const MAX_FRAMES: usize = 512 * 1024 * 1024 / size_of::<[f32; 2]>();
     if total > MAX_FRAMES {
@@ -281,16 +345,27 @@ fn continuous(
     let mut gaps: Vec<Range<usize>> = Vec::new();
     let mut base = 0;
     for s in slots {
-        let end = base + s.slot_frames;
+        let trigger = base;
+        base += s.slot_frames;
+        let begin = trigger.max(output.start);
+        let end = base.min(output.end);
+        if begin >= end {
+            continue;
+        }
+        let visible = match trim {
+            Some(r) => s.source.start.max(r.start)..s.source.end.min(r.end),
+            None => s.source.clone(),
+        };
+        let available = end - begin;
         let mut written = 0;
-        if s.unchanged() {
-            written = s.slot_frames;
-            l[base..end].copy_from_slice(&source.l[s.source.clone()]);
-            r[base..end].copy_from_slice(&source.r[s.source.clone()]);
-        } else if !s.muted && s.gain > 0. {
+        if s.unchanged() && visible.len() == available {
+            written = available;
+            l[begin..end].copy_from_slice(&source.l[visible.clone()]);
+            r[begin..end].copy_from_slice(&source.r[visible]);
+        } else if !visible.is_empty() && !s.muted && s.gain > 0. {
             let speed = s.rate();
-            let start = s.source.start as f64;
-            let limit = s.source.end as f64;
+            let start = visible.start as f64;
+            let limit = visible.end as f64;
             let mut voice = Voice {
                 start,
                 end: limit,
@@ -299,13 +374,13 @@ fn continuous(
                 ..Voice::OFF
             };
             let truncated = match s.timing {
-                Timing::Off => speed * (s.slot_frames as f64) < s.source.len() as f64,
+                Timing::Off => end == base && speed * (available as f64) < visible.len() as f64,
                 // Avoid a false tail fade from rounding the exact fit ratio.
                 Timing::Tape => s.cents < 0,
             };
-            for i in 0..s.slot_frames {
+            for i in 0..available {
                 let distance = i as f64 * speed;
-                if distance >= s.source.len() as f64 {
+                if distance >= visible.len() as f64 {
                     break;
                 }
                 voice.pos = if s.reverse {
@@ -318,20 +393,20 @@ fn continuous(
                 if s.fade_out > 0 {
                     gain *= (voice.distance_to_edge() / s.fade_out as f64).clamp(0.0, 1.0) as f32;
                 }
-                if truncated && s.slot_frames > 1 {
-                    gain *= fade(s.slot_frames - 1 - i, release.min(s.slot_frames - 1));
+                if truncated && available > 1 {
+                    gain *= fade(available - 1 - i, release.min(available - 1));
                 }
-                l[base + i] = x * gain;
-                r[base + i] = y * gain;
+                l[begin + i] = x * gain;
+                r[begin + i] = y * gain;
                 written += 1;
             }
-            if truncated && written == s.slot_frames {
+            if truncated && written == available {
                 // A cut tail ends at zero. Correct the next attack even without padding.
                 gaps.push(end..end);
             }
         }
-        if written < s.slot_frames {
-            let at = base + written;
+        if written < available {
+            let at = begin + written;
             if let Some(last) = gaps.last_mut()
                 && last.end == at
             {
@@ -340,7 +415,6 @@ fn continuous(
                 gaps.push(at..end);
             }
         }
-        base = end;
     }
     // Work backwards so overlapping corrections always measure the unmodified
     // endpoints. Even a one-frame gap gets the full two milliseconds of decay.
@@ -353,9 +427,9 @@ fn continuous(
                     *x -= first * (1.0 - fade(i, release));
                 }
             }
-            if gap.start > 0 {
+            if gap.start > output.start {
                 let last = channel[gap.start - 1];
-                let n = release.min(channel.len() - gap.start);
+                let n = release.min(output.end - gap.start);
                 for (i, x) in channel[gap.start..].iter_mut().take(n).enumerate() {
                     *x += last * (1.0 - fade(i + 1, n));
                 }

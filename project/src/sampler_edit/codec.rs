@@ -40,6 +40,7 @@ impl Original {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SourceIdentity {
+    #[serde(with = "digest_text")]
     pub sha256: [u8; 32],
     pub rate: u32,
     pub frames: u64,
@@ -47,6 +48,31 @@ pub struct SourceIdentity {
     // A weak identity never pins audio. Arc::make_mut detaches it on any write.
     #[serde(skip)]
     verified: Option<Original>,
+}
+
+mod digest_text {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::fmt::Write;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+        let mut text = String::with_capacity(64);
+        for b in bytes {
+            write!(&mut text, "{b:02x}").unwrap();
+        }
+        s.serialize_str(&text)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+        let text = String::deserialize(d)?;
+        if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(D::Error::custom("expected 64 lowercase hexadecimal digits"));
+        }
+        let mut bytes = [0; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(D::Error::custom)?;
+        }
+        Ok(bytes)
+    }
 }
 
 impl PartialEq for SourceIdentity {
@@ -343,42 +369,44 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         })
         .collect();
     let trim = edit.map.trim_range();
-    RegionBank::prepare(
+    RegionBank::prepare_trimmed(
         source,
         &regions,
         mode,
         edit.fade_in as usize,
         edit.fade_out as usize,
         edit.level,
+        Some(trim.start as usize..trim.end as usize),
     )
-    .and_then(|bank| bank.with_trim(trim.start as usize..trim.end as usize))
     .map_err(|_| EditError::Capacity)
 }
 
 /// A loaded recipe stays available verbatim until its source has been verified.
 /// Damaged recipes round-trip without ever selecting dry playback.
 #[derive(Clone, Debug)]
-pub struct ChannelEdit {
-    recipe: Option<SamplerEdit>,
-    raw: Option<Arc<RawValue>>,
+pub enum ChannelEdit {
+    Verified {
+        recipe: Box<SamplerEdit>,
+        // Keep the text until the decoded source has produced a playable bank.
+        original: Option<Arc<RawValue>>,
+    },
+    Kept(Arc<RawValue>),
 }
 
 impl From<SamplerEdit> for ChannelEdit {
     fn from(edit: SamplerEdit) -> Self {
-        Self {
-            recipe: Some(edit),
-            raw: None,
+        Self::Verified {
+            recipe: Box::new(edit),
+            original: None,
         }
     }
 }
 
 impl PartialEq for ChannelEdit {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.recipe, &other.recipe) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => {
-                self.raw.as_ref().map(|r| r.get()) == other.raw.as_ref().map(|r| r.get())
-            }
+        match (self, other) {
+            (Self::Verified { recipe: a, .. }, Self::Verified { recipe: b, .. }) => a == b,
+            (Self::Kept(a), Self::Kept(b)) => a.get() == b.get(),
             _ => false,
         }
     }
@@ -386,43 +414,47 @@ impl PartialEq for ChannelEdit {
 
 impl Serialize for ChannelEdit {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        if let Some(edit) = &self.recipe {
-            return edit.serialize(s);
+        match self {
+            Self::Verified { recipe, .. } => recipe.serialize(s),
+            Self::Kept(raw) => raw.serialize(s),
         }
-        self.raw
-            .as_deref()
-            .ok_or_else(|| serde::ser::Error::custom("Missing original sampler recipe"))?
-            .serialize(s)
     }
 }
 
 impl ChannelEdit {
     pub(crate) fn read(raw: Box<RawValue>) -> Self {
-        Self {
-            recipe: None,
-            raw: Some(Arc::from(raw)),
+        Self::Kept(Arc::from(raw))
+    }
+
+    pub fn recipe(&self) -> Option<&SamplerEdit> {
+        match self {
+            Self::Verified { recipe, .. } => Some(recipe),
+            Self::Kept(_) => None,
         }
     }
-    pub fn recipe(&self) -> Option<&SamplerEdit> {
-        self.recipe.as_ref()
-    }
+
     pub fn quarantined(&self) -> bool {
-        self.recipe.is_none()
+        matches!(self, Self::Kept(_))
     }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
-            + self.raw.as_ref().map_or(0, |r| r.get().len())
-            + self.recipe.as_ref().map_or(0, |r| {
-                std::mem::size_of_val(r.map.slices())
-                    + r.key.as_ref().map_or(0, |k| k.value.scale.capacity())
-            })
+            + match self {
+                Self::Kept(raw) => raw.get().len(),
+                Self::Verified { recipe, original } => {
+                    size_of::<SamplerEdit>()
+                        + original.as_ref().map_or(0, |r| r.get().len())
+                        + std::mem::size_of_val(recipe.map.slices())
+                        + recipe.key.as_ref().map_or(0, |k| k.value.scale.capacity())
+                }
+            }
     }
 
     fn parse(&self) -> Option<SamplerEdit> {
-        if let Some(edit) = &self.recipe {
-            return Some(edit.clone());
-        }
-        let raw = self.raw.as_ref()?.get();
+        let raw = match self {
+            Self::Verified { recipe, .. } => return Some((**recipe).clone()),
+            Self::Kept(raw) => raw.get(),
+        };
         if raw.len() > MAX_RECIPE_BYTES {
             return None;
         }
@@ -436,8 +468,7 @@ impl ChannelEdit {
             return Err(EditError::Source);
         }
         recipe.source.verified = Some(original);
-        self.recipe = Some(recipe);
-        self.raw = None;
+        *self = recipe.into();
         Ok(())
     }
 }
@@ -471,13 +502,12 @@ impl Project {
         let mut remaining = grooviq_engine::media_budget::MEDIA_BYTES;
         for c in &mut self.channels {
             if c.instrument != InstrumentKind::Sampler {
-                c.sampler_edit = None;
                 continue;
             }
             let Some(entry) = c.sampler_edit.as_deref_mut() else {
                 continue;
             };
-            entry.recipe = entry.parse().and_then(|mut recipe| {
+            let verified = entry.parse().and_then(|mut recipe| {
                 let file = files.get(&c.id)?;
                 let original = seen
                     .entry(Arc::as_ptr(&file.bytes))
@@ -490,33 +520,41 @@ impl Project {
                 recipe.source.verified = Some(original.clone());
                 Some(recipe)
             });
-            if entry.quarantined() {
+            if let Some(recipe) = verified {
+                let original = match entry {
+                    ChannelEdit::Kept(raw) => Some(Arc::clone(raw)),
+                    ChannelEdit::Verified { original, .. } => original.take(),
+                };
+                *entry = ChannelEdit::Verified {
+                    recipe: Box::new(recipe),
+                    original,
+                };
+            } else {
                 warnings.push(c.sampler_warning());
             }
         }
     }
 
-    pub(crate) fn check_sampler_audio(
+    pub(crate) fn finish_sampler_load(
         &mut self,
-        decoded: &HashMap<u32, Arc<SampleBuf>>,
+        failed: &[u32],
         warnings: &mut Vec<String>,
-    ) {
+    ) -> Result<(), serde_json::Error> {
         for c in &mut self.channels {
-            let Some(entry) = c.sampler_edit.as_deref_mut() else {
-                continue;
-            };
-            if let Some(edit) = entry.recipe() {
-                if decoded
-                    .get(&c.id)
-                    .is_none_or(|pcm| !edit.matches_audio(pcm))
-                {
-                    entry.recipe = None;
+            if let Some(entry) = c.sampler_edit.as_deref_mut()
+                && let ChannelEdit::Verified { recipe, original } = entry
+            {
+                let raw = original.take();
+                if failed.contains(&c.id) {
+                    *entry = ChannelEdit::Kept(match raw {
+                        Some(raw) => raw,
+                        None => Arc::from(serde_json::value::to_raw_value(recipe)?),
+                    });
                     warnings.push(c.sampler_warning());
-                } else {
-                    entry.raw = None;
                 }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn validate_sampler_edits(&self, files: &SampleFiles) -> std::io::Result<()> {

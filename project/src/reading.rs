@@ -158,8 +158,8 @@ pub(crate) fn sampler_edit<'de, D: Deserializer<'de>>(
         IgnoredAny::deserialize(d)?;
         return Ok(None);
     }
-    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
-    Ok(Some(Box::new(crate::sampler_edit::ChannelEdit::read(raw))))
+    Ok(Option::<Box<serde_json::value::RawValue>>::deserialize(d)?
+        .map(|raw| Box::new(crate::sampler_edit::ChannelEdit::read(raw))))
 }
 
 /// A source identity is meaningful only when reading a linked-curve project file.

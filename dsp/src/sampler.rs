@@ -27,7 +27,7 @@
 mod regions;
 mod resample;
 
-pub use regions::{KeyMode, Region, RegionBank, RegionError, Timing};
+pub use regions::{KeyMode, Region, RegionBank, RegionError, Timing, map_off_frame};
 
 use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
@@ -128,8 +128,8 @@ pub const SPEC: [(f32, f32, f32); PARAMS] = [
 const ROOT: usize = 0;
 const TUNE: usize = 1;
 const FINE: usize = 2;
-const START: usize = 3;
-const END: usize = 4;
+pub const START: usize = 3;
+pub const END: usize = 4;
 const REVERSE: usize = 5;
 const PITCH_TRACK: usize = 6;
 const ONE_SHOT: usize = 7;
@@ -582,7 +582,7 @@ impl Trigger {
             reverse: p[REVERSE] >= 0.5,
             base: buf.rate as f64 / sr as f64,
             gain: 1.0,
-            bounded: false,
+            bounded: trim.is_some(),
             start_fade: 0.0,
             end_fade: 0.0,
         };
