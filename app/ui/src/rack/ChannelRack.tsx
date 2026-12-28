@@ -80,6 +80,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
 export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+  if ((window as any).gridProbe) (window as any).gridProbe.rack++;
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -122,6 +123,7 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   const layout = useMemo(() => rackLayout({
     rowCount, steps, rowSize: "full", compact: size.compact,
     openRow: null, openHeight: 0, availableWidth: size.width,
+    ...(window as any).mixedRows,
   }), [rowCount, steps, size]);
 
   if (!view) return null;

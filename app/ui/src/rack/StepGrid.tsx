@@ -130,6 +130,8 @@ export function StepGrid({
   createRenderer = createGlRenderer,
   createFallbackRenderer = createCanvasRenderer,
 }: Props) {
+  const probe = (window as any).gridProbe;
+  if (probe) probe.react++;
   const { apply, view: projectView } = useProject();
   const originNow = useRef<PatternStamp>({ generation: 0, patternId: 0, revision: 1 });
   useEffect(() => { originNow.current = { generation: projectView?.generation ?? 0, patternId: pattern.id, revision: projectView?.notesRevision ?? 1 }; }, [projectView?.generation, projectView?.notesRevision, pattern.id]);
@@ -306,7 +308,13 @@ export function StepGrid({
         if (page !== left) element.scrollLeft = left = page;
       }
       followed = step;
+      const start = probe ? performance.now() : 0;
       r.draw(instances, s.layout, p, step, flash);
+      if (probe) {
+        probe.ms.push(performance.now()-start);
+        probe.step = step;
+        probe.rebuilt += Number(changed);
+      }
       return true;
     };
     const scheduler = createGridWake(playhead, draw);

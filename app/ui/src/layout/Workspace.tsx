@@ -12,6 +12,7 @@ import type { SongReader } from "../transport/songPlayhead";
 import { ProjectContext, useProject } from "../project/context";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
+import { ChannelRack as BaseRack } from "../rackBase/ChannelRack";
 import { ChannelRack } from "../rack/ChannelRack";
 import { PianoRoll } from "../roll/PianoRoll";
 import { acceptedSplit, fitPanelLayout, panelMinimums, type PanelChrome } from "./panelLayout";
@@ -83,7 +84,7 @@ function usePanelMeasurement(viewport: RefObject<HTMLDivElement | null>, area: R
   return measurement;
 }
 
-const Rack = memo(ChannelRack);
+const Rack = memo((window as any).oldGrid ? BaseRack : ChannelRack);
 const Roll = memo(PianoRoll);
 
 // A Playlist acknowledgement republishes the entire view. Require an explicit

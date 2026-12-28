@@ -64,6 +64,7 @@ export function maximizedRows(rowCount: number, isCompact: boolean, availableHei
 /** Integer CSS pixels. Row heights include the spacing between channels.
  * The open editor occupies its own interval below a full-height channel. */
 export function rackLayout(input: RackInput): RackLayout {
+  if ((window as any).gridProbe) (window as any).gridProbe.layouts++;
   const { rowCount, rowSize, openRow, availableWidth, steps } = input;
   const heights = input.compact ? compact : normal;
   const hasOpenRow = openRow !== null && openRow >= 0 && openRow < rowCount;
