@@ -1,36 +1,39 @@
 import type { AutosaveStatus } from "../api/project";
 
-/** A startup reply can arrive after newer success or failure events. Disabled is fixed for
- * the window. A manual save tells us nothing about the health of automatic backups. */
+/** A clean project needs no backup. Keep the failure for the next edit, since only
+ * a successful automatic backup tells us the problem is over. */
+export function autosaveProblem(status: AutosaveStatus, dirty: boolean): string | null {
+  return status.disabled ?? (dirty ? status.failure : null);
+}
+
+/** A startup reply can arrive after newer success or failure events. */
 export function autosaveHealth(publish: (status: AutosaveStatus) => void, announce: (message: string) => void) {
-  let state: AutosaveStatus = { disabled: null, failure: null };
+  let current: string | null = null;
   let live = false;
   const announced = new Set<string>();
   const update = (next: AutosaveStatus) => {
-    if (state.disabled === next.disabled && state.failure === next.failure) return;
-    state = next;
+    const message = next.disabled ?? next.failure;
+    if (current === message) return;
+    current = message;
     publish(next);
-    for (const message of [next.disabled, next.failure]) {
-      if (message && !announced.has(message)) {
-        announced.add(message);
-        announce(message);
-      }
+    if (message && !announced.has(message)) {
+      announced.add(message);
+      announce(message);
     }
   };
 
   return {
     initial(status: AutosaveStatus) {
-      update({ disabled: status.disabled, failure: live ? state.failure : status.failure });
+      if (!live) update(status);
     },
     failed(message: string) {
       live = true;
-      update({ ...state, failure: message });
+      update({ disabled: null, failure: message });
     },
     succeeded() {
       live = true;
       announced.clear();
-      if (state.disabled) announced.add(state.disabled);
-      update({ ...state, failure: null });
+      update({ disabled: null, failure: null });
     },
   };
 }

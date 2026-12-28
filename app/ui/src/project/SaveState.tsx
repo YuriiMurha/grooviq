@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AutosaveStatus } from "../api/project";
-import { formatAgo, formatClock, localTime } from "./ago";
+import { formatAgo, formatClock } from "./ago";
+import { autosaveProblem } from "./autosaveHealth";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { modalIsOpen } from "./shortcuts";
 
 interface Props {
   dirty: boolean;
@@ -21,8 +23,8 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, on
   const [details, setDetails] = useState(false);
   const line = useRef<HTMLSpanElement>(null);
   const restoreProjectFocus = useRef(false);
-  const problem = backup.disabled ?? backup.failure;
-  const timed = !dirty && !untitled && !problem;
+  const problem = autosaveProblem(backup, dirty);
+  const timed = !dirty && !untitled;
 
   useEffect(() => {
     if (!timed) return;
@@ -45,7 +47,7 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, on
     ? problem ? "Edited" : "Unsaved changes"
     : untitled
       ? "Not saved yet"
-      : problem ? `Saved ${localTime(cleanSince)}` : `Saved ${formatAgo((now - cleanSince) / 1000)}`;
+      : `Saved ${formatAgo((now - cleanSince) / 1000)}`;
   const label = backup.disabled ? "Autosave off" : "Autosave failed";
   const dismiss = () => setDetails(false);
 
@@ -58,19 +60,19 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, on
       {problem && (
         <button className="btn autosave-warning" type="button" aria-haspopup="dialog"
           onFocus={() => { restoreProjectFocus.current = true; }}
-          onBlur={(event) => { if (event.relatedTarget && !(event.relatedTarget as Element).closest?.("dialog")) restoreProjectFocus.current = false; }}
+          onBlur={() => { if (!modalIsOpen()) restoreProjectFocus.current = false; }}
           data-hint={problem} onClick={(event) => { event.currentTarget.focus(); setDetails(true); }}>
           <span aria-hidden="true">⚠︎</span> {label}
         </button>
       )}
       {details && (
         <ConfirmDialog
-          title={problem ? label : "Autosave is working again"}
-          message={problem ? backup.disabled ?? `${problem} Grooviq tries again every minute. Use Save as to save a copy elsewhere.`
-            : "Your latest automatic backup succeeded."}
+          title={problem ? label : backup.failure ? "No unsaved changes" : "Autosave is working again"}
+          message={problem ? backup.disabled ?? `${problem} Grooviq tries again every minute.`
+            : backup.failure ? "The project has no unsaved changes." : "Your latest automatic backup succeeded."}
           actions={[
-            ...(problem ? [{ label: "Save as…", hint: "Saves the project to another file.", onSelect: () => { dismiss(); onSaveAs(); } }] : []),
-            { label: "Close", hint: "Returns to the project.", primary: true, onSelect: dismiss },
+            ...(problem ? [{ label: "Save as…", hint: "Saves the project to another file.", primary: true, onSelect: () => { dismiss(); onSaveAs(); } }] : []),
+            { label: "Close", hint: "Returns to the project.", primary: !problem, onSelect: dismiss },
           ]}
           onDismiss={dismiss}
         />

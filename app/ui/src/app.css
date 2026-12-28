@@ -58,8 +58,21 @@ input {
   min-width: 0;
 }
 
+/* Let the output name yield space before the meter or the controls beside it. */
 .chip-anchor {
   position: relative;
+  min-width: 0;
+}
+
+.toolbar-audio .chip {
+  max-width: 100%;
+}
+
+.toolbar-audio .meter,
+.toolbar-audio .tone,
+.chip-latency {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .chip,
@@ -1023,13 +1036,11 @@ input[type="checkbox"] {
     padding-inline: 6px;
     gap: 4px;
   }
+}
 
+@media (min-width: 890px) and (max-width: 1120px) {
   .toolbar:has(.autosave-warning) .chip-name {
     max-width: 46px;
-  }
-
-  .toolbar:has(.autosave-warning) .meter {
-    flex-shrink: 0;
   }
 }
 

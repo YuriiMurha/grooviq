@@ -17,7 +17,8 @@ describe("formatAgo", () => {
 describe("formatClock", () => {
   it("uses the local clock with consistent units across autosave and log timestamps", () => {
     const d = new Date(2026, 10, 16, 9, 5);
-    expect(localTime(d.getTime())).toBe(new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(d));
+    expect(localTime(d.getTime())).toBe(new Intl.DateTimeFormat(undefined, { timeStyle: "medium" }).format(d));
+    expect(localTime(d.getTime() + 1000)).not.toBe(localTime(d.getTime()));
     expect(formatClock(d.getTime() / 1000)).toBe(new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium", timeStyle: "short",
     }).format(d));

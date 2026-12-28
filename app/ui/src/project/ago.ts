@@ -7,9 +7,9 @@ export function formatAgo(seconds: number): string {
   return `${Math.floor(s / 3600)} h ago`;
 }
 
-/** Local system clock for a timestamp in milliseconds. */
+/** The log records seconds so two events in the same minute stay distinguishable. */
 export function localTime(atMs: number): string {
-  return new Date(atMs).toLocaleTimeString(undefined, { timeStyle: "short" });
+  return new Date(atMs).toLocaleTimeString(undefined, { timeStyle: "medium" });
 }
 
 /** Autosave timestamps are Unix seconds and may be from an earlier day. */
