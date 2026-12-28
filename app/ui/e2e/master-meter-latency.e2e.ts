@@ -101,7 +101,7 @@ test.beforeEach(async ({ page }) => {
       disconnect: () => sockets.at(-1)?.close(),
       connections: () => sockets.length,
       observeToolbar: () => {
-        const label = document.querySelector(".position-value");
+        const label = document.querySelector(".position-value [hidden]");
         const bar = document.querySelector(".meter-bar");
         if (!label || !bar) throw new Error("Toolbar surfaces are missing");
         const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
@@ -219,6 +219,40 @@ test.describe("generated observations", () => {
     await expect(bars.first()).toHaveClass(/clip/);
   });
 
+  test("the visible timer follows the accessible position across a change of bar width", async ({ app }) => {
+    await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
+    const timer = position(app);
+    const show = async (ticks: number, value: string) => {
+      await app.evaluate(ticks => window.toolbarLive.send({ ticks }), ticks);
+      await expect(timer).toHaveAccessibleName(`Position ${value}`);
+      const slots = await timer.locator(".position-digit").evaluateAll(digits => digits.map(digit => {
+        const transform = new DOMMatrixReadOnly(getComputedStyle(digit).transform);
+        return Math.abs(transform.m42) / digit.getBoundingClientRect().height;
+      }));
+      expect(slots, `painted digits for ${value}`).toEqual(Array.from(value.replaceAll(".", ""), Number));
+    };
+    await show(0, "1.1.01");
+    await show(8 * 3840, "9.1.01");
+    await show(9 * 3840, "10.1.01");
+    await show(9999 * 3840, "10000.1.01");
+    const box = (await timer.boundingBox())!;
+    const output = (await app.locator(".toolbar-audio").boundingBox())!;
+    expect(box.x + box.width).toBeLessThan(output.x);
+    await show(0, "1.1.01");
+
+    // A real text reference in the same slot catches a wrong glyph strip even
+    // when the translation distances and accessible name are correct.
+    const picture = await timer.screenshot({ scale: "css" });
+    await timer.locator(".position-digits").evaluate(display => {
+      display.replaceChildren(...Array.from("1.1.01", glyph => {
+        const span = document.createElement("span");
+        span.textContent = glyph;
+        return span;
+      }));
+    });
+    expect((await timer.screenshot({ scale: "css" })).equals(picture)).toBe(true);
+  });
+
   test("tempo and signature changes update a stopped position without another live packet", async ({ app }) => {
     await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
     await app.evaluate(() => window.toolbarLive.send({ ticks: 9600, latency: 24000 }));
@@ -230,5 +264,47 @@ test.describe("generated observations", () => {
     await app.getByRole("button", { name: /^Beats per bar:/ }).click();
     await app.getByRole("listbox", { name: "Beats per bar" }).getByRole("option", { name: "3", exact: true }).click();
     await expect(position(app)).toHaveText("4.1.02");
+  });
+});
+
+for (const mutant of ["shifted","short"]) test.describe("negative control "+mutant,()=>{
+  test.use({seed:{project:project([])}});
+  test.beforeEach(async({page})=>{await page.addInitScript(m=>Object.assign(window,{mutant:m}),mutant);});
+  test("a bad digit transform must fail the exact regression case",async({app})=>{
+    const run=async()=>{
+    await expect.poll(() => app.evaluate(() => window.toolbarLive.ready())).toBe(true);
+    const timer = position(app);
+    const show = async (ticks: number, value: string) => {
+      await app.evaluate(ticks => window.toolbarLive.send({ ticks }), ticks);
+      await expect(timer).toHaveAccessibleName(`Position ${value}`);
+      const slots = await timer.locator(".position-digit").evaluateAll(digits => digits.map(digit => {
+        const transform = new DOMMatrixReadOnly(getComputedStyle(digit).transform);
+        return Math.abs(transform.m42) / digit.getBoundingClientRect().height;
+      }));
+      expect(slots, `painted digits for ${value}`).toEqual(Array.from(value.replaceAll(".", ""), Number));
+    };
+    await show(0, "1.1.01");
+    await show(8 * 3840, "9.1.01");
+    await show(9 * 3840, "10.1.01");
+    await show(9999 * 3840, "10000.1.01");
+    const box = (await timer.boundingBox())!;
+    const output = (await app.locator(".toolbar-audio").boundingBox())!;
+    expect(box.x + box.width).toBeLessThan(output.x);
+    await show(0, "1.1.01");
+
+    // A real text reference in the same slot catches a wrong glyph strip even
+    // when the translation distances and accessible name are correct.
+    const picture = await timer.screenshot({ scale: "css" });
+    await timer.locator(".position-digits").evaluate(display => {
+      display.replaceChildren(...Array.from("1.1.01", glyph => {
+        const span = document.createElement("span");
+        span.textContent = glyph;
+        return span;
+      }));
+    });
+    expect((await timer.screenshot({ scale: "css" })).equals(picture)).toBe(true);
+
+    };
+    await expect(run()).rejects.toThrow(/painted digits for 1.1.01/);
   });
 });

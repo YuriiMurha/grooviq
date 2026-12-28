@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { LiveFrame } from "../live/decode";
 import { displayTicks, formatPosition, type Signature } from "./position";
 import "./position.css";
@@ -17,15 +17,16 @@ const IDLE = "1.1.01";
 
 /** Coalesces live position changes into one DOM update per frame. */
 export function PositionReadout({ latest, positionChangedRef, bpm, signature, sampleRate, playMode }: Props) {
-  const valueId = useId();
+  const timer = useRef<HTMLSpanElement>(null);
   const text = useRef<HTMLSpanElement>(null);
   const digits = useRef<HTMLSpanElement>(null);
   const { beats, unit } = signature;
 
   useLayoutEffect(() => {
+    const readout = timer.current;
     const label = text.current;
     const display = digits.current;
-    if (!label || !display) return;
+    if (!readout || !label || !display) return;
     let previous = "";
     const show = (next: string) => {
       if (next === previous) return;
@@ -45,6 +46,7 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
         slot.style.transform = `translateY(-${Number(next[i]) * 100}%)`;
       }
       label.textContent = next;
+      readout.setAttribute("aria-label", `Position ${next}`);
       previous = next;
     };
     show(label.textContent || IDLE);
@@ -73,8 +75,8 @@ export function PositionReadout({ latest, positionChangedRef, bpm, signature, sa
 
   return (
     <div className="position" data-hint={playMode ? `Where the ${playMode} is now: bar, beat and step (a sixteenth).` : "Current playback position: bar, beat and step (a sixteenth)."}>
-      <span className="position-value" role="timer" aria-label="Position" aria-describedby={valueId}>
-        <span ref={text} id={valueId} hidden>{IDLE}</span>
+      <span ref={timer} className="position-value" role="timer" aria-label={`Position ${IDLE}`}>
+        <span ref={text} hidden>{IDLE}</span>
         <span ref={digits} className="position-digits" aria-hidden="true" />
       </span>
       <span className="field-caption">Bar, beat, step</span>

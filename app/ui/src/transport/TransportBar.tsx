@@ -5,7 +5,10 @@ import type { LiveFrame } from "../live/decode";
 import { BpmField } from "./BpmField";
 import { PositionReadout as Digits } from "./PositionReadout";
 import { PositionReadout as Text } from "./UncontainedPosition";
-const PositionReadout = location.search.includes("digits") ? Digits : Text;
+import { PositionReadout as Shifted } from "./ShiftedPosition";
+import { PositionReadout as Short } from "./ShortPosition";
+const PositionReadout = location.search.includes("base") ? Text :
+  (window as any).mutant === "shifted" ? Shifted : (window as any).mutant === "short" ? Short : Digits;
 
 const UNITS = [2, 4, 8, 16];
 const BEATS_MAX = 16;
