@@ -46,6 +46,7 @@ const MIGRATED: &[&str] = &[
     "patterns_cmds::pattern_list",
     "project_cmds::autosave_status",
     "project_cmds::channel_add",
+    "project_cmds::channel_duplicate",
     "project_cmds::channel_preview",
     "project_cmds::channel_set_sample",
     "project_cmds::project_edit",

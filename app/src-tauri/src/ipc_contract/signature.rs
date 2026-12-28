@@ -288,6 +288,7 @@ fn signature(
                 "generation",
                 "project_cmds::project_edit"
                 | "project_cmds::channel_add"
+                | "project_cmds::channel_duplicate"
                 | "project_cmds::channel_set_sample"
                 | "notes_cmds::channel_add_synth"
                 | "notes_cmds::synth_meter"
@@ -514,6 +515,9 @@ fn ts_type(
         }
         ("grooviq_project::LoopRegion", []) => {
             Ok(declarations.reference::<grooviq_project::LoopRegion>())
+        }
+        ("crate::project_cmds::DuplicatedChannel", []) => {
+            Ok(declarations.reference::<crate::project_cmds::DuplicatedChannel>())
         }
         ("crate::project_cmds::ExportRequest", []) => {
             Ok(declarations.reference::<crate::project_cmds::ExportRequest>())
