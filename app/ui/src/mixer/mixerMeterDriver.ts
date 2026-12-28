@@ -7,6 +7,15 @@ import type { MeterSource, Window } from "./mixerModel";
 export const MIXER_METER_POLL_MS = 50;
 const MASTER_MAX_AGE_MS = 250;
 
+type LiveSource = { readonly current: LiveFrame | null };
+type MasterListener = (frame: LiveFrame) => void;
+// Scope wakeups to the same live ref the mounted panel reads. No second socket.
+const listeners = new WeakMap<LiveSource, Set<MasterListener>>();
+
+export function publishMixerMaster(stream: LiveSource, frame: LiveFrame) {
+  listeners.get(stream)?.forEach(listener => listener(frame));
+}
+
 type MeterScope = Readonly<{
   stamp: ArrangementStamp;
   masterId: string;
@@ -33,7 +42,7 @@ export function meterWindowNodes(
 
 /** Supplies one mounted panel, borrowing the singleton's serialized native lease. */
 export function createMixerMeterDriver(cache = mixerMeters, clock = () => performance.now()) {
-  let latest: (() => LiveFrame | null) | null = null;
+  let latest: LiveSource | null = null;
   let scope: MeterScope | null = null;
   let nodes: readonly string[] = [];
   let windowIds = new Map<string, number>();
@@ -41,7 +50,6 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
 
   let master: LiveFrame | null = null;
   let lastMasterFrame = 0n;
-  let lastMasterArrival = -Infinity;
   let masterAbove = false;
   let masterClip = false;
   const clipListeners = new Set<() => void>();
@@ -68,9 +76,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       windowIds.clear();
       cache.close();
       // Live frames carry no project generation. Leave the retained frame behind.
-      const retained = next && latest ? latest() : null;
-      lastMasterFrame = retained?.frames ?? 0n;
-      lastMasterArrival = next ? Math.max(clock(), retained?.receivedAt ?? -Infinity) : -Infinity;
+      lastMasterFrame = next ? latest?.current?.frames ?? 0n : 0n;
       master = null;
       masterAbove = false;
       setMasterClip(false);
@@ -97,25 +103,21 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     return arrival !== undefined && time >= arrival && time < arrival + MASTER_MAX_AGE_MS;
   }
 
-  function observeMaster(latch: boolean) {
-    if (!latest || !scope) return;
-    const masterId = scope.masterId;
-    const frame = latest();
-    if (freshMaster(frame, clock()) && frame.frames > lastMasterFrame && frame.receivedAt > lastMasterArrival
-      && frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) {
-      lastMasterFrame = frame.frames;
-      lastMasterArrival = frame.receivedAt;
-      master = frame;
-      const above = frame.peak[0] >= 1 || frame.peak[1] >= 1;
-      if (latch && above && !masterAbove) setMasterClip(true);
-      masterAbove = above;
-      notifyPeaks(masterId);
-    }
+  function observeMaster(frame: LiveFrame) {
+    if (!scope || frame.frames <= lastMasterFrame || !freshMaster(frame, clock())
+      || !frame.peak.every(peak => Number.isFinite(peak) && peak >= 0)) return;
+    lastMasterFrame = frame.frames;
+    const [left, right] = frame.peak;
+    if (!frame.playing && !left && !right && !master?.peak[0] && !master?.peak[1]) return;
+    master = frame;
+    const above = left >= 1 || right >= 1;
+    if (above && !masterAbove) setMasterClip(true);
+    masterAbove = above;
+    notifyPeaks(scope.masterId);
   }
 
   function tick(): Promise<void> | null {
     if (!latest || !scope) return null;
-    observeMaster(true);
     return cache.poll();
   }
 
@@ -155,8 +157,12 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
 
   return {
     source, setScope, tick,
-    start(readLatest: () => LiveFrame | null) {
-      latest = readLatest;
+    start(stream: LiveSource) {
+      if (latest) listeners.get(latest)?.delete(observeMaster);
+      latest = stream;
+      let active = listeners.get(stream);
+      if (!active) listeners.set(stream, active = new Set());
+      active.add(observeMaster);
       if (!unsubscribeCache) {
         const offClips = cache.subscribeClips(notifyClips);
         const offPeaks = cache.subscribePeaks(() => notifyPeaks());
@@ -165,6 +171,7 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
       syncWindow();
     },
     stop() {
+      if (latest) listeners.get(latest)?.delete(observeMaster);
       setScope(null);
       latest = null;
       unsubscribeCache?.();
@@ -172,8 +179,6 @@ export function createMixerMeterDriver(cache = mixerMeters, clock = () => perfor
     },
     clearClip(nodeId: string) {
       if (nodeId === scope?.masterId) {
-        // Consume the currently retained observation, even between ticks, without latching it.
-        observeMaster(false);
         setMasterClip(false);
       } else {
         const id = windowIds.get(nodeId);

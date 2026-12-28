@@ -57,11 +57,11 @@ export function useMixerHost(options: MixerHostOptions = {}) {
   }, [host, view]);
   useLayoutEffect(() => {
     if (!mountedMeters || !latestLive) return;
-    meterDriver.start(() => latestLive.current);
+    meterDriver.start(latestLive);
     const closeScope = () => meterDriver.setScope(null);
     const offReplacing = onProjectReplacing(closeScope);
     const offReplaced = onProjectReplaced(closeScope);
-    const timer = setInterval(() => { void meterDriver.tick(); }, MIXER_METER_POLL_MS);
+    const timer = setInterval(() => { if (!document.hidden) void meterDriver.tick(); }, MIXER_METER_POLL_MS);
     return () => {
       clearInterval(timer);
       offReplacing();
