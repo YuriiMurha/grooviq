@@ -332,3 +332,85 @@ fn mono_and_legato_return_to_the_held_pitch_on_the_new_bank() {
         assert_eq!(block(&mut p), [0.; BLOCK]);
     }
 }
+
+fn ramp_bank(mode: KeyMode, base: f32) -> Arc<RegionBank> {
+    let l: Vec<_> = (0..16384).map(|i| base + i as f32 / 65536.).collect();
+    let audio = Arc::new(SampleBuf {
+        rate: CFG.sample_rate,
+        r: l.iter().map(|x| -x).collect(),
+        l,
+    });
+    Arc::new(RegionBank::new(audio, &[Region::new(1, 60, 0..16384)], mode).unwrap())
+}
+
+fn hit(key: u8, on: bool, slide: bool) -> grooviq_dsp::NoteEvent {
+    grooviq_dsp::NoteEvent {
+        offset: 0,
+        key,
+        velocity: 1.,
+        on,
+        slide,
+        id: u64::from(key),
+    }
+}
+
+fn play(s: &mut grooviq_dsp::sampler::Sampler, events: &[grooviq_dsp::NoteEvent]) -> [f32; BLOCK] {
+    use grooviq_dsp::Device;
+    let mut left = [0.; BLOCK];
+    s.process(&mut left, &mut [0.; BLOCK], None, events);
+    left
+}
+
+fn sampler(mode: f32) -> grooviq_dsp::sampler::Sampler {
+    use grooviq_dsp::Device;
+    let mut s = grooviq_dsp::sampler::Sampler::new(CFG.sample_rate);
+    for (index, value) in [(7, 0.), (11, 1.), (14, 0.), (27, mode)] {
+        s.set_param(index, value);
+    }
+    s
+}
+
+#[test]
+fn slide_bends_the_held_bank_then_an_ordinary_key_uses_the_edit() {
+    for mode in [KeyMode::One(1), KeyMode::Whole, KeyMode::Slices] {
+        for voice in [0., 1., 2.] {
+            let mut s = sampler(voice);
+            s.set_revision(ramp_bank(mode, 0.25));
+            let start = play(&mut s, &[hit(60, true, false)]);
+            s.set_revision(ramp_bank(mode, -0.5));
+            let mut last = play(&mut s, &[hit(72, true, true)]);
+            assert!(last[0] > start[63]);
+            for _ in 0..48 {
+                last = play(&mut s, &[]);
+            }
+            assert!(last[0] > 0.25);
+            assert!(((last[32] - last[0]) * 65536. / 32. - 2.).abs() < 0.001);
+            play(&mut s, &[hit(60, false, false), hit(72, false, false)]);
+            for _ in 0..4 {
+                play(&mut s, &[]);
+            }
+            assert_eq!(play(&mut s, &[hit(60, true, false)])[0], -0.5);
+        }
+    }
+}
+
+#[test]
+fn switching_to_slices_forgets_held_priority_but_keeps_the_last_pitch() {
+    let mut s = sampler(1.);
+    s.set_revision(ramp_bank(KeyMode::One(1), 0.25));
+    play(&mut s, &[hit(48, true, false)]);
+    play(&mut s, &[hit(60, true, false)]);
+    for _ in 0..4 {
+        play(&mut s, &[]);
+    }
+    s.set_revision(ramp_bank(KeyMode::Slices, -0.5));
+    play(&mut s, &[hit(60, false, false)]);
+    for _ in 0..4 {
+        play(&mut s, &[]);
+    }
+    assert_eq!(play(&mut s, &[]), [0.; BLOCK]);
+    play(&mut s, &[hit(48, false, false)]);
+    s.set_revision(ramp_bank(KeyMode::One(1), 0.25));
+    let start = play(&mut s, &[hit(72, true, true)]);
+    assert!(((start[32] - start[0]) * 65536. / 32. - 1.).abs() < 0.02);
+}
