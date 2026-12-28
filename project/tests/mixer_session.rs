@@ -4098,3 +4098,152 @@ fn stamped_detector_history_and_refusals_use_the_complete_key() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row.key() == KEY_POST && row.muted));
 }
+
+#[test]
+fn engine_strip_budget_falls_back_without_spending_an_id_or_a_history_step() {
+    let (mut controller, _processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    controller.refuse_next_strip_for_budget();
+    let controller = Arc::new(Mutex::new(controller));
+    let mut s = Session::new(controller.clone());
+    let fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&fixture);
+    let sample = &decoded.samples[&4];
+    let view = s
+        .add_channel(
+            "Kick.wav".as_ref(),
+            fixture.samples[&4].clone(),
+            sample.clone(),
+            Instant::now(),
+        )
+        .unwrap();
+    let id = view.channels[0].id;
+    assert_eq!(view.mixer_fallback, Some(id));
+    assert!(Arc::ptr_eq(&s.sample(id).unwrap(), sample));
+    assert_eq!(s.project().mixer, Mixer::default());
+    assert_eq!(s.history_usage().0, 1);
+    assert_eq!(
+        controller.lock().unwrap().state().mix,
+        live::MixSetup::LegacyDirect
+    );
+    assert!(s.view().mixer_fallback.is_none());
+    history(&mut s, true);
+    assert!(s.project().channels.is_empty());
+    history(&mut s, false);
+    assert_eq!(s.project().mixer, Mixer::default());
+    assert!(Arc::ptr_eq(&s.sample(id).unwrap(), sample));
+}
+
+#[test]
+fn expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existing_track() {
+    let mut project = Project::new();
+    // Two system sources, the new channel and its removal alias use the last
+    // four nodes. The strip alone would push the compiled graph over budget.
+    let count = live::Budget::default().nodes as u32 - 4;
+    let m = &mut project.mixer;
+    m.mode = Mode::Routed;
+    m.tracks.extend((1..count).map(|id| Track {
+        id,
+        name: format!("Bus {id}"),
+        output: Some(0),
+        ..Track::master()
+    }));
+    m.next_track_id = count;
+    let before = m.clone();
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(controller)));
+    s.open(
+        "full.grooviq".as_ref(),
+        Loaded {
+            project,
+            samples: HashMap::new(),
+            warnings: vec![],
+        },
+        Default::default(),
+    )
+    .unwrap();
+    processor.process(&mut [0.0; 128], 2);
+    let view = s.add_synth_channel("Init", Instant::now()).unwrap();
+    assert_eq!(view.mixer_fallback, Some(view.channels[0].id));
+    assert!(view.channels[0].mixer_track.is_none());
+    assert_eq!(s.project().mixer, before);
+    assert_eq!(s.history_usage().0, 1);
+}
+
+#[test]
+fn auto_strip_keeps_solo_and_every_incoming_or_outgoing_connection() {
+    let strip = IdRef::Id(1);
+    let bus = IdRef::Created(0);
+    for links in [
+        vec![Op::SetTrackSolo {
+            track: strip,
+            solo: true,
+        }],
+        vec![Op::CreateSend {
+            from: strip,
+            to: bus,
+            tap: Tap::Post,
+            gain: 0.0,
+        }],
+        vec![Op::CreateSend {
+            from: bus,
+            to: strip,
+            tap: Tap::Pre,
+            gain: 0.25,
+        }],
+        vec![Op::SetOutput {
+            track: bus,
+            output: strip,
+        }],
+        vec![Op::SetOutput {
+            track: strip,
+            output: bus,
+        }],
+        vec![
+            Op::AddInsert {
+                track: bus,
+                index: 0,
+                device: "comp".into(),
+                preset: None,
+                params: grooviq_dsp::comp::SPEC
+                    .iter()
+                    .map(|&(_, _, default)| default)
+                    .collect(),
+            },
+            Op::SetSidechain {
+                previous: None,
+                from: strip,
+                to: IdRef::Created(1),
+                tap: Tap::Pre,
+            },
+        ],
+    ] {
+        let (c, _p) = engine::engine(engine::EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let mut s = Session::new(Arc::new(Mutex::new(c)));
+        let now = Instant::now();
+        let channel = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+        let mut ops = vec![Op::CreateTrack {
+            name: "Bus".into(),
+            output: IdRef::Id(0),
+        }];
+        ops.extend(links);
+        mixer(&mut s, ops);
+        let before = s.project().mixer.clone();
+        let mut kept = before.clone();
+        kept.sources.clear();
+        kept.tracks[1].auto_channel = None;
+        s.apply(
+            grooviq_project::session::Edit::RemoveChannel { channel },
+            now,
+        )
+        .unwrap();
+        assert_eq!(s.project().mixer, kept);
+        history(&mut s, true);
+        assert_eq!(s.project().mixer, before);
+    }
+}
