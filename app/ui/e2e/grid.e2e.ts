@@ -185,6 +185,14 @@ test.describe("rows line up with the grid (check 2)", () => {
       await settle();
       await play(62);
       await expect.poll(left).toBeGreaterThan(0);
+
+      // A stop and restart can coalesce before the next animation frame. A new
+      // flash in the same step still needs to return to the playhead's page.
+      await play(63);
+      await area.evaluate(el => { el.scrollLeft = 0; });
+      await settle();
+      await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); m.state.transport.playing = true; m.hold(63 * 240 + 100); m.injectLive(true); }");
+      await expect.poll(left).toBeGreaterThan(0);
     });
 
     test("rows stay aligned after vertical and horizontal scrolls", async ({ app }, info) => {
