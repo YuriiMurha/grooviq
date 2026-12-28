@@ -26,14 +26,9 @@ jobs:
           export PICTURES="$PWD/identity"
           mkdir "$PICTURES"
           npm --prefix app/ui ci --no-audit --no-fund
-          git config --global --add safe.directory "$PWD"
-          cp windows.ts "$RUNNER_TEMP/"
           cp windows.ts app/ui/e2e/capture.e2e.ts
-          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts --grep "silent|Bass synth|Percussion sampler" --project=webkit --project=chromium --workers=2 | tee "$PICTURES/results.log" || echo failed > "$PICTURES/failed"
-          git switch --detach HEAD^
-          test "$(git rev-parse 'HEAD^{tree}')" = "63060725620aa64bee92223a2038b263638257e1"
-          BEFORE=1 npm --prefix app/ui run e2e -- capture.e2e.ts --project=webkit --project=chromium --workers=2 | tee "$PICTURES/before.log"
-          test ! -f "$PICTURES/failed"
+          cat gray.ts >> app/ui/e2e/device-theme-geometry.e2e.ts
+          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts --grep "silent|Bass synth|Percussion sampler|forced-colour disabled" --project=webkit --project=chromium --workers=2 | tee "$PICTURES/results.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

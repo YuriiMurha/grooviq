@@ -75,4 +75,11 @@
 @media (forced-colors: active) {
   .dk-cap { display: none !important; }
   .dk-ptr { display: block !important; stroke: CanvasText; stroke-width: 4; }
+
+  /* Focusable aria-disabled buttons don't get the browser's disabled system colour. */
+  :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send)
+    :is([aria-disabled="true"], :disabled, [aria-disabled="true"] .dk-label, [aria-disabled="true"] .dk-value) {
+    color: GrayText !important;
+  }
+  .dctl[aria-disabled="true"] .dk-ptr { stroke: GrayText; }
 }
