@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 fn channel(id: u32) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: format!("Channel {id}"),
         color: 0,

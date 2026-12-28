@@ -986,6 +986,7 @@ fn the_view_shows_the_last_autosave_time() {
 
 fn channel(id: u32, name: &str, entry: Option<&str>) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: name.into(),
         color: 0,

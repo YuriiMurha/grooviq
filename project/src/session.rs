@@ -2065,7 +2065,8 @@ impl Session {
             }
             _ => None,
         };
-        if invalidates.is_some() {
+        if let Some(channel) = invalidates {
+            self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
         let structural = edit.structural();
@@ -2675,6 +2676,7 @@ impl Session {
             .file_stem()
             .map_or_else(|| "Sample".into(), |s| s.to_string_lossy().into_owned());
         let channel = Channel {
+            sampler_edit: None,
             id,
             name,
             color: self.next_color(),
@@ -2729,6 +2731,7 @@ impl Session {
             crate::pattern_edit::PatternError::IdExhausted,
         ))?;
         let channel = Channel {
+            sampler_edit: None,
             id,
             name: preset.to_owned(),
             color: self.next_color(),
@@ -2909,6 +2912,7 @@ impl Session {
         let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
         let trim = kind == InstrumentKind::Sampler && (param == "start" || param == "end");
         if trim {
+            self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
         self.send(Command::SetChannelParam {
@@ -3250,6 +3254,21 @@ impl Session {
             path: path.to_path_buf(),
             file: None,
         });
+        let revision = if let Some(entry) = candidate.channels[index].sampler_edit.as_deref_mut() {
+            entry.relink(&file, &sample).map_err(|_| {
+                SessionError::InvalidValue("This sound has edits. Return to original first.".into())
+            })?;
+            Some(
+                crate::compile::prepare_bank(
+                    entry.recipe().expect("verified relink"),
+                    &sample,
+                    &self.media_budget,
+                )
+                .map_err(mixer_error)?,
+            )
+        } else {
+            None
+        };
         let mut files = self.files.clone();
         files.insert(channel, file.clone());
         self.media_budget
@@ -3263,11 +3282,17 @@ impl Session {
             validate(&candidate).map_err(SessionError::InvalidValue)?;
         }
         self.prepare_song(&candidate)?;
-        lock(&self.controller).set_channel_sample(ChannelId(channel), Some(Arc::clone(&sample)))?;
-        self.project.channels[index].sample = Some(SampleRef {
-            path: path.to_path_buf(),
-            file: None,
-        });
+        if let Some(bank) = revision {
+            lock(&self.controller).relink_sampler_revision(
+                ChannelId(channel),
+                sample.clone(),
+                bank,
+            )?;
+        } else {
+            lock(&self.controller)
+                .set_channel_sample(ChannelId(channel), Some(Arc::clone(&sample)))?;
+        }
+        self.project = candidate;
         self.files.insert(channel, file);
         self.decoded.insert(channel, sample);
         self.invalidate_trim(channel, true);
@@ -3448,9 +3473,7 @@ impl Session {
         } = loaded;
         warnings.extend(project.validate());
         warnings.extend(decoded.warnings);
-        project
-            .sampler_edits
-            .check_decoded(&decoded.samples, &mut warnings);
+        project.check_sampler_audio(&decoded.samples, &mut warnings);
         for asset in &project.arrangement.audio_assets {
             if let Some(sample) = decoded.samples.get(&asset.id)
                 && (sample.rate != asset.source_rate as f32
@@ -3615,10 +3638,16 @@ impl Session {
     }
 
     pub fn checked_export_state(&self) -> Result<EngineState, SessionError> {
-        if self.project.sampler_edits.has_quarantine() {
-            return Err(SessionError::InvalidValue(
-                "Resolve damaged sampler edits before exporting.".into(),
-            ));
+        if let Some(channel) = self
+            .project
+            .channels
+            .iter()
+            .find(|c| c.sampler_quarantined())
+        {
+            return Err(SessionError::InvalidValue(format!(
+                "Resolve the sampler edit on channel \"{}\" before exporting.",
+                crate::model::warning_label(&channel.name)
+            )));
         }
         if self.project.play_mode == crate::PlayMode::Song
             && let Some(error) = &self.song_error

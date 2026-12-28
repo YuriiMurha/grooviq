@@ -51,7 +51,7 @@ fn saved_chop_matches_the_reference_and_callback_sizes() {
             },
         )
         .unwrap();
-    edit.triggers = vec![0, 982, 2100];
+    edit.map = edit.map.with_triggers(&[0, 982, 2100]).unwrap();
     edit.fade_in = 180;
     edit.fade_out = 340;
     edit.level = 1.5;
@@ -69,7 +69,7 @@ fn saved_chop_matches_the_reference_and_callback_sizes() {
     let mut all = Vec::new();
     for mode in [Playback::Slices, Playback::One(0), Playback::Whole] {
         edit.mode = mode;
-        project.sampler_edits.insert(1, edit.clone());
+        project.channels[0].sampler_edit = Some(Box::new(edit.clone().into()));
         save(&project, &files, &path).unwrap();
         let loaded = load(&path).unwrap();
         assert!(loaded.warnings.is_empty());
