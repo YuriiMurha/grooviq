@@ -39,7 +39,10 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
       onError: (m) => latest.current.onError(m),
     });
     // No input at all while a replacement is on its way.
-    const gestures = new ParamGestures(sink, isProjectReplacing);
+    const gestures = new ParamGestures({
+      ...sink,
+      editGroup: (values) => send({ kind: "setInstrumentParams", channel, values }),
+    }, isProjectReplacing);
     owner.current = gestures;
     trimRef.current = trimSink(channel, { trim: (...args) => contextRef.current.trim?.(...args) ?? Promise.resolve(null) });
     sendRef.current = send;
