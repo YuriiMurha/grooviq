@@ -66,6 +66,7 @@ fn cubic(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
     let t = (voice.pos - i as f64) as f32;
     let first = (i - 1) as usize;
     if !voice.looping
+        && (!voice.bounded || contiguous_window::<4>(voice, i - 1))
         && let Some(l) = sample.l.get(first..).and_then(<[f32]>::first_chunk::<4>)
         && let Some(r) = sample.r.get(first..).and_then(<[f32]>::first_chunk::<4>)
     {
@@ -80,6 +81,12 @@ fn cubic_edges(sample: &SampleBuf, voice: &Voice, i: i64, t: f32) -> (f32, f32) 
     let taps = [i - 1, i, i + 1, i + 2];
     let taps = if voice.looping {
         taps.map(|k| voice.loop_index(k))
+    } else {
+        taps
+    };
+    // A neighbouring slice is a different hit, even on the first pass of a loop.
+    let taps = if voice.bounded {
+        taps.map(|k| k.clamp(voice.start as i64, voice.end as i64 - 1))
     } else {
         taps
     };
