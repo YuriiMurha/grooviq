@@ -52,7 +52,7 @@ fn note(key: u8, on: bool) -> Command {
 fn block(p: &mut AudioProcessor) -> Vec<f32> {
     let mut out = vec![0.; BLOCK * 2];
     p.process(&mut out, 2);
-    assert!(out.chunks_exact(2).all(|lr| lr[0] == -lr[1]));
+    assert!(out.as_chunks::<2>().0.iter().all(|lr| lr[0] == -lr[1]));
     out.into_iter().step_by(2).collect()
 }
 
@@ -223,4 +223,40 @@ fn load_rate_change_and_offline_render_use_the_complete_map() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(samples, a[256..384]);
+}
+
+#[test]
+fn an_update_cannot_split_a_partly_delivered_block() {
+    let (mut c, mut p) = engine_with(CFG, state());
+    c.set_sampler_revision(ID, revision(0.25, 61)).unwrap();
+    c.send(note(61, true)).unwrap();
+    let mut first = [0.; 2];
+    p.process(&mut first, 2);
+    assert_eq!(first, [0.25, -0.25]);
+    c.set_sampler_revision(ID, revision(-0.5, 72)).unwrap();
+    c.send(note(72, true)).unwrap();
+    let x = block(&mut p);
+    assert_eq!(x[..BLOCK - 1], [0.25; BLOCK - 1]);
+    assert_eq!(x[BLOCK - 1], -0.25);
+}
+
+#[test]
+fn unknown_and_synth_channels_reject_a_revision_without_state_changes() {
+    let mut setup = state();
+    setup.channels.push(ChannelSetup::synth(
+        ChannelId(2),
+        vec![],
+        ChannelMix::default(),
+    ));
+    let (mut c, _) = engine_with(CFG, setup);
+    let before = c.state().clone();
+    assert_eq!(
+        c.set_sampler_revision(ChannelId(2), revision(0.25, 61)),
+        Err(ControlError::WrongInstrument)
+    );
+    assert_eq!(
+        c.set_sampler_revision(ChannelId(3), revision(0.25, 61)),
+        Err(ControlError::UnknownChannel)
+    );
+    assert_eq!(c.state(), &before);
 }
