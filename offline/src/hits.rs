@@ -57,14 +57,16 @@ pub fn detect_hits(
     let factor = 1.0 + (50.0 - f64::from(amount)) * 0.012;
     let separation = (rate as usize).div_ceil(50);
     let span = (rate as usize).div_ceil(1000);
-    // For the same slope, per-frame differences scale inversely with the rate.
-    let scale = 48000.0 / f64::from(rate);
+    let max_gap = span / 8;
+    // At higher rates the same slope has smaller per-frame differences.
+    // Keep the 48 kHz floor for lower rates so quiet clicks still register.
+    let scale = (48000.0 / f64::from(rate)).min(1.0);
     let floor = 1e-5 * scale * scale;
     let mut next_allowed = separation;
     let mut hits = Vec::new();
     let mut smooth = 0.0;
     let mut above = false;
-    let mut lead = None;
+    let mut lead: Option<(usize, usize)> = None;
     // Absolute millisecond boundaries keep the windows aligned at 44.1 kHz.
     let mut ms = 0u64;
     let mut start = 0;
@@ -74,20 +76,32 @@ pub fn detect_hits(
         let threshold = factor * (5.0_f64 * smooth).max(floor);
         let mut energy = 0.;
         let mut onset = None;
+        let mut run: Option<(usize, usize)> = None;
         for i in start..end {
             let value = power(left, right, i);
             if !value.is_finite() {
                 return Err(AnalysisError::NonFinite);
             }
             energy += value;
-            if onset.is_none() && value > threshold {
-                onset = Some(i);
+            if value > threshold {
+                onset.get_or_insert(i);
+                let first = match run {
+                    Some((first, last)) if i - last <= max_gap => first,
+                    _ => i,
+                };
+                run = Some((first, i));
             }
         }
         energy /= (end - start) as f64;
         let rising = !above && energy > threshold;
         above = energy > threshold;
-        if rising && let Some(frame) = lead.or(onset).filter(|&i| i >= next_allowed) {
+        // Carry only a run that straddles the boundary. An isolated noise
+        // spike earlier in a quiet window is not the start of this attack.
+        let frame = onset.map(|i| match lead {
+            Some((first, last)) if i - last <= max_gap => first,
+            _ => i,
+        });
+        if rising && let Some(frame) = frame.filter(|&i| i >= next_allowed) {
             // Score from the attack, independent of where the analysis grid splits it.
             let stop = (frame + span).min(left.len());
             let strength: f64 = (frame..stop).map(|i| power(left, right, i)).sum();
@@ -97,8 +111,8 @@ pub fn detect_hits(
             });
             next_allowed = frame + separation;
         }
-        // A quiet window can contain the first few samples of the next attack.
-        lead = onset.filter(|&i| !above && i >= next_allowed);
+        // Apply the hold-off only once the true start of the attack is known.
+        lead = run;
         smooth = 0.94 * smooth + 0.06 * energy;
         start = end;
     }
