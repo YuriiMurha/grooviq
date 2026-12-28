@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { pageForStep, rackColumns, rackLayout } from "../rack/rackLayout";
-import { alignSteps, wheelView } from "./stepAxis";
+import { alignSteps, resizeView, wheelView } from "./stepAxis";
 import { toScreen, toWorld, type RollView } from "./view";
 
 const view: RollView = { tickPx: 0.1, scrollTick: 245, topKey: 74, keyPx: 14, width: 456, height: 110 };
 
 describe("the rack and Notes time axis", () => {
+  it("reveals pitch without returning to an earlier page on resize", () => {
+    const page = alignSteps(view, rackColumns(456, 64), 437);
+    const focus = { tick: 0, key: 48, length: 240 };
+    const next = resizeView({ ...page, height: 66 }, focus, true);
+    expect(next.scrollTick).toBe(page.scrollTick);
+    expect(next.tickPx).toBe(page.tickPx);
+    expect(next.topKey).toBeLessThan(page.topKey);
+    expect(resizeView(page, focus, false).scrollTick).toBe(0);
+    expect(resizeView({ ...view, tickPx: 6 }, null, true).tickPx).toBe(6);
+  });
   it.each([[1, 1420], [3, 1273], [16, 511.75], [16, 960], [32, 1187], [64, 456]])(
     "keeps %i step edges inside half a pixel of their rack positions across %i px", (count, width) => {
       const layout = rackColumns(width, count);

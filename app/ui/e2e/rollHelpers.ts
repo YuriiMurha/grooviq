@@ -25,7 +25,7 @@ export function twoChannels(notes: MockNote[], extra: Partial<MockProject> = {})
 export const stats = (page: Page) => page.evaluate(() => (window as unknown as { __grooviqRoll: RollStats }).__grooviqRoll);
 export const canvas = (page: Page) => page.getByLabel("Piano roll notes");
 export const lane = (page: Page) => page.getByLabel("Velocity lane");
-export const tool = (page: Page, name: string) => page.getByRole("region", { name: "Piano roll" }).getByRole("button", { name, exact: true });
+export const tool = (page: Page, name: string) => page.getByRole("toolbar", { name: "Piano roll tools" }).getByRole("button", { name, exact: true });
 export const nextFrame = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
 /** Every note the session holds, as [channel, tick, length, key], sorted. */

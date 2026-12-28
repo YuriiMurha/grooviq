@@ -1,4 +1,4 @@
-import { RollIcon } from "../roll/RollIcon";
+import { Icon } from "../kit/icons";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
 import { channelPreviewOff, channelPreviewOn, errorText, type ChannelView } from "../api/project";
@@ -221,14 +221,14 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         }}
       >
         <span className="channel-title">{name}</span>
-        <span className={channel.missing ? "channel-sample channel-missing" : "channel-sample"}>{channel.missing ? "Missing" : synth ? (channel.preset ?? "Synth") : (channel.sampleName ?? "No sample")}</span>
+        <span className={channel.missing ? "channel-sample channel-missing" : "channel-sample"}>{channel.missing ? "Missing" : synth ? (channel.preset ?? "Modified") : (channel.sampleName ?? "No sample")}</span>
       </button>
       {onNotes && (
         <button type="button" className="instrument-button notes-button"
           aria-label={`Notes for ${name}`} aria-expanded={after > 0}
           data-hint={after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`}
           onClick={onNotes}>
-          <RollIcon name="notes" />
+          <Icon name="piano" />
         </button>
       )}
       <button

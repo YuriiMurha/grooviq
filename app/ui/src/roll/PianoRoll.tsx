@@ -2,7 +2,7 @@ import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import type { RackLayout } from "../rack/rackLayout";
+import type { rackColumns } from "../rack/rackLayout";
 import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
@@ -31,7 +31,7 @@ import { endGesture, moveGesture, startGesture, EDGE_PX, TOOL_BUTTONS, heldNotes
 import { changed, humanize, quantize, strum } from "./transforms";
 import { VelocityLane } from "./VelocityLane";
 import { Playhead, clampView, revealNote, toWorld, type NoteBounds, type RollView } from "./view";
-import { alignSteps, wheelView } from "./stepAxis";
+import { alignSteps, resizeView, wheelView } from "./stepAxis";
 
 const API: NotesApi = { notesEdit, patternNotes };
 /** The counters (`stats.ts`) are kept outside production builds only: there this is a constant
@@ -48,7 +48,7 @@ const EMPTY_HINT = "Click to draw a note, right-click to delete it. F6 goes back
 let clipboard: Clip | null = null;
 interface Props {
   /** Omitted by the standalone editor and renderer benchmarks. */
-  rack?: { layout: RackLayout; scroller: RefObject<HTMLDivElement | null>; toolbar: HTMLElement | null };
+  rack?: { columns: ReturnType<typeof rackColumns>; scroller: RefObject<HTMLDivElement | null>; left: RefObject<number>; toolbar: HTMLElement | null };
   /** Opening Notes gives the grid focus without choosing a Draw cell. */
   focusRef?: Ref<() => void>;
   /** The channel being edited. */
@@ -93,7 +93,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
   const [tool, setTool] = useState<Tool>("draw");
   const [gridIndex, setGridIndex] = useState(GRIDS.indexOf(DEFAULT_GRID));
   const [use2d, setUse2d] = useState(false);
-  const [empty, setEmpty] = useState(true);
+  const [empty, setEmpty] = useState(false);
   const [snapScale, setSnapScale] = useState(true);
   const [slide, setSlide] = useState(false);
   const [ghosts, setGhosts] = useState(true);
@@ -138,26 +138,25 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     dirty.current = true;
     drawFrame.current?.();
   }, []);
-  const columns = rack?.layout;
-  const scroller = rack?.scroller;
   useLayoutEffect(() => {
-    const element = scroller?.current;
-    if (!columns || !element || detached) return;
+    const element = rack?.scroller.current;
+    if (!rack || !element || detached) return;
     linked.current = true;
-    const align = () => {
+    const align = (left: number) => {
       if (!linked.current) return;
-      const next = alignSteps(view.current, columns, element.scrollLeft);
+      const next = alignSteps(view.current, rack.columns, left);
       if (next === view.current) return;
       setRollView(next, "rack");
       invalidate();
     };
-    align();
-    element.addEventListener("scroll", align);
+    align(rack.left.current);
+    const scroll = () => align(element.scrollLeft);
+    element.addEventListener("scroll", scroll);
     return () => {
       linked.current = false;
-      element.removeEventListener("scroll", align);
+      element.removeEventListener("scroll", scroll);
     };
-  }, [columns, detached, invalidate, scroller, setRollView]);
+  }, [rack, detached, invalidate, setRollView]);
   const centred = useRef<number | null | undefined>(undefined);
   /** The key the view was centred on, kept in the middle as the roll is resized until the person scrolls or zooms. */
   const centreKey = useRef<number | null>(null);
@@ -418,8 +417,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
       const v = { ...view.current, width: el.clientWidth, height: el.clientHeight };
       if (centreKey.current !== null) v.topKey = centreKey.current + v.height / v.keyPx / 2;
       const bounds = focusBounds.current;
-      const clamped = clampView(v);
-      setRollView(bounds ? revealNote(clamped, bounds) : clamped);
+      setRollView(resizeView(v, bounds, linked.current));
       if (!bounds && drawInput.current === "cursor" && scene.current.tool === "draw") refreshFocus();
       invalidate();
     });
@@ -474,7 +472,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
         if (STATS) rollStats.bufferBuilds++;
         built.current = { version: store.version, channel: s.channel, renderer: r, ghosts: ghostKey };
         dirty.current = true;
-        if ((own === 0) !== shownEmpty) {
+        if (store.revision > 0 && (own === 0) !== shownEmpty) {
           shownEmpty = own === 0;
           setEmpty(shownEmpty);
         }
@@ -871,6 +869,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
 
   const tools = (
       <RollToolbar
+        icons={!!rack}
         onAlign={rack ? () => setDetached(false) : undefined}
         aligned={!detached}
         amounts={amounts}

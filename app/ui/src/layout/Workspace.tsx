@@ -14,7 +14,7 @@ import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { relinkChannel } from "../rack/audioFiles";
 import { ChannelRack } from "../rack/ChannelRack";
 import { fitTransport, playlistMinimum } from "./panelLayout";
-import { fitRowEditor, revealRow } from "./inlineRack";
+import { fitRowEditor, revealRow, type HeightPreview } from "./inlineRack";
 import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
 import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
@@ -25,11 +25,11 @@ import { SelectionContext, type Selection } from "./selection";
 
 type PanelMeasurement = Readonly<{
   width: number; height: number; rack: number;
-  playlist: number; scrollbar: number; short: boolean; editorHeight: number;
+  playlist: number; scrollbar: number; gridBar: number; short: boolean; editorHeight: number;
 }>;
 
 /** Watch intrinsic content and the outer viewport, never the panels being sized. */
-function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: boolean, resizeRack: RefObject<(() => void) | null>) {
+function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, resizeRack: RefObject<(() => void) | null>) {
   const [size, setSize] = useState<PanelMeasurement | null>(null);
   useLayoutEffect(() => {
     const area = root.current;
@@ -38,6 +38,9 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     let last: PanelMeasurement | undefined;
     const height = (selector: string) => area.querySelector(selector)?.getBoundingClientRect().height ?? 0;
     const measure = (beforePaint: boolean) => {
+      const grid = area.querySelector<HTMLElement>(".rack-grid");
+      const gridBar = grid ? grid.offsetHeight - grid.clientHeight : 0;
+      const editing = !!area.querySelector(".rack[data-density]");
       const tracks = area.querySelector<HTMLElement>(".playlist-scroll");
       // The folded Playlist stays measurable at its actual width. Include the
       // border and any space taken by a non-overlay horizontal scrollbar.
@@ -50,12 +53,12 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
         toolbar.offsetHeight, parseFloat(getComputedStyle(toolbar).getPropertyValue("--toolbar-h")))
         : { short: false, height: area.clientHeight };
       const next = {
-        width: window.innerWidth, height: area.clientHeight, rack: editing ? 0 : height(".rack"),
-        playlist, scrollbar, short: fit.short, editorHeight: fit.height,
+        width: window.innerWidth, height: area.clientHeight, rack: editing && last ? last.rack : height(".rack"),
+        playlist, scrollbar, gridBar, short: fit.short, editorHeight: fit.height,
       };
       if (last && last.width === next.width && last.height === next.height &&
           last.rack === next.rack && last.playlist === next.playlist && last.short === next.short &&
-          last.editorHeight === next.editorHeight && last.scrollbar === scrollbar) return;
+          last.editorHeight === next.editorHeight && last.scrollbar === scrollbar && last.gridBar === gridBar) return;
       last = next;
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
@@ -69,7 +72,6 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
       // Re-observing an unchanged ancestor during a resize queues another
       // notification that WebKit cannot deliver in the same frame.
       const next = new Set(area.querySelectorAll(".rack, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)"));
-      if (editing) for (const node of next) if (node.classList.contains("rack")) next.delete(node);
       for (const node of observed) if (!next.has(node)) observer.unobserve(node);
       for (const node of next) if (!observed.has(node)) observer.observe(node);
       observed = next;
@@ -86,7 +88,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     const structure = new MutationObserver(() => { bind(); measure(true); });
     for (const node of area.querySelectorAll(".playlist")) structure.observe(node, { childList: true });
     return () => { window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
-  }, [root, editing, resizeRack]);
+  }, [root, resizeRack]);
   return size;
 }
 
@@ -165,7 +167,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
   const [panels, setPanels] = useState(() => ({ ...INITIAL_WORKSPACE, height: readEditorHeight() }));
-  const [previewHeight, setPreviewHeight] = useState<number | null>(null);
+  const [previewHeight, setPreviewHeight] = useState<HeightPreview | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const mixerId = useId();
   const playlistId = useId();
@@ -177,18 +179,18 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const resizeRack = useRef<() => void>(null);
   const focus = useRef<"rack" | "notes" | "mixer" | "playlist" | "opener" | null>(null);
 
-  const ids = useMemo(() => (editor.view?.channels ?? []).map((c) => c.id), [editor.view?.channels]);
+  const channelKey = useMemo(() => editor.view?.channels.map(c => c.id).join(","), [editor.view?.channels]);
+  const ids = useMemo(() => channelKey ? channelKey.split(",").map(Number) : [], [channelKey]);
   const channel = rollTarget(chosen, ids);
   const selection: Selection = useMemo(() => ({ channel, select: setChosen }), [channel]);
   if (panels.open && panels.open.channel !== channel) setPanels(changePanels(panels, { type: "select", channel }));
   const editing = panels.open !== null;
   const mixerVisible = panels.lower === "mixer";
-  const size = usePanelMeasurement(area, editing, resizeRack);
+  const size = usePanelMeasurement(area, resizeRack);
   const budget = useMemo(() => size && workspaceBudget(panels, size.width, editing ? size.editorHeight : size.height, size.playlist),
     [editing, panels, size]);
-  const inline = useMemo(() => budget && fitRowEditor(
-    previewHeight === null ? panels : { ...panels, height: previewHeight }, budget, ids,
-  ), [budget, ids, panels, previewHeight]);
+  const inline = useMemo(() => budget && fitRowEditor(panels, budget, ids, size?.gridBar, previewHeight),
+    [budget, ids, panels, previewHeight, size?.gridBar]);
   const layout = inline ?? (budget && size && fitWorkspace(budget, size.rack));
   const collapsed = budget?.collapsed ?? false;
   const playlistVisible = !mixerVisible && !collapsed;
@@ -197,7 +199,9 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   // or viewport should take the rack away from the user's manual scroll.
   const revealEditor = useEffectEvent(() => {
     const viewport = area.current?.querySelector<HTMLElement>(".panel-rack");
-    if (viewport && inline) viewport.scrollTop = revealRow(inline.vertical, viewport.scrollTop, viewport.clientHeight - inline.title, inline.inset);
+    if (viewport && inline?.scroll) {
+      viewport.scrollTop = revealRow(inline.vertical, viewport.scrollTop, inline.rack - inline.title, inline.inset);
+    }
   });
 
   useLayoutEffect(() => {
@@ -232,7 +236,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const addChannel = useCallback((id: number, kind: "synth" | "sampler") => {
     setChosen(id);
     focus.current = kind === "synth" ? "notes" : "rack";
-    setPanels((state) => ({ ...changePanels(state, { type: "add", channel: id, kind }) }));
+    setPanels((state) => changePanels(state, { type: "add", channel: id, kind }));
   }, []);
   const commitHeight = useCallback((height: number) => {
     setPanels((state) => changePanels(state, { type: "resize", height }));
@@ -277,7 +281,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
       if (document.activeElement === button) button?.blur();
       button?.focus();
     }
-  }, [panels, editing]);
+  }, [panels, editing, channel]);
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {

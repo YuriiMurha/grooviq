@@ -25,16 +25,64 @@
 .rack-note-tools {
   min-width: 0;
   flex: 1;
-  overflow: auto hidden;
-  scrollbar-width: thin;
+  overflow: clip;
 }
 
 .rack-note-tools .roll-tools {
+  position: relative;
   flex-wrap: nowrap;
-  width: max-content;
+  min-width: 0;
   padding: 0;
   border: 0;
-  gap: 6px;
+  gap: 4px;
+}
+
+.rack-note-tools :is(.roll-group, .more-note-tools) {
+  flex: none;
+  width: max-content;
+}
+
+/* Preserve intrinsic widths for the observer without exposing hidden controls. */
+.rack-note-tools :is(.roll-group, .more-note-tools)[inert] {
+  visibility: hidden;
+}
+
+.more-note-tools {
+  position: absolute;
+  left: 0;
+  pointer-events: none;
+}
+
+.more-note-tools :is(.more-note-button, .kit-menu-position) { pointer-events: auto; }
+
+.rack-note-tools .more-note-button {
+  transform: translateX(var(--more-offset, 0));
+  gap: 4px;
+  border-color: var(--line);
+  font-size: 11px;
+}
+
+.rack-note-tools .more-note-button::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.rack-note-tools .more-note-button:has(.visually-hidden)::after { background: var(--select); }
+.note-tool-detail,
+.amount-knobs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.amount-knobs .dctl { min-width: 90px; }
+
+.rack-note-tools .note-tool-detail .roll-tool {
+  border-color: var(--line);
 }
 
 .rack-note-tools .roll-group + .roll-group {
@@ -48,7 +96,7 @@
 
 .rack-note-tools .roll-snap .list-picker {
   min-width: 0;
-  max-width: 98px;
+  max-width: none;
   height: 24px;
   min-height: 24px;
   padding: 1px 5px;
@@ -119,9 +167,12 @@
   visibility: hidden;
 }
 
-.channel-row[data-short] > :is(.knob, .solo, .instrument-button, .mute-led) {
+.channel-row[data-short] > :is(.knob, .solo, .instrument-button),
+.channel-row[data-short="hair"] > .mute-led {
   display: none;
 }
+
+.channel-row[data-short="thin"] .mute-led { height: 17px; }
 
 .channel-row[data-short] .channel-name {
   flex: 1;
@@ -144,7 +195,8 @@
   background: var(--panel);
 }
 
-/* Chromium 156 mirrors opaque overlaps on WebGL canvases, hiding visible steps. */
+/* #1383: remove once supported Chromium/WebView2 versions preserve all step pixels
+   under an opaque editor. Chromium 156 mirrors the overlap on the WebGL canvas. */
 @supports (-webkit-app-region: drag) {
   .inline-notes.panel-roll { opacity: 0.999; }
 }

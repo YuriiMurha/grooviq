@@ -148,6 +148,7 @@ export function SynthEditor({ generation, active, channel, z, opener, onClose, o
 
   const presets = (
     <nav className="synth-presets" aria-label="Presets">
+      {channel.preset === null && <span className="device-kind">Modified</span>}
       {SYNTH_PRESETS.map((name) => (
         <button
           key={name}

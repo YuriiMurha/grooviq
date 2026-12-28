@@ -10,6 +10,59 @@ const fit = (width: number, height: number, count: number, panels = notes) =>
   fitRowEditor(panels, workspaceBudget(panels, width, height), ids(count))!;
 
 describe("notes inside a channel", () => {
+  for (const [width, height] of [[1280, 712], [900, 496]]) {
+    it.each([1, 4, 6, 7, 8, 9, 12])(`keeps the grip under the pointer across every density at ${width} px with %i channels`, count => {
+      const channels = ids(count);
+      for (const row of new Set([0, Math.floor(count / 2), count - 1])) {
+        const selected = changePanels(notes, { type: "select", channel: channels[row] });
+        const budget = workspaceBudget(selected, width, height, 148);
+        const start = fitRowEditor(selected, budget, channels)!;
+        const { edge, heightAt } = start.range!;
+        let lastRack = 0;
+        for (let pointer = edge.min; pointer <= edge.max; pointer++) {
+          const height = heightAt(pointer);
+          const fit = fitRowEditor(selected, budget, channels, 0, { height, rack: start.rack })!;
+          const open = fit.vertical.open!;
+          expect(open.top + open.height).toBe(pointer);
+          expect(open.height).toBe(height);
+          expect(fit.rack).toBeGreaterThanOrEqual(Math.max(lastRack, start.rack));
+          expect(fit.lower).toBeGreaterThanOrEqual(148);
+          const released = fitRowEditor(changePanels(selected, { type: "resize", height }), budget, channels)!;
+          expect(released.vertical.open).toEqual(open);
+          lastRack = fit.rack;
+        }
+        expect(heightAt(edge.min - 100)).toBe(start.range!.min);
+        expect(heightAt(edge.max + 100)).toBe(start.range!.max);
+      }
+    });
+  }
+
+  it("starts a drag at the actual saved edge even if the new window needs smaller rows", () => {
+    const channels = ids(7);
+    const last = changePanels(notes, { type: "select", channel: channels[6] });
+    const budget = workspaceBudget(last, 1280, 716, 118);
+    for (const height of [228, 283]) {
+      const saved = changePanels(last, { type: "resize", height });
+      const start = fitRowEditor(saved, budget, channels)!;
+      const { top } = start.vertical.open!;
+      for (let y = top + height; y <= start.range!.edge.max; y++) {
+        const drag = { height: start.range!.heightAt(y), rack: start.rack };
+        const open = fitRowEditor(saved, budget, channels, 0, drag)!.vertical.open!;
+        expect(open.top + open.height).toBe(y);
+      }
+    }
+  });
+
+  it("reserves a classic step scrollbar without cutting off the last row or Add", () => {
+    const budget = workspaceBudget(notes, 1280, 712, 148);
+    for (const count of [1, 7, 9, 12]) {
+      const fit = fitRowEditor(notes, budget, ids(count), 17)!;
+      expect(fit.scroll).toBe(false);
+      expect(fit.title + 2 * fit.inset + fit.vertical.height + fit.footer + 17).toBe(fit.rack);
+      expect(fit.lower).toBeGreaterThanOrEqual(148);
+    }
+  });
+
   it("fits the measured seven-row project at 900 × 560 while retaining a whole track", () => {
     const playlist = 83 + 64 + 1;
     const area = 560 - 56 - 32;

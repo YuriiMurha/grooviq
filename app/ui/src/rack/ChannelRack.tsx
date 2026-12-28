@@ -1,4 +1,4 @@
-import { RollIcon } from "../roll/RollIcon";
+import { Icon } from "../kit/icons";
 import type { PatternStamp } from "../api/patterns";
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { isCompactWindow } from "../layout/compactWindow";
@@ -18,7 +18,7 @@ import { EDGE, rackColumns, rackRows } from "./rackLayout";
 import { PianoRoll } from "../roll/PianoRoll";
 import { EditorResize } from "../layout/EditorResize";
 import { InlineInstrument } from "./InlineInstrument";
-import type { fitRowEditor } from "../layout/inlineRack";
+import type { fitRowEditor, HeightPreview } from "../layout/inlineRack";
 import "./inlineNotes.css";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
@@ -43,7 +43,7 @@ interface Props {
   onExpand?: (channel: number) => void;
   onAdded?: (channel: number, kind: "synth" | "sampler") => void;
   editor?: ReturnType<typeof fitRowEditor>;
-  onPreviewHeight?: (value: number | null) => void;
+  onPreviewHeight?: (value: HeightPreview | null) => void;
   onCommitHeight?: (value: number) => void;
   focusNotes?: RefObject<(() => void) | null>;
   keyboard?: boolean;
@@ -157,6 +157,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
   useFileDrop(dropFiles, setDropping);
 
   const grid = useRef<HTMLDivElement>(null);
+  const gridLeft = useRef(0);
   const [size, setSize] = useState({ width: 0, compact: false });
   const hasRows = Boolean(view?.channels.length);
   const measure = useCallback(() => {
@@ -178,11 +179,12 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
   }, [hasRows, measure]);
   const rowCount = view?.channels.length ?? 0;
   const steps = view?.pattern.steps ?? 0;
+  const columns = useMemo(() => rackColumns(size.width, steps), [size.width, steps]);
   const layout = useMemo(() => ({
     ...(editor?.vertical ?? rackRows({ rowCount, rowSize: "full", compact: size.compact, openRow: null, openHeight: 0 })),
-    ...rackColumns(size.width, steps),
-  }), [editor, rowCount, size, steps]);
-  const axis = useMemo(() => ({ layout, scroller: grid, toolbar }), [layout, toolbar]);
+    ...columns,
+  }), [columns, editor, rowCount, size.compact]);
+  const axis = useMemo(() => ({ columns, scroller: grid, left: gridLeft, toolbar }), [columns, toolbar]);
 
   if (!view) return null;
   const { channels, pattern } = view;
@@ -255,13 +257,13 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
           Pattern <b>{pattern.name}</b>
         </span>
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
+        <div className="rack-note-tools" hidden={!editor} ref={setToolbar} />
         {editor && instrument && <>
-          <div className="rack-note-tools" ref={setToolbar} />
           <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range}
             aria-label="Maximize notes" aria-controls={editorId}
             data-hint={editor.range ? "Give the notes all available space." : "Restore the previous height and Playlist."}
             onClick={() => onExpand?.(instrument.id)}>
-            <RollIcon name={editor.range ? "maximize" : "restore"} />
+            <Icon name={editor.range ? "maximize-2" : "minimize-2"} />
           </button>
           <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
         </>}
@@ -286,7 +288,8 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
               />
             ))}
           </div>
-          <div className="rack-grid" ref={grid} style={{ margin: -EDGE, flex: 1 }}>
+          <div className="rack-grid" ref={grid} onScroll={event => { gridLeft.current = event.currentTarget.scrollLeft; }}
+            style={{ margin: -EDGE, flex: 1 }}>
             <StepGrid
               layout={layout}
               scroller={grid}
@@ -312,6 +315,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
               {editor.range && onPreviewHeight && onCommitHeight && (
                 <EditorResize controls={editorId} height={open.height} range={editor.range}
+                  edge={open.top + open.height} rack={editor.rack}
                   onPreview={onPreviewHeight} onCommit={onCommitHeight} />
               )}
             </section>

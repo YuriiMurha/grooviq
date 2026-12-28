@@ -391,6 +391,8 @@ export function createRollRenderer(canvas: HTMLCanvasElement): RollRenderer | nu
       gl.deleteProgram(grid);
       gl.deleteProgram(notes);
       gl.deleteProgram(rect);
+      // StrictMode can run cleanup and setup again on the same connected canvas.
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }

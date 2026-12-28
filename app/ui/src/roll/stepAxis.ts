@@ -1,8 +1,16 @@
 import { TICKS_PER_STEP } from "../rack/playheadColumn";
 import type { RackLayout } from "../rack/rackLayout";
-import { scrollBy, zoomAt, type RollView } from "./view";
+import { clampView, revealNote, scrollBy, zoomAt, type NoteBounds, type RollView } from "./view";
 
 type Columns = Pick<RackLayout, "width" | "gap" | "steps" | "viewportWidth">;
+
+/** A height change can reveal the focused pitch. While linked, the rack
+ * still owns time even if the focused note is on a different page. */
+export function resizeView(view: RollView, focus: NoteBounds | null, linked: boolean): RollView {
+  const clamped = clampView(view);
+  const next = focus ? revealNote(clamped, focus) : clamped;
+  return linked ? { ...next, tickPx: view.tickPx, scrollTick: view.scrollTick } : next;
+}
 
 /** Match rackColumns' unrounded pitch. Its last column has no trailing gap.
  * A single step can span more pixels than the roll's independent zoom allows. */

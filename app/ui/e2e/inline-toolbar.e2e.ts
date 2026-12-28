@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { colourDistance, expect, pixelsAt, presetValues, project, soundsFor, test } from "./fixture";
-import { nextFrame, settled } from "./rollHelpers";
+import { nextFrame, settled, stats } from "./rollHelpers";
 
 const names = ["Kick", "Snare", "Closed hat", "Open hat", "Clap", "Percussion", "Bass"];
 const beat = project(names, { 1: [0, 6, 8, 11], 2: [4, 12], 3: [0, 2, 4, 6, 8, 10, 12, 14], 4: [2, 10], 5: [12], 6: [3, 7, 10, 15] },
@@ -76,30 +76,49 @@ for (const [width, height] of [[900, 560], [1280, 800]]) {
     const clipped = await bar.locator(".project-name-text, .save-state, .chip-name").evaluateAll(elements =>
       elements.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
     expect(clipped, "the current project, save state and short device name should fit").toEqual([]);
-    const controls = bar.locator("button:enabled, input:enabled");
-    const count = await controls.count();
-    expect(count).toBeGreaterThanOrEqual(12);
-    await controls.first().focus();
-    for (let i = 0; i < count; i++) {
-      const control = controls.nth(i);
-      await expect(control).toBeFocused();
-      await expect(control).toHaveAccessibleName(/\S/);
-      await expect(control).toBeInViewport({ ratio: 0.99 });
-      expect(await control.evaluate(el => {
-        const r = el.getBoundingClientRect();
-        const parent = el.closest(".toolbar")!.getBoundingClientRect();
-        return r.top >= parent.top && r.bottom <= parent.bottom &&
-          el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-      })).toBe(true);
-      await app.keyboard.press("Tab");
+    await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeInViewport({ ratio: 0.99 });
+    await expect(bar.getByRole("button", { name: "Record", exact: true })).toBeInViewport({ ratio: 0.99 });
+    const tools = app.getByRole("toolbar", { name: "Piano roll tools" });
+    const more = tools.getByRole("button", { name: /^More/ });
+    await expect(more).toBeVisible();
+    for (const scale of [1, 2]) {
+      if (scale === 2) await app.addStyleTag({ content: ".rack-head .roll-tool, .rack-head .roll-snap * { font-size: 22px !important; }" });
+      await expect.poll(() => tools.evaluate(el => {
+        const bounds = el.getBoundingClientRect();
+        return Array.from(el.querySelectorAll("button")).filter(button => !button.closest("[inert]")).filter(button => {
+          const r = button.getBoundingClientRect();
+          return r.left < bounds.left - 1 || r.right > bounds.right + 1 ||
+            !button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }).map(el => el.getAttribute("aria-label") ?? el.textContent);
+      })).toEqual([]);
+      await more.press("ArrowDown");
+      const popup = app.getByRole("menu", { name: "More note tools" });
+      await expect(popup.getByRole("menuitem").first()).toBeFocused();
+      await app.keyboard.press("Escape");
+      await expect(more).toBeFocused();
     }
   });
 }
 
+test("the overflow menu opens a chord picker by pointer and shows the active chord", async ({ app }, info) => {
+  await openNotes(app, 900, 560);
+  const more = app.getByRole("button", { name: /^More/ });
+  await more.click();
+  await app.getByRole("menuitem", { name: "Chord", exact: true }).click();
+  const dialog = app.getByRole("dialog", { name: "Chord" });
+  await dialog.getByRole("button", { name: /^Chord:/ }).click();
+  await dialog.getByRole("option", { name: "Major", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(more).toBeFocused();
+  await expect(more).toHaveAccessibleName(/Chord/);
+  await more.click();
+  await expect(app.getByRole("menuitem", { name: "Chord", exact: true })).toBeInViewport({ ratio: 0.99 });
+  await app.screenshot({ path: info.outputPath("more-900.png"), scale: "css" });
+});
+
 test("seven channels and one full track fit throughout playback and resizing", async ({ app, mock }) => {
   await openNotes(app, 900, 560);
   const initial = await geometry(app);
-  expect(initial.toolbar[3]).toBe(32);
   expect(initial.scroll).toBe(0);
   expect(initial.notes[3]).toBeGreaterThanOrEqual(112);
   expect(initial.visibleTrack).toBeGreaterThanOrEqual(64);
@@ -115,11 +134,90 @@ test("seven channels and one full track fit throughout playback and resizing", a
   }
   await app.keyboard.press("Space");
   await expect.poll(async () => (await mock.calls("transport_stop")).length).toBe(1);
-  for (const [width, height, expected] of [[900, 640, 56], [1280, 800, 56], [900, 560, 32]]) {
+  for (const [width, height] of [[900, 640], [1280, 800], [900, 560]]) {
     await app.setViewportSize({ width, height });
     await settled(app);
-    await expect.poll(async () => (await geometry(app)).toolbar[3]).toBe(expected);
+    if (height === 560) expect(await geometry(app)).toEqual(initial);
     expect((await geometry(app)).scroll).toBe(0);
     expect((await geometry(app)).visibleTrack).toBeGreaterThanOrEqual(64);
   }
+});
+
+test("F7 returns focus to the channel and a closed roll releases its context", async ({ app }) => {
+  await openNotes(app, 1280, 800);
+  const canvas = app.getByLabel("Piano roll notes", { exact: true });
+  const handle = await canvas.evaluateHandle((el: HTMLCanvasElement) => {
+    const gl = el.getContext("webgl2");
+    return { el, gl, canLose: !!gl?.getExtension("WEBGL_lose_context") };
+  });
+  const next = app.getByRole("button", { name: /^Snare Snare/ });
+  await next.focus();
+  await expect(next).toHaveAttribute("aria-current", "true");
+  expect(await canvas.evaluate((el, h) => h.el === el && !h.gl?.isContextLost(), handle)).toBe(true);
+  await app.keyboard.press("F7");
+  await expect(canvas).toHaveCount(0);
+  await expect(next).toBeFocused();
+  if (await handle.evaluate(h => h.canLose)) await expect.poll(() => handle.evaluate(h => h.gl?.isContextLost())).toBe(true);
+  await handle.dispose();
+});
+
+test("a preset step sends one edit and Escape cancels a held control", async ({ app, mock }) => {
+  await openNotes(app, 1280, 800);
+  const preset = async () => (await mock.view()).channels[6].preset;
+  await app.getByRole("button", { name: "Next preset" }).click();
+  await expect.poll(preset).toBe("Reese");
+  expect(await mock.calls("project_edit")).toHaveLength(1);
+  const drive = app.getByRole("slider", { name: "Filter drive" });
+  const before = await drive.getAttribute("aria-valuenow");
+  const r = (await drive.boundingBox())!;
+  await app.mouse.move(r.x + 8, r.y + 8);
+  await app.mouse.down();
+  await app.mouse.move(r.x + 8, r.y - 28, { steps: 4 });
+  await expect(drive).not.toHaveAttribute("aria-valuenow", before!);
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await expect(drive).toHaveAttribute("aria-valuenow", before!);
+  expect(await mock.calls("project_edit")).toHaveLength(1);
+});
+
+test("the grip stays under the pointer across the density change and Escape cancels the drag", async ({ app }) => {
+  await openNotes(app, 1280, 800);
+  const before = await geometry(app);
+  const grip = app.getByRole("separator", { name: "Notes height" });
+  const box = (await grip.boundingBox())!;
+  const center = box.x + box.width / 2;
+  await app.mouse.move(center, box.y + 4);
+  await app.mouse.down();
+  for (const dy of [1, 8, 24, 6, 1]) {
+    await app.mouse.move(center, box.y + 4 + dy);
+    await expect.poll(async () => (await grip.boundingBox())?.y).toBe(box.y + dy);
+    expect((await geometry(app)).playlist[1]).toBe(before.playlist[1]);
+  }
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await expect.poll(() => geometry(app)).toEqual(before);
+  await app.keyboard.press("F7");
+  await expect(app.getByRole("button", { name: /^Bass Sub Bass/ })).toBeFocused();
+});
+
+test.describe("long patterns", () => {
+  const long = structuredClone(beat);
+  long.pattern.steps = 64;
+  test.use({ seed: { project: long, files: soundsFor(names) } });
+
+  test("resizing with the focused note on page one keeps the rack and Notes on page two", async ({ app }) => {
+    await openNotes(app, 1280, 800);
+    await app.keyboard.press("ArrowRight");
+    const rack = app.locator(".rack-grid");
+    await rack.evaluate(el => el.scrollTo(736, 0));
+    const left = await rack.evaluate(el => el.scrollLeft);
+    expect(left).toBeGreaterThan(700);
+    const offset = async () => { const { view } = await stats(app); return view.scrollTick * view.tickPx; };
+    await expect.poll(offset).toBeCloseTo(left, 1);
+    await app.setViewportSize({ width: 1280, height: 900 });
+    await settled(app);
+    expect(await offset()).toBeCloseTo(left, 1);
+    await rack.evaluate(el => el.scrollTo(450, 0));
+    await expect.poll(offset).toBeCloseTo(450, 1);
+  });
 });

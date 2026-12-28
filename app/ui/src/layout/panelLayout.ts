@@ -2,6 +2,9 @@ import { TRACK_HEIGHT } from "../playlist/viewport";
 import { openRowMinimum } from "../rack/rackLayout";
 import { isCompactWindow } from "./compactWindow";
 
+const SINGLE_LINE_MIN_WIDTH = 890;
+const SHORT_TRANSPORT_SAVING = 24;
+
 /** Reserve a complete track under the measured toolbar and both rulers. */
 export function playlistMinimum(chrome: number) {
   if (!Number.isFinite(chrome) || chrome < 0) throw new RangeError("Invalid Playlist measurements");
@@ -21,11 +24,11 @@ export function editorFrame(compact: boolean) {
  * enlarged workspace against the same threshold would alternate on every resize.
  * Below 890 px the project, transport and output already wrap for high zoom. */
 export function fitTransport(width: number, area: number, playlist: number, toolbar: number, regular: number) {
-  if (width < 890 || !isCompactWindow(width) || !Number.isFinite(regular)) return { short: false, height: area };
+  if (width < SINGLE_LINE_MIN_WIDTH || !isCompactWindow(width) || !Number.isFinite(regular)) return { short: false, height: area };
   const needed = editorFrame(true).minimum + 6 * openRowMinimum(true).other + playlist;
   const normal = area + toolbar - regular;
   const short = normal < needed;
   // Use the final height on the first frame. A second canvas resize between
   // drawing and presentation would clear the step grid for a frame.
-  return { short, height: normal + (short ? 24 : 0) };
+  return { short, height: normal + (short ? SHORT_TRANSPORT_SAVING : 0) };
 }

@@ -1,9 +1,13 @@
-import { RollIcon, type RollIconName } from "./RollIcon";
+import { Icon, type IconName } from "../kit/icons";
+import { Menu, type MenuEntry } from "../kit/Menu";
+import { Modal } from "../project/Modal";
+import { visibleTools } from "./toolCapacity";
+import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";
 import { Knob } from "../devices/controls/Knob";
 import { useFeelPopover } from "./useFeelPopover";
 import "./feelPopover.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AMOUNT_RANGES, type TransformAmount } from "./transformAmounts";
 import type { useTransformAmounts } from "./useTransformAmounts";
 import type { ProjectKey } from "../api/project";
@@ -19,7 +23,15 @@ const CHORD_OPTIONS = [{ id: "", name: "No chord" }, ...Object.keys(CHORDS).map(
 const INVERSION_OPTIONS = ["Root position", "1st inversion", "2nd inversion", "3rd inversion"]
   .map((name, index) => ({ id: String(index), name }));
 
+const modeIcons: Record<Tool, IconName> = {
+  draw: "pen-line", paint: "paintbrush", select: "mouse-pointer-2", slice: "scissors", delete: "eraser",
+};
+
+type Command = MenuEntry<string> & { run: () => void; active?: boolean };
+type Group = { id: string; controls: ReactNode; commands: Command[] };
+
 interface Props {
+  icons?: boolean;
   onAlign?: () => void;
   aligned?: boolean;
   amounts: ReturnType<typeof useTransformAmounts>;
@@ -76,80 +88,135 @@ export function RollToolbar(p: Props) {
       window.removeEventListener("pointerdown", pointer, true);
     };
   }, [cancelAmounts]);
-  const glyph = (icon: RollIconName, label: string = icon) => p.onAlign ? <RollIcon name={icon} /> : label;
-  const toggle = (label: RollIconName, hint: string, on: boolean, set: (on: boolean) => void, disabled = false) => (
-    <button type="button" className="roll-tool" aria-label={label} title={label} aria-pressed={on} disabled={disabled} data-hint={hint} onClick={() => set(!on)}>
-      {glyph(label)}
+  const [detail, setDetail] = useState<"Snap" | "Key and scale" | "Chord" | "Feel" | null>(null);
+  const closeDetail = () => { if (detail === "Feel") cancelAmounts(); setDetail(null); };
+  const button = ({ label, icon, run, hint, active, disabled }: Command) => (
+    <button key={label} type="button" className={active === undefined ? "roll-tool command" : "roll-tool"}
+      aria-label={label} title={label} aria-pressed={active} disabled={disabled} data-hint={hint} onClick={run}>
+      {p.icons ? <Icon name={icon} /> : label}
     </button>
   );
-  const act = (label: RollIconName, hint: string, run: () => void) => (
-    <button type="button" className="roll-tool command" aria-label={label} title={label} data-hint={hint} onClick={run}>
-      {glyph(label)}
-    </button>
+  const action = (label: string, icon: IconName, hint: string, run: () => void, active?: boolean, disabled?: boolean): Command =>
+    ({ action: label, label, icon, hint, active, disabled, run });
+  const control = (command: Command): Group => ({ id: command.action, controls: button(command), commands: [command] });
+
+  const snap = (
+    <div className="roll-snap" data-hint="The grid notes snap to when they are drawn, moved, resized or sliced.">
+      <span>Snap</span>
+      <ListPicker label="Snap" options={GRID_OPTIONS} value={String(p.gridIndex)} placeholder="" onCommit={(id) => p.onGrid(Number(id))} />
+    </div>
   );
+  const scaleLock = action("Snap to scale", "magnet", "Keep notes in the project scale.", () => p.onSnapScale(!p.snapScale), p.snapScale, !projectKey);
+  const key = <>
+    <div className="roll-snap" data-hint="The project's key: rows outside its scale are dimmed.">
+      <span>Key</span>
+      <ListPicker label="Key" options={KEY_OPTIONS} value={projectKey ? String(projectKey.root) : ""} placeholder="None"
+        onCommit={(id) => p.onKey(id === "" ? null : { root: Number(id), scale: projectKey?.scale ?? "major" })} />
+    </div>
+    <div className="roll-snap" data-hint="The scale of the project's key.">
+      <ListPicker label="Scale" options={SCALE_OPTIONS} value={projectKey?.scale ?? "major"} placeholder="Major"
+        disabled={!projectKey} reason="Choose a key first."
+        onCommit={(scale) => { if (projectKey) p.onKey({ root: projectKey.root, scale }); }} />
+    </div>
+    {button(scaleLock)}
+  </>;
+  const chord = <>
+    <div className="roll-snap" data-hint="Stamp a chord instead of a single note when you draw.">
+      <ListPicker label="Chord" options={CHORD_OPTIONS} value={p.chord} placeholder="No chord" onCommit={p.onChord} />
+    </div>
+    <div className="roll-snap" data-hint="Which inversion of the chord is stamped.">
+      <ListPicker label="Inversion" options={INVERSION_OPTIONS} value={String(p.inversion)} placeholder="Root position"
+        disabled={!p.chord} reason="Choose a chord first." onCommit={(id) => p.onInversion(Number(id))} />
+    </div>
+  </>;
+  const amounts = <div className="amount-knobs">
+    {([["spread", "Strum spread"], ["timing", "Humanize timing"], ["velocity", "Humanize velocity"]] as [TransformAmount, string][]).map(([id, label]) => (
+      <Knob key={id} id={id} param={AMOUNT_RANGES[id]} value={p.amounts.values[id]}
+        control={p.amounts.control(id)} label={label} name={label} size={36}
+        format={v => v === 0 ? "Off" : `${Math.round(v / AMOUNT_RANGES[id].max * 100)}%`}
+        does="Adjust the feel of the next operation from low to high." />
+    ))}
+  </div>;
+  const feelControl = (
+    <details ref={feel} className="roll-feel" onToggle={() => { if (!feel.current?.open) cancelAmounts(); synchronize(); }}>
+      <summary className="roll-tool" aria-label="Feel" title="Feel" data-hint="Set the strum and humanize amounts.">
+        {p.icons ? <Icon name="sliders-horizontal" /> : "Feel"}
+      </summary>
+      <div ref={feelPanel} className="roll-feel-panel" role="group" aria-label="Transform amounts">{amounts}</div>
+    </details>
+  );
+  const modes = TOOL_BUTTONS.map(t => action(t.label, modeIcons[t.tool], t.hint, () => p.onTool(t.tool), p.tool === t.tool));
+  if (p.onAlign) modes.push(action("Align notes with steps", "align-horizontal-space-between",
+    "Match notes to the step grid and follow its scroll position.", p.onAlign, undefined, p.aligned));
+  const strum = [
+    action("Strum up", "arrow-up-narrow-wide", "Spread each chord from lowest note to highest.", () => p.onStrum("up")),
+    action("Strum down", "arrow-down-wide-narrow", "Spread each chord from highest note to lowest.", () => p.onStrum("down")),
+  ];
+  const groups: Group[] = [
+    { id: "modes", controls: modes.map(button), commands: modes },
+    { id: "snap", controls: snap, commands: [action("Snap", "magnet", "Set the snap grid.", () => setDetail("Snap"))] },
+    control(action("Slide", "move-up-right", "Glide into the next note. Also marks the selected notes.", () => p.onSlide(!p.slide), p.slide)),
+    control(action("Ghost notes", "ghost", "Show other channels’ notes faintly behind this channel.", () => p.onGhosts(!p.ghosts), p.ghosts)),
+    control(action("Velocity", "chart-no-axes-column", "Show the velocity lane below the notes.", () => p.onLane(!p.lane), p.lane)),
+    control(action("Quantize", "grid-2x2", "Move note starts onto the snap grid (Alt+Q).", p.onQuantize)),
+    { id: "key", controls: key, commands: [action("Key and scale", "magnet", "Set the key and scale and control scale lock.",
+      () => setDetail("Key and scale"), !!projectKey && p.snapScale)] },
+    { id: "chord", controls: chord, commands: [action("Chord", "piano", "Set the chord and inversion.",
+      () => setDetail("Chord"), !!p.chord)] },
+    { id: "strum", controls: strum.map(button), commands: strum },
+    control(action("Humanize", "dices", "Vary the timing and velocity of the selected notes.", p.onHumanize)),
+    { id: "feel", controls: feelControl, commands: [action("Feel", "sliders-horizontal", "Adjust strum and humanize amounts.",
+      () => setDetail("Feel"))] },
+  ];
+
+  const root = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(p.icons ? 0 : Infinity);
+  useLayoutEffect(() => {
+    const bar = root.current;
+    if (!p.icons || !bar) return;
+    const tools = Array.from(bar.querySelectorAll<HTMLElement>(":scope > .roll-group"));
+    const more = bar.querySelector<HTMLElement>(".more-note-tools")!;
+    let last = Infinity;
+    const observer = new ResizeObserver(() => {
+      const gap = parseFloat(getComputedStyle(bar).columnGap);
+      const widths = tools.map(el => el.getBoundingClientRect().width);
+      const count = visibleTools(bar.clientWidth, widths, gap, more.getBoundingClientRect().width);
+      const offset = widths.slice(0, count).reduce((sum, width) => sum + width + gap, 0);
+      more.style.setProperty("--more-offset", `${offset}px`);
+      if (count === last) return;
+      last = count;
+      const active = document.activeElement;
+      const moving = tools.slice(count).some(el => el.contains(active));
+      flushSync(() => setVisible(count));
+      if (moving) more.querySelector("button")?.focus({ preventScroll: true });
+      else if (count === tools.length && more.contains(active)) tools[0].querySelector("button")?.focus({ preventScroll: true });
+    });
+    for (const el of [bar, ...tools, more]) observer.observe(el);
+    return () => observer.disconnect();
+  }, [p.icons]);
+  const hidden = groups.slice(visible).flatMap(group => group.commands);
+  const active = hidden.filter(item => item.active).map(item => item.label);
+  const moreTitle = active.length ? "More note tools. Active: " + active.join(", ") : "More note tools";
   return (
-    <div className="roll-tools" role="toolbar" aria-label="Piano roll tools">
-      {p.onAlign && <button type="button" className="roll-tool align-steps" aria-label="Align notes with steps"
-        disabled={p.aligned} onClick={p.onAlign} data-hint="Match the notes to the step grid and follow its scroll position.">
-        <RollIcon name="align" />
-      </button>}
-      <div className="roll-group mode-tools">
-        {TOOL_BUTTONS.map((t) => (
-          <button key={t.tool} type="button" className="roll-tool" aria-label={t.label} title={t.label} aria-pressed={p.tool === t.tool} data-hint={t.hint} onClick={() => p.onTool(t.tool)}>
-            {glyph(t.tool, t.label)}
-          </button>
-        ))}
-      </div>
-      <div className="roll-group">
-        <div className="roll-snap" data-hint="The grid notes snap to when they are drawn, moved, resized or sliced.">
-          <span>Snap</span>
-          <ListPicker label="Snap" options={GRID_OPTIONS} value={String(p.gridIndex)} placeholder="" onCommit={(id) => p.onGrid(Number(id))} />
+    <div ref={root} className="roll-tools" role="toolbar" aria-label="Piano roll tools">
+      {groups.map(({ id, controls }, i) => (
+        <div key={id} className={id === "modes" ? "roll-group mode-tools" : "roll-group"}
+          inert={i >= visible}>{controls}</div>
+      ))}
+      {p.icons && <div className="more-note-tools" inert={!hidden.length}>
+        <Menu label="More note tools" triggerClass="roll-tool more-note-button" title={moreTitle} hint={moreTitle}
+          items={hidden.map(item => ({ ...item, shortcut: item.active ? "On" : undefined }))}
+          onAction={id => hidden.find(item => item.action === id)?.run()}>
+          <Icon name="ellipsis" /><span>More</span>
+          {active.length > 0 && <span className="visually-hidden">Active: {active.join(", ")}</span>}
+        </Menu>
+      </div>}
+      {detail && <Modal title={detail} onDismiss={closeDetail}>
+        <div className="note-tool-detail">
+          {detail === "Snap" ? snap : detail === "Key and scale" ? key : detail === "Chord" ? chord : amounts}
         </div>
-      </div>
-      <div className="roll-group">
-        <div className="roll-snap" data-hint="The project's key: rows outside its scale are dimmed.">
-          <span>Key</span>
-          <ListPicker label="Key" options={KEY_OPTIONS} value={projectKey ? String(projectKey.root) : ""} placeholder="None"
-            onCommit={(id) => p.onKey(id === "" ? null : { root: Number(id), scale: projectKey?.scale ?? "major" })} />
-        </div>
-        <div className="roll-snap" data-hint="The scale of the project's key.">
-          <ListPicker label="Scale" options={SCALE_OPTIONS} value={projectKey?.scale ?? "major"} placeholder="Major"
-            disabled={!projectKey} reason="Choose a key first."
-            onCommit={(scale) => { if (projectKey) p.onKey({ root: projectKey.root, scale }); }} />
-        </div>
-        {toggle("Snap to scale", "Drawn, painted and moved notes jump to the nearest key of the scale.", p.snapScale, p.onSnapScale, !p.projectKey)}
-      </div>
-      <div className="roll-group">
-        {toggle("Slide", "New notes glide into the next note (an 808 slide); this also marks the selected notes.", p.slide, p.onSlide)}
-        {toggle("Ghost notes", "Show the other channels' notes faintly behind this channel's. They cannot be edited here.", p.ghosts, p.onGhosts)}
-        {toggle("Velocity", "Show the velocity lane: drag to set the velocity of the selected notes.", p.lane, p.onLane)}
-      </div>
-      <div className="roll-group">
-        <div className="roll-snap" data-hint="Stamp a chord instead of a single note when you draw.">
-          <ListPicker label="Chord" options={CHORD_OPTIONS} value={p.chord} placeholder="No chord" onCommit={p.onChord} />
-        </div>
-        <div className="roll-snap" data-hint="Which inversion of the chord is stamped.">
-          <ListPicker label="Inversion" options={INVERSION_OPTIONS} value={String(p.inversion)} placeholder="Root position"
-            disabled={!p.chord} reason="Choose a chord first." onCommit={(id) => p.onInversion(Number(id))} />
-        </div>
-      </div>
-      <div className="roll-group">
-        {act("Quantize", "Move the starts of the selected notes (all notes with none selected) onto the snap grid (Alt+Q).", p.onQuantize)}
-        <details ref={feel} className="roll-feel" onToggle={() => { if (!feel.current?.open) cancelAmounts(); synchronize(); }}>
-          <summary className="roll-tool" aria-label="Feel" title="Feel" data-hint="Set the strum and humanize amounts.">{glyph("Feel")}</summary>
-          <div ref={feelPanel} className="roll-feel-panel" role="group" aria-label="Transform amounts">
-            {([ ["spread", "Strum spread"], ["timing", "Humanize timing"], ["velocity", "Humanize velocity"] ] as [TransformAmount, string][]).map(([id, label]) => (
-              <Knob key={id} id={id} param={AMOUNT_RANGES[id]} value={p.amounts.values[id]}
-                control={p.amounts.control(id)} label={label} name={label} size={36}
-                format={v => v === 0 ? "Off" : `${Math.round(v / AMOUNT_RANGES[id].max * 100)}%`}
-                does="Adjust the feel of the next operation from low to high." />
-            ))}
-          </div>
-        </details>
-        {act("Strum up", "Spread the notes of each chord in time, lowest note first.", () => p.onStrum("up"))}
-        {act("Strum down", "Spread the notes of each chord in time, highest note first.", () => p.onStrum("down"))}
-        {act("Humanize", "Nudge the timing and velocity of the selected notes (all notes with none selected) a little, at random.", p.onHumanize)}
-      </div>
+        <div className="modal-actions"><button type="button" className="btn" onClick={closeDetail}>Done</button></div>
+      </Modal>}
     </div>
   );
 }

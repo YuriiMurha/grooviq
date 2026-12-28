@@ -1,4 +1,4 @@
-import { RollIcon } from "../roll/RollIcon";
+import { Icon } from "../kit/icons";
 import { useState } from "react";
 import type { ChannelView } from "../api/project";
 import { Knob } from "../devices/controls/Knob";
@@ -7,6 +7,7 @@ import { formatValue as formatSynth, synthParam } from "../devices/synth/synthLa
 import { useDeviceParams } from "../devices/useDeviceParams";
 import { useAutomationCreation, useAutomationGestureGuard } from "../playlist/automation/creationContext";
 import { adjacentPreset } from "./presetStep";
+import { historyDragActive } from "../project/noteHistory";
 
 const synthControls = ["filter_cutoff", "filter_drive", "glide", "master"];
 const samplerControls = ["cutoff", "res", "glide", "gain"];
@@ -27,10 +28,15 @@ export function InlineInstrument({ channel, onError }: { channel: ChannelView; o
         const preset = adjacentPreset(channel.preset, direction);
         void params.send({ kind: "loadSynthPreset", channel: channel.id, preset }).finally(() => setLoading(false));
       }}>
-      <RollIcon name={direction === 1 ? "next" : "previous"} />
+      <Icon name={direction === 1 ? "chevron-right" : "chevron-left"} />
     </button>;
   };
-  return <div className="inline-instrument" role="group" aria-label={`${channel.name} controls`}>
+  return <div className="inline-instrument" role="group" aria-label={`${channel.name} controls`}
+    onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || (!historyDragActive() && !params.hasActiveChanges())) return;
+      event.preventDefault();
+      params.cancelAll();
+    }}>
     <b>{channel.name}</b>
     <div className="inline-preset">
       {synth && step(-1)}
