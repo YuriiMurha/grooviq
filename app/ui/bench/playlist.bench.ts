@@ -584,11 +584,14 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   expect((await edits(mock)).slice(1)).toEqual(expectedResizes.map(edit => [edit]));
 
   await playlist.getByRole("button", { name: "Draw", exact: true }).click();
+  // The resized tracks have only one snap free between clips. Measure the same
+  // 50 full-bar draws on the next tracks, without triggering automatic relocation.
+  const firstDrawRow = GROUP_ROWS;
   const drawTargets = Array.from({ length: DRAW_ROWS * DRAW_COLUMNS }, (_, index) => ({
-    row: Math.floor(index / DRAW_COLUMNS), tick: EDIT_START + (index % DRAW_COLUMNS + 1) * BAR,
+    row: firstDrawRow + Math.floor(index / DRAW_COLUMNS), tick: EDIT_START + (index % DRAW_COLUMNS + 1) * BAR,
   }));
   await app.mouse.move(editGeometry.box.x + 40, editGeometry.box.y + 40);
-  await scrollToEditRow(0);
+  await scrollToEditRow(firstDrawRow);
   const draw = await phase(app, async () => {
     for (const { tick, row } of drawTargets) {
       await scrollToEditRow(row);
@@ -645,7 +648,7 @@ test("measures real Playlist input with a dense silent arrangement", async ({ ap
   await writeFile(testInfo.outputPath("playlist-timing.json"), JSON.stringify({ ...report, readbackProbe: null }) + "\n");
   const readbackProbe = [];
   for (const [index, separate] of [false, true, true, false, false, true].entries()) {
-    await scrollToEditRow(DRAW_ROWS + Math.floor(index / 2));
+    await scrollToEditRow(firstDrawRow + DRAW_ROWS + Math.floor(index / 2));
     await afterPaint(app);
     const point = editPoint(EDIT_START + (index % 2 + 1) * BAR, 6);
     await probeReadbacks(canvas, separate);

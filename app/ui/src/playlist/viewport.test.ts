@@ -26,12 +26,13 @@ it("projects the timeline extents of all clip kinds", () => {
     { id: 11, track: 5, name: "Audio", startTick: 960, muted: false, content: { type: "audio", asset: 20, sourceStart: 0, sourceEnd: 48000, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } },
     { id: 12, track: 5, name: "Automation", startTick: 240, muted: true, content: { type: "automation", target: { type: "channelPan", channel: 1 }, priority: 30, offsetTick: 120, lengthTicks: 960, pointCount: 2 } },
   ], audioAssets: [{ id: 20, sourceRate: 48000, sourceFrames: 48000, sample: { path: "generated.wav", file: null }, originalTempo: null, originalKey: null, missing: false }], loopRegion: null, playMode: "song", songError: null, pendingRequests: [], warnings: [] };
-  const clips = projectClips(page, 120);
+  const { clips, lanes } = projectClips(page, 120);
+  expect(lanes).toEqual([clips]);
   expect(clips.map(c => [c.id, c.kind, c.lengthTicks])).toEqual([[10, "pattern", 1920], [11, "audio", 1920], [12, "automation", 960]]);
   expect(clips.every(c => c.trackIndex === 0 && c.ink === 2)).toBe(true);
-  expect(projectClips(page, 60)[1].lengthTicks).toBe(960);
+  expect(projectClips(page, 60).clips[1].lengthTicks).toBe(960);
   // The native project stores 120.000001 as f32 120: f64-only maths adds a tick.
-  expect(projectClips(page, 120.000001)[1].lengthTicks).toBe(1920);
+  expect(projectClips(page, 120.000001).clips[1].lengthTicks).toBe(1920);
   const v = viewport(800, 200, 0, 0, 192, 3840);
   expect(extent(clips, 1, v, 3840)).toEqual({ width: 3216, height: 200 });
   expect(page.clips[0].content).toEqual({ type: "pattern", pattern: 1, offsetTick: 480, lengthTicks: 1920 });
