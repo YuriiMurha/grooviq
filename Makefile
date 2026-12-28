@@ -183,8 +183,15 @@ bench-song: ## Five warmed production exports of the M3 golden song (local host 
 	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-golden --bench song_export
 
 .PHONY: bench-song-resources
-bench-song-resources: ## Native open time and peak RSS for the M3 golden song (macOS, advisory)
-	$(CARGO) bench -p grooviq-golden --bench song_resources
+bench-song-resources: ## Native open, save and peak RSS for the M3 golden song (macOS, advisory)
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-golden --bench song_resources
+
+.PHONY: bench-capacity bench-startup
+bench-capacity: ## Count built-in synth and insert pairs before a 64-frame deadline miss
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-golden --bench render -- --capacity
+
+bench-startup: ## Time hidden macOS app readiness (build with make qa-driver-build first)
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) python3 -I scripts/qa-driver-smoke.py --startup
 
 bench-roll-operations: ## The six piano-roll timing budgets (local snapshot next to ROLL_TIMING_REPORT or in target/)
 	@set --; \

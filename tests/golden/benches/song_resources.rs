@@ -1,4 +1,4 @@
-//! Offline native open and whole-process peak resident memory for the generated M3 Song.
+//! Offline native open, save and whole-process peak resident memory for the generated M3 Song.
 
 use std::{
     env, fs,
@@ -10,7 +10,10 @@ use std::{
 
 use grooviq_engine::{self as engine, EngineConfig, PlaybackMode};
 use grooviq_golden::song;
-use grooviq_project::{self as project, PlayMode, session::Session};
+use grooviq_project::{
+    self as project, PlayMode,
+    session::{Edit, Session},
+};
 
 const RUNS: usize = 5;
 const OPEN_TARGET: Duration = Duration::from_secs(1);
@@ -67,6 +70,46 @@ fn open_child(path: &Path) {
         state.song.end_tick,
         state.song.end_frame,
         sources.len(),
+    );
+}
+
+// Separate from the RSS children so the open-only high-water mark stays comparable.
+fn measure_saves(path: &Path) {
+    // Compare two disk reads. The session also carries transient pattern revisions.
+    let mut expected = project::load(path).unwrap();
+    expected.project.bpm = 121.0;
+    let mut times = [Duration::ZERO; RUNS];
+    for (i, time) in times.iter_mut().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join(path.file_name().unwrap());
+        fs::copy(path, &copy).unwrap();
+        let mut session = song::open(&copy);
+        let view = session
+            .apply(Edit::SetTempo { bpm: 121.0 }, Instant::now())
+            .unwrap();
+        assert!(view.dirty);
+        let backups = dir.path().join("backups");
+        let start = Instant::now();
+        let saved = session
+            .save(None, &backups)
+            .expect("overwrite the edited Song");
+        *time = start.elapsed();
+        assert_eq!(saved, copy);
+        let reopened = project::load(&saved).unwrap();
+        assert!(reopened.warnings.is_empty());
+        assert_eq!(reopened.project, expected.project);
+        assert!(!session.view().dirty);
+        assert!(
+            reopened.samples == expected.samples,
+            "saved sample bytes differ"
+        );
+        println!("Run {}: {:.3} ms save", i + 1, time.as_secs_f64() * 1000.0);
+    }
+    times.sort_unstable();
+    println!(
+        "Save median {:.3} ms, worst {:.3} ms (Session::save including backup, fresh destination copy per edit)",
+        times[RUNS / 2].as_secs_f64() * 1000.0,
+        times[RUNS - 1].as_secs_f64() * 1000.0
     );
 }
 
@@ -136,7 +179,7 @@ fn main() {
     );
 
     let mut times = [Duration::ZERO; RUNS];
-    let mut worst_rss = 0;
+    let mut peaks = [0; RUNS];
     for (i, time) in times.iter_mut().enumerate() {
         let output = Command::new("/usr/bin/time")
             .arg("-l")
@@ -154,7 +197,7 @@ fn main() {
         let nanos: u64 = nanos.parse().expect("invalid open time in nanoseconds");
         assert!(nanos > 0, "zero open time");
         *time = Duration::from_nanos(nanos);
-        worst_rss = worst_rss.max(rss);
+        peaks[i] = rss;
         println!(
             "Run {}: {:.3} ms open, {rss} bytes peak RSS",
             i + 1,
@@ -172,6 +215,9 @@ fn main() {
         median.as_secs_f64() * 1000.0,
         worst.as_secs_f64() * 1000.0
     );
+    peaks.sort_unstable();
+    let worst_rss = peaks[RUNS - 1];
+    println!("Median peak RSS: {} bytes", peaks[RUNS / 2]);
     println!("Worst peak RSS: {worst_rss} bytes");
     println!("All opens under 1 s: {}", worst < OPEN_TARGET);
     println!(
@@ -183,4 +229,5 @@ fn main() {
             "Whole-process RSS at or above the target is inconclusive about core memory excluding samples."
         );
     }
+    measure_saves(&path);
 }

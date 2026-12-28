@@ -22,6 +22,10 @@ on:
         description: 'Verified measured synthetic head, full SHA'
         type: string
         default: 'bab875e7063ca5cc3427f4fa54c4f4b698758ac7'
+      limits_probe:
+        description: 'Measure Song open, save, peak RSS, built-in capacity and hidden startup only'
+        type: boolean
+        default: false
       rt_workers_probe:
         description: 'Measure Windows worker idle CPU and wake latency only'
         type: boolean
@@ -35,7 +39,7 @@ env:
 
 concurrency:
   group: >-
-    perf-${{ ((inputs.capture_only || inputs.rt_workers_probe) && github.run_id) ||
+    perf-${{ ((inputs.capture_only || inputs.rt_workers_probe || inputs.limits_probe) && github.run_id) ||
     (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref)) ||
     github.event.pull_request.number ||
     github.ref }}
@@ -45,7 +49,7 @@ concurrency:
 
 jobs:
   optional-inputs:
-    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe }}
+    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && !inputs.limits_probe }}
     name: Optional performance inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -137,7 +141,7 @@ jobs:
   bench:
     needs: optional-inputs
     # A failed selector must retain coverage; only an explicit false skips work.
-    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
+    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && !inputs.limits_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
     name: bench (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -206,7 +210,7 @@ jobs:
 
   song-export:
     needs: optional-inputs
-    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
+    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && !inputs.limits_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
     name: M3 export timing (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -276,7 +280,7 @@ jobs:
   instructions:
     needs: optional-inputs
     # A failed selector must retain coverage; only an explicit false skips work.
-    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
+    if: ${{ !inputs.capture_only && !inputs.rt_workers_probe && !inputs.limits_probe && always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
     name: instructions (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -441,6 +445,47 @@ jobs:
         with:
           name: instruction-profiles-${{ github.run_id }}
           path: ${{ runner.temp }}/instruction-profiles/
+          retention-days: 7
+          if-no-files-found: warn
+
+  limits-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.limits_probe && !inputs.capture_only && !inputs.rt_workers_probe
+    name: Performance baselines (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+        timeout-minutes: 3
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench
+          save-if: 'false'
+      - name: Native resources and first deadline miss
+        run: |
+          report="$RUNNER_TEMP/limits.txt"
+          echo "Source: $GITHUB_SHA, $RUNNER_ARCH, $(sysctl -n hw.ncpu) logical cores, $(rustc --version)" | tee "$report"
+          make --silent bench-song-resources | tee -a "$report"
+          make --silent bench-capacity | tee -a "$report"
+      - name: Build the release bundle with the hidden QA driver
+        run: make qa-driver-build
+      - name: Observe readiness with null audio and private homes
+        timeout-minutes: 4
+        run: make --silent bench-startup | tee -a "$RUNNER_TEMP/limits.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: limits-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/limits.txt
           retention-days: 7
           if-no-files-found: warn
 

@@ -225,7 +225,7 @@ def snapshot(home, timeout):
     return value
 
 
-def poll(launcher, phase, seconds, read, matches, interrupted, startup_home=None):
+def poll(launcher, phase, seconds, read, matches, interrupted, startup_home=None, interval=POLL_SECONDS):
     deadline = time.monotonic() + seconds
     last = None
     startup_error = None
@@ -245,7 +245,7 @@ def poll(launcher, phase, seconds, read, matches, interrupted, startup_home=None
             else:
                 if matches(last):
                     return last
-        time.sleep(min(POLL_SECONDS, max(0, deadline - time.monotonic())))
+        time.sleep(min(interval, max(0, deadline - time.monotonic())))
     raise SmokeError(f'{phase} timed out. Last snapshot: {last}. Client error: {startup_error}')
 
 
@@ -258,17 +258,22 @@ def matches_transport(value, playing, after_ticks=0, after_frames=0):
             and int(native['frames']) > after_frames and (ticks > after_ticks if playing else ticks == 0))
 
 
-def exercise(launcher, home, exe, interrupted):
+def exercise(launcher, home, exe, interrupted, started=None):
     def read(timeout):
         return snapshot(home, timeout)
 
     poll(launcher, 'driver startup', STARTUP_SECONDS, read, lambda value: value['ready'],
-         interrupted, startup_home=home)
+         interrupted, startup_home=home, interval=0.01 if started is not None else POLL_SECONDS)
+    ready = time.perf_counter()
     pid = app_pid(launcher, exe)
     foreground = [check_foreground(pid, 'ready')]
     require(driver(home, OBSERVE)['value'] is True, 'Could not start native observation')
     idle = poll(launcher, 'native idle', TRANSPORT_SECONDS, read,
                 lambda value: matches_transport(value, False), interrupted)
+
+    if started is not None:
+        # Validate null audio and a live native stream above, outside the measured interval.
+        return (ready - started) * 1000
 
     def click(label):
         require(not interrupted(), 'Smoke interrupted')
@@ -317,7 +322,7 @@ def describe_group_failure(phase, launcher, error):
     return f'{phase} (launcher PID/PGID {launcher.pid}): {detail}'
 
 
-def main():
+def main(startup=False):
     require(sys.platform == 'darwin', 'Native hidden driver smoke requires macOS')
     bundle, exe = local_bundle()
     temp = Path('/tmp').resolve(strict=True)
@@ -343,10 +348,11 @@ def main():
             # Do not inherit visible QA options, recursive make flags, or the owner's HOME.
             env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'TMPDIR': str(temp), 'HOME': str(home),
                    'APP': str(bundle), 'QA_HOME': str(home), 'QA_AUTOMATION': '1'}
+            started = time.perf_counter() if startup else None
             launcher = subprocess.Popen(['/usr/bin/make', '--silent', '--no-print-directory', 'qa-app'],
                                         cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            exercise(launcher, home, exe, lambda: received is not None)
+            elapsed = exercise(launcher, home, exe, lambda: received is not None, started)
         except (SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             issues.append(str(error))
         finally:
@@ -377,12 +383,22 @@ def main():
                 print(issue, file=sys.stderr)
             print(log.read().decode(errors='replace'), end='', file=sys.stderr)
             return 128 + received if received is not None else 1
+    if startup:
+        print(f'Hidden launch to ready: {elapsed:.3f} ms')
     print('QA process exited cleanly and its socket and home were removed.')
     return 0
 
 
 if __name__ == '__main__':
     try:
-        sys.exit(main())
+        if sys.argv[1:] == ['--startup']:
+            print('Five fresh QA homes. Upper bound from make qa-app launch to hidden transport '
+                  'and IPC observed, including disk check, client and 10 ms poll interval.')
+            for _ in range(5):
+                status = main(startup=True)
+                if status:
+                    sys.exit(status)
+        else:
+            sys.exit(main())
     except (SmokeError, OSError, ValueError, plistlib.InvalidFileException) as error:
         sys.exit(str(error))

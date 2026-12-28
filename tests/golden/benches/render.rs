@@ -20,6 +20,8 @@ use grooviq_golden::perf::{
 };
 use grooviq_golden::song;
 
+#[path = "support/capacity.rs"]
+mod capacity;
 #[path = "support/song_workload.rs"]
 mod song_workload;
 
@@ -60,6 +62,10 @@ impl Drop for RealtimeScope {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().any(|arg| arg == "--capacity") {
+        capacity::run();
+        return ExitCode::SUCCESS;
+    }
     let seconds: Option<f64> = std::env::var("GROOVIQ_PERF_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok());
