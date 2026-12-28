@@ -1,0 +1,24 @@
+[workspace]
+exclude = ["gen"]
+
+[package]
+name = "scalar-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "scalar-probe"
+path = "../src/main.rs"
+
+[lib]
+name = "probe_math"
+path = "bridge.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+timestretch = { path = "gen/timestretch", default-features = false }
+libm = { version = "=0.2.16", default-features = false }
+
+[patch.crates-io]
+rustfft = { path = "gen/rustfft" }

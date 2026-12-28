@@ -1,6 +1,8 @@
 """One-off sampler parity probe. Never reads or plays device audio."""
 from array import array
 import hashlib
+from itertools import zip_longest
+import variants
 import json
 import math
 import os
@@ -22,7 +24,7 @@ PINS = {
     "rubberband": ("breakfastquay/rubberband", "4b373f4502b64ce33aaceb7a6b1fe6283e070715"),
     "timestretch-rs": ("robmorgan/timestretch-rs", "76ad53a6abb76fc57871376ec2f124b876996a85"),
 }
-METHODS = ["ss", "r2", "r3", "bungee", "timestretch"]
+METHODS = ["ss", "r2", "r3", "bungee", "timestretch", "bungee_scalar", "timestretch_scalar"]
 MODES = {"short": (.75, 1.), "long": (1.25, 1.), "slow": (1.5, 1.), "up": (1., 1.2599210498948732)}
 SOURCES = ["drums", "loop", "vowel", "stereo"]
 EXE = ".exe" if os.name == "nt" else ""
@@ -31,6 +33,8 @@ BUILD = Path("build")
 
 
 def command(*args, capture=False, cwd=None):
+    if os.name == "nt" and args[0] == "clang++":
+        args = ("clang", "--driver-mode=g++", *args[1:])
     return subprocess.run(args, cwd=cwd, check=True, text=True, timeout=180,
                           stdout=subprocess.PIPE if capture else None).stdout
 
@@ -50,6 +54,12 @@ def sources():
 
 
 def build():
+    if os.name == "nt":
+        # The standalone LLVM on windows-latest predates the installed MSVC STL.
+        candidates = Path(os.environ["ProgramFiles"], "Microsoft Visual Studio").glob("*/Enterprise/VC/Tools/Llvm/x64/bin")
+        llvm = max(p for p in candidates if (p / "clang.exe").is_file())
+        os.environ["PATH"] = str(llvm) + os.pathsep + os.environ["PATH"]
+    command("clang++", "--version")
     sources()
     BUILD.mkdir(exist_ok=True)
     command("cargo", "build", "--release", "--locked", "-j2")
@@ -68,6 +78,9 @@ def build():
             "-DNO_THREAD_CHECKS", "-DUSE_BUILTIN_FFT", "render.cpp",
             "deps/rubberband/single/RubberBandSingle.cpp", *sorted(Path("deps/bungee/src").glob("*.cpp")),
             *files, "-o", BUILD / ("cpp" + EXE))
+
+
+    variants.scalar(command)
 
 
 def inputs():
@@ -114,7 +127,11 @@ def render(trials):
         inp = BUILD / "source.f32"
         inp.write_bytes(signals[source])
         dst = OUT / (key + ".f32")
-        exe = Path("target/release/sampler-probe" + EXE) if engine == "timestretch" else BUILD / ("cpp" + EXE)
+        exe = Path({
+            "timestretch": "target/release/sampler-probe",
+            "timestretch_scalar": "portable/target/release/scalar-probe",
+            "bungee_scalar": "build/plain",
+        }.get(engine, "build/cpp") + EXE)
         report = command(exe, engine, inp, dst, str(2 if source == "stereo" else 1),
                          str(ratio), str(pitch), str(int(source == "vowel")), str(trials), capture=True)
         raw = dst.read_bytes()
@@ -126,6 +143,22 @@ def render(trials):
         meta["results"][key] = record
         print(key, record, flush=True)
     (OUT / "receipt.json").write_text(json.dumps(meta, indent=2))
+
+
+def errors(a, b):
+    # Compare exact bit patterns, including signed zeros. Count unmatched tails
+    # as different and pad with silence only for the numeric error measures.
+    win, mac = array("f", a), array("f", b)
+    different = sum(x != y for x, y in zip_longest(array("I", a), array("I", b)))
+    delta = [abs(x-y) for x, y in zip_longest(win, mac, fillvalue=0.)]
+    power = math.fsum(d*d for d in delta)
+    reference = math.fsum(x*x for x in win)
+    return {
+        "max_abs": max(delta),
+        "different_samples": different,
+        "different_fraction": different / len(delta),
+        "relative_db": 10 * math.log10(power / reference) if power else None,
+    }
 
 
 def compare():
@@ -140,7 +173,7 @@ def compare():
         for buf, receipt in [(a, win), (b, mac)]:
             entry = receipt["results"][key]
             assert entry["sha256"] == digest(buf) and entry["frames"] == validate(buf, source, ratio)
-        summary[key] = {"identical": a == b, "windows_bytes": len(a), "mac_bytes": len(b),
+        summary[key] = {**errors(a, b), "identical": a == b, "windows_bytes": len(a), "mac_bytes": len(b),
                         "first_byte": next((i for i, (x, y) in enumerate(zip(a, b)) if x != y),
                                            None if len(a) == len(b) else min(len(a), len(b)))}
     (OUT / "comparison.json").write_text(json.dumps(summary, indent=2))

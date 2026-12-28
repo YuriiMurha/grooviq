@@ -7,10 +7,12 @@
 #include <string>
 #include <vector>
 #include "bungee/Bungee.h"
+#ifndef BUNGEE_SCALAR
 #include "rubberband/RubberBandStretcher.h"
 #include "signalsmith-stretch.h"
 
 using R = RubberBand::RubberBandStretcher;
+#endif
 using Audio = std::vector<std::vector<float>>;
 using Pointers = std::vector<float *>;
 
@@ -57,6 +59,10 @@ static void bungee(Audio &x, Audio &y, double pitch) {
 
 static void render(const std::string &name, Audio &x, Audio &y, double pitch, bool vocal) {
     int c = x.size(), n = x[0].size(), m = y[0].size();
+#ifdef BUNGEE_SCALAR
+    if (name != "bungee_scalar") throw std::runtime_error("unknown scalar engine");
+    return bungee(x, y, pitch);
+#else
     if (name == "bungee") return bungee(x, y, pitch);
     if (name == "ss") {
         signalsmith::stretch::SignalsmithStretch<float> s(42);
@@ -83,6 +89,7 @@ static void render(const std::string &name, Audio &x, Audio &y, double pitch, bo
         }
     }
     if (pos != m) throw std::runtime_error("incomplete Rubber Band output");
+#endif
 }
 
 int main(int argc, char **argv) {
