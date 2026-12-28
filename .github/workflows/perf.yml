@@ -6,12 +6,6 @@ permissions:
   contents: read
 jobs:
   identity:
-    strategy:
-      fail-fast: false
-      matrix:
-        theme: [riso, slate-system]
-    env:
-      THEME: ${{ matrix.theme }}
     runs-on: ubuntu-latest
     timeout-minutes: 14
     container:
@@ -31,15 +25,12 @@ jobs:
           export PICTURES="$PWD/identity"
           mkdir "$PICTURES"
           npm --prefix app/ui ci --no-audit --no-fund
-          sed "s/THEME/$THEME/g" capture.ts > app/ui/e2e/capture.e2e.ts
-          cat drum.ts >> app/ui/e2e/drum-shaper-editor.e2e.ts
-          cat feel.ts >> app/ui/e2e/roll-feel.e2e.ts
-          sed -i "/await page.addInitScript(installMockTauri/i\    await page.addInitScript(()=>localStorage.setItem('grooviq.theme', '$THEME'));" app/ui/e2e/fixture.ts
-          npm --prefix app/ui run e2e -- capture.e2e.ts device-theme-geometry.e2e.ts device-text-fit.e2e.ts device-text-size.e2e.ts drum-shaper-editor.e2e.ts roll-feel.e2e.ts character-delay-editor.e2e.ts --project=webkit --project=chromium --workers=1 | tee "$PICTURES/results.log"
+          cp taste.ts app/ui/e2e/capture.e2e.ts
+          npm --prefix app/ui run e2e -- capture.e2e.ts m2-sampler-editor.e2e.ts m2-synth-editor.e2e.ts --project=webkit --project=chromium --workers=2 | tee "$PICTURES/results.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.theme }}
+          name: taste-sampler
           path: identity/
           retention-days: 7
           if-no-files-found: error
