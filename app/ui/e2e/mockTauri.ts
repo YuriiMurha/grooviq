@@ -2568,10 +2568,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       });
     },
     channel_duplicate: (a) => {
+      sameProject(a.generation);
       workspaceStamp({ generation: a.generation, revision: arrangementRevision });
       const { channels, mixer } = s.project;
       const source = channels[channelIndex(a.channel)];
-      if (channels.length >= MAX_CHANNELS) throw "Too many channels";
+      if (channels.length >= MAX_CHANNELS) {
+        throw `A project holds at most ${MAX_CHANNELS} channels; remove one to add another.`;
+      }
       const id = nextChannelIdentity();
       const copy = { ...clone(source), id, name: (source.name.trim() ? source.name : "Instrument") + " copy" };
       const route = mixer?.sources.find((entry) => entry.source.channel === source.id);

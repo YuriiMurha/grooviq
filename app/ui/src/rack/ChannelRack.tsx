@@ -85,9 +85,11 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
+  const selectedRef = useRef(selected);
   const pendingCopy = useRef<{ generation: number; id: number; trigger: HTMLElement | null } | null>(null);
 
   useLayoutEffect(() => {
+    selectedRef.current = selected;
     const copy = pendingCopy.current;
     if (!copy) return;
     pendingCopy.current = null;
@@ -151,7 +153,9 @@ export function ChannelRack({ latest, sampleRate, playMode, onError = () => {}, 
       id = result.id;
       return result.view;
     }).then((added) => {
-      if (!added || id === undefined || stamp().replacements !== at.replacements) return;
+      if (!added || id === undefined || stamp().replacements !== at.replacements || selectedRef.current !== channel) return;
+      // Another queued copy can finish before React commits the first selection.
+      selectedRef.current = id;
       pendingCopy.current = { generation: at.generation, id, trigger };
       select(id);
     });

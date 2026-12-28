@@ -25,6 +25,17 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Verify the five changed files against 8f777d050dfed4b9c190e46b7a18c53cf1e7408d
+        shell: bash
+        run: |
+          cd after
+          sha256sum --check <<'EOF'
+          b129853d1be6c5e20e5b1614e5fbd1c07f71f1bcb64343a664d84b7eec274bc6  app/src-tauri/src/project_cmds.rs
+          507e1c1720b9dd4a40911c28202fd065c6c9427bb40a9366bb61005937f624af  app/ui/e2e/duplicate-channel.e2e.ts
+          605554808f703a312c89822885d061a91696a975248e4a07dafdc4a217b626df  app/ui/e2e/mockTauri.ts
+          d2124459d82b7fb12a2195ae70111a8b83202b6758ad76653b5eb395aef60823  app/ui/src/rack/ChannelRack.tsx
+          50b81e3a5554dda3435d18469af3206c6f58a6c1718d1c679da96023affc0ea1  app/ui/src/rack/ChannelRow.tsx
+          EOF
       - name: Capture the fixture in both engines
         shell: bash
         run: |
@@ -77,6 +88,22 @@ jobs:
       - name: Check removal, popup bounds and returning focus
         if: always()
         run: npm --prefix after/app/ui run e2e -- m2-panels.e2e.ts -g 'the rack retains focus|a channel menu near|delete_on_a_focused_row' --project=webkit --project=chromium --workers=1
+      - name: Confirm that the selection case fails if the old behavior returns
+        shell: bash
+        run: |
+          set -eu
+          cd after/app/ui
+          cp src/rack/ChannelRack.tsx "$RUNNER_TEMP/real-rack.tsx"
+          trap 'cp "$RUNNER_TEMP/real-rack.tsx" src/rack/ChannelRack.tsx' EXIT
+          grep -Fq ' || selectedRef.current !== channel' src/rack/ChannelRack.tsx
+          sed -i 's/ || selectedRef.current !== channel//' src/rack/ChannelRack.tsx
+          if npm run e2e -- duplicate-channel.e2e.ts --project=webkit --project=chromium --workers=1 -g 'a slow copy keeps' >"$RUNNER_TEMP/mutation.log" 2>&1; then
+            cat "$RUNNER_TEMP/mutation.log"; echo "Mutation survived"; exit 1
+          fi
+          cat "$RUNNER_TEMP/mutation.log"
+          grep -q '2 failed' "$RUNNER_TEMP/mutation.log"
+          grep -q 'expect(await selected()).toBe' "$RUNNER_TEMP/mutation.log"
+          echo "Both engines caught the stale selection"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
