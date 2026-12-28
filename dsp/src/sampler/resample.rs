@@ -49,35 +49,45 @@ const fn read_bands<const N: usize, const COUNT: usize>(mut offset: usize) -> [B
 const FADE_START: f64 = 1.09;
 const FADE_END: f64 = 1.25;
 
-#[inline(always)]
+#[cfg(test)]
 pub(super) fn read(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+    read_voice::<false>(sample, voice)
+}
+
+#[inline(always)]
+pub(super) fn read_voice<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
     let step = voice.step.abs();
     if step <= FADE_START {
-        cubic(sample, voice)
+        cubic::<REGIONS>(sample, voice)
     } else {
-        band_limited(sample, voice, step)
+        band_limited::<REGIONS>(sample, voice, step)
     }
 }
 
 /// Share the phase in stereo and check a contiguous four-frame window once per channel.
 #[inline(always)]
-fn cubic(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+fn cubic<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
     let i = voice.pos.floor() as i64;
     let t = (voice.pos - i as f64) as f32;
     let first = (i - 1) as usize;
     if !voice.looping
-        && (!voice.bounded || contiguous_window::<4>(voice, i - 1))
+        && (!REGIONS || !voice.bounded || contiguous_window::<4>(voice, i - 1))
         && let Some(l) = sample.l.get(first..).and_then(<[f32]>::first_chunk::<4>)
         && let Some(r) = sample.r.get(first..).and_then(<[f32]>::first_chunk::<4>)
     {
         (polynomial(*l, t), polynomial(*r, t))
     } else {
-        cubic_edges(sample, voice, i, t)
+        cubic_edges::<REGIONS>(sample, voice, i, t)
     }
 }
 
 #[inline(never)]
-fn cubic_edges(sample: &SampleBuf, voice: &Voice, i: i64, t: f32) -> (f32, f32) {
+fn cubic_edges<const REGIONS: bool>(
+    sample: &SampleBuf,
+    voice: &Voice,
+    i: i64,
+    t: f32,
+) -> (f32, f32) {
     let taps = [i - 1, i, i + 1, i + 2];
     let taps = if voice.looping {
         taps.map(|k| voice.loop_index(k))
@@ -85,7 +95,7 @@ fn cubic_edges(sample: &SampleBuf, voice: &Voice, i: i64, t: f32) -> (f32, f32) 
         taps
     };
     // A neighbouring slice is a different hit, even on the first pass of a loop.
-    let taps = if voice.bounded {
+    let taps = if REGIONS && voice.bounded {
         taps.map(|k| k.clamp(voice.start as i64, voice.end as i64 - 1))
     } else {
         taps
@@ -104,12 +114,12 @@ fn polynomial([y0, y1, y2, y3]: [f32; 4], t: f32) -> f32 {
 }
 
 #[inline(never)]
-fn band_limited(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
+fn band_limited<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
     let (sl, sr) = sinc(sample, voice, step);
     if step >= FADE_END {
         return (sl, sr);
     }
-    let (l, r) = cubic(sample, voice);
+    let (l, r) = cubic::<REGIONS>(sample, voice);
     let mix = ((step - FADE_START) / (FADE_END - FADE_START)) as f32;
     (l + mix * (sl - l), r + mix * (sr - r))
 }

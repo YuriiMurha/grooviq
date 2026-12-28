@@ -316,10 +316,10 @@ impl Voice {
         }
     }
 
-    fn past_end(&self) -> bool {
+    fn past_end<const REGIONS: bool>(&self) -> bool {
         // A reversed slice starts at end - 1. Keep the final fractional frame,
         // so both directions last the full (end - start) / speed.
-        if self.bounded && self.step < 0.0 {
+        if REGIONS && self.bounded && self.step < 0.0 {
             self.pos <= self.start - 1.0
         } else {
             self.pos >= self.end || self.pos < self.start
@@ -1162,10 +1162,11 @@ impl Device for Sampler {
 impl Sampler {
     // Tests use eager filter coefficient updates as an oracle.
     fn render<const EAGER: bool>(&mut self, l: &mut [f32], r: &mut [f32], events: &[NoteEvent]) {
-        self.render_bank::<EAGER>(l, r, events, None);
+        self.render_bank::<EAGER, false>(l, r, events, None);
     }
 
-    fn render_bank<const EAGER: bool>(
+    // Specialize once per block so ordinary voices pay no per-frame slice checks.
+    fn render_bank<const EAGER: bool, const REGIONS: bool>(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
@@ -1193,14 +1194,14 @@ impl Sampler {
                     .nth(2)
                     .is_some()
             {
-                self.render_block::<EAGER, true>(l, r, events, span, bank);
+                self.render_block::<EAGER, true, REGIONS>(l, r, events, span, bank);
                 return;
             }
         }
-        self.render_block::<EAGER, false>(l, r, events, span, bank);
+        self.render_block::<EAGER, false, REGIONS>(l, r, events, span, bank);
     }
 
-    fn render_block<const EAGER: bool, const NOTES_ONLY: bool>(
+    fn render_block<const EAGER: bool, const NOTES_ONLY: bool, const REGIONS: bool>(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
@@ -1354,7 +1355,7 @@ impl Sampler {
                 if let Some(fade) = fade {
                     amp *= fade;
                 }
-                if v.start_fade > 0.0 && !v.wrapped {
+                if REGIONS && v.start_fade > 0.0 && !v.wrapped {
                     let distance = if v.step > 0.0 {
                         v.pos - v.start
                     } else {
@@ -1362,7 +1363,7 @@ impl Sampler {
                     };
                     amp *= (distance / v.start_fade).clamp(0.0, 1.0) as f32;
                 }
-                if v.end_fade > 0.0 && !v.looping {
+                if REGIONS && v.end_fade > 0.0 && !v.looping {
                     amp *= (v.distance_to_edge() / v.end_fade).clamp(0.0, 1.0) as f32;
                 }
                 if declick {
@@ -1378,7 +1379,7 @@ impl Sampler {
                         }
                     }
                 }
-                let (mut xl, mut xr) = resample::read(buf, v);
+                let (mut xl, mut xr) = resample::read_voice::<REGIONS>(buf, v);
                 if filter_on {
                     xl = v.filter(0, kind, xl);
                     xr = v.filter(1, kind, xr);
@@ -1401,7 +1402,7 @@ impl Sampler {
                         v.pos = v.lo + if r < v.len { r } else { 0.0 };
                         v.wrapped = true;
                     }
-                } else if v.past_end() {
+                } else if v.past_end::<REGIONS>() {
                     // Ended by itself: the slot is free.
                     *v = Voice::OFF;
                 }
