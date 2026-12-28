@@ -563,6 +563,8 @@ fn parent_components_are_not_native_roots() {
 #[cfg(windows)]
 #[test]
 fn offline_sound_stays_listed_and_returns_the_cloud_error() {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE;
+
     let f = Fixture::new();
     fs::write(f.folder.join("cloud.wav"), b"local fixture").unwrap();
     let index = f.scan();
@@ -576,6 +578,9 @@ fn offline_sound_stays_listed_and_returns_the_cloud_error() {
         assert!(result.status.success());
     };
     set("+o");
+    let parent = platform::root(&f.folder).unwrap();
+    let attrs = platform::listed_attributes(&parent, "cloud.wav".as_ref()).unwrap();
+    assert_ne!(attrs & FILE_ATTRIBUTE_OFFLINE, 0);
     assert_eq!(first(&f.scan()), id);
     assert!(matches!(index.open(id), Err(OpenError::OnlineOnly)));
     set("-o");
@@ -586,7 +591,10 @@ fn offline_sound_stays_listed_and_returns_the_cloud_error() {
 #[test]
 fn filter_compressed_sound_opens_as_original_bytes() {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{WOF_PROVIDER_FILE, WofIsExternalFile};
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, WOF_PROVIDER_FILE, WofIsExternalFile,
+    };
     let f = Fixture::new();
     let path = f.folder.join("compressed.wav");
     let bytes: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
@@ -614,6 +622,9 @@ fn filter_compressed_sound_opens_as_original_bytes() {
     assert_eq!(status, 0);
     assert_ne!(external, 0);
     assert_eq!(provider, WOF_PROVIDER_FILE);
+    let parent = platform::root(&f.folder).unwrap();
+    let raw = platform::child(&parent, "compressed.wav".as_ref(), false).unwrap();
+    let raw_attrs = raw.metadata().unwrap().file_attributes();
     let index = f.scan();
     let mut actual = Vec::new();
     index
@@ -623,4 +634,9 @@ fn filter_compressed_sound_opens_as_original_bytes() {
         .unwrap();
     assert_eq!(actual.len(), bytes.len());
     assert!(actual == bytes);
+    assert_ne!(
+        raw_attrs & FILE_ATTRIBUTE_REPARSE_POINT,
+        0,
+        "raw flags {raw_attrs:#x}"
+    );
 }

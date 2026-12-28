@@ -129,7 +129,9 @@ fn nt_open(
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &name,
-        Attributes: (if filtered { 0 } else { OBJ_DONT_REPARSE })
+        // A data filter may supply bytes, but a swapped link must never
+        // redirect the open, even before we can compare the handles.
+        Attributes: OBJ_DONT_REPARSE
             | if trusted_root {
                 OBJ_CASE_INSENSITIVE
             } else {
@@ -171,7 +173,7 @@ fn nt_open(
 
 // RECALL_ON_OPEN is reported only by directory enumeration. Query just this
 // name on the fresh parent handle from Index::open, before touching file data.
-fn listed_attributes(parent: &File, name: &OsStr) -> io::Result<u32> {
+pub(super) fn listed_attributes(parent: &File, name: &OsStr) -> io::Result<u32> {
     let mut units: Vec<_> = name.encode_wide().collect();
     let name = counted(&mut units)?;
     let mut buf = Buffer([0; 16 * 1024]);
@@ -347,6 +349,28 @@ fn parse(bytes: &[u8], offset: &mut usize) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_reopen_stops_at_a_swapped_file_symlink() {
+        use windows_sys::Win32::Foundation::ERROR_REPARSE_POINT_ENCOUNTERED;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let parent = root(&base).unwrap();
+        let name = OsStr::new("one.wav");
+        std::fs::write(base.join(name), b"first").unwrap();
+        let raw = child(&parent, name, false).unwrap();
+        std::fs::rename(base.join(name), base.join("moved.wav")).unwrap();
+        std::os::windows::fs::symlink_file("absent.wav", base.join(name)).unwrap();
+        // Following the link would instead report that its target is absent.
+        let Err(OpenError::Io(error)) = reopen_filtered(&parent, name, &raw) else {
+            panic!("expected a refused reparse point");
+        };
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_REPARSE_POINT_ENCOUNTERED as i32)
+        );
+    }
 
     #[test]
     fn filtered_reopen_rejects_replacement_under_the_same_name() {

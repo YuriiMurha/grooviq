@@ -20,11 +20,11 @@ jobs:
       - run: cargo clippy --locked -p grooviq-sound-index --all-targets -- -D warnings
       - if: always()
         run: cargo test --locked -p grooviq-sound-index --release -- --nocapture
-      - if: runner.os == 'Linux'
+      - if: always()
         name: Require each new regression test to detect its own mutation
         shell: python
         run: |
-          import pathlib, subprocess
+          import pathlib, subprocess, sys
           cases = [
               ("lib", "if self.id(platform::encode(relative)) != id", "if false", "valid_crc_cannot_assign"),
               ("lib", "matches!(c, Component::ParentDir | Component::CurDir)", "matches!(c, Component::CurDir)", "parent_components_are_not_native_roots"),
@@ -32,6 +32,14 @@ jobs:
               ("lib", "words.iter().any(|word|", "words.iter().take(1).any(|word|", "words_across_folders"),
               ("cache", "clean_temps(storage, &path, Some(cutoff))", "clean_temps(storage, &path, None)", "a_concurrent_load"),
           ]
+          if sys.platform == "win32":
+              cases.extend([
+                  ("windows", "Attributes: OBJ_DONT_REPARSE", "Attributes: (if filtered { 0 } else { OBJ_DONT_REPARSE })", "filtered_reopen_stops_at_a_swapped_file_symlink"),
+                  ("windows", "if identity(raw)? != identity(&filtered)?", "if false", "filtered_reopen_rejects_replacement_under_the_same_name"),
+                  ("windows", "Ok(u32::from_le_bytes(buf.0[at..at + 4].try_into().unwrap()))", "Ok(0)", "offline_sound_stays_listed"),
+                  ("windows", "if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0", "if true", "filter_compressed_sound"),
+              ])
+          failures = []
           for module, pattern, replacement, test in cases:
               path = pathlib.Path("sound-index/src", module + ".rs")
               original = path.read_text()
@@ -39,7 +47,11 @@ jobs:
               try:
                   path.write_text(original.replace(pattern, replacement))
                   run = subprocess.run(["cargo","test","--locked","-p","grooviq-sound-index","--lib",test],capture_output=True,text=True)
-                  assert run.returncode and "1 failed" in run.stdout and test in run.stdout, run.stderr
-                  print("Caught", test)
+                  if run.returncode and "1 failed" in run.stdout and test in run.stdout:
+                      print("Caught", test)
+                  else:
+                      print("Unexpected result", test, run.returncode, run.stdout[-240:], run.stderr[-250:])
+                      failures.append(test)
               finally:
                   path.write_text(original)
+          assert not failures, failures
