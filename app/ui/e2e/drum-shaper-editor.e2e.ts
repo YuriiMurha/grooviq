@@ -125,7 +125,12 @@ async function installMixerFixture(page: Page, generation: number) {
 }
 
 async function startDrag(page: Page, knob: Locator, distance: number) {
-  await knob.scrollIntoViewIfNeeded();
+  // A control underneath the sticky track name is still inside the scrollport.
+  await knob.evaluate((node) => node.scrollIntoView({ block: "center", inline: "nearest" }));
+  await expect.poll(() => knob.evaluate((node) => {
+    const r = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }), "the knob must be reachable by pointer").toBe(true);
   const bounds = await knob.boundingBox();
   if (!bounds) throw new Error("The displayed slider must have bounds");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);

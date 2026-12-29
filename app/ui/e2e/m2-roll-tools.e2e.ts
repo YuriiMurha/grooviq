@@ -417,6 +417,17 @@ async function inkedAt(page: Page, points: readonly (readonly [number, number])[
   return px.map((c) => colourDistance(c, want) < 45);
 }
 
+/** The empty roll starts at C4. Keep the highest voice of the dragged chord
+ * inside a short view, away from the top edge of the canvas. */
+async function showChord(page: Page) {
+  const { keyPx } = (await stats(page)).view;
+  const { y } = await local(page, 0, 69);
+  if (y >= keyPx) return;
+  await canvas(page).hover();
+  await page.mouse.wheel(0, -Math.ceil(keyPx - y));
+  await expect.poll(async () => (await local(page, 0, 69)).y).toBeGreaterThan(keyPx / 2);
+}
+
 test.describe("scale snap on paste and group moves", () => {
   test.use({
     seed: { project: twoChannels([note(1, 480, 60), note(2, 480, 64), note(3, 480, 67)], { key: { root: 0, scale: "major" } }) },
@@ -479,6 +490,7 @@ test.describe("a dragged chord stamp", () => {
   test("a_dragged_chord_stamp_is_one_edit_and_a_preview_until_release", async ({ app, mock }, info) => {
     await openRoll(app);
     await choosePickerOption(app, "Chord", "Major");
+    await showChord(app);
     const from = await at(app, 970, 60);
     await app.mouse.move(from.x, from.y);
     await app.mouse.down();
@@ -514,7 +526,10 @@ test.describe("held gestures", () => {
   for (const g of gestures) {
     test(`held_notes_survive_an_engine_refresh_${g.name}`, async ({ app, mock }) => {
       await openRoll(app);
-      if (g.chord) await choosePickerOption(app, "Chord", g.chord);
+      if (g.chord) {
+        await choosePickerOption(app, "Chord", g.chord);
+        await showChord(app);
+      }
       const from = await at(app, g.from[0], g.from[1]);
       await app.mouse.move(from.x, from.y);
       await app.mouse.down();

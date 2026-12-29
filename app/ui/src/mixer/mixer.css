@@ -214,7 +214,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 20px 14px;
   gap: 1px;
-  height: 168px; /* FADER_PX plus the 10 px inset at each end */
   flex: none;
 }
 

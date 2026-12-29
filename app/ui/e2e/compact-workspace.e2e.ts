@@ -8,7 +8,7 @@ async function bothPanes(page: Page) {
   await page.keyboard.press("F7");
   await expect(page.getByRole("region", { name: "Channel rack" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Piano roll", exact: true })).toBeVisible();
-  await expect(page.getByRole("separator")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
   // A finite local guard: no polling an empty/hidden canvas into acceptance.
   const frames = await page.locator(".rack-head").evaluateAll(async (headers) => {
     const samples: number[][] = [];
@@ -294,17 +294,19 @@ async function minimumNoteArea(page: Page) {
   expect(samples[2].canvasHeight).toBeGreaterThanOrEqual(112);
 }
 
-const displayedSplit = async (page: Page) => Number(await page.getByRole("separator").getAttribute("aria-valuenow"));
 const rackPaneHeight = (page: Page) => page.locator(".panel-rack").evaluate((element) => element.getBoundingClientRect().height);
+const noteHeight = (page: Page) => page.getByLabel("Piano roll notes", { exact: true })
+  .evaluate((element) => element.getBoundingClientRect().height);
 
-async function requestLargeSplit(page: Page) {
+async function fitFromLarge(page: Page) {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await bothPanes(page);
-  const separator = page.getByRole("separator");
-  await separator.focus();
-  for (let step = 0; step < 3; step++) await page.keyboard.press("ArrowDown");
-  await expect.poll(() => displayedSplit(page)).toBe(65);
   await minimumNoteArea(page);
+  const height = await noteHeight(page);
+  await page.setViewportSize({ width: 900, height: 560 });
+  await expect(page.locator(".playlist-restore")).toBeInViewport();
+  await minimumNoteArea(page);
+  return height;
 }
 
 async function measuredPanelChrome(page: Page) {
@@ -327,8 +329,6 @@ async function measuredPanelChrome(page: Page) {
     const rollHeader = measure(document.querySelector(".panel-roll > .rack-head"));
     const tools = measure(document.querySelector(".roll-tools"));
     const velocity = measure(document.querySelector(".roll-lane"));
-    const splitter = document.querySelector<HTMLElement>(".splitter");
-    const splitterBox = measure(splitter);
     return {
       observation: "after-case DOM measurements; absent elements remain null",
       viewport: { width: innerWidth, height: innerHeight, deviceScaleFactor: devicePixelRatio },
@@ -343,13 +343,10 @@ async function measuredPanelChrome(page: Page) {
       intrinsicChrome: {
         rackHeader, firstRackRow, rackBody,
         rackPadding: rackBody ? rackBody.paddingTop + rackBody.paddingBottom : null,
-        rollHeader, tools, velocity, splitter: splitterBox,
+        rollHeader, tools, velocity,
       },
-      splitPropertyObservation: workspace ? getComputedStyle(workspace).getPropertyValue("--split").trim() : null,
-      aria: splitter ? {
-        current: splitter.getAttribute("aria-valuenow"), minimum: splitter.getAttribute("aria-valuemin"),
-        maximum: splitter.getAttribute("aria-valuemax"), text: splitter.getAttribute("aria-valuetext"),
-      } : null,
+      lower: measure(document.querySelector(".workspace-playlist")),
+      folded: measure(document.querySelector(".playlist-restore")),
     };
   });
 }
@@ -387,131 +384,95 @@ test.describe("actual note-area minimum with both panes", () => {
       await app.setViewportSize({ width: 900, height: 560 });
       expect(await app.evaluate(() => [innerWidth, innerHeight])).toEqual([900, 560]);
       await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
-      await expect(app.getByRole("separator")).toBeVisible();
+      await expect(app.locator(".playlist-restore")).toBeInViewport();
       await minimumNoteArea(app);
     });
   }
 
-  test("grow-back restores the requested split after compact fitting", async ({ app }) => {
-    await requestLargeSplit(app);
-    await app.setViewportSize({ width: 900, height: 560 });
-    await minimumNoteArea(app);
-    expect(await displayedSplit(app)).toBeLessThan(65);
+  test("growing back after compact fitting restores notes and the Playlist", async ({ app }) => {
+    const original = await fitFromLarge(app);
+    expect(await noteHeight(app)).toBeLessThan(original);
     await app.setViewportSize({ width: 1920, height: 1080 });
     await minimumNoteArea(app);
-    await expect.poll(() => displayedSplit(app)).toBe(65);
+    await expect.poll(() => noteHeight(app)).toBe(original);
+    await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
   });
 
-  test("blocked compact keys do not accumulate a hidden split request", async ({ app }) => {
-    await app.setViewportSize({ width: 900, height: 560 });
-    await bothPanes(app);
-    await minimumNoteArea(app);
-    const separator = app.getByRole("separator");
-    const compactValue = await displayedSplit(app);
-    const compactHeight = await rackPaneHeight(app);
-    expect(compactValue).toBeLessThan(50);
-    await separator.focus();
+  test("arrow keys in compact notes never accumulate a hidden height change", async ({ app }) => {
+    const original = await fitFromLarge(app);
+    const rackHeight = await rackPaneHeight(app);
+    const compactHeight = await noteHeight(app);
     for (let step = 0; step < 8; step++) await app.keyboard.press("ArrowDown");
-    expect(await displayedSplit(app)).toBe(compactValue);
-    expect(await rackPaneHeight(app)).toBe(compactHeight);
+    expect(await noteHeight(app)).toBe(compactHeight);
+    expect(await rackPaneHeight(app)).toBe(rackHeight);
     await minimumNoteArea(app);
     await app.setViewportSize({ width: 1920, height: 1080 });
-    await minimumNoteArea(app);
-    await expect.poll(() => displayedSplit(app)).toBe(50);
+    await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
-  test("compact dragging starts from the displayed split", async ({ app }) => {
-    await requestLargeSplit(app);
-    await app.setViewportSize({ width: 900, height: 560 });
-    await minimumNoteArea(app);
-    const separator = app.getByRole("separator");
-    const box = await separator.boundingBox();
-    if (!box) throw new Error("Visible separator required for actual pointer input");
-    const before = await rackPaneHeight(app);
-    const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  test("a compact note drag starts from the displayed grid after resize", async ({ app, mock }) => {
+    await fitFromLarge(app);
+    await settled(app);
+    const key = Math.floor((await stats(app)).view.topKey) - 3;
+    const start = await at(app, 240, key);
+    const end = await at(app, 840, key);
+    const before = await noteHeight(app);
     await app.mouse.move(start.x, start.y);
     await app.mouse.down();
-    try {
-      await app.mouse.move(start.x, start.y - 12, { steps: 8 });
-    } finally {
-      await app.mouse.up();
-    }
-    expect(before - await rackPaneHeight(app)).toBeCloseTo(12, 1);
+    await app.mouse.move(end.x, end.y, { steps: 8 });
+    await app.mouse.up();
+    await expect.poll(async () => (await sessionNotes(mock))[0]?.[3]).toBe(key);
+    expect(await noteHeight(app)).toBe(before);
     await minimumNoteArea(app);
   });
 
-  test("resize during a split drag retires its stale origin", async ({ app }) => {
+  test("a held channel preview survives resizing and stops on release", async ({ app, mock }) => {
     await app.setViewportSize({ width: 1280, height: 800 });
     await bothPanes(app);
-    await minimumNoteArea(app);
-    const separator = app.getByRole("separator");
-    const initial = await separator.boundingBox();
-    if (!initial) throw new Error("Visible separator required before the drag");
-    await app.mouse.move(initial.x + initial.width / 2, initial.y + initial.height / 2);
+    const name = app.getByRole("button", { name: /^Bass Init/ });
+    await name.hover();
     await app.mouse.down();
     try {
+      await expect.poll(async () => (await mock.calls("channel_note")).at(-1)?.args.on).toBe(true);
       await app.setViewportSize({ width: 900, height: 560 });
       await minimumNoteArea(app);
-      const resized = await separator.boundingBox();
-      if (!resized) throw new Error("The same separator must remain mounted after resize");
-      const value = await displayedSplit(app);
       const height = await rackPaneHeight(app);
-      await app.mouse.move(resized.x + resized.width / 2, resized.y - 12, { steps: 4 });
-      expect(await displayedSplit(app)).toBe(value);
+      await app.mouse.move(400, 200, { steps: 4 });
       expect(await rackPaneHeight(app)).toBe(height);
     } finally {
       await app.mouse.up();
     }
-    await app.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(async () => (await mock.calls("channel_note")).at(-1)?.args.on).toBe(false);
     await minimumNoteArea(app);
-    await expect.poll(() => displayedSplit(app)).toBe(50);
   });
 
-  test("a zero-movement compact drag preserves the large requested split", async ({ app }) => {
-    await requestLargeSplit(app);
-    await app.setViewportSize({ width: 900, height: 560 });
-    await minimumNoteArea(app);
-    const separator = app.getByRole("separator");
-    const box = await separator.boundingBox();
-    if (!box) throw new Error("Visible separator required for the zero-movement gesture");
-    const value = await displayedSplit(app);
+  test("a zero-movement press on the compact rack preserves the large editor size", async ({ app }) => {
+    const original = await fitFromLarge(app);
     const height = await rackPaneHeight(app);
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    await app.mouse.move(x, y);
-    await app.mouse.down();
-    try {
-      await app.mouse.move(x, y);
-    } finally {
-      await app.mouse.up();
-    }
-    expect(await displayedSplit(app)).toBe(value);
+    await app.getByRole("button", { name: /^Bass Init/ }).click();
     expect(await rackPaneHeight(app)).toBe(height);
-    await app.setViewportSize({ width: 1920, height: 1080 });
     await minimumNoteArea(app);
-    await expect.poll(() => displayedSplit(app)).toBe(65);
+    await app.setViewportSize({ width: 1920, height: 1080 });
+    await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
-  test("velocity-lane fitting preserves its size and the requested split", async ({ app }) => {
-    await requestLargeSplit(app);
-    await app.setViewportSize({ width: 900, height: 560 });
-    await minimumNoteArea(app);
+  test("velocity-lane fitting preserves its size and the usable area after growing back", async ({ app }) => {
+    const original = await fitFromLarge(app);
     const roll = app.getByRole("region", { name: "Piano roll", exact: true });
     const velocity = roll.getByRole("button", { name: "Velocity", exact: true });
-    const before = await displayedSplit(app);
+    const before = await noteHeight(app);
     expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(72);
     await velocity.click();
     await expect(roll.locator(".roll-lane")).toHaveCount(0);
     await minimumNoteArea(app);
-    expect(await displayedSplit(app)).toBeGreaterThan(before);
+    expect(await noteHeight(app)).toBeGreaterThan(before);
     await velocity.click();
     await expect(roll.locator(".roll-lane")).toHaveCount(1);
     await minimumNoteArea(app);
-    expect(await displayedSplit(app)).toBe(before);
+    expect(await noteHeight(app)).toBe(before);
     expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(72);
     await app.setViewportSize({ width: 1920, height: 1080 });
-    await minimumNoteArea(app);
-    await expect.poll(() => displayedSplit(app)).toBe(65);
+    await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
   test("short-height scrolling stays inside the workspace viewport", async ({ app }) => {
@@ -534,22 +495,18 @@ test.describe("actual note-area minimum with both panes", () => {
     await app.setViewportSize({ width: 900, height: 560 });
     await bothPanes(app);
     await minimumNoteArea(app);
-    // F6 is exercised as behavior here, after proving BOTH panes' geometry; it is
-    // never a setup shortcut that gives the roll space by hiding the rack.
-    await app.keyboard.press("F6");
-    await expect(app.getByRole("region", { name: "Channel rack" })).toBeHidden();
-    await expect(app.getByRole("separator")).toHaveCount(0);
-    await minimumNoteArea(app);
     await app.keyboard.press("F6");
     await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
+    await expect(app.getByRole("button", { name: /^Bass Init/ })).toBeFocused();
+    await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeHidden();
+    await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
+    await bothPanes(app);
     await minimumNoteArea(app);
     await app.keyboard.press("F7");
     await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeHidden();
     await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
-    await expect(app.getByRole("separator")).toHaveCount(0);
-    await app.keyboard.press("F7");
+    await bothPanes(app);
     await minimumNoteArea(app);
-    await expect(app.getByRole("separator")).toBeVisible();
   });
 
   test("the compact note canvas supports draw, select, move and exact Undo", async ({ app, mock }) => {

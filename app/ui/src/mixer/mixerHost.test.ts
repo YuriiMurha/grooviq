@@ -45,7 +45,7 @@ const detail = (target: MixerInsertTarget): MixerInsertReply => ({
   status: "applied", detail: { ...target, effectId: "eq", active: true, params: [1], preset: null, factoryPresets: ["Init"] },
 });
 
-function setup() {
+function setup(openingChannel?: number) {
   const reads: ReturnType<typeof deferred<MixerSnapshot>>[] = [];
   const details: { target: MixerInsertTarget; reply: ReturnType<typeof deferred<MixerInsertReply>> }[] = [];
   const edits: { stamp: ArrangementStamp; edit: MixerEdit; reply: ReturnType<typeof deferred<MixerEditReply>> }[] = [];
@@ -55,6 +55,7 @@ function setup() {
   let replacements = 0;
   let transitioning = false;
   const host = createMixerHost({
+    openingChannel,
     stamp: () => ({ generation: shown.generation, replacements }),
     blocked: () => transitioning,
     replacing: () => false,
@@ -115,6 +116,28 @@ async function tick() {
 }
 
 describe("mixer host ordering", () => {
+  it("opens on the instrument route and keeps a later mixer selection through refresh", async () => {
+    const { host, seed, reads } = setup(5);
+    const state = mixer();
+    const routed: MixerSnapshot = { ...state, mixer: { ...state.mixer,
+      sources: [{ source: { channel: 5 }, destination: 1 }] } };
+    await seed(routed);
+    const binding = host.current().binding!;
+    expect(host.current().selectedId).toBe(binding.props.tracks[0].id);
+    host.command({ type: "select", nodeId: binding.props.master.id });
+    const next = host.refresh();
+    reads[1].resolve({ ...routed, revision: 2 });
+    await next;
+    expect(host.current().selectedId).toBe(binding.props.master.id);
+  });
+
+  it("a row with no mixer assignment opens Master even when an audio track shares its number", async () => {
+    const { host, seed } = setup(5);
+    const state = mixer();
+    await seed({ ...state, mixer: { ...state.mixer, sources: [{ source: { audioTrack: 5 }, destination: 1 }] } });
+    expect(host.current().selectedId).toBe(host.current().binding!.props.master.id);
+  });
+
   it("assigns one namespaced source through the project lane and uses authoritative routes", async () => {
     const { host, edits, reads, seed, replace } = setup();
     const snapshot: MixerSnapshot = {

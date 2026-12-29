@@ -90,7 +90,7 @@ test("matches the two-bar ghost and placed clip in one edit, then undoes the dro
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
 
-test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) => {
+test("clears the ghost on leave, Escape, dragend and switching to the mixer", async ({ app, mock }) => {
   const { canvas, point } = await openPlaylist(app);
   const background = await paint(canvas);
   const hover = () => protectedHover(app, canvas, point);
@@ -124,7 +124,7 @@ test("clears the ghost on leave, Escape, dragend and F5", async ({ app, mock }) 
   const third = await transferFrom(app);
   await hover();
   await expectTwoBars(canvas, background);
-  await app.keyboard.press("F5");
+  await app.keyboard.press("F9");
   await expect(canvas).toHaveCount(0);
   const reopened = await openPlaylist(app);
   await protectedHover(app, reopened.canvas, reopened.point);
@@ -303,8 +303,10 @@ test.describe("a free track outside the viewport", () => {
       await scroller.evaluate((el, y) => { el.scrollTop = y; }, top);
       await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     };
-    // The ninth track is empty and has a custom name.
-    await go(8 * 64);
+    // Align the bottom of the ninth track's clip with the viewport. The
+    // remaining space below the rack can now include an extra empty track.
+    const height = await scroller.evaluate(el => el.clientHeight);
+    await go(8 * 64 + 60 - height);
     const bottom = await scrollTop();
     expect(bottom).toBeGreaterThan(0);
     const samples = samplePoints.map(p => ({ ...p, y: p.y + 8 * 64 - bottom }));

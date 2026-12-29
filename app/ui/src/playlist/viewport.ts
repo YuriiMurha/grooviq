@@ -2,13 +2,15 @@ import { audioDurationTicks } from "./audio/geometry";
 import type { ArrangementPage } from "../api/arrangement";
 import { integer, MAX_SONG_TICKS, type PlaylistView } from "./geometry";
 
+export const TRACK_HEIGHT = 64;
+
 export type RenderClip = Readonly<{
   id: number | null; name: string; kind: "pattern" | "audio" | "automation";
   trackIndex: number; startTick: number; lengthTicks: number; ink: number; muted: boolean;
 }>;
 export function viewport(width: number, height: number, scrollLeft: number, scrollTop: number, pixelsPerBar: number, barTicks: number): PlaylistView {
   if (![width, height, pixelsPerBar, barTicks].every(n => Number.isFinite(n) && n > 0) || ![scrollLeft, scrollTop].every(n => Number.isFinite(n) && n >= 0)) throw new RangeError("Playlist input area is unavailable");
-  return { width, height, scrollTick: scrollLeft * barTicks / pixelsPerBar, scrollTrack: scrollTop / 64, tickWidth: pixelsPerBar / barTicks, rowHeight: 64 };
+  return { width, height, scrollTick: scrollLeft * barTicks / pixelsPerBar, scrollTrack: scrollTop / TRACK_HEIGHT, tickWidth: pixelsPerBar / barTicks, rowHeight: TRACK_HEIGHT };
 }
 /** Two exactly representable f32 parts; avoid losing one-tick input near the song horizon. */
 export function splitTick(tick: number): [number, number] {

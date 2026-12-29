@@ -245,11 +245,11 @@ test("keyboard Make unique cancels original pointer capture before a later relea
   expect(JSON.parse(String(calls[0].args.editsJson))).toEqual([{ kind: "makeUnique", clip: 4 }]);
 });
 
-test("F5 hides the view without releasing an admitted clone or the waiting Save ticket", async ({ app, mock }) => {
+test("Switching to the mixer hides the view without releasing an admitted clone or the waiting Save ticket", async ({ app, mock }) => {
   const { panel } = await selected(app); const before = await state(app);
   await mock.eval("m => m.holdCommand('pattern_edit')"); await unique(panel).click();
   await expect.poll(async () => (await selections(mock)).length).toBe(1);
-  await app.keyboard.press("F5"); await expect(panel).toHaveCount(0);
+  await app.keyboard.press("F9"); await expect(panel).toHaveCount(0);
   const path = "/qa/projects/unique-hidden.grooviq";
   await mock.eval(`m => m.queueDialog('${path}')`); await app.keyboard.press("ControlOrMeta+s");
   expect(await mock.calls("project_save_as")).toHaveLength(0);

@@ -56,7 +56,7 @@ test("ruler commits one canonical loop on release and uses Session undo/redo", a
   expect((await read(app)).loopRegion).toEqual(region);
 });
 
-for (const cancellation of ["capture loss", "zoom", "F5"] as const) test(`held loop cancels on ${cancellation}`, async ({ app, mock }) => {
+for (const cancellation of ["capture loss", "zoom", "F9"] as const) test(`held loop cancels on ${cancellation}`, async ({ app, mock }) => {
   await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
@@ -70,7 +70,7 @@ for (const cancellation of ["capture loss", "zoom", "F5"] as const) test(`held l
   else if (cancellation === "zoom") {
     await app.getByRole("slider", { name: "Playlist zoom" }).focus();
     await app.keyboard.press("ArrowRight");
-  } else await app.keyboard.press("F5");
+  } else await app.keyboard.press("F9");
   await app.mouse.up();
   expect((await read(app)).loopRegion).toBeNull();
   expect(await mock.calls("arrangement_edit")).toHaveLength(before);

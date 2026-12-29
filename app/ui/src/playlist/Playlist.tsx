@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { PlaylistVisible } from "../layout/playlistVisibility";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
 import { dropNotice } from "./audio/media";
@@ -23,7 +24,7 @@ import { clipAtDrawCell, drawCellRect, drawPlacement, moveDrawCell, startDrawCel
 import { PatternGesture, type GestureGuard, type GestureInput } from "./gesture";
 import { createPlaylistRenderer, readPlaylistPalette, type PlaylistRenderer, type PlaylistScene } from "./renderer";
 import type { PlaylistModel } from "./usePlaylist";
-import { extent, hitClip, projectClips, viewport, type RenderClip } from "./viewport";
+import { extent, hitClip, projectClips, TRACK_HEIGHT, viewport, type RenderClip } from "./viewport";
 import { ClipGroupGesture, crossedThreshold, marqueeRect, marqueeSelection, toggleSelection, togglesSelection, type ClipGroupInput, type GroupPreview } from "./groupGesture";
 import { buildClipAction, selectedClips, selectionIsMuted, type ClipAction } from "./clipActions";
 import { keyboardLoop, keyboardSeek, seekTarget, LoopGesture, rulerTick } from "./ruler";
@@ -44,9 +45,10 @@ type Tool = "draw" | "select" | "slice";
 type DrawInput = "pointer" | "dismissed" | { cell: DrawCell; generation: number };
 type ClipTiming = Omit<GestureInput, "kind" | "clip" | "sourceTicks">;
 const SEEK_APPLICATION_TIMEOUT_MS = 1500;
-const DEFAULT_VIEW: PlaylistView = { width: 1, height: 1, scrollTick: 0, scrollTrack: 0, tickWidth: 0.05, rowHeight: 64 };
+const DEFAULT_VIEW: PlaylistView = { width: 1, height: 1, scrollTick: 0, scrollTrack: 0, tickWidth: 0.05, rowHeight: TRACK_HEIGHT };
 
 export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyAudioDrop }: Props) {
+  const visible = useContext(PlaylistVisible);
   const { state, mutate, reload, seek } = model;
   const snapshot = state.snapshot;
   const barTicks = Math.max(1, Math.floor(3840 / Math.max(1, unit))) * Math.max(1, beats);
@@ -108,13 +110,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const [dropTrack, setDropTrack] = useState<number | null>(null);
   const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
+  const [displayAttempt, setDisplayAttempt] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
   const restoreCancelFocus = useRef(false);
   useEffect(() => {
     if (state.media !== null || !restoreCancelFocus.current) return;
     restoreCancelFocus.current = false;
-    if (document.activeElement === document.body && !isProjectReplacing() && !modalIsOpen()) canvas.current?.focus();
-  }, [state.media]);
+    if (visible && document.activeElement === document.body && !isProjectReplacing() && !modalIsOpen()) canvas.current?.focus();
+  }, [state.media, visible]);
   const renderer = useRef<PlaylistRenderer | null>(null), active = useRef<Active | null>(null);
   const draw = useRef<() => void>(() => {});
   const projection = useMemo<ReturnType<typeof projectClips> & { error: string | null }>(() => {
@@ -176,6 +179,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     return () => observer.disconnect();
   }, [cancel]);
   useEffect(() => {
+    if (!visible) return;
     const frame = requestAnimationFrame(() => {
       const captured = active.current ?? marquee.current ?? loopActive.current ?? seekPreview.current;
       if (!snapshot || isProjectReplacing() || (captured &&
@@ -184,13 +188,15 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [snapshot, cancel]);
+  }, [snapshot, cancel, visible]);
   useEffect(() => {
+    if (!visible) return;
     const end = () => { cancel(); setDrawInput(current => current === "pointer" ? current : "dismissed"); };
     window.addEventListener("blur", end);
     return () => { window.removeEventListener("blur", end); cancel(); };
-  }, [cancel]);
+  }, [cancel, visible]);
   useEffect(() => {
+    if (!visible) return;
     const element = seekPlayhead.current;
     if (!element) return;
     let frame: number | undefined;
@@ -226,28 +232,35 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       window.clearTimeout(timeout);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [cancel, rulerLive, view.scrollTick, view.tickWidth]);
+  }, [cancel, rulerLive, view.scrollTick, view.tickWidth, visible]);
   useEffect(() => {
     const element = canvas.current; if (!element) return;
     const display = createPlaylistRenderer(element); renderer.current = display;
-    if (!display) { setDisplayError("The playlist display is unavailable. Close and reopen it with F5."); return; }
+    if (!display) { setDisplayError("The Playlist display is unavailable."); return; }
     setRendererKind(display.kind); setDisplayError(null);
-    const lost = (event: Event) => { event.preventDefault(); cancel(); setDisplayError("The playlist display was interrupted. Close and reopen it with F5."); };
+    if (displayAttempt && document.activeElement === document.body) element.focus({ preventScroll: true });
+    const lost = (event: Event) => { event.preventDefault(); cancel(); setDisplayError("The Playlist display was interrupted."); };
     element.addEventListener("webglcontextlost", lost);
     return () => { element.removeEventListener("webglcontextlost", lost); display.dispose(); renderer.current = null; };
-  }, [cancel]);
-  useEffect(() => { renderer.current?.setClips(clips); }, [clips]);
-  useEffect(() => { renderer.current?.setGroupSelection(capturedMembers ?? (selection.size > 1 ? selection : new Set())); }, [capturedMembers, selection]);
+  }, [cancel, displayAttempt]);
+  useEffect(() => { if (visible) renderer.current?.setClips(clips); }, [clips, visible, displayAttempt]);
   useEffect(() => {
+    if (visible) renderer.current?.setGroupSelection(capturedMembers ?? (selection.size > 1 ? selection : new Set()));
+  }, [capturedMembers, selection, visible, displayAttempt]);
+  useEffect(() => {
+    if (!visible) return;
     const container = scroll.current; if (!container) return;
     const measure = () => {
       if (container.clientWidth > 0 && container.clientHeight > 0) setView(viewport(container.clientWidth, container.clientHeight, container.scrollLeft, container.scrollTop, pixelsPerBar, barTicks));
     };
-    const observer = new ResizeObserver(measure); observer.observe(container); measure();
+    const observer = new ResizeObserver(measure); observer.observe(container);
     container.addEventListener("scroll", measure, { passive: true });
     return () => { observer.disconnect(); container.removeEventListener("scroll", measure); };
-  }, [pixelsPerBar, barTicks]);
+  }, [pixelsPerBar, barTicks, visible]);
+  // Keep the canvas and its GPU resources when folded. Retire queued work and
+  // silence direct redraw requests from media and gestures until it is visible.
   useEffect(() => {
+    if (!visible || displayError) return;
     const render = () => {
       const element = canvas.current, display = renderer.current; if (!element || !display) return;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -258,13 +271,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     };
     draw.current = render;
     const frame = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(frame);
-  }, [clips, selectedIndex, preview, previewIndex, view, barTicks, groupPreview, previewMembers]);
+    return () => { cancelAnimationFrame(frame); draw.current = () => {}; };
+  }, [clips, selectedIndex, preview, previewIndex, view, barTicks, groupPreview, previewMembers, visible, displayError, displayAttempt]);
   useEffect(() => {
+    if (!visible) return;
     const observer = new MutationObserver(() => draw.current()); observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
     const redraw = () => draw.current(); window.addEventListener("resize", redraw);
     return () => { observer.disconnect(); window.removeEventListener("resize", redraw); };
-  }, []);
+  }, [visible]);
   const waveforms = useRef<ReturnType<typeof createWaveformLoader> | null>(null);
   useEffect(() => {
     const loader = createWaveformLoader(arrangementWaveform, rows => {
@@ -273,7 +287,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     });
     waveforms.current = loader;
     return () => { loader.update(-1, new Map(), [], []); waveforms.current = null; };
-  }, []);
+  }, [displayAttempt]);
   // The cached waveform belongs to the committed source and coordinates.
   const original = clips[previewIndex];
   const trimmedAudio = preview?.kind === "audio" && original &&
@@ -285,9 +299,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     const targets = trimmedAudio === null && movingClips === null ? visible : visible.filter(({ clip }) =>
       clip.id !== null && clip.id !== trimmedAudio && !movingClips?.has(clip.id));
     waveforms.current?.update(snapshot?.generation ?? -1, state.waveformVersions, snapshot?.audioAssets ?? [], targets);
-  }, [snapshot, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips]);
+  }, [snapshot, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips, displayAttempt]);
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
-  const busy = state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
+  const busy = !visible || state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
   const inspectorDisabled = busy || inspectorId !== selected;
   useAudioDrop({
     canvas, snapshot, view, quantum, busy,
@@ -549,7 +563,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   useLayoutEffect(() => {
     const offEnd = onPatternDragEnd(clearPatternDrop);
     const offTransition = registerGestureCancellation(endPatternDrag);
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") endPatternDrag(); };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || !activePatternDrag()) return;
+      event.preventDefault();
+      endPatternDrag();
+    };
     const blur = () => endPatternDrag();
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", blur);
@@ -654,13 +672,19 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     setDrawInput({ cell, generation: snapshot.generation });
     revealCell(cell);
   };
+  const escapePlaylist = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    if (active.current || marquee.current || loopActive.current || seekActive.current || seekPreview.current || dropPreview.current) {
+      event.preventDefault();
+      cancel();
+    } else if (event.currentTarget === canvas.current && drawCell) {
+      event.preventDefault();
+      setDrawInput("dismissed");
+    }
+  };
   const key = (event: KeyboardEvent<HTMLCanvasElement>) => {
     const pressed = event.key;
-    if (pressed === "Escape") {
-      event.preventDefault(); cancel();
-      if (tool === "draw" && drawInput !== "pointer") setDrawInput("dismissed");
-      return;
-    }
+    if (pressed === "Escape") return escapePlaylist(event);
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
     const remove = (pressed === "Delete" || pressed === "Backspace") && !event.shiftKey;
     const horizontal = pressed === "ArrowLeft" || pressed === "ArrowRight";
@@ -800,7 +824,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (seekActive.current?.pointerId === event.pointerId) cancel();
   };
   const seekKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
+    if (event.key === "Escape") return escapePlaylist(event);
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = keyboardSeek(event.key, rulerLive.position.current, quantum);
     if (target === null) return;
@@ -812,7 +836,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     }
   };
   const loopKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); cancel(); return; }
+    if (event.key === "Escape") return escapePlaylist(event);
     if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     if (!["Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
@@ -837,7 +861,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   ], [clips, selected, visibleIds]);
   // With a group selected, choosing None must still clear the selection.
   const pickerValue = selectedIds.length === 0 ? "" : selected?.toString() ?? null;
-  const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? displayError ?? projection.error;
+  const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? projection.error;
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
   const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);
   const targetRect = targetTrack === null ? null : drawCellRect({ trackIndex: targetTrack, tick: 0 }, view, quantum);
@@ -857,6 +881,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
+    {displayError && <p role="alert" className="playlist-error">{displayError} <button type="button" onClick={() => {
+      setRendererKind("Loading display");
+      setDisplayError(null);
+      setDisplayAttempt(attempt => attempt + 1);
+    }}>Try again</button></p>}
     <header className="playlist-tools"><h2>Playlist</h2>
       <div role="group" aria-label="Playlist tool">
         <button type="button" aria-pressed={tool === "draw"} onPointerDown={() => {
@@ -892,7 +921,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     })}</div>
     <div ref={scroll} className="playlist-scroll"><div className="playlist-space" style={{ width: dimensions.width, height: dimensions.height }}>
       <div className="playlist-camera" style={{ left: view.scrollTick * view.tickWidth, top: view.scrollTrack * view.rowHeight, width: view.width, height: view.height }}>
-        <canvas ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
+        <canvas key={displayAttempt} ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
           onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} onFocus={focusGrid} onBlur={blurGrid} />
         {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`}>

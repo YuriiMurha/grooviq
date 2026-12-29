@@ -376,6 +376,40 @@ for (const reason of ["capture loss", "Escape", "modal", "replacement"] as const
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
 });
 
+test.describe("playhead behind notes and Mixer", () => {
+  const beat = project(["Kick"], {}, { playMode: "song", arrangement: song.arrangement, nextId: 5 });
+  beat.channels[0].id = 4;
+  test.use({ viewport: { width: 900, height: 560 }, seed: { project: beat, audioLog: [] } });
+
+  test("the hidden ruler rests and draws the latest position once when it returns", async ({ app, mock }) => {
+    const { ruler, box, playheadX } = await openSeekAtOldPosition(app, mock);
+    const tick = ruler.locator(".playlist-seek-playhead");
+    const writes = await tick.evaluateHandle(element => {
+      let updates = 0;
+      const observer = new MutationObserver(records => { updates += records.length; });
+      observer.observe(element, { attributes: true, attributeFilter: ["style"] });
+      return () => updates;
+    });
+    const count = () => writes.evaluate(read => read());
+    for (const [key, position] of [["F7", 2400], ["F9", 3600]] as const) {
+      await app.keyboard.press(key);
+      await expect(ruler).toBeHidden();
+      await afterPlayheadDraw(app);
+      const before = await count();
+      for (const tick of [position - 240, position]) {
+        await mock.eval(`m => { m.hold(${tick}); m.injectLive(true); }`);
+        await afterPlayheadDraw(app);
+      }
+      expect(await count()).toBe(before);
+      await app.keyboard.press("F5");
+      await expect.poll(playheadX).toBeCloseTo(box.x + position / 20, 0);
+      await afterPlayheadDraw(app);
+      expect(await count()).toBe(before + 1);
+    }
+    await writes.dispose();
+  });
+});
+
 test("the seek tick sleeps at rest and wakes for playback, seek, scroll and reconnect", async ({ app, mock }) => {
   const { ruler, box, playheadX, pointerY } = await openSeekAtOldPosition(app, mock);
   const tick = ruler.locator(".playlist-seek-playhead");

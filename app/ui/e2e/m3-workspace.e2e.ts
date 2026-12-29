@@ -1,3 +1,4 @@
+import { nextFrame } from "./rollHelpers";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import type { Page } from "@playwright/test";
 import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
@@ -429,49 +430,64 @@ for (const roll of [false,true]) test(`T9 reduced: contextual text and queued na
   await mock.eval("(m) => m.releaseCommand('arrangement_history')");
   await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(before+2);
 });
-test("T9 reduced: F5 outer shell preserves F6/F7 and modified/text key lifetime", async ({ app }) => {
-  await app.keyboard.press("F5"); await expect(app.getByRole("region",{name:"Playlist",exact:true})).toBeVisible();
-  await app.keyboard.press("Shift+F5"); await expect(app.getByRole("region",{name:"Playlist",exact:true})).toBeVisible();
-  await app.keyboard.press("F6"); await expect(app.getByRole("region",{name:"Channel rack"})).toBeHidden();
-  await app.keyboard.press("F6"); await expect(app.getByRole("region",{name:"Channel rack"})).toBeVisible();
-  await app.keyboard.press("F5"); await expect(app.getByRole("region",{name:"Playlist",exact:true})).toBeHidden();
+test("T9 Playlist and rack focus respect modifiers and text entry", async ({ app }) => {
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const channel = app.getByRole("group", { name: "B", exact: true }).locator(".channel-name");
+  await expect(playlist).toBeVisible();
+  await channel.focus();
+  await app.keyboard.press("Shift+F5");
+  await expect(channel).toBeFocused();
+  await app.keyboard.press("F5");
+  await expect(playlist.getByRole("group", { name: "Playlist seek ruler" })).toBeFocused();
+  await app.keyboard.press("F6");
+  await expect(channel).toBeFocused();
+  const tempo = app.getByRole("textbox", { name: "BPM" });
+  await tempo.press("F7");
+  await expect(tempo).toBeFocused();
+  await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeHidden();
 });
-test("T9 F5 preserves the open roll, selected channel and requested split", async ({ app }) => {
-  await app.keyboard.press("F7");
-  const roll = app.getByRole("region", { name: "Piano roll", exact: true });
+
+test("T9 the Playlist follows a newly opened rack across the compact breakpoint", async ({ app }) => {
+  const channel = app.getByRole("group", { name: "B", exact: true }).locator(".channel-name");
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const top = () => playlist.evaluate(el => el.getBoundingClientRect().top);
+  await channel.focus();
+  // Let the empty rack acquire its rows, then present the resize before a panel key can hide it.
+  await nextFrame(app);
+  await app.setViewportSize({ width: 900, height: 560 });
+  await nextFrame(app);
+  const compact = await top();
+  await app.setViewportSize({ width: 1280, height: 560 });
+  await nextFrame(app);
+  expect(await top()).toBeGreaterThan(compact);
+  await app.setViewportSize({ width: 900, height: 560 });
+  await nextFrame(app);
+  expect(await top()).toBe(compact);
+  await expect(channel).toBeFocused();
+  await expect(playlist).toBeInViewport({ ratio: 0.99 });
+});
+test("T9 bringing back a folded Playlist preserves the rack and selected channel", async ({ app }) => {
+  const rack = app.getByRole("region", { name: "Channel rack" });
+  const original = await rack.elementHandle();
   const channel = app.getByRole("group", { name: "B", exact: true }).locator(".channel-name");
   await channel.focus();
-  await expect(channel).toHaveAttribute("aria-current", "true");
-  await expect(roll.locator("header")).toContainText("B");
-  const splitter = app.getByRole("separator", { name: "Resize the channel rack and the piano roll" });
-  await splitter.focus();
-  await splitter.press("ArrowDown");
-  const requested = await app.locator(".workspace").evaluate((node) => (node as HTMLElement).style.getPropertyValue("--split"));
-  expect(parseFloat(requested)).toBeGreaterThan(0);
-  const workspace = await app.locator(".workspace").elementHandle();
-  expect(workspace).not.toBeNull();
-  for (const visible of [true, false, true, false]) {
-    await app.keyboard.press("F5");
-    await expect(app.getByRole("region", { name: "Playlist", exact: true })).toHaveCount(visible ? 1 : 0);
-    // A remount would reset the chosen channel, split state and the roll's history queue.
-    expect(await workspace!.evaluate((node) => node.isConnected)).toBe(true);
+  const roll = app.getByRole("region", { name: "Piano roll", exact: true });
+  await app.setViewportSize({ width: 900, height: 560 });
+  for (const restore of ["F5", "click"]) {
+    await app.keyboard.press("F7");
     await expect(roll).toBeVisible();
     await expect(channel).toHaveAttribute("aria-current", "true");
-    expect(await workspace!.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--split"))).toBe(requested);
-    // ARIA describes the fitted display; the requested preference survives F5 and
-    // returns when the playlist gives the inner viewport its height back.
-    await expect.poll(async () => {
-      const rackHeight = (await app.locator(".panel-rack").boundingBox())!.height;
-      const contentHeight = (await app.locator(".workspace").boundingBox())!.height;
-      return Math.abs(Number(await splitter.getAttribute("aria-valuenow")) - rackHeight / contentHeight * 100);
-    }).toBeLessThanOrEqual(0.05);
-    if (!visible) await expect.poll(async () => {
-      const rackHeight = (await app.locator(".panel-rack").boundingBox())!.height;
-      const contentHeight = (await app.locator(".workspace").boundingBox())!.height;
-      return rackHeight - Math.round(contentHeight * (parseFloat(requested) / 100));
-    }).toBe(0);
+    const strip = app.locator(".playlist-restore");
+    await expect(strip).toBeInViewport({ ratio: 1 });
+    if (restore === "F5") await app.keyboard.press("F5");
+    else await strip.click();
+    await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeVisible();
+    await expect(roll).toBeHidden();
+    expect(await original!.evaluate(el => el.isConnected)).toBe(true);
+    await expect(channel).toHaveAttribute("aria-current", "true");
   }
 });
+
 test("T9 reduced: absent original trim entries survive inverse and failed Open preserves capabilities", async ({ app, mock }) => {
   // Supply a generated file, then use the actual Open flow rather than mutate live history.
   await mock.eval(`(m) => { const p=JSON.parse(JSON.stringify(m.state.project)); delete p.channels[1].sampler.start;

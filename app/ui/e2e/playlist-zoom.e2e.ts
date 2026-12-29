@@ -22,6 +22,111 @@ const scene = project(["Kick"], {}, { nextId: 10,
 });
 test.use({ seed: { project: scene, files: soundsFor(["Kick"]), audioLog: [] } });
 
+test.describe("Playlist state through workspace changes", () => {
+  const song = structuredClone(scene);
+  for (let i = 0; i < 8; i++) {
+    song.arrangement!.tracks.push({ id: song.nextId++, name: `Lane ${i + 2}`, color: 2, mute: false });
+  }
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]), audioLog: [] } });
+
+  test("a tall compact window keeps one full lane and Escape leaves an idle Playlist for the rack", async ({ app }) => {
+    await app.setViewportSize({ width: 960, height: 1050 });
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const notes = app.getByRole("group", { name: "Piano roll note grid" });
+    const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+    const track = playlist.locator(".playlist-scroll");
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    for (const target of [playlist.getByRole("group", { name: "Playlist seek ruler" }),
+      playlist.getByRole("group", { name: "Playlist loop ruler" }), canvas]) {
+      await app.keyboard.press("F7");
+      await expect(notes).toBeFocused();
+      await expect.poll(() => track.evaluate((el) => {
+        const bottom = el.closest(".playlist")!.getBoundingClientRect().bottom;
+        return Math.min(el.clientHeight, bottom - el.getBoundingClientRect().top);
+      })).toBeGreaterThanOrEqual(64);
+      await target.focus();
+      if (target === canvas) {
+        await app.keyboard.press("ArrowRight");
+        await app.keyboard.press("Escape");
+        await expect(notes).toBeVisible();
+      }
+      await app.keyboard.press("Escape");
+      await expect(notes).toHaveCount(0);
+      await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeFocused();
+    }
+  });
+
+  test("folding for notes and switching to the mixer retain the Playlist camera and selection", async ({ app }) => {
+    await app.setViewportSize({ width: 900, height: 560 });
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    await expect(playlist.getByRole("application", { name: "Playlist clips" })).toHaveAttribute("aria-disabled", "false");
+    await choosePickerOption(app, "Selected playlist clip", "Beat · Track 1 · 0 ticks");
+    const selection = pickerButton(app, "Selected playlist clip");
+    await expect(selection).toHaveAccessibleName(/Beat/);
+    const tool = playlist.getByRole("button", { name: "Select", exact: true });
+    await tool.click();
+    const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+    const probe = await canvas.evaluateHandle((element: HTMLCanvasElement) => {
+      let draws = 0;
+      const gl = element.getContext("webgl2");
+      if (gl) {
+        const clear = gl.clear.bind(gl);
+        gl.clear = (mask) => { draws++; clear(mask); };
+      } else {
+        const ctx = element.getContext("2d")!;
+        const fill = ctx.fillRect.bind(ctx);
+        ctx.fillRect = (...args) => { draws++; fill(...args); };
+      }
+      return { element, draws: () => draws };
+    });
+    const zoom = playlist.getByRole("slider", { name: "Playlist zoom" });
+    await zoom.press("End");
+    const scale = await zoom.inputValue();
+    expect(Number(scale)).toBeGreaterThan(192);
+    const camera = playlist.locator(".playlist-scroll");
+    await camera.evaluate(el => el.scrollTo(240, 32));
+    const position = () => camera.evaluate(el => [el.scrollLeft, el.scrollTop]);
+    await expect.poll(position).toEqual([240, 32]);
+    const draws = () => probe.evaluate(p => p.draws());
+    await expect.poll(draws).toBeGreaterThan(0);
+    for (const key of ["F7", "F9", "F7"]) {
+      await app.keyboard.press(key);
+      await expect(playlist).toBeHidden();
+      const hidden = await draws();
+      await app.evaluate(async () => {
+        window.dispatchEvent(new Event("resize"));
+        for (let frame = 0; frame < 4; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+      });
+      expect(await draws()).toBe(hidden);
+      if (key === "F7") await app.locator(".playlist-restore").click();
+      else await app.keyboard.press("F5");
+      await expect(playlist).toBeVisible();
+      expect(await canvas.evaluate((el, p) => el === p.element, probe)).toBe(true);
+      await expect.poll(draws).toBeGreaterThan(hidden);
+      await expect(tool).toHaveAttribute("aria-pressed", "true");
+      await expect(zoom).toHaveValue(scale);
+      await expect(selection).toHaveAccessibleName(/Beat/);
+      await expect.poll(position).toEqual([240, 32]);
+    }
+    await probe.dispose();
+  });
+});
+
+test("retry restores the Playlist display on a fresh canvas and keeps the selected clip", async ({ app, mock }) => {
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const grid = playlist.getByRole("application", { name: "Playlist clips" });
+  await expect(grid).toHaveAttribute("aria-disabled", "false");
+  await choosePickerOption(app, "Selected playlist clip", "Beat · Track 1 · 0 ticks");
+  const old = await grid.elementHandle();
+  await grid.dispatchEvent("webglcontextlost", { cancelable: true });
+  await expect(grid).toHaveAttribute("aria-disabled", "true");
+  await playlist.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(grid).toHaveAttribute("aria-disabled", "false");
+  expect(await old!.evaluate(el => el.isConnected)).toBe(false);
+  await expect(pickerButton(app, "Selected playlist clip")).toHaveAccessibleName(/Beat/);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+});
+
 async function reachable(control: Locator) {
   await control.focus();
   await expect(control).toBeFocused();
@@ -33,7 +138,7 @@ async function reachable(control: Locator) {
 }
 
 for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900, 560, true]] as const) {
-  test(`Playlist selections stay reachable above the ${mixer ? "mixer" : "rack"} at ${width}×${height}`, async ({ app }) => {
+  test(`Playlist selections stay reachable below the rack ${mixer ? "after Mixer" : "on open"} at ${width}×${height}`, async ({ app }) => {
     await app.setViewportSize({ width, height });
     await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
     if (mixer) {
@@ -74,8 +179,8 @@ for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900,
       if (name === "Sweep") await reachable(playlist.getByRole("textbox", { name: "Overlap priority" }));
       await expect(rack).toBeInViewport();
       await expect.poll(async () => {
-        const [panel, below] = await Promise.all([playlist.boundingBox(), rack.boundingBox()]);
-        return panel && below && below.height > 0 && panel.y + panel.height <= below.y;
+        const [panel, above] = await Promise.all([playlist.boundingBox(), app.locator(".panel-rack").boundingBox()]);
+        return panel && above && above.height > 0 && above.y + above.height <= panel.y;
       }).toBe(true);
       await expect.poll(() => playlist.evaluate(panel => panel.scrollWidth - panel.clientWidth)).toBeLessThanOrEqual(1);
       await reachable(canvas);
@@ -94,10 +199,14 @@ test("a held press below an inspected clip stays on its track when the Playlist 
     await choosePickerOption(app, "Selected playlist clip", "Break · Track 1 · 3840 ticks");
     await expect(playlist.getByRole("group", { name: "Audio clip inspector" })).toBeVisible();
     await app.evaluate(async () => { await document.fonts.ready; });
-    await playlist.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
-    expect(await playlist.evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
-    // Expose the first empty lane below Break at the same time as the inspector.
+    // At 200% zoom the inspector can be taller than the panel. Keep the track
+    // surface visible while the outer Playlist is scrolled past its toolbar.
     const tracks = playlist.locator(".playlist-scroll");
+    await tracks.evaluate(el => {
+      const panel = el.closest(".playlist")!;
+      panel.scrollTop += el.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    });
+    expect(await playlist.evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
     await tracks.evaluate(el => { el.scrollTop = 45; });
     await expect.poll(async () => {
       const [viewport, grid] = await Promise.all([tracks.boundingBox(), canvas.boundingBox()]);

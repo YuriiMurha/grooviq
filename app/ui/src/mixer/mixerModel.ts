@@ -177,6 +177,14 @@ export function availableSends({ sendDestinations, sends, outputId }: Pick<Mixer
 
 /** Fader view: the finite bottom stop denotes off, matching the approved prototype. */
 export const LEVEL: ParamRange = { min: -60, max: 6, default: 0, curve: "lin", stepped: false };
+
+/** Leave space for the tool line, strip heading, level and pan. The drawn travel and
+ * the pointer distance must match. Keep the 15 dB scale labels legible at high zoom. */
+export function faderTravel(availableHeight?: number) {
+  const normal = 148;
+  const fixed = 200;
+  return availableHeight === undefined ? normal : Math.max(64, Math.min(normal, Math.floor(availableHeight) - fixed));
+}
 export const PAN: ParamRange = { min: -1, max: 1, default: 0, curve: "lin", stepped: false };
 export const SEND: ParamRange = { min: 0, max: 4, default: 0, curve: "lin", stepped: false };
 

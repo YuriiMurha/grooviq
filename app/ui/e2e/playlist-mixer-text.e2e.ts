@@ -57,6 +57,18 @@ async function checkDockBounds(playlist: Locator) {
   return geometry;
 }
 
+/** With just one channel, the Playlist gets every pixel below the rack. */
+async function playlistHeight(app: Page, playlist: Locator) {
+  const rack = await app.getByRole("region", { name: "Channel rack" }).boundingBox();
+  const lower = await playlist.boundingBox();
+  const bottom = await app.locator(".hintbar").boundingBox();
+  if (!rack || !lower || !bottom) throw new Error("Missing workspace bounds");
+  expect(Math.abs(lower.y - (rack.y + rack.height))).toBeLessThanOrEqual(1);
+  expect(lower.y + lower.height).toBeCloseTo(bottom.y, 0);
+  expect(lower.height).toBeGreaterThanOrEqual(208);
+  return lower.height;
+}
+
 async function mountMixer(app: Page, generation: number) {
   const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
   const snapshot: MixerSnapshot = {
@@ -129,8 +141,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
         await expectFit(labels, container);
       }
 
-      const height = (await playlist.boundingBox())?.height ?? 0;
-      if (viewport.width === 900) expect(height).toBeCloseTo(208.4, 0);
+      const height = await playlistHeight(app, playlist);
       expect((await loop.boundingBox())?.height).toBe(20);
       expect((await seek.boundingBox())?.height).toBe(18);
       expect((await canvas.boundingBox())?.height).toBeGreaterThanOrEqual(64);
@@ -199,8 +210,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
           }
           await expect(selected).toHaveText(`${count} selected`);
           await app.evaluate(() => document.fonts.ready.then(() => true));
-          const height = (await playlist.boundingBox())?.height ?? 0;
-          if (viewport.width === 900) expect(height).toBeCloseTo(208.39, 1);
+          const height = await playlistHeight(app, playlist);
           const box = await canvas.boundingBox();
           if (!box) throw new Error("Playlist canvas unavailable for the generated audio drop");
 

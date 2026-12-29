@@ -27,6 +27,7 @@ export interface StripActions {
 
 interface StripProps {
   track: MixerTrack;
+  travel: number;
   actions: StripActions;
   nodes: ReadonlyMap<string, MixerTrack>;
   meters?: MeterSource;
@@ -51,7 +52,7 @@ const TICKS = [0, -15, -30, -45, -60];
 const NO_CLIP_SUBSCRIPTION = () => () => {};
 
 /** One vertical channel strip. Values come from the host (or a gesture in flight). */
-export const TrackStrip = memo(function TrackStrip({ track, actions, nodes, meters, unsupported, masterOutput, index, level, pan, selected, tabStop, left, routeTarget }: StripProps) {
+export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nodes, meters, unsupported, masterOutput, index, level, pan, selected, tabStop, left, routeTarget }: StripProps) {
   const { id, name, pending } = track;
   const master = masterOutput !== undefined;
   const levelControl = useMemo(() => control(actions.gestures, { kind: "level", nodeId: id }), [actions, id]);
@@ -105,8 +106,8 @@ export const TrackStrip = memo(function TrackStrip({ track, actions, nodes, mete
           S
         </UnsupportedButton>
       </div>
-      <div className="mx-bank">
-        <Fader control={levelControl} param={LEVEL} value={level} name={`${name} level`} format={formatDb} disabled={pending} />
+      <div className="mx-bank" style={{ height: travel + 20 }}>
+        <Fader travel={travel} control={levelControl} param={LEVEL} value={level} name={`${name} level`} format={formatDb} disabled={pending} />
         <div className="mx-scale" aria-hidden="true">
           {TICKS.map((tick) => <span key={tick} style={{ bottom: `${((tick - LEVEL.min) / (LEVEL.max - LEVEL.min)) * 100}%` }}>{tick}</span>)}
         </div>
