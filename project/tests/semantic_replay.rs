@@ -17,6 +17,7 @@ fn wire(value: impl serde::Serialize) -> Value {
 
 #[test]
 fn session_matches_shared_semantic_replay() {
+    stale_analysis_after_relink();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tests/fixtures/session-replay.json"
@@ -105,5 +106,96 @@ fn session_matches_shared_semantic_replay() {
         json!(actual),
         fixture["expected"],
         "real Session replay drift"
+    );
+}
+
+fn stale_analysis_after_relink() {
+    use grooviq_project::{
+        SampleFile,
+        sampler_edit::{Accepted, SourceView, suggest},
+        session::{SamplerChange, SamplerDecision},
+    };
+    use std::path::Path;
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/sampler-replay.json")).unwrap();
+    let name = fixture["name"].as_str().unwrap();
+    let wav: Vec<u8> = serde_json::from_value(fixture["wav"].clone()).unwrap();
+    let source = || {
+        (
+            SampleFile {
+                name: name.into(),
+                bytes: Arc::new(wav.clone()),
+            },
+            Arc::new(grooviq_engine::decode_sample(&wav, Some("wav"), 600.).unwrap()),
+        )
+    };
+    let (controller, _processor) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(controller)));
+    let (file, pcm) = source();
+    let now = Instant::now();
+    let channel = session
+        .add_channel(Path::new(name), file, pcm.clone(), now)
+        .unwrap()
+        .channels[0]
+        .id;
+    let stamp = session.sampler_stamp(channel).unwrap();
+    let plan = session
+        .plan_sampler_edit(
+            &stamp,
+            SamplerChange::Level(fixture["level"].as_f64().unwrap() as f32),
+        )
+        .unwrap();
+    session
+        .apply_sampler_edit(plan, SamplerDecision::Apply, now)
+        .unwrap();
+    let old = session.sampler_stamp(channel).unwrap();
+    let snapshot = session.sampler_plan_snapshot(&old).unwrap();
+    let timing = (session.project().bpm, session.project().time_signature);
+    let (file, replacement) = source();
+    session
+        .set_channel_sample_checked(
+            &old,
+            &Path::new("relocated").join(name),
+            file,
+            replacement,
+            now,
+        )
+        .unwrap();
+    let relinked = session.arrangement_version();
+    let tempo = suggest(
+        SourceView {
+            left: &pcm.l,
+            right: &pcm.r,
+            rate: 48000,
+            filename: name,
+            one_shot: false,
+            loop_bpm: None,
+        },
+        timing.0,
+        timing.1,
+    )
+    .unwrap()
+    .tempo
+    .unwrap();
+    let late = snapshot
+        .plan(SamplerChange::Tempo(Some(Accepted {
+            value: tempo.value,
+            provenance: tempo.provenance,
+        })))
+        .unwrap();
+    let result = session.apply_sampler_edit(late, SamplerDecision::Apply, now);
+    let recipe = session.project().channels[0].recipe().unwrap();
+    assert!(recipe.tempo.is_none());
+    assert_eq!(
+        json!({
+            "stale": if result.is_err() { "refused" } else { "applied" },
+            "stampChanged": old != session.sampler_stamp(channel).unwrap(),
+            "revisionPreserved": relinked == session.arrangement_version(),
+            "level": recipe.level
+        }),
+        fixture["expected"]
     );
 }

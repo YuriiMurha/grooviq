@@ -1,0 +1,661 @@
+//! Native sampler editor. Lock order is session, editor, controller.
+//! Analysis and waveform scans borrow an immutable PCM snapshot off-lock.
+#[path = "sampler_cmds/types.rs"]
+mod types;
+use grooviq_engine::SampleBuf;
+use grooviq_project::{
+    ProjectKey, TimeSignature,
+    notes::sampler_write::WriteMode,
+    sampler_edit::{SourceView, Suggestions, suggest_cancellable},
+    session::{SamplerDecision, SamplerPlan, SamplerStamp, Session, SliceWritePlan},
+};
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+use tauri::{AppHandle, State};
+pub use types::*;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+const STALE: &str = "The sampler changed. Reload the sound and try again.";
+fn text(e: impl ToString) -> String {
+    e.to_string()
+}
+
+fn view(s: &Session, channel: u32) -> Result<SamplerView, String> {
+    let trim = s.sampler_trim_view(channel).map_err(text)?;
+    let row = s
+        .project()
+        .channels
+        .iter()
+        .find(|row| row.id == channel)
+        .ok_or(STALE)?;
+    Ok(SamplerView {
+        channel,
+        name: row.name.clone(),
+        bpm: s.project().bpm,
+        beats: s.project().time_signature.beats,
+        unit: s.project().time_signature.unit,
+        trim,
+        rate: s.sample(channel).map(|p| p.rate as u32),
+        quarantined: row.sampler_quarantined(),
+        recipe: row.recipe().map(Into::into),
+        pattern: s.project().current_pattern,
+        revision: s.arrangement_version().revision.to_string(),
+    })
+}
+
+fn reply(s: &Session, channel: u32, result: Result<SamplerResult, String>) -> SamplerReply {
+    let current = view(s, channel);
+    let result = match result {
+        Err(message) => SamplerResult::Refused { message },
+        Ok(SamplerResult::Current) if current.is_err() => SamplerResult::Refused {
+            message: STALE.into(),
+        },
+        Ok(result) => result,
+    };
+    SamplerReply {
+        state: current.ok(),
+        result,
+    }
+}
+
+impl SamplerTarget {
+    fn check(&self, s: &Session) -> Result<(), String> {
+        if s.sampler_trim_view(self.channel)
+            .is_ok_and(|v| v.stamp == self.stamp)
+        {
+            Ok(())
+        } else {
+            Err(STALE.into())
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Timing {
+    bpm: f32,
+    meter: TimeSignature,
+    key: Option<ProjectKey>,
+}
+impl Timing {
+    fn read(s: &Session) -> Self {
+        let p = s.project();
+        Self {
+            bpm: p.bpm,
+            meter: p.time_signature,
+            key: p.key.clone(),
+        }
+    }
+}
+struct Analysis {
+    stamp: SamplerStamp,
+    target: SamplerTarget,
+    id: String,
+    timing: Timing,
+    one_shot: bool,
+    started: bool,
+    suggestions: Option<Suggestions>,
+}
+impl Analysis {
+    fn check(&self, s: &Session, target: &SamplerTarget, id: &str) -> Result<(), String> {
+        if self.target != *target
+            || self.id != id
+            || self.timing != Timing::read(s)
+            || s.sampler_stamp(target.channel).as_ref().ok() != Some(&self.stamp)
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+}
+
+struct Snapshot {
+    source: Arc<SampleBuf>,
+    filename: String,
+    timing: Timing,
+    one_shot: bool,
+}
+impl Snapshot {
+    fn run(&self, cancelled: impl Fn() -> bool) -> Result<Suggestions, String> {
+        let pcm = &self.source;
+        suggest_cancellable(
+            SourceView {
+                left: &pcm.l,
+                right: &pcm.r,
+                rate: pcm.rate as u32,
+                filename: &self.filename,
+                loop_bpm: None,
+                one_shot: self.one_shot,
+            },
+            self.timing.bpm,
+            self.timing.meter,
+            cancelled,
+        )
+        .map_err(|_| "Could not analyse this sound.".into())
+    }
+}
+
+enum Plan {
+    Edit(Box<SamplerPlan>, Option<String>),
+    Write(SliceWritePlan),
+}
+struct Pending {
+    id: String,
+    target: SamplerTarget,
+    plan: Plan,
+}
+
+// The window owns at most one suggestion set and one confirmation.
+// Replacing either invalidates its old ticket, even on the same sound.
+#[derive(Default)]
+struct Editor {
+    serial: u64,
+    analysis: Option<Analysis>,
+    pending: Option<Pending>,
+    planning: Option<String>,
+}
+
+impl Editor {
+    fn ticket(&mut self) -> Result<String, String> {
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("Sampler tickets exhausted.")?;
+        Ok(self.serial.to_string())
+    }
+    fn begin_analysis(
+        &mut self,
+        s: &Session,
+        target: SamplerTarget,
+        one_shot: bool,
+    ) -> Result<SamplerResult, String> {
+        target.check(s)?;
+        let ticket = self.ticket()?;
+        self.analysis = Some(Analysis {
+            stamp: s.sampler_stamp(target.channel).map_err(text)?,
+            target,
+            id: ticket.clone(),
+            one_shot,
+            timing: Timing::read(s),
+            started: false,
+            suggestions: None,
+        });
+        Ok(SamplerResult::AnalysisReady { ticket })
+    }
+    fn snapshot(
+        &mut self,
+        s: &Session,
+        target: &SamplerTarget,
+        id: &str,
+    ) -> Result<Snapshot, String> {
+        let a = self.analysis.as_mut().ok_or(STALE)?;
+        a.check(s, target, id)?;
+        if a.started {
+            return Err(STALE.into());
+        }
+        let source = s
+            .sample(target.channel)
+            .ok_or("Relink this sample first.")?;
+        let row = s
+            .project()
+            .channels
+            .iter()
+            .find(|r| r.id == target.channel)
+            .ok_or(STALE)?;
+        let filename = row
+            .sample
+            .as_ref()
+            .and_then(|sample| sample.path.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        a.started = true;
+        Ok(Snapshot {
+            source,
+            filename,
+            timing: a.timing.clone(),
+            one_shot: a.one_shot,
+        })
+    }
+    fn finish(
+        &mut self,
+        s: &Session,
+        target: &SamplerTarget,
+        id: String,
+        snapshot: &Snapshot,
+        suggestions: Suggestions,
+    ) -> Result<SamplerResult, String> {
+        let a = self.analysis.as_mut().ok_or(STALE)?;
+        a.check(s, target, &id)?;
+        if !s
+            .sample(target.channel)
+            .is_some_and(|pcm| Arc::ptr_eq(&pcm, &snapshot.source))
+        {
+            return Err(STALE.into());
+        }
+        let public = SamplerSuggestions::new(&suggestions, s.project().key.as_ref());
+        a.suggestions = Some(suggestions);
+        Ok(SamplerResult::Analysed {
+            ticket: id,
+            suggestions: public,
+        })
+    }
+
+    fn change(
+        &self,
+        s: &Session,
+        target: &SamplerTarget,
+        action: SamplerAction,
+    ) -> Result<(Option<String>, grooviq_project::session::SamplerChange), String> {
+        target.check(s)?;
+        if let SamplerAction::Accept { ticket, .. } = &action {
+            let a = self.analysis.as_ref().ok_or(STALE)?;
+            a.check(s, target, ticket)?;
+            Ok((Some(ticket.clone()), action.change(a.suggestions.as_ref())?))
+        } else {
+            Ok((None, action.change(None)?))
+        }
+    }
+
+    fn plan_write(
+        &mut self,
+        s: &Session,
+        target: SamplerTarget,
+        revision: String,
+        mode: SamplerWriteMode,
+    ) -> Result<SamplerResult, String> {
+        target.check(s)?;
+        let mut stamp = s.arrangement_version();
+        stamp.revision = number(&revision)?;
+        let mode = match mode {
+            SamplerWriteMode::Notes => WriteMode::Notes,
+            SamplerWriteMode::Steps => WriteMode::Steps,
+        };
+        let plan = s
+            .plan_slice_write(stamp, target.channel, mode)
+            .map_err(text)?;
+        let ticket = self.ticket()?;
+        let row = s
+            .project()
+            .channels
+            .iter()
+            .find(|r| r.id == target.channel)
+            .ok_or(STALE)?;
+        let mut warnings = Vec::new();
+        let n = plan.replaced_notes();
+        if n > 0 {
+            let noun = if n == 1 { "note" } else { "notes" };
+            warnings.push(format!(
+                "Replaces {n} {noun} of {} in this pattern.",
+                row.name
+            ));
+        }
+        let existing = plan.existing_channels();
+        if existing > 0 {
+            let plays = if existing == 1 {
+                "channel already plays"
+            } else {
+                "channels already play"
+            };
+            warnings.push(format!(
+                "{existing} {plays} this sound. Add {} more?",
+                plan.new_channels()
+            ));
+        }
+        self.planning = None;
+        let result = SamplerResult::WritePlanned {
+            confirmation: (!warnings.is_empty()).then(|| warnings.join(" ")),
+            ticket: ticket.clone(),
+            replaced_notes: plan.replaced_notes() as u32,
+            added_notes: plan.added_notes() as u32,
+            new_channels: plan.new_channels() as u32,
+            existing_channels: plan.existing_channels() as u32,
+        };
+        self.pending = Some(Pending {
+            id: ticket,
+            target,
+            plan: Plan::Write(plan),
+        });
+        Ok(result)
+    }
+
+    fn decide(
+        &mut self,
+        s: &mut Session,
+        target: SamplerTarget,
+        id: String,
+        decision: SamplerChoice,
+        write: bool,
+    ) -> Result<SamplerResult, String> {
+        let pending = self
+            .pending
+            .as_ref()
+            .filter(|p| {
+                p.target == target && p.id == id && matches!(p.plan, Plan::Write(_)) == write
+            })
+            .ok_or(STALE)?;
+        let decision = match decision {
+            SamplerChoice::Discard => {
+                self.pending = None;
+                return Ok(SamplerResult::Current);
+            }
+            SamplerChoice::Apply => SamplerDecision::Apply,
+            SamplerChoice::Confirm => SamplerDecision::Confirm,
+        };
+        target.check(s)?;
+        let needs = match &pending.plan {
+            Plan::Edit(plan, origin) => {
+                if let Some(ticket) = origin {
+                    self.analysis
+                        .as_ref()
+                        .ok_or(STALE)?
+                        .check(s, &target, ticket)?;
+                }
+                plan.affected_notes() != 0
+            }
+            Plan::Write(plan) => plan.needs_confirmation(),
+        };
+        if needs && decision != SamplerDecision::Confirm {
+            return Err("Confirm the changes first.".into());
+        }
+        let now = Instant::now();
+        match self.pending.take().ok_or(STALE)?.plan {
+            Plan::Edit(plan, _) => s.apply_sampler_edit(*plan, decision, now),
+            Plan::Write(plan) => s.write_slices(plan, decision, now),
+        }
+        .map_err(text)?;
+        Ok(SamplerResult::Applied)
+    }
+}
+
+#[derive(Clone)]
+pub struct SamplerState {
+    session: Arc<Mutex<Session>>,
+    editor: Arc<Mutex<Editor>>,
+    jobs: Arc<Jobs>,
+    page: Arc<AtomicUsize>,
+}
+
+// Reserve one scan of each kind. An edit waits only behind another
+// edit, before taking the session lock.
+#[derive(Default)]
+struct Jobs {
+    analysis: Mutex<()>,
+    waveform: Mutex<()>,
+    plan: Mutex<()>,
+}
+
+impl SamplerState {
+    pub fn new(session: Arc<Mutex<Session>>) -> Self {
+        Self {
+            session,
+            editor: Default::default(),
+            jobs: Default::default(),
+            page: Default::default(),
+        }
+    }
+    pub fn close(&self) {
+        self.page.fetch_add(1, Ordering::Release);
+        let mut editor = lock(&self.editor);
+        editor.analysis = None;
+        editor.pending = None;
+        editor.planning = None;
+    }
+
+    fn plan(
+        &self,
+        page: usize,
+        target: SamplerTarget,
+        action: SamplerAction,
+    ) -> Result<SamplerResult, String> {
+        let _plan = lock(&self.jobs.plan);
+        let (ticket, input, origin, change) = {
+            let s = lock(&self.session);
+            let mut editor = lock(&self.editor);
+            if self.page.load(Ordering::Acquire) != page {
+                return Err(STALE.into());
+            }
+            let (origin, change) = editor.change(&s, &target, action)?;
+            let stamp = s.sampler_stamp(target.channel).map_err(text)?;
+            let input = s.sampler_plan_snapshot(&stamp).map_err(text)?;
+            let ticket = editor.ticket()?;
+            editor.pending = None;
+            editor.planning = Some(ticket.clone());
+            (ticket, input, origin, change)
+        };
+        let plan = input.plan(change).map_err(text)?;
+        let s = lock(&self.session);
+        let mut editor = lock(&self.editor);
+        target.check(&s)?;
+        if editor.planning.as_ref() != Some(&ticket) {
+            return Err(STALE.into());
+        }
+        if let Some(id) = &origin {
+            editor
+                .analysis
+                .as_ref()
+                .ok_or(STALE)?
+                .check(&s, &target, id)?;
+        }
+        let result = SamplerResult::Planned {
+            ticket: ticket.clone(),
+            affected_notes: plan.affected_notes() as u32,
+            recipe: plan.recipe().map(Into::into),
+        };
+        editor.planning = None;
+        editor.pending = Some(Pending {
+            id: ticket,
+            target,
+            plan: Plan::Edit(Box::new(plan), origin),
+        });
+        Ok(result)
+    }
+
+    fn cancelled(&self, target: &SamplerTarget, ticket: &str) -> bool {
+        // Do not block a scan behind a save. Publication rechecks ownership.
+        let Ok(s) = self.session.try_lock() else {
+            return false;
+        };
+        let editor = lock(&self.editor);
+        !editor
+            .analysis
+            .as_ref()
+            .is_some_and(|a| a.check(&s, target, ticket).is_ok())
+    }
+
+    fn analyse(&self, target: &SamplerTarget, ticket: String) -> Result<SamplerResult, String> {
+        let _worker = self
+            .jobs
+            .analysis
+            .try_lock()
+            .map_err(|_| "Sampler analysis is busy. Try again.")?;
+        let snapshot = {
+            let s = lock(&self.session);
+            lock(&self.editor).snapshot(&s, target, &ticket)?
+        };
+        let suggestions = snapshot.run(|| self.cancelled(target, &ticket));
+        let s = lock(&self.session);
+        let mut editor = lock(&self.editor);
+        match suggestions {
+            Ok(result) => editor.finish(&s, target, ticket, &snapshot, result),
+            Err(error) => {
+                let a = editor.analysis.as_mut().ok_or(STALE)?;
+                a.check(&s, target, &ticket)?;
+                a.started = false;
+                Err(error)
+            }
+        }
+    }
+
+    fn peaks(
+        &self,
+        target: &SamplerTarget,
+        start: u32,
+        end: u32,
+        bins: u32,
+    ) -> Result<SamplerResult, String> {
+        let _worker = self
+            .jobs
+            .waveform
+            .try_lock()
+            .map_err(|_| "The waveform is busy. Try again.")?;
+        let source = {
+            let s = lock(&self.session);
+            target.check(&s)?;
+            s.sample(target.channel)
+                .ok_or("Relink this sample first.")?
+        };
+        if start >= end
+            || end as usize > source.len()
+            || !(1..=4096).contains(&bins)
+            || bins > end - start
+        {
+            return Err("Invalid sampler waveform range or bin count.".into());
+        }
+        let edge =
+            |i| start as usize + (u64::from(end - start) * u64::from(i) / u64::from(bins)) as usize;
+        let pairs = (0..bins)
+            .map(|i| {
+                let range = edge(i)..edge(i + 1);
+                let peak = grooviq_engine::waveform::Peak::from_frames(
+                    &source.l[range.clone()],
+                    &source.r[range],
+                );
+                [peak.l_min.min(peak.r_min), peak.l_max.max(peak.r_max)]
+            })
+            .collect();
+        Ok(SamplerResult::Peaks { pairs })
+    }
+
+    fn command(
+        &self,
+        page: usize,
+        request: SamplerRequest,
+        notify: impl FnOnce(u32, u32),
+    ) -> SamplerReply {
+        use SamplerRequest::*;
+        let (target, result) = match request {
+            Analyse { target, ticket } => {
+                let result = self.analyse(&target, ticket);
+                (target, result)
+            }
+            Peaks {
+                target,
+                start,
+                end,
+                bins,
+            } => {
+                let result = self.peaks(&target, start, end, bins);
+                (target, result)
+            }
+            Plan { target, action } => {
+                let result = self.plan(page, target.clone(), action);
+                (target, result)
+            }
+            request => {
+                let mut s = lock(&self.session);
+                let before = s.notes_revision();
+                let mut editor = lock(&self.editor);
+                // A request may have been queued on the blocking pool when the page closed.
+                if page != self.page.load(Ordering::Acquire) {
+                    return SamplerReply {
+                        state: None,
+                        result: SamplerResult::Refused {
+                            message: STALE.into(),
+                        },
+                    };
+                }
+                let channel = match &request {
+                    View {
+                        channel,
+                        generation,
+                    } => {
+                        if *generation != s.generation() {
+                            return SamplerReply {
+                                state: None,
+                                result: SamplerResult::Refused {
+                                    message: STALE.into(),
+                                },
+                            };
+                        }
+                        *channel
+                    }
+                    PrepareAnalysis { target, .. }
+                    | CancelAnalysis { target, .. }
+                    | PlanWrite { target, .. }
+                    | Apply { target, .. }
+                    | Write { target, .. } => target.channel,
+                    _ => unreachable!(),
+                };
+                let result = (|| match request {
+                    View { .. } => Ok(SamplerResult::Current),
+                    PrepareAnalysis { target, one_shot } => {
+                        editor.begin_analysis(&s, target, one_shot)
+                    }
+                    CancelAnalysis { target, ticket } => {
+                        if editor
+                            .analysis
+                            .as_ref()
+                            .is_some_and(|a| a.id == ticket && a.target == target)
+                        {
+                            editor.analysis = None;
+                        }
+                        Ok(SamplerResult::Current)
+                    }
+                    PlanWrite {
+                        target,
+                        revision,
+                        mode,
+                    } => editor.plan_write(&s, target, revision, mode),
+                    Apply {
+                        target,
+                        ticket,
+                        decision,
+                    } => editor.decide(&mut s, target, ticket, decision, false),
+                    Write {
+                        target,
+                        ticket,
+                        decision,
+                    } => editor.decide(&mut s, target, ticket, decision, true),
+                    _ => unreachable!(),
+                })();
+                let response = reply(&s, channel, result);
+                let after = s.notes_revision();
+                drop(editor);
+                drop(s);
+                if before != after {
+                    notify(before, after);
+                }
+                return response;
+            }
+        };
+        let s = lock(&self.session);
+        reply(&s, target.channel, target.check(&s).and(result))
+    }
+}
+
+#[tauri::command]
+pub async fn sampler_command(
+    app: AppHandle,
+    state: State<'_, SamplerState>,
+    request: self::SamplerRequest,
+) -> Result<self::SamplerReply, String> {
+    let state = state.inner().clone();
+    let page = state.page.load(Ordering::Acquire);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.command(page, request, |before, after| {
+            crate::notes_cmds::notes_changed(&app, before, after)
+        })
+    })
+    .await
+    .map_err(|_| "Sampler work stopped. Try again.".to_string())
+}
+
+#[cfg(test)]
+#[path = "sampler_cmds/tests.rs"]
+mod tests;
