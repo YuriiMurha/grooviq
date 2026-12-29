@@ -28,7 +28,8 @@ export async function openLibrary(app: Page, hold?: "prepare" | "description") {
       ] };
       if (cmd === "library_search") {
         probe.searched = revision;
-        return { revision: String(revision), next: null, hits };
+        const matches = hits.filter(hit => hit.name.toLowerCase().includes(String(args?.text ?? "").toLowerCase()));
+        return { revision: String(revision), next: null, hits: args?.category === "All" ? matches : [] };
       }
       if (cmd === "library_describe") {
         await description;

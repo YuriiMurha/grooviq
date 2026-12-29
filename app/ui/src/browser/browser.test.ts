@@ -791,3 +791,34 @@ test("the first personal folder takes priority without displacing a later starte
   update([]);
   expect(model.folder).toBeUndefined();
 });
+
+test("help for a waiting sound refreshes its own folder and expires after a rescan", async () => {
+  const { model, folder, update, row } = fixture();
+  const missing: Folder = { ...folder, status: "missing" };
+  const other = { ...folder, id: 9 };
+  update([missing, other]);
+  model.listen(row(2));
+  model.selectFolder(other.id);
+  await model.place();
+  const refresh = vi.spyOn(model.host, "refresh");
+  const source = model.helpFolder;
+  expect(source).toBe(missing);
+  await model.manage("refresh", source);
+  expect(refresh.mock.calls).toEqual([[missing.id]]);
+  update([{ ...missing, revision: 2 }, other]);
+  await model.manage("refresh", source);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(model.folder).toBe(other);
+});
+
+test("a delayed cancel cannot stop a later scan or act on a removed folder", async () => {
+  const { model, folder, update } = fixture();
+  const stalled: Folder = { ...folder, status: "stalled" };
+  const cancel = vi.spyOn(model.host, "cancel");
+  update([stalled]);
+  update([{ ...stalled, status: "scanning" }]);
+  await model.manage("cancel", stalled);
+  update([{ ...folder, id: 9 }]);
+  await model.manage("cancel", stalled);
+  expect(cancel).not.toHaveBeenCalled();
+});
