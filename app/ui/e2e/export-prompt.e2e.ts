@@ -145,6 +145,51 @@ test("a playback mode change during the file prompt requires a fresh export deci
   ]);
 });
 
+test("a newer target overtaking the final check explains why no file was written", async ({ app, mock }) => {
+  await app.keyboard.press("ControlOrMeta+r");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  const loops = dialog.getByRole("spinbutton", { name: "Loops" });
+  await expect(loops).toBeVisible();
+  await mock.eval("m => { m.queueDialog('/qa/out/overtaken.wav'); m.holdCommand('plugin:dialog|save'); }");
+  await dialog.getByRole("button", { name: "Export…" }).click();
+  await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
+
+  // Hold just the check returning from the picker. Let a later refresh get through.
+  const check = await app.evaluateHandle(() => {
+    const shell = (window as unknown as { __TAURI_INTERNALS__: {
+      invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+    } }).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const state = { held: false, release };
+    shell.invoke = async (command, args) => {
+      if (command !== "arrangement_view") return invoke(command, args);
+      shell.invoke = invoke;
+      const reply = await invoke(command, args);
+      state.held = true;
+      await gate;
+      return reply;
+    };
+    return state;
+  });
+  try {
+    await mock.eval("m => m.releaseCommand('plugin:dialog|save')");
+    await expect.poll(() => check.evaluate(state => state.held)).toBe(true);
+    await mock.eval("m => { m.state.project.playMode = 'song'; }");
+    await observeNativeChange(mock);
+    await expect(loops).toHaveCount(0);
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  } finally {
+    await check.evaluate(state => state.release());
+    await check.dispose();
+  }
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(loops).toHaveCount(0);
+  expect(await mock.calls("project_export")).toHaveLength(0);
+  expect(await mock.eval("m => m.file('/qa/out/overtaken.wav')")).toBeNull();
+});
+
 test("an unreadable playback mode blocks export until retry", async ({ app, mock }) => {
   await mock.eval("m => m.refuseNext('arrangement_view', 'Cannot read playback mode')");
   await app.keyboard.press("ControlOrMeta+r");

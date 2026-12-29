@@ -9,7 +9,7 @@ import {
 } from "../api/project";
 import { useProject } from "./context";
 import { ExportChecks } from "./exportChecks";
-import { exportLoops, sameTarget, type ExportTarget } from "./exportTarget";
+import { exportLoops, type ExportTarget } from "./exportTarget";
 import { exportMessage, formatDuration } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
 import { Modal } from "./Modal";
@@ -65,7 +65,7 @@ export function ExportDialog({ name, onClose }: Props) {
     const message = errorText(error).trim();
     setTarget(null);
     setPhase({ kind: "options", error: /[.!?…]$/u.test(message) ? message : `${message}.` });
-  }));
+  }, changedTarget));
 
   useEffect(() => {
     if (!options || !view) return;
@@ -84,8 +84,7 @@ export function ExportDialog({ name, onClose }: Props) {
       // The view can refresh during the picker. Both checks use the target from this
       // click, even when the dialog already displays a different one.
       const before = await checks.read(current, target);
-      if (!current() || !checks.matches(before)) return;
-      if (!sameTarget(target, before)) return changedTarget(before);
+      if (!current() || !checks.confirm(target, before)) return;
       try {
         path = await saveDialog({
           title: "Export WAV",
@@ -98,8 +97,7 @@ export function ExportDialog({ name, onClose }: Props) {
       }
       if (!current()) return;
       const after = await checks.read(current, before);
-      if (!current() || !checks.matches(after)) return;
-      if (!sameTarget(target, after)) return changedTarget(after);
+      if (!current() || !checks.confirm(target, after)) return;
       if (!path) {
         setPhase({ kind: "options", error: null });
         return;

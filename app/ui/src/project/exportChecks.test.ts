@@ -14,8 +14,9 @@ const read = vi.mocked(readExportTarget);
 
 function dialog() {
   const shown: (ExportTarget | null)[] = [];
-  const checks = new ExportChecks(target => shown.push(target), () => shown.push(null));
-  return { checks, shown };
+  const changed = vi.fn();
+  const checks = new ExportChecks(target => shown.push(target), () => shown.push(null), changed);
+  return { checks, shown, changed };
 }
 
 test("a matching check after the picker restores the target cleared by a failed refresh", async () => {
@@ -29,7 +30,7 @@ test("a matching check after the picker restores the target cleared by a failed 
   expect(shown.at(-1)).toBeNull();
 
   read.mockResolvedValueOnce({ ...pattern });
-  expect(checks.matches(await checks.read(current, before!))).toBe(true);
+  expect(checks.confirm(pattern, await checks.read(current, before!))).toBe(true);
   expect(shown.at(-1)).toEqual(pattern);
 });
 
@@ -42,7 +43,7 @@ test("a late refresh cannot put the old pattern back after the picker found a so
   await checks.read(current, pattern);
   expect(shown).toEqual([song]);
   release(pattern);
-  expect(checks.matches(await refresh)).toBe(false);
+  expect(checks.confirm(pattern, await refresh)).toBe(false);
   expect(shown).toEqual([song]);
 });
 
@@ -66,8 +67,30 @@ test("a late failure cannot clear the new target, but a pending read does not ho
   expect(shown).toEqual([pattern, song]);
 });
 
-test("a newer failure keeps retry available even if a stale matching check succeeds", async () => {
+test("a read that outlives the dialog publishes nothing", async () => {
   const { checks, shown } = dialog();
+  let active = true;
+  read.mockResolvedValueOnce(pattern);
+  const check = checks.read(() => active);
+  active = false;
+  expect(await check).toBeNull();
+  expect(shown).toEqual([]);
+});
+
+test("a failed check overtaken by a successful refresh reports the target on screen", async () => {
+  const { checks, changed } = dialog();
+  let reject!: (error: Error) => void;
+  read.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  const check = checks.read(current, pattern);
+  read.mockResolvedValueOnce(song);
+  await checks.read(current);
+  reject(new Error("Stale check"));
+  expect(checks.confirm(pattern, await check)).toBe(false);
+  expect(changed).toHaveBeenCalledWith(song);
+});
+
+test("a newer failure keeps retry available even if a stale matching check succeeds", async () => {
+  const { checks, shown, changed } = dialog();
   read.mockResolvedValueOnce(pattern);
   await checks.read(current);
   let release!: (target: ExportTarget) => void;
@@ -76,6 +99,7 @@ test("a newer failure keeps retry available even if a stale matching check succe
   read.mockRejectedValueOnce(new Error("Cannot verify mode"));
   await checks.read(current);
   release(pattern);
-  expect(checks.matches(await check)).toBe(false);
+  expect(checks.confirm(pattern, await check)).toBe(false);
+  expect(changed).not.toHaveBeenCalled();
   expect(shown).toEqual([pattern, null]);
 });

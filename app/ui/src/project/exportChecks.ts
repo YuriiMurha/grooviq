@@ -9,11 +9,16 @@ export class ExportChecks {
   constructor(
     private readonly showTarget: (target: ExportTarget) => void,
     private readonly failedRead: (error: unknown) => void,
+    private readonly changedTarget: (target: ExportTarget) => void,
   ) {}
 
-  /** A newer read may finish between validation and resuming the picker. */
-  matches(target: ExportTarget | null): target is ExportTarget {
-    return !!target && !!this.last && sameTarget(target, this.last);
+  /** A refresh may overtake either check. Keep its failure, or explain why
+   * the target on screen can no longer be confirmed against the original click. */
+  confirm(expected: ExportTarget, checked: ExportTarget | null): checked is ExportTarget {
+    if (!this.last) return false;
+    if (checked && sameTarget(checked, this.last) && sameTarget(expected, checked)) return true;
+    this.changedTarget(this.last);
+    return false;
   }
 
   async read(current: () => boolean, previous = this.last) {
