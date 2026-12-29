@@ -1,4 +1,4 @@
-import { registerGestureCancellation } from "../project/pending";
+import { registerRollCancellation } from "./cancelGesture";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -176,12 +176,6 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
 
   const lastLength = useRef(STEP_TICKS);
   const tempId = useRef(0);
-  useEffect(() => registerGestureCancellation(() => {
-    if (!gesture.current && !gestureOrigin.current) return;
-    if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
-    gesture.current = null; gestureOrigin.current = null; invalidate();
-  }), [invalidate, queue, store]);
-
 
   const built = useRef<{ version: number; channel: number | null; renderer: RollRenderer | null; ghosts: string }>({ version: -1, channel: null, renderer: null, ghosts: "" });
   // A refetch of the engine's notes must not erase what a held gesture shows.
@@ -687,12 +681,17 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     // Keep the pointer's view even when erasing the cursor's note recovers it offscreen.
     refreshFocus("never");
   };
-  const onPointerCancel = () => {
-    if (gestureOrigin.current && queue.accepts(gestureOrigin.current)) abandon(store, gesture.current);
+  const cancelGesture = useCallback(() => {
+    if (!gesture.current && !gestureOrigin.current) return false;
+    // A refetch replays a held stamp with its temporary ids. They still
+    // belong to this preview even if the fetched revision has advanced.
+    abandon(store, gesture.current);
     gesture.current = null; gestureOrigin.current = null;
     invalidate();
     refreshFocus("never");
-  };
+    return true;
+  }, [invalidate, refreshFocus, store]);
+  useEffect(() => registerRollCancellation(cancelGesture), [cancelGesture]);
 
   // What the toolbar buttons and the shortcuts do to the notes. Each works on the selected notes
   // of this channel; quantize, strum and humanize take all of its notes when none is selected.
@@ -941,7 +940,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
-            onPointerCancel={onPointerCancel}
+            onPointerCancel={cancelGesture}
             onContextMenu={(e) => e.preventDefault()}
           />
           {empty && channel !== null && <p className="roll-empty">{EMPTY_HINT}</p>}

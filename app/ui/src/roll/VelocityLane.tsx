@@ -1,4 +1,4 @@
-import { registerGestureCancellation } from "../project/pending";
+import { registerRollCancellation } from "./cancelGesture";
 import { isProjectReplacing } from "../project/replacement";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, type PointerEvent, type RefObject } from "react";
@@ -37,11 +37,12 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
   const drag = useRef<{ values: Map<number, number>; origin: PatternStamp } | null>(null);
   const drawFrame = useRef<(() => void) | null>(null);
   const clearDrag = useCallback(() => {
-    if (!drag.current) return;
+    if (!drag.current) return false;
     drag.current = null;
     drawFrame.current?.();
+    return true;
   }, []);
-  useEffect(() => registerGestureCancellation(clearDrag), [clearDrag]);
+  useEffect(() => registerRollCancellation(clearDrag), [clearDrag]);
   useEffect(() => {
     live.current = { channel, ink };
     drawFrame.current?.();
