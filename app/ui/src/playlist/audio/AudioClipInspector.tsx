@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Slider } from "../../kit/Slider";
 import type { ArrangementStamp } from "../../api/arrangement";
 import { registerGestureCancellation } from "../../project/pending";
 import { isProjectReplacing } from "../../project/replacement";
@@ -97,7 +98,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
         const display = gain ? String(Number(value.toFixed(2))) : formatFade(value, asset.sourceRate);
         return <label key={field}>
           <span>{label}</span><span className="playlist-audio-value" aria-hidden="true">{display}</span>
-          <input type="range" aria-label={label} aria-valuetext={display} min={0} max={gain ? MAX_GAIN : clipFrames(clip.content)}
+          <Slider aria-label={label} aria-disabled={disabled} aria-valuetext={display} min={0} max={gain ? MAX_GAIN : clipFrames(clip.content)}
             step={gain ? 0.01 : 1} value={value}
             onInput={event => {
               const held = drag.current;

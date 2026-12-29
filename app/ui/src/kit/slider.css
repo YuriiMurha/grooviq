@@ -5,7 +5,7 @@
   cursor: pointer;
 }
 
-.kit-slider:disabled { cursor: default; }
+.kit-slider:is(:disabled, [aria-disabled="true"]) { cursor: default; }
 
 /* Leave the system range and focus indicator available in forced colours. */
 @media (forced-colors: none) {
@@ -62,7 +62,7 @@
 
   :root .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: 3px; }
 
-  :root[data-theme] .kit-slider:disabled {
+  :root[data-theme] .kit-slider:is(:disabled, [aria-disabled="true"]) {
     --slider-face: var(--panel);
     --slider-edge: var(--faint);
     --slider-shadow: none;

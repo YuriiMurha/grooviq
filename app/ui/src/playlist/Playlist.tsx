@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
+import { Slider } from "../kit/Slider";
 import { PlaylistVisible } from "../layout/playlistVisibility";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
@@ -910,7 +911,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       }}>Loop {snapshot?.loopRegion?.enabled ? "on" : "off"}</button>
       <span className="playlist-snap">Snap ¼ bar</span>
       <button type="button" disabled={busy || !actionClips.length} onClick={() => { void selectedAction("duplicate"); }}>Duplicate {clipLabel}</button>
-      <label>Zoom<input type="range" aria-label="Playlist zoom" min="96" max="768" step="24" value={pixelsPerBar} onChange={event => { cancel(); setPixelsPerBar(Number(event.target.value)); }} /></label>
+      <label>Zoom
+        <Slider aria-label="Playlist zoom" min={96} max={768} step={24} value={pixelsPerBar}
+          onChange={event => { cancel(); setPixelsPerBar(event.currentTarget.valueAsNumber); }} />
+      </label>
     </header>
     <div ref={seekRuler} className="playlist-ruler playlist-seek-ruler" role="group" aria-label="Playlist seek ruler" tabIndex={0} aria-disabled={busy}
       aria-description="Click or drag to seek. Home seeks to zero; arrow keys seek one snap from the live position."

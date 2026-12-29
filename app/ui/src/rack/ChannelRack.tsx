@@ -1,4 +1,5 @@
 import { Icon } from "../kit/icons";
+import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { isCompactWindow } from "../layout/compactWindow";
@@ -412,14 +413,12 @@ function Swing({ swing, onCommit }: { swing: number; onCommit: (swing: number, o
   return (
     <label className="swing" data-hint="Swing pushes every second sixteenth later, for a looser groove.">
       <span>Swing</span>
-      <input
-        type="range"
+      <Slider
         min={0}
         max={100}
         step={1}
         aria-label="Swing"
         value={shown}
-        style={{ "--fill": `${shown}%` } as CSSProperties}
         onPointerDown={() => { origin.current = capture(); }}
         onKeyDown={() => { origin.current = capture(); }}
         onChange={(e) => { origin.current ??= capture(); setMoving({ value: Number(e.target.value), from: percent }); }}
