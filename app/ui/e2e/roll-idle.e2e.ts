@@ -108,7 +108,7 @@ function installProbe(fallback: boolean) {
   CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
     if (this.canvas.classList.contains("roll-lane-canvas")) {
       if (width === 3 && height > 0) window.rollProbe.bars.push({ x, y, width, height, ink: String(this.fillStyle) });
-      if (x === 0 && y === 0 && height === 72 && width > 3) {
+      if (x === 0 && y === 0 && width > 3 && height === this.canvas.parentElement?.clientHeight) {
         record("lane");
         draws.lane++;
         window.rollProbe.bars = [];
@@ -423,10 +423,14 @@ for (const fallback of [false, true]) {
       for (const surface of [canvas(app), lane(app)]) {
         await expect.poll(() => surface.evaluate((el: HTMLCanvasElement) => el.width / el.clientWidth)).toBeCloseTo(1.5, 2);
       }
+      // The second bar can be outside the zoomed viewport after narrowing.
+      // Rejoin the step axis before checking its unselected ink.
+      await tool(app, "Align notes with steps").click();
+      await expect.poll(async () => (await bars()).length).toBe(2);
       const themed = await bars();
       const beforeTheme = await rollDraws();
       await app.evaluate(() => { document.documentElement.dataset.theme = "taste"; });
-      await expect.poll(async () => (await bars())[1]?.ink).not.toBe(themed[1].ink);
+      await expect.poll(async () => (await bars())[1]?.ink ?? themed[1].ink).not.toBe(themed[1].ink);
       await expect.poll(rollDraws).toBeGreaterThan(beforeTheme);
     });
 

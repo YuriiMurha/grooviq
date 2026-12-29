@@ -2,7 +2,8 @@ import { expect, test, pixelsAt, colourDistance } from "./fixture";
 import { openRoll, sessionNotes, twoChannels, boxSelect, local, nextFrame, canvas } from "./rollHelpers";
 import { humanize } from "../src/roll/transforms";
 const notes = [60, 64, 67].map((key, i) => ({ id: i + 1, channel: 1, tick: 480, key, length: 240, velocity: Math.fround(0.8), slide: false }));
-test.use({ seed: { project: twoChannels(notes, { key: { root: 0, scale: "major" } }) } });
+// At this width Feel is a direct toolbar control, with its own popover.
+test.use({ viewport: { width: 1920, height: 1080 }, seed: { project: twoChannels(notes, { key: { root: 0, scale: "major" } }) } });
 test("feel controls apply actual selected notes with whole-operation history", async ({ app, mock }, info) => {
   await openRoll(app);
   await boxSelect(app, 10, 70, 1500, 58);
@@ -10,7 +11,7 @@ test("feel controls apply actual selected notes with whole-operation history", a
   await nextFrame(app);
   const point = await local(app, 510, 67);
   const [beforePixel] = await pixelsAt(app, canvas(app), [point]);
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   const spread = app.getByRole("slider", { name: "Strum spread", exact: true });
   await spread.press("End");
   await app.getByRole("button", { name: "Strum up", exact: true }).click();
@@ -24,7 +25,7 @@ test("feel controls apply actual selected notes with whole-operation history", a
   await expect.poll(() => sessionNotes(mock)).toEqual([[1,480,240,60],[1,600,240,64],[1,720,240,67]]);
   await app.keyboard.press("ControlOrMeta+KeyZ");
   await expect.poll(() => sessionNotes(mock)).toEqual(before);
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   await spread.dblclick();
   await expect(spread).toHaveAttribute("aria-valuenow", "30");
   const timing = app.getByRole("slider", { name: "Humanize timing", exact: true });
@@ -37,7 +38,7 @@ test("feel controls apply actual selected notes with whole-operation history", a
   expect(edited.update.map(n => n.velocity)).toEqual([Math.fround(0.8),Math.fround(0.8),Math.fround(0.8)]);
   await app.keyboard.press("ControlOrMeta+KeyZ");
   await expect.poll(() => sessionNotes(mock)).toEqual(before);
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   await timing.press("Home"); await velocity.press("End");
   await app.getByRole("button", { name: "Humanize", exact: true }).click();
   const actual = (await mock.calls("notes_edit")).at(-1)!.args.edit as { update: typeof notes };
@@ -46,14 +47,14 @@ test("feel controls apply actual selected notes with whole-operation history", a
 });
 test("cancel and reset reuse knob ownership; key cues retain preview release", async ({ app, mock }) => {
   await openRoll(app);
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   const knob = app.getByRole("slider", { name: "Humanize timing", exact: true });
   const b = (await knob.boundingBox())!;
   await app.mouse.move(b.x + b.width/2, b.y + 20); await app.mouse.down();
   await app.mouse.move(b.x + b.width/2, b.y - 40, { steps: 4 });
   await app.keyboard.press("Escape"); await app.mouse.up();
   await expect(app.getByRole("group", { name: "Transform amounts" })).not.toBeVisible();
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   await expect(knob).toHaveAttribute("aria-valuenow", "20");
   await knob.press("End"); await knob.dblclick();
   await expect(knob).toHaveAttribute("aria-valuenow", "20");
@@ -70,7 +71,7 @@ test("cancel and reset reuse knob ownership; key cues retain preview release", a
 
 test("tick knob reaches its range with one ordinary drag and keeps integer fine keys", async ({ app }) => {
   await openRoll(app);
-  await app.getByText("Feel", { exact: true }).click();
+  await app.getByLabel("Feel", { exact: true }).click();
   const knob = app.getByRole("slider", { name: "Strum spread", exact: true });
   const b = (await knob.boundingBox())!;
   await app.mouse.move(b.x+b.width/2,b.y+b.height/2); await app.mouse.down();
@@ -81,7 +82,7 @@ test("tick knob reaches its range with one ordinary drag and keeps integer fine 
 });
 test("Feel dismisses with Escape and outside clicks without taking outside focus", async ({ app }) => {
   await openRoll(app);
-  const trigger=app.getByText("Feel",{exact:true}); const panel=app.getByRole("group",{name:"Transform amounts"});
+  const trigger=app.getByLabel("Feel", { exact: true }); const panel=app.getByRole("group",{name:"Transform amounts"});
   await trigger.click(); await app.getByRole("slider",{name:"Strum spread",exact:true}).focus();
   await app.keyboard.press("Escape"); await expect(panel).not.toBeVisible(); await expect(trigger).toBeFocused();
   await trigger.click(); const outside=app.getByRole("textbox",{name:"BPM",exact:true});

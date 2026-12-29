@@ -9,6 +9,8 @@ interface PlayheadSource {
   onset: (step: number) => number | null;
   /** Whether the person asked for reduced motion. */
   still: () => boolean;
+  /** False while a gesture holds the view. Retry on the next frame, without repainting. */
+  follow?: (step: number) => boolean;
 }
 
 /** One pending frame for scene changes, with a continuous read only while playing.
@@ -24,6 +26,7 @@ export function createGridWake(
   let shownStep: number | null = null;
   let shownFlash = 0;
   let dirty = false;
+  let pagePending = false;
   const schedule = () => {
     if (pending === null) pending = requestFrame(tick);
   };
@@ -38,6 +41,9 @@ export function createGridWake(
       const since = position - step * TICKS_PER_STEP - (playhead.onset(step) ?? Infinity);
       if (since >= 0) flash = flashAt(since / TICKS_PER_STEP, playhead.still());
     }
+    if (playhead.follow && (pagePending || dirty || step !== shownStep)) {
+      pagePending = step !== null && !playhead.follow(step);
+    }
     if ((dirty || step !== shownStep || flash !== shownFlash) && draw(step, flash, dirty)) {
       dirty = false;
       shownStep = step;
@@ -49,7 +55,10 @@ export function createGridWake(
       dirty = true;
       schedule();
     },
-    startPlayback: schedule,
+    startPlayback() {
+      pagePending = true;
+      schedule();
+    },
     cancel() {
       if (pending !== null) cancelFrame(pending);
       pending = null;

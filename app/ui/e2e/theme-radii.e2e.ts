@@ -140,11 +140,15 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
     });
 
     test("roll note corners repaint in place while focus and selection survive", async ({ app, mock }, info) => {
+      // The linked 16-step axis then spans 720 px including its trailing gap.
+      // Put both note edges on whole pixels so a square corner is unambiguous.
+      await app.setViewportSize({ width: 1279, height: 800 });
       // Opening the second row's preview keeps the steps in view.
       await grid(app).click({ position: (await gridCells(app))(1, 2) });
       const roll = canvas(app);
       await expect(roll).toBeVisible();
       await expect(rackRegion(app)).toBeVisible();
+      await app.getByRole("separator", { name: "Notes height" }).press("ArrowDown");
       await settled(app);
       await tool(app, "Select").click();
       const noteGrid = app.getByRole("group", { name: "Piano roll note grid" });

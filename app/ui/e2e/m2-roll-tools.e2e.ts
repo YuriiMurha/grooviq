@@ -5,7 +5,13 @@ import type { Page } from "@playwright/test";
 import { brightness, colourDistance, expect, pixelsAt, test } from "./fixture";
 import { choosePickerOption, confirmPickerWithArrows, pickerButton } from "./listPickerHelpers";
 import type { MockNote } from "./mockTauri";
-import { at, boxSelect, canvas, drag, lane, local, nextFrame, openRoll, sessionNotes, shot, stats, token, tool, twoChannels } from "./rollHelpers";
+import { at, boxSelect, canvas, drag, finishTool, keyTools, lane, local, moreTool, nextFrame, openRoll, sessionNotes, shot, stats, token, tool, twoChannels } from "./rollHelpers";
+
+async function toggleScaleLock(page: Page) {
+  const scope = await keyTools(page);
+  await scope.getByRole("button", { name: "Snap to scale", exact: true }).click();
+  if (scope !== page) await finishTool(page);
+}
 
 const note = (id: number, tick: number, key: number, o: Partial<MockNote> = {}): MockNote => ({ id, channel: 1, tick, length: 240, key, velocity: 0.8, ...o });
 const C_MAJOR = 0b101010110101;
@@ -63,7 +69,7 @@ test.describe("key and scale", () => {
     ]);
     // With the snap off, notes land where they are drawn.
     await tool(app, "Draw").click();
-    await app.getByRole("button", { name: "Snap to scale", exact: true }).click();
+    await toggleScaleLock(app);
     const c = await at(app, 2410, 60);
     await app.mouse.click(c.x, c.y);
     await expect.poll(() => sessionNotes(mock).then((n) => n.filter((x) => x[1] >= 2400))).toEqual([[1, 2400, 240, 60]]);
@@ -191,7 +197,7 @@ test.describe("ghost notes", () => {
     expect(colourDistance(ghost, bg)).toBeGreaterThan(15);
 
     // Not editable: right-click, a drag with the Select tool and a click with Draw leave it be.
-    const g = await at(app, 960, 64);
+    const g = await at(app, 1080, 64);
     await app.mouse.click(g.x, g.y, { button: "right" });
     await tool(app, "Select").click();
     await drag(app, g, { x: g.x + 90, y: g.y - 30 });
@@ -283,6 +289,7 @@ test.describe("chords", () => {
   test("a_chord_stamps_and_strums", async ({ app, mock }) => {
     await openRoll(app);
     const noNoteEdits = async () => expect(await mock.calls("notes_edit")).toHaveLength(0);
+    await moreTool(app, "Chord");
     const inversion = pickerButton(app, "Inversion");
     await expect(inversion).toBeDisabled();
     await expect(inversion).toHaveAccessibleDescription("Choose a chord first.");
@@ -292,6 +299,7 @@ test.describe("chords", () => {
     await confirmPickerWithArrows(app, "Chord", "No chord", "Min7", 8, noNoteEdits);
     await expect(inversion).toBeEnabled();
     await confirmPickerWithArrows(app, "Inversion", "Root position", "1st inversion", 5, noNoteEdits);
+    await finishTool(app);
     const p = await at(app, 970, 60);
     await app.mouse.click(p.x, p.y);
     // A minor seventh on C, first inversion: the lowest voice goes up an octave. One edit.
@@ -303,7 +311,7 @@ test.describe("chords", () => {
     ]);
     expect(await mock.calls("notes_edit")).toHaveLength(1);
     // The stamped notes are selected: strum them up, lowest first, 30 ticks a voice.
-    await app.getByRole("button", { name: "Strum up", exact: true }).click();
+    await moreTool(app, "Strum up");
     await expect.poll(() => sessionNotes(mock)).toEqual([
       [1, 960, 240, 63],
       [1, 990, 240, 67],
@@ -322,27 +330,29 @@ test.describe("the key picker", () => {
     const edits = async () => (await mock.calls("project_edit")).map((c) => c.args.edit);
     const majorEdit = { kind: "setProjectKey", key: { root: 2, scale: "major" } };
     const minorEdit = { kind: "setProjectKey", key: { root: 2, scale: "minor" } };
-    const scale = pickerButton(app, "Scale");
+    const scope = await keyTools(app);
+    const scale = pickerButton(scope, "Scale");
     await expect(scale).toBeDisabled();
     await expect(scale).toHaveAccessibleDescription("Choose a key first.");
     await scale.press("Enter");
     await expect(scale).toBeFocused();
     await expect(app.getByRole("listbox", { name: "Scale" })).toBeHidden();
-    await confirmPickerWithArrows(app, "Key", "None", "D", 3, async () => expect(await edits()).toEqual([]));
+    await confirmPickerWithArrows(app, "Key", "None", "D", 3, async () => expect(await edits()).toEqual([]), scope);
     await expect.poll(edits).toEqual([majorEdit]);
     await expect.poll(async () => (await stats(app)).scaleMask).toBe(D_MAJOR);
     await expect(scale).toBeEnabled();
-    await confirmPickerWithArrows(app, "Scale", "Major", "Minor", 1, async () => expect(await edits()).toEqual([majorEdit]));
+    await confirmPickerWithArrows(app, "Scale", "Major", "Minor", 1, async () => expect(await edits()).toEqual([majorEdit]), scope);
     await expect.poll(edits).toEqual([majorEdit, minorEdit]);
-    await choosePickerOption(app, "Scale", "Minor");
+    await choosePickerOption(app, "Scale", "Minor", scope);
     expect(await edits()).toEqual([majorEdit, minorEdit]);
     // D minor: D E F G A Bb C.
     await expect.poll(async () => (await stats(app)).scaleMask).toBe(0b011010110101);
-    await choosePickerOption(app, "Key", "None");
+    await choosePickerOption(app, "Key", "None", scope);
     await expect.poll(async () => (await edits()).at(-1)).toEqual({ kind: "setProjectKey", key: null });
     await expect.poll(async () => (await stats(app)).scaleMask).toBe(0);
     // The scale and the project's key survive a roll that is closed and opened again.
-    await choosePickerOption(app, "Key", "C");
+    await choosePickerOption(app, "Key", "C", scope);
+    if (scope !== app) await finishTool(app);
     await expect.poll(async () => (await stats(app)).scaleMask).toBe(C_MAJOR);
     await app.keyboard.press("F7");
     await app.keyboard.press("F7");
@@ -467,7 +477,7 @@ test.describe("paste into the key", () => {
     // C# is outside C major. Copy it, paste at 960 with the snap on: it lands on C.
     await app.keyboard.press("ControlOrMeta+KeyA");
     await app.keyboard.press("ControlOrMeta+KeyC");
-    const p = await at(app, 960, 66);
+    const p = await at(app, 1080, 66);
     await app.mouse.move(p.x, p.y);
     await app.keyboard.press("ControlOrMeta+KeyV");
     await expect.poll(() => sessionNotes(mock)).toEqual([
@@ -475,8 +485,8 @@ test.describe("paste into the key", () => {
       [1, 0, 240, 61],
     ].sort((a, b) => a[3] - b[3] || a[1] - b[1]));
     // With the snap off the same clip keeps its key.
-    await app.getByRole("button", { name: "Snap to scale", exact: true }).click();
-    const q = await at(app, 1920, 66);
+    await toggleScaleLock(app);
+    const q = await at(app, 2040, 66);
     await app.mouse.move(q.x, q.y);
     await app.keyboard.press("ControlOrMeta+KeyV");
     await expect.poll(() => sessionNotes(mock).then((n) => n.length)).toBe(3);
@@ -489,7 +499,9 @@ test.describe("a dragged chord stamp", () => {
 
   test("a_dragged_chord_stamp_is_one_edit_and_a_preview_until_release", async ({ app, mock }, info) => {
     await openRoll(app);
+    await moreTool(app, "Chord");
     await choosePickerOption(app, "Chord", "Major");
+    await finishTool(app);
     await showChord(app);
     const from = await at(app, 970, 60);
     await app.mouse.move(from.x, from.y);
@@ -527,7 +539,9 @@ test.describe("held gestures", () => {
     test(`held_notes_survive_an_engine_refresh_${g.name}`, async ({ app, mock }) => {
       await openRoll(app);
       if (g.chord) {
+        await moreTool(app, "Chord");
         await choosePickerOption(app, "Chord", g.chord);
+        await finishTool(app);
         await showChord(app);
       }
       const from = await at(app, g.from[0], g.from[1]);

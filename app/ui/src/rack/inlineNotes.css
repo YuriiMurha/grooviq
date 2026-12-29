@@ -1,0 +1,343 @@
+.channel-row:has(.notes-button) .channel-name {
+  width: 162px;
+}
+
+.rack[data-density] {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.rack[data-density] > .rack-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--rack-title);
+  flex-basis: var(--rack-title);
+  gap: 6px;
+  padding-inline: 8px;
+  background: var(--panel);
+}
+
+.rack[data-density] > .rack-head > .meta-chip:not(.pattern-length) {
+  display: none;
+}
+
+.rack-note-tools {
+  min-width: 0;
+  flex: 1;
+  overflow: clip;
+}
+
+.rack-note-tools .roll-tools {
+  position: relative;
+  flex-wrap: nowrap;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  gap: 4px;
+}
+
+.rack-note-tools :is(.roll-group, .more-note-tools) {
+  flex: none;
+  width: max-content;
+}
+
+/* Keep intrinsic widths measurable. Only the Feel trigger hides during a drag. */
+.rack-note-tools [data-feel-overflow] summary,
+.rack-note-tools :is(.roll-group, .more-note-tools)[inert] {
+  visibility: hidden;
+}
+
+.more-note-tools {
+  position: absolute;
+  left: 0;
+  pointer-events: none;
+}
+
+.more-note-tools :is(.more-note-button, .kit-menu-position) { pointer-events: auto; }
+
+.rack-note-tools .more-note-button {
+  transform: translateX(var(--more-offset, 0));
+  gap: 4px;
+  border-color: var(--line);
+  font-size: 11px;
+}
+
+.rack-note-tools .more-note-button::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.rack-note-tools .more-note-button:has(.visually-hidden)::after { background: var(--select); }
+.note-tool-detail,
+.amount-knobs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.amount-knobs .dctl { min-width: 90px; }
+
+.rack-note-tools .note-tool-detail .roll-tool {
+  border-color: var(--line);
+}
+
+.rack-note-tools .roll-group + .roll-group {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 5px;
+}
+
+.rack-note-tools .roll-snap > span {
+  font-size: 11px;
+}
+
+.rack-note-tools .roll-snap .list-picker {
+  min-width: 0;
+  max-width: none;
+  height: 24px;
+  min-height: 24px;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+
+.rack-note-tools .roll-tool,
+.rack-head .expand-notes {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 4px;
+}
+
+.rack-note-tools .roll-tool[aria-pressed] {
+  position: relative;
+}
+
+.rack-note-tools .roll-tool[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 5px 0;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.rack-note-tools .mode-tools {
+  background: var(--well);
+  border-radius: var(--radius-m);
+}
+
+.rack-note-tools .mode-tools [aria-pressed="true"] {
+  border-color: var(--select);
+  color: var(--select);
+}
+
+.rack-note-tools .command:active {
+  background: var(--raised);
+}
+
+.rack-note-tools summary.roll-tool {
+  list-style: none;
+}
+
+.rack-note-tools summary.roll-tool::-webkit-details-marker {
+  display: none;
+}
+
+.rack-note-tools :focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
+}
+
+.rack[data-density] .rack-body {
+  position: relative;
+  padding-block: var(--rack-inset);
+}
+
+.rack[data-density] .rack-foot {
+  height: var(--rack-footer);
+  padding-block: 0;
+}
+
+.rack[data-density="slim"] .channel-row:not(.selected, :hover, :focus-within) .instrument-button {
+  visibility: hidden;
+}
+
+.channel-row[data-short] > :is(.knob, .solo, .instrument-button),
+.channel-row[data-short="hair"] > .mute-led {
+  display: none;
+}
+
+.channel-row[data-short="thin"] .mute-led { height: 17px; }
+
+.channel-row[data-short] .channel-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding-block: 0;
+  align-items: center;
+}
+
+.channel-row[data-short="hair"] .channel-name > span {
+  clip-path: inset(50%);
+}
+
+.inline-notes.panel-roll {
+  position: absolute;
+  inset-inline: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(var(--rack-grid-width) + 56px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  background: var(--panel);
+}
+
+/* #1383: remove once supported Chromium/WebView2 versions preserve all step pixels
+   under an opaque editor. Chromium 156 mirrors the overlap on the WebGL canvas. */
+@supports (-webkit-app-region: drag) {
+  .inline-notes.panel-roll { opacity: 0.999; }
+}
+
+.inline-instrument {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  min-width: 0;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.inline-instrument > b,
+.inline-preset span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-preset {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 4px;
+}
+
+.inline-preset button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  width: 24px;
+  height: 24px;
+}
+
+.inline-knobs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.inline-knobs .dknob.row {
+  column-gap: 4px;
+}
+
+.inline-knobs .dk-label,
+.inline-knobs .dk-value {
+  font-size: 11px;
+}
+
+.inline-notes .roll {
+  min-width: 0;
+}
+
+.inline-notes .roll-lane {
+  height: var(--lane-height);
+}
+
+.editor-resize {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  grid-column: 1 / -1;
+  height: var(--grip-height);
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.editor-resize::before {
+  content: "";
+  width: 42px;
+  height: 2px;
+  background: var(--muted);
+}
+
+.editor-resize:is(:hover, :focus-visible)::before {
+  background: var(--select);
+}
+
+.editor-resize[aria-disabled="true"] {
+  cursor: default;
+  visibility: hidden;
+}
+
+@media (max-width: 960px) {
+  .rack[data-density] .rack-head h2 { font-size: 12px; }
+  .rack[data-density] .swing input { width: 48px; }
+}
+
+@media (max-width: 720px) {
+  .rack[data-density] .rack-head h2 { display: none; }
+  .channel-row:has(.notes-button) .channel-name { width: 100px; }
+  .channel-row .channel-sample { display: none; }
+}
+
+/* Preserve the project, signature, device and meter while saving 24 px.
+   The rail identifies the selected pattern. Captions keep their accessible text. */
+.app:has(.pattern-workspace[data-short-transport]) > .toolbar {
+  height: calc(var(--toolbar-h) - 24px);
+  flex: none;
+  gap: 6px;
+  padding-inline: 8px;
+
+  & .toolbar-project {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex-direction: row;
+    gap: 6px;
+    min-width: 0;
+  }
+  & .project-anchor { flex: 1 1 auto; }
+  & .project-name { font-size: 12px; height: 26px; }
+  & .save-state { flex: none; max-width: 100px; font-size: 11px; }
+  & .autosave-warning { flex: none; font-size: 11px; height: 26px; }
+  & .toolbar-project:has(.autosave-warning) .save-state,
+  & .pattern-mode-field > span,
+  & .pattern-current,
+  & .position .field-caption {
+    position: absolute;
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  & .transport-buttons { gap: 2px; }
+  & :is(.transport-btn, .toggle-btn, .chip, .tone) { height: 26px; }
+  & .transport-btn { width: 28px; }
+  & .toggle-btn { width: 24px; }
+  & .tempo { flex-direction: row; align-items: center; gap: 3px; }
+  & .bpm-field { font-size: 14px; width: 6.25ch; height: 24px; }
+  & .tempo-caption { gap: 1px; }
+  & .signature-trigger { min-height: 24px; min-width: 24px; }
+  & .position-value { font-size: 14px; min-width: 8ch; font-variant-numeric: tabular-nums; }
+  & .toolbar-audio { gap: 5px; }
+  & .chip { font-size: 11px; padding-inline: 6px; gap: 4px; }
+  & .chip-name { max-width: 100px; }
+  & .tone { padding-inline: 4px; font-size: 11px; }
+  & .meter { width: 38px; height: 24px; padding: 4px; }
+  & :focus-visible { outline-offset: -2px; }
+}

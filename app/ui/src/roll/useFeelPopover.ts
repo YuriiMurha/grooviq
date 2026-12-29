@@ -7,6 +7,13 @@ type Options = {
   cancelAmounts: () => void;
 };
 
+/** Keep an open panel attached to its visible trigger through toolbar overflow. */
+export function feelAnchor(details: HTMLDetailsElement) {
+  return details.closest("[data-feel-overflow]")
+    ? details.closest(".roll-tools")?.querySelector<HTMLButtonElement>(".more-note-button")
+    : details.querySelector("summary");
+}
+
 /** Presentation only: the existing details element and amount owner retain their state. */
 export function useFeelPopover({ detailsRef, panelRef, cancelAmounts }: Options) {
   const synchronizeRef = useRef<() => void>(() => {});
@@ -29,7 +36,7 @@ export function useFeelPopover({ detailsRef, panelRef, cancelAmounts }: Options)
     const place = () => {
       scheduled = 0;
       if (disposed || !details.open || !details.isConnected || !panel.isConnected) return;
-      const anchor = summary.getBoundingClientRect();
+      const anchor = (feelAnchor(details) ?? summary).getBoundingClientRect();
       const rect = panel.getBoundingClientRect();
       const hintTop = document.querySelector(".hintbar")?.getBoundingClientRect().top ?? window.innerHeight;
       const usable = { left: 8, top: 8, right: window.innerWidth - 8, bottom: Math.min(window.innerHeight, hintTop) - 8 };

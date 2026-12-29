@@ -53,7 +53,7 @@ test.describe("undo and redo", () => {
     // The piano roll: a drawn note goes and comes back, and the roll shows it each time.
     await openRoll(app);
     const empty = await pixel(app, 2_000, 64);
-    await app.mouse.click(...xy(await at(app, 1_920, 64)));
+    await app.mouse.click(...xy(await at(app, 2_000, 64)));
     await expect.poll(() => sessionNotes(mock).then((n) => n.length)).toBe(3);
     const drawn = await pixel(app, 2_000, 64);
     expect(colourDistance(drawn, empty)).toBeGreaterThan(40);
@@ -70,7 +70,7 @@ test.describe("undo and redo", () => {
 
     // An undo pressed while the roll's edit is in flight waits for it too.
     await hold(mock, "notes_edit");
-    await app.mouse.click(...xy(await at(app, 2_880, 67)));
+    await app.mouse.click(...xy(await at(app, 3_000, 67)));
     await app.keyboard.press(UNDO);
     await nextFrame(app);
     const undos = await historyCount(mock, true);

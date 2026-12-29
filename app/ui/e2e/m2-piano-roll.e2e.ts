@@ -25,7 +25,7 @@ function bass(notes: MockNote[]): MockProject {
 const stats = (page: Page) => page.evaluate(() => (window as unknown as { __grooviqRoll: RollStats }).__grooviqRoll);
 const canvas = (page: Page) => page.getByLabel("Piano roll notes");
 const keys = (page: Page) => page.getByLabel("Piano keys");
-const tool = (page: Page, name: string) => page.getByRole("region", { name: "Piano roll" }).getByRole("button", { name, exact: true });
+const tool = (page: Page, name: string) => page.getByRole("toolbar", { name: "Piano roll tools" }).getByRole("button", { name, exact: true });
 const notes = (mock: Mock) =>
   mock.eval<Required<MockNote>[]>("(m) => m.notes()").then((ns) =>
     ns.map((n) => [n.tick, n.length, n.key]).sort((a, b) => a[2] - b[2] || a[0] - b[0]),

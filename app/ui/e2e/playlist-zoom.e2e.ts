@@ -91,6 +91,7 @@ test.describe("Playlist state through workspace changes", () => {
     await expect.poll(draws).toBeGreaterThan(0);
     for (const key of ["F7", "F9", "F7"]) {
       await app.keyboard.press(key);
+      if (key === "F7") await app.getByRole("button", { name: "Maximize notes" }).click();
       await expect(playlist).toBeHidden();
       const hidden = await draws();
       await app.evaluate(async () => {

@@ -17,7 +17,7 @@ test("recording_stopping_itself_mid_draw_warns_releases_held_keys_and_commits_th
   // A typed key held while a note is drawn.
   await app.keyboard.down("z");
   await expect.poll(live).toContain("1:48");
-  const p = await at(app, 960, 64);
+  const p = await at(app, 1080, 64);
   await app.mouse.move(p.x, p.y);
   await app.mouse.down();
   await mock.eval("(m) => m.recordingStopsItself(1)");

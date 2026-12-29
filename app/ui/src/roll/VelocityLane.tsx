@@ -10,8 +10,6 @@ import type { NoteStore } from "./noteStore";
 import { laneEdit, laneSet, velocityAt } from "./velocity";
 import type { RollView } from "./view";
 
-/** The lane's height in CSS pixels. */
-export const LANE_HEIGHT = 72;
 /** How far from a bar's top the pointer still grabs it, in CSS pixels. */
 const REACH_PX = 4;
 const BAR_PX = 3;
@@ -58,6 +56,7 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
     let colours: RollPalette;
     let dpr = 1;
     let width = 0;
+    let height = 0;
     let raf: number | null = null;
     const schedule = () => {
       if (raf === null) raf = requestAnimationFrame(frame);
@@ -69,20 +68,20 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
     const css = (c: number[]) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
     const frame = () => {
       raf = null;
-      if (canvas.current !== el || width <= 0) return;
+      if (canvas.current !== el || width <= 0 || height <= 0) return;
       const v = view.current;
       const w = Math.round(width * dpr);
-      const h = Math.round(LANE_HEIGHT * dpr);
+      const h = Math.round(height * dpr);
       if (el.width !== w || el.height !== h) {
         el.width = w;
         el.height = h;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = css(colours.outside);
-      ctx.fillRect(0, 0, width, LANE_HEIGHT);
+      ctx.fillRect(0, 0, width, height);
       // Guides at full, half and silent.
       ctx.fillStyle = css([0.2, 0.22, 0.34]);
-      for (const f of [0, 0.5]) ctx.fillRect(0, f * LANE_HEIGHT, width, 1);
+      for (const f of [0, 0.5]) ctx.fillRect(0, f * height, width, 1);
       const { channel: ch, ink: own } = live.current;
       if (ch === null) return;
       const preview = drag.current?.values;
@@ -93,9 +92,9 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
         const tick = store.ticks[i];
         if (tick > lastTick || tick + BAR_PX / v.tickPx < v.scrollTick) continue;
         const velocity = preview?.get(store.ids[i]) ?? store.velocities[i];
-        const top = (1 - Math.min(1, Math.max(0, velocity))) * LANE_HEIGHT;
+        const top = (1 - Math.min(1, Math.max(0, velocity))) * height;
         ctx.fillStyle = css(store.selected[i] ? colours.select : colour);
-        ctx.fillRect((tick - v.scrollTick) * v.tickPx, top, BAR_PX, LANE_HEIGHT - top);
+        ctx.fillRect((tick - v.scrollTick) * v.tickPx, top, BAR_PX, height - top);
       }
     };
     drawFrame.current = schedule;
@@ -109,6 +108,7 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
     const unsubscribeStore = store.subscribe(schedule);
     const ro = new ResizeObserver(() => {
       width = box.clientWidth;
+      height = box.clientHeight;
       schedule();
     });
     ro.observe(box);
@@ -126,7 +126,7 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
   const point = (e: PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const v = view.current;
-    return { tick: v.scrollTick + (e.clientX - rect.left) / v.tickPx, value: velocityAt(e.clientY - rect.top, LANE_HEIGHT) };
+    return { tick: v.scrollTick + (e.clientX - rect.left) / v.tickPx, value: velocityAt(e.clientY - rect.top, rect.height) };
   };
   const apply = (e: PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;

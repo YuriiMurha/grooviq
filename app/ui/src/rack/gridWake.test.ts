@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createGridWake } from "./gridWake";
 
 /** `onsets`: per step with a hit, how many ticks late it sounds. */
-function setup(onsets: Record<number, number> = {}) {
+function setup(onsets: Record<number, number> = {}, follow?: (step: number) => boolean) {
   let nextId = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const request = (callback: FrameRequestCallback) => {
@@ -19,7 +19,7 @@ function setup(onsets: Record<number, number> = {}) {
   let position: number | null | undefined = null;
   let still = false;
   const draw = vi.fn<(step: number | null, flash: number, changed: boolean) => boolean>(() => true);
-  const playhead = { read: () => position, onset: (step: number) => onsets[step] ?? null, still: () => still };
+  const playhead = { read: () => position, onset: (step: number) => onsets[step] ?? null, still: () => still, follow };
   const wake = createGridWake(playhead, draw, request, cancel);
   return {
     frames, advance, draw, wake,
@@ -38,6 +38,32 @@ function setup(onsets: Record<number, number> = {}) {
 const throughStep = (step: number) => Array.from({ length: 30 }, (_, frame) => step * 240 + frame * 8);
 
 describe("grid wake", () => {
+  it("catches up to the latest held step without waiting for a hit or redrawing it", () => {
+    let held = true;
+    const follow = vi.fn<(step: number) => boolean>(() => !held);
+    const { draw, wake, play } = setup({}, follow);
+    wake.startPlayback();
+    play([40 * 240, 41 * 240]);
+    held = false;
+    play([41 * 240, 41 * 240]);
+    expect(follow.mock.calls).toEqual([[40], [41], [41]]);
+    expect(draw).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards a held page on stop and follows a restart on the same step", () => {
+    const follow = vi.fn<(step: number) => boolean>(() => false);
+    const { wake, play } = setup({}, follow);
+    wake.startPlayback();
+    play([40 * 240, null]);
+    expect(follow.mock.calls).toEqual([[40]]);
+    follow.mockReturnValue(true);
+    wake.startPlayback();
+    play([0]);
+    wake.startPlayback();
+    play([0]);
+    expect(follow.mock.calls).toEqual([[40], [0], [0]]);
+  });
+
   it("coalesces dirty changes and returns to rest after painting", () => {
     const { frames, advance, draw, wake } = setup();
     expect(frames.size).toBe(0);
