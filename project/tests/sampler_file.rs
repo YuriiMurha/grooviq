@@ -178,7 +178,12 @@ fn invalid_edits_do_not_erase_notes_or_substitute_the_original() {
         ("/source/frames", json!(u64::MAX)),
         ("/source/rate", json!(0)),
         ("/map/slices/0/settings/gain", json!(null)),
+        ("/map/slices/0/settings/fadeOut", json!(97)),
+        ("/map/slices/0/settings/cents", json!(1201)),
+        ("/key/value/scale", json!("ultra")),
+        ("/fadeIn", json!(257)),
         ("/level", json!(-1)),
+        ("/level", json!(10_000.0_f32.next_up())),
         ("/map/slices/1/triggerOffset", json!(54)),
         ("/source/channels", json!(2)),
         ("/key/value/root", json!(12)),
@@ -240,10 +245,11 @@ fn oversized_recipes_and_wrong_originals_are_quarantined_without_losing_other_ch
     let path = dir.path().join("broken.grooviq");
     let mut second = project.channels[0].clone();
     second.id = 3;
+    second.name = "Other".into();
     project.channels.push(second);
     project.next_id = 4;
     files.insert(3, original());
-    for case in 0..4 {
+    for case in 0..5 {
         save(&project, &files, &path).unwrap();
         rewrite(&path, |doc| {
             let edit = &mut doc["channels"][0]["samplerEdit"];
@@ -253,11 +259,13 @@ fn oversized_recipes_and_wrong_originals_are_quarantined_without_losing_other_ch
                 }
                 1 => edit["map"]["slices"][1]["triggerOffset"] = json!(i64::MAX),
                 2 => edit["source"]["sha256"] = json!("0".repeat(64)),
+                3 => edit["level"] = json!(1e30),
                 _ => edit["key"]["value"]["scale"] = json!("x".repeat(40000)),
             }
         });
         let loaded = load(&path).unwrap();
         assert!(loaded.project.channels[0].sampler_quarantined());
+        assert!(loaded.warnings.iter().any(|w| w.contains("Loop")));
         assert!(loaded.project.channels[1].recipe().is_some());
         let state = engine_state(&loaded.project, &decode_samples(&loaded).samples).unwrap();
         assert!(state.channels[0].instrument.sample().is_none());
@@ -338,6 +346,29 @@ fn decoded_geometry_mismatch_is_silent_and_blocks_only_export() {
 }
 
 #[test]
+fn moved_cuts_alone_charge_one_whole_buffer_at_the_level_limit() {
+    let (mut project, files) = fixture();
+    let (mut edit, _) = moved();
+    edit.level = 10_000.;
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moved.grooviq");
+    save(&project, &files, &path).unwrap();
+    let loaded = load(&path).unwrap();
+    assert_eq!(loaded.project.channels[0].recipe().unwrap().level, 10_000.);
+    let pcm = decode_samples(&loaded);
+    let input = &pcm.samples[&1];
+    let input_bytes =
+        loaded.samples[&1].bytes.capacity() + (input.l.capacity() + input.r.capacity()) * 4;
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(c)));
+    s.open(&path, loaded, pcm).unwrap();
+    assert_eq!(s.media_budget().used(), input_bytes + 256 * 8);
+}
+
+#[test]
 fn a_new_whole_buffer_needs_room_before_the_session_changes() {
     use grooviq_engine::{EngineConfig, engine, media_budget::MediaBudget};
     use grooviq_project::session::Session;
@@ -361,7 +392,11 @@ fn a_new_whole_buffer_needs_room_before_the_session_changes() {
     session.set_media_budget(MediaBudget::with_limit(input_bytes + 256 * 8 - 1));
     let before = session.project().clone();
     let previous = controller.lock().unwrap().state().clone();
-    assert!(session.open(&path, loaded, pcm).is_err());
+    let error = session.open(&path, loaded, pcm).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        grooviq_project::mixer::MixerError::SamplerMemory("Loop".into()).to_string()
+    );
     assert_eq!(session.project(), &before);
     assert_eq!(controller.lock().unwrap().state(), &previous);
     assert_eq!(session.media_budget().used(), 0);
@@ -806,6 +841,16 @@ fn removal_history_accounts_for_kept_text_and_verified_recipes() {
             .unwrap();
         session.history_usage().2
     };
+    let cut_usage = |count: u64| {
+        let mut edit = SamplerEdit::new(&original(), 48000, 256).unwrap();
+        let starts: Vec<_> = (0..count).map(|i| i * 4).collect();
+        edit.map = edit.map.recut(&starts, 0).unwrap();
+        usage(&serde_json::to_string(&edit).unwrap())
+    };
+    assert_eq!(
+        cut_usage(60) - cut_usage(1),
+        59 * std::mem::size_of::<grooviq_project::sampler_edit::Slice<SliceSettings>>()
+    );
     let plain = usage("null");
     assert!(usage(&text) > plain + std::mem::size_of::<SamplerEdit>());
     let padded = BROKEN.replacen('{', &format!("{{{}", " ".repeat(512)), 1);
@@ -1125,4 +1170,60 @@ fn verified_recipe_without_decoded_audio_is_kept_silent_and_warned() {
     );
     s.save(None, dir.path()).unwrap();
     assert_eq!(manifest(&path)["channels"][0]["samplerEdit"], before);
+}
+
+#[test]
+fn bank_refusals_identify_the_edited_channel_and_leave_history_intact() {
+    use grooviq_engine::media_budget::MediaBudget;
+    use grooviq_project::mixer::MixerError;
+    let (mut project, files) = fixture();
+    let mut edit = project.channels[0].recipe().unwrap().clone();
+    edit.mode = Playback::Whole;
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+    assert_eq!(
+        engine_state(&project, &Default::default()).unwrap_err(),
+        MixerError::SamplerPreparation("Loop".into())
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.grooviq");
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let input_bytes = s.media_budget().used() - 256 * 8;
+    s.set_media_budget(MediaBudget::with_limit(input_bytes));
+    let before = s.project().clone();
+    let state = c.lock().unwrap().state().clone();
+    let usage = s.history_usage();
+    let expected = MixerError::SamplerMemory("Loop".into()).to_string();
+    assert_eq!(s.checked_export_state().unwrap_err().to_string(), expected);
+    let (g, r) = s.mixer_stamp();
+    assert_eq!(
+        s.duplicate_instrument(g, r, 1, Instant::now())
+            .err()
+            .unwrap()
+            .to_string(),
+        MixerError::SamplerMemory("Loop copy".into()).to_string()
+    );
+    let refused = s.set_channel_sample(
+        1,
+        Path::new("other.wav"),
+        original(),
+        s.sample(1).unwrap(),
+        Instant::now(),
+    );
+    assert_eq!(refused.err().unwrap().to_string(), expected);
+    assert_eq!(s.project(), &before);
+    assert_eq!(c.lock().unwrap().state(), &state);
+    assert_eq!(s.history_usage(), usage);
+    s.apply(Edit::RemoveChannel { channel: 1 }, Instant::now())
+        .unwrap();
+    p.process(&mut [0.; 1024], 2);
+    let (g, r) = s.mixer_stamp();
+    let usage = s.history_usage();
+    let refused = s.step_project_history(g, r, true, Instant::now());
+    assert_eq!(refused.unwrap_err().message, expected);
+    assert!(s.project().channels.is_empty());
+    assert_eq!(s.history_usage(), usage);
+    s.set_media_budget(MediaBudget::default());
+    s.step_project_history(g, r, true, Instant::now()).unwrap();
+    assert_eq!(s.project().channels, before.channels);
 }

@@ -1,6 +1,9 @@
 use super::{SampleBuf, Voice, resample};
 use std::{ops::Range, sync::Arc};
 
+/// Maximum stored Full level gain (+80 dB), independent of the decoder.
+pub const MAX_LEVEL: f32 = 10_000.0;
+
 const FIRST_KEY: u8 = 60;
 const MAX_REGIONS: usize = 64;
 const UNMAPPED: u8 = u8::MAX;
@@ -125,7 +128,7 @@ impl SampleBuf {
         if peak == 0.0 {
             1.0
         } else {
-            peak.recip().min(f32::MAX)
+            peak.recip().min(MAX_LEVEL)
         }
     }
 }
@@ -214,8 +217,7 @@ impl RegionBank {
             ),
             _ => None,
         };
-        if !level.is_finite() || level <= 0. || slots.iter().any(|s| !(level * s.gain).is_finite())
-        {
+        if !level.is_finite() || level <= 0. || level > MAX_LEVEL {
             return Err(RegionError::Settings);
         }
         let length = if mode == KeyMode::Whole {

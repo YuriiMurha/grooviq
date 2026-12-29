@@ -1,6 +1,6 @@
 use super::{Provenance, Slice, SliceMap};
 use crate::{Project, ProjectKey, SCALES, SampleFile, SampleFiles, model::BPM, reading::Named};
-use grooviq_dsp::sampler::{KeyMode, Region, RegionBank, SampleBuf};
+use grooviq_dsp::sampler::{KeyMode, MAX_LEVEL, Region, RegionBank, RegionError, SampleBuf};
 use grooviq_engine::InstrumentKind;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -308,6 +308,7 @@ impl SamplerEdit {
         }
         if !self.level.is_finite()
             || self.level <= 0.
+            || self.level > MAX_LEVEL
             || self
                 .tempo
                 .as_ref()
@@ -323,7 +324,6 @@ impl SamplerEdit {
             let v = &s.settings;
             if !(-1200..=1200).contains(&v.cents)
                 || !(0.0..=grooviq_dsp::db_to_gain(6.)).contains(&v.gain)
-                || !(v.gain * self.level).is_finite()
                 || v.fade_out > end - s.start
             {
                 return Err(EditError::Settings);
@@ -379,7 +379,12 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         edit.level,
         Some(trim.start as usize..trim.end as usize),
     )
-    .map_err(|_| EditError::Capacity)
+    .map_err(|error| match error {
+        RegionError::Capacity => EditError::Capacity,
+        RegionError::Source => EditError::Source,
+        RegionError::Settings => EditError::Settings,
+        _ => EditError::Bounds,
+    })
 }
 
 /// A loaded recipe stays available verbatim until its source has been verified.

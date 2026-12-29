@@ -194,21 +194,23 @@ pub(crate) fn prepare_samplers(
             *sample = None;
             continue;
         }
-        let Some(edit) = row.recipe() else {
+        if row.recipe().is_none() {
             continue;
-        };
-        let bank = match sample.as_ref() {
-            Some(pcm) => prepare_bank(edit, pcm, budget)?,
-            None => None,
-        };
-        let Some(bank) = bank else {
-            // Only project open can retain an unplayable recipe as silent text.
-            let Some(rejected) = failed.as_deref_mut() else {
-                return Err(MixerError::Graph(format!("Could not prepare sampler {id}")));
-            };
-            rejected.push(id);
-            *sample = None;
-            continue;
+        }
+        let bank = match prepare_bank(row, sample.as_ref(), budget) {
+            Ok(bank) => bank,
+            Err(error) => {
+                // Only open can retain unplayable edits as silent text.
+                // A memory refusal must leave the entire session intact.
+                if let MixerError::SamplerPreparation(_) = error
+                    && let Some(rejected) = failed.as_deref_mut()
+                {
+                    rejected.push(id);
+                    *sample = None;
+                    continue;
+                }
+                return Err(error);
+            }
         };
         channel.instrument = Instrument::EditedSampler {
             sample: sample.take(),
@@ -220,28 +222,33 @@ pub(crate) fn prepare_samplers(
 }
 
 pub(crate) fn prepare_bank(
-    edit: &crate::sampler_edit::SamplerEdit,
-    pcm: &Arc<SampleBuf>,
+    channel: &Channel,
+    pcm: Option<&Arc<SampleBuf>>,
     budget: &MediaBudget,
-) -> Result<Option<Arc<sampler::RegionBank>>, MixerError> {
-    // A file's claimed frame count cannot charge the shared budget before decode.
-    if !edit.matches_audio(pcm) {
-        return Ok(None);
-    }
+) -> Result<Arc<sampler::RegionBank>, MixerError> {
+    let name = || crate::model::warning_label(&channel.name);
+    let invalid = || MixerError::SamplerPreparation(name());
     let budget_error =
-        |e: grooviq_engine::media_budget::MediaLimit| MixerError::Graph(e.to_string());
+        |_: grooviq_engine::media_budget::MediaLimit| MixerError::SamplerMemory(name());
+    let edit = channel.recipe().ok_or_else(invalid)?;
+    // A file's claimed frame count cannot charge the shared budget before decode.
+    let pcm = pcm
+        .filter(|source| edit.matches_audio(source))
+        .ok_or_else(invalid)?;
     budget.sample(pcm).map_err(budget_error)?;
     let reservation = budget.reserve(edit.buffer_bytes()).map_err(budget_error)?;
-    let Ok(bank) = crate::sampler_edit::compile_edit(edit, pcm.clone()) else {
-        return Ok(None);
-    };
+    let bank =
+        crate::sampler_edit::compile_edit(edit, pcm.clone()).map_err(|error| match error {
+            crate::sampler_edit::EditError::Capacity => MixerError::SamplerMemory(name()),
+            _ => invalid(),
+        })?;
     if !Arc::ptr_eq(bank.audio(), pcm) {
         let bytes = (bank.audio().l.capacity() + bank.audio().r.capacity()) * size_of::<f32>();
         reservation
             .bind(1, bank.audio(), bytes)
             .map_err(budget_error)?;
     }
-    Ok(Some(Arc::new(bank)))
+    Ok(Arc::new(bank))
 }
 
 /// Base channel settings, before sampler audio preparation.

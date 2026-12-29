@@ -27,7 +27,7 @@
 mod regions;
 mod resample;
 
-pub use regions::{KeyMode, Region, RegionBank, RegionError, Timing, map_off_frame};
+pub use regions::{KeyMode, MAX_LEVEL, Region, RegionBank, RegionError, Timing, map_off_frame};
 
 use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
