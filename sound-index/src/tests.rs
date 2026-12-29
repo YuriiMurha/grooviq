@@ -76,13 +76,34 @@ fn filters_only_sounds_and_opens_read_only_by_id() {
             .is_empty()
     );
     assert!(index.open(SoundId([0; 16])).is_err());
-    let mut handle = index.open(id).unwrap();
+    let opened = index.open_named(id).unwrap();
+    assert_eq!(opened.name, "Kick_02.WaV");
+    let mut handle = opened.file;
     assert!(handle.write_all(b"changed").is_err());
     // Holds even on Windows, where incompatible sharing modes can block moves.
     let moved = f.folder.join("moved.wav");
     fs::rename(f.folder.join("Loops/Kick_02.WaV"), &moved).unwrap();
-    assert_eq!(fs::read(moved).unwrap(), b"original");
-    assert!(index.open(id).is_err());
+    assert_eq!(fs::read(&moved).unwrap(), b"original");
+    assert!(index.open_named(id).is_err());
+    let original = f.folder.join("Loops/Kick_02.WaV");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &original).unwrap();
+        assert!(index.open_named(id).is_err());
+        fs::remove_file(&original).unwrap();
+    }
+    fs::write(original, b"replacement").unwrap();
+    let mut bytes = vec![];
+    handle.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"original");
+    bytes.clear();
+    index
+        .open_named(id)
+        .unwrap()
+        .file
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"replacement");
 }
 
 #[test]
@@ -119,6 +140,8 @@ fn stable_native_identity_is_separate_from_search_and_display() {
     for (a, b) in index.entries.iter().zip(&loaded.entries) {
         assert_eq!(a.id, b.id);
         assert_eq!(a.path(&index.text), b.path(&loaded.text));
+        let (_, name) = loaded.resolve(b.id).unwrap();
+        assert_eq!(name, a.path(&index.text).file_name().unwrap());
     }
 }
 
@@ -385,7 +408,12 @@ fn two_files_with_the_same_lossy_name_open_their_own_bytes() {
     assert_eq!(page.hits[0].name, page.hits[1].name);
     let mut read = Vec::new();
     for hit in page.hits {
-        cached.open(hit.id).unwrap().read_to_end(&mut read).unwrap();
+        let opened = cached.open_named(hit.id).unwrap();
+        opened.file.take(1).read_to_end(&mut read).unwrap();
+        assert_eq!(
+            opened.name.as_bytes(),
+            &[*read.last().unwrap(), b'.', b'w', b'a', b'v']
+        );
     }
     read.sort_unstable();
     assert_eq!(read, [0x80, 0x81]);
@@ -639,4 +667,76 @@ fn filter_compressed_sound_opens_as_original_bytes() {
         assert_eq!(actual.len(), bytes.len());
         assert!(actual == bytes);
     }
+}
+
+#[test]
+fn startup_comparison_includes_native_names_and_scan_warnings() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("a.wav"), []).unwrap();
+    let mut previous = f.scan();
+    let next = previous.scan(&Cancel::default(), |_| {}).unwrap();
+    assert!(next.matches(&previous));
+    previous.progress.unreadable += 1;
+    assert!(!next.matches(&previous));
+    previous.progress.unreadable -= 1;
+    previous.progress.limits.insert(Limit::Visits);
+    assert!(!next.matches(&previous));
+    previous.progress.limits = Limits::default();
+    fs::rename(f.folder.join("a.wav"), f.folder.join("b.wav")).unwrap();
+    assert!(
+        !previous
+            .scan(&Cancel::default(), |_| {})
+            .unwrap()
+            .matches(&previous)
+    );
+}
+
+#[test]
+fn only_absent_roots_count_as_missing() {
+    use io::ErrorKind::{InvalidData, NotADirectory, NotFound, PermissionDenied};
+    for kind in [NotFound, NotADirectory] {
+        assert!(matches!(root_error(kind.into()), OpenError::MissingRoot));
+    }
+    for kind in [PermissionDenied, InvalidData] {
+        assert!(matches!(root_error(kind.into()), OpenError::Io(e) if e.kind()==kind));
+    }
+}
+
+#[test]
+fn saved_classifier_and_native_spelling_each_affect_startup_equality() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("kick.wav"), []).unwrap();
+    let pending = f.empty().scan(&Cancel::default(), |_| {}).unwrap();
+    for field in ["category", "key", "path"] {
+        let mut old = f.scan();
+        let entry = &mut old.entries[0];
+        match field {
+            "category" => entry.categories ^= 1,
+            "key" => old.text.replace_range(entry.key.clone(), "old!.wav"),
+            // Preserve the ID and search key to isolate the native path comparison.
+            _ => entry.relative = Relative::Native("Kick.wav".into()),
+        }
+        old.save(&f.storage).unwrap();
+        assert!(!pending.matches(&f.load(Source::Cache)), "{field}");
+    }
+}
+
+#[test]
+fn losing_access_during_the_root_recheck_is_not_a_missing_drive() {
+    let f = Fixture::new();
+    let file = f.folder.join("kick.wav");
+    fs::write(&file, []).unwrap();
+    let index = f.scan();
+    fs::remove_file(file).unwrap();
+    let mut first_open = true;
+    let result = index.open_with(first(&index), |path| {
+        if std::mem::take(&mut first_open) {
+            platform::root(path)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    });
+    assert!(
+        matches!(result, Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+    );
 }

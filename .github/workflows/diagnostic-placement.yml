@@ -1,0 +1,60 @@
+name: Native sound placement proof
+on:
+  push:
+    branches: [diagnostic/1345-sound-preparation]
+permissions:
+  contents: read
+jobs:
+  placement:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      GROOVIQ_AUDIO: "null"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Check native file identity and rename with a handle open
+        run: |
+          cargo test --locked -p grooviq-sound-index --lib -- --exact \
+            tests::filters_only_sounds_and_opens_read_only_by_id \
+            tests::stable_native_identity_is_separate_from_search_and_display | tee index.log
+          grep -F 'test result: ok. 2 passed;' index.log
+      - name: Distinguish two non-UTF-8 names with identical display text
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked -p grooviq-sound-index --lib -- --exact \
+            tests::two_files_with_the_same_lossy_name_open_their_own_bytes | tee names.log
+          grep -F 'test result: ok. 1 passed;' names.log
+      - name: Install system libraries for Tauri and audio
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Connect the native modules to the test build only
+        run: |
+          mkdir -p app/ui/dist
+          printf '<!doctype html>' > app/ui/dist/index.html
+          sed -i '/^\[dev-dependencies\]/a grooviq-sound-index = { path = "../../sound-index" }\ntokio = { version = "1", features = ["time"] }' app/src-tauri/Cargo.toml
+          sed -i '/^name = "grooviq-app"$/,/^]$/ {
+            /^ "grooviq-project",/a\ "grooviq-sound-index",
+            /^ "tempfile",/a\ "tokio",
+          }' Cargo.lock
+          cd app/src-tauri/src
+          printf '\n#[cfg(test)]\nmod library;\n#[cfg(test)]\nmod library_media;\n' >> lib.rs
+          sed -i '/^mod picker;$/d; s/^mod tests;$/#[path = "library_place.rs"]\npub(crate) mod place;/' library.rs
+          sed -i '/^pub(crate) mod tests;$/s/.*/mod tests {}/' library_media.rs
+      - name: Prepare and retire placements on the real Tauri runtime
+        run: |
+          cargo test --locked -p grooviq-app --lib -- library::place::tests:: --test-threads=2 | tee placement.log
+          grep -F 'test result: ok. 9 passed;' placement.log
