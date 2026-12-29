@@ -1011,37 +1011,61 @@ mod tests {
 
     #[test]
     fn one_pattern_row_matches_full_history_in_both_directions_and_budget() {
-        let mut before = Project::new();
-        before.arrangement.clips = vec![pattern_clip(9, 0), pattern_clip(7, 0), pattern_clip(8, 0)];
-        let check = |after: Project| {
-            let full = Change::between(&before, &after);
-            let one = Change::for_edit(&before, &after, true);
-            assert!(
-                single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips).is_some()
-            );
-            assert_eq!(
-                one.bytes(&mut HashMap::new()),
-                full.bytes(&mut HashMap::new())
-            );
-            assert_eq!(one.clips[0].before, full.clips[0].before);
-            assert_eq!(one.clips[0].after, full.clips[0].after);
-            let mut restored = after.clone();
-            one.apply(&mut restored, true);
-            assert_eq!(restored, before);
-            one.apply(&mut restored, false);
-            assert_eq!(restored, after);
-        };
-        for index in 0..3 {
-            let mut moved = before.clone();
-            moved.arrangement.clips[index].start_tick = 240;
-            check(moved);
-            let mut removed = before.clone();
-            removed.arrangement.clips.remove(index);
-            check(removed);
+        for size in [1, 2, 9, 64] {
+            let mut before = Project::new();
+            before.arrangement.clips = (0..size)
+                .rev()
+                .map(|n| {
+                    let mut clip = pattern_clip(n + 10, 0);
+                    clip.name = format!("Clip {n}");
+                    clip.start_tick = u64::from(n) * 960;
+                    clip
+                })
+                .collect();
+            let check = |after: Project| {
+                let full = Change::between(&before, &after);
+                let one = Change::for_edit(&before, &after, true);
+                assert!(
+                    single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips)
+                        .is_some()
+                );
+                assert_eq!(
+                    one.bytes(&mut HashMap::new()),
+                    full.bytes(&mut HashMap::new())
+                );
+                assert_eq!(one.clips[0].before, full.clips[0].before);
+                assert_eq!(one.clips[0].after, full.clips[0].after);
+                let mut restored = after.clone();
+                one.apply(&mut restored, true);
+                assert_eq!(restored, before);
+                one.apply(&mut restored, false);
+                assert_eq!(restored, after);
+            };
+            for index in 0..before.arrangement.clips.len() {
+                let mut moved = before.clone();
+                moved.arrangement.clips[index].start_tick += 240;
+                check(moved);
+                let mut resized = before.clone();
+                let ClipContent::Pattern { length_ticks, .. } =
+                    &mut resized.arrangement.clips[index].content
+                else {
+                    unreachable!()
+                };
+                *length_ticks += 960;
+                check(resized);
+                let mut removed = before.clone();
+                removed.arrangement.clips.remove(index);
+                check(removed);
+            }
+            for index in 0..=before.arrangement.clips.len() {
+                let mut inserted = before.clone();
+                inserted
+                    .arrangement
+                    .clips
+                    .insert(index, pattern_clip(size + 10, 0));
+                check(inserted);
+            }
         }
-        let mut inserted = before.clone();
-        inserted.arrangement.clips.push(pattern_clip(10, 0));
-        check(inserted);
     }
 
     #[test]
