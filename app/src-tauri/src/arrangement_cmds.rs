@@ -572,6 +572,7 @@ mod tests {
                     ))
                     .map(|packet| packet[64..].to_vec())
                 };
+                let original_level = lock(&session).project().mixer.tracks[0].level;
                 let original = waveform();
                 if missing {
                     assert_eq!(
@@ -611,12 +612,12 @@ mod tests {
                 let replaced = waveform().unwrap();
                 assert_ne!(original.as_ref().ok(), Some(&replaced));
                 assert!(f32::from_le_bytes(replaced[..4].try_into().unwrap()) < 0.);
-                let step = |undo| {
+                let step = |undo, level| {
                     let mut s = lock(&session);
                     let v = s.arrangement_version();
                     s.step_project_history(v.generation, v.revision, undo, Instant::now())
                         .unwrap();
-                    assert_eq!(s.project().mixer.tracks[0].level, Level::Db(-3.));
+                    assert_eq!(s.project().mixer.tracks[0].level, level);
                 };
                 let save = |name: &str| {
                     let mut s = lock(&session);
@@ -624,14 +625,18 @@ mod tests {
                     let loaded = grooviq_project::load_budgeted(&path, &s.media_budget()).unwrap();
                     (path, loaded)
                 };
-                step(true);
+                step(true, Level::Db(-3.));
                 assert_eq!(waveform(), original);
                 let (old_path, old) = save("original.grooviq");
                 assert_eq!(
                     old.samples.get(&asset).map(|f| f.bytes.as_ref()),
                     (!missing).then(wav).as_ref()
                 );
-                step(false);
+                step(true, original_level);
+                assert_eq!(waveform(), original);
+                step(false, Level::Db(-3.));
+                assert_eq!(waveform(), original);
+                step(false, Level::Db(-3.));
                 assert_eq!(waveform().unwrap(), replaced);
                 let (new_path, new) = save("replacement.grooviq");
                 assert_eq!(new.samples[&asset].bytes, expected);
@@ -671,9 +676,9 @@ mod tests {
                 s.step_project_history(v.generation, v.revision, undo, Instant::now())
                     .unwrap();
             };
-            if matches!(case, Undo | Redo) {
+            if matches!(case, Undo | Redo | Relink) {
                 move_master(&mut lock(&session));
-                if matches!(case, Redo) {
+                if matches!(case, Redo | Relink) {
                     step(true);
                 }
             }
@@ -691,6 +696,7 @@ mod tests {
             match case {
                 Undo => step(true),
                 Redo => step(false),
+                Relink => (),
                 _ => move_master(&mut lock(&session)),
             }
             match case {
@@ -703,7 +709,10 @@ mod tests {
                         .receive()
                         .unwrap();
                     if matches!(case, Relink) {
-                        publish_received(&mut lock(&session), &later, replacement).unwrap();
+                        let mut s = lock(&session);
+                        assert!(s.view().project_can_redo);
+                        publish_received(&mut s, &later, replacement).unwrap();
+                        assert!(!s.view().project_can_redo);
                     }
                 }
                 Replace => {
