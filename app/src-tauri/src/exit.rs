@@ -18,6 +18,18 @@ pub(crate) struct ExitState {
 }
 
 impl ExitState {
+    pub(crate) fn update_input(&self, session: &Session, generation: u64, pending: bool) {
+        if session.generation() == generation {
+            self.set_pending_input(pending);
+        }
+    }
+
+    pub(crate) fn page_started(&self, label: &str) {
+        if label == "main" {
+            self.set_pending_input(false);
+        }
+    }
+
     pub(crate) fn set_pending_input(&self, pending: bool) {
         self.pending_input.store(pending, Ordering::Release);
     }
@@ -148,24 +160,6 @@ mod tests {
         end_session(&exit, &session, &recovery).unwrap();
         assert!(!root.path().join("session.lock").exists());
         assert_eq!(next_launch(root.path()), None);
-    }
-
-    #[test]
-    fn close_waits_for_the_first_adjustment_still_held_by_the_ui() {
-        let session = session(false);
-        let exit = ExitState::default();
-        let held = Edit::SetTempo { bpm: 121.0 };
-        assert!(!lock(&session).needs_confirmation());
-        exit.set_pending_input(true);
-        let waiting = exit.hold(&session, false);
-        lock(&session).apply(held, Instant::now()).unwrap();
-        assert!(lock(&session).needs_confirmation());
-        exit.set_pending_input(false);
-        assert!(
-            waiting,
-            "close must ask the UI before the first edit arrives"
-        );
-        assert!(exit.hold(&session, false));
     }
 
     #[test]

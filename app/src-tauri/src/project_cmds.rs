@@ -7,6 +7,7 @@
 //! Every command that changes the notes emits `notes-changed` (see `notes_cmds`).
 
 use crate::autosave_notice::AutosaveStatus;
+use crate::exit::ExitState;
 use crate::library_place_cmds::PlacementState;
 use crate::notes_cmds::notes_changed;
 use crate::{Audio, lock};
@@ -240,12 +241,13 @@ fn replaced<T>(
     placements: &PlacementState,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (result, before, after) = {
-        let mut current = session(audio);
-        let replaced = replace_session(&mut current, &audio.output, placements, replace)?;
-        audio.exit.set_pending_input(false);
-        replaced
-    };
+    let (result, before, after) = replace_session(
+        &mut session(audio),
+        &audio.output,
+        placements,
+        &audio.exit,
+        replace,
+    )?;
     notes_changed(app, before, after);
     Ok(result)
 }
@@ -254,12 +256,14 @@ pub(crate) fn replace_session<T>(
     session: &mut Session,
     output: &grooviq_engine::AudioOutput,
     placements: &PlacementState,
+    exit: &ExitState,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<(T, u32, u32), String> {
     let before = session.notes_revision();
     let result = replace(session)?;
     // Clear the old ticket before a placement can enter the new project.
     placements.clear(None);
+    exit.set_pending_input(false);
     output.stop_preview();
     Ok((result, before, session.notes_revision()))
 }
@@ -605,10 +609,9 @@ pub async fn recovery_discard(audio: State<'_, Audio>) -> Result<(), String> {
 /// A held edit can precede its project command. Never carry it into a replacement.
 #[tauri::command]
 pub fn app_pending_input(audio: State<'_, Audio>, generation: u64, pending: bool) {
-    let current = session(&audio);
-    if current.generation() == generation {
-        audio.exit.set_pending_input(pending);
-    }
+    audio
+        .exit
+        .update_input(&session(&audio), generation, pending);
 }
 
 /// Quits after the person chose (saved, or chose to lose the changes): a clean exit, then the
@@ -630,7 +633,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_stops_on_transport_stop_and_only_successful_replacement() {
+    fn replacement_retires_preview_and_pending_input_only_on_success() {
         use grooviq_engine::{AudioOutput, EngineConfig, OutputChoice, engine, null_backend};
         let (controller, processor) = engine(EngineConfig {
             sample_rate: 48000.0,
@@ -650,16 +653,29 @@ mod tests {
         stop_transport(&controller, &output).unwrap();
         assert!(!output.preview_current(first));
         let next = output.begin_preview().unwrap();
-        let refused = replace_session(&mut lock(&session), &output, &placements, |_| {
+        let exit = ExitState::default();
+        let old = lock(&session).generation();
+        exit.update_input(&lock(&session), old, true);
+        let refused = replace_session(&mut lock(&session), &output, &placements, &exit, |_| {
             Err::<(), _>("refused".into())
         });
         assert!(refused.is_err());
         assert!(output.preview_current(next));
-        replace_session(&mut lock(&session), &output, &placements, |s| {
+        assert!(exit.hold(&session, false));
+        replace_session(&mut lock(&session), &output, &placements, &exit, |s| {
             s.new_project().map_err(|e| e.to_string())
         })
         .unwrap();
         assert!(!output.preview_current(next));
+        assert!(!exit.hold(&session, false));
+        exit.update_input(&lock(&session), old, true);
+        assert!(!exit.hold(&session, false));
+        let current = lock(&session).generation();
+        exit.update_input(&lock(&session), current, true);
+        exit.page_started("other");
+        assert!(exit.hold(&session, false));
+        exit.page_started("main");
+        assert!(!exit.hold(&session, false));
     }
 
     #[test]

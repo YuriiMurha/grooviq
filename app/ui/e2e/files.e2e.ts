@@ -192,6 +192,8 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
     const path = "/qa/projects/First tempo.grooviq";
     await mock.eval(`m => m.queueDialog(${JSON.stringify(path)})`);
     await bpm.focus();
+    await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     await app.keyboard.down("ArrowUp");
     try {
       await app.keyboard.down("ArrowUp");
@@ -200,10 +202,62 @@ test.describe("unsaved changes on close (check 7, the UI's part)", () => {
       expect(await mock.eval("m => m.requestClose()")).toBe(true);
     } finally {
       await app.keyboard.up("ArrowUp");
+      await app.clock.resume();
     }
     await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
     expect(await mock.eval(`m => m.file(${JSON.stringify(path)}).project.bpm`)).toBe(122);
+  });
+
+  for (const action of ["Save", "Quit"]) {
+    test(`${action} takes a typed pattern length without waiting for blur`, async ({ app, mock }) => {
+      await mock.eval('m => m.queueDialog("/qa/projects/Length.grooviq")');
+      await app.getByRole("spinbutton", { name: "Pattern length" }).fill("32");
+      expect((await mock.view()).dirty).toBe(false);
+      if (action === "Quit") {
+        expect(await mock.eval("m => m.requestClose()")).toBe(true);
+        await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
+        await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+      } else {
+        await app.keyboard.press("ControlOrMeta+s");
+      }
+      await expect.poll(() => mock.eval('m => m.file("/qa/projects/Length.grooviq")?.project.pattern.steps')).toBe(32);
+      expect(await mock.calls("project_edit")).toHaveLength(1);
+    });
+  }
+
+  test("Close during a held Save still offers a way out", async ({ app, mock }) => {
+    await mock.eval('m => { m.queueDialog("/qa/projects/Waiting.grooviq"); m.holdCommand("project_save_as"); }');
+    try {
+      await app.keyboard.press("ControlOrMeta+s");
+      await expect.poll(() => mock.calls("project_save_as")).toHaveLength(1);
+      expect(await mock.eval("m => m.requestClose()")).toBe(true);
+      await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Don't save" }).click();
+      await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    } finally {
+      await mock.eval('m => m.releaseCommand("project_save_as")');
+    }
+  });
+
+  test("Close offers Don't save after two seconds even if the first edit never answers", async ({ app, mock }) => {
+    await mock.eval('m => m.holdCommand("project_edit")');
+    try {
+      await clickCell(app, 0, 3);
+      await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+      expect((await mock.view()).dirty).toBe(false);
+      await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+      await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+      expect(await mock.eval("m => m.requestClose()")).toBe(true);
+      const prompt = app.getByRole("dialog", { name: "Save changes?" });
+      await app.clock.fastForward(1999);
+      await expect(prompt).toHaveCount(0);
+      await app.clock.fastForward(1);
+      await app.clock.resume();
+      await prompt.getByRole("button", { name: "Don't save" }).click();
+      await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    } finally {
+      await mock.eval('m => m.releaseCommand("project_edit")');
+    }
   });
 
   test("Quit saves a first tempo typed without leaving the field", async ({ app, mock }) => {

@@ -1,4 +1,5 @@
 import { beginProjectTransition, finishAdjustments, hasProjectDraft } from "./pending";
+import { closeRequests } from "./closeRequest";
 import { settlePattern } from "../api/patterns";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -90,13 +91,13 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
 
   /** Waits for the piano roll's queued edits; `false`, with a warning, if any was refused: what
    * the person drew is not all in the project, so nothing is saved (and nothing replaces it). */
-  const settled = useCallback(async (replacing = false): Promise<ProjectView | false> => {
+  const settled = useCallback(async (replacing = false): Promise<boolean> => {
     const { settle, settleReplacement } = settleRef.current;
     if (await (replacing ? settleReplacement() : settle())) {
       const reply = await settlePattern();
       if (reply.status === "refused") { toast(reply.message, true); return false; }
       adopt(reply.state.view);
-      return reply.state.view;
+      return true;
     }
     toast("Your latest note edits could not be applied, so the project was not saved. Check the notes, then save again.", true);
     return false;
@@ -235,33 +236,21 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   };
 
   useEffect(() => {
-    const close = async () => {
-      if (busy.current) return;
-      busy.current = true;
-      const finish = beginProjectTransition();
-      try {
-        // Native may already be dirty while the first edit's reply is still in flight.
-        // Keep the existing prompt available in that case, even if settlement would fail.
-        let current = viewRef.current;
-        if (!current?.dirty && unsettledRef.current()) current = await projectView();
-        if (!current?.dirty) {
-          const result = await settled();
-          if (!result) return;
-          if (!result.dirty) {
-            await appExit();
-            return;
-          }
-          current = result;
-        }
-        setPending({ why: "close", name: current.name, proceed: async () => { await appExit(); } });
-      } finally {
-        finish();
-        busy.current = false;
-      }
+    const close = closeRequests(busy, async signal => {
+      if (!await settleRef.current.settle() || signal.aborted) return false;
+      const reply = await settlePattern(undefined, signal);
+      if (reply.status === "refused" || signal.aborted) return false;
+      adopt(reply.state.view);
+      return reply.state.view;
+    }, () => {
+      setPending({ why: "close", name: viewRef.current?.name ?? "this project", proceed: async () => { await appExit(); } });
+    }, () => { void appExit().catch(fail); });
+    const unlisten = onCloseRequested(() => close.request(viewRef.current?.dirty ?? true));
+    return () => {
+      close.stop();
+      void unlisten.then(stop => stop());
     };
-    const unlisten = onCloseRequested(() => { void close().catch(fail); });
-    return () => { void unlisten.then(stop => stop()); };
-  }, [fail, settled]);
+  }, [adopt, fail]);
 
   useEffect(() => {
     const unlisten = onAutosaved(setAutosavedAt);

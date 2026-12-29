@@ -551,11 +551,10 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .on_page_load(|view, load| {
-            if view.label() == "main"
-                && matches!(load.event(), tauri::webview::PageLoadEvent::Started)
+            if matches!(load.event(), tauri::webview::PageLoadEvent::Started)
                 && let Some(audio) = view.try_state::<Audio>()
             {
-                audio.exit.set_pending_input(false);
+                audio.exit.page_started(view.label());
             }
         })
         .setup(move |app| {
