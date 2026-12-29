@@ -106,8 +106,10 @@ export function WaitingRow({ sounds, view, rows, grid, children }: Props) {
     </div> : children}
     <div className="waiting-axis">
       <div className="waiting-grid" ref={viewport}>
-        {waiting ? <div style={{ width: columns.width }}>
+        {waiting ? <div style={{ width: columns.width }}
+          data-waiting-owner={[view.generation, view.pattern.id, waiting.root, waiting.revision, waiting.id].join(":")}>
           {columns.steps.map(({ left, width }, i) => <button key={i} data-waiting-step={i} data-preview={preview?.step === i || undefined} style={{ left, width }} type="button"
+            data-hint={`Add ${name} at step ${i + 1}.`}
             aria-label={`Add ${name} at step ${i + 1}`} tabIndex={i === focused ? 0 : -1}
             onClick={event => { if (event.detail <= 1) hit(i); }}
             onFocus={() => {

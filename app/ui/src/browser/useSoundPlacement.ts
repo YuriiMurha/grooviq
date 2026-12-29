@@ -141,7 +141,7 @@ function bind(
         // The clip receipt already proves success. Do not invite a second drop.
         void latest.playlist.reload();
       }
-      model.acceptedPlacement(reply.undo?.token);
+      model.acceptedPlacement(reply.undo?.token, reply.kind === "sampler" ? reply.view.channels.at(-1)?.id : undefined);
       const destination = pending?.destination;
       let message: string;
       if (reply.kind === "sampler" && destination?.kind === "swap") {
@@ -169,7 +169,7 @@ function bind(
           message += describeClip(destination, latest);
         }
       }
-      notices.show({ kind: "added", sound: model.placingSound, text: completionNotice(message, late), token: reply.undo?.token });
+      notices.show({ kind: "added", sound: model.placingSound, text: completionNotice(message, late, destination?.kind === "append"), token: reply.undo?.token });
     },
   });
   const host = placementHost({

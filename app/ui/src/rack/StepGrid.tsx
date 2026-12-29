@@ -378,7 +378,10 @@ export function StepGrid({
       layout.open?.row, layout.open?.top, layout.open?.height);
     const cell = cellFrom({ clientX: x, clientY: y }, rect);
     if (!cell || channels[cell.row]?.roll) return { layout: version, destination: { kind: "append" } };
-    return { layout: version, destination: { kind: "hit", step: cell.step,
+    const channel = channelAt(cell).id;
+    const empty = valueAt(cell) === null ? { channel,
+      add: () => void send({ kind: "toggleStep", channel, step: cell.step }, stamp()) } : undefined;
+    return { layout: version, empty, destination: { kind: "hit", step: cell.step,
       pattern: { generation: projectView.generation, patternId: pattern.id, revision: projectView.notesRevision } } };
   }));
 

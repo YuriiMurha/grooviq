@@ -1,6 +1,6 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import { MAX_SONG_TICKS } from "../playlist/geometry";
-import { PlacementDrag, placementEscape, settledWaiting, type DropHit } from "./placement";
+import { allowPanelStep, PlacementDrag, placementEscape, settledWaiting, type DropHit } from "./placement";
 
 function fixture() {
   const pointer = { pointerId: 7, x: 10, y: 20 };
@@ -245,4 +245,19 @@ test("releasing an outlined sampler cannot append or retarget after replacement"
   const { drag, source, away } = fixture();
   drag.move(away, source, swap);
   expect(drag.release(away, source, swap)).toMatchObject({ kind: "place", request: { destination: swap.destination } });
+});
+
+test("an outside press can only finish on the same waiting or newly added step", () => {
+  const waiting = { owner: "bell", step: 4 };
+  const cell = { owner: "7:1:3", step: 8, channel: 9 };
+  expect(allowPanelStep(waiting, { ...waiting })).toBe(true);
+  expect(allowPanelStep(waiting, { ...waiting, owner: "rim" })).toBe(false);
+  expect(allowPanelStep(waiting, { ...waiting, step: 5 })).toBe(false);
+  expect(allowPanelStep(waiting, null)).toBe(false);
+  expect(allowPanelStep(null, waiting)).toBe(false);
+  expect(allowPanelStep(cell, cell, 9)).toBe(true);
+  expect(allowPanelStep(cell, cell)).toBe(false);
+  expect(allowPanelStep(cell, cell, 8)).toBe(false);
+  expect(allowPanelStep(cell, { ...cell, channel: 8 }, 8)).toBe(false);
+  expect(allowPanelStep(cell, { ...cell, owner: "7:2:3" }, 9)).toBe(false);
 });

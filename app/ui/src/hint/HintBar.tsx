@@ -53,8 +53,9 @@ export function HintBar({ history }: { history?: UndoProps }) {
     };
     const focusIn = (e: FocusEvent) => {
       focused = closestHinted(e.target);
-      // Focus inside a modal takes priority over a pointer left behind it.
-      if (focused?.closest("dialog[open]") || (e.target instanceof Element && e.target.matches(":focus-visible"))) hovered = null;
+      // A focused waiting step may be the only visible place to identify the sound.
+      if (focused?.closest("dialog[open], button[data-waiting-step]") ||
+        (e.target instanceof Element && e.target.matches(":focus-visible"))) hovered = null;
       show();
     };
     const focusOut = () => {

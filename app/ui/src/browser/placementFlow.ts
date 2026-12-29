@@ -26,8 +26,8 @@ export function sameProject(current: ProjectStamp | null, origin: ProjectStamp) 
   return current?.generation === origin.generation && current.replacements === origin.replacements;
 }
 
-export function completionNotice(added: string, escaped: boolean) {
-  return escaped ? added + ". Undo removes it." : added + ".";
+export function completionNotice(added: string, escaped: boolean, emptyRow = false) {
+  return added + (escaped ? ". Undo removes it." : emptyRow ? ". Click a step to play it." : ".");
 }
 
 export type PlacementCommands<Reply> = {

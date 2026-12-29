@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useEffectEvent, useId, useImperativeHandl
 import type { KeyboardEvent, Ref, RefObject } from "react";
 import { historyDragActive } from "../project/noteHistory";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
-import { placementEscape } from "./placement";
+import { allowPanelStep, placementEscape } from "./placement";
+import { hitStepGridDrop } from "./soundDropTargets";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
@@ -221,6 +222,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const shield = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const addFolder = useRef<HTMLButtonElement>(null);
@@ -262,20 +264,57 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   useLayoutEffect(() => {
     if (!expanded || !narrow) return;
     (search.current ?? addFolder.current)?.focus();
+    const layer = shield.current!;
+    const opening = model.openPanel();
+    // Hit-test behind the shield without sending a pointer event to any control.
+    function stepAt(e: PointerEvent) {
+      const x = e.clientX, y = e.clientY;
+      layer.style.pointerEvents = "none";
+      try {
+        const button = document.elementFromPoint(x, y)?.closest<HTMLButtonElement>("button[data-waiting-step]");
+        const owner = button?.parentElement?.dataset.waitingOwner;
+        if (button && owner) return { owner, step: Number(button.dataset.waitingStep), add: () => button.click() };
+        const hit = hitStepGridDrop({ x, y });
+        if (!hit?.empty || hit.destination.kind !== "hit") return null;
+        const { generation, patternId, revision } = hit.destination.pattern;
+        return { ...hit.empty, owner: [generation, patternId, revision, hit.layout].join(":"), step: hit.destination.step };
+      } finally { layer.style.pointerEvents = ""; }
+    }
+    let down: ReturnType<typeof stepAt> = null;
+    function finish(event: PointerEvent) {
+      if (!down || !layer.hasPointerCapture(event.pointerId)) return;
+      const up = event.type === "pointerup" ? stepAt(event) : null;
+      if (up && allowPanelStep(down, up, opening.added)) up.add();
+      down = null;
+      close();
+    }
     function outside(event: Event) {
       if (modalIsOpen() || (event.target instanceof Element && event.target.closest(".find-button"))) return;
+      if (event.target === layer && event instanceof PointerEvent && event.isPrimary && event.button === 0 && !down) {
+        down = stepAt(event);
+        if (allowPanelStep(down, down, opening.added)) {
+          event.preventDefault();
+          try { layer.setPointerCapture(event.pointerId); } catch { close(); }
+          return;
+        }
+      }
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
         model.stop();
         setExpanded(false);
       }
     }
+    layer.addEventListener("pointerup", finish);
+    layer.addEventListener("pointercancel", finish);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside, true);
     return () => {
+      model.closePanel();
+      layer.removeEventListener("pointerup", finish);
+      layer.removeEventListener("pointercancel", finish);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
     };
-  }, [expanded, narrow, model]);
+  }, [expanded, narrow, model, close]);
 
   const escape = useEffectEvent((event: globalThis.KeyboardEvent, silenced: boolean) => {
     if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing ||
@@ -337,7 +376,14 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
         aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
-      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
+      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" ref={shield}
+        onPointerMove={event => {
+          const under = document.elementsFromPoint(event.clientX, event.clientY)[1];
+          const hint = under?.closest<HTMLElement>("button[data-waiting-step]")?.dataset.hint;
+          if (event.currentTarget.dataset.hint === hint) return;
+          if (hint) event.currentTarget.dataset.hint = hint;
+          else delete event.currentTarget.dataset.hint;
+        }} />}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
