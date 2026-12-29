@@ -119,11 +119,27 @@ fn decodes_wav_pcm16_mono_pcm24_stereo_and_float32() {
 
 #[test]
 fn decodes_aiff_flac_mp3_and_ogg() {
-    for name in ["blip.aif", "blip.flac", "blip.mp3", "blip.ogg"] {
+    // Saved sampler edits require the exact decoded frame count and rate across decoder updates.
+    for (name, frames) in [
+        ("blip.aif", 4_410),
+        ("blip.flac", 4_410),
+        ("blip.mp3", 4_410),
+        ("blip.ogg", 4_416),
+    ] {
         let b = load_sample(&data(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(b.rate, 44_100.0, "{name}");
-        let seconds = b.len() as f32 / b.rate;
-        assert!((seconds - 0.1).abs() <= 0.06, "{name}: {seconds} s");
+        assert_eq!(b.len(), frames, "{name}");
+        // Only the lossless fixtures have platform-independent low bits.
+        if matches!(name, "blip.aif" | "blip.flac") {
+            let hash =
+                b.l.iter()
+                    .chain(&b.r)
+                    .flat_map(|x| x.to_le_bytes())
+                    .fold(0xcbf2_9ce4_8422_2325_u64, |h, byte| {
+                        (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                    });
+            assert_eq!(hash, 0xa0d6_4cf2_f0f3_12a5, "{name}");
+        }
         let p = peak(&b);
         assert!((p - 0.5).abs() <= 0.05, "{name}: peak {p}");
         assert_eq!(b.l.len(), b.r.len(), "{name}");

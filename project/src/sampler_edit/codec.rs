@@ -505,7 +505,8 @@ impl SampleEdit {
         pcm: Option<&SampleBuf>,
     ) -> Result<(), EditError> {
         match self {
-            Self::Plain => channel.sampler_edit = None,
+            Self::Plain if channel.sampler_edit.is_some() => return Err(EditError::Settings),
+            Self::Plain => {}
             Self::Kept(raw) => {
                 channel.sampler_edit = Some(Box::new(ChannelEdit::Kept(raw.clone())))
             }
@@ -638,6 +639,19 @@ mod tests {
     };
     use grooviq_engine::{EngineConfig, engine};
     use std::{sync::Mutex, time::Instant};
+
+    #[test]
+    fn plain_history_cannot_discard_a_kept_edit() {
+        let mut channel: crate::Channel =
+            serde_json::from_str(r#"{"id":1,"name":"Loop","samplerEdit":{"version":99}}"#).unwrap();
+        assert!(channel.sampler_quarantined());
+        let before = channel.clone();
+        assert_eq!(
+            SampleEdit::Plain.restore(&mut channel, None, None),
+            Err(EditError::Settings)
+        );
+        assert_eq!(channel, before);
+    }
 
     #[test]
     fn verified_relink_undo_and_redo_reuse_each_original_identity() {
