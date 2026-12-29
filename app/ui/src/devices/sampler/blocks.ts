@@ -60,6 +60,7 @@ type KeyGesture = {
   ctrlKey?: boolean;
   metaKey?: boolean;
   repeat?: boolean;
+  steps?: number;
 };
 
 export type BlockGesture =
@@ -172,7 +173,7 @@ export function gridStarts(sound: BlockSound, division: 4 | 8 | 16) {
   return starts;
 }
 
-function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
+export function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
   const step = sixteenth(sound);
   const nearest = Math.round(Math.round(frame / step) * step);
   return !altKey && Math.abs(nearest - frame) <= snapFrames ? nearest : Math.round(frame);
@@ -237,7 +238,7 @@ function keyboard(state: BlockState, index: number, event: KeyGesture): BlockRes
     if (key === "Delete") return event.repeat ? result(state) : reduceBlocks(state, { type: "join" });
     if (!direction) return pass(state);
     const step = shiftKey ? state.sound.rate / 1000 : sixteenth(state.sound);
-    return result(state, move(state, index, "trigger", direction * Math.round(step), {}));
+    return result(state, move(state, index, "trigger", direction * Math.round(step) * (event.steps ?? 1), {}));
   }
   if (direction) {
     const adjacent = state.sound.slices[index + direction];

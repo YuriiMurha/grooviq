@@ -52,7 +52,6 @@ export function useSamplerCommands(channel: number) {
       if (!current()) return view;
       let decision: Extract<SamplerRequest, { kind: "apply" }>;
       if (request.kind === "edit") {
-        if (request.current?.() === false) return view;
         let { target, action } = request;
         if (typeof action === "function") {
           // A preceding edit or Undo can already be accepted before React

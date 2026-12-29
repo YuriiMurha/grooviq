@@ -51,7 +51,7 @@ function setup(initial: SamplerView, applied: SamplerView[] = [], affectedNotes 
   const { result } = renderHook(() => useCuts(blockSound(initial)!, 1, useSamplerCommands(1), m => errors.push(m), false), {
     wrapper: ({ children }: { children: ReactNode }) => createElement(ProjectContext.Provider, { value: context }, children),
   });
-  return { plans, errors, send: result.current.act, settle: async () => { await queue.flush(); },
+  return { plans, errors, result, send: result.current.act, settle: async () => { await queue.flush(); },
     undo: (snapshot: SamplerView) => queue.enqueue(async () => { latest = snapshot; }) };
 }
 
@@ -111,4 +111,22 @@ it("a pending question ends the turn without letting another press replace its t
     await q.settle();
   });
   expect(q.plans).toHaveLength(1);
+  expect(q.result.current.busy).toBe(true);
+  await act(async () => { await q.result.current.act({ type: "cut", frame: 9000 }); });
+  expect(q.plans).toHaveLength(1);
+});
+
+it("a late refusal after the editor gave up its edit cannot report into another window", async () => {
+  const errors = vi.fn();
+  let resolve!: (reply: SamplerReply) => void;
+  const waiting = new Promise<SamplerReply>(done => { resolve = done; });
+  const send = vi.fn(() => waiting);
+  const { result, unmount } = renderHook(() => useCuts(blockSound(state([0], 1))!, 1, send, errors, false));
+  let done: Promise<void> | undefined;
+  act(() => { done = result.current.act({ type: "cut", frame: 6000 }); });
+  expect(send).toHaveBeenCalledOnce();
+  unmount();
+  resolve({ state: null, result: { kind: "refused", message: "Too late" } });
+  await done;
+  expect(errors).not.toHaveBeenCalled();
 });

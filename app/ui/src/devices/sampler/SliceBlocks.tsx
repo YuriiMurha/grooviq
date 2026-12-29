@@ -13,7 +13,7 @@ import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
 import { loadDetail } from "./blockPeaks";
 import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
-import { audibleStart, moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { audibleStart, moveView, peakRange, sourceFrame, sourceIdentity, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
 import { hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
@@ -96,10 +96,10 @@ const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navi
   </div>;
 });
 
-const TimingFlag = memo(function TimingFlag({ slice, rate, left, busy, handlers }: {
-  slice: SliceBlock; rate: number; left: number; busy: boolean; handlers: ReturnType<typeof useFlags>["handlers"];
+const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, handlers }: {
+  slice: SliceBlock; rate: number; left: number; width: number; busy: boolean; handlers: ReturnType<typeof useFlags>["handlers"];
 }) {
-  return <button type="button" className="block-flag" style={{ left }}
+  return <button type="button" className="block-flag" style={{ left, width }}
     aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
     aria-disabled={busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
     {...handlers(slice)} />;
@@ -121,30 +121,32 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
-  const amount = useBlockDrag<{ pointer: number; count: number }>(sound.stamp);
+  const surface = useRef<HTMLDivElement>(null);
+  const { w, h } = useBoxSize(surface);
   const hits = useMemo(() => suggestions?.hits.filter(hit => hit.frame > 0 && audibleStart(sound, hit.frame)) ?? [], [suggestions, sound]);
   const total = hits.length;
+  const amount = useBlockDrag<{ pointer: number; count: number }>(JSON.stringify([sourceIdentity(sound.stamp), w, total > 1]));
   const current = slices.length - 1;
   const matched = current && current <= total && hitStarts(hits, current).every((at, i) => slices[i].start === at);
-  const count = amount.draft?.count ?? (matched ? current : total);
-  const marks = amount.draft ? hitStarts(hits, count).slice(1) : hits.map(hit => hit.frame);
+  const sent = cuts.released?.gesture;
+  const previewCount = amount.draft?.count ?? (sent?.type === "hits" ? sent.starts.length - 1 : undefined);
+  const count = Math.min(total, previewCount ?? (matched ? current : total));
+  const marks = previewCount !== undefined ? hitStarts(hits, count).slice(1) : hits.map(hit => hit.frame);
   const applyHits = (n: number) => cuts.act({ type: "hits", starts: hitStarts(hits, n) });
   const release = (pointer: number) => {
     const draft = amount.finish(pointer);
     if (draft && draft.count !== (matched ? current : total)) applyHits(draft.count);
   };
   const [knife, setKnife] = useState(false);
-  const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const colors = useRef<ReturnType<typeof blockColors> | null>(null);
-  const { w, h } = useBoxSize(surface);
   const scale = useDeviceScale() * (window.devicePixelRatio || 1);
   const [view, setView] = useState({ start: 0, end: frames });
   const [id, setId] = useState(sound.playback.mode === "one" ? sound.playback.id : slices[0].id);
   const selected = slices.find(s => s.id === id) ?? slices[0];
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
-  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.act);
+  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.act, cuts.released);
   const { picture } = flags;
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
@@ -213,13 +215,15 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const timeline = useMemo(() => (
     <div className="block-ruler" role="group" aria-label="Timing flags">
       {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} aria-hidden="true" style={{ left: t.x }}>{t.label}</span>)}
-      {picture.slices.slice(1).map(slice => {
+      {picture.slices.slice(1).map((slice, i) => {
         const x = (slice.trigger - view.start) / span;
         if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
-        return <TimingFlag key={slice.id} left={x * w} slice={slice} rate={rate} busy={cuts.busy} handlers={flags.handlers} />;
+        const next = picture.slices[i + 2]?.trigger ?? frames;
+        const width = Math.min(18, (next - slice.trigger) * w / span);
+        return <TimingFlag key={slice.id} left={x * w} width={width} slice={slice} rate={rate} busy={cuts.busy} handlers={flags.handlers} />;
       })}
     </div>
-  ), [ticks, w, picture.slices, view.start, span, flags.held, flags.handlers, rate, cuts.busy]);
+  ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);

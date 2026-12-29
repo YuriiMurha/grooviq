@@ -10,20 +10,24 @@ import { blockSound, sourceIdentity } from "./blockView";
 
 type Approval = { ticket: string; affectedNotes: number; action: SamplerAction };
 type Question = { target: SamplerTarget } & (Approval | NonNullable<BlockResult["assignment"]>);
+export type SliceIntent = { gesture: BlockGesture; selected?: string };
 
 export function useCuts(sound: BlockSound, channel: number, command: ReturnType<typeof useSamplerCommands>,
   onError: (message: string) => void, disabled: boolean) {
   const [pending, setPending] = useState<Question | null>(null);
+  const [released, retain] = useState<SliceIntent | null>(null);
+  const source = sourceIdentity(sound.stamp);
   const version = useRef(0);
   useLayoutEffect(() => {
-    const reset = () => { version.current++; setPending(null); };
+    const reset = () => { version.current++; setPending(null); retain(null); };
     const off = onProjectReplacing(reset);
     return () => { off(); reset(); };
-  }, []);
+  }, [source]);
 
   function ask(question: Question) {
     // Retire presses queued before this question. Another Plan replaces its ticket.
     version.current++;
+    retain(null);
     setPending(question);
   }
 
@@ -42,6 +46,8 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
 
   function act(gesture: BlockGesture, selected?: string) {
     if (disabled || pending) return;
+    const intent = { gesture, selected };
+    retain(intent);
     const refuse = (message: string) => { onError(message); return null; };
     return submit({ channel, stamp: sound.stamp }, view => {
       const latest = blockSound(view);
@@ -61,7 +67,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
       if (change?.type === "recut") return { kind: "recut", starts: change.starts };
       if (change?.type === "triggers") return { kind: "triggers", frames: change.frames };
       return null;
-    });
+    }).finally(() => retain(last => last === intent ? null : last));
   }
 
   let question = null;
@@ -84,5 +90,5 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
           onSelect: () => void submit(target, action, { ticket, decision: "confirm" }) },
       ]} onDismiss={cancel} />, document.body);
   }
-  return { busy: !!pending || disabled, question, act };
+  return { busy: !!pending || disabled, question, act, released };
 }

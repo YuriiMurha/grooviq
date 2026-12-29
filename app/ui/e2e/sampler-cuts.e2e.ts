@@ -148,6 +148,10 @@ test.describe("a full map", () => {
   test.use({ seed });
   test("a 65th slice and an oversized grid are refused intact before Plan", async ({ app, mock }) => {
     const dialog = await blocks(app);
+    const flags = await dialog.getByRole("group", { name: "Timing flags" }).getByRole("button")
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()));
+    expect(flags).toHaveLength(63);
+    expect(flags.every((box, i) => box.width <= 18 && (!i || box.x >= flags[i - 1].right))).toBe(true);
     const before = await starts(mock);
     const messages = app.getByRole("status", { name: "Messages" });
     await dialog.getByRole("radio", { name: "Cut", exact: true }).click();
@@ -182,7 +186,12 @@ test("hit amount previews locally, Escape cancels and release submits the strong
   await expect(slider).toHaveValue("7");
   expect(await edits(mock)).toEqual([]);
   await drag();
+  await mock.eval("m => m.holdCommand('sampler_command')");
   await app.mouse.up();
+  await nextFrame(app);
+  expect(await slider.inputValue()).toBe("1");
+  expect(await starts(mock)).toEqual([]);
+  await mock.eval("m => m.releaseCommand('sampler_command')");
   await expect.poll(() => edits(mock)).toEqual([{ kind: "recut", starts: [0, 1800] }]);
   await expect.poll(() => starts(mock)).toEqual([0, 1800]);
   await expect(slider).toHaveValue("1");
@@ -249,7 +258,12 @@ test.describe("timing flag", () => {
     await expect.poll(width).toBeCloseTo(original * 10286 / 12000, 0);
     expect((await second(app).boundingBox())!.x - x).toBeCloseTo(original * (10286 / 12000 - 1), 0);
     expect(await edits(mock)).toEqual([]);
+    await mock.eval("m => m.holdCommand('sampler_command')");
     await app.mouse.up();
+    await nextFrame(app);
+    expect(await width()).toBeCloseTo(original * 10286 / 12000, 0);
+    expect(await trigger(mock)).toBe(12000);
+    await mock.eval("m => m.releaseCommand('sampler_command')");
     await expect.poll(() => trigger(mock)).toBe(10286);
     expect(await edits(mock)).toEqual([{ kind: "triggers", frames: [0, 10286] }]);
     expect(await starts(mock)).toEqual([0, 12000]);
@@ -261,6 +275,21 @@ test.describe("timing flag", () => {
     await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
     await expect.poll(width).toBeCloseTo(original, 0);
     expect(await trigger(mock)).toBe(12000);
+  });
+
+  test("a cut arriving during a flag drag preserves the flag id and new neighbours", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const mark = dialog.getByRole("button", { name: /Cut at 0.125 s/ });
+    await expect(mark).toBeVisible();
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await mark.click();
+    await drag(app);
+    const target = (await second(app).boundingBox())!.x;
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect(dialog.getByRole("button", { name: /Join slice 3 / })).toBeVisible();
+    expect((await second(app).boundingBox())!.x).toBeCloseTo(target, 0);
+    await app.mouse.up();
+    await expect.poll(async () => (await edits(mock))[1]).toEqual({ kind: "triggers", frames: [0, 6000, 10286] });
   });
 
   test("Alt releases at the unsnapped frame and arrow keys use a sixteenth or one ms", async ({ app, mock }) => {
@@ -427,5 +456,27 @@ for (const moved of ["moved", "right"]) test.describe("a flag moved " + (moved =
       await expect(added).toBeVisible();
       expect(first.x - wave.x).toBeCloseTo(15429 / 30, 0);
     }
+  });
+});
+
+test.describe("a held arrow", () => {
+  const seed = loop();
+  seed.project.bpm = 240;
+  seed.project.channels[0].recipe = editor.cut.recipe;
+  test.use({ seed });
+
+  test("a held arrow previews two sixteenths, sends one edit and needs one Undo", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const flag = dialog.getByRole("button", { name: /Join slice 2 / });
+    await flag.focus();
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("ArrowRight");
+    await expect(flag).toHaveAccessibleName(/0.375 s/);
+    expect(await edits(mock)).toEqual([]);
+    await app.keyboard.up("ArrowRight");
+    await expect.poll(() => edits(mock)).toEqual([{ kind: "triggers", frames: [0, 18000] }]);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect(flag).toHaveAccessibleName(/0.250 s/);
+    expect(await mock.view()).toMatchObject({ projectCanUndo: false, projectCanRedo: true });
   });
 });
