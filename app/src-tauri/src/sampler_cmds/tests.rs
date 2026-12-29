@@ -1331,6 +1331,20 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
     let dashed = json!({"kind":"recut","starts":[0,12000,13800]});
     let left = json!({"kind":"triggers","frames":[0,5143]});
     let audible = json!({"kind":"recut","starts":[0,1800,6000,7800,12000,13800]});
+    let settings = |slice: &str, key: &str, value: serde_json::Value| {
+        let mut v =
+            json!({"slice":slice,"gain":1.0,"cents":0,"muted":false,"reverse":false,"fadeOut":0});
+        v[key] = value;
+        v
+    };
+    let single = |key, value| json!({"kind":"settings","values":[settings("0",key,value)]});
+    let pitch = single("cents", json!(300));
+    let gain = single("gain", json!(0.5));
+    let fade = single("fadeOut", json!(480));
+    let reverse = single("reverse", json!(true));
+    let muted = single("muted", json!(true));
+    let all = json!({"kind":"settings","values":[settings("0","cents",json!(100)),settings("1","cents",json!(100))]});
+    let tighten = json!({"kind":"triggers","frames":[0,5143,10286]});
     for path in [
         vec![("hit", &hit)],
         vec![
@@ -1362,6 +1376,13 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
         vec![("cut", &cut), ("moved", &timing), ("scissors", &scissors)],
         vec![("cut", &cut), ("moved", &timing), ("left", &left)],
         vec![("cut", &cut), ("right", &right), ("audible", &audible)],
+        vec![("cut", &cut), ("pitch", &pitch)],
+        vec![("cut", &cut), ("gain", &gain)],
+        vec![("cut", &cut), ("fade", &fade)],
+        vec![("cut", &cut), ("reverse", &reverse)],
+        vec![("cut", &cut), ("muted", &muted)],
+        vec![("cut", &cut), ("allPitch", &all)],
+        vec![("cut", &cut), ("split", &split), ("tighten", &tighten)],
     ] {
         let r = Rig::new();
         let mut session = lock(&r.api.session);
