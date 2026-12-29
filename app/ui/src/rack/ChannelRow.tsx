@@ -1,11 +1,13 @@
 import { Icon } from "../kit/icons";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { soundName } from "../browser/browser";
 import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
 import { channelPreviewOff, channelPreviewOn, errorText, type ChannelView } from "../api/project";
 import { Press } from "../keyboard/press";
 import { openDevice } from "../devices/windows";
 import { isTypingTarget } from "../project/shortcuts";
 import { Knob } from "./Knob";
+import { channelNameParts } from "./channelName";
 import { useSubmittedValue } from "./useSubmittedValue";
 import { RackMenu } from "./RackMenu";
 import { formatPan, formatVolume } from "./mixFormat";
@@ -21,6 +23,7 @@ interface Props {
   height: number;
   after: number;
   channel: ChannelView;
+  emptySynth: boolean;
   /** Sends the channel's whole mix with these changes. */
   onMix: (change: Partial<Mix>) => Promise<unknown>;
   onError: (message: string) => void;
@@ -40,7 +43,7 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, onMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
+export function ChannelRow({ height, after, channel, emptySynth, onMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
@@ -50,9 +53,22 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
+  const [start, end] = useMemo(() => channelNameParts(name), [name]);
   const [mute, submitMute] = useSubmittedValue(channel.mute, mute => onMix({ mute }));
   const [solo, submitSolo] = useSubmittedValue(channel.solo, solo => onMix({ solo }));
   const route = channel.mixerNumber === undefined ? "Master" : `Mixer track ${channel.mixerNumber}`;
+  const detail = channel.missing ? "Missing" : synth ? (channel.preset ?? "Modified") : (channel.sampleName ?? "No sample");
+  const draw = emptySynth && !after;
+  const showDetail = channel.missing || (!draw && detail !== name && (synth || soundName(detail) !== name));
+  const notesLabel = `${draw ? "Draw notes" : "Notes"} for ${name}`;
+  const notesHint = after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`;
+  const soundHint = synth
+    ? `Opens the synth editor for ${name} with its presets and envelopes.`
+    : `Opens the sampler editor for ${name} with its region, loop, pitch, envelopes and filter.`;
+  const showSound = (opener: HTMLElement | null) => {
+    onSelect();
+    openDevice(id, opener);
+  };
 
   // A preview plays only while the person holds the name down: the sample, or the synth's C4.
   const preview = (on: boolean) => {
@@ -188,9 +204,14 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       } as CSSProperties}
       onPointerDownCapture={(e) => {
         // These buttons select on activation. Moving Notes on press would move the target before release.
-        if (e.button === 0 && !(e.target as Element).closest(".notes-button, .mixer-route")) onSelect();
+        if (e.button === 0 && !(e.target as Element).closest(".instrument-button, .mixer-route")) onSelect();
       }}
-      onFocus={(event) => { if (!event.target.closest(".notes-button, .mixer-route")) onSelect(); }}
+      onMouseDownCapture={(e) => {
+        // Chromium can focus the name and move Notes under the pointer before
+        // contextmenu. Let the menu select the row once it has its target.
+        if (e.button === 2) e.preventDefault();
+      }}
+      onFocus={(event) => { if (!event.target.closest(".instrument-button, .mixer-route")) onSelect(); }}
       onKeyDown={onRowKeyDown}
       onContextMenu={onContextMenu}
     >
@@ -202,54 +223,56 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         data-hint={`Mutes ${name}. The light is on while it plays.`}
         onClick={() => submitMute(!mute)}
       />
-      <button
-        type="button"
-        className="channel-name"
-        onDoubleClick={onExpand}
-        aria-current={selected ? "true" : undefined}
-        aria-keyshortcuts="Shift+F10 ContextMenu"
-        data-hint={`Press and hold to hear ${name}. Release to stop. The typing keyboard plays the selected channel; Delete removes it.`}
-        onPointerDown={onPointerDown}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-        onLostPointerCapture={onPointerEnd}
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onBlur={(e) => {
-          // Focus loss releases Enter, but WebKit may blur after pointerdown while
-          // the captured pointer still holds this same press.
-          keyboard.current = false;
-          if (pointer.current !== null && e.currentTarget.hasPointerCapture(pointer.current)) return;
-          pointer.current = null;
-          preview(false);
-        }}
-      >
-        <span className="channel-title">{name}</span>
-        <span className={channel.missing ? "channel-sample channel-missing" : "channel-sample"}>{channel.missing ? "Missing" : synth ? (channel.preset ?? "Modified") : (channel.sampleName ?? "No sample")}</span>
-      </button>
-      {onNotes && (
-        <button type="button" className="instrument-button notes-button"
-          aria-label={`Notes for ${name}`} title={`Notes for ${name} (F7)`} aria-expanded={after > 0}
-          data-hint={after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`}
-          onClick={onNotes}>
-          <Icon name="piano" />
+      <div className="channel-plate">
+        <button
+          type="button"
+          className="channel-name"
+          title={showDetail ? `${name} · ${detail}` : name}
+          aria-label={`${name} ${detail}`}
+          onDoubleClick={onExpand}
+          aria-current={selected ? "true" : undefined}
+          aria-keyshortcuts="Shift+F10 ContextMenu"
+          data-hint={channel.missing
+            ? `${name} · Missing sample. Open the sampler to relink it.`
+            : `${name} · Hold to preview. Release to stop. Shift+F10 opens the channel menu. Delete removes the channel.`}
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+          onLostPointerCapture={onPointerEnd}
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          onBlur={(e) => {
+            // Focus loss releases Enter, but WebKit may blur after pointerdown while
+            // the captured pointer still holds this same press.
+            keyboard.current = false;
+            if (pointer.current !== null && e.currentTarget.hasPointerCapture(pointer.current)) return;
+            pointer.current = null;
+            preview(false);
+          }}
+        >
+          <span className="channel-title" dir="auto">
+            {start && <span>{start}</span>}{end && <span className="channel-ending"><bdi>{end}</bdi></span>}
+          </span>
+          {channel.missing
+            ? <span className="channel-sample channel-missing"><Icon name="triangle-alert" /><span>{detail}</span></span>
+            : showDetail && <span className="channel-sample">{detail}</span>}
         </button>
-      )}
-      <button
-        type="button"
-        className="instrument-button"
-        aria-label={`Edit the ${name} ${synth ? "synth" : "sampler"}`}
-        data-hint={
-          synth
-            ? `Opens the synth editor for ${name}: its sound, presets and envelopes.`
-            : `Opens the sampler editor for ${name}: its sample's region and loop, pitch, envelopes and filter.`
-        }
-        onClick={(e) => openDevice(id, e.currentTarget)}
-      >
-        <svg viewBox="0 0 16 12" aria-hidden="true">
-          <path d={synth ? "M1 6C3 0.5 5 0.5 7 6S11 11.5 13 6L15 3" : "M2 4.5V7.5M5 2V10M8 3.5V8.5M11 1V11M14 4.5V7.5"} />
-        </svg>
-      </button>
+        {onNotes && (
+          <button type="button" className="instrument-button notes-button"
+            aria-label={notesLabel} title={`${notesLabel} (F7)`} aria-expanded={after > 0}
+            data-hint={notesHint} onClick={onNotes}>
+            <Icon name="piano" />
+            {draw && <span>Draw notes</span>}
+          </button>
+        )}
+        <button type="button" className="instrument-button" aria-haspopup="dialog"
+          aria-label={`Edit the ${name} ${synth ? "synth" : "sampler"}`} title={`Open sound for ${name}`}
+          data-hint={soundHint} onClick={(e) => showSound(e.currentTarget)}>
+          <svg viewBox="0 0 16 12" aria-hidden="true">
+            <path d={synth ? "M1 6C3 0.5 5 0.5 7 6S11 11.5 13 6L15 3" : "M2 4.5V7.5M5 2V10M8 3.5V8.5M11 1V11M14 4.5V7.5"} />
+          </svg>
+        </button>
+      </div>
       <Knob
         label={`${name} volume`}
         value={channel.volume}
@@ -305,9 +328,11 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
             Duplicate channel
           </button>
           {onNotes && (
-            <button type="button" role="menuitem" className="menu-item" tabIndex={-1}
+            <button type="button" role="menuitem" className="menu-item" tabIndex={-1} data-hint={notesHint}
               onClick={() => { closeMenu(); onNotes(); }}>{after ? "Close notes" : "Open notes"}</button>
           )}
+          <button type="button" role="menuitem" className="menu-item" tabIndex={-1} aria-haspopup="dialog"
+            data-hint={soundHint} onClick={() => { closeMenu(); showSound(menuTrigger.current); }}>Open sound</button>
           <button
             type="button"
             role="menuitem"

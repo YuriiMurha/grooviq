@@ -773,39 +773,67 @@ input[type="checkbox"] {
   background: var(--line);
 }
 
-.channel-name {
+.channel-plate {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 190px;
+  gap: 2px;
+  width: 218px;
   height: var(--cell);
-  padding: 0 10px 0 12px;
+  padding-right: 2px;
   background: var(--panel);
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-m);
   box-shadow: inset 3px 0 0 var(--ink);
+}
+
+.channel-name {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0 3px 0 11px;
+  background: none;
+  border: 0;
+  border-radius: inherit;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
   white-space: nowrap;
 }
 
-.channel-row.selected .channel-name {
+.channel-row.selected .channel-plate {
   border-color: var(--muted);
   background: var(--raised);
 }
 
-.channel-name:active {
+.channel-plate:has(.channel-name:active) {
   background: var(--raised);
 }
 
 .channel-title {
+  display: flex;
+  min-width: 0;
   font-weight: 700;
+}
+
+.channel-title > span {
+  min-width: 0;
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Keep the take or key. In the narrowest rows ellipsize the end from the left. */
+.channel-ending {
+  flex: none;
+  max-width: 100%;
+  direction: rtl;
+}
+
 .channel-sample {
+  flex-shrink: 100;
   color: var(--faint);
   font-size: 11px;
   overflow: hidden;
@@ -817,10 +845,13 @@ input[type="checkbox"] {
 }
 
 .channel-missing {
+  flex: none;
   color: var(--error);
   font-size: 11px;
   font-weight: 700;
 }
+
+.channel-missing svg { display: none; }
 
 .knob {
   position: relative;

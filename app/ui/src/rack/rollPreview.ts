@@ -1,5 +1,12 @@
 import type { WireNote } from "../api/notes";
+import type { ChannelView, PatternView } from "../api/project";
 import { FLAG_BAR, FLAG_FOCUS, STRIDE, type GridLayout } from "./gridModel";
+
+// Plain steps are notes too. The view and its cells arrive together, before
+// the asynchronous note preview, so switching patterns cannot flash an empty row.
+export function emptySynth(channel: Pick<ChannelView, "kind" | "id" | "roll">, cells: PatternView["cells"]) {
+  return channel.kind === "synth" && !channel.roll && !cells[channel.id]?.some(value => value !== null);
+}
 
 // A roll channel's row in the step grid: one well across the row and a thin bar per note, in the
 // same records the grid's renderers draw (so it is drawn in the same pass as the steps).

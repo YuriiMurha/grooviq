@@ -2,7 +2,17 @@ import { rackLayout } from "./rackLayout";
 import { describe, expect, it } from "vitest";
 import type { WireNote } from "../api/notes";
 import { FLAG_BAR, FLAG_FOCUS, STRIDE, type GridLayout } from "./gridModel";
-import { BAR_HEIGHT, rollInstances } from "./rollPreview";
+import { BAR_HEIGHT, emptySynth, rollInstances } from "./rollPreview";
+
+it("only offers an empty synth when its own pattern has neither steps nor roll notes", () => {
+  const synth = { kind: "synth", id: 2, roll: false } as const;
+  const silent = { 1: [0.8], 2: [null, null] };
+  expect(emptySynth(synth, silent)).toBe(true);
+  expect(emptySynth(synth, {})).toBe(true);
+  expect(emptySynth(synth, { 2: [null, 0] })).toBe(false);
+  expect(emptySynth({ ...synth, roll: true }, silent)).toBe(false);
+  expect(emptySynth({ ...synth, kind: "sampler" }, silent)).toBe(false);
+});
 
 const layout: GridLayout = { ...rackLayout({ rowCount: 3, steps: 16, availableWidth: 539, rowSize: "full", compact: false, openRow: null, openHeight: 0 }), dpr: 1 };
 const note = (tick: number, length: number, key: number, channel = 2, id = 1): WireNote => ({
