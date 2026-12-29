@@ -191,6 +191,24 @@ fn rate_switch_restarts_the_same_token_and_carries_queued_edits() {
 }
 
 #[test]
+fn gain_changed_during_a_staged_edit_survives_the_repeat_boundary() {
+    let r = Rig::new(state(level(0.25)));
+    r.play(Edited, true);
+    assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
+    r.edit(revision(-0.25));
+    r.c.lock()
+        .unwrap()
+        .set_channel_params(ID, &[(12, -24.)])
+        .unwrap();
+    let before = r.left(1024 - BLOCK);
+    assert!((0.0..0.1).contains(before.last().unwrap()));
+    // The sign identifies the replacement bank. The gain must still
+    // be attenuated once the old bank and parameter ramps are gone.
+    let after = r.left(960);
+    assert!(after[896..].iter().all(|v| (-0.03..-0.01).contains(v)));
+}
+
+#[test]
 fn latest_edit_waits_for_the_boundary_and_the_old_bank_is_reclaimed() {
     let r = Rig::new(state(level(0.125)));
     let first = revision(0.25);
@@ -409,7 +427,7 @@ fn slices_match_written_notes_including_slot_releases_one_shot_and_loop() {
 #[test]
 fn explicit_stop_removal_replacement_and_load_finish_queued_or_running_tokens() {
     for active in [true, false] {
-        for action in 0..5 {
+        for action in 0..6 {
             let r = Rig::new(state(level(0.25)));
             let id = r.play(Edited, true);
             if active {
@@ -428,6 +446,16 @@ fn explicit_stop_removal_replacement_and_load_finish_queued_or_running_tokens() 
                         None,
                         &[],
                     )
+                    .unwrap(),
+                4 => c
+                    .set_timeline(TimelineUpdate {
+                        remove_channel: Some(ID),
+                        pattern: Box::default(),
+                        song: Box::default(),
+                        bpm: 120.,
+                        mode: PlaybackMode::Pattern,
+                        region: None,
+                    })
                     .unwrap(),
                 _ => c.load_state(state(level(-0.125))).unwrap(),
             }
