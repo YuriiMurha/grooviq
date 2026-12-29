@@ -345,9 +345,7 @@ fn a_clip_worker_panic_releases_its_permit_and_the_next_clip_succeeds() {
     f.empty();
 }
 
-#[test]
-fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
-    let f = Fixture::new();
+fn three_folders(f: &Fixture) -> Vec<Source> {
     let mut sources = vec![f.source];
     for name in ["second", "third"] {
         let dir = f.root.with_file_name(name);
@@ -376,6 +374,87 @@ fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
             id: result.hits[0].id,
         });
     }
+    sources
+}
+
+#[test]
+fn a_full_folder_reports_only_its_own_workers() {
+    let f = Fixture::new();
+    let sources = three_folders(&f);
+    let mut held = vec![];
+    for _ in 0..2 {
+        held.push(hold_cancelled_clip(&f, sources[0], Stage::Reading));
+        held.push(hold_cancelled_clip(&f, sources[1], Stage::Decoded));
+    }
+    assert!(matches!(
+        f.service.begin(&f.library, 5, sources[0], HIT),
+        Err(Refusal::DriveUnresponsive)
+    ));
+    assert!(matches!(
+        f.service.begin(&f.library, 5, sources[1], HIT),
+        Err(Refusal::Library(Error::Busy))
+    ));
+    drop(held);
+    f.empty();
+}
+
+#[test]
+fn a_free_folder_waiting_on_four_decodes_reports_busy() {
+    let f = Fixture::new();
+    let sources = three_folders(&f);
+    let mut held = vec![];
+    for &source in &sources[..2] {
+        for _ in 0..2 {
+            held.push(hold_cancelled_clip(&f, source, Stage::Decoded));
+        }
+    }
+    assert!(matches!(
+        f.service.begin(&f.library, 5, sources[2], CLIP),
+        Err(Refusal::Library(Error::Busy))
+    ));
+    drop(held);
+    f.empty();
+}
+
+#[test]
+fn forgetting_a_folder_cancels_only_its_pending_or_ready_placement() {
+    let f = Fixture::new();
+    let sources = three_folders(&f);
+    let pending = f.begin(CLIP);
+    f.service.forget_folder(sources[1].root);
+    assert!(!pending.cancelled.load(Ordering::Acquire));
+    f.service.forget_folder(f.source.root);
+    assert_eq!(block_on(pending.prepare()), Err(Refusal::Cancelled));
+
+    let ready = block_on(f.begin(HIT).prepare()).unwrap();
+    f.service.forget_folder(sources[2].root);
+    assert_eq!(f.publish(ready), Ok(HIT));
+    let ready = block_on(f.begin(CLIP).prepare()).unwrap();
+    f.service.forget_folder(f.source.root);
+    assert_eq!(f.publish(ready), Err(Refusal::InvalidTicket));
+    f.empty();
+    drop(f.begin(HIT));
+}
+
+#[test]
+fn oversized_original_is_refused_before_reading_or_reserving_bytes() {
+    let f = Fixture::new();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&f.path)
+        .unwrap()
+        .set_len(ORIGINAL_BYTES as u64 + 1)
+        .unwrap();
+    let service = Preparations::new(MediaBudget::with_limit(1));
+    let job = service.begin(&f.library, 5, f.source, HIT).unwrap();
+    assert_eq!(block_on(job.prepare()), Err(Refusal::TooLarge));
+    assert_eq!(service.budget.high_water(), 0);
+}
+
+#[test]
+fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
+    let f = Fixture::new();
+    let sources = three_folders(&f);
     let mut gates = vec![];
     for &source in &sources[..2] {
         for _ in 0..2 {

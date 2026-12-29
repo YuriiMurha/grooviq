@@ -181,6 +181,13 @@ impl Preparations {
         drop(retired);
     }
 
+    pub fn forget_folder(&self, root: u32) {
+        let retired = lock(&self.state)
+            .active
+            .take_if(|entry| entry.source.root == root);
+        drop(retired);
+    }
+
     pub fn clear(&self) {
         let retired = lock(&self.state).active.take();
         drop(retired);
@@ -269,6 +276,12 @@ impl Job<'_> {
                 OpenError::Io(e) if e.kind() == io::ErrorKind::NotFound => Error::Gone,
                 OpenError::Io(_) => Error::Unreadable,
             })?;
+            // Check the verified handle before allocating. The read limit still
+            // applies if the file grows after this check.
+            if opened.file.metadata().map_err(|_| Error::Unreadable)?.len() > ORIGINAL_BYTES as u64
+            {
+                return Err(Refusal::TooLarge);
+            }
             after_open(&opened);
             let name = display(&opened.name.to_string_lossy());
             let file = read_original(opened.file, name, &budget, check)?;
