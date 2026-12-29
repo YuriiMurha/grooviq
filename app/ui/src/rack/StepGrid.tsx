@@ -1,3 +1,5 @@
+import { createDropLayout, registerStepDrop } from "../browser/soundDropTargets";
+import { modalIsOpen } from "../project/shortcuts";
 import { useKeyAdjustment } from "../project/keyAdjustment";
 import { registerGestureCancellation } from "../project/pending";
 import { historyDragActive } from "../project/noteHistory";
@@ -362,12 +364,23 @@ export function StepGrid({
 
   const send = useCallback((edit: Edit, origin?: PatternStamp) => apply(edit, undefined, origin), [apply]);
 
-  const cellFrom = (e: { clientX: number; clientY: number }): Cell | null => {
+  const cellFrom = (e: { clientX: number; clientY: number }, rect = canvas.current?.getBoundingClientRect()) =>
+    rect ? cellAt(layout, e.clientX - rect.left - EDGE, e.clientY - rect.top - EDGE) : null;
+
+  const [dropLayout] = useState(createDropLayout);
+  useLayoutEffect(() => registerStepDrop(({ x, y }) => {
     const el = canvas.current;
-    if (!el) return null;
+    if (!el || !projectView || isProjectReplacing() || modalIsOpen() ||
+        !Number.isFinite(x) || !Number.isFinite(y) || document.elementFromPoint(x, y) !== el) return null;
     const rect = el.getBoundingClientRect();
-    return cellAt(layout, e.clientX - rect.left - EDGE, e.clientY - rect.top - EDGE);
-  };
+    const version = dropLayout(el, rect.left, rect.top, rect.width, rect.height, layout.width, layout.height,
+      rows, steps, layout.gap, layout.rows[0]?.height, layout.rows.at(-1)?.height,
+      layout.open?.row, layout.open?.top, layout.open?.height);
+    const cell = cellFrom({ clientX: x, clientY: y }, rect);
+    if (!cell || channels[cell.row]?.roll) return { layout: version, destination: { kind: "append" } };
+    return { layout: version, destination: { kind: "hit", step: cell.step,
+      pattern: { generation: projectView.generation, patternId: pattern.id, revision: projectView.notesRevision } } };
+  }));
 
   const setHint = (text: string) => canvas.current?.setAttribute("data-hint", text);
 
