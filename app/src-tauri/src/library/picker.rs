@@ -5,8 +5,12 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 impl Library {
-    pub fn choose(&self, app: &AppHandle) -> Result<(), Error> {
+    pub fn choose<R: tauri::Runtime>(&self, app: &AppHandle<R>) -> Result<(), Error> {
         self.writable()?;
+        #[cfg(test)]
+        if let Some(picker) = tauri::Manager::try_state::<TestPicker>(app) {
+            return self.picked((picker.0)());
+        }
         let selection = app
             .dialog()
             .file()
@@ -23,3 +27,6 @@ impl Library {
         self.picked(paths)
     }
 }
+
+#[cfg(test)]
+pub(super) struct TestPicker(pub Box<dyn Fn() -> Option<Vec<std::path::PathBuf>> + Send + Sync>);

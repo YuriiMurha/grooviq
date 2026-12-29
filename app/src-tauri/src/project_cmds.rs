@@ -242,6 +242,7 @@ fn replaced<T>(
         let mut session = session(audio);
         let before = session.notes_revision();
         let result = replace(&mut session)?;
+        audio.output.stop_preview();
         (result, before, session.notes_revision())
     };
     notes_changed(app, before, after);
@@ -351,6 +352,7 @@ pub async fn transport_play(audio: State<'_, Audio>) -> Result<(), String> {
 /// Stops and rewinds.
 #[tauri::command]
 pub async fn transport_stop(audio: State<'_, Audio>) -> Result<(), String> {
+    audio.output.stop_preview();
     transport(&audio, Command::Stop)
 }
 

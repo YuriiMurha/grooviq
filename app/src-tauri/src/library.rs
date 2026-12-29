@@ -30,7 +30,18 @@ pub enum Error {
     DamagedSettings,
     OtherInstance,
     CacheCleanup,
+    #[serde(rename = "stale")]
     StalePage,
+    InvalidId,
+    Missing,
+    Gone,
+    Online,
+    Unreadable,
+    Busy,
+    Timeout,
+    NoDevice,
+    Superseded,
+    WorkerFailed,
     InvalidQuery,
 }
 
@@ -315,9 +326,10 @@ impl Library {
         self.0.capacity.notify_all();
         self.0.pump();
         let _writer = lock(&old.writer);
-        old.index
-            .forget(&storage.cache)
-            .map_err(|_| Error::CacheCleanup)
+        if old.index.forget(&storage.cache).is_err() {
+            lock(&self.0.state).notice = Some(Error::CacheCleanup);
+        }
+        Ok(())
     }
 
     pub fn refresh(&self, id: u32) -> Result<(), Error> {
@@ -342,15 +354,24 @@ impl Library {
         Ok(cancelled)
     }
 
+    #[cfg(test)]
     pub fn folders(&self) -> Vec<Folder> {
+        self.overview().0
+    }
+
+    pub fn overview(&self) -> (Vec<Folder>, bool, Option<Error>) {
         let state = lock(&self.0.state);
         let now = Instant::now();
-        state
+        let folders = state
             .folders
             .entries()
             .map(|(id, root)| {
                 let list = &state.lists[&id];
                 let status = match state.workers.activity(root, now) {
+                    // The index is already usable, but its cache save may still
+                    // fail. Keep the panel polling until the worker retires.
+                    Activity::Working if list.status == Status::Ready => Status::Scanning,
+                    Activity::NotAnswering if list.status == Status::Ready => Status::NotAnswering,
                     Activity::Waiting if list.token.is_some() => Status::Queued,
                     Activity::NotAnswering if list.token.is_some() => Status::NotAnswering,
                     _ => list.status,
@@ -364,16 +385,27 @@ impl Library {
                     scanning: list.scanning,
                 }
             })
-            .collect()
+            .collect();
+        (folders, state.restoring, state.notice)
     }
 
     pub fn snapshot(&self, id: u32, revision: u64) -> Result<Arc<Index>, Error> {
+        self.with_snapshot(id, revision, Arc::clone)
+    }
+
+    // Only a short commit under the grant lock. Never read or decode here.
+    pub fn with_snapshot<T>(
+        &self,
+        id: u32,
+        revision: u64,
+        apply: impl FnOnce(&Arc<Index>) -> T,
+    ) -> Result<T, Error> {
         let state = lock(&self.0.state);
         let list = state.lists.get(&id).ok_or(Error::UnknownFolder)?;
         if list.revision != revision {
             return Err(Error::StalePage);
         }
-        Ok(Arc::clone(&list.index))
+        Ok(apply(&list.index))
     }
 
     /// Search without holding the manager lock. Cursors never cross snapshots.

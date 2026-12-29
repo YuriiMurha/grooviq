@@ -687,10 +687,27 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     let f = Fixture::new();
     drop(f.populated());
+    use crate::library_media::{Media, tests::FakeOutput};
+    let output = Arc::new(FakeOutput::default());
+    let budget = grooviq_engine::media_budget::MediaBudget::default();
+    let media = Media::new(budget.clone(), output.clone());
+    let chosen = f.root.clone();
+    let (arrive, entered) = mpsc::sync_channel(1);
+    let (resume, wait) = mpsc::channel();
+    let gate = Mutex::new(wait);
     let app = mock_builder()
-        .manage(LibraryState::new(Some(f.storage.clone())))
+        .manage(picker::TestPicker(Box::new(move || {
+            arrive.try_send(()).unwrap();
+            lock(&gate).recv_timeout(Duration::from_secs(8)).unwrap();
+            Some(vec![chosen.clone()])
+        })))
+        .manage(LibraryState::new(Some(f.storage.clone()), media))
         .invoke_handler(tauri::generate_handler![
             library_cmds::library_folders,
+            library_cmds::library_choose,
+            library_cmds::library_describe,
+            library_cmds::library_preview,
+            library_cmds::library_stop,
             library_cmds::library_search,
             library_cmds::library_contains,
             library_cmds::library_refresh,
@@ -771,13 +788,69 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         invoke("library_cancel", json!({"root":root})),
         Ok(json!(false))
     );
+    let preview = |ticket: &str| {
+        let mut args = sound.clone();
+        args["ticket"] = json!(ticket);
+        invoke("library_preview", args)
+    };
+    let describe = || invoke("library_describe", sound.clone());
+    assert_eq!(describe().unwrap()["kind"], "unreadable");
+    let away = f.root.with_file_name("away");
+    fs::rename(&f.root, &away).unwrap();
+    assert_eq!(describe(), Err(json!("missing")));
+    assert_eq!(preview("1"), Err(json!("missing")));
+    fs::rename(&away, &f.root).unwrap();
+    fs::write(f.root.join("kick.wav"), generated_wav()).unwrap();
+    let detail = describe().unwrap();
+    assert_eq!(detail["kind"], "audio");
+    assert_eq!(detail["peaks"].as_array().unwrap().len(), 128);
+    assert_eq!(detail["peaks"][0], 0.5);
+    assert!(detail["seconds"].as_f64().unwrap() > 0.0);
+    invoke("library_stop", json!({"ticket":"2"})).unwrap();
+    assert_eq!(preview("2"), Err(json!("superseded")));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| preview("3"));
+        until(|| output.played() == 1);
+        let second = scope.spawn(|| preview("4"));
+        until(|| output.played() == 2);
+        first.join().unwrap().unwrap();
+        invoke("library_stop", json!({"ticket":"3"})).unwrap();
+        assert!(output.active());
+        invoke("library_stop", json!({"ticket":"4"})).unwrap();
+        second.join().unwrap().unwrap();
+        assert!(!output.active());
+        let third = scope.spawn(|| preview("5"));
+        until(|| output.played() == 3);
+        output.complete();
+        third.join().unwrap().unwrap();
+    });
+    use std::sync::atomic::Ordering::SeqCst;
+    output.offline.store(true, SeqCst);
+    assert_eq!(preview("6"), Err(json!("noDevice")));
+    output.offline.store(false, SeqCst);
+    output.blocked.store(true, SeqCst);
+    let offered = output.offers.load(SeqCst);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| preview("7"));
+        until(|| output.offers.load(SeqCst) > offered);
+        invoke("library_stop", json!({"ticket":"7"})).unwrap();
+        pending.join().unwrap().unwrap();
+    });
+    output.blocked.store(false, SeqCst);
+    assert_eq!(output.played(), 3);
+    assert!(budget.high_water() > 0);
+    assert_eq!(budget.used(), 0);
     fs::remove_file(f.root.join("kick.wav")).unwrap();
+    assert_eq!(describe(), Err(json!("gone")));
+    assert_eq!(preview("8"), Err(json!("gone")));
     invoke("library_refresh", json!({"root":root})).unwrap();
     until(|| snapshot()["folders"][0]["revision"] != revision);
     assert_eq!(
         invoke("library_contains", sound.clone()),
         Err(json!("stale"))
     );
+    assert_eq!(describe(), Err(json!("stale")));
+    assert_eq!(preview("9"), Err(json!("stale")));
     let mut refreshed = sound.clone();
     refreshed["revision"] = snapshot()["folders"][0]["revision"].clone();
     assert_eq!(invoke("library_contains", refreshed), Ok(json!(false)));
@@ -787,4 +860,82 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         Err(json!("unknownFolder"))
     );
     assert_eq!(snapshot()["folders"], json!([]));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| invoke("library_choose", json!({})));
+        entered.recv_timeout(Duration::from_secs(8)).unwrap();
+        invoke("library_choose", json!({})).unwrap();
+        assert_eq!(snapshot()["folders"], json!([]));
+        resume.send(()).unwrap();
+        first.join().unwrap().unwrap();
+    });
+    assert_eq!(snapshot()["folders"][0]["name"], "pack");
+    assert_ne!(snapshot()["folders"][0]["id"], *root);
+    until(|| snapshot()["folders"][0]["status"] == "ready");
+}
+
+fn generated_wav() -> Vec<u8> {
+    let n = 256_u32;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + 2 * n).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend([1, 0, 1, 0]);
+    bytes.extend(48000_u32.to_le_bytes());
+    bytes.extend(96000_u32.to_le_bytes());
+    bytes.extend([2, 0, 16, 0]);
+    bytes.extend(b"data");
+    bytes.extend((2 * n).to_le_bytes());
+    for _ in 0..n {
+        bytes.extend(16384_i16.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn cache_cleanup_failure_is_a_notice_after_removal() {
+    let f = Fixture::new();
+    let library = f.populated();
+    let cache = fs::read_dir(f.storage.join("indexes"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&cache).unwrap();
+    fs::create_dir(&cache).unwrap();
+    library.remove(1).unwrap();
+    assert!(library.folders().is_empty());
+    assert_eq!(library.notice(), Some(Error::CacheCleanup));
+    drop(library);
+    assert!(start(&f.storage).folders().is_empty());
+}
+
+#[test]
+fn a_failed_cache_save_keeps_the_live_revision_and_ends_polling() {
+    let f = Fixture::new();
+    let (hook, waiting, resume) = pause(Event::Saving);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    library.picked(Some(vec![f.root.clone()])).unwrap();
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    let pending = &library.folders()[0];
+    assert!(matches!(
+        pending.status,
+        Status::Scanning | Status::NotAnswering
+    ));
+    let cache = f.storage.join("indexes");
+    fs::remove_dir(&cache).unwrap();
+    fs::write(&cache, b"blocked").unwrap();
+    resume.send(()).unwrap();
+    idle(&library);
+    let folder = &library.folders()[0];
+    assert_eq!(folder.revision, pending.revision);
+    assert_eq!(folder.status, Status::SaveFailed);
+    assert_eq!(
+        library
+            .search(folder.id, folder.revision, "kick", None, 0)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
 }

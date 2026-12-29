@@ -38,6 +38,7 @@ pub struct SoundId(pub [u8; 16]);
 /// separately without treating a placeholder as an empty audio file.
 #[derive(Debug)]
 pub enum OpenError {
+    MissingRoot,
     OnlineOnly,
     Io(io::Error),
 }
@@ -55,6 +56,7 @@ impl From<io::Error> for OpenError {
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MissingRoot => f.write_str("The sound folder is unavailable."),
             Self::OnlineOnly => f.write_str("This sound is only in the cloud. Download it first."),
             Self::Io(error) => error.fmt(f),
         }
@@ -297,7 +299,17 @@ impl Index {
     /// result back into a path and reopen it in a decoder.
     pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
         let relative = self.resolve(id)?;
-        let mut parent = platform::root(&self.root)?;
+        let parent = platform::root(&self.root).map_err(|_| OpenError::MissingRoot)?;
+        let result = Self::open_relative(parent, relative);
+        if matches!(&result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound)
+            && platform::root(&self.root).is_err()
+        {
+            return Err(OpenError::MissingRoot);
+        }
+        result
+    }
+
+    fn open_relative(mut parent: File, relative: &Path) -> Result<File, OpenError> {
         let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {
             let Component::Normal(name) = part else {

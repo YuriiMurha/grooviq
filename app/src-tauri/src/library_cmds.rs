@@ -1,22 +1,29 @@
 //! Native grants and files stay on the Rust side. No command accepts a path.
 
 use crate::library::{Error, Folder, Library, Status};
+use crate::library_media::{LibraryDetail, Media, Source};
 use grooviq_sound_index::{Category, Limit, SoundId};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, State};
 
 pub struct LibraryState {
     private: Option<PathBuf>,
+    media: Media,
     manager: OnceLock<Library>,
+    picker: Mutex<()>,
+    search: Mutex<Option<Arc<Search>>>,
 }
 
 impl LibraryState {
-    pub fn new(private: Option<PathBuf>) -> Arc<Self> {
+    pub fn new(private: Option<PathBuf>, media: Media) -> Arc<Self> {
         Arc::new(Self {
             private,
+            media,
             manager: OnceLock::new(),
+            picker: Mutex::new(()),
+            search: Mutex::new(None),
         })
     }
 
@@ -32,6 +39,8 @@ impl LibraryState {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct LibrarySnapshot {
     folders: Vec<LibraryFolder>,
+    restoring: bool,
+    ticket: String,
     notice: Option<Error>,
 }
 
@@ -76,81 +85,78 @@ impl From<Folder> for LibraryFolder {
     }
 }
 
-fn error_code(error: Error) -> String {
-    if error == Error::StalePage {
-        return "stale".into();
-    }
-    serde_json::to_value(error)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "workerFailed".into())
-}
-
 fn decimal(value: &str) -> Option<u64> {
     let n: u64 = value.parse().ok()?;
     (n.to_string() == value).then_some(n)
 }
 
-fn sound_id(value: &str) -> Result<SoundId, String> {
+fn sound_id(value: &str) -> Result<SoundId, Error> {
     if value.len() != 32
         || !value
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
-        return Err("invalidId".into());
+        return Err(Error::InvalidId);
     }
     u128::from_str_radix(value, 16)
         .map(|id| SoundId(id.to_be_bytes()))
-        .map_err(|_| "invalidId".into())
+        .map_err(|_| Error::InvalidId)
 }
 
 async fn worker<T: Send + 'static>(
     state: State<'_, Arc<LibraryState>>,
     task: impl FnOnce(&Library) -> Result<T, Error> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, Error> {
     let store = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || task(store.library()))
         .await
-        .map_err(|_| "workerFailed".to_owned())?
-        .map_err(error_code)
+        .map_err(|_| Error::WorkerFailed)?
 }
 
 #[tauri::command]
 pub async fn library_folders(
     state: State<'_, Arc<LibraryState>>,
-) -> Result<LibrarySnapshot, String> {
-    worker(state, |library| {
+) -> Result<LibrarySnapshot, Error> {
+    let ticket = state.media.latest().to_string();
+    worker(state, move |library| {
+        let (folders, restoring, notice) = library.overview();
         Ok(LibrarySnapshot {
-            folders: library.folders().into_iter().map(Into::into).collect(),
-            notice: library.notice(),
+            folders: folders.into_iter().map(Into::into).collect(),
+            restoring,
+            ticket,
+            notice,
         })
     })
     .await
 }
 
 #[tauri::command]
-pub async fn library_choose(
-    app: AppHandle,
+pub async fn library_choose<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, Arc<LibraryState>>,
-) -> Result<(), String> {
-    worker(state, move |library| library.choose(&app)).await
+) -> Result<(), Error> {
+    let store = Arc::clone(state.inner());
+    worker(state, move |library| {
+        let Ok(_dialog) = store.picker.try_lock() else {
+            return Ok(());
+        };
+        library.choose(&app)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn library_remove(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), String> {
+pub async fn library_remove(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), Error> {
     worker(state, move |library| library.remove(root)).await
 }
 
 #[tauri::command]
-pub async fn library_refresh(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), String> {
+pub async fn library_refresh(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), Error> {
     worker(state, move |library| library.refresh(root)).await
 }
 
 #[tauri::command]
-pub async fn library_cancel(
-    state: State<'_, Arc<LibraryState>>,
-    root: u32,
-) -> Result<bool, String> {
+pub async fn library_cancel(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<bool, Error> {
     worker(state, move |library| library.cancel(root)).await
 }
 
@@ -160,9 +166,9 @@ pub async fn library_contains(
     root: u32,
     revision: String,
     id: String,
-) -> Result<bool, String> {
+) -> Result<bool, Error> {
     let id = sound_id(&id)?;
-    let revision = decimal(&revision).ok_or("stale")?;
+    let revision = decimal(&revision).ok_or(Error::StalePage)?;
     worker(state, move |library| {
         let found = library.snapshot(root, revision)?.contains(id);
         library.snapshot(root, revision)?;
@@ -187,6 +193,35 @@ struct LibraryHit {
     folder: String,
 }
 
+// Different pages of one filter may run together. An obsolete filter still
+// waiting for a worker must never scan the index.
+#[derive(PartialEq)]
+struct Search {
+    root: u32,
+    revision: u64,
+    text: String,
+    category: Option<Category>,
+}
+
+impl LibraryState {
+    fn schedule(&self, search: Search) -> Arc<Search> {
+        let mut current = crate::lock(&self.search);
+        if let Some(active) = &*current
+            && **active == search
+        {
+            return Arc::clone(active);
+        }
+        let next = Arc::new(search);
+        *current = Some(Arc::clone(&next));
+        next
+    }
+    fn current(&self, search: &Arc<Search>) -> bool {
+        crate::lock(&self.search)
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, search))
+    }
+}
+
 #[tauri::command]
 pub async fn library_search(
     state: State<'_, Arc<LibraryState>>,
@@ -195,8 +230,8 @@ pub async fn library_search(
     text: String,
     category: String,
     start: u32,
-) -> Result<LibraryPage, String> {
-    let revision = decimal(&revision).ok_or("stale")?;
+) -> Result<LibraryPage, Error> {
+    let revision = decimal(&revision).ok_or(Error::StalePage)?;
     let category = match category.as_str() {
         "All" => None,
         "Drums" => Some(Category::Drums),
@@ -204,10 +239,23 @@ pub async fn library_search(
         "Loops" => Some(Category::Loops),
         "Voices" => Some(Category::Voices),
         "Effects" => Some(Category::Effects),
-        _ => return Err("invalidQuery".into()),
+        _ => return Err(Error::InvalidQuery),
     };
+    if text.len() > grooviq_sound_index::MAX_QUERY_BYTES {
+        return Err(Error::InvalidQuery);
+    }
+    let store = Arc::clone(state.inner());
+    let search = store.schedule(Search {
+        root,
+        revision,
+        text,
+        category,
+    });
     worker(state, move |library| {
-        let page = library.search(root, revision, &text, category, start as usize)?;
+        if !store.current(&search) {
+            return Err(Error::Superseded);
+        }
+        let page = library.search(root, revision, &search.text, category, start as usize)?;
         Ok(LibraryPage {
             revision: page.revision.to_string(),
             hits: page
@@ -223,4 +271,91 @@ pub async fn library_search(
         })
     })
     .await
+}
+
+fn source(root: u32, revision: &str, id: &str) -> Result<Source, Error> {
+    Ok(Source {
+        root,
+        revision: decimal(revision).ok_or(Error::StalePage)?,
+        id: sound_id(id)?,
+    })
+}
+
+fn ticket_id(value: &str) -> Result<u64, Error> {
+    decimal(value).filter(|id| *id != 0).ok_or(Error::InvalidId)
+}
+
+#[tauri::command]
+pub async fn library_describe(
+    state: State<'_, Arc<LibraryState>>,
+    root: u32,
+    revision: String,
+    id: String,
+) -> Result<LibraryDetail, Error> {
+    let source = source(root, &revision, &id)?;
+    let library = state.manager.get().ok_or(Error::UnknownFolder)?;
+    state.media.describe(library, source).await
+}
+
+#[tauri::command]
+pub async fn library_preview(
+    state: State<'_, Arc<LibraryState>>,
+    root: u32,
+    revision: String,
+    id: String,
+    ticket: String,
+) -> Result<(), Error> {
+    let source = source(root, &revision, &id)?;
+    let library = state.manager.get().ok_or(Error::UnknownFolder)?;
+    state
+        .media
+        .preview(library, source, ticket_id(&ticket)?)
+        .await
+}
+
+#[tauri::command]
+pub async fn library_stop(
+    state: State<'_, Arc<LibraryState>>,
+    ticket: String,
+) -> Result<(), Error> {
+    state.media.stop(ticket_id(&ticket)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library_media::tests::FakeOutput;
+
+    #[test]
+    fn only_a_current_filter_can_start_searching_and_its_pages_coexist() {
+        let store = LibraryState::new(
+            None,
+            Media::new(Default::default(), Arc::new(FakeOutput::default())),
+        );
+        let query = |text: &str| Search {
+            root: 1,
+            revision: 1,
+            text: text.into(),
+            category: None,
+        };
+        let old = store.schedule(query("kick"));
+        let page = store.schedule(query("kick"));
+        assert!(store.current(&old) && store.current(&page));
+        let next = store.schedule(query("hat"));
+        assert!(!store.current(&old) && !store.current(&page));
+        assert!(store.current(&next));
+        let repeated = store.schedule(query("kick"));
+        assert!(!store.current(&old) && store.current(&repeated));
+    }
+
+    #[test]
+    fn tickets_and_revisions_keep_all_bits_and_reject_aliases() {
+        assert_eq!(decimal("18446744073709551615"), Some(u64::MAX));
+        for value in ["00", "+1", "-1", " 1", "18446744073709551616"] {
+            assert_eq!(decimal(value), None);
+        }
+        assert_eq!(ticket_id("0"), Err(Error::InvalidId));
+        assert_eq!(decimal("0"), Some(0));
+    }
 }

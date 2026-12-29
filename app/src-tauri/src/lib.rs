@@ -23,6 +23,7 @@ mod exit;
 pub mod ipc_contract;
 mod library;
 mod library_cmds;
+mod library_media;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 mod menu;
@@ -559,13 +560,17 @@ pub fn run() {
             }
             let audio = start_audio(app.handle());
             let high_refresh = lock(&audio.settings).high_refresh;
+            let media = library_media::Media::new(
+                lock(&audio.session).media_budget(),
+                audio.output.clone(),
+            );
             app.manage(audio);
             let private = app
                 .path()
                 .app_config_dir()
                 .ok()
                 .map(|dir| dir.join("sound-library"));
-            app.manage(library_cmds::LibraryState::new(private));
+            app.manage(library_cmds::LibraryState::new(private, media));
             #[cfg(target_os = "macos")]
             if let Err(reason) = macos_quit::install(app.handle()) {
                 lock(&app.state::<Audio>().log).push(Level::Warn, reason);
@@ -592,10 +597,13 @@ pub fn run() {
             library_cmds::library_cancel,
             library_cmds::library_choose,
             library_cmds::library_contains,
+            library_cmds::library_describe,
             library_cmds::library_folders,
+            library_cmds::library_preview,
             library_cmds::library_refresh,
             library_cmds::library_remove,
             library_cmds::library_search,
+            library_cmds::library_stop,
             sampler_trim_cmds::sampler_trim_view,
             sampler_trim_cmds::sampler_trim_reset,
             sampler_trim_cmds::sampler_trim_undo,
