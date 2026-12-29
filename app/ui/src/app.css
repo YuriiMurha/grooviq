@@ -702,7 +702,7 @@ input[type="checkbox"] {
 }
 
 .pattern-length input:focus {
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--select);
   outline: none;
   user-select: text;
 }
@@ -1231,7 +1231,7 @@ input[type="checkbox"] {
 .bpm-field:focus {
   cursor: text;
   user-select: text;
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--select);
   outline: none;
 }
 

@@ -459,3 +459,42 @@ for (const { id } of themes) {
     });
   }
 }
+
+test("loop numbers, master Pan and field focus contrast with their painted backgrounds", async ({ app }) => {
+  const setTheme = (id: string) => app.evaluate(theme => { document.documentElement.dataset.theme = theme; }, id);
+  const labelContrast = async (label: Locator, surface: Locator) => {
+    const color = await label.evaluate(element => getComputedStyle(element).color);
+    // Sample the clear padding next to the text, including the loop overlay or master tint.
+    const [backing] = await pixelsAt(app, surface, [{ x: 2, y: 2 }]);
+    return contrastRatio(themeRgb({ color }, "color"), pixelRgb(backing));
+  };
+
+  await app.keyboard.press("F5");
+  const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
+  await expect(ruler).toHaveAttribute("aria-disabled", "false");
+  await ruler.press("Shift+Home");
+  await expect(app.getByRole("button", { name: "Loop on", exact: true })).toBeVisible();
+  const tempo = app.getByRole("textbox", { name: "BPM", exact: true });
+  const length = app.getByRole("spinbutton", { name: "Pattern length" });
+  for (const { id } of themes) {
+    await setTheme(id);
+    for (const [name, field] of [["tempo", tempo], ["pattern length", length]] as const) {
+      await field.press("ArrowRight");
+      const box = await field.boundingBox();
+      if (!box) throw new Error(`Missing ${name} field`);
+      // A CSS-pixel screenshot starts at the floored origin. The underline snaps to the bottom edge.
+      const y = Math.round(box.y + box.height) - Math.floor(box.y) - 1;
+      const [line, backing] = await pixelsAt(app, field, [{ x: 2, y }, { x: 2, y: y - 1 }]);
+      expect.soft(contrastRatio(pixelRgb(line), pixelRgb(backing)), `${id} ${name} focus`).toBeGreaterThanOrEqual(3);
+    }
+    expect.soft(await labelContrast(ruler.locator("span").first(), ruler), `${id} bar over loop`).toBeGreaterThanOrEqual(4.5);
+  }
+
+  await app.goto("/mixer-fixture.html?still=1");
+  const pan = app.getByRole("slider", { name: "Master pan", exact: true });
+  await expect(pan).toBeVisible();
+  for (const { id } of themes) {
+    await setTheme(id);
+    expect.soft(await labelContrast(pan.locator(".dk-label"), pan), `${id} master Pan`).toBeGreaterThanOrEqual(4.5);
+  }
+});
