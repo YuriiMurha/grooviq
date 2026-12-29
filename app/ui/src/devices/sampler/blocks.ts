@@ -1,0 +1,302 @@
+import type { HistoryHead } from "../../api/generated/contract";
+import { roundHalfAway } from "../controls/paramDrag";
+
+// Slice IDs are opaque. A recut can change both the index and its relation to the MIDI key.
+type Playback = { mode: "slices" | "whole" } | { mode: "one"; id: string };
+type Control = "cents" | "gain" | "fadeOut";
+type Switch = "muted" | "reverse";
+type DragField = Control | "trigger" | "start" | "end";
+type Snap = { altKey?: boolean; snapFrames?: number };
+
+interface Settings {
+  id: string;
+  cents: number;
+  gain: number;
+  fadeOut: number;
+  reverse: boolean;
+  muted: boolean;
+}
+
+export interface SliceBlock extends Settings {
+  key: number;
+  /** A source cut and its displayed trigger, both measured in frames. */
+  start: number;
+  trigger: number;
+}
+
+export interface BlockSound {
+  stamp: string;
+  frames: number;
+  rate: number;
+  bpm: number;
+  trim: { start: number; end: number };
+  playback: Playback;
+  slices: readonly SliceBlock[];
+}
+
+/** Editor intentions. The engine owns validation, assignment of new keys and Undo. */
+export type BlockChange =
+  | { type: "settings"; values: Settings[] }
+  | { type: "triggers"; frames: number[] }
+  | { type: "trim"; start: number; end: number }
+  | { type: "playback"; playback: Playback }
+  | { type: "recut"; starts: number[]; playback?: Playback };
+
+export interface BlockState {
+  sound: BlockSound;
+  selected: string | null;
+  all: boolean;
+  drag: { pointer: number; field: DragField; preview: BlockChange | null } | null;
+}
+
+type KeyGesture = {
+  type: "key";
+  focus: "slice" | "flag";
+  key: string;
+  code?: string;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  repeat?: boolean;
+};
+
+export type BlockGesture =
+  | { type: "sync"; sound: BlockSound }
+  | { type: "select"; id: string }
+  | { type: "all"; enabled: boolean }
+  | { type: "playback"; mode: Playback["mode"] }
+  | { type: "adjust"; field: Control; delta: number }
+  | { type: "toggle"; field: Switch }
+  | { type: "begin"; pointer: number; field: DragField }
+  | ({ type: "move"; pointer: number; delta: number } & Snap)
+  | { type: "end" | "cancel"; pointer: number }
+  | ({ type: "cut"; frame: number } & Snap)
+  | { type: "whole" }
+  | { type: "join"; replacement?: string }
+  | { type: "grid"; division: 4 | 8 | 16; replacement?: string }
+  | { type: "hits"; starts: readonly number[]; replacement?: string }
+  | KeyGesture;
+
+export interface BlockResult {
+  state: BlockState;
+  commands: { stamp: string; change: BlockChange }[];
+  handled: boolean;
+  blocked?: "one" | "capacity" | "boundaries";
+}
+
+const MAX_GAIN = Math.fround(10 ** Math.fround(6 / 20));
+const MAX_SLICES = 64;
+const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
+
+export const sliceNumber = (slice: SliceBlock) => slice.key - 60 + 1;
+
+/** The block a MIDI key addresses. Whole plays the continuous sound. */
+export function sliceForKey({ slices, playback }: BlockSound, key: number): SliceBlock | undefined {
+  if (playback.mode === "whole") return undefined;
+  return slices.find(s => playback.mode === "one" ? s.id === playback.id : s.key === key);
+}
+
+export function sliceUndo(head: HistoryHead | null, channel: number, token: string | null) {
+  return head?.channel === channel && head.token === token ? head : null;
+}
+
+export function blockState(sound: BlockSound): BlockState {
+  const selected = sound.playback.mode === "one" ? sound.playback.id : sound.slices[0]?.id ?? null;
+  return { sound, selected, all: false, drag: null };
+}
+
+function result(state: BlockState, change?: BlockChange | null): BlockResult {
+  return { state, handled: true, commands: change ? [{ stamp: state.sound.stamp, change }] : [] };
+}
+
+const pass = (state: BlockState): BlockResult => ({ state, commands: [], handled: false });
+
+function settings(slice: SliceBlock): Settings {
+  const { id, cents, gain, fadeOut, reverse, muted } = slice;
+  return { id, cents, gain, fadeOut, reverse, muted };
+}
+
+function toggle(state: BlockState, index: number, field: Switch): BlockResult {
+  const selected = state.sound.slices[index];
+  const targets = state.all ? state.sound.slices : [selected];
+  const values = targets.map(slice => ({ ...settings(slice), [field]: !selected[field] }));
+  return result(state, { type: "settings", values });
+}
+
+function adjust(state: BlockState, index: number, field: Control, delta: number): BlockChange | null {
+  const { slices, frames } = state.sound;
+  if (!Number.isFinite(delta)) return null;
+  let amount = field === "gain" ? delta : roundHalfAway(delta);
+  const values: Settings[] = [];
+  // Intersect the permitted deltas before moving anything. Independently
+  // clamping the slices would flatten the differences between them.
+  for (const [i, slice] of slices.entries()) {
+    if (!state.all && i !== index) continue;
+    const min = field === "cents" ? -1200 : 0;
+    const length = (slices[i + 1]?.start ?? frames) - slice.start;
+    const max = field === "cents" ? 1200 : field === "gain" ? MAX_GAIN : length;
+    amount = clamp(amount, min - slice[field], max - slice[field]);
+    values.push(settings(slice));
+  }
+  if (!amount) return null;
+  let changed = false;
+  for (const value of values) {
+    const next = field === "gain" ? Math.fround(value.gain + amount) : value[field] + amount;
+    if (next !== value[field]) changed = true;
+    value[field] = next;
+  }
+  return changed ? { type: "settings", values } : null;
+}
+
+const sixteenth = (sound: BlockSound) => sound.rate * 15 / sound.bpm;
+
+function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
+  const step = sixteenth(sound);
+  const nearest = Math.round(Math.round(frame / step) * step);
+  return !altKey && Math.abs(nearest - frame) <= snapFrames ? nearest : Math.round(frame);
+}
+
+function move(state: BlockState, index: number, field: DragField, delta: number, snap: Snap): BlockChange | null {
+  if (!Number.isFinite(delta) || !delta) return null;
+  const { sound } = state;
+  const { slices, trim, frames } = sound;
+  if (field === "trigger") {
+    if (index <= 0) return null;
+    const original = slices[index].trigger;
+    const target = snapFrame(sound, original + delta, snap);
+    const frame = clamp(target, slices[index - 1].trigger + 1, (slices[index + 1]?.trigger ?? frames) - 1);
+    if (frame === original) return null;
+    return { type: "triggers", frames: slices.map((s, i) => i === index ? frame : s.trigger) };
+  }
+  if (field === "start" || field === "end") {
+    const target = trim[field] + roundHalfAway(delta);
+    const value = field === "start" ? clamp(target, 0, trim.end - 1) : clamp(target, trim.start + 1, frames);
+    return value === trim[field] ? null : { type: "trim", ...trim, [field]: value };
+  }
+  return adjust(state, index, field, delta);
+}
+
+function recut(
+  state: BlockState,
+  starts: readonly number[],
+  { allowWhole, replacement }: { allowWhole?: boolean; replacement?: string } = {},
+): BlockResult {
+  const { frames, slices, playback } = state.sound;
+  if (starts.length > MAX_SLICES) return { ...result(state), blocked: "capacity" };
+  if ((!allowWhole && starts.length < 2) || starts[0] !== 0 ||
+      starts.some((s, i) => !Number.isSafeInteger(s) || s >= frames || (i > 0 && s <= starts[i - 1]))) {
+    return { ...result(state), blocked: "boundaries" };
+  }
+  if (starts.length === slices.length && starts.every((s, i) => s === slices[i].start)) return result(state);
+  if (playback.mode === "one" && starts.length > 1) {
+    const survives = (id: string) => slices.some(s => s.id === id && starts.includes(s.start));
+    if (!survives(playback.id)) {
+      if (!replacement || !survives(replacement)) return { ...result(state), blocked: "one" };
+      return result(state, { type: "recut", starts: [...starts], playback: { mode: "one", id: replacement } });
+    }
+  }
+  return result(state, { type: "recut", starts: [...starts] });
+}
+
+function keyboard(state: BlockState, index: number, event: KeyGesture): BlockResult {
+  const { key, focus, shiftKey } = event;
+  if (event.ctrlKey || event.metaKey) return pass(state);
+  if (event.altKey) {
+    if (focus !== "slice") return pass(state);
+    // Option can change the typed character on macOS. Match the physical key first.
+    const code = event.code || "Key" + key.toUpperCase();
+    if (code !== "KeyR" && code !== "KeyM") return pass(state);
+    return event.repeat ? result(state) : toggle(state, index, code === "KeyR" ? "reverse" : "muted");
+  }
+  const direction = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
+  if (focus === "flag") {
+    if (key === "Delete") return event.repeat ? result(state) : reduceBlocks(state, { type: "join" });
+    if (!direction) return pass(state);
+    const step = shiftKey ? state.sound.rate / 1000 : sixteenth(state.sound);
+    return result(state, move(state, index, "trigger", direction * Math.round(step), {}));
+  }
+  if (direction) {
+    const adjacent = state.sound.slices[index + direction];
+    return result(adjacent ? { ...state, selected: adjacent.id } : state);
+  }
+  if (key !== "ArrowUp" && key !== "ArrowDown") return pass(state);
+  return result(state, adjust(state, index, "cents", (key === "ArrowUp" ? 1 : -1) * (shiftKey ? 10 : 100)));
+}
+
+/** The accepted sound stays immutable until sync. Every drag delta is measured
+ * from pointer-down, so reversing a drag restores even a previously limited group. */
+export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockResult {
+  const { sound, selected, drag } = state;
+  const { slices } = sound;
+  if (gesture.type === "sync") {
+    const next = blockState(gesture.sound);
+    if (gesture.sound.slices.some(s => s.id === selected)) next.selected = selected;
+    return result({ ...next, all: state.all, drag: sound.stamp === gesture.sound.stamp ? drag : null });
+  }
+  const index = slices.findIndex(s => s.id === selected);
+  if (drag) {
+    if (gesture.type === "key" && gesture.key === "Escape") return result({ ...state, drag: null });
+    if (!("pointer" in gesture) || gesture.pointer !== drag.pointer) return pass(state);
+    if (gesture.type === "move") {
+      const preview = move(state, index, drag.field, gesture.delta, gesture);
+      return result({ ...state, drag: { ...drag, preview } });
+    }
+    if (gesture.type === "end" || gesture.type === "cancel") {
+      return result({ ...state, drag: null }, gesture.type === "end" ? drag.preview : null);
+    }
+    return pass(state);
+  }
+  if (gesture.type === "select") {
+    return slices.some(s => s.id === gesture.id) ? result({ ...state, selected: gesture.id }) : pass(state);
+  }
+  if (index < 0) return pass(state);
+  switch (gesture.type) {
+    case "all":
+      return result({ ...state, all: gesture.enabled });
+    case "playback": {
+      if (slices.length < 2 && gesture.mode !== "whole") return result(state);
+      const playback: Playback = gesture.mode === "one" ? { mode: "one", id: slices[index].id } : { mode: gesture.mode };
+      const same = playback.mode === "one"
+        ? sound.playback.mode === "one" && sound.playback.id === playback.id
+        : sound.playback.mode === playback.mode;
+      return result(state, same ? null : { type: "playback", playback });
+    }
+    case "adjust":
+      return result(state, adjust(state, index, gesture.field, gesture.delta));
+    case "toggle":
+      return toggle(state, index, gesture.field);
+    case "begin":
+      if (gesture.field === "trigger" && index === 0) return pass(state);
+      return result({ ...state, drag: { pointer: gesture.pointer, field: gesture.field, preview: null } });
+    case "key":
+      return keyboard(state, index, gesture);
+    case "cut": {
+      const at = snapFrame(sound, gesture.frame, gesture);
+      if (!Number.isSafeInteger(at) || at <= 0 || at >= sound.frames || slices.some(s => s.start === at)) return result(state);
+      return recut(state, [...slices.map(s => s.start), at].sort((a, b) => a - b));
+    }
+    case "join":
+      if (index === 0) return result(state);
+      return recut(state, slices.filter(s => s.id !== selected).map(s => s.start), {
+        allowWhole: true, replacement: gesture.replacement,
+      });
+    case "whole":
+      return recut(state, [0], { allowWhole: true });
+    case "hits":
+      return recut(state, gesture.starts, gesture);
+    case "grid": {
+      const spacing = sixteenth(sound) * (16 / gesture.division);
+      const starts = [0];
+      // Round absolute positions once. Stop at the first unrepresentable cut.
+      for (let i = 1; i <= MAX_SLICES; i++) {
+        const at = Math.round(i * spacing);
+        if (at >= sound.frames) break;
+        starts.push(at);
+      }
+      return recut(state, starts, gesture);
+    }
+    default:
+      return pass(state);
+  }
+}
