@@ -187,6 +187,9 @@ test("the top bar and all seven suggestions fit in each look", async ({ app }, i
       await expect(options.last()).toBeInViewport({ ratio: 0.99 });
       if ((theme === "riso" || theme === "slate-system") && width !== 900) {
         await app.screenshot({ path: info.outputPath(`${theme}-${width}.png`), scale: "css" });
+        await field(app).fill("play mode");
+        await expect(options.first()).toBeVisible();
+        await app.screenshot({ path: info.outputPath(`${theme}-${width}-modes.png`), scale: "css" });
       }
       await app.keyboard.press("Escape");
       await expect(field(app)).toBeHidden();
@@ -284,6 +287,22 @@ test("Undo finds the tempo edit saved as Find takes focus", async ({ app, mock }
   await expect.poll(async () => (await mock.view()).bpm).toBe(135);
   await expect(app.locator(".undo-button")).toHaveAttribute("aria-disabled", "false");
   await field(app).fill("undo");
+  await field(app).press("Enter");
+  await expect.poll(async () => (await mock.view()).bpm).toBe(120);
+});
+
+test("a late tempo change refreshes a stale Undo row before it can run", async ({ app, mock }) => {
+  await mock.eval("m => m.holdCommand('project_edit')");
+  const undo = app.getByRole("option", { name: /Undo/ });
+  try {
+    await app.getByLabel("BPM", { exact: true }).fill("135");
+    await find(app, "undo");
+    await expect(undo).toHaveAttribute("aria-disabled", "true");
+  } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+  await expect(app.locator(".undo-button")).toHaveAttribute("aria-disabled", "false");
+  await field(app).press("Enter");
+  await expect(undo).toHaveAttribute("aria-disabled", "false");
+  expect((await mock.view()).bpm).toBe(135);
   await field(app).press("Enter");
   await expect.poll(async () => (await mock.view()).bpm).toBe(120);
 });
