@@ -71,9 +71,13 @@ test("opening sound as Notes moves places the window at the same spot as reopeni
 });
 
 test("a control-click on a name never auditions the instrument", async ({ app, mock }) => {
-  await app.getByRole("button", { name: /^Lead Init/ }).click({ modifiers: ["Control"] });
-  await app.keyboard.press("Escape");
-  await app.getByRole("button", { name: /^Hat Hat/ }).click({ modifiers: ["Control"] });
+  const bass = app.getByRole("button", { name: /^Bass Init/ });
+  await bass.focus();
+  for (const name of [/^Lead Init/, /^Hat Hat/]) {
+    await app.getByRole("button", { name }).click({ modifiers: ["Control"] });
+    await expect(bass).toBeFocused();
+    await expect(bass).toHaveAttribute("aria-current", "true");
+  }
   expect(await mock.calls("channel_note")).toEqual([]);
   expect(await mock.calls("channel_preview")).toEqual([]);
 });
@@ -122,14 +126,17 @@ test.describe("thin rows below open notes", () => {
 });
 
 test.describe("a missing sample routed directly to Master", () => {
-  const missing = project(["Rimshot", "Dusty Hat Closed Take 07", "Hi Hat 1"]);
+  const missing = project(["Rimshot", "Dusty Hat Closed Take 07", "Hi Hat 1", "WWWWWWWW"]);
   missing.channels[0].embedded = false;
   test.use({ seed: { project: missing, audioLog: [] } });
 
-  test("the compact row keeps the name and warning readable and opens the sampler to relink", async ({ app }) => {
-    await app.setViewportSize({ width: 640, height: 400 });
+  test("the compact row keeps the name and warning readable and opens the sampler to relink", async ({ app }, info) => {
     const name = app.getByRole("button", { name: /^Rimshot Missing/ });
+    const wide = app.getByRole("button", { name: /^WWWWWWWW / }).getByText("WWWWWWWW", { exact: true });
+    await expect(wide).toBeVisible();
     await app.evaluate(() => document.fonts.ready.then(() => true));
+    await info.attach("rack-names-desktop", { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+    await app.setViewportSize({ width: 640, height: 400 });
     await expect(name.getByText("Rimshot", { exact: true })).toBeInViewport({ ratio: 0.95 });
     for (const short of ["Rimshot", "Hi Hat 1"]) {
       const title = app.getByRole("group", { name: short, exact: true }).locator(".channel-title");
@@ -137,6 +144,15 @@ test.describe("a missing sample routed directly to Master", () => {
         .every(part => part.clientWidth > 0 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight))).toBe(true);
     }
     await expect(name.getByText("Missing", { exact: true })).toBeInViewport({ ratio: 0.95 });
+    await wide.scrollIntoViewIfNeeded();
+    const size = await wide.evaluate(text => ({
+      height: text.clientHeight,
+      line: Math.ceil(parseFloat(getComputedStyle(text).lineHeight)),
+      overflows: text.scrollWidth > text.clientWidth,
+    }));
+    expect(size.height).toBeLessThanOrEqual(size.line);
+    expect(size.overflows).toBe(true);
+    await info.attach("rack-names-compact", { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
     const sound = app.getByRole("button", { name: "Edit the Rimshot sampler" });
     await sound.click();
     await expect(app.getByRole("button", { name: "Relink Rimshot" })).toBeVisible();
