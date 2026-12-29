@@ -17,18 +17,7 @@ pub(crate) struct Section {
     pub source: Range<usize>,
     pub dest: Range<usize>,
     pub cents: i16,
-}
-
-impl Section {
-    fn tempo(&self) -> f64 {
-        self.source.len() as f64 / self.dest.len() as f64
-    }
-
-    pub(crate) fn extends(&self, next: &Section) -> bool {
-        self.cents == next.cents
-            && self.source.len() as u64 * next.dest.len() as u64
-                == next.source.len() as u64 * self.dest.len() as u64
-    }
+    pub tempo: f64,
 }
 
 // Read the original planar channels on demand. No full-size interleaved
@@ -42,7 +31,7 @@ pub(crate) fn stretch(
     mut write: impl FnMut(usize, [f32; 2]),
 ) -> Result<(), RenderError> {
     check(cancel)?;
-    let tempo = section.tempo();
+    let tempo = section.tempo;
     let lead = 4096usize;
     let length = section.dest.len() + overlap;
     let total = lead + section.source.len() + (overlap as f64 * tempo).ceil() as usize + lead;
@@ -135,20 +124,9 @@ pub(crate) fn music(
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
-    let mut groups: Vec<Section> = Vec::new();
-    for section in sections {
-        if let Some(last) = groups.last_mut()
-            && last.extends(&section)
-        {
-            last.source.end = section.source.end;
-            last.dest.end = section.dest.end;
-        } else {
-            groups.push(section);
-        }
-    }
-    for (i, section) in groups.iter().enumerate() {
+    for (i, section) in sections.iter().enumerate() {
         let previous = out.left.len() - section.dest.start;
-        let overlap = groups.get(i + 1).map_or(0, |next| {
+        let overlap = sections.get(i + 1).map_or(0, |next| {
             (input.rate as usize / 200)
                 .min(next.dest.len() / 2)
                 .min(section.dest.len() / 2)

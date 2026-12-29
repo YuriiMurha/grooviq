@@ -351,3 +351,29 @@ fn prepared_pcm_matches_fixed_stereo_digests() {
         ]
     );
 }
+
+#[test]
+fn odd_attack_does_not_invalidate_double_speed() {
+    // At 44.1 kHz half of a 1,543-frame gap ends on a half frame.
+    // Rounding its endpoint up takes half a frame from the following gap.
+    let mut samples = vec![0.; 44100];
+    samples[1543] = 0.5;
+    let mut p = plan(44100, 22050, WarpMode::Drums);
+    p.hits = vec![1543];
+    let a = render(&samples, &samples, 44100, &p).unwrap();
+    assert_eq!(a.frames(), 22050);
+    assert!(a.left()[772] > 0.1);
+}
+
+#[test]
+fn converted_hits_cannot_merge_with_a_distinct_cut() {
+    let mut p = plan(320, 320, WarpMode::Drums);
+    p.source = vec![0, 160, 320];
+    p.destination = p.source.clone();
+    p.cents.push(0);
+    p.hits = vec![161];
+    assert!(matches!(
+        render(&[0.; 320], &[0.; 320], 384000, &p),
+        Err(RenderError::InvalidPlan)
+    ));
+}
