@@ -19,7 +19,7 @@ export interface SinkDeps {
   /** Sends a live value to the engine (`channelParamLive`). */
   sendLive: (id: string, value: number | null) => Promise<unknown>;
   /** Orders previews and their cancellation with the session's edits. */
-  enqueueLive?: (work: () => Promise<void>) => Promise<void>;
+  enqueueLive: (work: () => Promise<void>) => Promise<void>;
   /** Queues a project edit; `still` is asked again when the edit's turn comes. */
   apply: (edit: Edit, still: () => boolean) => Promise<boolean>;
   stored: (id: string) => number;
@@ -48,7 +48,6 @@ export function editorSink(d: SinkDeps): {
   const send = (edit: Edit) => current()
     ? d.apply(edit, () => ours() && !isProjectReplacementPending())
     : Promise.resolve(false);
-  const enqueue = d.enqueueLive ?? (work => work());
   // A slow edit can span many frames. Keep one waiting move per parameter
   // and discard it if the gesture ends before its turn.
   const waiting = new Map<string, { value: number }>();
@@ -59,7 +58,7 @@ export function editorSink(d: SinkDeps): {
       if (previous) { previous.value = value; return; }
       const move = { value };
       waiting.set(id, move);
-      void enqueue(async () => {
+      void d.enqueueLive(async () => {
         if (waiting.get(id) !== move) return;
         waiting.delete(id);
         if (current()) await d.sendLive(id, move.value);
@@ -80,7 +79,7 @@ export function editorSink(d: SinkDeps): {
     // Also while a replacement is on its way: the cancel that starts it puts the engine back on
     // the old project's value. Best effort: the channel may just have been removed.
     restore: (id) => {
-      if (ours()) void enqueue(async () => {
+      if (ours()) void d.enqueueLive(async () => {
         if (ours()) await d.sendLive(id, null).catch(() => {});
       });
     },

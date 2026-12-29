@@ -145,12 +145,13 @@ pub async fn channel_mix_live(
 #[tauri::command]
 pub async fn channel_param_live(
     audio: State<'_, Audio>,
+    generation: u64,
     channel: u32,
     param: String,
     value: Option<f32>,
 ) -> Result<(), String> {
     lock(&audio.session)
-        .param_live(channel, &param, value)
+        .param_live_in(generation, channel, &param, value)
         .map_err(text)
 }
 

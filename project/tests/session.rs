@@ -2206,6 +2206,7 @@ fn queued_synth_cancel_reads_the_latest_edit_unless_a_new_preview_took_over() {
         s.param_live(channel, param, 1234.).unwrap();
         while c.lock().unwrap().send(Command::Stop).is_ok() {}
         s.param_live(channel, param, None).unwrap();
+        s.collect_recorded(&[], Instant::now());
         assert_eq!(heard(), 1234.);
         p.process(&mut [0.; 1024], 2);
         if edit {
@@ -2232,6 +2233,38 @@ fn queued_synth_cancel_reads_the_latest_edit_unless_a_new_preview_took_over() {
             stored
         );
     }
+}
+
+#[test]
+fn a_queued_parameter_restore_cannot_reach_a_recreated_channel() {
+    let (mut s, c, mut p) = rig();
+    let channel = add_synth(&mut s, "Init");
+    let at = grooviq_dsp::synth::PARAM_IDS
+        .iter()
+        .position(|id| *id == "filter_cutoff")
+        .unwrap();
+    s.param_live(channel, "filter_cutoff", 1234.).unwrap();
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    s.param_live(channel, "filter_cutoff", None).unwrap();
+    s.collect_recorded(&[], Instant::now());
+    p.process(&mut [0.; 1024], 2);
+    let now = Instant::now();
+    s.apply(Edit::RemoveChannel { channel }, now).unwrap();
+    let (g, rev) = s.mixer_stamp();
+    s.step_project_history(g, rev, true, now).unwrap();
+    c.lock()
+        .unwrap()
+        .send(Command::SetChannelParam {
+            channel: ChannelId(channel),
+            index: at as u32,
+            value: 4321.,
+        })
+        .unwrap();
+    s.collect_recorded(&[], now);
+    assert_eq!(
+        c.lock().unwrap().state().channels[0].instrument.params()[at],
+        4321.
+    );
 }
 
 /// Starts the transport for a take; returns what was recorded so far (nothing).

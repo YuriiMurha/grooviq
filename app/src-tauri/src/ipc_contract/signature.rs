@@ -300,6 +300,7 @@ fn signature(
                 | "project_cmds::channel_set_sample"
                 | "notes_cmds::channel_add_synth"
                 | "notes_cmds::channel_mix_live"
+                | "notes_cmds::channel_param_live"
                 | "notes_cmds::synth_meter"
                 | "notes_cmds::tempo_live"
                 | "patterns_cmds::pattern_edit",
