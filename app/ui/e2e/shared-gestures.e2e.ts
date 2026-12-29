@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, presetValues, project, soundsFor, test } from "./fixture";
 import { openPatterns } from "./patternHelpers";
+import { nextFrame } from "./rollHelpers";
 
 const beat = project(["Kick"]);
 beat.channels.push({
@@ -311,6 +312,8 @@ test.describe("finishing input before a project command", () => {
       await app.getByRole("button", { name: "Edit the Bass synth" }).click();
       const knob = app.getByRole("dialog", { name: "Bass synth" }).locator('[data-param="filter_cutoff"]');
       await drag(app, knob, 0, -30);
+      // The last move is drawn on the next frame.
+      await nextFrame(app);
       shown = Number(await knob.getAttribute("aria-valuenow"));
       await app.mouse.up();
       await mock.eval("m => m.queueDialog('/qa/busy.grooviq')");
