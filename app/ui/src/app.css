@@ -936,7 +936,6 @@ input[type="checkbox"] {
 
 .swing .kit-slider {
   width: 120px;
-  border-radius: var(--radius-swing);
 }
 
 .swing-value {

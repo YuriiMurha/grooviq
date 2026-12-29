@@ -40,6 +40,10 @@
     --slider-shadow: 2px 2px 0 var(--accent);
   }
 
+  :root:is([data-theme="slate-system"], [data-theme="taste"]) .kit-slider {
+    --slider-rail: linear-gradient(color-mix(in srgb, var(--faint) 62%, var(--panel)) 0 0);
+  }
+
   :root[data-theme="slate-system"] .kit-slider {
     --slider-fill: var(--select);
     --slider-track-height: 3px;
@@ -60,15 +64,22 @@
     box-shadow: var(--slider-shadow);
   }
 
-  :root .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: 3px; }
+  :root .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: min(3px, var(--radius-s)); }
 
-  :root[data-theme] .kit-slider:is(:disabled, [aria-disabled="true"]) {
-    --slider-face: var(--panel);
-    --slider-edge: var(--faint);
-    --slider-shadow: none;
-    --slider-track: repeating-linear-gradient(to right, var(--faint) 0 4px, transparent 4px 7px);
-    --slider-track-height: 2px;
-    --slider-rail: none;
-    --slider-marks: none;
+  .kit-slider:disabled { animation: slider-disabled 0s forwards; }
+
+  /* Clip edits briefly lock the inspector. Only show dashes for a lasting wait. */
+  .kit-slider[aria-disabled="true"]:enabled { animation: slider-disabled 0s 300ms forwards; }
+
+  @keyframes slider-disabled {
+    to {
+      --slider-face: var(--panel);
+      --slider-edge: var(--faint);
+      --slider-shadow: none;
+      --slider-track: repeating-linear-gradient(to right, var(--faint) 0 4px, transparent 4px 7px);
+      --slider-track-height: 2px;
+      --slider-rail: none;
+      --slider-marks: none;
+    }
   }
 }
