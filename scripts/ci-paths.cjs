@@ -104,6 +104,7 @@ function needsMac(files, pull, read) {
   // Bound selector work even when a large PR contains many small files.
   const deadline = Date.now() + 15_000;
   function sensitive(sha, path) {
+    if (classifyPath(path) === "ui") return false;
     // The required Mac job carries RealtimeSanitizer even for portable audio changes.
     if (/^(?:engine\/src\/|dsp\/src\/|engine\/tests\/(?:no_alloc\.rs$|realtime\/))/.test(path)) return true;
     if (NATIVE_BUILD.test(path) || TAURI_BUILD.test(path) || MAC_PATH.test(path) ||

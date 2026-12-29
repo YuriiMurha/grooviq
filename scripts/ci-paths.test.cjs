@@ -160,6 +160,25 @@ test("portable callback sources and their real-time tests always require Mac Rus
   await check(rustOnly, "engine/tests/no_alloc_helper.rs", "engine/tests/realtime_other/test.rs");
 });
 
+test("mixed PRs scan portable Rust and skip only the UI side of each change", async () => {
+  const native = "engine/tests/portable.rs", ui = "app/ui/bench/playlist.bench.ts";
+  const read = (_, path) => path === native ? "portable" : "// macOS shortcuts";
+  for (const status of ["modified", "added", "removed", "renamed"]) {
+    const change = { filename: ui, status, previous_filename: "app/ui/src/darwin.ts" };
+    const args = request([change, file(native)]);
+    assert.deepEqual(await selectJobs({ ...args, read }), { ...all, mac: "false" }, status);
+    assert.deepEqual(await selectJobs({ ...args, read: (_, path) => path === native ? "cfg(unix)" : "" }), all);
+  }
+  for (const shared of ["app/ui/package.json", "app/ui/e2e/mockTauri.ts"]) await check(all, native, shared);
+  for (const [filename, previous_filename] of [[ui, native], [native, ui]]) {
+    const args = request([{ filename, previous_filename, status: "renamed" }]);
+    const seen = [];
+    args.read = (sha, path) => { seen.push([sha, path]); return read(sha, path); };
+    assert.deepEqual(await selectJobs(args), { ...all, mac: "false" });
+    assert.deepEqual(seen, [[filename === native ? "head" : "base", native]]);
+  }
+});
+
 test("Mac checks inspect complete old and new files independently of Windows selection", async () => {
   const change = file("engine/tests/portable.rs");
   assert.deepEqual(await selectJobs({ ...request([change]), read: () => "times.windows(2) // Unix seconds" }), rustOnly);
@@ -502,7 +521,7 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
     assert.deepEqual(await select(missing, ref), all);
   }
   git("read-tree", base);
-  write(ui, "first");
+  write(ui, "// macOS shortcuts");
   const one = commit(base, message([1]));
   assert.deepEqual(await select(one), skip);
   const forced = message([1]).replace("Train-Base:", "Train-Mac: required\n\nTrain-Base:");
@@ -520,11 +539,19 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   const first = commit(base, "Train squash of #1");
   write(native, "portable change");
   assert.deepEqual(await select(commit(first, message([1, 2]))), skip);
+  assert.deepEqual(await select(commit(base, "mixed squash"), main), skip);
+  for (const shared of ["app/ui/package.json", "app/ui/e2e/mockTauri.ts"]) {
+    write(shared, "shared");
+    assert.deepEqual(await select(commit(first, message([1, 2]))), all, shared);
+    assert.deepEqual(await select(commit(base, "shared input"), main), all, shared);
+    git("update-index", "--force-remove", shared);
+  }
   const reordered = message([1, 2]).replace("\nTrain-PR: 2", suspect + "\nTrain-PR: 2");
   assert.deepEqual(await select(commit(first, reordered)), all);
   assert.deepEqual(await select(commit(first, message([1, 1]))), all);
   assert.deepEqual(await select(commit(first, message([2, 1]))), all);
   write(native, "cfg(unix)");
+  assert.deepEqual(await select(commit(base, "gated squash"), main), all);
   const sensitive = commit(base, "Train squash of #1");
   assert.deepEqual(await select(commit(first, message([1, 2]))), all);
   write(native, "portable");
