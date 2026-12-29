@@ -130,7 +130,7 @@ export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: nu
       split.addColorStop(1 - gain, stock);
       g.fillStyle = split;
     } else g.fillStyle = gain ? stock : text;
-    wave(g, block, peaks, x, width, scale);
+    if (block.waveRight > left) wave(g, block, peaks, left, block.waveRight - left, scale);
     g.restore();
   }
   g.fillStyle = bg;

@@ -13,7 +13,7 @@ import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
 import { loadDetail } from "./blockPeaks";
 import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
-import { moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { audibleStart, moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
 import { hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
@@ -122,8 +122,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
   const amount = useBlockDrag<{ pointer: number; count: number }>(sound.stamp);
-  const hits = suggestions?.hits ?? [];
-  const total = hits.filter(hit => hit.frame > 0).length;
+  const hits = useMemo(() => suggestions?.hits.filter(hit => hit.frame > 0 && audibleStart(sound, hit.frame)) ?? [], [suggestions, sound]);
+  const total = hits.length;
   const current = slices.length - 1;
   const matched = current && current <= total && hitStarts(hits, current).every((at, i) => slices[i].start === at);
   const count = amount.draft?.count ?? (matched ? current : total);
@@ -281,7 +281,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
           if (!knife || !e.detail || (e.target as Element).closest("button, .wmark")) return;
           const box = e.currentTarget.getBoundingClientRect();
           e.currentTarget.focus({ preventScroll: true });
-          cuts.act({ type: "cut", frame: source((e.clientX - box.left) / box.width) * frames,
+          cuts.act({ type: "knife", time: view.start + (e.clientX - box.left) * span / box.width,
             snapFrames: 6 * span / box.width, altKey: e.altKey });
         }}
         onKeyDown={key}>
@@ -289,10 +289,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls}
           busy={cuts.busy || !!flags.held || !!amount.draft} />
         {marks.map(frame => {
-          const x = position(frame / frames);
-          if (x < 0 || x >= 1 || slices.some(s => s.start === frame)) return null;
+          const time = timeFrame(picture, frame);
+          const x = (time - view.start) / span;
+          if (x < 0 || x >= 1 || !audibleStart(picture, frame) || slices.some(s => s.start === frame)) return null;
           return <button key={frame} type="button" className="block-suggestion" style={{ left: x * w }}
-            aria-label={"Cut at " + seconds(frame, rate)} aria-disabled={cuts.busy}
+            aria-label={"Cut at " + seconds(time, rate)} aria-disabled={cuts.busy}
             data-hint="Cut at this hit. The other dashed marks stay suggestions."
             onClick={e => { e.currentTarget.focus(); cuts.act({ type: "cut", frame }); }} />;
         })}
