@@ -29,10 +29,11 @@ export function createDropLayout() {
   };
 }
 
-let step: Reader<Step> | undefined;
+type StepReader = (client: Point) => (Hit<Step> & { empty?: { channel: number; add: () => void } }) | null;
+let step: StepReader | undefined;
 let playlist: PlaylistTarget | undefined;
 
-export function registerStepDrop(read: Reader<Step>) {
+export function registerStepDrop(read: StepReader) {
   step = read;
   return () => { if (step === read) step = undefined; };
 }

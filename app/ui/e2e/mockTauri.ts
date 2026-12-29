@@ -3765,6 +3765,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   w.__grooviqMock = {
     heardFader: (track: number, field: string) => faderHolds.get(track + ":" + field) ?? faderValue(track, field),
+    // The channel addition already owns its first hit in project history.
+    initialHit(channel: number, pattern: number, step: number) {
+      const current = s.project.pattern;
+      if (current.id !== pattern || s.project.channels.at(-1)?.id !== channel) throw "Placement target changed";
+      current.notes.push(noteBase(current, channel, stepTick(channel, step), DEFAULT_VELOCITY));
+      notesChanged();
+      return view();
+    },
     heardMix: (id: number) => {
       const row = s.project.channels[channelIndex(id)];
       const { volume, pan, mute, solo } = row;

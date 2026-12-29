@@ -3,7 +3,9 @@ import type { PlacementRequest, ProjectView } from "../src/api/generated/contrac
 
 type Probe = { sliceNotes?: number; searched?: number; preparing: boolean; ready: boolean; release?: () => void };
 type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-export type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
+export type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe;
+  __grooviqMock: { initialHit(channel: number, pattern: number, step: number): ProjectView };
+};
 
 // Supply generated library results to the empty-library mock. Exercise its
 // existing rack, Playlist and history commands for the resulting edits.
@@ -64,12 +66,11 @@ export async function openLibrary(app: Page, hold?: "prepare" | "description") {
         ? await invoke("channel_set_sample", { generation, channel: destination.channel, path })
         : await invoke("channel_add", { generation, path })) as ProjectView;
       if (destination.kind === "hit") {
-        view = await invoke("project_edit", { generation,
-          stamp: { generation, patternId: destination.pattern, revision: view.notesRevision },
-          edit: { kind: "toggleStep", channel: view.channels.at(-1)!.id, step: destination.step },
-        }) as ProjectView;
+        view = host.__grooviqMock.initialHit(view.channels.at(-1)!.id, destination.pattern, destination.step);
       }
-      return { kind: "sampler", view, pattern: null, undo: await invoke("history_head", { undo: true }) };
+      const pattern = destination.kind === "hit" ? { id: view.pattern.id, name: view.pattern.name,
+        steps: view.pattern.steps, revision: view.notesRevision } : null;
+      return { kind: "sampler", view, pattern, undo: await invoke("history_head", { undo: true }) };
     };
   }, hold);
   await app.getByRole("button", { name: "Add folder" }).click();
