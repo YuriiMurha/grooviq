@@ -308,7 +308,8 @@ class MacRebuilds:
 
         git.publish(replacement, head)
         print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
-              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).")
+              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).", flush=True)
+        repo.cancel_replaced_batch(fresh[0]["run_id"], head, replacement, self.enabled)
         if count + 1 == self.LIMIT:
             print(f"Mac rebuild limit reached for {replacement}. Leaving it waiting.")
         return True
@@ -924,6 +925,30 @@ class GitHub:
                 or windows["status"] not in ("queued", "in_progress")):
             return None
         return mac, windows
+
+    def cancel_replaced_batch(self, run_id, old, replacement, enabled):
+        # A normal cancellation still schedules the always() browser summary,
+        # keeping the replacement pending in the same concurrency group.
+        try:
+            if (type(run_id) is not int or run_id <= 0 or old == replacement
+                    or not SHA.fullmatch(old) or not SHA.fullmatch(replacement) or not enabled()):
+                return
+            run = self.api(f"actions/runs/{run_id}")
+            if (run["id"] != run_id or run["head_sha"] != old or run["head_branch"] != BATCH_BRANCH
+                    or run["repository"]["id"] != REPO_ID or run["head_repository"]["id"] != REPO_ID
+                    or run["workflow_id"] != 419584594 or run["path"] != ".github/workflows/ci.yml"
+                    or run["event"] != "push" or run["run_attempt"] != 1
+                    or run["status"] not in ("queued", "in_progress") or run["conclusion"] is not None
+                    or not enabled()):
+                return
+            ref = self.api(f"git/ref/heads/{BATCH_BRANCH}")
+            if (ref["ref"] != BATCH_REF or ref["object"]["type"] != "commit"
+                    or ref["object"]["sha"] != replacement or not enabled()):
+                return
+            self.api(f"actions/runs/{run_id}/force-cancel", method="POST")
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # The leased push already succeeded. Never retry a write on an ambiguous response.
+            print(f"Could not confirm cancellation of replaced run {run_id}.")
 
     def mac_capacity(self, enabled):
         # A run can still be queued while some of its jobs already have runners.

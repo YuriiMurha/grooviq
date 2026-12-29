@@ -197,6 +197,7 @@ class MacRebuildTests(unittest.TestCase):
         self.repo.states[ACTIVE] = {**GREEN, REQUIRED[0]: ("queued", "")}
         self.repo.batch_native_jobs = Mock(return_value=self.jobs())
         self.repo.mac_capacity = Mock(return_value=True)
+        self.repo.cancel_replaced_batch = Mock()
         self.enterContext(patch.object(Path, "home", return_value=self.root))
         self.enterContext(patch.object(train.time, "time", side_effect=lambda: self.now))
         self.enterContext(patch.object(train.time, "monotonic", side_effect=lambda: self.now))
@@ -392,6 +393,32 @@ class MacRebuildTests(unittest.TestCase):
         self.repo.mac_rebuilds = self.controller()
         self.tick()
         self.git.publish.assert_called_once()
+        self.repo.cancel_replaced_batch.assert_not_called()
+
+    def test_force_cancel_is_after_publication_and_failure_keeps_the_replacement(self):
+        events = []
+        github = GitHub()
+        self.repo.cancel_replaced_batch = github.cancel_replaced_batch
+
+        def api(path, *, method="GET"):
+            [(new, old)] = self.git.writes
+            events.append((method, path))
+            if path == "actions/runs/44":
+                return {**E2E_WORKFLOW, "id": 44, "head_sha": old, "workflow_id": 419584594,
+                        "repository": {"id": train.REPO_ID}, "head_repository": {"id": train.REPO_ID},
+                        "status": "in_progress", "conclusion": None}
+            if path == "git/ref/heads/merge-train/batch":
+                return {"ref": train.BATCH_REF, "object": {"type": "commit", "sha": new}}
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 409")
+
+        github.api = api
+        self.assertIn("Pushed batch", self.tick())
+        self.assertEqual(events, [("GET", "actions/runs/44"), ("GET", "git/ref/heads/merge-train/batch"),
+                                  ("POST", "actions/runs/44/force-cancel")])
+        [(new, old)] = self.git.writes
+        self.assertEqual(old, ACTIVE)
+        self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": new, "count": 1})
+        self.assertFalse(self.repo.rejected or self.repo.merged)
 
     def test_only_a_required_batch_arms_the_budget(self):
         self.repo.mac_rebuilds = Mock()
@@ -405,6 +432,36 @@ class MacRebuildTests(unittest.TestCase):
 
 
 class MacAcquisitionApiTests(unittest.TestCase):
+    def test_cancel_only_the_displaced_ci_push_while_its_replacement_is_current(self):
+        repo = GitHub()
+        run = {**E2E_WORKFLOW, "workflow_id": 419584594, "repository": {"id": train.REPO_ID},
+               "head_repository": {"id": train.REPO_ID}, "status": "queued", "conclusion": None}
+        ref = {"ref": train.BATCH_REF, "object": {"type": "commit", "sha": ACTIVE}}
+
+        def posts(old=run, current=ref, enabled=lambda: True, replacement=ACTIVE):
+            repo.api = Mock(side_effect=[old, current, None])
+            repo.cancel_replaced_batch(run["id"], E2E_BATCH, replacement, enabled)
+            return [call.args[0] for call in repo.api.call_args_list if call.kwargs.get("method") == "POST"]
+
+        self.assertEqual(posts(), ["actions/runs/45872387560/force-cancel"])
+        for change in (dict(id=11), dict(head_branch="main"), dict(event="pull_request"),
+                       dict(head_sha=ACTIVE), dict(head_sha=BASE), dict(run_attempt=2),
+                       dict(workflow_id=7), dict(path=".github/workflows/perf.yml"),
+                       dict(repository={"id": 2}), dict(head_repository=None),
+                       dict(status="completed"), dict(conclusion="cancelled")):
+            with self.subTest(change=change):
+                self.assertFalse(posts(old={**run, **change}))
+        for current in (None, {}, dict(ref=train.MAIN_REF, object=ref["object"]),
+                        {**ref, "object": {"type": "tag", "sha": ACTIVE}},
+                        {**ref, "object": {"type": "commit", "sha": E2E_BATCH}},
+                        {**ref, "object": {"type": "commit", "sha": BASE}},
+                        subprocess.TimeoutExpired("gh", 45)):
+            with self.subTest(current=current):
+                self.assertFalse(posts(current=current))
+        self.assertFalse(posts(replacement=E2E_BATCH, current={**ref, "object": {"type": "commit", "sha": E2E_BATCH}}))
+        self.assertFalse(posts(enabled=lambda: repo.api.call_count < 2))
+        self.assertFalse(posts(old=OSError("network")))
+
     def test_only_the_current_unassigned_batch_with_healthy_peers_qualifies(self):
         repo = GitHub()
         repo.required = train.PILOT_REQUIRED
