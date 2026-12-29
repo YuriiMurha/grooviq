@@ -301,3 +301,46 @@ test("native peaks, a cut and a settings edit replay only on their matching samp
   expect(result).toEqual({ peaks: { kind: "peaks", pairs: editor.peaks.pairs }, premature: "refused",
     cut: editor.cut.recipe, unchanged: "current", edit: editor.settings.recipe, other: "refused" });
 });
+
+test("trimming a cut sound asks only when a written key becomes silent", async ({ page }) => {
+  const { editor, write } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/sampler-replay.json", import.meta.url), "utf8")) as {
+    editor: NonNullable<MockSeed["samplerEditor"]>;
+    write: NonNullable<MockSeed["samplerWrite"]>;
+  };
+  expect(editor.trims).toHaveLength(2);
+  for (const expected of editor.trims) {
+    const initial = project(["Loop"], {}, { bpm: 140 });
+    initial.channels[0].frames = editor.frames;
+    initial.channels[0].recipe = editor.cut.recipe;
+    initial.pattern.notes = write.notes;
+    await page.evaluate(installMockTauri, mockSeed({ project: initial, samplerEditor: editor }));
+    const actual = await page.evaluate(async ({ channel, action }) => {
+      const { invoke } = (window as unknown as {
+        __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> };
+      }).__TAURI_INTERNALS__;
+      const send = (request: import("../src/api/sampler").SamplerRequest) =>
+        invoke("sampler_command", { request }) as Promise<import("../src/api/sampler").SamplerReply>;
+      const notes = async () => Array.from(new Uint8Array(await invoke("pattern_notes") as ArrayBuffer));
+      const before = await notes();
+      const { state } = await send({ kind: "view", generation: 0, channel });
+      const target = { channel, stamp: state!.trim.stamp };
+      const plan = await send({ kind: "plan", target, action });
+      if (plan.result.kind !== "planned") throw new Error("Missing trim plan");
+      const { ticket, affectedNotes, recipe } = plan.result;
+      const apply = (decision: "apply" | "confirm") => send({ kind: "apply", target, ticket, decision });
+      const first = await apply("apply");
+      const refusal = first.result.kind === "refused" ? first.result.message : null;
+      if (refusal !== null && JSON.stringify(first.state) !== JSON.stringify(state)) throw new Error("Refusal changed the sound");
+      const reply = refusal === null ? first : await apply("confirm");
+      if (reply.result.kind !== "applied" || reply.state!.trim.stamp === target.stamp) throw new Error("Trim was not committed");
+      const { start, end } = reply.state!.trim;
+      const params = reply.result.view.channels[0].sampler;
+      return { planned: { action, affectedNotes, recipe, refusal, trim: { start, end } },
+        applied: reply.state!.recipe, controls: { start: params.start, end: params.end }, before, after: await notes() };
+    }, { channel: editor.channel, action: expected.action });
+    expect(actual.planned).toEqual(expected);
+    expect(actual.applied).toEqual(expected.recipe);
+    expect(actual.controls).toEqual(expected.trim);
+    expect(actual.after).toEqual(actual.before);
+  }
+});

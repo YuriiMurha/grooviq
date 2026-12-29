@@ -3,7 +3,6 @@ use grooviq_engine::{
     AudioSlot, Command, EngineConfig, OutputBackend, OutputChoice, OutputInfo, OutputKind, engine,
 };
 use grooviq_project::{
-    SampleFile,
     sampler_edit::{Playback, Provenance},
     session::Edit,
 };
@@ -30,27 +29,9 @@ impl OutputBackend for Device {
     }
 }
 
-const NAME: &str = "drums 120bpm C minor.wav";
-
-fn sample(amplitude: i16) -> (SampleFile, Arc<SampleBuf>) {
-    let mut wav = b"RIFF".to_vec();
-    wav.extend(96036u32.to_le_bytes());
-    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\x00\xee\x02\0\x04\0\x10\0data");
-    wav.extend(96000u32.to_le_bytes());
-    for i in 0..24000 {
-        let left = if i % 6000 < 1800 { amplitude } else { 0 };
-        wav.extend(left.to_le_bytes());
-        wav.extend((left / 2).to_le_bytes());
-    }
-    let audio = grooviq_engine::decode_sample(&wav, Some("wav"), 600.).unwrap();
-    (
-        SampleFile {
-            name: NAME.into(),
-            bytes: Arc::new(wav),
-        },
-        Arc::new(audio),
-    )
-}
+#[path = "../../../../project/tests/common/sampler.rs"]
+mod sampler;
+use sampler::{NAME, sample};
 
 struct Rig {
     api: SamplerState,
@@ -1141,5 +1122,64 @@ fn cut_settings_and_peaks_match_the_browser_fixture() {
     }]}));
     let actual = json!({"channel":r.channel,"frames":frames,"cut":cut,"settings":settings,
         "peaks":{"start":0,"end":frames,"bins":bins,"pairs":pairs}});
-    assert_eq!(actual, fixture["editor"]);
+    for (field, value) in actual.as_object().unwrap() {
+        assert_eq!(value, &fixture["editor"][field], "{field}");
+    }
+}
+
+#[test]
+fn trim_replies_match_the_browser_fixture_on_both_sides_of_a_cut() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/sampler-replay.json"
+    ))
+    .unwrap();
+    let mut cases = Vec::new();
+    for end in [21000, 12000] {
+        let r = Rig::new();
+        sampler::cut_and_write(&mut lock(&r.api.session), r.channel);
+        let before = r.snapshot();
+        let target = r.target();
+        let action = json!({"kind":"trim","start":3000,"end":end});
+        let plan = r.request(SamplerRequest::Plan {
+            target: target.clone(),
+            action: from_value(action.clone()).unwrap(),
+        });
+        let SamplerResult::Planned {
+            ticket,
+            affected_notes,
+            recipe,
+        } = plan.result
+        else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(before, r.snapshot());
+        let apply = |decision| {
+            r.request(SamplerRequest::Apply {
+                target: target.clone(),
+                ticket: ticket.clone(),
+                decision,
+            })
+        };
+        let first = apply(SamplerChoice::Apply);
+        let (refusal, reply) = if let SamplerResult::Refused { message } = first.result {
+            assert_eq!(before, r.snapshot());
+            assert_eq!(first.state.unwrap().trim.stamp, target.stamp);
+            (Some(message), apply(SamplerChoice::Confirm))
+        } else {
+            (None, first)
+        };
+        let SamplerResult::Applied { view } = reply.result else {
+            panic!("{reply:?}")
+        };
+        let state = reply.state.unwrap();
+        assert_ne!(state.trim.stamp, target.stamp);
+        assert_eq!(to_value(&recipe).unwrap(), to_value(state.recipe).unwrap());
+        assert_eq!(view.channels[0].sampler["start"], state.trim.start);
+        assert_eq!(view.channels[0].sampler["end"], state.trim.end);
+        cases.push(
+            json!({"action":action,"affectedNotes":affected_notes,"refusal":refusal,"recipe":recipe,
+            "trim":{"start":state.trim.start,"end":state.trim.end}}),
+        );
+    }
+    assert_eq!(json!(cases), fixture["editor"]["trims"]);
 }

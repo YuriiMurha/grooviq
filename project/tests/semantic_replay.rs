@@ -199,3 +199,62 @@ fn same_name_relink_refuses_a_plan_from_an_old_session_snapshot() {
         fixture["expected"]
     );
 }
+
+#[path = "common/sampler.rs"]
+mod sampler;
+
+#[test]
+fn trim_of_a_cut_sound_preserves_notes_and_confirms_only_lost_keys() {
+    use grooviq_project::session::{SamplerChange, SamplerDecision};
+    use std::path::Path;
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/sampler-replay.json")).unwrap();
+    let cases = fixture["editor"]["trims"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let (controller, _processor) = engine(EngineConfig {
+            sample_rate: 48000.,
+        });
+        let mut s = Session::new(Arc::new(Mutex::new(controller)));
+        let (file, pcm) = sampler::sample(8000);
+        let now = Instant::now();
+        let channel = s
+            .add_channel(Path::new(sampler::NAME), file, pcm, now)
+            .unwrap()
+            .channels[0]
+            .id;
+        sampler::cut_and_write(&mut s, channel);
+        let notes = s.current_pattern().notes;
+        let before = s.arrangement_version();
+        let stamp = s.sampler_stamp(channel).unwrap();
+        let range =
+            case["action"]["start"].as_u64().unwrap()..case["action"]["end"].as_u64().unwrap();
+        let plan = |s: &Session| {
+            s.plan_sampler_edit(&stamp, SamplerChange::Trim(range.clone()))
+                .unwrap()
+        };
+        let preview = plan(&s);
+        assert_eq!(case["affectedNotes"], preview.affected_notes());
+        assert_eq!(preview.recipe().unwrap().map.trim_range(), range);
+        let applied = s.apply_sampler_edit(preview, SamplerDecision::Apply, now);
+        if case["refusal"].is_null() {
+            applied.unwrap();
+        } else {
+            assert!(applied.is_err());
+            assert_eq!(s.arrangement_version(), before);
+            assert_eq!(s.sampler_stamp(channel).unwrap(), stamp);
+            s.apply_sampler_edit(plan(&s), SamplerDecision::Confirm, now)
+                .unwrap();
+        }
+        let map = &s.project().channels[0].recipe().unwrap().map;
+        assert_eq!(map.trim_range(), range);
+        let silent = notes
+            .iter()
+            .filter(|n| map.range_for_key(n.key).is_none())
+            .count();
+        assert_eq!(case["affectedNotes"], silent);
+        assert_eq!(s.current_pattern().notes, notes);
+        assert_eq!(s.arrangement_version().revision, before.revision + 1);
+    }
+}

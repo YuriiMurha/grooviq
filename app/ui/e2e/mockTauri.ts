@@ -107,7 +107,7 @@ type SamplerWriteFixture = Omit<Extract<SamplerResult, { kind: "writePlanned" }>
   channel: number; mode: "notes" | "steps"; notes: MockNote[]; channels?: MockChannel[];
 };
 
-type EditorFixture<K extends "recut" | "settings"> = {
+type EditorFixture<K extends "recut" | "settings" | "trim"> = {
   action: Extract<import("../src/api/sampler").SamplerAction, { kind: K }>;
   recipe: SamplerRecipe;
 };
@@ -118,6 +118,9 @@ export interface MockSeed {
   samplerEditor?: {
     channel: number; frames: number;
     cut: EditorFixture<"recut">; settings: EditorFixture<"settings">;
+    trims: Array<EditorFixture<"trim"> & {
+      affectedNotes: number; refusal: string | null; trim: Pick<TrimView, "start" | "end">;
+    }>;
     peaks: { start: number; end: number; bins: number; pairs: [number, number][] };
   };
   /** Native write output for the initial project. The browser never derives timing. */
@@ -464,8 +467,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.savedRevision = s.revision;
     s.autosavedAt = null;
   };
-  const samplerValues = (c: MockChannel) =>
-    c.kind === "synth" ? {} : Object.fromEntries(PARAMS.map(([id, , , def]) => [id, c.sampler[id] ?? def]));
+  const displayedTrim = (c: MockChannel) => c.recipe && c.frames
+    ? { start: Math.fround(c.recipe.start / c.frames), end: Math.fround(c.recipe.end / c.frames) }
+    : { start: c.sampler.start ?? 0, end: c.sampler.end ?? 1 };
+  const samplerValues = (c: MockChannel) => c.kind === "synth" ? {} : {
+    ...Object.fromEntries(PARAMS.map(([id, , , def]) => [id, c.sampler[id] ?? def])),
+    ...displayedTrim(c),
+  };
   const synthValues = (c: MockChannel) =>
     c.kind === "synth" ? Object.fromEntries(SYNTH_PARAMS.map(([id, , , def]) => [id, c.synth?.[id] ?? def])) : {};
   /** Global Constraints: a plain step is on a step, a step long, key 60, no slide. */
@@ -792,7 +800,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const identity = trimIdentities.get(channel) ?? {sample:0n,edit:0n};
     const stamp = `${s.generation}:${trimInstances.get(c)}:${identity.sample}:${identity.edit}`;
     const inverse = [...trimUndo].reverse().find((entry) => entry.channel === channel && entry.stamp === stamp);
-    return { stamp,start:c.sampler.start ?? 0,end:c.sampler.end ?? 1,
+    return { stamp, ...displayedTrim(c),
       frames:c.sample === null || missing(c) ? null : c.frames ?? Math.round(48000*sampleSeconds(c.sample)),
       undo:inverse?.stamp === stamp ? String(inverse.order) : null };
   };
@@ -2700,10 +2708,23 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const samplerTiming = () => JSON.stringify([s.project.bpm, s.project.timeSignature, s.project.key]);
   const editor = seed.samplerEditor;
   const editorSource = editor && samplerSource(trimView(editor.channel).stamp);
-  // Only the first cut and Original change assignments in this replay.
-  const affectedNotes = (state: SamplerView, recipe: SamplerRecipe | null) =>
-    (state.recipe?.mode.kind ?? "whole") === (recipe?.mode.kind ?? "whole") ? 0 :
-      allPatterns().reduce((n, p) => n + p.notes.filter(note => note.channel === state.channel).length, 0);
+  const playableKeys = (recipe: SamplerRecipe) => new Set(recipe.slices
+    .filter((slice, i) => slice.start < recipe.end && (recipe.slices[i + 1]?.start ?? recipe.end) > recipe.start)
+    .map(slice => slice.key));
+  const affectedNotes = (state: SamplerView, recipe: SamplerRecipe | null) => {
+    const before = state.recipe;
+    const modeChanged = (before?.mode.kind ?? "whole") !== (recipe?.mode.kind ?? "whole");
+    // Fixture trims keep the key assignment. Count only notes whose slice enters or leaves the trim.
+    const changedKeys = new Set<number>();
+    if (before?.mode.kind === "slices" && recipe?.mode.kind === "slices") {
+      const was = playableKeys(before);
+      const now = playableKeys(recipe);
+      for (const key of [...was, ...now]) if (was.has(key) !== now.has(key)) changedKeys.add(key);
+    }
+    if (!modeChanged && !changedKeys.size) return 0;
+    return allPatterns().reduce((n, p) => n + p.notes.filter(note =>
+      note.channel === state.channel && (modeChanged || changedKeys.has(note.key ?? 60))).length, 0);
+  };
   const samplerView = (channel: number): SamplerView => {
     const row = s.project.channels[channelIndex(channel)];
     const trim = trimView(channel);
@@ -2777,6 +2798,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         } else if (replay && action.kind === "recut" && !state.recipe &&
             JSON.stringify(action.starts) === JSON.stringify(replay.cut.action.starts)) {
           recipe = clone(replay.cut.recipe);
+        } else if (replay && action.kind === "trim" && state.recipe &&
+            JSON.stringify({ ...state.recipe, start: 0, end }) === JSON.stringify(replay.cut.recipe)) {
+          const trim = replay.trims.find(t => t.action.start === action.start && t.action.end === action.end);
+          if (!trim) return refused("Use native sampler replay for this edit.", state);
+          recipe = clone(trim.recipe);
         } else if (replay && action.kind === "settings" &&
             JSON.stringify(state.recipe) === JSON.stringify(replay.cut.recipe) &&
             action.values.length === replay.settings.action.values.length &&
@@ -2809,6 +2835,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         };
         apply(false);
         const label = !recipe ? "Original" : mono ? "Slice map" :
+          before && (before.start !== recipe.start || before.end !== recipe.end) ? "Sample trim" :
           before?.level === recipe.level ? "Slice settings" : "Sample level";
         remember({ channel, label: label + " of " + state.name, apply });
         changed();

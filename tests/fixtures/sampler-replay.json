@@ -289,6 +289,114 @@
         "start": 0,
         "tempo": null
       }
-    }
+    },
+    "trims": [
+      {
+        "action": {
+          "end": 21000,
+          "kind": "trim",
+          "start": 3000
+        },
+        "affectedNotes": 0,
+        "recipe": {
+          "end": 21000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 12000
+            }
+          ],
+          "start": 3000,
+          "tempo": null
+        },
+        "refusal": null,
+        "trim": {
+          "end": 0.875,
+          "start": 0.125
+        }
+      },
+      {
+        "action": {
+          "end": 12000,
+          "kind": "trim",
+          "start": 3000
+        },
+        "affectedNotes": 1,
+        "recipe": {
+          "end": 12000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 12000
+            }
+          ],
+          "start": 3000,
+          "tempo": null
+        },
+        "refusal": "Confirm the changes first.",
+        "trim": {
+          "end": 0.5,
+          "start": 0.125
+        }
+      }
+    ]
   }
 }
