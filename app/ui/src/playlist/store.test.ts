@@ -1395,9 +1395,9 @@ describe("authoritative pattern clip publications", () => {
   });
 
   const sharedFaults = ["missing", "gap", "old base", "generation", "wrong project", "count", "wrong row",
-    "unknown source", "multiple", "index out of range", "duplicate insertion", "changed ID", "unknown track", "wrong total"];
+    "unknown source", "multiple", "duplicate insertion", "changed ID", "unknown track", "wrong total"];
   for (const history of [false, true]) {
-    const faults = [...sharedFaults, ...(history ? ["wrong effect"] : ["other edit", "non-tail create", "resize offset", "resize length"])];
+    const faults = [...sharedFaults, ...(history ? ["wrong effect", "index out of range"] : ["other edit", "non-tail create", "resize offset", "resize length"])];
     it.each(faults)(`rereads all state instead of applying a ${history ? "history" : "command"} patch with %s`, async fault => {
       const r = await ready();
       const canonical = { ...page(0, 2, [17, 18]), revision: 12 };
@@ -1416,7 +1416,6 @@ describe("authoritative pattern clip publications", () => {
         case "count": reply.patch.previousTotal++; break;
         case "wrong total": reply.patch.total++; break;
         case "wrong row": row.index = 0; break;
-        case "unknown source": row.replacement!.content = { type: "pattern", pattern: 999, offsetTick: 0, lengthTicks: 240 }; break;
         case "multiple": reply.patch.rows.push(row); break;
         case "other edit": row.replacement!.startTick++; break;
         case "changed ID": row.replacement!.id = 40; break;
@@ -1424,10 +1423,11 @@ describe("authoritative pattern clip publications", () => {
           row.replacement!.track = 999;
           operation = { ...move, track: 999 };
           break;
+        case "unknown source":
         case "index out of range":
         case "duplicate insertion":
         case "non-tail create": {
-          const content = { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 480 } as const;
+          const content = { type: "pattern", pattern: fault === "unknown source" ? 999 : 7, offsetTick: 0, lengthTicks: 480 } as const;
           const created = { ...prior, content, id: fault === "duplicate insertion" ? 12 : 40 };
           row.index = fault === "index out of range" ? 4 : fault === "non-tail create" ? 1 : 3;
           row.previousId = null;

@@ -19,6 +19,7 @@ use grooviq_engine::InstrumentKind;
 use serde::Serialize;
 use serde::de::value::{MapAccessDeserializer, StrDeserializer};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
@@ -262,6 +263,13 @@ fn serialize_capped(project: &Project, limit: u64, keep: bool) -> io::Result<Vec
     }
 }
 
+// A checked edit carries the validated project itself. A separate flag could
+// accidentally skip validation on a different candidate.
+enum SaveSource<'a> {
+    Project(&'a Project),
+    Checked(crate::arrangement_edit::CheckedArrangement<'a>),
+}
+
 /// Precommit admission using exactly the writer's schema, embedding and shared budgets.
 /// Counts compact JSON into a capped sink without allocating its serialized bytes.
 pub fn validate_save(project: &Project, samples: &SampleFiles) -> io::Result<()> {
@@ -271,7 +279,7 @@ pub fn validate_save(project: &Project, samples: &SampleFiles) -> io::Result<()>
 /// Scalar edits may preserve an already missing embedded sample. They still use the
 /// writer's exact JSON and present-media budgets; Save retains its loss-prevention refusal.
 pub(crate) fn validate_scalar_edit(project: &Project, samples: &SampleFiles) -> io::Result<()> {
-    let (project, _) = plan_with_missing(project, samples, LIMITS, true)?;
+    let (project, _) = plan_with_missing(SaveSource::Project(project), samples, LIMITS, true)?;
     serialize_capped(&project, LIMITS.json, false).map(|_| ())
 }
 
@@ -280,7 +288,18 @@ fn validate_save_with_limits(
     samples: &SampleFiles,
     limits: Limits,
 ) -> io::Result<()> {
-    let (project, _) = plan(project, samples, limits)?;
+    validate_plan(SaveSource::Project(project), samples, limits)
+}
+
+pub(crate) fn validate_clip_save(
+    checked: crate::arrangement_edit::CheckedArrangement<'_>,
+    samples: &SampleFiles,
+) -> io::Result<()> {
+    validate_plan(SaveSource::Checked(checked), samples, LIMITS)
+}
+
+fn validate_plan(source: SaveSource<'_>, samples: &SampleFiles, limits: Limits) -> io::Result<()> {
+    let (project, _) = plan_with_missing(source, samples, limits, false)?;
     serialize_capped(&project, limits.json, false).map(|_| ())
 }
 
@@ -494,20 +513,24 @@ fn stage_save_with_limits(
 /// only copy. Fails too when a pattern holds more than [`MAX_NOTES_PER_PATTERN`] notes: `load`
 /// would drop the rest. (`project.json` over `limits.json` is refused once it is written: see
 /// [`project_json_bytes`].)
-fn plan(
-    project: &Project,
+fn plan<'a>(
+    project: &'a Project,
     samples: &SampleFiles,
     limits: Limits,
-) -> io::Result<(Project, Vec<Entry>)> {
-    plan_with_missing(project, samples, limits, false)
+) -> io::Result<(Cow<'a, Project>, Vec<Entry>)> {
+    plan_with_missing(SaveSource::Project(project), samples, limits, false)
 }
 
-fn plan_with_missing(
-    project: &Project,
+fn plan_with_missing<'a>(
+    source: SaveSource<'a>,
     samples: &SampleFiles,
     limits: Limits,
     allow_missing: bool,
-) -> io::Result<(Project, Vec<Entry>)> {
+) -> io::Result<(Cow<'a, Project>, Vec<Entry>)> {
+    let project = match source {
+        SaveSource::Project(project) => project,
+        SaveSource::Checked(checked) => checked.project(),
+    };
     // The resulting file must be valid and render with every stored mixer setting.
     crate::mixer::require_runtime_support(project).map_err(|e| too_big(e.to_string()))?;
     if let Some(p) = project
@@ -521,17 +544,27 @@ fn plan_with_missing(
             p.notes.len()
         )));
     }
-    project.validate_arrangement().map_err(too_big)?;
+    if let SaveSource::Project(_) = source {
+        project.validate_arrangement().map_err(too_big)?;
+    }
     project.validate_sampler_edits(samples)?;
-    let mut project = project.clone();
+    // Read every sample from the validated original. Only the first name
+    // rewrite needs a private copy for serialization.
+    enum Slot {
+        Channel(usize),
+        Asset(usize),
+    }
+    let mut planned = Cow::Borrowed(project);
     let mut entries: Vec<Entry> = Vec::new();
     let mut total = 0u64;
-    for (id, name, sample_ref) in project
+    for (slot, id, name, sample_ref) in project
         .channels
-        .iter_mut()
-        .filter_map(|c| {
-            c.sample.as_mut().map(|s| {
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            c.sample.as_ref().map(|s| {
                 (
+                    Slot::Channel(i),
                     c.id,
                     format!("Channel \"{}\"", crate::model::warning_label(&c.name)),
                     s,
@@ -542,16 +575,23 @@ fn plan_with_missing(
             project
                 .arrangement
                 .audio_assets
-                .iter_mut()
-                .map(|a| (a.id, format!("Audio asset {}", a.id), &mut a.sample)),
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    (
+                        Slot::Asset(i),
+                        a.id,
+                        format!("Audio asset {}", a.id),
+                        &a.sample,
+                    )
+                }),
         )
     {
         let Some(file) = samples.get(&id) else {
             if !allow_missing && sample_ref.file.is_some() {
-                let source = if name.starts_with("Audio asset ") {
-                    "asset"
-                } else {
-                    "channel"
+                let source = match slot {
+                    Slot::Asset(_) => "asset",
+                    Slot::Channel(_) => "channel",
                 };
                 return Err(too_big(format!(
                     "{}: its sample was not loaded, so saving would lose it. Relink the sample or remove the {source} first.",
@@ -591,9 +631,19 @@ fn plan_with_missing(
                 name
             }
         };
-        sample_ref.file = Some(name);
+        if sample_ref.file.as_ref() != Some(&name) {
+            let copy = planned.to_mut();
+            let target = match slot {
+                Slot::Channel(i) => copy.channels[i]
+                    .sample
+                    .as_mut()
+                    .expect("channel has a sample"),
+                Slot::Asset(i) => &mut copy.arrangement.audio_assets[i].sample,
+            };
+            target.file = Some(name);
+        }
     }
-    Ok((project, entries))
+    Ok((planned, entries))
 }
 
 /// `samples/<n>-<file name>`, with the file name cut down to one safe path component: no
@@ -1467,6 +1517,160 @@ mod tests {
         assert!(validate_save_with_limits(&p, &files, tight).is_err());
         assert!(save_with_limits(&p, &files, &path, false, tight).is_err());
         assert_eq!(fs::read(&path).unwrap(), good);
+    }
+
+    #[test]
+    fn checked_clip_and_writer_both_require_the_verified_sampler_source() {
+        let (mut project, mut files) = project_of(1);
+        files.get_mut(&1).unwrap().bytes = Arc::new(wav_bytes(256));
+        let edit = crate::sampler_edit::SamplerEdit::new(&files[&1], 44_100, 256).unwrap();
+        project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+        let (_, checked) =
+            crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+        validate_clip_save(checked, &files).unwrap();
+        files.remove(&1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-source.grooviq");
+        let writer = save(checked.project(), &files, &path).unwrap_err();
+        let admission = validate_clip_save(checked, &files).unwrap_err();
+        assert!(writer.to_string().contains("invalid sampler edit"));
+        assert_eq!(admission.kind(), writer.kind());
+        assert_eq!(admission.to_string(), writer.to_string());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn clip_admission_matches_writer_at_exact_json_and_media_limits() {
+        for (channels, asset) in [(0, false), (1, false), (0, true), (1, true)] {
+            let (mut project, mut files) = project_of(channels);
+            if asset {
+                project.arrangement.audio_assets.push(crate::AudioAsset {
+                    id: 100,
+                    sample: crate::SampleRef {
+                        path: "asset.wav".into(),
+                        file: None,
+                    },
+                    source_rate: 48000,
+                    source_frames: 4,
+                    original_tempo: None,
+                    original_key: None,
+                });
+                files.insert(
+                    100,
+                    SampleFile {
+                        name: "asset.wav".into(),
+                        bytes: Arc::new(vec![2; 6]),
+                    },
+                );
+                project.next_id = 101;
+            }
+            let total_bytes = files.len() as u64 * 6;
+            project.name = "Bass \"♭\"\n".repeat(12);
+            let (_, checked) =
+                crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+            let planned = plan(checked.project(), &files, LIMITS).unwrap().0;
+            let admitted = plan_with_missing(SaveSource::Checked(checked), &files, LIMITS, false)
+                .unwrap()
+                .0;
+            assert_eq!(planned, admitted);
+            assert_eq!(matches!(admitted, Cow::Borrowed(_)), files.is_empty());
+            // A second pass over canonical names should need no private copy.
+            assert!(matches!(
+                plan(&planned, &files, LIMITS).unwrap().0,
+                Cow::Borrowed(_)
+            ));
+            if asset {
+                let name = entry_name(channels as usize + 1, "asset.wav");
+                assert_eq!(
+                    planned.arrangement.audio_assets[0].sample.file.as_ref(),
+                    Some(&name)
+                );
+                assert!(
+                    checked.project().arrangement.audio_assets[0]
+                        .sample
+                        .file
+                        .is_none()
+                );
+            }
+            let size = project_json_bytes(&planned, LIMITS.json).unwrap().len() as u64;
+            for (json, sample, total, allowed) in [
+                (size, 6, total_bytes, true),
+                (size - 1, 6, total_bytes, false),
+                (size, 5, total_bytes, files.is_empty()),
+                (size, 6, total_bytes.saturating_sub(1), files.is_empty()),
+            ] {
+                let limits = Limits {
+                    json,
+                    sample,
+                    total,
+                };
+                let expected = validate_save_with_limits(checked.project(), &files, limits);
+                let actual = validate_plan(SaveSource::Checked(checked), &files, limits);
+                assert_eq!(actual.is_ok(), allowed);
+                assert_eq!(
+                    actual.err().map(|e| e.to_string()),
+                    expected.err().map(|e| e.to_string())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clip_admission_refuses_an_unloaded_embedded_sample_just_like_save() {
+        let (mut project, mut files) = project_of(1);
+        project.channels[0].sample.as_mut().unwrap().file = Some("samples/1-1.wav".into());
+        files.remove(&1);
+        let (_, checked) =
+            crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.grooviq");
+        let writer = save(checked.project(), &files, &path).unwrap_err();
+        let admission = validate_clip_save(checked, &files).unwrap_err();
+        assert!(writer.to_string().contains("sample was not loaded"));
+        assert_eq!(admission.kind(), writer.kind());
+        assert_eq!(admission.to_string(), writer.to_string());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn clip_admission_matches_archive_names_and_shared_entries_without_mutating_the_project() {
+        for (middle, shared) in [
+            ("samples/2-2.wav", false),
+            ("samples/9-old.wav", false),
+            ("samples/2-2.wav", true),
+        ] {
+            let (mut project, mut files) = project_of(3);
+            let stored = ["samples/1-1.wav", middle, "samples/3-3.wav"];
+            for (channel, name) in project.channels.iter_mut().zip(stored) {
+                channel.sample.as_mut().unwrap().file = Some(name.into());
+            }
+            if shared {
+                files.get_mut(&2).unwrap().bytes = files[&1].bytes.clone();
+            }
+            let (_, checked) =
+                crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+            let original = checked.project().clone();
+            let (writer, entries) = plan(checked.project(), &files, LIMITS).unwrap();
+            let (admitted, actual) =
+                plan_with_missing(SaveSource::Checked(checked), &files, LIMITS, false).unwrap();
+            let expected = if shared {
+                ["samples/1-1.wav", "samples/1-1.wav", "samples/2-3.wav"]
+            } else {
+                ["samples/1-1.wav", "samples/2-2.wav", "samples/3-3.wav"]
+            };
+            assert_eq!(admitted, writer);
+            assert_eq!(matches!(admitted, Cow::Borrowed(_)), stored == expected);
+            for (channel, name) in admitted.channels.iter().zip(expected) {
+                assert_eq!(channel.sample.as_ref().unwrap().file.as_deref(), Some(name));
+            }
+            assert_eq!(actual.len(), if shared { 2 } else { 3 });
+            assert_eq!(actual.len(), entries.len());
+            for (entry, planned) in actual.iter().zip(entries) {
+                assert_eq!(entry.name, planned.name);
+                assert_eq!(entry.bytes, planned.bytes);
+            }
+            assert_eq!(checked.project(), &original);
+        }
     }
 
     #[test]

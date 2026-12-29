@@ -83,7 +83,7 @@ test("places, moves, resizes and duplicates a linked pattern with actual global 
   await test.info().attach("m3-playlist-ui-trace", { body: JSON.stringify(trace), contentType: "application/json" });
 });
 
-test("moving one pattern clip and undoing it publish without rereading the project", async ({ app, mock }) => {
+test("moving a pattern clip, Undo and Redo publish without rereading the project", async ({ app, mock }) => {
   const { box, playlist, canvas } = await place(app);
   const selected = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
   const reads = async () => (await mock.calls()).filter(({ cmd }) =>
@@ -100,6 +100,12 @@ test("moving one pattern clip and undoing it publish without rereading the proje
   await app.mouse.down();
   await app.mouse.move(box.x + 240, box.y + 40, { steps: 6 });
   await app.mouse.up();
+  await settledAt(2880);
+  expect(await reads()).toBe(before);
+  await app.keyboard.press("ControlOrMeta+z");
+  await settledAt(960);
+  expect(await reads()).toBe(before);
+  await app.keyboard.press("ControlOrMeta+Shift+z");
   await settledAt(2880);
   expect(await reads()).toBe(before);
   await app.keyboard.press("ControlOrMeta+z");

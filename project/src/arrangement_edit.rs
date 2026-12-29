@@ -278,6 +278,38 @@ fn link_automation_copy(original: &mut ClipContent, copy: &mut ClipContent, copy
 }
 /// IDs returned in operation order; all allocations occur on the candidate only.
 pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, String> {
+    let ids = apply_ops(p, ops)?;
+    p.validate_arrangement()?;
+    Ok(ids)
+}
+
+/// Borrows exactly the candidate validated after routing cleanup. No edits can
+/// intervene between validation, save admission and song preparation.
+#[derive(Clone, Copy)]
+pub(crate) struct CheckedArrangement<'a>(&'a Project);
+
+impl<'a> CheckedArrangement<'a> {
+    pub(crate) fn project(self) -> &'a Project {
+        self.0
+    }
+}
+
+pub(crate) fn apply_for_session(
+    p: &mut Project,
+    ops: Vec<ArrangementEdit>,
+) -> Result<(Vec<u32>, CheckedArrangement<'_>), String> {
+    let ids = apply_ops(p, ops)?;
+    let tracks: std::collections::HashSet<_> = p.arrangement.tracks.iter().map(|t| t.id).collect();
+    p.mixer.sources.retain(|a| match a.source {
+        crate::mixer::SourceKey::AudioTrack(id) => tracks.contains(&id),
+        crate::mixer::SourceKey::Channel(_) => true,
+    });
+    p.mixer.refresh_mode();
+    p.validate_arrangement()?;
+    Ok((ids, CheckedArrangement(p)))
+}
+
+fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, String> {
     if ops.len() > MAX_CLIPS {
         return Err("Arrangement operation limit exceeded".into());
     }
@@ -776,7 +808,6 @@ pub fn apply(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
             ArrangementEdit::SetLoop { region } => p.arrangement.loop_region = region,
         }
     }
-    p.validate_arrangement()?;
     Ok(ids)
 }
 

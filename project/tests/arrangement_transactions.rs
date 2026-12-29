@@ -211,6 +211,152 @@ fn mixed_batch_is_one_step_sound_exact_history_and_saved_originals() {
     assert_eq!(sound(&s), after);
 }
 #[test]
+fn single_pattern_clip_refuses_an_offset_past_the_song_limit_before_publication() {
+    let (mut s, c, _processor, _dir) = rig();
+    // Keep an entry on both stacks so an early clear of Redo is visible.
+    edit(&mut s, vec![draw(pattern(), 0)]);
+    edit(&mut s, vec![draw(pattern(), 960)]);
+    history(&mut s, true);
+    let at = s.arrangement_version();
+    let before = s.project().clone();
+    let usage = s.history_usage();
+    let heads = [true, false].map(|undo| s.history_head(undo).unwrap());
+    let engine = c.lock().unwrap().state().clone();
+
+    let content = ClipContent::Pattern {
+        pattern: 0,
+        offset_tick: 38_400_001,
+        length_ticks: 960,
+    };
+    let refusal = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![draw(content, 1920)],
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(
+        refusal.message.starts_with(&format!(
+            "Clip {} (C): invalid track/source reference",
+            before.next_id
+        )),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.arrangement_version(), at);
+    assert_eq!(s.history_usage(), usage);
+    assert_eq!(
+        [true, false].map(|undo| s.history_head(undo).unwrap()),
+        heads
+    );
+    assert_eq!(c.lock().unwrap().state(), &engine);
+}
+
+#[test]
+fn single_move_refuses_an_oversized_document_before_publication() {
+    let (mut s, c, _processor, dir) = rig();
+    let clip = edit(&mut s, vec![draw(pattern(), 0)]).created_ids[0];
+    let mut project = s.project().clone();
+    project.arrangement.audio_assets.clear();
+    project.patterns[0].name = "x".repeat(64 << 20);
+    s.open(
+        &dir.path().join("oversized.grooviq"),
+        Loaded {
+            project,
+            samples: Default::default(),
+            warnings: vec![],
+        },
+        DecodedSamples::default(),
+    )
+    .unwrap();
+    let at = s.arrangement_version();
+    let before = s.project().clone();
+    let history = s.history_usage();
+    let engine = c.lock().unwrap().state().clone();
+    let refusal = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![Op::Move {
+                clip,
+                track: 2,
+                start_tick: 240,
+            }],
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("too big to save"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.arrangement_version(), at);
+    assert_eq!(s.history_usage(), history);
+    assert_eq!(c.lock().unwrap().state(), &engine);
+}
+
+#[test]
+fn single_pattern_edits_match_batch_history_sound_and_saved_bytes() {
+    let (mut fast, _, mut fast_audio, fast_dir) = rig();
+    let (mut full, _, mut full_audio, full_dir) = rig();
+    let seed = vec![
+        draw(audio(false), 0),
+        draw(pattern(), 1920),
+        draw(curve(), 0),
+    ];
+    let clip = edit(&mut fast, seed.clone()).created_ids[1];
+    assert_eq!(edit(&mut full, seed).created_ids[1], clip);
+    for op in [
+        draw(pattern(), 3840),
+        Op::Move {
+            clip,
+            track: 2,
+            start_tick: 0,
+        },
+        Op::Resize {
+            clip,
+            start_tick: 0,
+            content: ClipContent::Pattern {
+                pattern: 0,
+                offset_tick: 0,
+                length_ticks: 1920,
+            },
+        },
+        Op::DeleteClip { clip },
+    ] {
+        let one = edit(&mut fast, vec![op.clone()]);
+        // The extra no-op requests the ordinary multi-operation publication.
+        let batch = edit(&mut full, vec![op, Op::SetLoop { region: None }]);
+        assert!(one.clip_change.is_some());
+        assert!(batch.clip_change.is_none());
+        assert_eq!(one.created_ids, batch.created_ids);
+        for direction in [None, Some(true), Some(false)] {
+            if let Some(undo) = direction {
+                assert!(history(&mut fast, undo).clip_change.is_some());
+                assert!(history(&mut full, undo).clip_change.is_none());
+            }
+            assert_eq!(fast.project(), full.project());
+            assert_eq!(fast.history_usage(), full.history_usage());
+            assert_eq!(fast.arrangement_version(), full.arrangement_version());
+            assert_eq!(sound(&fast), sound(&full));
+            fast_audio.process(&mut [0.0; 128], 2);
+            full_audio.process(&mut [0.0; 128], 2);
+        }
+    }
+    let bytes = |s: &mut Session, directory: &tempfile::TempDir| {
+        let path = directory.path().join("song.grooviq");
+        let job = s.begin_save(Some(&path)).unwrap();
+        let result = job.write(&directory.path().join("backups"));
+        s.end_save(&job, result).unwrap();
+        std::fs::read(path).unwrap()
+    };
+    assert_eq!(bytes(&mut fast, &fast_dir), bytes(&mut full, &full_dir));
+}
+
+#[test]
 fn bad_last_operation_stamps_compiler_and_queue_refusal_keep_everything() {
     let (mut s, c, mut p, _) = rig();
     let view = s.view();

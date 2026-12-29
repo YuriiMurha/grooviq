@@ -245,6 +245,60 @@ fn overexpansion_open_replaces_old_song_and_repair_restores_play_and_export() {
 }
 
 #[test]
+fn a_single_pattern_resize_rebuilds_the_audio_bank_after_overexpansion() {
+    let (mut s, c, _processor, d) = rig(1);
+    let mut project = s.project().clone();
+    project.patterns[0].notes.push(Note {
+        id: 1,
+        channel: 1,
+        tick: 0,
+        length: 240,
+        key: 60,
+        velocity: 0.8,
+        slide: false,
+    });
+    project.patterns[0].next_note_id = 2;
+    let sample = s.sample(4).unwrap();
+    s.open(
+        &d.path().join("overflow.grooviq"),
+        Loaded {
+            project,
+            samples: Default::default(),
+            warnings: vec![],
+        },
+        DecodedSamples {
+            samples: HashMap::from([(4, sample)]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Two repetitions exceed the one-note limit, so Open installed an empty song.
+    assert!(s.song_error().is_some());
+    assert!(c.lock().unwrap().state().song.audio.is_empty());
+    let at = s.arrangement_version();
+    let ack = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![arrangement_edit::ArrangementEdit::Resize {
+                clip: 3,
+                start_tick: 0,
+                content: ClipContent::Pattern {
+                    pattern: 0,
+                    offset_tick: 0,
+                    length_ticks: 3840,
+                },
+            }],
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(ack.clip_change.is_some());
+    assert!(s.song_error().is_none());
+    assert!(!s.checked_export_state().unwrap().song.audio.is_empty());
+    assert!(!c.lock().unwrap().state().song.audio.is_empty());
+}
+
+#[test]
 fn production_compiler_retains_entire_record_poll_and_blocks_save_open_until_repaired() {
     use engine::{ChannelId, NoteId, RecordEvent};
     let (mut s, c, mut p, d) = rig(2);
