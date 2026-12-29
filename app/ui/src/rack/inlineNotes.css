@@ -217,11 +217,6 @@
   padding-block: var(--rack-inset);
 }
 
-.rack[data-density] .rack-foot {
-  height: var(--rack-footer);
-  padding-block: 0;
-}
-
 .rack[data-density="slim"] .channel-row:not(.selected, :hover, :focus-within) .instrument-button {
   visibility: hidden;
 }

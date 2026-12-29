@@ -1,5 +1,4 @@
-import type { SoundPlacement } from "../browser/useSoundPlacement";
-import { WaitingRow } from "../browser/WaitingRow";
+import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
 import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
@@ -33,10 +32,8 @@ const STEPS_MIN = 1;
 const STEPS_MAX = IPC_LIMITS.maxSteps;
 const Roll = memo(PianoRoll);
 
-export const EMPTY_RACK = "Drop a sound here to make a channel";
-
 interface Props {
-  sounds?: SoundPlacement;
+  sounds: RackSounds;
   latest: RefObject<LiveFrame | null>;
   resizeRef?: Ref<() => void>;
   /** The output's rate, for the latency shift of the playhead. */
@@ -112,7 +109,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
-  const reveal = sounds?.reveal;
+  const reveal = sounds.reveal;
   useLayoutEffect(() => {
     if (reveal !== undefined) rowsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [reveal]);
@@ -253,7 +250,6 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     if (names && names.length > 0) names[Math.min(index, names.length - 1)].focus();
   };
 
-  const add = <AddChannelMenu onSample={addSamples} onSynth={addSynth} />;
   return (
     <section
       className={`rack${dropping ? " drop-over" : ""}`}
@@ -261,7 +257,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
       style={editor ? {
         "--lane-height": `${editor.velocity}px`, "--grip-height": `${editor.grip}px`,
         "--rack-title": `${editor.title}px`, "--rack-inset": `${editor.inset}px`,
-        "--rack-footer": `${editor.footer}px`, "--rack-grid-width": `${layout.viewportWidth}px`,
+        "--rack-grid-width": `${layout.viewportWidth}px`,
       } as CSSProperties : undefined}
       aria-label="Channel rack"
     >
@@ -277,7 +273,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
             <Icon name={editor.range ? "maximize-2" : "minimize-2"} />
           </button>
         }
-        <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
+        <Swing key={`swing:${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
@@ -337,12 +333,9 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           )}
         </div>
       )}
-      {editor?.footer === 0
-        ? sounds && <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
-        : <footer className="rack-foot">
-          {sounds ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view}>{add}</WaitingRow>
-            : <>{add}<span className="rack-drop">{EMPTY_RACK}</span></>}
-        </footer>}
+      <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view}>
+        {editor?.footer !== 0 && <AddChannelMenu onSample={addSamples} onSynth={addSynth} />}
+      </WaitingRow>
       {removing && (
         <ConfirmDialog
           title={`Remove ${removing.name}?`}
