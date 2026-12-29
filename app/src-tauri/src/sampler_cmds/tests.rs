@@ -1321,6 +1321,7 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
     let keep = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"whole"}});
     let split = json!({"kind":"recut","starts":[0,6000,12000]});
     let join = json!({"kind":"recut","starts":[0]});
+    let join_right = json!({"kind":"recut","starts":[0,6000]});
     let timing = json!({"kind":"triggers","frames":[0,10286]});
     let one = json!({"kind":"playback","mode":{"kind":"one","slice":"2"}});
     let replace = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"one","slice":"0"}});
@@ -1349,6 +1350,11 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
             ("split", &split),
             ("one", &one),
             ("reassigned", &replace),
+        ],
+        vec![
+            ("cut", &cut),
+            ("split", &split),
+            ("joinedRight", &join_right),
         ],
         vec![("cut", &cut), ("whole", &join)],
         vec![("keep", &keep), ("whole", &join)],
