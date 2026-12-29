@@ -5,7 +5,7 @@ import { visibleTools } from "./toolCapacity";
 import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";
 import { Knob } from "../devices/controls/Knob";
-import { useFeelPopover } from "./useFeelPopover";
+import { feelAnchor, useFeelPopover } from "./useFeelPopover";
 import "./feelPopover.css";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AMOUNT_RANGES, type TransformAmount } from "./transformAmounts";
@@ -73,7 +73,7 @@ export function RollToolbar(p: Props) {
       if (!feel.current?.open) return;
       cancelAmounts();
       feel.current.open = false;
-      if (returnFocus) feel.current.querySelector("summary")?.focus();
+      if (returnFocus) feelAnchor(feel.current)?.focus();
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && feel.current?.open) { e.preventDefault(); close(true); }
@@ -187,7 +187,7 @@ export function RollToolbar(p: Props) {
       if (count === last) return;
       last = count;
       const active = document.activeElement;
-      const moving = tools.slice(count).some(el => el.contains(active));
+      const moving = !feelPanel.current?.contains(active) && tools.slice(count).some(el => el.contains(active));
       const closeMore = count === tools.length && more.contains(active);
       if (beforePaint) flushSync(() => setVisible(count));
       else setVisible(count);
@@ -208,7 +208,8 @@ export function RollToolbar(p: Props) {
     <div ref={root} className="roll-tools" role="toolbar" aria-label="Piano roll tools">
       {groups.map(({ id, controls }, i) => (
         <div key={id} className={id === "modes" ? "roll-group mode-tools" : "roll-group"}
-          inert={i >= visible}>{controls}</div>
+          data-feel-overflow={(id === "feel" && i >= visible) || undefined}
+          inert={id !== "feel" && i >= visible}>{controls}</div>
       ))}
       {p.icons && <div className="more-note-tools" inert={!hidden.length}>
         <Menu key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" title={moreTitle} hint={moreTitle}

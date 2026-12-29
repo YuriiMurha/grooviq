@@ -42,7 +42,8 @@
   width: max-content;
 }
 
-/* Preserve intrinsic widths for the observer without exposing hidden controls. */
+/* Keep intrinsic widths measurable. Only the Feel trigger hides during a drag. */
+.rack-note-tools [data-feel-overflow] summary,
 .rack-note-tools :is(.roll-group, .more-note-tools)[inert] {
   visibility: hidden;
 }

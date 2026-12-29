@@ -5,9 +5,9 @@ import { boxSelect, sessionNotes, settled } from "./rollHelpers";
 const notes = [60, 64, 67].map((key, i) => ({ id: i + 1, channel: 1, tick: 480, key, length: 240, velocity: Math.fround(0.8), slide: false }));
 const seed = project(["Keys"]);
 seed.pattern.notes = notes;
-test.use({ seed: { project: seed } });
+test.use({ viewport: { width: 1920, height: 1080 }, seed: { project: seed } });
 const panel = (p: Page) => p.getByRole("group", { name: "Transform amounts" });
-const trigger = (p: Page) => p.getByText("Feel", { exact: true });
+const trigger = (p: Page) => p.getByLabel("Feel", { exact: true });
 const spread = (p: Page) => p.getByRole("slider", { name: "Strum spread", exact: true });
 const HELD_SPREAD = "46";
 
@@ -30,6 +30,7 @@ async function held(p: Page, el: Locator) {
   await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2 - 24, { steps: 4 });
   // The 24 px drag raises spread from 30 to 46. WebKit can expose intermediate steps first.
   await expect(el).toHaveAttribute("aria-valuenow", HELD_SPREAD);
+  return b.y + b.height / 2 - 24;
 }
 async function unchanged(p: Page, mock: Mock, before: number[][], cause = "dismissal") {
   expect(await sessionNotes(mock)).toEqual(before);
@@ -57,6 +58,7 @@ for (const mode of ["native", "fallback"] as const) {
           return r.left >= 8 && r.right <= innerWidth - 8 && r.top >= 8 && r.bottom <= bottom;
         })).toBe(true);
         const sliders = panel(app).getByRole("slider");
+        await expect(sliders).toHaveCount(3);
         for (const slider of await sliders.all()) {
           expect(await slider.evaluate(el => {
             const r = el.getBoundingClientRect();
@@ -70,7 +72,7 @@ for (const mode of ["native", "fallback"] as const) {
       }
     });
     test(`Feel ${mode}: inside pointer and keyboard edits apply the intended strum`, async ({ app, mock }) => {
-      await app.setViewportSize({ width: 1440, height: 900 });
+      await app.setViewportSize({ width: 1920, height: 900 });
       await ready(app);
       await boxSelect(app, 0, 72, 2000, 55);
       const before = await sessionNotes(mock);
@@ -90,7 +92,7 @@ for (const mode of ["native", "fallback"] as const) {
       const before = await sessionNotes(mock);
       await open(app);
       const slider = spread(app);
-      await held(app, slider);
+      const heldY = await held(app, slider);
       await expect(slider).toHaveClass(/\bdragging\b/);
       const top = await panel(app).evaluate((el) => el.getBoundingClientRect().top);
       // A taller desktop leaves this short rack unchanged. A compact window
@@ -100,11 +102,18 @@ for (const mode of ["native", "fallback"] as const) {
       await expect.poll(() => panel(app).evaluate((el) => el.getBoundingClientRect().top)).not.toBe(top);
       await expect(slider).toHaveClass(/\bdragging\b/);
       await expect(slider).toHaveAttribute("aria-valuenow", HELD_SPREAD);
+      // Move again after the button enters More, with the original pointer still captured.
+      await app.mouse.move(450, heldY - 12, { steps: 3 });
+      await expect(slider).toHaveAttribute("aria-valuenow", "54");
       await app.mouse.up();
       await expect(slider).not.toHaveClass(/\bdragging\b/);
       await app.keyboard.press("Escape");
-      await open(app);
-      await expect(slider).toHaveAttribute("aria-valuenow", HELD_SPREAD);
+      const more = app.getByRole("button", { name: /^More/ });
+      await expect(more).toBeFocused();
+      await more.click();
+      await app.getByRole("menuitem", { name: "Feel", exact: true }).click();
+      await expect(app.getByRole("dialog", { name: "Feel", exact: true })).toBeVisible();
+      await expect(slider).toHaveAttribute("aria-valuenow", "54");
       expect(await sessionNotes(mock)).toEqual(before);
       expect((await mock.view()).canUndo).toBe(false);
     });
