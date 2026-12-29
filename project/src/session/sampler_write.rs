@@ -67,12 +67,13 @@ fn refusal(error: WriteError) -> SessionError {
             NoPlayableSlices => "No slices can play inside the trim.",
             Timing(_) => "Check the tempo and move the slice markers farther apart.",
             TooLong => "The slices don’t fit into the longest pattern (256 steps in whole bars). Trim the sound first.",
-            TooManyRows => "Steps adds at most 16 rows at once. Join some slices or use Notes.",
+            TooManyRows => "Steps adds at most 16 channels at once. Join some slices or use Notes.",
+            TooManyChannels { available: 0, .. } => "The rack is full. Remove a channel first.",
             TooManyChannels { requested, available } => {
-                let rows = if requested == 1 { "row" } else { "rows" };
+                let channels = if requested == 1 { "channel" } else { "channels" };
                 let fit = if available == 1 { "fits" } else { "fit" };
                 return SessionError::InvalidValue(format!(
-                    "Steps adds {requested} {rows}, but only {available} more {fit}. Remove some rows or use Notes."
+                    "Steps adds {requested} {channels}, but only {available} more {fit}. Remove some channels or use Notes."
                 ));
             }
             TooManyNotes => "A pattern holds at most 100,000 notes. These slices would go over that.",
@@ -110,14 +111,6 @@ impl Session {
             .map_err(mixer_error)?
             .check_sample_rate(lock(&self.controller).sample_rate())
             .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
-        // Build every One bank against the shared PCM before offering the write.
-        let _banks = p.channels[self.project.channels.len()..]
-            .iter()
-            .map(|row| {
-                crate::compile::prepare_bank(row, stage.decoded.get(&row.id), &self.media_budget)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(mixer_error)?;
         Ok(SliceWritePlan {
             session: Arc::downgrade(&self.controller),
             stamp,

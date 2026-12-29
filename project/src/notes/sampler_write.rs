@@ -48,7 +48,7 @@ struct Hit {
     length: u32,
 }
 
-fn hits(edit: &SamplerEdit, bpm: f32, bar: u32, mode: WriteMode) -> Result<Vec<Hit>, WriteError> {
+fn hits(edit: &SamplerEdit, bpm: f32, mode: WriteMode) -> Result<Vec<Hit>, WriteError> {
     if mode == WriteMode::Notes && edit.mode != Playback::Slices {
         return Err(WriteError::NeedsSlices);
     }
@@ -80,15 +80,17 @@ fn hits(edit: &SamplerEdit, bpm: f32, bar: u32, mode: WriteMode) -> Result<Vec<H
         if start >= end || slice.settings.muted || slice.settings.gain == 0. {
             continue;
         }
-        // A trim can leave less than half a tick of a valid slot. Keep
-        // checking collisions between actual markers below.
-        if (start > slot[0] || end < slot[1]) && timing.pattern_tick(end - start, false) == 0 {
-            continue;
-        }
         // Keep silent gaps. The trim, not the first unmuted hit, is tick zero.
         let frame = start - trim.start;
         let tick = timing.pattern_tick(frame, false);
         let until = timing.pattern_tick(end - trim.start, false);
+        // Trim remnants can be shorter than half a tick or quantize
+        // to the same endpoint. Interior collisions still refuse the write.
+        if (start > slot[0] || end < slot[1])
+            && (tick == until || timing.pattern_tick(end - start, false) == 0)
+        {
+            continue;
+        }
         if tick == until {
             return Err(WriteError::Timing(TimingError::Collision { interval: i }));
         }
@@ -106,17 +108,6 @@ fn hits(edit: &SamplerEdit, bpm: f32, bar: u32, mode: WriteMode) -> Result<Vec<H
             length: length as u32,
         });
     }
-    let last = hits.last_mut().ok_or(WriteError::NoPlayableSlices)?;
-    // A small overrun shouldn't add a whole bar. Never extend a shorter
-    // note through silence, or cut off a new hit on or beyond the line.
-    if mode == WriteMode::Notes && bar != 0 {
-        let end = last.tick + last.length;
-        let over = end % bar;
-        let line = end - over;
-        if over < STEP_TICKS / 2 && last.tick < line {
-            last.length = last.length.min(line - last.tick);
-        }
-    }
     Ok(hits)
 }
 
@@ -131,7 +122,7 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
     let edit = channel.recipe().ok_or(WriteError::MissingEdit)?;
     let sig = project.time_signature;
     let bar = u32::from(sig.beats) * 3840 / u32::from(sig.unit.max(1));
-    let hits = hits(edit, project.bpm, bar, mode)?;
+    let mut hits = hits(edit, project.bpm, mode)?;
     let rows = if mode == WriteMode::Steps {
         hits.len()
     } else {
@@ -152,6 +143,18 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
         .position(|p| p.id == project.current_pattern)
         .ok_or(WriteError::MissingPattern)?;
     let pattern = &project.patterns[index];
+    let last = hits.last_mut().ok_or(WriteError::NoPlayableSlices)?;
+    // A small overrun shouldn't add a whole bar. Never extend a shorter
+    // note through silence, or cut off a new hit on or beyond the line.
+    if mode == WriteMode::Notes && bar != 0 && last.tick + last.length > pattern.steps * STEP_TICKS
+    {
+        let end = last.tick + last.length;
+        let over = end % bar;
+        let line = end - over;
+        if over < STEP_TICKS / 2 && last.tick < line {
+            last.length = last.length.min(line - last.tick);
+        }
+    }
     let replaced_notes = pattern.notes.iter().filter(|n| n.channel == source).count();
     if pattern.notes.len() - replaced_notes + hits.len() > MAX_NOTES_PER_PATTERN {
         return Err(WriteError::TooManyNotes);

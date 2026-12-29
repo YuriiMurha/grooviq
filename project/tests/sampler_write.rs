@@ -1335,3 +1335,30 @@ fn a_written_row_can_return_to_original_repair_its_trim_and_replay_every_step() 
         .unwrap();
     assert_eq!(r.s.sampler_trim_view(4).unwrap().start, 0.25);
 }
+
+#[test]
+fn trim_remnant_with_equal_rounded_endpoints_does_not_cancel_other_hits() {
+    let mut p = cuts(1800, &[0, 600, 1190]);
+    let e = recipe(&mut p);
+    e.map = e.map.trim(0..1204).unwrap();
+    // The last 14 frames span more than half a tick. Both edges round to 48.
+    for mode in [Notes, Steps] {
+        let written = plan(&p, 1, mode).unwrap();
+        assert_eq!(written.added_notes, 2);
+        assert_eq!(
+            written.new_channels.len(),
+            if mode == Steps { 2 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn notes_use_the_full_last_slice_if_the_pattern_has_room() {
+    let mut p = cuts(3843 * 25, &[0, 1000 * 25]);
+    p.patterns[0].steps = 32;
+    let write = plan(&p, 1, Notes).unwrap();
+    let pattern = &write.project.patterns[0];
+    assert_eq!(pattern.steps, 32);
+    let last = pattern.notes.last().unwrap();
+    assert_eq!(last.tick + last.length, 3843);
+}

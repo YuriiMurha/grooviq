@@ -1526,11 +1526,6 @@ impl Session {
                 let row_epoch = if rows.is_empty() {
                     None
                 } else {
-                    if undo {
-                        for row in rows.iter() {
-                            self.suspend_channel_trim(row.channel(), &mut histories.trim);
-                        }
-                    }
                     Some(self.next_trim_epoch().map_err(|e| e.to_string())?)
                 };
                 let media = change.media.clone();
