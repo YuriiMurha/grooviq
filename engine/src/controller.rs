@@ -835,7 +835,7 @@ impl Controller {
         use crate::mixer::live;
         self.check_mix_transition()?;
         mix.covers(&self.state.channels, &self.state.song)?;
-        let prepared_mix = with_retiring_strips(&mix, &self.fades);
+        let prepared_mix = with_retiring_strips(&mix, &self.fades, self.prepared_mix());
         let aliases = aliases(&prepared_mix, &self.instances, &self.fades)?;
         let rate = self.sample_rate;
         let prepared = catch_unwind(AssertUnwindSafe(|| {
@@ -1031,7 +1031,7 @@ impl Controller {
                 }
             }
         }
-        let prepared_mix = with_retiring_strips(&mix, &fades);
+        let prepared_mix = with_retiring_strips(&mix, &fades, self.prepared_mix());
         let aliases = aliases(&prepared_mix, &instances, &fades)?;
         let rate = self.sample_rate;
         let ramp = ramp_len(rate);
@@ -1119,6 +1119,10 @@ impl Controller {
         Ok(revision)
     }
 
+    fn prepared_mix(&self) -> &crate::mixer::MixSetup {
+        self.prepared_override.as_ref().unwrap_or(&self.state.mix)
+    }
+
     fn prepare_mix_install(
         &self,
         mix: &crate::mixer::MixSetup,
@@ -1128,7 +1132,7 @@ impl Controller {
         use crate::mixer::live;
         let revision = self.mix_revision + 1;
         let generation = self.generation;
-        let before = self.prepared_override.as_ref().unwrap_or(&self.state.mix);
+        let before = self.prepared_mix();
         let changes = live::plan(before, mix, self.sample_rate, &self.mixer_memory)?;
         let mut install = live::MixInstall {
             base: self.mix_revision,
@@ -2027,6 +2031,7 @@ impl Controller {
 fn with_retiring_strips<'a>(
     mix: &'a crate::mixer::MixSetup,
     fades: &[Fade],
+    previous: &crate::mixer::MixSetup,
 ) -> std::borrow::Cow<'a, crate::mixer::MixSetup> {
     use crate::mixer::{MASTER, MixSetup, Track};
     let mut prepared = std::borrow::Cow::Borrowed(mix);
@@ -2041,6 +2046,13 @@ fn with_retiring_strips<'a>(
                 output: Some(MASTER),
                 inserts: Vec::new(),
             });
+            // A second install during the fade must carry the same target too.
+            if let Some(gain) = previous
+                .routed()
+                .and_then(|m| m.gains.iter().find(|g| g.track == id))
+            {
+                mix.gains.push(*gain);
+            }
         }
     }
     prepared

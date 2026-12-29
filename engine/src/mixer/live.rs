@@ -344,8 +344,8 @@ impl MixSetup {
     }
 
     /// An isolated dry strip can be kept for just its departing instance. In particular
-    /// this excludes buses, detector feeds and gated strips. A previewed fader
-    /// on the retiring strip ramps to unity as the old instance fades out.
+    /// this excludes buses, detector feeds and gated strips. The retiring strip
+    /// keeps its last gain target until the old instance fades out.
     pub(crate) fn isolated_strip(&self, id: MixerTrackId, channel: SourceId) -> bool {
         let Some(mix) = self.routed() else {
             return false;

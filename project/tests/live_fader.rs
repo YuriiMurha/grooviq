@@ -288,3 +288,62 @@ fn undo_during_a_hold_changes_its_cancel_target_and_an_unchanged_release_retires
     assert_eq!(heard(), stored);
     assert_eq!(s.history_usage(), usage);
 }
+
+#[test]
+fn retiring_a_held_strip_sounds_like_its_stored_level_through_the_whole_fade() {
+    fn render(level: Level, live: bool) -> [f32; 1024] {
+        let (mut s, c, mut p) = rig();
+        let now = Instant::now();
+        let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+        s.add_synth_channel("Pluck", now).unwrap();
+        let strip = s.view().channels[0].mixer_track.unwrap();
+        let generation = s.generation();
+        let movement = FaderMove::Level(Some(level));
+        if live {
+            s.fader_live(generation, strip, movement).unwrap();
+        } else {
+            s.release_fader(generation, strip, movement, now).unwrap();
+        }
+        s.live_note_on(id, 60, 1.).unwrap();
+        p.process(&mut [0.; 1024], 2);
+        s.apply(
+            grooviq_project::session::Edit::RemoveChannel { channel: id },
+            now,
+        )
+        .unwrap();
+        let mut audio = [0.; 1024];
+        p.process(&mut audio, 2);
+        assert!(c.lock().unwrap().check_health().is_empty());
+        audio
+    }
+    let peak = |a: &[f32]| a.iter().map(|x| x.abs()).fold(0., f32::max);
+    let unity = render(Level::Db(0.), false);
+    assert!(peak(&unity) > 0.01);
+    let mut differences = 0;
+    for level in [Level::Silence, Level::Db(-9.)] {
+        let actual = render(level, true);
+        let expected = render(level, false);
+        let error = actual
+            .iter()
+            .zip(expected)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f32::max);
+        eprintln!(
+            "{level:?} unity={} held={} stored={} max_diff={error}",
+            peak(&unity),
+            peak(&actual),
+            peak(&expected)
+        );
+        if level == Level::Silence {
+            assert_eq!(peak(&expected), 0.);
+        } else {
+            assert!(peak(&expected) > 0.01 && peak(&expected) < peak(&unity));
+        }
+        differences += actual
+            .iter()
+            .zip(expected)
+            .filter(|(x, y)| **x != *y)
+            .count();
+    }
+    assert_eq!(differences, 0);
+}
