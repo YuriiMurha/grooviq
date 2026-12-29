@@ -25,13 +25,21 @@ function pointAt(id: string) {
 export function FindButton({ onError }: { onError: (message: string) => void }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const origin = useRef<HTMLElement | null>(null);
+  const heldEnter = useRef(false);
   const [Sheet, setSheet] = useState<Sheet | null>(null);
 
+  function restoreFocus(back: HTMLElement | null, anchor?: HTMLElement | null) {
+    for (const target of [back, anchor, trigger.current]) {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      if (target?.isConnected && target !== document.body) target.focus({ preventScroll: true });
+    }
+  }
   function close(restore = true) {
     const back = origin.current;
     origin.current = null;
     flushSync(() => setSheet(null));
-    if (restore) (back?.isConnected && back !== document.body ? back : trigger.current)?.focus({ preventScroll: true });
+    if (restore) restoreFocus(back);
+    return back;
   }
   function blocked() {
     if (modalIsOpen() || historyDragActive() || isProjectReplacing()) return true;
@@ -57,7 +65,14 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
   useLayoutEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape" && origin.current) {
+      // Enter can transfer focus to a menu before the key is released.
+      if (event.key === "Enter") {
+        if (!event.repeat) heldEnter.current = !!origin.current;
+        else if (heldEnter.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      } else if (event.key === "Escape" && origin.current) {
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) close();
@@ -66,18 +81,28 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
         if (!event.repeat) open();
       }
     }
+    const release = (event: KeyboardEvent | FocusEvent) => {
+      if (event.type === "blur" || ("key" in event && event.key === "Enter")) heldEnter.current = false;
+    };
     window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
+    window.addEventListener("keyup", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", release, true);
+      window.removeEventListener("blur", release);
+    };
   });
   function pick(item: Result, reveal: boolean) {
     const binding = bindingFor(item.id);
     if (!binding || (binding.label && binding.label !== item.label) || (reveal ? !item.canReveal : item.disabled || binding.disabled)) return;
-    close(false);
+    const back = close(false);
     if (blocked()) return;
     if (reveal) {
       flushSync(() => binding.reveal?.());
       pointAt(item.id);
     } else binding.run();
+    queueMicrotask(() => restoreFocus(back, bindingFor(item.id)?.anchor()));
   }
   const shortcut = shortcutLabel("find", navigator.platform);
   return <>

@@ -244,3 +244,29 @@ test.describe("Find during a clip edit", () => {
     await expect(gain).toHaveAttribute("aria-valuetext", "1.01");
   });
 });
+
+test("run and reveal return focus if the command has no focus destination", async ({ app }) => {
+  const origin = app.getByRole("button", { name: "Stop", exact: true });
+  for (const press of ["Enter", "Shift+Enter"]) {
+    await origin.focus();
+    await find(app, "mute");
+    await field(app).press(press);
+    await expect(field(app)).toBeHidden();
+    expect.soft(await origin.evaluate(el => el === document.activeElement), press).toBe(true);
+  }
+});
+
+test("holding Enter on Add a synth cannot choose a preset", async ({ app, mock }) => {
+  await find(app, "add a synth");
+  const preset = app.getByRole("menuitem", { name: "Init" });
+  await app.keyboard.down("Enter");
+  try {
+    await expect(preset).toBeFocused();
+    await app.keyboard.down("Enter");
+    await app.keyboard.down("Enter");
+  } finally { await app.keyboard.up("Enter"); }
+  await expect(preset).toBeFocused();
+  expect((await mock.view()).channels).toHaveLength(names.length);
+  await app.keyboard.press("Enter");
+  await expect.poll(async () => (await mock.view()).channels.length).toBe(names.length + 1);
+});
