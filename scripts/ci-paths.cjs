@@ -5,7 +5,8 @@ const RUST_CRATE_DIRS = [
   "dsp/", "engine/", "project/", "offline/", "sound-index/", "tests/golden/",
   "app/src-tauri/", "tools/qa-fixture/", "tools/starter-sounds/",
 ];
-const SHARED_DIRS = [".github/", ".config/", ".cargo/", ".githooks/", "scripts/", "tests/fixtures/"];
+const SHARED_DIRS = [".github/", ".config/", ".cargo/", ".githooks/", "scripts/", "tests/fixtures/",
+  "app/ui/src/theme/identity/fonts/licences/"];
 // Only existing tools exercised by the required Linux UI job. Keep new tools,
 // removals and renames on the full path until their coverage has been checked.
 const UI_TESTED_SCRIPTS = new Set([
@@ -35,7 +36,7 @@ function classifyPath(path) {
   if (UI_BUILD_FILES.has(path) || UI_BUILD_CONFIG.test(path)) return "shared";
   if (path.startsWith("app/ui/")) return "ui";
   if (RUST_CRATE_DIRS.some((dir) => path.startsWith(dir))) return "rust";
-  if (path.startsWith("docs/") || path.endsWith(".md") || path === "LICENSE") return "inert";
+  if (path.startsWith("docs/") || path.endsWith(".md")) return "inert";
   return "shared";
 }
 
@@ -48,8 +49,9 @@ function classifyFiles(files) {
   for (const file of files) {
     if (!FILE_STATUSES.has(file?.status) || filenames.has(file.filename)) return ALL_JOBS;
     filenames.add(file.filename);
-    // Tauri bundles NOTICE by path. Keep full coverage if the resource moves or disappears.
-    if (file.status === "modified" && (file.filename === "NOTICE" || UI_TESTED_SCRIPTS.has(file.filename))) continue;
+    // Tauri bundles both root files by path. Keep full coverage if either moves or disappears.
+    if (file.status === "modified" &&
+        (file.filename === "NOTICE" || file.filename === "LICENSE" || UI_TESTED_SCRIPTS.has(file.filename))) continue;
     const paths = file.status === "renamed" ? [file.filename, file.previous_filename] : [file.filename];
     for (const path of paths) {
       const kind = classifyPath(path);
