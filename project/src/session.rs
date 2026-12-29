@@ -722,10 +722,9 @@ impl RestoreField {
     ) -> Result<(), ControlError> {
         let mut mix = match self {
             Self::Parameter(at) => {
-                // Use the export compiler's defaults and the current bank's
-                // trim positions, including on a retry after a sample change.
+                // Resolve again on a retry, including after a sample change.
                 let value = value.unwrap_or_else(|| match channel.instrument {
-                    InstrumentKind::Sampler => sampler_values(channel)[at],
+                    InstrumentKind::Sampler => crate::compile::sampler_engine_values(channel)[at],
                     InstrumentKind::Synth => synth_values(channel)[at],
                 });
                 return controller.send_at(
@@ -3005,15 +3004,16 @@ impl Session {
                 ));
             }
         };
-        self.preview_field(channel, field, value)
+        self.preview_field(channel, field, value).map(|_| ())
     }
 
+    /// False only when a transient move was dropped before reaching the engine.
     fn preview_field(
         &mut self,
         channel: u32,
         field: RestoreField,
         value: Option<f32>,
-    ) -> Result<(), SessionError> {
+    ) -> Result<bool, SessionError> {
         let row = &self.project.channels[self.channel_index(channel)?];
         let mut controller = lock(&self.controller);
         let instance = controller
@@ -3026,7 +3026,7 @@ impl Session {
                 self.previews.remove(&key);
             }
             // Moves are replaceable. Only a restore must survive backpressure.
-            Err(ControlError::Full) if !restoring => {}
+            Err(ControlError::Full) if !restoring => return Ok(false),
             Ok(()) | Err(ControlError::Full) => {
                 self.previews.insert(
                     key,
@@ -3038,7 +3038,19 @@ impl Session {
             }
             Err(error) => return Err(error.into()),
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Reject a delayed move or cancellation from a replaced project.
+    pub fn param_live_in(
+        &mut self,
+        generation: u64,
+        channel: u32,
+        param: &str,
+        value: Option<f32>,
+    ) -> Result<(), SessionError> {
+        self.same_project(generation)?;
+        self.param_live(channel, param, value)
     }
 
     /// Sets an instrument parameter in the engine only, while a control moves: the project
@@ -3062,8 +3074,8 @@ impl Session {
             self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
-        self.preview_field(channel, RestoreField::Parameter(at), value)?;
-        if trim {
+        let sent = self.preview_field(channel, RestoreField::Parameter(at), value)?;
+        if trim && sent {
             self.invalidate_trim(channel, false);
         }
         Ok(())

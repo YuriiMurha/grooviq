@@ -666,6 +666,53 @@ fn cancel_start_after_undo_uses_the_restored_marker_and_preserves_redo() {
 }
 
 #[test]
+fn cancelling_either_marker_after_the_first_cut_leaves_trim_to_the_bank() {
+    for marker in ["start", "end"] {
+        let mut r = Rig::new(true);
+        r.s.param_live(1, marker, 0.3).unwrap();
+        r.cut();
+        assert!(r.s.param_live(1, marker, 0.4).is_err());
+        r.s.param_live(1, marker, None).unwrap();
+        r.compare();
+    }
+}
+
+#[test]
+fn a_dropped_marker_move_does_not_invalidate_the_trim_stamp() {
+    let mut r = Rig::new(true);
+    let stamp = r.s.sampler_trim_view(1).unwrap().stamp;
+    while r.c.lock().unwrap().send(Command::Stop).is_ok() {}
+    r.s.param_live(1, "start", 0.3).unwrap();
+    assert_eq!(r.s.sampler_trim_view(1).unwrap().stamp, stamp);
+    r.drain();
+    r.compare();
+}
+
+#[test]
+fn reload_and_replacement_fence_a_held_sampler_control() {
+    let mut r = Rig::new(false);
+    let generation = r.s.generation();
+    r.s.param_live_in(generation, 1, "gain", Some(-10.))
+        .unwrap();
+    r.s.cancel_live_previews();
+    r.compare();
+    r.open(loaded(true));
+    r.s.param_live(1, "gain", -7.).unwrap();
+    for value in [Some(-5.), None] {
+        assert!(matches!(
+            r.s.param_live_in(generation, 1, "gain", value),
+            Err(SessionError::ProjectReplaced)
+        ));
+    }
+    assert_eq!(
+        r.c.lock().unwrap().state().channels[0].instrument.params()[12],
+        -7.
+    );
+    r.s.param_live(1, "gain", None).unwrap();
+    r.compare();
+}
+
+#[test]
 fn cancel_uses_the_voice_mode_of_the_first_cut_and_the_replacement_markers() {
     let mut r = Rig::new(true);
     r.s.apply(

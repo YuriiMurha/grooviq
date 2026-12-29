@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { beginProjectTransition } from "../project/pending";
+import { beginProjectTransition, ProjectCommandQueue } from "../project/pending";
 import type { Edit } from "../api/project";
 import { isProjectReplacing, projectReplaceFailed, projectReplaced, projectReplacing } from "../project/replacement";
 import { editorSink } from "./paramSink";
@@ -9,7 +9,7 @@ function harness(enqueueLive?: (work: () => Promise<void>) => Promise<void>) {
   const queued: { edit: Edit; still: () => boolean }[] = [];
   const frames: (() => void)[] = [];
   const { sink, live, send } = editorSink({
-    channel: 3, enqueueLive,
+    channel: 3, enqueueLive: enqueueLive ?? (work => work()),
     sendLive: async (id, v) => sent.push(`${id} ${v}`),
     apply: async (edit, still) => {
       queued.push({ edit, still });
@@ -31,6 +31,24 @@ function harness(enqueueLive?: (work: () => Promise<void>) => Promise<void>) {
 
 afterEach(() => {
   if (isProjectReplacing()) projectReplaceFailed();
+});
+
+it("sends both frames and lets an earlier edit finish before restoration", async () => {
+  const queue = new ProjectCommandQueue();
+  const h = harness(work => queue.enqueue(work, false));
+  for (const value of [100, 200]) {
+    h.sink.live("cutoff", value);
+    h.flush();
+    await queue.flush();
+  }
+  void queue.enqueue(async () => {
+    await Promise.resolve();
+    h.sent.push("edit");
+  });
+  h.sink.dropLive("cutoff");
+  h.sink.restore("cutoff");
+  await queue.flush();
+  expect(h.sent).toEqual(["cutoff 100", "cutoff 200", "edit", "cutoff null"]);
 });
 
 it("bounds waiting previews and keeps a restore ahead of a new drag on the same field", async () => {
