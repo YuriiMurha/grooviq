@@ -392,13 +392,14 @@ fn budget() -> Budget {
 /// Admission still charges every route for its edge, buffers and memory.
 fn live_budget(mixer: &Mixer, aliases: u64) -> Budget {
     let mut limits = budget();
-    let channels = mixer
+    let channel_sources = mixer
         .sources
         .iter()
         .filter(|s| matches!(s.id, SourceId::Channel(_)))
-        .take(aliases as usize)
         .count() as u64;
-    limits.nodes += (aliases - channels).min(crate::graph::MAX_LEAVING as u64);
+    limits.nodes += aliases
+        .saturating_sub(channel_sources)
+        .min(crate::graph::MAX_LEAVING as u64);
     limits
 }
 
@@ -1375,12 +1376,17 @@ mod tests {
     #[test]
     fn only_excess_instance_routes_get_bounded_node_headroom() {
         let mixer = Mixer {
-            sources: [FADER_SOURCE, SourceId::Channel(7), SourceId::Channel(9)]
-                .map(|id| Source {
-                    id,
-                    destination: MASTER,
-                })
-                .to_vec(),
+            sources: [
+                FADER_SOURCE,
+                SourceId::AudioTrack(7),
+                SourceId::Channel(7),
+                SourceId::Channel(9),
+            ]
+            .map(|id| Source {
+                id,
+                destination: MASTER,
+            })
+            .to_vec(),
             ..Mixer::default()
         };
         let base = budget();

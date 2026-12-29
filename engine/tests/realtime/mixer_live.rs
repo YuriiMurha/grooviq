@@ -703,7 +703,25 @@ fn full_master_restores_a_channel_without_cutting_the_old_fade_or_lending_nodes_
             assert_eq!(c.mix_revision(), revision);
         }
         let mut tail = [0.0; BLOCK * 8];
-        realtime_process(&mut p, &mut tail);
+        realtime_process(&mut p, &mut tail[..2 * BLOCK]);
+        if restore {
+            // The old instance is still fading on Master. Moving an empty bus
+            // must keep its crossfade ticket without changing the voice tail.
+            assert!(c.check_health().is_empty());
+            let MixSetup::Routed(mut moved) = c.state().mix.clone() else {
+                unreachable!()
+            };
+            moved.mixer.tracks[1].output = Some(MixerTrackId(2));
+            c.set_mix(MixSetup::Routed(moved)).unwrap();
+        }
+        realtime_process(&mut p, &mut tail[2 * BLOCK..]);
+        if restore {
+            // Three blocks are shorter than the 240-frame route crossfade.
+            let small = MixSetup::Routed(neutral_master([1]));
+            assert_eq!(c.set_mix(small.clone()), Err(ControlError::Busy));
+            realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+            c.set_mix(small).unwrap();
+        }
         assert!(tail[..2 * BLOCK].iter().any(|v| v.abs() > 0.001));
         assert!(tail[6 * BLOCK..].iter().all(|v| *v == 0.0));
         assert!(c.check_health().is_empty());
