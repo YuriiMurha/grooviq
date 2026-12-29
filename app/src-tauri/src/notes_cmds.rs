@@ -127,6 +127,19 @@ pub async fn tempo_live(
         .map_err(text)
 }
 
+/// Preview a rack knob. Null restores the value the project holds now.
+#[tauri::command]
+pub async fn channel_mix_live(
+    audio: State<'_, Audio>,
+    channel: u32,
+    field: String,
+    value: Option<f32>,
+) -> Result<(), String> {
+    lock(&audio.session)
+        .channel_mix_live(channel, &field, value)
+        .map_err(text)
+}
+
 /// Sets an instrument parameter in the engine only, while a control moves.
 #[tauri::command]
 pub async fn channel_param_live(

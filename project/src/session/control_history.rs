@@ -232,10 +232,23 @@ impl Session {
                 let c = &mut candidate.channels[self.channel_index(*id)?];
                 (c.volume, c.pan, c.mute, c.solo) = (mix.volume, mix.pan, mix.mute, mix.solo);
                 self.admit(&candidate)?;
-                self.send(Command::SetChannelMix {
-                    channel: ChannelId(*id),
-                    mix,
-                })?;
+                // Keep previews of untouched knobs out of the stored inverse.
+                let mut controller = lock(&self.controller);
+                let live = live_mix(&controller, *id)?;
+                let mut heard = mix;
+                if values[0].volume == values[1].volume {
+                    heard.volume = live.volume;
+                }
+                if values[0].pan == values[1].pan {
+                    heard.pan = live.pan;
+                }
+                controller.send_at(
+                    0,
+                    Command::SetChannelMix {
+                        channel: ChannelId(*id),
+                        mix: heard,
+                    },
+                )?;
             }
             Control::Params(id, kind, changes) => {
                 let c = &mut candidate.channels[self.channel_index(*id)?];

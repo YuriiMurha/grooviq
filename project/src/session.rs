@@ -691,6 +691,46 @@ struct SavedState {
     files: SampleFiles,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RestoreField {
+    Volume,
+    Pan,
+}
+
+fn live_mix(controller: &Controller, id: u32) -> Result<ChannelMix, ControlError> {
+    controller
+        .state()
+        .channels
+        .iter()
+        .find(|c| c.id == ChannelId(id))
+        .map(|c| c.mix)
+        .ok_or(ControlError::UnknownChannel)
+}
+
+impl RestoreField {
+    fn send(
+        self,
+        controller: &mut Controller,
+        channel: &Channel,
+        value: Option<f32>,
+    ) -> Result<(), ControlError> {
+        let mut mix = live_mix(controller, channel.id)?;
+        match self {
+            Self::Volume => mix.volume = value.unwrap_or(channel.volume),
+            Self::Pan => mix.pan = value.unwrap_or(channel.pan),
+        }
+        mix.mute = channel.mute;
+        mix.solo = channel.solo;
+        controller.send_at(
+            0,
+            Command::SetChannelMix {
+                channel: ChannelId(channel.id),
+                mix,
+            },
+        )
+    }
+}
+
 /// The open project. See the module docs.
 pub struct Session {
     controller: Arc<Mutex<Controller>>,
@@ -742,6 +782,8 @@ pub struct Session {
     owed_disarm: bool,
     /// Accepted UI presses, kept off the audio thread until release or channel replacement.
     live_presses: Mutex<Vec<LivePress>>,
+    /// A full command queue still owes cancellation to this exact instance.
+    owed_restores: BTreeMap<(u32, RestoreField), u64>,
     /// The current pattern's note changes, for undo and redo.
     history: NoteHistory,
     pattern_histories: HashMap<u32, NoteHistory>,
@@ -934,6 +976,7 @@ impl Session {
             pending: Vec::new(),
             owed_disarm: false,
             live_presses: Mutex::new(Vec::new()),
+            owed_restores: BTreeMap::new(),
             history: NoteHistory::default(),
             pattern_histories: HashMap::new(),
             precommit: None,
@@ -2848,7 +2891,7 @@ impl Session {
     }
 
     /// Called even when idle/unarmed. Releases record at engine delivery, not physical key-up.
-    fn retry_live_releases(&self) {
+    fn retry_live_releases(&mut self) {
         let mut controller = lock(&self.controller);
         let mut presses = self
             .live_presses
@@ -2864,6 +2907,21 @@ impl Session {
                     Err(ControlError::Full)
                 )
         });
+        drop(presses);
+        // Note-offs get the first free queue slots. Retry with today's stored
+        // value and never address a removed channel's replacement.
+        self.owed_restores.retain(|&(id, field), instance| {
+            if controller.channel_instance(ChannelId(id)) != Some(*instance) {
+                return false;
+            }
+            let Some(row) = self.project.channels.iter().find(|c| c.id == id) else {
+                return false;
+            };
+            matches!(
+                field.send(&mut controller, row, None),
+                Err(ControlError::Full)
+            )
+        });
     }
 
     /// Preview only. Cancellation resolves the stored tempo under the session lock.
@@ -2871,6 +2929,41 @@ impl Session {
         self.same_project(generation)?;
         let bpm = finite(bpm.unwrap_or(self.project.bpm), "tempo")?.clamp(BPM.0, BPM.1);
         self.send(Command::SetTempo { bpm })
+    }
+
+    /// Preview only. A cancellation reads the current project under the same lock,
+    /// even when another edit or Undo changed this control during the gesture.
+    pub fn channel_mix_live(
+        &mut self,
+        channel: u32,
+        field: &str,
+        value: Option<f32>,
+    ) -> Result<(), SessionError> {
+        let field = match field {
+            "volume" => RestoreField::Volume,
+            "pan" => RestoreField::Pan,
+            _ => {
+                return Err(SessionError::InvalidValue(
+                    "Unknown channel mix control.".into(),
+                ));
+            }
+        };
+        let row = &self.project.channels[self.channel_index(channel)?];
+        let mut controller = lock(&self.controller);
+        let key = (channel, field);
+        match field.send(&mut controller, row, value) {
+            Ok(()) => {
+                self.owed_restores.remove(&key);
+            }
+            Err(ControlError::Full) if value.is_none() => {
+                let instance = controller
+                    .channel_instance(ChannelId(channel))
+                    .ok_or(ControlError::UnknownChannel)?;
+                self.owed_restores.insert(key, instance);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
     }
 
     /// Sets an instrument parameter in the engine only, while a control moves: the project
@@ -3325,6 +3418,7 @@ impl Session {
             self.recorder.await_mark(mark);
         }
         self.pending.clear();
+        self.owed_restores.clear();
         self.live_presses
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

@@ -10,6 +10,8 @@ export interface ProjectContextValue {
   view: ProjectView | null;
   /** Event-time read of the last accepted reply, even before React renders it. */
   acceptedView?: () => ProjectView | null;
+  /** A rack preview is ordered with edits but never publishes a ProjectView. */
+  enqueueMixPreview?: (at: ProjectStamp, channel: number, work: () => Promise<void>) => Promise<void>;
   /** Sends the edit to the engine and stores the view it returns. Edits are sent one at a
    * time, in order, so an older answer never overwrites a newer one. A rejection shows as a
    * toast; the promise still resolves, to whether the edit was applied. With `still`, the edit is
