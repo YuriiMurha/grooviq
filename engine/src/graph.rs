@@ -38,6 +38,7 @@ type Choke = (u8, u32, ChannelId);
 
 pub(crate) struct Graph {
     pub(crate) preview: Option<Box<crate::sampler_preview::Player>>,
+    pub(crate) outgoing: Option<Box<crate::sampler_preview::Player>>,
     /// The controller's `reconfigure` count when the graph was built.
     generation: u64,
     pub(crate) host_epoch: u64,
@@ -108,6 +109,7 @@ impl Graph {
         let ramp_len = ramp_len(sample_rate);
         Self {
             preview: None,
+            outgoing: None,
             generation,
             host_epoch: 0,
             host: None,
@@ -527,9 +529,23 @@ impl Graph {
         }
     }
 
+    pub(crate) fn preview_waits(&self, player: &crate::sampler_preview::Player) -> bool {
+        player.ticket.position().is_some()
+            && self.outgoing.is_some()
+            && self.preview.as_ref().is_some_and(|p| !p.silent())
+    }
+
+    pub(crate) fn preview_releasing(&self) -> bool {
+        self.outgoing.is_some()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.ticket.position().is_none() && !p.silent())
+    }
+
     pub(crate) fn start_preview(
         &mut self,
-        player: Box<crate::sampler_preview::Player>,
+        mut player: Box<crate::sampler_preview::Player>,
     ) -> Option<Box<crate::sampler_preview::Player>> {
         if player.ticket.position().is_none()
             || !self
@@ -539,12 +555,21 @@ impl Graph {
             player.ticket.finish();
             return Some(player);
         }
+        // The retiring player keeps its own channel route. A second swap
+        // waits for this slot, except for starts cancelled before rendering.
+        if self.preview.as_ref().is_some_and(|p| !p.silent()) {
+            player.blend_from_last();
+            let old = self.preview.replace(player).unwrap();
+            old.ticket.finish();
+            return self.outgoing.replace(old);
+        }
         self.preview.replace(player)
     }
 
-    fn preview_param(&mut self, id: ChannelId, index: u32, value: f32) {
+    fn preview_param(&mut self, instance: u64, index: u32, value: f32) {
         if let Some(p) = &mut self.preview
-            && p.ticket.channel == id
+            && p.ticket.instance == instance
+            && p.ticket.position().is_some()
         {
             p.param(index, value);
         }
@@ -563,7 +588,7 @@ impl Graph {
                 channel.set_param(index as u32, *value);
             }
             for (index, value) in params.iter().enumerate() {
-                self.preview_param(id, index as u32, *value);
+                self.preview_param(instance, index as u32, *value);
             }
         }
     }
@@ -571,14 +596,16 @@ impl Graph {
     pub(crate) fn set_sampler_param(&mut self, id: ChannelId, index: u32, value: f32) {
         if let Some(channel) = self.channel(id) {
             channel.set_sampler_param(index, value);
-            self.preview_param(id, index, value);
+            let instance = channel.instance;
+            self.preview_param(instance, index, value);
         }
     }
 
     pub(crate) fn set_channel_param(&mut self, id: ChannelId, index: u32, value: f32) {
         if let Some(channel) = self.channel(id) {
             channel.set_param(index, value);
-            self.preview_param(id, index, value);
+            let instance = channel.instance;
+            self.preview_param(instance, index, value);
         }
     }
 
@@ -865,6 +892,7 @@ impl Graph {
                             right,
                             splits,
                             self.preview.as_deref_mut(),
+                            self.outgoing.as_deref_mut(),
                         ) {
                             tap.fill([0.0; BLOCK]);
                             continue;
@@ -879,7 +907,10 @@ impl Graph {
                             mix_in(l, r, &tap[0], &tap[1]);
                         } else {
                             tap.fill([0.0; BLOCK]);
-                            channel.reset();
+                            channel.reset_guarded(
+                                self.preview.as_deref_mut(),
+                                self.outgoing.as_deref_mut(),
+                            );
                             silenced += 1;
                         }
                     }
@@ -935,11 +966,17 @@ impl Graph {
             let splits = splits_for(channel, chokes, &mut self.splits);
             // A silent channel adds nothing.
             channel.set_host(self.host);
-            if !channel.render_with_preview(node_l, node_r, splits, self.preview.as_deref_mut()) {
+            if !channel.render_with_preview(
+                node_l,
+                node_r,
+                splits,
+                self.preview.as_deref_mut(),
+                self.outgoing.as_deref_mut(),
+            ) {
                 continue;
             }
             if guard(node_l, node_r) {
-                channel.reset();
+                channel.reset_guarded(self.preview.as_deref_mut(), self.outgoing.as_deref_mut());
                 silenced += 1;
                 continue;
             }
@@ -974,6 +1011,7 @@ impl Graph {
             synth,
             channels,
             preview,
+            outgoing,
             chokes,
             splits,
             node_l,
@@ -1015,11 +1053,17 @@ impl Graph {
             }
             let splits = splits_for(channel, chokes, splits);
             channel.set_host(*host);
-            if !channel.render_with_preview(node_l, node_r, splits, preview.as_deref_mut()) {
+            if !channel.render_with_preview(
+                node_l,
+                node_r,
+                splits,
+                preview.as_deref_mut(),
+                outgoing.as_deref_mut(),
+            ) {
                 continue;
             }
             if guard(node_l, node_r) {
-                channel.reset();
+                channel.reset_guarded(preview.as_deref_mut(), outgoing.as_deref_mut());
                 silenced += 1;
                 continue;
             }

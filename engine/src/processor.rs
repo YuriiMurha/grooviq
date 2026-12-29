@@ -278,6 +278,16 @@ impl AudioProcessor {
         }
     }
 
+    /// No stream remains to play a release. Do not send it to the next device.
+    pub(crate) fn clear_detached_preview(&mut self) {
+        if self.graph.preview.is_some() || self.graph.outgoing.is_some() {
+            // The unserved end of the last block can still contain the audition.
+            self.served = BLOCK;
+        }
+        self.graph.preview = None;
+        self.graph.outgoing = None;
+    }
+
     pub(crate) fn sampler_preview_mut(&mut self) -> Option<&mut crate::sampler_preview::Player> {
         self.graph.preview.as_deref_mut()
     }
@@ -317,7 +327,11 @@ impl AudioProcessor {
             .graph
             .transition_ticket()
             .or_else(|| self.unsent.as_ref().and_then(Trash::transition_ticket));
-        graph.preview = self.graph.preview.take();
+        graph.preview = self
+            .graph
+            .preview
+            .take()
+            .filter(|p| p.ticket.position().is_some());
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
@@ -601,6 +615,13 @@ impl AudioProcessor {
                 Msg::Sources(transaction) => {
                     self.unsent.is_some()
                         || (!self.faulted && self.graph.sources_wait_for_worker(transaction))
+                }
+                Msg::SamplerPreview(player) => {
+                    self.unsent.is_some() || (!self.faulted && self.graph.preview_waits(player))
+                }
+                // New/Open must finish the old release on its own mixer.
+                Msg::ReplaceGraph(_) => {
+                    self.unsent.is_some() || (!self.faulted && self.graph.preview_releasing())
                 }
                 // What it replaces or removes needs a free spot to go to.
                 other => other.makes_trash() && self.unsent.is_some(),
@@ -1041,10 +1062,14 @@ impl AudioProcessor {
             };
             self.discard(Trash::Channel(node));
         }
+        if self.unsent.is_none() && self.graph.outgoing.as_ref().is_some_and(|p| p.silent()) {
+            let old = self.graph.outgoing.take().unwrap();
+            self.discard(Trash::SamplerPreview(old));
+        }
         if self.unsent.is_none()
             && let Some(p) = &mut self.graph.preview
         {
-            if p.ticket.position().is_none() {
+            if p.silent() {
                 let old = self.graph.preview.take().unwrap();
                 self.discard(Trash::SamplerPreview(old));
             } else if let Some(old) = p.retired() {

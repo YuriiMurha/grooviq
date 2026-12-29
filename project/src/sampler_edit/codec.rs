@@ -386,6 +386,10 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         edit.level,
         Some(trim.start as usize..trim.end as usize),
     )
+    .and_then(|bank| match &edit.tempo {
+        Some(accepted) => bank.with_preview_bpm(accepted.value),
+        None => Ok(bank),
+    })
     .map_err(|error| match error {
         RegionError::Capacity => EditError::Capacity,
         RegionError::Source => EditError::Source,

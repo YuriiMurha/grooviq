@@ -1,5 +1,9 @@
 //! A private live player. Only the channel's output path is shared with the song.
-use crate::{BLOCK, ChannelId, ControlError, Instrument};
+use crate::{
+    BLOCK, ChannelId, ControlError, EngineState, Instrument, PPQ, STEP_TICKS,
+    graph::{Ramp, ramp_len},
+    ticks_to_frames,
+};
 use grooviq_dsp::{
     Device, NoteEvent,
     sampler::{self, KeyMode, RegionBank, SampleBuf, Sampler, map_off_frame},
@@ -109,52 +113,130 @@ struct Hit {
     key: u8,
 }
 
+/// The same absolute tick grid for Write Notes, Steps and live slice playback.
+pub struct SliceGrid {
+    numerator: u128,
+    denominator: u128,
+}
+
+impl SliceGrid {
+    pub fn new(source_rate: u32, bpm: f32) -> Option<Self> {
+        if !(8000..=384000).contains(&source_rate)
+            || !(crate::BPM_RANGE.0..=crate::BPM_RANGE.1).contains(&bpm)
+        {
+            return None;
+        }
+        // Every f32 tempo in the accepted range is a multiple of 2^-19 BPM.
+        const SCALE: u128 = 1 << 19;
+        Some(Self {
+            numerator: (f64::from(bpm) * SCALE as f64) as u128 * u128::from(PPQ / 60),
+            denominator: u128::from(source_rate) * SCALE,
+        })
+    }
+
+    /// Round once to the target grid. Rounding to ticks first could move
+    /// a hit just before the midpoint onto the next sixteenth.
+    pub fn tick(&self, frame: u64, snap: bool) -> u64 {
+        let grid = if snap { u128::from(STEP_TICKS) } else { 1 };
+        let denominator = self.denominator * grid;
+        let result = (u128::from(frame) * self.numerator + denominator / 2) / denominator;
+        u64::try_from(result * grid).unwrap_or(u64::MAX)
+    }
+
+    /// A small overrun shouldn't add a whole bar. Never extend a shorter
+    /// note through silence, or cut off a new hit on or beyond the line.
+    pub fn last_end(start: u64, end: u64, bar: u32, length: u32) -> u64 {
+        if bar != 0 && end > u64::from(length) {
+            let over = end % u64::from(bar);
+            let line = end - over;
+            if over < u64::from(STEP_TICKS / 2) && start < line {
+                return line;
+            }
+        }
+        end
+    }
+}
+
 struct Schedule {
     hits: Vec<Hit>,
     length: u64,
 }
 
 impl Schedule {
-    fn new(sound: &Sound, rate: f32, mode: SamplerPreview) -> Self {
-        let bank = sound.bank.as_deref();
-        if let Some(bank) = bank.filter(|b| b.mode() == KeyMode::Slices) {
-            let scale = f64::from(rate) / f64::from(bank.audio().rate);
-            let trim = Self::trim(sound);
-            // Map the two trim edges with the same Off rule as the editor.
-            // Quantize absolute offsets only once, preserving muted gaps.
-            let mut start = 0;
-            let mut hits = Vec::with_capacity(bank.regions().len());
-            let mut origin = None;
-            let mut length = 1;
-            for r in bank.regions() {
-                let slot = start..start + r.slot_frames as u64;
-                start = slot.end;
-                let lo = trim.start.max(r.source.start);
-                let hi = trim.end.min(r.source.end);
-                if lo >= hi {
-                    continue;
-                }
-                let boundary = |f| {
-                    map_off_frame(
-                        f as u64,
-                        r.source.start as u64..r.source.end as u64,
-                        slot.clone(),
-                        r.cents,
-                    )
-                };
-                let base = *origin.get_or_insert_with(|| boundary(lo));
-                let at = ((boundary(lo) - base) as f64 * scale).round() as u64;
-                let end = ((boundary(hi) - base) as f64 * scale).round() as u64;
-                length = length.max(end);
-                if end > at && !r.muted && r.gain > 0. {
-                    hits.push(Hit {
-                        at,
-                        end,
-                        key: r.key,
-                    });
-                }
+    fn slices(
+        bank: &RegionBank,
+        trim: std::ops::Range<usize>,
+        rate: f32,
+        state: &EngineState,
+    ) -> Self {
+        let grid = SliceGrid::new(
+            bank.audio().rate as u32,
+            bank.preview_bpm().unwrap_or(state.bpm),
+        )
+        .expect("validated bank and project tempo");
+        let (beats, unit) = state.time_signature;
+        let bar = u32::from(beats) * 4 * PPQ / u32::from(unit);
+        let mut start = 0;
+        let mut hits = Vec::with_capacity(bank.regions().len());
+        let mut origin = None;
+        let mut length = 0;
+        for r in bank.regions() {
+            let slot = start..start + r.slot_frames as u64;
+            start = slot.end;
+            let lo = trim.start.max(r.source.start);
+            let hi = trim.end.min(r.source.end);
+            if lo >= hi {
+                continue;
             }
-            return Self { hits, length };
+            let boundary = |f| {
+                map_off_frame(
+                    f as u64,
+                    r.source.start as u64..r.source.end as u64,
+                    slot.clone(),
+                    r.cents,
+                )
+            };
+            let (lo, hi) = (boundary(lo), boundary(hi));
+            let base = *origin.get_or_insert(lo);
+            let at = grid.tick(lo - base, false);
+            let end = grid.tick(hi - base, false);
+            length = end;
+            if (lo > slot.start || hi < slot.end) && grid.tick(hi - lo, false) == 0 {
+                continue;
+            }
+            if end > at && !r.muted && r.gain > 0. {
+                hits.push(Hit {
+                    at,
+                    end,
+                    key: r.key,
+                });
+            }
+        }
+        if let Some(last) = hits.last_mut() {
+            let end = SliceGrid::last_end(last.at, last.end, bar, state.pattern.length);
+            if last.end == length {
+                length = end;
+            }
+            last.end = end;
+        }
+        let frame = |tick| ticks_to_frames(tick as f64, state.bpm, rate);
+        for hit in &mut hits {
+            hit.at = frame(hit.at);
+            hit.end = frame(hit.end);
+        }
+        Self {
+            hits,
+            length: frame(length).max(1),
+        }
+    }
+
+    fn new(sound: &Sound, rate: f32, mode: SamplerPreview, state: &EngineState) -> Self {
+        if let Some(bank) = sound
+            .bank
+            .as_deref()
+            .filter(|b| b.mode() == KeyMode::Slices)
+        {
+            return Self::slices(bank, Self::trim(sound), rate, state);
         }
         let hit = Self::single(sound, rate, mode);
         Self {
@@ -183,25 +265,23 @@ impl Schedule {
         };
         let bank = sound.bank.as_deref();
         let audio = bank.map_or(&sound.pcm, RegionBank::audio);
-        let scale = f64::from(rate) / f64::from(audio.rate);
+        let mut step = f64::from(audio.rate) / f64::from(rate);
         let trim = Self::trim(sound);
         let mut pitch = f64::from(p[1]) + f64::from(p[2]) / 100.;
         if let SamplerPreview::OriginalKey(k) = mode {
             pitch = f64::from(k) - 60.;
         }
         let mut frames = trim.len();
-        if let Some(region) = bank.and_then(|b| b.lookup(key)) {
+        if let Some((region, ratio)) = bank.and_then(|b| b.playback(key)) {
             frames = trim
                 .end
                 .min(region.source.end)
                 .saturating_sub(trim.start.max(region.source.start));
-            pitch += f64::from(region.cents) / 100.;
-            if region.timing == sampler::Timing::Tape {
-                frames = (frames as f64 * region.slot_frames as f64 / region.source.len() as f64)
-                    .round() as usize;
-            }
+            // Match the device's prepared Tape and cents ratio before applying Tune.
+            step *= ratio;
         }
-        let length = ((frames as f64 * scale / libm::pow(2., pitch / 12.)).ceil() as u64).max(1);
+        step *= libm::pow(2., pitch / 12.);
+        let length = ((frames as f64 / step).ceil() as u64).max(1);
         Hit {
             at: 0,
             end: length,
@@ -228,11 +308,17 @@ impl Pass {
         bank: Option<Arc<RegionBank>>,
         params: &[f32],
         rate: f32,
+        state: &EngineState,
     ) -> Box<Self> {
-        Self::prepare(Sound::new(pcm, bank, params), rate, SamplerPreview::Edited)
+        Self::prepare(
+            Sound::new(pcm, bank, params),
+            rate,
+            SamplerPreview::Edited,
+            state,
+        )
     }
 
-    fn prepare(sound: Sound, rate: f32, mode: SamplerPreview) -> Box<Self> {
+    fn prepare(sound: Sound, rate: f32, mode: SamplerPreview, state: &EngineState) -> Box<Self> {
         let mut device = Sampler::new(rate);
         device.set_sample(Some(sound.pcm.clone()));
         if let Some(bank) = &sound.bank {
@@ -241,7 +327,7 @@ impl Pass {
         for (i, &v) in sound.params.iter().enumerate() {
             device.set_param(i as u32, v);
         }
-        let schedule = Schedule::new(&sound, rate, mode);
+        let schedule = Schedule::new(&sound, rate, mode, state);
         // Two edges per hit and the preceding pass's last release.
         let events = Vec::with_capacity(2 * schedule.hits.len() + 1);
         Box::new(Self {
@@ -259,7 +345,10 @@ impl Pass {
 
     pub fn param(&mut self, index: u32, value: f32) {
         if self.mode == SamplerPreview::Edited {
-            self.sound.params[index as usize] = value;
+            let Some(param) = self.sound.params.get_mut(index as usize) else {
+                return;
+            };
+            *param = value;
             self.device.set_param(index, value);
             self.refresh |= index as usize <= sampler::END
                 && !self
@@ -341,6 +430,9 @@ pub(crate) struct Player {
     current: Box<Pass>,
     next: Option<Box<Pass>>,
     waiting: bool,
+    last: Option<[f32; 2]>,
+    blend: Option<([f32; 2], Ramp)>,
+    releasing: bool,
 }
 
 impl Player {
@@ -348,6 +440,7 @@ impl Player {
         ticket: Ticket,
         instrument: &Instrument,
         rate: f32,
+        state: &EngineState,
     ) -> Result<Box<Self>, ControlError> {
         let pcm = instrument.sample().ok_or(ControlError::Rejected)?;
         if !valid_source(pcm) || matches!(ticket.mode, SamplerPreview::OriginalKey(128..)) {
@@ -364,12 +457,15 @@ impl Player {
             dry.params[14] = 0.; // Original bypasses Declick too.
             dry
         };
-        let current = Pass::prepare(sound, rate, ticket.mode);
+        let current = Pass::prepare(sound, rate, ticket.mode, state);
         Ok(Box::new(Self {
             ticket,
             current,
             next: None,
             waiting: false,
+            last: None,
+            blend: None,
+            releasing: false,
         }))
     }
 
@@ -391,7 +487,7 @@ impl Player {
 
     // With the device parked, queued parameter changes and bank updates are
     // folded into the mirror. Keep this pass pinned and refresh the next one.
-    pub fn rebuild(&mut self, rate: f32, instrument: &Instrument) {
+    pub fn rebuild(&mut self, rate: f32, instrument: &Instrument, state: &EngineState) {
         if self.ticket.mode == SamplerPreview::Edited {
             for (i, &v) in instrument.params().iter().enumerate() {
                 if self.current.sound.params[i] != v {
@@ -408,28 +504,86 @@ impl Player {
                     _ => false,
                 };
                 self.next = (!same).then(|| {
-                    Pass::edited(sample.clone(), latest.cloned(), instrument.params(), rate)
+                    Pass::edited(
+                        sample.clone(),
+                        latest.cloned(),
+                        instrument.params(),
+                        rate,
+                        state,
+                    )
                 });
                 self.waiting = self.next.is_some();
             }
         }
         if rate != self.current.rate {
-            self.current = Pass::prepare(self.current.sound.clone(), rate, self.ticket.mode);
+            self.current = Pass::prepare(self.current.sound.clone(), rate, self.ticket.mode, state);
             self.ticket.advance(0.);
         }
     }
 
     pub fn retired(&mut self) -> Option<Box<Pass>> {
-        if self.waiting { None } else { self.next.take() }
+        if self.waiting || self.blend.is_some() {
+            None
+        } else {
+            self.next.take()
+        }
+    }
+
+    pub fn silent(&self) -> bool {
+        self.ticket.position().is_none() && self.last.is_none()
+    }
+
+    pub fn abort(&mut self) {
+        self.ticket.finish();
+        self.last = None;
+        self.blend = None;
+    }
+
+    // Bridge from the last audible sample. A swap need not keep triggering
+    // the old bank or render its full release tail.
+    pub fn blend_from_last(&mut self) {
+        let mut ramp = Ramp::at(1.);
+        ramp.start(0., ramp_len(self.current.rate));
+        self.blend = Some((self.last.unwrap_or_default(), ramp));
+    }
+
+    fn mix(&mut self, l: &mut [f32], r: &mut [f32], left: &[f32], right: &[f32]) {
+        for ((a, b), (&x, &y)) in l.iter_mut().zip(r).zip(left.iter().zip(right)) {
+            let mut sample = [x, y];
+            if let Some((from, ramp)) = &mut self.blend {
+                let old = ramp.tick();
+                for (v, start) in sample.iter_mut().zip(*from) {
+                    *v = *v * (1. - old) + start * old;
+                }
+                if ramp.done() {
+                    self.blend = None;
+                }
+            }
+            self.last = Some(sample);
+            *a += sample[0];
+            *b += sample[1];
+        }
     }
 
     pub fn render(&mut self, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]) {
+        if self.ticket.position().is_none() {
+            if !self.releasing {
+                self.blend_from_last();
+                self.releasing = true;
+            }
+            self.mix(l, r, &[0.; BLOCK], &[0.; BLOCK]);
+            if self.blend.is_none() {
+                self.last = None;
+            }
+            return;
+        }
         let mut left = [0.; BLOCK];
         let mut right = [0.; BLOCK];
         let mut at = 0;
         while at < BLOCK {
             if self.ticket.repeat && self.current.frame == self.current.schedule.length {
                 if self.waiting {
+                    self.blend_from_last();
                     std::mem::swap(&mut self.current, self.next.as_mut().unwrap());
                     self.waiting = false;
                 }
@@ -444,21 +598,82 @@ impl Player {
                 BLOCK - at
             };
             pass.render(&mut left[at..at + n], &mut right[at..at + n]);
+            self.mix(
+                &mut l[at..at + n],
+                &mut r[at..at + n],
+                &left[at..at + n],
+                &right[at..at + n],
+            );
             at += n;
-        }
-        for i in 0..BLOCK {
-            l[i] += left[i];
-            r[i] += right[i];
         }
         let pass = &self.current;
         if !self.ticket.repeat
             && pass.frame >= pass.schedule.length
             && pass.device.active_voices() == 0
         {
-            self.ticket.finish();
+            // A natural end already followed the sampler envelope.
+            self.abort();
         } else {
             self.ticket
                 .advance((pass.frame as f64 / pass.schedule.length as f64).min(1.) as f32);
         }
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl SamplerPreview {
+    #[doc(hidden)]
+    pub fn slice_hits_for_test(
+        state: &EngineState,
+        channel: ChannelId,
+        rate: f32,
+    ) -> Vec<(u8, u64, u64)> {
+        let instrument = &state.channel(channel).unwrap().instrument;
+        let pass = Pass::edited(
+            instrument.sample().unwrap().clone(),
+            instrument.sampler_revision().cloned(),
+            instrument.params(),
+            rate,
+            state,
+        );
+        pass.schedule
+            .hits
+            .iter()
+            .map(|h| (h.key, h.at, h.end))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn foreign_parameter_indices_cannot_change_a_pass() {
+        let audio = Arc::new(SampleBuf {
+            rate: 48000.,
+            l: vec![0.1; 128],
+            r: vec![0.1; 128],
+        });
+        let mut pass = Pass::edited(audio, None, &[], 48000., &EngineState::default());
+        let before = pass.sound.params;
+        pass.param(sampler::SPEC.len() as u32, 0.5);
+        pass.param(u32::MAX, 0.5);
+        assert_eq!(pass.sound.params, before);
+    }
+
+    #[test]
+    fn finished_ticket_cannot_be_revived_by_the_last_rendered_block() {
+        let ticket = Ticket::new(
+            NonZeroU64::MIN,
+            ChannelId(1),
+            1,
+            SamplerPreview::Edited,
+            true,
+        );
+        ticket.advance(0.5);
+        assert_eq!(ticket.position(), Some(0.5));
+        ticket.finish();
+        ticket.advance(0.75);
+        assert_eq!(ticket.position(), None);
     }
 }
