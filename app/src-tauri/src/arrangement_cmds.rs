@@ -234,7 +234,10 @@ pub fn arrangement_seek(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrangement_core::media_test_gate::Stage;
     use crate::arrangement_core::{ArrangementStatus, publish_received, submit_media};
+    use grooviq_project::mixer::{Level, MASTER};
+    use grooviq_project::mixer_edit::{IdRef, MixerEdit};
     use grooviq_project::session::Session;
     use grooviq_project::{
         SampleFile, arrangement_edit::ArrangementEdit, audio_assets::AudioAssets,
@@ -265,6 +268,12 @@ mod tests {
             sample_rate: 48000.0,
         });
         let mut s = Session::new(Arc::new(Mutex::new(c)));
+        let track = add_audio_track(&mut s);
+        let session = Mutex::new(s);
+        let assets = AudioAssets::with_budget(lock(&session).media_budget());
+        (session, assets, track)
+    }
+    fn add_audio_track(s: &mut Session) -> u32 {
         let v = s.arrangement_view();
         let ack = s
             .edit_arrangement(
@@ -277,10 +286,7 @@ mod tests {
                 Instant::now(),
             )
             .unwrap();
-        let track = ack.created_ids[0];
-        let session = Mutex::new(s);
-        let assets = AudioAssets::with_budget(lock(&session).media_budget());
-        (session, assets, track)
+        ack.created_ids[0]
     }
     fn import(track: u32) -> MediaTarget {
         MediaTarget::Import {
@@ -324,10 +330,360 @@ mod tests {
         s.release_media_ticket(ticket, &intent);
         assert!(s.pending_media_requests().is_empty());
     }
-    fn cancel_held_import(stage: crate::arrangement_core::media_test_gate::Stage) {
-        use crate::arrangement_core::media_test_gate::{GATE, Gate, Stage, TIMEOUT};
+    fn with_held_import<T>(
+        session: &Mutex<Session>,
+        assets: &AudioAssets,
+        track: u32,
+        path: &std::path::Path,
+        ticket: u64,
+        stage: Stage,
+        during: impl FnOnce() -> T,
+    ) -> (T, Reply) {
+        use crate::arrangement_core::media_test_gate::{GATE, Gate, TIMEOUT};
         use std::{sync::mpsc, thread};
 
+        thread::scope(|scope| {
+            let (arrived, entered) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            let running = scope.spawn(move || {
+                GATE.set(Some(Gate {
+                    stage,
+                    arrived,
+                    proceed,
+                }));
+                prepare_import(session, assets, track, path, ticket)
+            });
+            entered
+                .recv_timeout(TIMEOUT)
+                .expect("import did not reach gate");
+            let result = during();
+            resume.send(()).unwrap();
+            (result, running.join().unwrap())
+        })
+    }
+
+    fn move_master(s: &mut Session) {
+        let v = s.arrangement_version();
+        let ack = s
+            .edit_mixer(
+                v.generation,
+                v.revision,
+                vec![MixerEdit::SetFader {
+                    track: IdRef::Id(MASTER),
+                    level: Level::Db(-3.),
+                    pan: 0.,
+                }],
+                Instant::now(),
+            )
+            .unwrap();
+        assert!(ack.changed);
+    }
+
+    fn import_across_fader(stage: Stage) {
+        let (session, assets, track) = media_rig();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop.wav");
+        std::fs::write(&path, wav()).unwrap();
+        let first = lock(&session).arrangement_version();
+        let (next_id, response) =
+            with_held_import(&session, &assets, track, &path, 1, stage, || {
+                let mut s = lock(&session);
+                assert_eq!(
+                    s.pending_media_requests().len(),
+                    usize::from(stage == Stage::Admitted)
+                );
+                move_master(&mut s);
+                // New requests still require the exact current revision.
+                assert!(
+                    s.media_intent(first.generation, first.revision, import(track))
+                        .is_err()
+                );
+                s.project().next_id
+            });
+        assert_eq!(
+            response.status,
+            ArrangementStatus::Applied,
+            "{:?}",
+            response.message
+        );
+        assert_eq!(response.generation, first.generation);
+        assert_eq!(response.revision, first.revision + 2);
+        assert_eq!(response.created_ids, [next_id, next_id + 1]);
+        assert_ticket_released(&session, track, 1);
+        let mut s = lock(&session);
+        assert_eq!(s.project().arrangement.clips.len(), 1);
+        assert_eq!(s.project().arrangement.clips[0].track, track);
+        assert!(s.has_decoded_audio_asset(next_id));
+        assert_eq!(s.project().mixer.tracks[0].level, Level::Db(-3.));
+        s.step_project_history(response.generation, response.revision, true, Instant::now())
+            .unwrap();
+        assert!(s.project().arrangement.clips.is_empty());
+        assert_eq!(s.project().mixer.tracks[0].level, Level::Db(-3.));
+    }
+
+    #[test]
+    fn native_import_survives_fader_before_worker_submission() {
+        import_across_fader(Stage::Read);
+    }
+
+    #[test]
+    fn native_import_survives_fader_after_worker_admission() {
+        import_across_fader(Stage::Admitted);
+    }
+
+    #[test]
+    fn native_import_survives_fader_after_opening_a_project_with_fresh_history() {
+        let (session, assets, track) = media_rig();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop.wav");
+        std::fs::write(&path, wav()).unwrap();
+        {
+            let mut s = lock(&session);
+            move_master(&mut s);
+            let v = s.arrangement_version();
+            s.step_project_history(v.generation, v.revision, true, Instant::now())
+                .unwrap();
+            let loaded = grooviq_project::Loaded {
+                project: s.project().clone(),
+                samples: Default::default(),
+                warnings: vec![],
+            };
+            s.open(&dir.path().join("new.grooviq"), loaded, Default::default())
+                .unwrap();
+            assert_eq!(s.arrangement_version().revision, 0);
+        }
+        let (_, response) =
+            with_held_import(&session, &assets, track, &path, 1, Stage::Admitted, || {
+                move_master(&mut lock(&session));
+            });
+        assert_eq!(response.status, ArrangementStatus::Applied);
+        assert_eq!(response.revision, 2);
+        let s = lock(&session);
+        assert_eq!(s.project().arrangement.clips[0].track, track);
+        assert_eq!(s.project().mixer.tracks[0].level, Level::Db(-3.));
+    }
+
+    #[test]
+    fn native_import_refuses_history_movement_and_preserves_the_next_inverse() {
+        for undo in [true, false] {
+            let (session, assets, track) = media_rig();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("drop.wav");
+            std::fs::write(&path, wav()).unwrap();
+            let step = |undo| {
+                let mut s = lock(&session);
+                let v = s.arrangement_version();
+                s.step_project_history(v.generation, v.revision, undo, Instant::now())
+                    .unwrap();
+            };
+            move_master(&mut lock(&session));
+            if !undo {
+                step(true);
+            }
+            let before = lock(&session).patterns();
+            let (_, response) =
+                with_held_import(&session, &assets, track, &path, 1, Stage::Admitted, || {
+                    step(undo)
+                });
+            assert_eq!(response.status, ArrangementStatus::Refused);
+            assert_eq!(
+                response.message.as_deref(),
+                Some("Stale arrangement revision; reload arrangement")
+            );
+            assert_eq!(response.revision, before.arrangement_revision + 1);
+            assert_eq!(
+                lock(&session).patterns().playlist_changed_at,
+                before.playlist_changed_at
+            );
+            step(!undo);
+            let s = lock(&session);
+            assert!(s.project().arrangement.clips.is_empty());
+            assert_eq!(
+                s.project().mixer.tracks[0].level,
+                Level::Db(if undo { -3. } else { 0. })
+            );
+        }
+    }
+
+    #[test]
+    fn native_import_keeps_the_tick_after_a_tempo_change() {
+        let (session, assets, track) = media_rig();
+        let v = lock(&session).arrangement_version();
+        let target = MediaTarget::Import {
+            track,
+            start_tick: 960,
+            name: "Beat".into(),
+        };
+        let intent = lock(&session)
+            .media_intent(v.generation, v.revision, target)
+            .unwrap();
+        let worker = submit_media(&session, &assets, &intent, generated_file()).unwrap();
+        let mut s = lock(&session);
+        s.apply(
+            grooviq_project::session::Edit::SetTempo { bpm: 123. },
+            Instant::now(),
+        )
+        .unwrap();
+        let ack = publish_received(&mut s, &intent, worker.receive().unwrap()).unwrap();
+        assert_eq!(ack.state.revision, v.revision + 2);
+        assert_eq!(s.project().bpm, 123.);
+        assert_eq!(s.project().arrangement.clips[0].start_tick, 960);
+    }
+
+    #[test]
+    fn native_relink_still_needs_the_exact_revision_after_a_fader_change() {
+        let (session, assets, track) = media_rig();
+        let v = lock(&session).arrangement_version();
+        let drop = lock(&session)
+            .media_intent(v.generation, v.revision, import(track))
+            .unwrap();
+        let audio = submit_media(&session, &assets, &drop, generated_file())
+            .unwrap()
+            .receive()
+            .unwrap();
+        let ack = publish_received(&mut lock(&session), &drop, audio).unwrap();
+        let asset = ack.created_ids[0];
+        let intent = lock(&session)
+            .media_intent(
+                v.generation,
+                ack.state.revision,
+                MediaTarget::Relink { asset },
+            )
+            .unwrap();
+        let worker = submit_media(&session, &assets, &intent, generated_file()).unwrap();
+        let mut s = lock(&session);
+        move_master(&mut s);
+        assert!(s.check_media_intent(&intent).is_err());
+        let err = publish_received(&mut s, &intent, worker.receive().unwrap()).unwrap_err();
+        assert_eq!(err, "Stale arrangement revision; reload arrangement");
+    }
+
+    #[test]
+    fn native_import_never_bypasses_other_guards_after_a_fader_change() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Case {
+            Replaced,
+            Deleted,
+            Pages,
+            Unproven,
+            Cancelled,
+            Superseded,
+            Invalid,
+        }
+        use Case::*;
+
+        for stage in [Stage::Read, Stage::Admitted] {
+            for case in [
+                Replaced, Deleted, Pages, Unproven, Cancelled, Superseded, Invalid,
+            ] {
+                let (session, assets, track) = media_rig();
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("drop.wav");
+                std::fs::write(&path, if case == Invalid { vec![0; 8] } else { wav() }).unwrap();
+                // A stale request must not even displace a worker before publication.
+                let previous = (stage == Stage::Read && matches!(case, Deleted | Pages | Unproven))
+                    .then(|| previous_import_worker(&session, &assets, track));
+                let interrupt = || {
+                    let mut s = lock(&session);
+                    let v = s.arrangement_version();
+                    match case {
+                        Replaced => {
+                            s.new_project().unwrap();
+                            assert_eq!(add_audio_track(&mut s), track);
+                        }
+                        Deleted => {
+                            s.edit_arrangement(
+                                v.generation,
+                                v.revision,
+                                vec![ArrangementEdit::DeleteTrack { track }],
+                                Instant::now(),
+                            )
+                            .unwrap();
+                        }
+                        Pages => {
+                            add_audio_track(&mut s);
+                        }
+                        Unproven => {
+                            s.edit_mixer(
+                                v.generation,
+                                v.revision,
+                                vec![MixerEdit::CreateTrack {
+                                    name: "Bus".into(),
+                                    output: IdRef::Id(MASTER),
+                                }],
+                                Instant::now(),
+                            )
+                            .unwrap();
+                        }
+                        Cancelled => assert!(s.cancel_media_ticket(1)),
+                        Superseded => {
+                            let newer = s
+                                .media_intent(v.generation, v.revision, import(track))
+                                .unwrap();
+                            drop(s);
+                            let worker =
+                                submit_media(&session, &assets, &newer, generated_file()).unwrap();
+                            s = lock(&session);
+                            assert!(s.cancel_media_request(newer.request()));
+                            drop(worker);
+                        }
+                        Invalid => {}
+                    }
+                    let revision = s.arrangement_version().revision;
+                    move_master(&mut s);
+                    assert_eq!(s.arrangement_version().revision, revision + 1);
+                    (s.project().clone(), s.history_usage())
+                };
+                let ((before, history), response) =
+                    with_held_import(&session, &assets, track, &path, 1, stage, interrupt);
+                assert_eq!(response.status, ArrangementStatus::Refused, "{case:?}");
+                let expected = match (case, stage) {
+                    (Replaced, Stage::Read) => "Project replaced; reload arrangement",
+                    (Deleted | Pages | Unproven, _) => {
+                        "Stale arrangement revision; reload arrangement"
+                    }
+                    (Cancelled | Superseded, Stage::Read) => "Older or cancelled media request",
+                    (Cancelled | Superseded | Replaced, Stage::Admitted) => {
+                        "Media preparation failed: Cancelled"
+                    }
+                    (Invalid, _) => "Media preparation failed: Decode",
+                };
+                assert!(
+                    response
+                        .message
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with(expected)),
+                    "{case:?}: {:?}",
+                    response.message
+                );
+                assert!(response.created_ids.is_empty());
+                if let Some(worker) = previous {
+                    worker.receive().expect("stale import reached the worker");
+                }
+                let s = lock(&session);
+                assert_eq!(s.project(), &before, "{case:?}");
+                assert_eq!(s.history_usage(), history, "{case:?}");
+                assert!(s.pending_media_requests().is_empty(), "{case:?}");
+            }
+        }
+    }
+
+    fn previous_import_worker(
+        session: &Mutex<Session>,
+        assets: &AudioAssets,
+        track: u32,
+    ) -> grooviq_project::audio_assets::AssetRequest {
+        let s = lock(session);
+        let stamp = s.arrangement_version();
+        let intent = s
+            .media_intent(stamp.generation, stamp.revision, import(track))
+            .unwrap();
+        assets
+            .submit(0, intent.key(), intent.request(), generated_file())
+            .unwrap()
+    }
+
+    fn cancel_held_import(stage: Stage) {
         const TICKET: u64 = 1;
         let (session, assets, track) = media_rig();
         let dir = tempfile::tempdir().unwrap();
@@ -338,34 +694,14 @@ mod tests {
             (s.project().clone(), s.arrangement_view(), s.history_usage())
         };
         // Any new worker submission for this import key would cancel the earlier request.
-        let previous_worker = (stage == Stage::Read).then(|| {
-            let intent = lock(&session)
-                .media_intent(stamp.generation, stamp.revision, import(track))
-                .unwrap();
-            assets
-                .submit(0, intent.key(), intent.request(), generated_file())
-                .unwrap()
-        });
-        let (pending, cancelled, response) = thread::scope(|scope| {
-            let (arrived, entered) = mpsc::channel();
-            let (resume, proceed) = mpsc::channel();
-            let (session, assets, path) = (&session, &assets, &path);
-            let running = scope.spawn(move || {
-                GATE.set(Some(Gate {
-                    stage,
-                    arrived,
-                    proceed,
-                }));
-                prepare_import(session, assets, track, path, TICKET)
+        let previous_worker =
+            (stage == Stage::Read).then(|| previous_import_worker(&session, &assets, track));
+        let ((pending, cancelled), response) =
+            with_held_import(&session, &assets, track, &path, TICKET, stage, || {
+                let pending = lock(&session).pending_media_requests();
+                let cancelled = crate::arrangement_core::audio_cancel_ticket(&session, TICKET);
+                (pending, cancelled)
             });
-            entered
-                .recv_timeout(TIMEOUT)
-                .expect("import did not reach gate");
-            let pending = lock(session).pending_media_requests();
-            let cancelled = crate::arrangement_core::audio_cancel_ticket(session, TICKET);
-            resume.send(()).unwrap();
-            (pending, cancelled, running.join().unwrap())
-        });
 
         assert_eq!(pending.len(), usize::from(stage == Stage::Admitted));
         if stage == Stage::Admitted {

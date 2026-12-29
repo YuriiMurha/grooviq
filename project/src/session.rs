@@ -762,6 +762,8 @@ pub struct Session {
     history_limits: crate::HistoryLimits,
     arrangement_revision: u64,
     playlist_changed_at: u64,
+    // A late import must not consume Redo after a page-neutral history step.
+    history_stepped_at: u64,
     pattern_note_floors: HashMap<u32, (u32, u32)>,
     channel_gates: grooviq_engine::mixer::ChannelGates,
     compiled_song: grooviq_engine::SongData,
@@ -951,6 +953,7 @@ impl Session {
             history_limits: Default::default(),
             arrangement_revision: 0,
             playlist_changed_at: 0,
+            history_stepped_at: 0,
             pattern_note_floors: HashMap::new(),
             channel_gates: Default::default(),
             compiled_song: Default::default(),
@@ -1571,6 +1574,10 @@ impl Session {
                 Ok(HistoryEffect::Arrangement)
             }
         })();
+        // Includes step_history for the active pattern. An empty stack changes nothing.
+        if result.is_ok() && self.arrangement_revision != revision {
+            self.history_stepped_at = self.arrangement_revision;
+        }
         result
             .map(|effect| HistoryAck {
                 pattern: location
@@ -3457,6 +3464,7 @@ impl Session {
         self.record_floors.clear();
         self.arrangement_revision = 0;
         self.playlist_changed_at = 0;
+        self.history_stepped_at = 0;
         self.pattern_note_floors.clear();
         self.retire_autosaves();
         Ok(())

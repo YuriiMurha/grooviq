@@ -157,6 +157,94 @@ test("the clip picker uses an outer keyboard focus ring", async ({ app, mock }) 
   expect(await edits(mock)).toEqual([]);
 });
 
+for (const stage of ["file read", "publication"] as const) {
+  test(`an audio drop survives a rack volume edit during ${stage}`, async ({ app, mock }) => {
+    const { point, canvas } = await openPlaylist(app, mock);
+    const before = await arrangement(app);
+    const volume = app.getByRole("slider", { name: "Kick volume", exact: true });
+    const initial = (await mock.view()).channels[0].volume;
+    if (stage === "file read") await mock.holdAudioRead(audio);
+    else await mock.holdAudio(audio, "publication");
+    try {
+      await mock.dropAudio(audio, point, bytes);
+      await expect.poll(() => importArgs(mock)).toHaveLength(1);
+      expect((await arrangement(app)).pendingRequests).toHaveLength(stage === "file read" ? 0 : 1);
+      await volume.press("ArrowDown");
+      await expect.poll(async () => (await mock.view()).channels[0].volume).toBeLessThan(initial);
+      expect((await arrangement(app)).revision).toBe(before.revision + 1);
+    } finally {
+      if (stage === "file read") await mock.releaseAudioRead(audio);
+      else await mock.releaseAudio(audio);
+    }
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    expect(await arrangement(app)).toMatchObject({
+      revision: before.revision + 2, pendingRequests: [], clips: [{ track: 2, startTick: 960 }],
+    });
+    expect((await mock.view()).channels[0].volume).toBeLessThan(initial);
+    expect(await importArgs(mock)).toHaveLength(1);
+  });
+}
+
+test("Undo during a held drop still leaves the rack volume change available for Redo", async ({ app, mock }) => {
+  const { point } = await openPlaylist(app, mock);
+  const initial = (await mock.view()).channels[0].volume;
+  await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+  await expect.poll(async () => (await mock.view()).channels[0].volume).toBeLessThan(initial);
+  const lowered = (await mock.view()).channels[0].volume;
+  await mock.holdAudio(audio, "publication");
+  try {
+    await mock.dropAudio(audio, point, bytes);
+    await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+    const { generation, revision } = await arrangement(app);
+    expect(await ipc(app, "arrangement_history", { generation, revision, undo: true })).toMatchObject({ status: "applied" });
+    expect((await mock.view()).channels[0].volume).toBe(initial);
+  } finally { await mock.releaseAudio(audio); }
+  await expect.poll(async () => (await arrangement(app)).pendingRequests).toEqual([]);
+  const { generation, revision, clips } = await arrangement(app);
+  expect(clips).toEqual([]);
+  expect(await ipc(app, "arrangement_history", { generation, revision, undo: false })).toMatchObject({ status: "applied" });
+  expect((await mock.view()).channels[0].volume).toBe(lowered);
+});
+
+test("note Undo blocks a held drop, but its history cannot block a drop after Open", async ({ app, mock }) => {
+  const { point } = await openPlaylist(app, mock);
+  const addNote = async () => {
+    const { generation, pattern, notesRevision } = await ipc<ProjectView>(app, "project_view");
+    await ipc(app, "notes_edit", { edit: {
+      generation, patternId: pattern.id, baseRevision: notesRevision,
+      add: [{ channel: 1, tick: 0, length: 240, key: 60, velocity: 0.8, slide: false }], update: [], delete: [],
+    } });
+    expect(await mock.eval("m => m.notes()")).toHaveLength(1);
+  };
+  await mock.holdAudio(audio, "publication");
+  try {
+    await mock.dropAudio(audio, point, bytes);
+    await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+    await addNote();
+    const { generation, revision } = await arrangement(app);
+    expect(await ipc(app, "arrangement_history", { generation, revision, undo: true }))
+      .toMatchObject({ status: "applied", effect: { kind: "notes" } });
+  } finally { await mock.releaseAudio(audio); }
+  await expect.poll(async () => (await arrangement(app)).pendingRequests).toEqual([]);
+  expect((await arrangement(app)).clips).toEqual([]);
+  expect(await mock.eval("m => m.notes()")).toEqual([]);
+  expect((await ipc<ProjectView>(app, "project_view")).projectCanRedo).toBe(true);
+
+  await ipc(app, "project_save_as", { path: saved });
+  await ipc(app, "project_open", { path: saved });
+  const { generation, revision } = await arrangement(app);
+  expect(revision).toBe(0);
+  await mock.holdAudio(audio, "publication");
+  const pending = ipc(app, "audio_import", { ...importCall({ generation, revision }).args, ticket: 12 });
+  try {
+    await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+    await addNote();
+  } finally { await mock.releaseAudio(audio); }
+  expect(await pending).toMatchObject({ status: "applied", revision: 2 });
+  expect((await arrangement(app)).clips).toMatchObject([{ track: 2, startTick: 960 }]);
+  expect(await mock.eval("m => m.notes()")).toHaveLength(1);
+});
+
 test("undo removes the clip and its asset in one step", async ({ app, mock }) => {
   const { playlist, point } = await openPlaylist(app, mock);
   const { generation, revision } = await arrangement(app);
@@ -332,6 +420,24 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
 
 test.describe("a missing audio asset", () => {
   test.use({ seed: { project: { ...scene, nextId: 6, arrangement: storedArrangement }, files: soundsFor(["Kick"]) } });
+
+  test("relink still requires the exact revision after a volume change", async ({ app, mock }) => {
+    const { playlist } = await openPlaylist(app, mock);
+    const before = await arrangement(app);
+    await clipPicker(playlist).click();
+    await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    await mock.registerAudio(audio, bytes);
+    await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
+    await mock.holdAudio(audio, "publication");
+    try {
+      await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+      await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+      await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+      await expect.poll(async () => (await arrangement(app)).revision).toBe(before.revision + 1);
+    } finally { await mock.releaseAudio(audio); }
+    await expect(playlist.getByRole("alert")).toContainText("Stale arrangement revision");
+    expect(await arrangement(app)).toMatchObject({ audioAssets: before.audioAssets, pendingRequests: [] });
+  });
 
   test("relinks the selected asset and fetches its waveform", async ({ app, mock }) => {
     const { playlist } = await openPlaylist(app, mock);

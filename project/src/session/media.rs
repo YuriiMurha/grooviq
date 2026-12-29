@@ -135,8 +135,22 @@ impl Session {
             cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
+    // Only an import minted against an exact stamp can follow neutral edits.
+    // The full page marker exposed to the UI is hidden by the pending import itself.
+    fn media_stamp(&self, intent: &MediaIntent) -> Result<(), String> {
+        let last_change = self.playlist_changed_at.max(self.history_stepped_at);
+        let revision = if matches!(intent.target, MediaTarget::Import { .. })
+            && (last_change..=self.arrangement_revision).contains(&intent.revision)
+        {
+            self.arrangement_revision
+        } else {
+            intent.revision
+        };
+        self.arrangement_stamp(intent.generation, revision)
+    }
+
     pub fn check_media_intent(&self, intent: &MediaIntent) -> Result<(), String> {
-        self.arrangement_stamp(intent.generation, intent.revision)?;
+        self.media_stamp(intent)?;
         if intent.cancelled.load(Ordering::SeqCst)
             || self
                 .latest_media_requests
@@ -250,7 +264,7 @@ impl Session {
         now: Instant,
     ) -> Result<crate::arrangement_edit::ArrangementAck, String> {
         // This is the final authority check, AFTER receive, immediately before candidate work.
-        self.arrangement_stamp(intent.generation, intent.revision)?;
+        self.media_stamp(intent)?;
         if intent.cancelled.load(Ordering::SeqCst)
             || !self
                 .media_requests
