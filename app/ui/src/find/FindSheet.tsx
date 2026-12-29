@@ -26,10 +26,10 @@ export default function FindSheet({ close, pick, error }: Props) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState(() => search(""));
   const [notice, setNotice] = useState("");
-  function refused(item: Result) {
+  function refused(item: Result, reveal: boolean) {
     const current = bindingFor(item.id);
     setResults(search(query));
-    setNotice(current?.disabled ?? current?.label ?? item.disabled ?? "That action is no longer available.");
+    setNotice(reveal ? "This can’t be shown on the screen." : current?.disabled ?? current?.label ?? item.disabled ?? "That action is no longer available.");
   }
   const refresh = useEffectEvent(() => setResults(search(query)));
   useLayoutEffect(() => () => { request.current++; }, []);
@@ -41,10 +41,14 @@ export default function FindSheet({ close, pick, error }: Props) {
 
   async function choose(item: Result, reveal: boolean) {
     const current = ++request.current;
-    if (mixer && item.id.startsWith("fx/") && !reveal) await mixer.refresh();
-    if (current === request.current && !pick(item, reveal)) refused(item);
+    if (mixer && item.id.startsWith("fx/") && !reveal && !item.disabled) {
+      setNotice("Checking the mixer track…");
+      await mixer.refresh();
+    }
+    if (current === request.current && !pick(item, reveal)) refused(item, reveal);
   }
   return <SearchDialog label="Find anything" query={query} results={results} notice={notice}
+    onMove={() => { request.current++; setNotice(""); }}
     onQuery={text => { request.current++; setNotice(""); setQuery(text); setResults(search(text)); }}
     onPick={choose} onClose={close}>
     {item => <>

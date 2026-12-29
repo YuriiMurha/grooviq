@@ -24,6 +24,8 @@ export function noteCommands(name: string | undefined, controls?: Controls, hasK
   const rows: Command[] = [];
   const opener = bindingFor("notes");
   const closed = !name ? "Add a channel first." : !controls ? `Open the notes of ${name} first.` : undefined;
+  const count = controls?.selected ?? 0;
+  const selection = `${count} selected note${count === 1 ? "" : "s"}`;
   const open = () => opener?.run();
   const noteGrid = () => document.querySelector<HTMLElement>(".roll-wrap");
   function add(key: string, label: string, aliases: string[], disabled?: string, shortcut?: string, tool = false) {
@@ -38,6 +40,7 @@ export function noteCommands(name: string | undefined, controls?: Controls, hasK
       return button ?? document.querySelector<HTMLElement>(".more-note-tools:not([inert]) .more-note-button");
     };
     rows.push({ id, label, aliases, place: "Piano roll", icon: command?.icon ?? "piano", shortcut,
+      locateOnly: !controls && ["Snap to scale", "Ghost notes", "Velocity"].includes(key),
       disabled: name ? disabled : closed, anchor, reveal: controls ? undefined : open,
       run: () => {
         if (!controls) {
@@ -57,14 +60,14 @@ export function noteCommands(name: string | undefined, controls?: Controls, hasK
   }
   for (const key of ["Snap to scale", "Slide", "Ghost notes", "Velocity"]) {
     const command = action(key);
-    const suffix = key === "Slide" && controls?.selected ? ` for ${controls.selected} selected notes` : "";
+    const suffix = key === "Slide" && controls?.selected ? ` for ${selection}` : "";
     add(key, (command ? `Turn ${command.active ? "off" : "on"} ` : "") + key + suffix, ["notes"],
       command?.disabled || (!controls && key === "Snap to scale" && !hasKey) ? "Choose a key first." : key === "Slide" ? closed : undefined);
   }
   add("Maximize", controls?.expanded ? "Restore notes" : "Maximize notes", ["expand"]);
   add("Align notes with steps", "Align notes with steps", ["sync"], closed ?? (action("Align notes with steps")?.disabled ? "Notes already follow the steps." : undefined));
   const { notes = [], selected = 0, amounts, ready, grid } = controls ?? {};
-  const scope = selected ? `${selected} selected notes` : name ? "all notes of " + name : "notes";
+  const scope = selected ? selection : name ? "all notes of " + name : "notes";
   const wait = closed ?? (!ready ? "Wait for notes to load." : !notes.length ? "Draw notes first." : undefined);
   const feel = "Set the amount in Feel first.";
   add("Quantize", "Quantize " + scope, ["timing"], wait ?? (grid && notes.every(n => n.tick % grid === 0) ? "Notes already match the grid." : undefined), "Alt+Q");
@@ -75,7 +78,7 @@ export function noteCommands(name: string | undefined, controls?: Controls, hasK
     starts.add(note.tick);
     return false;
   });
-  for (const key of ["Strum up", "Strum down"]) add(key, key + " · " + scope, ["spread"],
+  for (const key of ["Strum up", "Strum down"]) add(key, key + " " + scope, ["spread"],
     wait ?? (!chord ? "Choose notes that start together." : !amounts?.spread ? feel : undefined));
   add("Duplicate", "Duplicate selected notes", ["copy"], wait ?? (!selected ? "Select notes first." : undefined),
     isMac(globalThis.navigator?.platform ?? "") ? "⌘B" : "Ctrl+B");

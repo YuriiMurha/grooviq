@@ -99,7 +99,7 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
     const back = close(false);
     if (blocked()) { restoreFocus(back); return false; }
     if (reveal && binding.revealWhenReady) binding.revealWhenReady(pointAt);
-    else if (reveal) {
+    else if (reveal || binding.locateOnly) {
       flushSync(() => binding.reveal?.());
       pointAt((bindingFor(item.id) ?? binding).anchor());
     } else {

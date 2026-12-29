@@ -1005,7 +1005,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       <span className="playlist-seek-label" aria-hidden="true">Seek</span>
       <div ref={seekPlayhead} className="playlist-seek-playhead" aria-hidden="true" />
     </div>
-    <div ref={ruler} className="playlist-ruler" role="group" aria-label="Playlist loop ruler" tabIndex={0} aria-disabled={busy}
+    <div ref={ruler} className="playlist-ruler playlist-loop-ruler" role="group" aria-label="Playlist loop ruler" tabIndex={0} aria-disabled={busy}
       aria-description="Drag to set a loop. Shift+Home sets a loop. Hold Shift and use up or down to adjust its start, or left or right to adjust its end."
       data-hint="Drag to set a loop. Shift+Home sets a loop. With Shift held, up/down adjusts the start and left/right adjusts the end."
       onPointerDown={loopDown} onPointerMove={event => loopMove(event)} onPointerUp={event => loopMove(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}
