@@ -5,7 +5,8 @@ import { samplerTrim, type TrimAction } from "../api/samplerTrim";
 import { PatternRevisionChain, ProjectCommandQueue, registerSettlement } from "./pending";
 import type { PatternsView, PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorText, projectEdit, projectView, type Edit, type ProjectView } from "../api/project";
+import { resolveSessionEdit, type SessionEdit } from "./sessionEdit";
+import { errorText, projectEdit, projectView, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "./context";
 import { isProjectReplacing, isProjectReplacementPending, projectGeneration } from "./replacement";
 import { trackInitialLoad, type InitialLoadState } from "./initialLoading";
@@ -51,7 +52,7 @@ export function useSession(onError: (message: string) => void) {
     async (command: () => Promise<ProjectView>) => {
       unanswered.current += 1;
       try {
-        adopt(await enqueueMutation(command));
+        await enqueueMutation(async () => adopt(await command()));
         return true;
       } catch (e) {
         if (e !== STALE) onError(errorText(e));
@@ -65,14 +66,16 @@ export function useSession(onError: (message: string) => void) {
   /** Sends `edit` for the project shown now: if another replaced it before the edit's turn, the
    * engine refuses it. */
   const apply = useCallback(
-    (edit: Edit, still?: () => boolean, origin?: PatternStamp) => {
+    (edit: SessionEdit, still?: () => boolean, origin?: PatternStamp) => {
       if (isProjectReplacing()) return Promise.resolve(false);
       const generation = latest.current.view?.generation ?? 0;
       const at = origin ?? { generation, patternId: latest.current.view?.pattern.id ?? 0, revision: latest.current.view?.notesRevision ?? 1 };
       return run(async () => {
         if (still && !still()) throw STALE;
+        const command = resolveSessionEdit(edit, latest.current.view, generation);
+        if (!command) throw STALE;
         const resolved = revisions.current.resolve(at);
-        const next = await projectEdit(edit, generation, resolved);
+        const next = await projectEdit(command, generation, resolved);
         if (next.generation === resolved.generation && next.pattern.id === resolved.patternId) revisions.current.accepted(resolved, next.notesRevision);
         return next;
       });
