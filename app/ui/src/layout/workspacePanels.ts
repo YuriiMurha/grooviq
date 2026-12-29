@@ -1,9 +1,11 @@
+import type { MixerTarget } from "../mixer/mixerHost";
 import { editorFrame } from "./panelLayout";
 import { isCompactWindow } from "./compactWindow";
 
 type OpenRow = Readonly<{ channel: number }>;
 export type WorkspacePanels = Readonly<{
   lower: "playlist" | "mixer";
+  mixerTarget?: MixerTarget;
   open: OpenRow | null;
   /** Requested height in CSS pixels. Fitting a short window never overwrites it. */
   height: number | null;
@@ -27,7 +29,7 @@ export function escapeAction(state: WorkspacePanels, layers: EscapeLayers) {
 
 export type PanelAction =
   | { type: "playlist"; collapsed?: boolean }
-  | { type: "mixer" }
+  | { type: "mixer"; target?: MixerTarget }
   | { type: "rack" }
   | { type: "notes"; channel: number }
   | { type: "select"; channel: number | null }
@@ -55,7 +57,8 @@ export function changePanels(state: WorkspacePanels, action: PanelAction): Works
     case "playlist":
       return { ...(action.collapsed ? close() : state), lower: "playlist", full: false };
     case "mixer":
-      return { ...close(), lower: state.lower === "mixer" ? "playlist" : "mixer" };
+      return { ...close(), lower: !action.target && state.lower === "mixer" ? "playlist" : "mixer",
+        mixerTarget: action.target };
     case "rack":
       return close();
     case "notes": {

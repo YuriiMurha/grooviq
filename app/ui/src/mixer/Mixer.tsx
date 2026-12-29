@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { RoutePreview } from "./RoutePreview";
 import { useSendRouting } from "./useSendRouting";
 import { Inspector } from "./Inspector";
@@ -16,7 +16,7 @@ type MountedWindow = Window & { visible: Window };
 
 /** The mixer: windowed vertical strips, the pinned master and the selected track's inspector. A
  * controlled component: the host's props are the truth, and every change is a command. */
-export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableHeight?: number }) {
+export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableHeight?: number; revealSelected?: Ref<() => void> }) {
   const { tracks, master, effects, selectedId, error, meters, unsupported } = props;
   const travel = faderTravel(props.availableHeight);
   const latest = useRef(props);
@@ -91,7 +91,7 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableH
   useLayoutEffect(measure, [measure, tracks.length]);
 
   // A routed instrument can open the mixer on a strip outside the first visible page.
-  useLayoutEffect(() => {
+  const revealSelected = useCallback(() => {
     const el = scroller.current;
     const selected = latest.current.selectedId;
     if (!el || !selected) return;
@@ -100,7 +100,9 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableH
       el.scrollLeft = revealScroll(index, el.scrollLeft, el.clientWidth, PITCH);
       measure();
     }
-  }, [measure, selectedId]);
+  }, [measure]);
+  useLayoutEffect(revealSelected, [revealSelected, selectedId]);
+  useImperativeHandle(props.revealSelected, () => revealSelected, [revealSelected]);
 
   // ---------------- focus and keyboard ----------------
   const [focusId, setFocusId] = useState<string | null>(null);

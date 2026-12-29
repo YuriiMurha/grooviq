@@ -5,6 +5,9 @@ import type { ProjectContextValue, ProjectStamp } from "../project/context";
 import { bindMixerSnapshot, type MixerBinding } from "./mixerBinding";
 import { targetKey, type MixerCommand, type MixerError, type MixerTrack, type ParamTarget } from "./mixerModel";
 
+/** One explicit rack click. Track is the stable ID, absent for Master. */
+export type MixerTarget = Readonly<{ generation: number; track?: number }>;
+
 type OpenInsert = Readonly<{ nodeId: string; slotId: string; detail: MixerInsertDetail | null }>;
 export type MixerInsertAction =
   | { kind: "setInsert"; params: readonly number[] }
@@ -20,6 +23,7 @@ type MixerHostState = Readonly<{
 
 type MixerHostAdapter = Readonly<{
   openingChannel?: number | null;
+  revealSelected?: () => void;
   stamp: () => ProjectStamp;
   blocked: () => boolean;
   replacing: () => boolean;
@@ -57,6 +61,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   let ownView: ProjectView | null = null;
   let read: object | null = null;
   let readAgain = false;
+  let pendingTrack: MixerTarget | null = null;
   const subscribers = new Set<() => void>();
   const gestures = new Map<string, { target: ParamTarget; stamp: ArrangementStamp | null }>();
 
@@ -80,6 +85,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     observed = ownView = null;
     read = null;
     readAgain = false;
+    pendingTrack = null;
   }
 
   function retire() {
@@ -129,7 +135,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert } : null;
     let selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
       ? state.selectedId : binding.props.master.id;
-    // The rack supplies the opening selection only. Later reads belong to the mixer.
+    // The opening channel only supplies the initial selection. Later clicks use requestTrack.
     if (!before && initialAdapter.openingChannel != null) {
       const destination = snapshot.mixer.sources.find(({ source }) => source.channel === initialAdapter.openingChannel)?.destination;
       if (destination !== undefined) {
@@ -139,6 +145,30 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     update({ binding, selectedId, insert, error });
     if (insert && reopened?.kind === "openInsert") void openChecked(insert, reopened.target);
     return true;
+  }
+
+  function selectStrip(nodeId: string) {
+    pendingTrack = null;
+    if (state.selectedId !== nodeId) update({ selectedId: nodeId, insert: null, error: null });
+  }
+
+  function selectKnownTrack(target: MixerTarget): boolean {
+    const { binding, selectedId } = state;
+    if (!binding) return false;
+    const strip = target.track === undefined ? binding.props.master
+      : binding.props.tracks.find(({ id }) => binding.resolveTrack(id) === target.track);
+    if (!strip) return false;
+    if (strip.id === selectedId) adapter.revealSelected?.();
+    else selectStrip(strip.id);
+    return true;
+  }
+
+  function requestTrack(target: MixerTarget) {
+    if (!active || adapter.replacing() || target.generation !== adapter.stamp().generation) return;
+    pendingTrack = null;
+    if (selectKnownTrack(target)) return;
+    pendingTrack = target;
+    void refresh();
   }
 
   async function refresh(): Promise<void> {
@@ -154,6 +184,8 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       const snapshot = await adapter.readMixer();
       if (read === identity && !readAgain && still(origin, atEpoch)) {
         publish(snapshot, origin.generation, state.error?.nodeId === null ? null : state.error);
+        // A newer edit may already have published the requested track.
+        if (pendingTrack) selectKnownTrack(pendingTrack);
       }
     } catch (error) {
       if (read === identity && !readAgain && still(origin, atEpoch) && state.binding === before) {
@@ -162,7 +194,10 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     } finally {
       if (read === identity) {
         read = null;
+        // A click during a read schedules a newer one. Only the final read
+        // consumes the request, even on an unchanged stamp or a failed read.
         if (readAgain) { readAgain = false; void refresh(); }
+        else pendingTrack = null;
       }
     }
   }
@@ -242,9 +277,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     switch (intent.kind) {
       case "ignore": return;
       case "edit": return submit(nodeId, intent.stamp, intent.edit);
-      case "select":
-        if (state.selectedId !== intent.nodeId) update({ selectedId: intent.nodeId, insert: null, error: null });
-        return;
+      case "select": return selectStrip(intent.nodeId);
       case "clearClip": adapter.clearClip?.(intent.nodeId); return;
       case "refused":
       case "unsupported":
@@ -252,6 +285,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
         return;
       case "openInsert":
         if (command.type === "openInsert") {
+          pendingTrack = null;
           const owner = { nodeId, slotId: command.slotId, detail: null };
           update({ selectedId: nodeId, insert: owner, error: null });
           void openChecked(owner, intent.target);
@@ -282,12 +316,12 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   }
 
   return {
-    connect(next: Pick<MixerHostAdapter, "stamp" | "runFor" | "clearClip">) { adapter = { ...adapter, ...next }; },
+    connect(next: Pick<MixerHostAdapter, "stamp" | "runFor" | "clearClip" | "revealSelected">) { adapter = { ...adapter, ...next }; },
     start() { active = true; },
     stop() { active = false; reset(); gestures.clear(); state = EMPTY; },
     current: () => state,
     subscribe(notify: () => void) { subscribers.add(notify); return () => { subscribers.delete(notify); }; },
-    observe, refresh, retire, invalidateGestures, command, applyInsert, assignSource, addTrack,
+    observe, refresh, requestTrack, retire, invalidateGestures, command, applyInsert, assignSource, addTrack,
     closeInsert(owner?: OpenInsert) {
       if (state.insert && (!owner || state.insert === owner)) update({ insert: null });
     },

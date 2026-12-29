@@ -253,11 +253,11 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const dispatch = useCallback((action: PanelAction, opener?: HTMLElement) => {
     const next = changePanels(panels, action);
     if (action.type === "mixer") {
-      if (!mixerVisible) {
+      if (next.lower === "mixer") {
         const active = document.activeElement;
         mixerOpener.current = opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
       }
-      focus.current = mixerVisible ? "opener" : "mixer";
+      focus.current = next.lower === "mixer" ? "mixer" : "opener";
     } else if (action.type === "playlist") {
       focus.current = "playlist";
     } else {
@@ -265,7 +265,16 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     }
     // A repeated F6 still returns the keyboard to the selected channel.
     setPanels(next === panels ? { ...next } : next);
-  }, [mixerVisible, panels]);
+  }, [panels]);
+
+  const generation = view?.generation;
+  const openMixerTrack = useCallback((ch: ChannelView, opener: HTMLElement) => {
+    if (generation === undefined) return;
+    setChosen(ch.id);
+    mixerOpener.current = opener;
+    focus.current = "mixer";
+    setPanels(state => changePanels(state, { type: "mixer", target: { generation, track: ch.mixerTrack } }));
+  }, [generation]);
 
   useLayoutEffect(() => {
     const target = focus.current;
@@ -277,7 +286,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     } else if (target === "opener") {
       const opener = mixerOpener.current;
       mixerOpener.current = null;
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      if (opener?.isConnected) opener.focus({ preventScroll: !opener.matches(".mixer-route") });
       if (!opener || document.activeElement !== opener) mixerToggle.current?.focus({ preventScroll: true });
     } else if (target === "playlist") {
       root.querySelector<HTMLElement>(".playlist-seek-ruler")?.focus();
@@ -337,7 +346,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
               <div className="workspace">
                 <div className="panel panel-rack" style={{ flex: "1 1 0" }}>
                   <Rack resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
-                    onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel}
+                    onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel} onOpenMixer={openMixerTrack}
                     editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}
                     focusNotes={focusNotes} keyboard={keyboard} releaseKeys={releaseKeys} />
                 </div>
@@ -354,6 +363,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
           )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
+              reveal={panels.mixerTarget}
               renderInsertEditor={(editor, trackName) =>
                 renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />}
           </div>

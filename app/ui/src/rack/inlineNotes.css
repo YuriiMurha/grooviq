@@ -2,6 +2,27 @@
   width: 162px;
 }
 
+/* Six 8px gaps become seven 4px gaps, freeing 20px without moving the steps. */
+.rack-rows { --route-width: 28px; }
+.rack-rows[data-master] { --route-width: 56px; }
+.channel-row:has(.mixer-route) { gap: 4px; }
+.channel-row:has(.mixer-route) .channel-name { width: calc(182px - var(--route-width)); }
+.mixer-route {
+  width: var(--route-width);
+  height: min(24px, var(--cell));
+  padding: 0;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.mixer-route:hover { border-color: var(--ink); }
+.mixer-route:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; }
+
 .rack[data-density] {
   border-bottom: 0;
   box-shadow: inset 0 -1px var(--line);
@@ -287,5 +308,6 @@
 @media (max-width: 720px) {
   .rack[data-density] .rack-head h2 { display: none; }
   .channel-row:has(.notes-button) .channel-name { width: 100px; }
+  .channel-row:has(.mixer-route) .channel-name { width: calc(120px - var(--route-width)); padding-inline: 8px 4px; }
   .channel-row .channel-sample { display: none; }
 }

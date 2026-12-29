@@ -3,6 +3,7 @@ import type { MixerInsertDetail } from "../api/mixer";
 import { ListPicker } from "../layout/ListPicker";
 import type { LiveFrame } from "../live/decode";
 import { Mixer } from "./Mixer";
+import type { MixerTarget } from "./mixerHost";
 import type { MeterSource } from "./mixerModel";
 import { useMixerHost } from "./useMixerHost";
 import "./mixerPanel.css";
@@ -17,6 +18,7 @@ export type MixerPanelInsertEditor = Readonly<{
 
 export type MixerPanelProps = Readonly<{
   openingChannel?: number | null;
+  reveal?: MixerTarget;
   availableHeight?: number;
   /** Programmatic focus entry for the Workspace. */
   focusRef?: Ref<HTMLElement>;
@@ -78,8 +80,9 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 }
 
 /** Production mixer surface. Mount under ProjectContext. */
-export function MixerPanel({ openingChannel, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
-  const { props, routing, error, pending, insert, refresh } = useMixerHost({ openingChannel, latestLive, meters, clearClip });
+export function MixerPanel({ openingChannel, reveal, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
+  const { props, routing, error, pending, insert, refresh, revealSelected } =
+    useMixerHost({ openingChannel, reveal, latestLive, meters, clearClip });
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
   const editor = ownerTrack && insert?.detail && renderInsertEditor?.({
@@ -114,7 +117,7 @@ export function MixerPanel({ openingChannel, availableHeight, focusRef, latestLi
             {error?.nodeId === null && <button type="button" className="btn mx-panel-button" onClick={() => void refresh()}>Retry refresh</button>}
             <button type="button" className="btn mx-panel-button" disabled={pending} onClick={() => void routing.addTrack()}>Add track</button>
           </div>
-          <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} />
+          <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} revealSelected={revealSelected} />
           <SourceAssignments routing={routing} pending={pending} />
         </>
       ) : (
