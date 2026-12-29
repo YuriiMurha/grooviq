@@ -47,6 +47,32 @@ function fixture() {
   return { folder, update, row, first, model, searches, plays, stops, placements, waiting, place, close, report };
 }
 
+test("putting a sound back silences it and discards the pick without placing it", async () => {
+  const f = fixture();
+  const sound = f.row(1);
+  f.model.listen(sound);
+  f.model.putBack(sound);
+  f.plays[0].reply.reject(new Error());
+  await Promise.resolve();
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.model.card).toBeUndefined();
+  expect(f.waiting).toEqual([sound, null]);
+  expect(f.model.error).toBe("");
+  expect(f.placements).toEqual([]);
+});
+
+test("putting back a stale rack pick leaves a newer audition alone", () => {
+  const f = fixture();
+  const first = f.row(1);
+  const next = f.row(2);
+  f.model.listen(first);
+  f.model.listen(next);
+  f.model.putBack(first);
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.model.selected).toEqual(next);
+  expect(f.waiting.at(-1)).toEqual(next);
+});
+
 test("late pages and late preview errors cannot replace a newer search or sound", async () => {
   const f = fixture();
   f.model.filter("room");

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import type { ProjectView } from "../api/project";
 import { EDGE, rackColumns } from "../rack/rackLayout";
 import { soundName, type Sound } from "./browser";
@@ -6,6 +7,7 @@ import type { SoundPlacement } from "./useSoundPlacement";
 import "./waiting.css";
 
 type Props = {
+  children?: ReactNode;
   sounds: SoundPlacement;
   view: ProjectView;
   rows: RefObject<HTMLDivElement | null>;
@@ -17,11 +19,12 @@ export function WaitingRow(props: Props) {
   const target = useSyncExternalStore(preview.subscribe, preview.snapshot);
   const rack = target?.clip || target?.offTrack ? null : target;
   const sound = rack?.sound ?? waiting;
-  return sound && <Strip {...props} waiting={sound} preview={rack} />;
+  if (!sound && !props.children) return null;
+  return <Strip {...props} waiting={sound} preview={rack} />;
 }
 
-function Strip({ sounds, view, rows, grid, waiting, preview }: Props & {
-  waiting: Sound; preview: { step?: number } | null;
+function Strip({ sounds, view, rows, grid, waiting, preview, children }: Props & {
+  waiting: Sound | null; preview: { step?: number } | null;
 }) {
   const { model } = sounds;
   const [step, setStep] = useState(0);
@@ -58,27 +61,36 @@ function Strip({ sounds, view, rows, grid, waiting, preview }: Props & {
       strip.removeEventListener("scroll", back);
     };
   }, [grid, rows, hasRows]);
-  const name = soundName(waiting.name);
+  const name = waiting ? soundName(waiting.name) : undefined;
   const hit = (index: number) => {
+    if (!waiting) return sounds.focusBrowser.current?.();
     const project = model.host.current();
     if (!project) return;
     void model.place({ project, sound: waiting, destination: {
       kind: "hit", step: index, pattern: { generation: view.generation, patternId: view.pattern.id, revision: view.notesRevision },
     } });
   };
-  return <div ref={row} className="waiting-row" role="group" aria-label="Waiting sound"
+  return <div ref={row} className="waiting-row" role="group" aria-label={waiting ? "Waiting sound" : "New channel"}
     onKeyDown={event => { if (event.key === " ") event.stopPropagation(); }}
     onKeyUp={event => { if (event.key === " ") event.stopPropagation(); }}>
-    <button className="waiting-name" type="button" title={name} data-preview={preview && preview.step === undefined || undefined}
-      onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}
-      onClick={event => {
-        const project = model.host.current();
-        if (project && event.detail <= 1) void model.place({ project, sound: waiting, destination: { kind: "append" } });
-      }}>{name}</button>
-    <div className="waiting-grid" ref={viewport}>
+    {waiting ? <div className="waiting-plate">
+      <button className="waiting-name" type="button" title={name} data-preview={preview && preview.step === undefined || undefined}
+        data-hint={`Add ${name} as a channel without a hit.`}
+        onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}
+        onClick={event => {
+          const project = model.host.current();
+          if (project && event.detail <= 1) void model.place({ project, sound: waiting, destination: { kind: "append" } });
+        }}>{name}</button>
+      {!preview && <button className="waiting-back" type="button" aria-label={`Put ${name} back`}
+        onClick={() => {
+          flushSync(() => model.putBack(waiting));
+          row.current?.querySelector<HTMLButtonElement>(".add-channel")?.focus({ preventScroll: true });
+        }}>Put back</button>}
+    </div> : children}
+    <div className="waiting-grid" ref={viewport} data-hint={waiting ? undefined : "Open Sounds to choose a sound, or drop one here."}>
       <div style={{ width: columns.width }}>
         {columns.steps.map(({ left, width }, i) => <button key={i} data-waiting-step={i} data-preview={preview?.step === i || undefined} style={{ left, width }} type="button"
-          aria-label={`Add ${name} at step ${i + 1}`} tabIndex={i === focused ? 0 : -1}
+          aria-label={waiting ? `Add ${name} at step ${i + 1}` : `Open Sounds at step ${i + 1}`} tabIndex={i === focused ? 0 : -1}
           onClick={event => { if (event.detail <= 1) hit(i); }}
           onFocus={() => {
             setStep(i);
