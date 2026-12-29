@@ -34,6 +34,10 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     const { sink, live: sender, send } = editorSink({
       channel,
       sendLive: (id, v) => channelParamLive(channel, id, v),
+      enqueueLive: work => {
+        const session = contextRef.current;
+        return session.enqueueMixPreview?.(session.stamp(), channel, work) ?? work();
+      },
       apply, acceptedView,
       stored: (id) => latest.current.stored[id] ?? latest.current.defaults(id),
       shown: setMoving,

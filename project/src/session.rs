@@ -695,6 +695,7 @@ struct SavedState {
 enum RestoreField {
     Volume,
     Pan,
+    Parameter(usize),
 }
 
 struct LivePreview {
@@ -719,11 +720,32 @@ impl RestoreField {
         channel: &Channel,
         value: Option<f32>,
     ) -> Result<(), ControlError> {
-        let mut mix = live_mix(controller, channel.id)?;
-        match self {
-            Self::Volume => mix.volume = value.unwrap_or(channel.volume),
-            Self::Pan => mix.pan = value.unwrap_or(channel.pan),
-        }
+        let mut mix = match self {
+            Self::Parameter(at) => {
+                // Use the export compiler's defaults and the current bank's
+                // trim positions, including on a retry after a sample change.
+                let value = value.unwrap_or_else(|| match channel.instrument {
+                    InstrumentKind::Sampler => sampler_values(channel)[at],
+                    InstrumentKind::Synth => synth_values(channel)[at],
+                });
+                return controller.send_at(
+                    0,
+                    Command::SetChannelParam {
+                        channel: ChannelId(channel.id),
+                        index: at as u32,
+                        value,
+                    },
+                );
+            }
+            Self::Volume => ChannelMix {
+                volume: value.unwrap_or(channel.volume),
+                ..live_mix(controller, channel.id)?
+            },
+            Self::Pan => ChannelMix {
+                pan: value.unwrap_or(channel.pan),
+                ..live_mix(controller, channel.id)?
+            },
+        };
         mix.mute = channel.mute;
         mix.solo = channel.solo;
         controller.send_at(
@@ -3021,25 +3043,26 @@ impl Session {
 
     /// Sets an instrument parameter in the engine only, while a control moves: the project
     /// changes when the UI commits the value with [`Edit::SetInstrumentParam`].
+    /// Passing `None` cancels against the current project, even after Undo or a first cut.
     pub fn param_live(
         &mut self,
         channel: u32,
         param: &str,
-        value: f32,
+        value: impl Into<Option<f32>>,
     ) -> Result<(), SessionError> {
         let (kind, at) = self.param_target(channel, param)?;
         let (min, max, _) = kind.spec()[at];
-        let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
-        let trim = kind == InstrumentKind::Sampler && (param == "start" || param == "end");
+        let value = value
+            .into()
+            .map(|v| finite(v, &format!("{} value", device(kind))).map(|v| v.clamp(min, max)))
+            .transpose()?;
+        let trim =
+            value.is_some() && kind == InstrumentKind::Sampler && matches!(param, "start" | "end");
         if trim {
             self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
-        self.send(Command::SetChannelParam {
-            channel: ChannelId(channel),
-            index: at as u32,
-            value,
-        })?;
+        self.preview_field(channel, RestoreField::Parameter(at), value)?;
         if trim {
             self.invalidate_trim(channel, false);
         }
