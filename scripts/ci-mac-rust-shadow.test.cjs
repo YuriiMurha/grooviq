@@ -436,24 +436,24 @@ test("the ordinary macOS Rust and setup-node cache writers respect their event p
   }
 });
 
-test("only guard and Mac push retries reject a checkout more than two days old", () => {
-  for (const [file, job] of [["ci.yml", "rust-macos"], ["ci-mac-guard.yml", "reconcile"]]) {
-    const step = readWorkflow(file).jobs[job].steps[1];
-    const guard = job === "reconcile";
-    const applies = (attempt, event, os = "macOS") => evaluate(step.if,
-      { github: { event_name: event, run_attempt: String(attempt) }, runner: { os } });
-    assert.equal(applies(1, guard ? "workflow_run" : "push"), false);
-    assert.equal(applies(2, guard ? "workflow_run" : "push"), true);
-    if (!guard) {
-      assert.equal(applies(2, "pull_request"), false);
-      assert.equal(applies(2, "push", "Windows"), false);
-    }
-    for (const age of [172800, 172801]) {
-      const result = spawnSync("bash", ["-ec", `git() { echo 1000000; }; date() { echo ${1000000 + age}; }\n${step.run}`],
-        { encoding: "utf8" });
-      assert.equal(result.status, age === 172800 ? 0 : 1);
-      if (result.status) assert.match(result.stdout, /This run is too old to repeat/);
-    }
+test("Mac push retries check the actual checkout commit time", t => {
+  const step = readWorkflow().jobs["rust-macos"].steps[1];
+  const applies = (attempt, event, os = "macOS") => evaluate(step.if,
+    { github: { event_name: event, run_attempt: String(attempt) }, runner: { os } });
+  assert.equal(applies(1, "push"), false);
+  assert.equal(applies(2, "push"), true);
+  assert.equal(applies(2, "pull_request"), false);
+  assert.equal(applies(2, "push", "Windows"), false);
+  for (const age of [172800 - 60, 172800 + 60]) {
+    const cwd = mkdtempSync(join(tmpdir(), "mac-retry-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const env = { ...process.env, GIT_COMMITTER_DATE: `@${Math.floor(Date.now() / 1000) - age} +0000` };
+    execFileSync("git", ["init", "-q", "--template="], { cwd });
+    execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgSign=false",
+      "commit", "-q", "--allow-empty", "-m", "retry fixture"], { cwd, env });
+    const result = spawnSync("bash", ["-ec", step.run], { cwd, encoding: "utf8" });
+    assert.equal(result.status, age < 172800 ? 0 : 1, result.stderr);
+    if (result.status) assert.match(result.stdout, /This run is too old to repeat/);
   }
 });
 

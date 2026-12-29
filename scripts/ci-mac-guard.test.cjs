@@ -1,6 +1,9 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const { githubReads, readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
@@ -711,6 +714,43 @@ test("warn at 80% of the 72-hour source window without extra reads or changes to
   }
 });
 
+test("the guard CLI warns once at 80% even with a missing or read-only summary", t => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-warning-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, "preload.cjs"), event = join(dir, "event.json"), summary = join(dir, "summary");
+  const audit = join(dir, "mac-audit.json");
+  writeFileSync(event, JSON.stringify({ repository: { id: 1459356589, default_branch: "main" },
+    workflow_run: fixture().run }));
+  writeFileSync(preload, `
+    Date.now = () => Date.parse("2026-12-02T12:23:05Z");
+    let f;
+    global.fetch = async url => {
+      if (!f) {
+        const { fixture, ci, list, base } = require(${JSON.stringify(require.resolve("./ci-mac-guard-fixture.cjs"))});
+        f = fixture();
+        const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+        f.routes[ci] = list([f.run, ...(${olderRuns.toString()})(other, 799)]);
+      }
+      return Response.json(await f.api.get(url.split("/grooviq/")[1]));
+    };
+  `);
+  const warning = "Receipt history at or above 80%: CI pushes (72h) 800/1000";
+  for (const mode of ["missing", "read-only", "writable"]) {
+    if (mode !== "missing") writeFileSync(summary, "prior content\n");
+    const permissions = mode === "read-only" ? ["--permission", "--allow-fs-read=*", `--allow-fs-write=${audit}`] : [];
+    const result = spawnSync(process.execPath, [...permissions, "--require", preload, require.resolve("./ci-mac-guard.cjs")],
+      { encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary,
+        GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "workflow_run", GITHUB_RUN_ID: "50", GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REPOSITORY: "YuriiMurha/grooviq", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, GITHUB_TOKEN: "fixture" } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.split("\n").filter(line => line.startsWith("::warning::")), ["::warning::" + warning]);
+    assert.equal(JSON.parse(readFileSync(audit, "utf8")).records[0].result, "full");
+    rmSync(audit);
+    if (mode === "missing") assert.equal(existsSync(summary), false);
+    else assert.equal(readFileSync(summary, "utf8"), "prior content\n" + (mode === "writable" ? warning + "\n\n" : ""));
+  }
+});
+
 test("the archive redirect shares the 120-request limit even with concurrent reads", async t => {
   let requests = 0, downloads = 0;
   const archive = "https://fixture.invalid/archive";
@@ -879,6 +919,14 @@ test("an empty filtered page cannot prove the end of CI history", async () => {
     return list([]);
   };
   await assert.rejects(f.produce(), /unproven audit/);
+});
+
+test("a missing completion inside the 72-hour source window still blocks an audit", async () => {
+  const f = fixture();
+  for (const created_at of ["2026-11-30T12:23:05Z", "2026-11-29T12:23:05Z"]) {
+    f.context.upstream = { ...f.run, id: 97, created_at };
+    await assert.rejects(f.produce(), { message: "unproven audit: completion missing" });
+  }
 });
 
 test("a recent retry of an expired push or canary is outside the 72-hour evidence window", async () => {

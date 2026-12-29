@@ -33,11 +33,6 @@ jobs:
           # Only the default-branch version, including for a batch completion.
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check Mac retry age
-        if: github.run_attempt > 1
-        run: |
-          stamp=$(git show -s --format=%ct HEAD)
-          (( $(date +%s) - stamp <= 172800 )) || { echo "::error::This run is too old to repeat. Start a new one."; exit 1; }
       - run: node scripts/ci-mac-guard.cjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
