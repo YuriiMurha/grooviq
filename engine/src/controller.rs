@@ -606,7 +606,6 @@ impl Controller {
         self.check_fade_room(1)?;
         self.push(Msg::RemoveChannel(id))?;
         self.state.channels.remove(index);
-        self.end_channel_preview(id);
         self.record_fade(id);
         self.instances.remove(&id);
         Ok(())
@@ -806,7 +805,6 @@ impl Controller {
         ))?;
         if let Some(id) = update.remove_channel {
             self.state.channels.retain(|c| c.id != id);
-            self.end_channel_preview(id);
             self.record_fade(id);
             self.instances.remove(&id);
         }
@@ -1096,11 +1094,6 @@ impl Controller {
         // Admitted: only now does the mirror change, all of it.
         self.state.channels = channels;
         self.instances = instances;
-        if let Some(p) = &self.preview
-            && self.channel_instance(p.channel) != Some(p.instance)
-        {
-            p.finish();
-        }
         self.next_instance = next;
         self.fades = fades;
         if replace_timeline {
@@ -1299,13 +1292,13 @@ impl Controller {
         let (beats, unit) = self.state.time_signature;
         let signature = Command::SetTimeSignature { beats, unit };
         self.record_mark = self.record_mark.wrapping_add(1);
+        self.end_sampler_preview();
         let queued = self.commands.push(command(Command::Stop)).is_ok()
             && self.commands.push(command(tempo)).is_ok()
             && self.commands.push(command(signature)).is_ok()
             && self.push(Msg::ReplaceGraph(graph)).is_ok()
             && self.push(Msg::RecordMark(self.record_mark)).is_ok();
         debug_assert!(queued);
-        self.end_sampler_preview();
         Ok(())
     }
 
@@ -1353,6 +1346,22 @@ impl Controller {
     }
 
     fn push(&mut self, msg: Msg) -> Result<(), ControlError> {
+        // A callback can drain the entire channel fade before push returns.
+        // This is the only producer, so a free slot guarantees admission.
+        if let Some(ticket) = &self.preview {
+            let removed = match &msg {
+                Msg::RemoveChannel(id) => *id == ticket.channel,
+                Msg::Timeline(update, ..) => update.remove_channel == Some(ticket.channel),
+                Msg::Sources(edit) => edit.removes.contains(&ticket.channel),
+                _ => false,
+            };
+            if removed {
+                if self.commands.is_full() {
+                    return Err(ControlError::Full);
+                }
+                ticket.finish();
+            }
+        }
         self.commands.push(msg).map_err(|_| ControlError::Full)
     }
 
@@ -3144,6 +3153,68 @@ mod tests {
         )
     }
 
+    #[test]
+    fn late_preview_finish_after_departure_cannot_block_a_project_load() {
+        use crate::{BLOCK, SamplerPreview};
+
+        let id = ChannelId(1);
+        let setup = ChannelSetup::sampler(
+            id,
+            Some(Arc::new(SampleBuf {
+                rate: 48_000.,
+                l: vec![0.25; 4096],
+                r: vec![0.25; 4096],
+            })),
+            vec![],
+            Default::default(),
+        );
+        let start = |c: &mut Controller| {
+            let instance = c.channel_instance(id).unwrap();
+            c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+                .unwrap()
+        };
+        for blocks in [0, 1, 2, 4] {
+            for supersede in [false, true] {
+                let (mut c, mut p) = controller();
+                c.add_channel(setup.clone()).unwrap();
+                let first = start(&mut c);
+                let mut block = [0.; BLOCK * 2];
+                p.process(&mut block, 2);
+                assert!(block.iter().any(|&v| v != 0.));
+
+                // Hold back the controller's finish while the callback consumes
+                // the removal. The player still has its copy of the live ticket.
+                let delayed = c.preview.take();
+                c.remove_channel(id).unwrap();
+                c.preview = delayed;
+                for _ in 0..blocks {
+                    p.process(&mut block, 2);
+                }
+                if blocks > 0 {
+                    assert_eq!(c.sampler_preview_position(first), None, "blocks: {blocks}");
+                }
+                c.stop_sampler_preview(first);
+                let second = supersede.then(|| {
+                    // The replacement reuses the number, not the instance.
+                    c.add_channel(setup.clone()).unwrap();
+                    start(&mut c)
+                });
+                if let Some(token) = second {
+                    p.process(&mut block, 2);
+                    assert!(c.sampler_preview_position(token).is_some());
+                }
+
+                c.load_state(EngineState::default()).unwrap();
+                c.send(Command::Play).unwrap();
+                p.process(&mut [0.; 12 * BLOCK * 2], 2);
+                assert!(
+                    c.commands_drained(),
+                    "blocks: {blocks}, superseded: {supersede}"
+                );
+                assert!(c.live().playing);
+            }
+        }
+    }
     #[test]
     fn sampler_revision_burst_stops_at_the_retirement_limit() {
         use grooviq_dsp::sampler::{KeyMode, Region};

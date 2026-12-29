@@ -1861,7 +1861,7 @@ fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
         )],
         ..Default::default()
     };
-    let (c, p) = engine_with(EngineConfig { sample_rate: SR }, state);
+    let (c, p) = engine_with(EngineConfig { sample_rate: SR }, state.clone());
     let instance = c.channel_instance(id).unwrap();
     let c = Arc::new(Mutex::new(c));
     let opened = Arc::new(Mutex::new(None));
@@ -1929,4 +1929,51 @@ fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
     }
     assert_eq!(buf, [0.; BLOCK * 2]);
     c.lock().unwrap().check_health();
+
+    let token = out
+        .begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+        .unwrap();
+    realtime(|| slot.process(&mut buf, 2));
+    assert!(buf.iter().any(|&v| v != 0.));
+    c.lock().unwrap().remove_channel(id).unwrap();
+    let mut release = [0.; 6 * BLOCK * 2];
+    realtime(|| slot.process(&mut release, 2));
+    assert!(release[10 * BLOCK..].iter().all(|&v| v == 0.));
+    let mut controller = c.lock().unwrap();
+    assert_eq!(controller.sampler_preview_position(token), None);
+    controller.check_health();
+
+    drop(controller);
+    for next in [EngineState::default(), state.clone()] {
+        c.lock().unwrap().load_state(state.clone()).unwrap();
+        realtime(|| slot.process(&mut buf, 2));
+        let instance = c.lock().unwrap().channel_instance(id).unwrap();
+        let token = out
+            .begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+            .unwrap();
+        realtime(|| slot.process(&mut buf, 2));
+        assert!(buf.iter().any(|&v| v != 0.));
+        c.lock().unwrap().stop_sampler_preview(token);
+        realtime(|| slot.process(&mut buf, 2));
+        c.lock().unwrap().load_state(next).unwrap();
+        realtime(|| slot.process(&mut release, 2));
+        assert!(release[10 * BLOCK..].iter().all(|&v| v == 0.));
+        c.lock().unwrap().check_health();
+    }
+
+    let bad = Arc::new(SampleBuf {
+        rate: SR,
+        l: vec![f32::NAN; 127],
+        r: vec![0.; 127],
+    });
+    let instance = c.lock().unwrap().channel_instance(id).unwrap();
+    c.lock().unwrap().set_channel_sample(id, Some(bad)).unwrap();
+    let token = out
+        .begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+        .unwrap();
+    realtime(|| slot.process(&mut buf, 2));
+    assert_eq!(buf, [0.; BLOCK * 2]);
+    let controller = c.lock().unwrap();
+    assert!(controller.live().guard_hits > 0);
+    assert_eq!(controller.sampler_preview_position(token), None);
 }
