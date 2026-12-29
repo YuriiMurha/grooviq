@@ -1,3 +1,5 @@
+import { placementForSpan } from "../patternDrop";
+import type { RenderClip } from "../viewport";
 import { localPoint, MAX_SONG_TICKS, snapTick, tickAtX, type PlaylistView, type Point } from "../geometry";
 
 export type DropPlatform = "macos" | "windows" | "linux";
@@ -34,4 +36,27 @@ export function hitAudioDrop(
   // Native import requires startTick < MAX_SONG_TICKS, including after rounding.
   const lastGridTick = Math.floor((MAX_SONG_TICKS - 1) / quantum) * quantum;
   return { track: track.id, startTick: snapTick(tick, quantum, 0, lastGridTick) };
+}
+
+// Finder has only a path. A browser summary has the unrounded decoded frame count
+// divided by the source rate. As at publication, use the project's f32 tempo.
+export function audioDropPreview(
+  target: { track: number; startTick: number },
+  tracks: readonly { id: number; color: number }[],
+  lanes: readonly (readonly Pick<RenderClip, "startTick" | "lengthTicks">[])[],
+  tickWidth: number, bpm: number, name = "", seconds?: number,
+): RenderClip | null {
+  const requested = tracks.findIndex(track => track.id === target.track);
+  const { startTick } = target;
+  if (requested < 0 || lanes.length !== tracks.length || startTick < 0 || startTick >= MAX_SONG_TICKS) return null;
+  let trackIndex = requested;
+  let lengthTicks = Math.min(2 / tickWidth, MAX_SONG_TICKS - startTick);
+  if (seconds !== undefined) {
+    lengthTicks = Math.ceil(seconds * Math.fround(bpm) * 16);
+    if (!Number.isSafeInteger(lengthTicks) || lengthTicks <= 0 || startTick + lengthTicks > MAX_SONG_TICKS) return null;
+    const placement = placementForSpan(requested, lanes, startTick, lengthTicks);
+    if (placement.trackIndex === null) return null;
+    trackIndex = placement.trackIndex;
+  }
+  return { id: null, name, kind: "audio", trackIndex, startTick, lengthTicks, ink: tracks[trackIndex]?.color ?? 0, muted: false };
 }

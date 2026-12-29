@@ -2,7 +2,7 @@ import { observeNativeChange, patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ProjectView } from "../src/api/project";
 import type { ArrangementPage } from "../src/api/arrangement";
-import { expect, generatedWav, pixelsAt, project, soundsFor, test, type Mock } from "./fixture";
+import { colourDistance, expect, generatedWav, pixelsAt, project, soundsFor, test, type Mock } from "./fixture";
 
 const audio = "/qa/audio/Break.Take.2.wav";
 const saved = "/qa/projects/Finder take.grooviq";
@@ -99,22 +99,24 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
   const { playlist, canvas, point } = await openPlaylist(app, mock);
   const droppedOption = "Break.Take.2 · Track 1 · 960 ticks";
   const { generation, revision } = await arrangement(app);
-  const background = await pixelsAt(app, canvas, [{ x: 56, y: 42 }]);
+  const insertion = [{ x: 49, y: 42 }, { x: 56, y: 42 }];
+  const background = await pixelsAt(app, canvas, insertion);
   const dpr = await app.evaluate(() => devicePixelRatio);
   const position = { x: point.x * dpr, y: point.y * dpr };
   await mock.eval(`m => {
     m.emit("tauri://drag-enter", { paths: [${JSON.stringify(audio)}], position: { x: 1, y: 1 } });
     m.emit("tauri://drag-over", { position: ${JSON.stringify(position)} });
   }`);
-  await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).not.toEqual(background);
+  await expect.poll(async () => colourDistance((await pixelsAt(app, canvas, insertion))[0], background[0])).toBeGreaterThan(10);
+  expect((await pixelsAt(app, canvas, insertion))[1]).toEqual(background[1]);
   expect(await edits(mock)).toEqual([]);
   await mock.eval('m => m.emit("tauri://drag-leave", null)');
-  await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).toEqual(background);
+  await expect.poll(() => pixelsAt(app, canvas, insertion)).toEqual(background);
   await mock.dropAudio(audio, point, bytes);
   await expect(clipPicker(playlist)).toHaveAccessibleName(`${selectName}: ${droppedOption}`);
   await expectClipOption(playlist, droppedOption);
   await expect.poll(() => edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
-  await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).not.toEqual(background);
+  await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).not.toEqual([background[1]]);
   const peakPixels = await pixelsAt(app, canvas, [{ x: 56, y: 39 }, { x: 56, y: 43 }]);
   expect(peakPixels[0]).not.toEqual(peakPixels[1]);
   await mock.eval(`m => m.queueDialog(${JSON.stringify(saved)}, ${JSON.stringify(saved)})`);
@@ -131,6 +133,81 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
     importCall({ generation, revision }), waveform(generation, 4, 1),
     call("project_save_as", { path: saved }), call("project_open", { path: saved }), waveform(generation + 1, 4, 2),
   ]);
+});
+
+test.describe("audio drop placement", () => {
+  const obstacle = { id: 4, track: 2, name: "Later pattern", startTick: 1920, muted: true,
+    content: { type: "pattern" as const, pattern: 0, offsetTick: 0, lengthTicks: 3840 } };
+  const occupied = { ...scene, bpm: 120, nextId: 5, arrangement: { ...scene.arrangement!, clips: [obstacle] } };
+  test.use({ seed: { project: occupied, files: soundsFor(["Kick"]) } });
+
+  for (const frames of [4000, 4001]) {
+    test(`uses the full ${frames}-frame span at a later clip boundary`, async ({ app, mock }) => {
+      const { playlist, point, canvas } = await openPlaylist(app, mock);
+      const before = await arrangement(app);
+      const wav = generatedWav({ rate: sourceRate, samples: Array.from({ length: frames }, () => [8192, -8192] as const) });
+      await mock.dropAudio(audio, point, wav);
+      const moved = frames > 4000;
+      await expect(clipPicker(playlist)).toHaveAccessibleName(new RegExp(`Track ${moved ? 2 : 1} · 960 ticks$`));
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      if (moved) await expect(playlist.getByRole("status")).toHaveText("No room on Audio A. Placed on Audio B.");
+      const placed = await arrangement(app);
+      expect(placed.clips).toMatchObject([obstacle, {
+        track: moved ? 3 : 2, startTick: 960, content: { type: "audio", sourceStart: 0, sourceEnd: frames },
+      }]);
+      expect(placed.tracks).toEqual(before.tracks);
+      await app.keyboard.press("ControlOrMeta+z");
+      await expect.poll(async () => (await arrangement(app)).clips).toEqual(before.clips);
+    });
+  }
+
+  for (const count of [12, 256]) test.describe(`all ${count} rows occupied`, () => {
+    const rows = Array.from({ length: count }, (_, i) => ({ ...tracks[0], id: 2 + i, name: `Row ${i + 1}` }));
+    const busy = rows.map((row, i) => ({ ...obstacle, id: 2 + count + i, track: row.id }));
+    const seeded = { ...occupied, nextId: 2 + count * 2, arrangement: { ...occupied.arrangement, tracks: rows, clips: busy } };
+    test.use({ seed: { project: seeded, files: soundsFor(["Kick"]) } });
+
+    test("appends and reveals one track or refuses without changing the project", async ({ app, mock }) => {
+      const { playlist, point, canvas } = await openPlaylist(app, mock);
+      const before = await arrangement(app);
+      const wav = generatedWav({ rate: sourceRate, samples: Array.from({ length: 8000 }, () => [100, 100] as const) });
+      await mock.dropAudio(audio, point, wav);
+      if (count === 256) {
+        await expect(playlist.getByRole("alert")).toContainText("256 tracks");
+        expect(await arrangement(app)).toEqual(before);
+        expect((await ipc<ProjectView>(app, "project_view")).projectCanUndo).toBe(false);
+        await expect(clipPicker(playlist)).toHaveAccessibleName("Selected playlist clip: None");
+        return;
+      }
+      await expect(clipPicker(playlist)).toHaveAccessibleName(/Track 13 · 960 ticks$/);
+      await expect(playlist.getByRole("status")).toHaveText("No room on Row 1. Placed on Track 13.");
+      await expect(playlist.getByText("Track 13", { exact: true })).toBeInViewport();
+      const placed = await arrangement(app);
+      expect(placed.tracks).toHaveLength(count + 1);
+      expect(placed.clips.at(-1)?.track).toBe(placed.tracks[count].id);
+      await app.keyboard.press("ControlOrMeta+z");
+      await expect.poll(() => arrangement(app)).toMatchObject({ tracks: before.tracks, clips: before.clips, audioAssets: [] });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      await app.keyboard.press("ControlOrMeta+Shift+z");
+      await expect.poll(() => arrangement(app)).toMatchObject({ tracks: placed.tracks, clips: placed.clips, audioAssets: placed.audioAssets });
+    });
+  });
+});
+
+test("a drop waiting for a volume edit starts decoding at the accepted revision", async ({ app, mock }) => {
+  const { point, canvas } = await openPlaylist(app, mock);
+  const before = await arrangement(app);
+  await mock.eval("m => m.holdCommand('project_edit')");
+  try {
+    await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+    await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+    await mock.dropAudio(audio, point, bytes);
+    await expect(canvas).toHaveAttribute("aria-disabled", "true");
+    expect(await importArgs(mock)).toHaveLength(0);
+  } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  expect(await importArgs(mock)).toMatchObject([{ revision: before.revision + 1 }]);
+  expect((await arrangement(app)).clips).toMatchObject([{ startTick: 960, track: 2 }]);
 });
 
 test("the clip picker uses an outer keyboard focus ring", async ({ app, mock }) => {

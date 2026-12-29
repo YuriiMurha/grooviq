@@ -254,8 +254,15 @@ export class PlaylistController {
         let stamp: ArrangementStamp;
         try {
           const settled = await settleProjectEdits(this.settleMedia);
+          // A preceding edit may have published while the transition suppressed React's refresh.
+          // Only the check goes through the queue. Decoding must not hold it.
+          if (settled && current() && !this.value.requiresRefresh && this.adapter.latestView() !== this.observedView) {
+            await this.adapter.enqueueRead(() => current() && !this.value.requiresRefresh
+              ? this.refresh("inLane") : Promise.resolve(false));
+          }
           const isCurrent = current();
-          const next = stampForPages(admitted, this.value.snapshot);
+          const next = !this.value.requiresRefresh && this.adapter.latestView() === this.observedView
+            ? stampForPages(admitted, this.value.snapshot) : null;
           if (!settled || !isCurrent || !next) {
             if (flight.cancelRequested) {
               if (isCurrent) this.set({ ...this.value, cancelledMedia: kind });

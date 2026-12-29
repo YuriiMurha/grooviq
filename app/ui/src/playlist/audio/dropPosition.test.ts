@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { MAX_SONG_TICKS } from "../geometry";
 import { viewport } from "../viewport";
-import { dropClientPoint, hitAudioDrop, type DropPlatform } from "./dropPosition";
+import { audioDropPreview, dropClientPoint, hitAudioDrop, type DropPlatform } from "./dropPosition";
 
 const platforms: DropPlatform[] = ["macos", "windows", "linux"];
 
@@ -40,4 +40,22 @@ it("keeps the final grid slot inside the song and rejects drops at or past the h
     .toEqual({ track: 9, startTick: MAX_SONG_TICKS - 480 });
   expect(hitAudioDrop({ x: 64, y: 100 }, rect, atEnd, tracks, quantum)).toBeNull();
   expect(hitAudioDrop({ x: 65, y: 100 }, rect, atEnd, tracks, quantum)).toBeNull();
+});
+
+it("marks only the onset for an unknown file and uses decoded duration for a known sound", () => {
+  const rows = [{ id: 8, color: 2 }, { id: 5, color: 4 }];
+  const target = { track: 8, startTick: 960 };
+  const lanes = [[{ startTick: 1920, lengthTicks: 3840 }], []];
+  for (const width of [0.05, 0.2]) {
+    expect(audioDropPreview(target, rows, lanes, width, 120)).toMatchObject({
+      startTick: 960, trackIndex: 0, lengthTicks: 2 / width,
+    });
+  }
+  expect(audioDropPreview(target, rows, lanes, 0.05, 120, "Kick", 4000 / 8000))
+    .toMatchObject({ startTick: 960, trackIndex: 0, lengthTicks: 960, ink: 2 });
+  expect(audioDropPreview(target, rows, lanes, 0.05, 120, "Kick", 4001 / 8000))
+    .toMatchObject({ startTick: 960, trackIndex: 1, lengthTicks: 961, ink: 4 });
+  expect(audioDropPreview(target, rows, [lanes[0], lanes[0]], 0.05, 120, "Kick", 1))
+    .toMatchObject({ startTick: 960, trackIndex: 2, lengthTicks: 1920, ink: 0 });
+  expect(audioDropPreview({ ...target, startTick: MAX_SONG_TICKS - 1 }, rows, lanes, 0.05, 120, "Kick", 1)).toBeNull();
 });

@@ -5,10 +5,10 @@ import type { ArrangementStamp } from "../../api/arrangement";
 import { isProjectReplacing, projectGeneration } from "../../project/replacement";
 import { modalIsOpen } from "../../project/shortcuts";
 import { registerPlaylistFileDrop, useNativeFileDrop } from "../../rack/fileDrop";
-import { MAX_SONG_TICKS, type PlaylistView } from "../geometry";
+import type { PlaylistView } from "../geometry";
 import type { PlaylistSnapshot } from "../store";
 import type { RenderClip } from "../viewport";
-import { dropClientPoint, hitAudioDrop } from "./dropPosition";
+import { audioDropPreview, dropClientPoint, hitAudioDrop } from "./dropPosition";
 import { audioClipName, detectDropPlatform, type AudioImportInput } from "./media";
 
 type Options = {
@@ -16,6 +16,8 @@ type Options = {
   snapshot: PlaylistSnapshot | null;
   view: PlaylistView;
   quantum: number;
+  bpm: number;
+  lanes: readonly (readonly RenderClip[])[];
   busy: boolean;
   showPreview: (clip: RenderClip | null) => void;
   report: (message: string) => void;
@@ -80,7 +82,7 @@ export function useAudioDrop(options: Options) {
 
   useLayoutEffect(() => registerPlaylistFileDrop(event => destination(event, false) !== undefined), []);
   useNativeFileDrop(event => {
-    const { snapshot, quantum, busy, showPreview, report, commit } = latest.current;
+    const { snapshot, view, busy, showPreview, report, commit } = latest.current;
     if (event.type === "leave") {
       drag.current = null;
       showPreview(null);
@@ -111,9 +113,6 @@ export function useAudioDrop(options: Options) {
       if (path) commit(captured.stamp, { ...target, name: audioClipName(path), path }, event.paths.length - 1);
       return;
     }
-    const trackIndex = snapshot.tracks.findIndex(track => track.id === target.track);
-    showPreview({ id: null, name: "", kind: "audio", trackIndex, startTick: target.startTick,
-      lengthTicks: Math.min(quantum, MAX_SONG_TICKS - target.startTick),
-      ink: snapshot.tracks[trackIndex].color, muted: false });
+    showPreview(audioDropPreview(target, snapshot.tracks, latest.current.lanes, view.tickWidth, latest.current.bpm));
   });
 }

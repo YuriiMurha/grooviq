@@ -96,6 +96,185 @@ fn file(frames: u32) -> SampleFile {
     }
 }
 
+fn arrange(s: &mut Session, operations: Vec<ArrangementEdit>) -> Vec<u32> {
+    let v = s.arrangement_version();
+    s.edit_arrangement(v.generation, v.revision, operations, Instant::now())
+        .unwrap()
+        .created_ids
+}
+
+fn occupied(track: u32, pattern: u32, start_tick: u64) -> ArrangementEdit {
+    ArrangementEdit::CreateClip {
+        track,
+        name: "Existing".into(),
+        start_tick,
+        muted: true,
+        content: ClipContent::Pattern {
+            pattern,
+            offset_tick: 0,
+            length_ticks: 240,
+        },
+    }
+}
+
+#[test]
+fn audio_room_uses_decoded_frames_and_allows_touching_edges() {
+    // At 120 BPM the first 6,000 frames end exactly at tick 240.
+    for frames in [6000, 6001] {
+        let (mut s, assets, _processor, _) = rig(1 << 22);
+        let first = s.project().arrangement.tracks[0].id;
+        let pattern = s.project().patterns[0].id;
+        let lower = arrange(
+            &mut s,
+            vec![
+                ArrangementEdit::CreateTrack {
+                    name: "B".into(),
+                    color: 2,
+                },
+                ArrangementEdit::CreateTrack {
+                    name: "C".into(),
+                    color: 3,
+                },
+            ],
+        );
+        arrange(
+            &mut s,
+            vec![
+                occupied(first, pattern, 240),
+                occupied(lower[0], pattern, 0),
+            ],
+        );
+        let (intent, prepared) = prepare(&mut s, &assets, import(first), file(frames));
+        s.apply(session::Edit::SetTempo { bpm: 120. }, Instant::now())
+            .unwrap();
+        let ack = s.publish_media(&intent, prepared, Instant::now()).unwrap();
+        let row = s.project().arrangement.clips.last().unwrap();
+        assert_eq!(row.start_tick, 0);
+        assert_eq!(row.track, if frames == 6000 { first } else { lower[1] });
+        assert_eq!(row.id, ack.created_ids[1]);
+        assert!(
+            matches!(row.content, ClipContent::Audio {source_end, ..} if source_end == u64::from(frames))
+        );
+        assert_eq!(s.project().arrangement.tracks.len(), 3);
+    }
+}
+
+#[test]
+fn audio_room_browser_uses_the_current_project_and_appends_in_one_undo() {
+    let (mut s, assets, _processor, _) = rig(1 << 22);
+    let first = s.project().arrangement.tracks[0].id;
+    let pattern = s.project().patterns[0].id;
+    let prepared = assets
+        .submit(0, 0, 1, file(4800))
+        .unwrap()
+        .receive()
+        .unwrap();
+    // A clip arrived while the browser sound was being prepared.
+    arrange(&mut s, vec![occupied(first, pattern, 130)]);
+    let prior = s.project().arrangement.clone();
+    let v = s.arrangement_version();
+    s.set_precommit_validator(Some(Arc::new(|_| Err("reject".into()))));
+    let before = s.project().clone();
+    assert!(
+        s.place_clip(v.generation, first, 120, prepared.clone(), Instant::now())
+            .is_err()
+    );
+    assert_eq!(s.project(), &before);
+    s.set_precommit_validator(None);
+    let ack = s
+        .place_clip(v.generation, first, 120, prepared, Instant::now())
+        .unwrap();
+    let after = s.project().arrangement.clone();
+    assert_eq!(ack.created_ids.len(), 2);
+    assert_eq!(after.tracks.len(), 2);
+    assert_eq!(after.clips[1].track, after.tracks[1].id);
+    assert_eq!(after.clips[1].start_tick, 120);
+    assert_eq!(after.audio_assets[0].id, ack.created_ids[0]);
+    assert_eq!(after.clips[1].id, ack.created_ids[1]);
+    for undo in [true, false] {
+        let v = s.arrangement_version();
+        s.step_project_history(v.generation, v.revision, undo, Instant::now())
+            .unwrap();
+        assert_eq!(&s.project().arrangement, if undo { &prior } else { &after });
+        assert_eq!(s.has_decoded_audio_asset(ack.created_ids[0]), !undo);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = s
+        .save(Some(&dir.path().join("placed.grooviq")), dir.path())
+        .unwrap();
+    let loaded = load_budgeted(&path, &s.media_budget()).unwrap();
+    let decoded = decode_samples_budgeted(&loaded, &s.media_budget());
+    s.open(&path, loaded, decoded).unwrap();
+    assert_eq!(s.project().arrangement.tracks, after.tracks);
+    assert_eq!(s.project().arrangement.clips, after.clips);
+    assert!(s.has_decoded_audio_asset(ack.created_ids[0]));
+}
+
+#[test]
+fn audio_room_uses_the_trimmed_span_of_an_existing_sound() {
+    let (mut s, assets, _processor, _) = rig(1 << 22);
+    let first = s.project().arrangement.tracks[0].id;
+    let (intent, prepared) = prepare(&mut s, &assets, import(first), file(4800));
+    let ack = s.publish_media(&intent, prepared, Instant::now()).unwrap();
+    // At 140 BPM the 1,200-frame trim ends at tick 56. The source ends at 224.
+    let mut content = s.project().arrangement.clips[0].content.clone();
+    if let ClipContent::Audio {
+        source_start,
+        source_end,
+        ..
+    } = &mut content
+    {
+        *source_start = 100;
+        *source_end = 1300;
+    }
+    arrange(
+        &mut s,
+        vec![ArrangementEdit::Resize {
+            clip: ack.created_ids[1],
+            start_tick: 0,
+            content,
+        }],
+    );
+    let v = s.arrangement_version();
+    let sound = assets
+        .submit(0, 0, 2, file(480))
+        .unwrap()
+        .receive()
+        .unwrap();
+    s.place_clip(v.generation, first, 56, sound.clone(), Instant::now())
+        .unwrap();
+    assert_eq!(s.project().arrangement.clips[1].track, first);
+    s.place_clip(v.generation, first, 55, sound, Instant::now())
+        .unwrap();
+    assert_ne!(s.project().arrangement.clips[2].track, first);
+}
+
+#[test]
+fn audio_room_never_moves_up_or_consumes_ids_at_the_track_limit() {
+    let (mut s, assets, _processor, _) = rig(1 << 22);
+    let pattern = s.project().patterns[0].id;
+    let tracks = arrange(
+        &mut s,
+        (1..MAX_TRACKS)
+            .map(|row| ArrangementEdit::CreateTrack {
+                name: format!("T {row}"),
+                color: 0,
+            })
+            .collect(),
+    );
+    let last = *tracks.last().unwrap();
+    arrange(&mut s, vec![occupied(last, pattern, 0)]);
+    let (intent, prepared) = prepare(&mut s, &assets, import(last), file(4800));
+    let before = s.project().clone();
+    let history = s.history_usage();
+    let err = s
+        .publish_media(&intent, prepared, Instant::now())
+        .unwrap_err();
+    assert!(err.contains("256"), "{err}");
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.history_usage(), history);
+}
+
 #[test]
 fn sampler_removal_history_holds_media_until_shared_history_evicts_it() {
     use grooviq_project::session::Edit;

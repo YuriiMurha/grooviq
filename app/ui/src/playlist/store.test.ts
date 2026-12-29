@@ -345,6 +345,26 @@ describe("outside edits with a native Playlist page marker", () => {
     expect(await settleProjectEdits()).toBe(true);
   });
 
+  it.each(["drop", "relink"])("checks the latest view before sending a waiting %s to the decoder", async kind => {
+    const r = await ready();
+    const gate = deferred<void>();
+    void r.queue.enqueue(async () => {
+      await gate.promise;
+      r.adopt(view);
+      r.sources(async () => bank(10));
+    });
+    const sent = enforceGuard(r);
+    r.relink((stamp, _asset, _path, ticket) => r.adapter.importAudio(stamp, drop, ticket));
+    const work = kind === "drop" ? r.controller.importAudio(page(), drop)
+      : r.controller.relinkAudio(page(), 20, drop.path);
+    expect(r.controller.state.media).toBe(kind === "drop" ? "import" : "relink");
+    gate.resolve();
+    expect((await work).status).toBe("applied");
+    expect(sent).toEqual([10]);
+    expect(r.controller.state.requiresRefresh).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
   it("checks a late volume publication inside the queued seek", async () => {
     const r = await ready();
     const gate = deferred<void>();

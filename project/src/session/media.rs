@@ -297,12 +297,10 @@ impl Session {
                 start_tick,
                 name,
             } => {
-                if !candidate.arrangement.tracks.iter().any(|t| t.id == *track) {
-                    return Err("Import track removed".into());
-                }
+                let sample = prepared.peaks.sample();
+                let track = import_track(&mut candidate, *track, *start_tick, sample)?;
                 let asset = candidate.take_id().ok_or("Project ids exhausted")?;
                 let clip = candidate.take_id().ok_or("Project ids exhausted")?;
-                let sample = prepared.peaks.sample();
                 candidate.arrangement.audio_assets.push(crate::AudioAsset {
                     id: asset,
                     sample: SampleRef {
@@ -316,7 +314,7 @@ impl Session {
                 });
                 candidate.arrangement.clips.push(crate::Clip {
                     id: clip,
-                    track: *track,
+                    track,
                     name: name.clone(),
                     start_tick: *start_tick,
                     muted: false,
@@ -418,6 +416,73 @@ impl Session {
             .seek_song(tick)
             .map_err(|_| SessionError::Engine(ControlError::Rejected).to_string())
     }
+}
+
+// Finder and the sound browser both arrive here after decoding. Search only the
+// current project, keeping the snapped start and every frame of the new sound.
+fn import_track(
+    project: &mut Project,
+    requested: u32,
+    start: u64,
+    sample: &SampleBuf,
+) -> Result<u32, String> {
+    let arrangement = &project.arrangement;
+    let first = arrangement
+        .tracks
+        .iter()
+        .position(|t| t.id == requested)
+        .ok_or("Import track removed")?;
+    let ticks = |frames: u64, rate: u32| {
+        (frames as f64 / f64::from(rate) * f64::from(project.bpm) * 16.).ceil() as u64
+    };
+    let end = start
+        .checked_add(ticks(sample.len() as u64, sample.rate as u32))
+        .filter(|&end| end <= crate::MAX_SONG_TICKS)
+        .ok_or("The sound extends past the end of the Playlist. Drop it earlier.")?;
+    let rates: HashMap<_, _> = arrangement
+        .audio_assets
+        .iter()
+        .map(|a| (a.id, a.source_rate))
+        .collect();
+    let mut occupied = HashSet::new();
+    for clip in &arrangement.clips {
+        if clip.start_tick >= end || occupied.contains(&clip.track) {
+            continue;
+        }
+        let duration = match clip.content {
+            crate::ClipContent::Pattern { length_ticks, .. }
+            | crate::ClipContent::Automation { length_ticks, .. } => length_ticks,
+            crate::ClipContent::Audio {
+                asset,
+                source_start,
+                source_end,
+                ..
+            } => ticks(
+                source_end - source_start,
+                *rates.get(&asset).ok_or("Audio asset removed")?,
+            ),
+        };
+        if clip.start_tick + duration > start {
+            occupied.insert(clip.track);
+        }
+    }
+    if let Some(track) = arrangement.tracks[first..]
+        .iter()
+        .find(|t| !occupied.contains(&t.id))
+    {
+        return Ok(track.id);
+    }
+    if arrangement.tracks.len() >= crate::MAX_TRACKS {
+        return Err("The Playlist already has 256 tracks. Drop the sound on a free track or at a different time.".into());
+    }
+    let id = project.take_id().ok_or("Project ids exhausted")?;
+    project.arrangement.tracks.push(crate::PlaylistTrack {
+        id,
+        name: format!("Track {}", project.arrangement.tracks.len() + 1),
+        color: 0,
+        mute: false,
+    });
+    Ok(id)
 }
 
 #[cfg(test)]
