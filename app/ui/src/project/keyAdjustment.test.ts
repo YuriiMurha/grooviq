@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
+import { finishAdjustments } from "./pending";
 import { KeyAdjustment } from "./keyAdjustment";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function press() {
   const keys = new KeyAdjustment();
@@ -9,7 +11,7 @@ function press() {
   const cancel = vi.fn();
   const input = vi.fn(() => true);
   const begin = () => ({ alive: () => true, input, commit, cancel });
-  const up = (repeat: boolean) => keys.input("ArrowUp", repeat, keys.current("ArrowUp", 10) + 1, begin);
+  const up = (repeat: boolean, value = 10) => keys.input("ArrowUp", repeat, keys.current("ArrowUp", value) + 1, begin);
   return { keys, commit, cancel, input, up };
 }
 
@@ -52,4 +54,77 @@ it("late repeats cannot reopen a cancelled adjustment, and separate taps stay se
   expect(commit).not.toHaveBeenCalled();
   for (let i = 0; i < 2; i++) { up(false); keys.release("ArrowUp"); }
   expect(commit).toHaveBeenCalledTimes(2);
+});
+
+it("keeps moving at a 400 ms repeat interval until release", () => {
+  vi.useFakeTimers();
+  const { keys, up, commit } = press();
+  up(false);
+  for (let i = 0; i < 5; i++) {
+    vi.advanceTimersByTime(400);
+    up(true, 11 + i);
+  }
+  keys.release("ArrowUp");
+  up(true, 16);
+  vi.advanceTimersByTime(400);
+  expect(commit.mock.calls).toEqual([[12], [13], [14], [15], [16]]);
+});
+
+it.each(["Escape", "settlement"] as const)("mutes further repeats after %s, even between slow repeats", end => {
+  vi.useFakeTimers();
+  const target = new EventTarget();
+  vi.stubGlobal("window", target);
+  const { keys, up, input, commit } = press();
+  for (const paused of [false, true]) {
+    up(false);
+    up(true);
+    if (paused) vi.advanceTimersByTime(400);
+    if (end === "Escape") {
+      const event = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(!paused);
+    } else finishAdjustments();
+    up(true, 12);
+    keys.release("ArrowUp");
+  }
+  expect(input).toHaveBeenCalledTimes(4);
+  expect(commit).toHaveBeenCalledTimes(end === "Escape" ? 1 : 2);
+});
+
+it("separates deliberate taps even if the first release went missing", () => {
+  const { keys, up, commit } = press();
+  up(false);
+  up(false);
+  keys.release("ArrowUp");
+  expect(commit.mock.calls).toEqual([[11], [12]]);
+});
+
+it("after release, Escape passes through and the adjustment listeners are gone", () => {
+  const target = new EventTarget();
+  vi.stubGlobal("window", target);
+  const { keys, up, commit, cancel } = press();
+  up(false);
+  target.dispatchEvent(Object.assign(new Event("keyup"), { key: "ArrowUp" }));
+  expect(commit).toHaveBeenCalledTimes(1);
+  const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+  target.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(false);
+  expect(cancel).not.toHaveBeenCalled();
+  expect(getEventListeners(target, "keydown")).toHaveLength(0);
+  expect(getEventListeners(target, "keyup")).toHaveLength(0);
+  keys.cancel();
+});
+
+it("a gesture retired by its editor cannot restart when the repeat timer expires", () => {
+  vi.useFakeTimers();
+  const keys = new KeyAdjustment();
+  let active = true;
+  const begin = vi.fn(() => ({ alive: () => active, input: () => true, commit: vi.fn(), cancel: vi.fn() }));
+  keys.input("ArrowUp", false, 11, begin);
+  keys.input("ArrowUp", true, 12, begin);
+  active = false;
+  vi.advanceTimersByTime(400);
+  keys.input("ArrowUp", true, 13, begin);
+  keys.release("ArrowUp");
+  expect(begin).toHaveBeenCalledTimes(1);
 });

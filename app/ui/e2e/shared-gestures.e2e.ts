@@ -51,6 +51,21 @@ test("tempo previews are transient and each completed gesture has one inverse", 
   }
 });
 
+test("a fresh tempo press recovers a lost release only for its own pointer", async ({ app, mock }) => {
+  const field = app.getByRole("textbox", { name: "BPM", exact: true });
+  const pointer = (type: string, pointerId: number, clientY: number) =>
+    field.dispatchEvent(type, { pointerId, clientY, button: 0, buttons: type === "pointerup" ? 0 : 1 });
+  await pointer("pointerdown", 7, 10);
+  await pointer("pointerdown", 8, 20);
+  await pointer("pointermove", 8, 60);
+  await expect(field).toHaveValue("120.00");
+  await pointer("pointerdown", 7, 20);
+  await pointer("pointermove", 7, 60);
+  await expect(field).toHaveValue("110.00");
+  await pointer("pointerup", 7, 60);
+  await expect.poll(async () => (await mock.view()).bpm).toBe(110);
+});
+
 test("a drag released behind a busy queue commits its final value without a late preview", async ({ app, mock }) => {
   const field = app.getByRole("textbox", { name: "BPM", exact: true });
   await mock.eval("m => m.holdCommand('project_edit')");
@@ -321,3 +336,56 @@ for (const next of ["double-click", "ArrowDown", "drag"] as const) {
     await expect.poll(read).toBe(2);
   });
 }
+
+test("Escape first cancels a wheel preview and only then closes the synth", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+  const editor = app.getByRole("dialog", { name: "Bass synth" });
+  const knob = editor.locator('[data-param="filter_cutoff"]');
+  await knob.focus();
+  const original = Number(await knob.getAttribute("aria-valuenow"));
+  await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await knob.dispatchEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true });
+  await app.clock.runFor(32);
+  const heard = () => mock.eval<number>("m => m.state.liveParams.get('2:filter_cutoff')");
+  await expect.poll(heard).toBeGreaterThan(original);
+  await app.keyboard.press("Escape");
+  await app.clock.runFor(400);
+  await expect(editor).toBeVisible();
+  await expect(knob).toHaveAttribute("aria-valuenow", String(original));
+  await expect.poll(heard).toBe(original);
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  await app.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+});
+
+test.describe("rack input during Open", () => {
+  const other = project(["Kick"]);
+  other.channels[0].volume = 0.4;
+  test.use({ seed: { project: beat, files: { ...soundsFor(["Kick"]), "/qa/new.grooviq": { kind: "project", project: other } } } });
+
+  for (const when of ["key", "drag", "earlier drag"] as const) {
+    test(`${when} released after Open cannot edit a reused channel id`, async ({ app, mock }) => {
+      const knob = app.getByRole("slider", { name: "Kick volume", exact: true });
+      const bass = app.getByRole("button", { name: "Edit the Bass synth" });
+      await expect(bass).toBeVisible();
+      if (when === "earlier drag") await drag(app, knob, 0, -10);
+      await mock.eval("m => { m.queueDialog('/qa/new.grooviq'); m.holdReply('project_open'); }");
+      try {
+        await app.keyboard.press("ControlOrMeta+o");
+        await expect.poll(async () => (await mock.view()).path).toBe("/qa/new.grooviq");
+        await expect(bass).toBeVisible();
+        if (when === "key") {
+          await knob.focus();
+          await app.keyboard.down("ArrowUp");
+        } else if (when === "drag") await drag(app, knob, 0, -10);
+      } finally { await mock.eval("m => m.releaseReply('project_open')"); }
+      await expect(bass).toHaveCount(0);
+      if (when === "key") await app.keyboard.up("ArrowUp");
+      else await app.mouse.up();
+      await expect(knob).toHaveAttribute("aria-valuenow", "0.4");
+      expect((await mock.view()).channels[0].volume).toBe(0.4);
+      expect((await mock.calls("project_edit")).map(c => c.args.edit)).not.toContainEqual(expect.objectContaining({ kind: "setChannelMix" }));
+    });
+  }
+});

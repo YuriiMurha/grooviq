@@ -529,6 +529,23 @@ test.describe("overlapping relinks", () => {
     // Each relink fetched once: nothing more after it settles.
     await frames(app);
     expect(await mock.calls("channel_waveform")).toHaveLength(2);
+
+    // Undo and Redo change only the path, not the name displayed in the editor.
+    const reference = () => mock.eval<string>("m => m.view().channels[0].sampleReference");
+    for (const [shortcut, path, count] of [["ControlOrMeta+z", "/a/Hat.wav", 3], ["ControlOrMeta+Shift+z", "/b/Hat.wav", 4]] as const) {
+      await app.keyboard.press(shortcut);
+      await expect.poll(reference).toBe(path);
+      await expect.poll(async () => (await mock.calls("channel_waveform")).length).toBe(count);
+    }
+    const tune = hat.locator('[data-param="tune"]');
+    const original = await tune.getAttribute("aria-valuenow");
+    await tune.press("ArrowUp");
+    await expect.poll(() => paramEdits(mock)).toHaveLength(1);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(3);
+    await expect(tune).toHaveAttribute("aria-valuenow", original!);
+    await frames(app);
+    expect(await mock.calls("channel_waveform")).toHaveLength(4);
   });
 });
 

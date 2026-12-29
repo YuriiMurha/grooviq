@@ -54,7 +54,7 @@ export class TempoCommit {
     if (gesture.timer !== undefined) clearTimeout(gesture.timer);
     if (wheel) {
       const finish = () => { if (gesture === this.active) void this.finish(); };
-      gesture.unregister ??= registerAdjustment(finish, () => this.cancel());
+      gesture.unregister ??= registerAdjustment(finish, () => { this.cancel(); return true; });
       gesture.timer = setTimeout(finish, ADJUSTMENT_PAUSE_MS);
     }
     gesture.value = value;

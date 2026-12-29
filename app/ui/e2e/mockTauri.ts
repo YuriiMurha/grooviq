@@ -3253,7 +3253,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     holds.set(command, { promise, release });
   }
   const replyHolds = new Map<string, { promise: Promise<void>; release: () => void }>();
-  const replyHoldCommands = new Set(["pattern_list", "pattern_edit", "arrangement_view", "arrangement_mode", "arrangement_history", "arrangement_edit", "arrangement_seek"]);
+  const replyHoldCommands = new Set(["project_open", "pattern_list", "pattern_edit", "arrangement_view", "arrangement_mode", "arrangement_history", "arrangement_edit", "arrangement_seek"]);
   const refusals = new Map<string, string>();
   const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
     calls.push({ cmd, args: clone(args ?? {}), at: performance.now() });

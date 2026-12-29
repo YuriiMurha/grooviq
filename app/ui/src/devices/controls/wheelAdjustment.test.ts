@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { finishAdjustments } from "../../project/pending";
+import { DEAD_GESTURE } from "../paramGestures";
 import { WheelAdjustment } from "./wheelAdjustment";
 
 afterEach(() => vi.useRealTimers());
@@ -37,4 +38,11 @@ it("settling a turn stores it once and a later cancelled turn never reaches the 
   vi.advanceTimersByTime(500);
   expect(commit).toHaveBeenCalledTimes(1);
   expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("turning beyond the upper limit never begins a gesture", () => {
+  const wheel = new WheelAdjustment();
+  const begin = vi.fn(() => DEAD_GESTURE);
+  wheel.input({ min: 0, max: 40, default: 10, curve: "lin", stepped: false }, 40, -100, false, begin);
+  expect(begin).not.toHaveBeenCalled();
 });

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ProjectHistoryReply } from "../api/arrangement";
+import { registerAdjustment } from "./pending";
 import { dispatchGlobalHistory, type GlobalHistoryAdapter, type HistoryEffect, type HistoryResult } from "./globalHistory";
 
 const origin = { generation: 7, replacements: 2 };
@@ -174,4 +175,15 @@ it("rejects an invalid pattern list target before refreshing", async () => {
   const { adapter, refresh } = harness({ kind: "patternList", pattern: -1 });
   await expect(dispatchGlobalHistory(origin, false, adapter)).rejects.toThrow();
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it("finishes pending adjustments before settlement checks whether history can proceed", async () => {
+  const { adapter, invoke } = harness();
+  let refused = false;
+  const off = registerAdjustment(() => { refused = true; }, () => false);
+  try {
+    const result = await dispatchGlobalHistory(origin, false, { ...adapter, settle: async () => !refused });
+    expect(result.status).toBe("unsettled");
+    expect(invoke).not.toHaveBeenCalled();
+  } finally { off(); }
 });

@@ -135,7 +135,7 @@ export function BpmField({ bpm, onCommit, preview }: Props) {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLInputElement>) => {
-    if (drag.current || e.button !== 0 || !(e.buttons & 1) || isProjectReplacing()) return;
+    if ((drag.current && drag.current.pointer !== e.pointerId) || e.button !== 0 || !(e.buttons & 1) || isProjectReplacing()) return;
     keys.finish();
     void tempo.finish();
     // Chromium can drag the selected text and cancel the tempo pointer.

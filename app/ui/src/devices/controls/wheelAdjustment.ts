@@ -34,5 +34,10 @@ export class WheelAdjustment {
     if (turn?.gesture.alive()) turn.gesture.commit(turn.value);
   };
 
-  cancel = () => { this.take()?.gesture.cancel(); };
+  cancel = () => {
+    const turn = this.take();
+    if (!turn?.gesture.alive()) return false;
+    turn.gesture.cancel();
+    return true;
+  };
 }

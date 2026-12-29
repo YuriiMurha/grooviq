@@ -1,5 +1,6 @@
 import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { isProjectReplacing, onProjectReplacing } from "../project/replacement";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 /** Pixels of vertical drag for the knob's whole range. */
 const DRAG_RANGE_PX = 100;
@@ -45,9 +46,16 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   };
 
   const keys = useKeyAdjustment();
+  useEffect(() => onProjectReplacing(() => {
+    // The next project can reuse this row and its channel id.
+    keys.cancel();
+    drag.current = null;
+    setDragged(null);
+    setSubmitted(null);
+  }), [keys]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") { keys.cancel(); return; }
-    if (modifiedKey(e)) return;
+    if (modifiedKey(e) || isProjectReplacing()) return;
     const current = keys.current(e.key, shown);
     const moves: Record<string, number> = {
       ArrowUp: current + step,
@@ -72,7 +80,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isProjectReplacing()) return;
     keys.finish();
     drag.current = { y: e.clientY, start: shown, moved: false };
     try {
