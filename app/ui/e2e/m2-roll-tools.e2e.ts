@@ -323,15 +323,17 @@ test.describe("chords", () => {
     await openRoll(app);
     const noNoteEdits = async () => expect(await mock.calls("notes_edit")).toHaveLength(0);
     await moreTool(app, "Chord");
-    const inversion = pickerButton(app, "Inversion");
+    // A shorter chord name can also bring these controls into the toolbar behind the dialog.
+    const dialog = app.getByRole("dialog", { name: "Chord", exact: true });
+    const inversion = pickerButton(dialog, "Inversion");
     await expect(inversion).toBeDisabled();
     await expect(inversion).toHaveAccessibleDescription("Choose a chord first.");
     await inversion.press("Enter");
     await expect(inversion).toBeFocused();
     await expect(app.getByRole("listbox", { name: "Inversion" })).toBeHidden();
-    await confirmPickerWithArrows(app, "Chord", "No chord", "Min7", 8, noNoteEdits);
+    await confirmPickerWithArrows(app, "Chord", "No chord", "Min7", 8, noNoteEdits, dialog);
     await expect(inversion).toBeEnabled();
-    await confirmPickerWithArrows(app, "Inversion", "Root position", "1st inversion", 5, noNoteEdits);
+    await confirmPickerWithArrows(app, "Inversion", "Root position", "1st inversion", 5, noNoteEdits, dialog);
     await finishTool(app);
     const p = await at(app, 970, 60);
     await app.mouse.click(p.x, p.y);
