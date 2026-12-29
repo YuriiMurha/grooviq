@@ -3,10 +3,9 @@ description: Run the engine callback tests with the unsuppressed macOS sanitizer
 runs:
   using: composite
   steps:
-    # Keep the existing rtsan job's key prefix and keep its builds outside target/.
     - uses: Swatinem/rust-cache@v2
       with:
-        shared-key: rtsan-rtsan
+        shared-key: rtsan-v20.1.1.1
         workspaces: . -> target-rtsan
         cache-directories: .rtsan-runtime
         cache-bin: false

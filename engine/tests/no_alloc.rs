@@ -2,8 +2,8 @@
 //! [`realtime`].
 //!
 //! Every platform: `assert_no_alloc` aborts this test binary on any Rust allocator call.
-//! macOS and Linux with `RTSAN_ENABLE=1` set while building (the `rtsan` CI job):
-//! RealtimeSanitizer also stops it on any lock, sleep, file or network access, other blocking
+//! The full Mac Rust job runs `make rtsan`. On macOS and Linux, builds with `RTSAN_ENABLE=1`
+//! use RealtimeSanitizer to stop on any lock, sleep, file or network access, other blocking
 //! system call, or C allocation, with a stack trace. That build leaves allocations to it too, so
 //! the sanitizer itself must catch them.
 

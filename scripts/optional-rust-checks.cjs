@@ -3,6 +3,7 @@ const { homedir } = require("node:os");
 const { delimiter, dirname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 
 const ROOT_PACKAGES = {
+  // The key follows rtsan.yml, which now selects only Linux Loom. Mac Rust runs RTSan.
   rtsan: ["grooviq-engine"],
   perf: ["grooviq-golden", "grooviq-dsp"],
 };

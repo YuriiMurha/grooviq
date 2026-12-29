@@ -589,22 +589,39 @@ test("RTSan runs all callback features and requires the control proof and a succ
   }
 });
 
-test("RTSan refuses a corrupt runtime even on a cache hit", t => {
-  const cwd = mkdtempSync(join(tmpdir(), "grooviq-rtsan-"));
+test("RTSan pins the build cache and downloaded runtime to the locked crate's release", () => {
+  const steps = readGitHubYaml("actions/rtsan/action.yml").runs.steps;
+  const lock = readFileSync(join(__dirname, "../Cargo.lock"), "utf8");
+  assert.match(lock, /^name = "rtsan-standalone-sys"\r?\nversion = "0\.3\.0"$/m);
+  const version = "v20.1.1.1";
+  assert.equal(steps.find(s => s.uses?.startsWith("Swatinem/rust-cache@")).with["shared-key"], `rtsan-${version}`);
+  assert.ok(steps.find(s => s.id === "runtime").run.includes(`/releases/download/${version}/`));
+});
+
+test("RTSan exports only a verified runtime path on a cache hit", t => {
+  const { createHash } = require("node:crypto");
+  const { realpathSync } = require("node:fs");
+  const cwd = mkdtempSync(join(realpathSync(tmpdir()), "grooviq-rtsan-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const step = readGitHubYaml("actions/rtsan/action.yml").runs.steps.find(s => s.id === "runtime");
   const output = join(cwd, "output");
   writeFileSync(output, "");
-  const run = () => spawnSync("bash", ["-c", `curl() { echo fetch; return 1; }\n${step.run}`],
+  const run = (script = step.run) => spawnSync("bash", ["-c", `curl() { echo fetch; return 1; }\n${script}`],
     { cwd, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: "utf8" });
   const miss = run();
   assert.equal(miss.stdout.trim(), "fetch");
   assert.notEqual(miss.status, 0);
-  writeFileSync(join(cwd, ".rtsan-runtime", "libclang_rt.rtsan_osx_dynamic.dylib"), "corrupt");
+  const runtime = join(cwd, ".rtsan-runtime", "libclang_rt.rtsan_osx_dynamic.dylib");
+  writeFileSync(runtime, "fixture");
   const hit = run();
   assert.doesNotMatch(hit.stdout, /fetch/);
   assert.notEqual(hit.status, 0);
   assert.equal(readFileSync(output, "utf8"), "");
+  const digest = createHash("sha256").update(readFileSync(runtime)).digest("hex");
+  const verified = run(step.run.replace(/^sha=[a-f0-9]{64}$/m, `sha=${digest}`));
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.doesNotMatch(verified.stdout, /fetch/);
+  assert.equal(readFileSync(output, "utf8"), `path=${runtime}\n`);
 });
 
 function runObserver(t, { env: overrides = {}, summary = "file", output = "file", network = "ok" } = {}) {
