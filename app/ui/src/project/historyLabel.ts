@@ -38,3 +38,34 @@ export function historyLabel(head: HistoryHead, view?: Pick<ProjectView, "channe
   const chars = Array.from(label.trim().replace(/\s+/gu, " "));
   return chars.length > 40 ? chars.slice(0, 39).join("") + "…" : chars.join("");
 }
+
+const pastTense: Record<string, string> = {
+  Add: "Added", Remove: "Removed", Move: "Moved", Resize: "Resized", Edit: "Edited",
+  Change: "Changed", Copy: "Copied", Delete: "Deleted", Place: "Placed", Trim: "Trimmed",
+  Mute: "Muted", Unmute: "Unmuted", Solo: "Soloed", Unsolo: "Unsoloed", Record: "Recorded",
+  Rename: "Renamed", Make: "Made",
+};
+
+/** The action and the destination of Undo can describe opposite values. Use the
+ * native action for the former. Length supplies only the inverse step count. */
+export function historyAction(head: HistoryHead): string {
+  const { label, value } = head;
+  if (value?.kind === "length") return "Changed pattern length";
+  if (value?.kind === "rename") return "Renamed pattern";
+  if (value?.kind === "tempo" && /^Tempo [0-9.]+$/u.test(label)) return "Set tempo to " + label.slice(6) + " BPM";
+  if (value?.kind === "swing") return "Changed swing";
+  if (value?.kind === "key") return "Changed project key";
+  if (value?.kind === "instrument") {
+    const fields = value.values.map(({ param }) =>
+      (value.instrument === "synth" ? synthParam(param) : samplerParam(param)).name);
+    const sound = label.match(/ of (.+)$/u)?.[1];
+    return "Changed " + fields.join(" and ") + (sound ? " on " + sound : "");
+  }
+  const step = /^(Add|Remove) step (\d+) on (.+)$/u.exec(label);
+  if (step) return step[1] === "Add" ? `Placed ${step[3]} on step ${step[2]}` : `Removed ${step[3]} from step ${step[2]}`;
+  const [verb, ...rest] = label.split(" ");
+  if (!Object.hasOwn(pastTense, verb)) return "Changed " + label.charAt(0).toLowerCase() + label.slice(1);
+  const subject = rest.join(" ");
+  return pastTense[verb] + " " + (head.channel != null && (verb === "Add" || verb === "Remove")
+    ? subject.replace(/^channel /u, "sound ") : subject);
+}

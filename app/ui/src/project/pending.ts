@@ -79,6 +79,22 @@ export class PatternRevisionChain {
   }
 }
 
+// Only current work hides the named action. A completed failure still belongs
+// to the settlement barrier, but must not disable the next explicit Undo.
+const editing = new Set<object>();
+const observers = new Set<() => void>();
+export const hasPendingInput = () => editing.size > 0;
+export function observePendingInput(fn: () => void) {
+  observers.add(fn);
+  return () => { observers.delete(fn); };
+}
+export function trackPendingInput(source: object, active: boolean) {
+  const before = hasPendingInput();
+  if (active) editing.add(source);
+  else editing.delete(source);
+  if (before !== hasPendingInput()) for (const fn of observers) fn();
+}
+
 // Wheel and key input has a final value even before its pause or keyup.
 // A held pointer is different: transitions cancel it and history waits.
 type Adjustment = { finish: () => void; cancel: () => boolean };
@@ -103,11 +119,13 @@ if (typeof window !== "undefined") window.addEventListener("blur", finishAdjustm
 export function registerAdjustment(finish: () => void, cancel: () => boolean) {
   const entry = { finish, cancel };
   adjustments.add(entry);
+  trackPendingInput(entry, true);
   if (adjustments.size === 1 && typeof window !== "undefined") {
     window.addEventListener("keydown", cancelAdjustments, true);
   }
   return () => {
     adjustments.delete(entry);
+    trackPendingInput(entry, false);
     if (!adjustments.size && typeof window !== "undefined") {
       window.removeEventListener("keydown", cancelAdjustments, { capture: true });
     }
@@ -133,6 +151,13 @@ export function beginProjectTransition(): () => void {
   for (const cancel of [...cancellations]) cancel();
   for (const commit of [...drafts.keys()]) commit();
   transitions += 1;
+  const transition = {};
+  trackPendingInput(transition, true);
   let finished = false;
-  return () => { if (!finished) { finished = true; transitions -= 1; } };
+  return () => {
+    if (finished) return;
+    finished = true;
+    transitions -= 1;
+    trackPendingInput(transition, false);
+  };
 }

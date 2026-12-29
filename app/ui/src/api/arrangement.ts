@@ -1,4 +1,4 @@
-import { historyLabel } from "../project/historyLabel";
+import { historyAction, historyLabel } from "../project/historyLabel";
 import type { ProjectView } from "./generated/contract";
 import { invoke } from "@tauri-apps/api/core";
 import { invokeCommand } from "./ipc";
@@ -50,7 +50,9 @@ export function arrangementHistory(stamp: ArrangementStamp, undo: boolean) {
 }
 export async function historyHead(undo: boolean, view?: Pick<ProjectView, "channels">) {
   const head = await invokeCommand("history_head", { undo });
-  return head && { ...head, label: historyLabel(head, view) };
+  if (!head) return null;
+  const label = historyLabel(head, view);
+  return { ...head, label, action: historyAction(head), destination: label === head.label ? null : label };
 }
 export const stepHistoryHead = (generation: number, undo: boolean, token: string) =>
   invokeCommand("step_history_head", { generation, undo, token });

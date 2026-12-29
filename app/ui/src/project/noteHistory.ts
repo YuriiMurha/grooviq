@@ -1,3 +1,4 @@
+import { trackPendingInput } from "./pending";
 import type { PatternStamp } from "../api/patterns";
 import type { NotesAck } from "../api/notes";
 import type { BarrierResult, NotesCommand } from "../roll/commitQueue";
@@ -33,20 +34,31 @@ export function setRollHistory(r: RollHistory): () => void {
 export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventListener">): () => void {
   let nativeDrag: { source: EventTarget; pointerId: number; press: PointerPress } | null = null;
   const down = (e: PointerEvent) => {
+    remove(e.pointerId);
     pressed.set(e.pointerId, { dragTarget: e.isPrimary && e.pointerType === "mouse" && e.button === 0 ? e.target : null });
+  };
+  // A stationary press on the Undo button must not disable its own click.
+  const move = (e: PointerEvent) => {
+    const press = pressed.get(e.pointerId);
+    if (press && e.buttons) trackPendingInput(press, true);
+  };
+  const remove = (id: number) => {
+    const press = pressed.get(id);
+    if (press) trackPendingInput(press, false);
+    pressed.delete(id);
   };
   const up = (e: PointerEvent) => {
     // A native drag may cancel its pointer stream at dragstart. It still owns the press until dragend.
     if (e.type === "pointercancel" && nativeDrag?.pointerId === e.pointerId &&
         pressed.get(e.pointerId) === nativeDrag.press) return;
-    pressed.delete(e.pointerId);
+    remove(e.pointerId);
   };
   const retireNativeDrag = () => {
     if (!nativeDrag) return;
     const { source, pointerId, press } = nativeDrag;
     nativeDrag = null;
     source.removeEventListener("dragend", dragEnd);
-    if (pressed.get(pointerId) === press) pressed.delete(pointerId);
+    if (pressed.get(pointerId) === press) remove(pointerId);
   };
   const dragEnd = (e: Event) => {
     if (e.isTrusted && nativeDrag?.source === e.target) retireNativeDrag();
@@ -65,14 +77,16 @@ export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventLi
       break;
     }
   };
-  const clear = () => { retireNativeDrag(); pressed.clear(); };
+  const clear = () => { retireNativeDrag(); for (const id of pressed.keys()) remove(id); };
   win.addEventListener("pointerdown", down, true);
+  win.addEventListener("pointermove", move, true);
   win.addEventListener("pointerup", up, true);
   win.addEventListener("pointercancel", up, true);
   win.addEventListener("dragstart", dragStart);
   win.addEventListener("blur", clear);
   return () => {
     win.removeEventListener("pointerdown", down, true);
+    win.removeEventListener("pointermove", move, true);
     win.removeEventListener("pointerup", up, true);
     win.removeEventListener("pointercancel", up, true);
     win.removeEventListener("dragstart", dragStart);

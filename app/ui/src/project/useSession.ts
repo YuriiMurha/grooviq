@@ -1,3 +1,5 @@
+import { historyHead } from "../api/arrangement";
+import { echoesView, UndoLine } from "../hint/undoLine";
 import { sampleReplaced } from "../rack/sampleRevision";
 import { runHistoryLane, type HistoryLaneAdapter, type HistoryResult } from "./globalHistory";
 import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/patterns";
@@ -8,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveSessionEdit, type SessionEdit } from "./sessionEdit";
 import { errorText, projectEdit, projectView, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "./context";
-import { isProjectReplacing, isProjectReplacementPending, projectGeneration } from "./replacement";
+import { isProjectReplacing, isProjectReplacementPending, onProjectReplaceFailed, onProjectReplacing, projectGeneration } from "./replacement";
 import { trackInitialLoad, type InitialLoadState } from "./initialLoading";
 
 /** An edit whose project was replaced before its turn came: dropped without a toast. */
@@ -25,13 +27,19 @@ export function useSession(onError: (message: string) => void) {
   const [state, setState] = useState<Session>(() => ({ view: null, cleanSince: Date.now() }));
   const [initialLoad, setInitialLoad] = useState<InitialLoadState>("pending");
   const latest = useRef(state);
+  const [undoLine] = useState(() => new UndoLine(view => historyHead(true, view)));
+  useEffect(() => {
+    const start = onProjectReplacing(() => undoLine.publish(null));
+    const failed = onProjectReplaceFailed(() => undoLine.publish(latest.current.view));
+    return () => { start(); failed(); };
+  }, [undoLine]);
   const queue = useRef(new ProjectCommandQueue());
   const revisions = useRef(new PatternRevisionChain());
   useEffect(() => registerSettlement(() => queue.current.flush()), []);
   /** Commands that change the project, sent or queued, whose view is not in yet. */
   const unanswered = useRef(0);
 
-  const adopt = useCallback((view: ProjectView) => {
+  const adopt = useCallback((view: ProjectView, readback = false) => {
     const prev = latest.current;
     // A late reply about a project that was replaced since: the open one is drawn, not it.
     if (prev.view && (view.generation < prev.view.generation ||
@@ -40,19 +48,27 @@ export function useSession(onError: (message: string) => void) {
       !view.dirty && (prev.view === null || prev.view.dirty || prev.view.path !== view.path);
     latest.current = { view, cleanSince: becameClean ? Date.now() : prev.cleanSince };
     setState(latest.current);
-  }, []);
+    if (!readback || !echoesView(prev.view, view)) undoLine.publish(view);
+  }, [undoLine]);
 
   /** Runs `fn` after everything before it has finished. */
   const enqueue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     return queue.current.enqueue(fn, false);
   }, []);
 
-  const enqueueMutation = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => queue.current.enqueue(fn, true), []);
+  const enqueueMutation = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const finish = undoLine.begin();
+    const result = queue.current.enqueue(fn, true);
+    void result.then(() => finish(), () => finish(latest.current.view));
+    return result;
+  }, [undoLine]);
   const run = useCallback(
     async (command: () => Promise<ProjectView>) => {
       unanswered.current += 1;
       try {
-        await enqueueMutation(async () => adopt(await command()));
+        // The rack rereads projectView on notes-changed, even for an edit
+        // whose direct reply already published this revision.
+        await enqueueMutation(async () => adopt(await command(), command === projectView));
         return true;
       } catch (e) {
         if (e !== STALE) onError(errorText(e));
@@ -133,7 +149,7 @@ export function useSession(onError: (message: string) => void) {
       !next.patterns.some((pattern) => pattern.id === next.selected)) return false;
     if (shown && (shown.generation !== at.generation || shown.patternRevision > next.revision ||
       (shown.pattern.id === next.selected && shown.notesRevision > next.view.notesRevision))) return false;
-    adopt(next.view);
+    adopt(next.view, true);
     return true;
   }, [adopt]);
 
@@ -162,6 +178,7 @@ export function useSession(onError: (message: string) => void) {
   }, [enqueueMutation, adopt]);
 
   const acceptedView = useCallback(() => latest.current.view, []);
-  const context: ProjectContextValue = { view: state.view, acceptedView, apply, run, setView: adopt, stamp, runFor, trim, publishPatterns };
-  return { view: state.view, initialLoad, cleanSince: state.cleanSince, latest, adopt, enqueue, enqueueMutation, resolvePatternStamp: (origin: PatternStamp) => revisions.current.resolve(origin), acceptPatternStamp: (origin: PatternStamp, revision: number) => revisions.current.accepted(origin, revision), apply, unsettled, publishPatterns, history, context };
+  const acceptNotes = useCallback((view: ProjectView) => adopt(view, true), [adopt]);
+  const context: ProjectContextValue = { view: state.view, acceptedView, apply, run, setView: acceptNotes, stamp, runFor, trim, publishPatterns };
+  return { undoLine, view: state.view, initialLoad, cleanSince: state.cleanSince, latest, adopt, enqueue, enqueueMutation, resolvePatternStamp: (origin: PatternStamp) => revisions.current.resolve(origin), acceptPatternStamp: (origin: PatternStamp, revision: number) => revisions.current.accepted(origin, revision), apply, unsettled, publishPatterns, history, context };
 }

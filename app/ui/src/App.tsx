@@ -37,6 +37,7 @@ import {
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
+import { recordingEnd } from "./hint/recordingEnd";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -219,16 +220,23 @@ export function App() {
   }, [projectName, dirty]);
 
   const recording = view?.recording ?? false;
-  const recordingRef = useRef(recording);
-  useEffect(() => {
-    recordingRef.current = recording;
-    keyboardRef.current = keyboard;
-  }, [recording, keyboard]);
+  useEffect(() => { keyboardRef.current = keyboard; }, [keyboard]);
   const runCommand = session.context.run;
+  const { latest: accepted, undoLine } = session;
+  const { runFor, stamp } = session.context;
   const toggleRecord = useCallback(() => {
-    const on = !recordingRef.current;
-    void runCommand(() => recordSet(on));
-  }, [runCommand]);
+    // Resolve the toggle at the front of the queue, including a press during disarm.
+    void runFor(stamp(), async () => {
+      const view = await recordSet(!accepted.current.view?.recording);
+      if (view.recording) return view;
+      try {
+        return await recordingEnd();
+      } catch (error) {
+        toast(errorText(error), true);
+        return undoLine.withoutHead(view);
+      }
+    });
+  }, [accepted, runFor, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {
@@ -536,7 +544,8 @@ export function App() {
           )}
           {view && <Workspace panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <HintBar />
+        <HintBar history={{ line: session.undoLine, undo: token => stepHistory(false, token),
+          patterns: patterns.state.canonical, view }} />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
         {flows.dialogs}
       </div>

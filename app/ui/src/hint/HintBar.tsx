@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { compactHint } from "./compactHint";
+import { UndoButton, type UndoProps } from "./UndoButton";
 
 /** What the bar says when nothing under the pointer or focus has a hint. */
-export const HINT_IDLE = "Point at anything to see what it does.";
+const idleSubject = "Point at anything";
+export const HINT_IDLE = idleSubject + " to see what it does.";
 
 const HINTED = "[data-hint]";
 
@@ -16,8 +20,10 @@ function closestHinted(target: EventTarget | null): Element | null {
 /** The line at the bottom: the `data-hint` of the closest element under the pointer, else of
  * the focused one. Elements may rewrite their hint while the pointer is over them, so it is
  * read again on every pointer move and whenever any `data-hint` changes. */
-export function HintBar() {
+export function HintBar({ history }: { history?: UndoProps }) {
   const [text, setText] = useState(HINT_IDLE);
+  const [name, setName] = useState("");
+  const [dialog, setDialog] = useState<Element | null>(null);
 
   useEffect(() => {
     let hovered: Element | null = null;
@@ -27,7 +33,10 @@ export function HintBar() {
       // A removed element has no hint any more.
       if (hovered && !hovered.isConnected) hovered = null;
       if (focused && !focused.isConnected) focused = null;
-      setText(hintOf(hovered) ?? hintOf(focused) ?? HINT_IDLE);
+      const target = hintOf(hovered) ? hovered : focused;
+      setText(hintOf(target) ?? HINT_IDLE);
+      setName(target?.matches("[data-param]") ? target.getAttribute("aria-label") ?? "" : "");
+      setDialog(target?.closest("dialog[open]") ?? null);
     };
     const track = (e: Event) => {
       hovered = closestHinted(e.target);
@@ -42,6 +51,8 @@ export function HintBar() {
     };
     const focusIn = (e: FocusEvent) => {
       focused = closestHinted(e.target);
+      // Focus inside a modal takes priority over a pointer left behind it.
+      if (focused?.closest("dialog[open]") || focused?.matches(":focus-visible")) hovered = null;
       show();
     };
     const focusOut = () => {
@@ -74,9 +85,18 @@ export function HintBar() {
     };
   }, []);
 
+  const compact = history && compactHint(text, name);
   return (
-    <footer className="hintbar" aria-label="Hint">
-      {text}
+    <footer className="hintbar">
+      <div className="hint-copy" role="group" aria-label="Hint" title={text}>
+        <span className="hint-full">{text === HINT_IDLE
+          ? <><strong>{idleSubject}</strong>{HINT_IDLE.slice(idleSubject.length)}</>
+          : <>{name && !text.startsWith(name) && <strong>{name}. </strong>}{text}</>}</span>
+        {compact?.short && <span className="hint-short" aria-hidden>{compact.short}</span>}
+        {compact && <span className="hint-narrow" aria-hidden>{compact.narrow}</span>}
+      </div>
+      {dialog && text !== HINT_IDLE && createPortal(<div className="dialog-hint">{text}</div>, dialog)}
+      {history && <UndoButton {...history} />}
     </footer>
   );
 }

@@ -1,4 +1,4 @@
-import { registerSettlement } from "../project/pending";
+import { registerSettlement, trackPendingInput } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
 import type { NewNote, NotesAck, NotesEdit, WireNote } from "../api/notes";
 import { errorText, type ProjectView } from "../api/project";
@@ -228,6 +228,7 @@ export class CommitQueue {
 
   /** Keeps [`rollEditsUnsettled`] up to date. */
   private track() {
+    trackPendingInput(this, this.unsettled());
     if (this.unsettled() || this.failures > this.acknowledgedFailures) unsettledQueues.add(this);
     else unsettledQueues.delete(this);
   }
