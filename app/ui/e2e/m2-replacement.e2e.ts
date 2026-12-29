@@ -111,10 +111,10 @@ test.describe("an edit made before Open", () => {
     expect(await mock.calls("project_open")).toHaveLength(0);
     await app.evaluate(() => (window as unknown as { releaseAck: () => void }).releaseAck());
     await expect.poll(() => mock.view().then((v) => v.path)).toBe(B);
-    await expect(app.getByText("Unsaved changes")).toBeHidden();
+    await expect(app.getByText("Unsaved changes", { exact: true })).toBeHidden();
     await nextFrame(app);
     await nextFrame(app);
-    await expect(app.getByText("Unsaved changes")).toBeHidden();
+    await expect(app.getByText("Unsaved changes", { exact: true })).toBeHidden();
     expect(await sessionNotes(mock)).toEqual([]);
     // B's step edits are B's: the grid's edit goes through.
     await app.keyboard.press("F6");
@@ -346,7 +346,7 @@ test.describe("Save while roll edits are on their way (#191)", () => {
   test("save_in_the_prompt_holds_every_queued_edit_before_the_replacement", async ({ app, mock }) => {
     await openRoll(app);
     await delayFirstAck(app);
-    for (const tick of [480, 960]) {
+    for (const tick of [600, 1080]) {
       const p = await at(app, tick, 65);
       await app.mouse.click(p.x, p.y);
     }
@@ -398,7 +398,7 @@ test.describe("Save while a queued roll edit is refused (#191)", () => {
       }
       await openRoll(app);
       await delayFirstAck(app);
-      for (const tick of [480, 960]) {
+      for (const tick of [600, 1080]) {
         const p = await at(app, tick, 65);
         await app.mouse.click(p.x, p.y);
       }
@@ -448,7 +448,7 @@ test.describe("after a refused flush (pre-merge)", () => {
       await app.keyboard.press("ControlOrMeta+s");
       await expect.poll(() => mock.view().then((v) => v.path)).toBe("/qa/A.grooviq");
       await openRoll(app);
-      let p = await at(app, 480, 65);
+      let p = await at(app, 600, 65);
       await app.mouse.click(p.x, p.y);
       await expect.poll(() => sessionNotes(mock)).toEqual([[1, 480, 240, 65]]);
 
@@ -460,7 +460,7 @@ test.describe("after a refused flush (pre-merge)", () => {
       if (kind === "undo") await app.keyboard.press("ControlOrMeta+z");
       else if (kind === "redo") await app.keyboard.press("ControlOrMeta+Shift+z");
       else {
-        p = await at(app, 960, 65);
+        p = await at(app, 1080, 65);
         await app.mouse.click(p.x, p.y);
       }
       await expect.poll(async () => (await mock.calls(cmd)).length).toBe(sent + 1);
@@ -475,7 +475,7 @@ test.describe("after a refused flush (pre-merge)", () => {
 
       // A good edit, then Save: saved, with both notes.
       await hold(mock, "notes_edit");
-      p = await at(app, 1440, 67);
+      p = await at(app, 1560, 67);
       await app.mouse.click(p.x, p.y);
       await app.keyboard.press("ControlOrMeta+s");
       await nextFrame(app);
@@ -498,7 +498,7 @@ test.describe("after a refused flush (pre-merge)", () => {
     test(`after_a_refused_flush_the_prompt_${answer === "Cancel" ? "cancel" : "dont_save"}_still_works`, async ({ app, mock }) => {
       await openRoll(app);
       await delayFirstAck(app);
-      for (const tick of [480, 960]) {
+      for (const tick of [600, 1080]) {
         const p = await at(app, tick, 65);
         await app.mouse.click(p.x, p.y);
       }
