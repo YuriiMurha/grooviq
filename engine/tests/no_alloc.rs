@@ -1041,27 +1041,30 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
         l: vec![0.2; 48000],
         r: vec![-0.2; 48000],
     });
-    let audio = AudioSchedule::build(
-        vec![AudioAsset {
-            id: 1,
-            source_rate: 48000,
-            source_frames: 48000,
-            decoded: Some(sample),
-        }],
-        vec![AudioClip {
-            id: 1,
-            asset: 1,
-            start_tick: 0,
-            source_start: 0,
-            source_end: 48000,
-            gain: 1.,
-            reverse: true,
-            fade_in: 100,
-            fade_out: 100,
-        }],
-    )
-    .unwrap()
-    .0;
+    let build = |gain| {
+        AudioSchedule::build(
+            vec![AudioAsset {
+                id: 1,
+                source_rate: 48000,
+                source_frames: 48000,
+                decoded: Some(sample.clone()),
+            }],
+            vec![AudioClip {
+                id: 1,
+                asset: 1,
+                start_tick: 0,
+                source_start: 0,
+                source_end: 48000,
+                gain,
+                reverse: true,
+                fade_in: 100,
+                fade_out: 100,
+            }],
+        )
+        .unwrap()
+        .0
+    };
+    let audio = build(1.);
     let mut state = EngineState {
         playback_mode: PlaybackMode::Song,
         ..EngineState::default()
@@ -1079,6 +1082,11 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
     for i in 0..1600 {
         if i == 100 {
             c.send(Command::SetTempo { bpm: 400. }).unwrap();
+        }
+        if matches!(i, 120 | 121) {
+            let mut song = c.state().song.clone();
+            song.audio = build(if i == 120 { 0.5 } else { 1. });
+            c.set_song(song).unwrap();
         }
         if i == 150 {
             c.send(Command::SetSongLoop {

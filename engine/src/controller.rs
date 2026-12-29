@@ -758,13 +758,14 @@ impl Controller {
     /// is `Rejected`.
     pub fn set_song(&mut self, song: crate::SongData) -> Result<(), ControlError> {
         let ids: Vec<_> = self.state.channels.iter().map(|c| c.id).collect();
-        let song = song.checked(&ids)?;
+        let mut song = song.checked(&ids)?;
         song.automation.validate(&self.state.channels)?;
         song.audio.validate_loop(self.state.song_loop)?;
         self.state.mix.covers(&self.state.channels, &song)?;
         if !song.valid_loop(self.state.song_loop) {
             return Err(ControlError::Rejected);
         }
+        song.audio.prepare_exchange(&self.state.song.audio);
         let notes = crate::song::NoteRemap::between(&self.state.song, &song);
         self.push(Msg::SetSong(Box::new(song.clone()), notes))?;
         self.state.song = song;
@@ -794,7 +795,7 @@ impl Controller {
             .collect();
         let ids: Vec<_> = channels.iter().map(|c| c.id).collect();
         let pattern = (*update.pattern).clone().checked()?;
-        let song = (*update.song).clone().checked(&ids)?;
+        let mut song = (*update.song).clone().checked(&ids)?;
         song.automation.validate(&channels)?;
         if !update.bpm.is_finite()
             || !(20.0..=400.0).contains(&update.bpm)
@@ -804,6 +805,7 @@ impl Controller {
         }
         self.state.mix.covers(&channels, &song)?;
         self.check_fade_room(usize::from(update.remove_channel.is_some()))?;
+        song.audio.prepare_exchange(&self.state.song.audio);
         let install = self.prepare_timeline(crate::TimelineUpdate {
             pattern: Box::new(pattern.clone()),
             song: Box::new(song.clone()),
@@ -968,7 +970,7 @@ impl Controller {
                 self.state.song_loop,
             ),
         };
-        let (pattern, song, bpm, mode, region) = candidate;
+        let (pattern, mut song, bpm, mode, region) = candidate;
         song.automation.validate(&channels)?;
         if !song.valid_loop(region) {
             return Err(ControlError::Rejected);
@@ -1080,6 +1082,7 @@ impl Controller {
             removes: remove,
             adds,
             timeline: replace_timeline.then(|| {
+                song.audio.prepare_exchange(&self.state.song.audio);
                 self.prepare_timeline(crate::TimelineUpdate {
                     pattern: Box::new(pattern.clone()),
                     song: Box::new(song.clone()),
@@ -1773,6 +1776,7 @@ impl Controller {
                 refresh(player);
             }
         }
+        processor.prepare_restart_audio(&mut graph, &queued);
         let queued_transition = queued.iter().find_map(Msg::transition_ticket);
         let rebuilt = rebuilt_queue(queued);
         self.finish_mix_transition(queued_transition);

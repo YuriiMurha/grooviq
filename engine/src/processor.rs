@@ -292,13 +292,22 @@ impl AudioProcessor {
         self.graph.preview.as_deref_mut()
     }
 
+    /// Reconfiguration folds queued edits into the replacement graph. Apply
+    /// their audio maps in order before the controller discards those messages.
+    pub(crate) fn prepare_restart_audio(&self, graph: &mut Graph, queued: &[Msg]) {
+        // Silent faulted callbacks advance transport without advancing clip progress.
+        if !self.faulted {
+            graph.keep_audio(&self.graph, queued);
+        }
+    }
+
     /// Restarts with `graph`, built for `sample_rate` in a new generation. Only
     /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped, so the
     /// old graph is freed on its thread. The transport keeps playing from the tick it reached.
     pub(crate) fn restart(
         &mut self,
         sample_rate: f32,
-        graph: Box<Graph>,
+        mut graph: Box<Graph>,
     ) -> Option<crate::mixer::live::TransitionTicket> {
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
@@ -318,11 +327,6 @@ impl AudioProcessor {
             self.transport.keep_position(self.clock, len, len);
         }
         self.generation = graph.generation();
-        let mut graph = graph;
-        // Silent faulted callbacks advance transport without advancing clip progress.
-        if !self.faulted {
-            graph.keep_audio(&self.graph);
-        }
         let transition = self
             .graph
             .transition_ticket()
@@ -1311,7 +1315,7 @@ impl AudioProcessor {
                 self.held_worker_frames = 0;
                 let new_len = graph.pattern_length();
                 if !self.faulted {
-                    graph.keep_audio(&self.graph);
+                    graph.keep_audio(&self.graph, &[]);
                 }
                 self.faulted = false;
                 graph.inherit_preview(&mut self.graph);

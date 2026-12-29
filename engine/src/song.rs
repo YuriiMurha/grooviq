@@ -171,6 +171,16 @@ pub(crate) struct RemapBudget {
     stopped: bool,
 }
 
+impl RemapBudget {
+    pub(crate) fn reserve(&mut self, count: usize) -> bool {
+        if count > PENDING - self.visited {
+            return false;
+        }
+        self.visited += count;
+        true
+    }
+}
+
 /// Notes one block looks at; the rest start at the next block's start.
 const MAX_EVENTS: usize = 256;
 
@@ -257,12 +267,11 @@ impl SongSequencer {
         }
         // A partially applied table would leave some indices in the old song.
         // No new notes start until this drain ends, so force releases only once.
-        if self.count > PENDING - budget.visited {
+        if !budget.reserve(self.count) {
             self.stop();
             budget.stopped = true;
             return;
         }
-        budget.visited += self.count;
         self.reseek();
         for off in &mut self.pending[..self.count] {
             if off.forced {

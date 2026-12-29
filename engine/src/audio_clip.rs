@@ -40,13 +40,87 @@ struct Bank {
 }
 /// The immutable bank plus a playlist-track route per entry, kept outside the bank: a
 /// track-only move replaces the routes and keeps the bank (and so every voice's progress).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct AudioSchedule {
     bank: Arc<Bank>,
     /// Aligned to the bank's entries, or empty: no clip has a track.
     routes: Arc<Vec<Option<u64>>>,
+    exchange: Option<Arc<Exchange>>,
 }
+
+// Transient control-side metadata is not part of the musical schedule.
+impl PartialEq for AudioSchedule {
+    fn eq(&self, other: &Self) -> bool {
+        self.bank == other.bank && self.routes == other.routes
+    }
+}
+
+#[derive(Debug)]
+struct Exchange {
+    // Weak keeps the allocation identity unique without retaining the audio.
+    previous: std::sync::Weak<Bank>,
+    revision: u64,
+    positions: Vec<u32>,
+    // Several banks can arrive before one render. Only resume entries added
+    // since the last render, even when the most recent edit kept them.
+    born: Vec<u64>,
+}
+
 impl AudioSchedule {
+    fn revision(&self) -> u64 {
+        self.exchange.as_ref().map_or(0, |x| x.revision)
+    }
+
+    pub(crate) fn prepare_exchange(&mut self, old: &Self) {
+        if self.shares_bank(old) {
+            self.exchange.clone_from(&old.exchange);
+            return;
+        }
+        if self.is_empty() || old.is_empty() {
+            self.exchange = None;
+            return;
+        }
+        let revision = old.revision() + 1;
+        let mut positions = vec![u32::MAX; old.bank.entries.len()];
+        let mut born = vec![revision; self.bank.entries.len()];
+        let mut prior = old.bank.entries.iter().enumerate().peekable();
+        let key = |entry: &Entry| (entry.clip.start_tick, entry.clip.id);
+        for (j, b) in self.bank.entries.iter().enumerate() {
+            while prior.peek().is_some_and(|(_, a)| key(a) < key(b)) {
+                prior.next();
+            }
+            let Some((i, a)) = prior.next_if(|(_, a)| key(a) == key(b)) else {
+                continue;
+            };
+            let source = |c: AudioClip| {
+                (
+                    c.asset,
+                    c.reverse,
+                    if c.reverse {
+                        c.source_end
+                    } else {
+                        c.source_start
+                    },
+                )
+            };
+            let left = &old.bank.assets[a.asset];
+            let right = &self.bank.assets[b.asset];
+            if source(a.clip) == source(b.clip)
+                && left.source_rate == right.source_rate
+                && matches!((&left.decoded, &right.decoded), (Some(l), Some(r)) if Arc::ptr_eq(l,r))
+            {
+                positions[i] = j as u32;
+                born[j] = old.exchange.as_ref().map_or(0, |x| x.born[i]);
+            }
+        }
+        self.exchange = Some(Arc::new(Exchange {
+            previous: Arc::downgrade(&old.bank),
+            revision,
+            positions,
+            born,
+        }));
+    }
+
     /// Whether clones retain the same immutable runtime bank.
     pub fn shares_bank(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.bank, &other.bank)
@@ -89,6 +163,7 @@ impl AudioSchedule {
         Ok(Self {
             bank: Arc::clone(&self.bank),
             routes: Arc::new(routes),
+            exchange: self.exchange.clone(),
         })
     }
 
@@ -217,6 +292,7 @@ impl AudioSchedule {
         let schedule = Self {
             bank: Arc::new(bank),
             routes: Arc::default(),
+            exchange: None,
         };
         schedule.validate_loop(None)?;
         Ok((schedule, warnings))
@@ -293,6 +369,8 @@ struct Voice {
 #[derive(Clone)]
 pub(crate) struct AudioRuntime {
     voices: [Voice; MAX_AUDIO_VOICES],
+    used: usize,
+    edited_since: Option<u64>,
     next: usize,
     cycle: u64,
     seek: bool,
@@ -302,6 +380,8 @@ impl Default for AudioRuntime {
     fn default() -> Self {
         Self {
             voices: [Voice::default(); MAX_AUDIO_VOICES],
+            used: 0,
+            edited_since: None,
             next: 0,
             cycle: 0,
             seek: true,
@@ -316,9 +396,37 @@ impl AudioRuntime {
     pub(crate) fn active(&self) -> bool {
         self.voices.iter().any(|v| v.active)
     }
-    pub(crate) fn compatible(a: &AudioSchedule, b: &AudioSchedule) -> bool {
-        Arc::ptr_eq(&a.bank, &b.bank)
+    pub(crate) fn exchange(
+        &mut self,
+        old: &AudioSchedule,
+        next: &AudioSchedule,
+        budget: &mut crate::song::RemapBudget,
+    ) {
+        if self.seek || old.shares_bank(next) {
+            return;
+        }
+        // A refused message leaves the graph behind the controller. Never
+        // interpret an entry number using a different bank's table.
+        let Some(map) = next.exchange.as_ref().filter(|map| {
+            map.previous.as_ptr() == Arc::as_ptr(&old.bank) && map.revision == old.revision() + 1
+        }) else {
+            self.reset();
+            return;
+        };
+        if !budget.reserve(self.used) {
+            self.reset();
+            return;
+        }
+        self.edited_since.get_or_insert(old.revision());
+        for v in &mut self.voices[..self.used] {
+            if v.active {
+                let position = map.positions[v.entry];
+                v.active = position != u32::MAX;
+                v.entry = position as usize;
+            }
+        }
     }
+
     pub(crate) fn render(
         &mut self,
         s: &AudioSchedule,
@@ -369,6 +477,17 @@ impl AudioRuntime {
                         v.active = false;
                     }
                 }
+            }
+            if offset == 0 && self.edited_since.is_some() {
+                // Keep the cycle until the normal loop boundary code runs. Use
+                // covered ticks so a rounded onset at frame zero still starts once.
+                let shift = region.map_or(0, |r| self.cycle * (r.end_tick - r.start_tick));
+                let from = clock.covered().saturating_sub(shift);
+                self.next = entries.partition_point(|e| e.clip.start_tick < from);
+                if region.is_none_or(|r| from < r.end_tick) {
+                    self.resume(s, clock.tick_at(f0) - shift as f64, clock.bpm());
+                }
+                self.edited_since = None;
             }
             if let Some(region) = region {
                 while clock.frame_of(
@@ -461,16 +580,20 @@ impl AudioRuntime {
                 v.frames += 1;
             }
         }
+        while self.used > 0 && !self.voices[self.used - 1].active {
+            self.used -= 1;
+        }
     }
     fn resume(&mut self, s: &AudioSchedule, tick: f64, bpm: f32) {
         fn visit(
             runtime: &mut AudioRuntime,
-            bank: &Bank,
+            schedule: &AudioSchedule,
             node: usize,
             range: (usize, usize),
             tick: f64,
             bpm: f32,
         ) {
+            let bank = &schedule.bank;
             let (lo, hi) = range;
             if lo >= bank.entries.len()
                 || bank.ends[node] <= tick
@@ -479,6 +602,15 @@ impl AudioRuntime {
                 return;
             }
             if hi - lo == 1 {
+                if let Some(revision) = runtime.edited_since
+                    && (lo >= runtime.next
+                        || schedule
+                            .exchange
+                            .as_ref()
+                            .is_some_and(|x| x.born[lo] <= revision))
+                {
+                    return;
+                }
                 let e = &bank.entries[lo];
                 let a = &bank.assets[e.asset];
                 let seconds = (tick - e.clip.start_tick as f64) * 60.0 / (f64::from(bpm) * 960.0);
@@ -489,16 +621,17 @@ impl AudioRuntime {
                 }
             } else {
                 let mid = (lo + hi) / 2;
-                visit(runtime, bank, node * 2, (lo, mid), tick, bpm);
-                visit(runtime, bank, node * 2 + 1, (mid, hi), tick, bpm);
+                visit(runtime, schedule, node * 2, (lo, mid), tick, bpm);
+                visit(runtime, schedule, node * 2 + 1, (mid, hi), tick, bpm);
             }
         }
         if !s.is_empty() {
-            visit(self, &s.bank, 1, (0, s.bank.leaves), tick, bpm);
+            visit(self, s, 1, (0, s.bank.leaves), tick, bpm);
         }
     }
     fn start(&mut self, entry: usize, seconds: f64) {
-        if let Some(v) = self.voices.iter_mut().find(|v| !v.active) {
+        if let Some((i, v)) = self.voices.iter_mut().enumerate().find(|(_, v)| !v.active) {
+            self.used = self.used.max(i + 1);
             *v = Voice {
                 entry,
                 seconds,
@@ -570,4 +703,70 @@ fn read(data: &[f32], pos: f64, lo: f64, hi: f64) -> f32 {
     let a = sample(i);
     let b = sample(i + 1);
     a + (b - a) * (pos - i as f64) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::{PENDING, RemapBudget};
+
+    fn bank(count: u32) -> AudioSchedule {
+        let asset = AudioAsset {
+            id: 1,
+            source_rate: 48000,
+            source_frames: 48000,
+            decoded: None,
+        };
+        let clips = (1..=count)
+            .map(|id| AudioClip {
+                id,
+                asset: 1,
+                start_tick: 0,
+                source_start: 0,
+                source_end: 48000,
+                gain: 1.,
+                reverse: false,
+                fade_in: 0,
+                fade_out: 0,
+            })
+            .collect();
+        AudioSchedule::build(vec![asset], clips).unwrap().0
+    }
+
+    #[test]
+    fn a_refused_bank_cannot_supply_indices_for_the_running_bank() {
+        let running = bank(2);
+        let refused = bank(1);
+        let mut next = bank(1);
+        next.prepare_exchange(&refused);
+        let mut runtime = AudioRuntime {
+            seek: false,
+            ..Default::default()
+        };
+        runtime.start(1, 0.1);
+        let mut budget = RemapBudget::default();
+        runtime.exchange(&running, &next, &mut budget);
+        assert!(runtime.seek && !runtime.active());
+        assert!(budget.reserve(PENDING));
+    }
+
+    #[test]
+    fn notes_and_audio_share_one_drain_budget() {
+        let mut previous = bank(1);
+        let mut budget = RemapBudget::default();
+        assert!(budget.reserve(PENDING - 1));
+        let mut runtime = AudioRuntime {
+            seek: false,
+            ..Default::default()
+        };
+        for last in [false, true] {
+            runtime.start(0, 0.1);
+            let mut next = bank(1);
+            next.prepare_exchange(&previous);
+            runtime.exchange(&previous, &next, &mut budget);
+            assert_eq!(runtime.seek, last);
+            assert!(!budget.reserve(1));
+            previous = next;
+        }
+    }
 }
