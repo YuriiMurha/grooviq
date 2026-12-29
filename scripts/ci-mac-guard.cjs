@@ -217,6 +217,13 @@ const BROWSER_JOBS = [
   "e2e-browser (webkit, 1, 3)", "e2e-browser (webkit, 2, 3)", "e2e-browser (webkit, 3, 3)",
 ];
 const BATCH_JOBS = [MAC_JOB, WINDOWS.name, "changes", "ui", "dsp-wasm32", "e2e", ...BROWSER_JOBS];
+const RECEIPT_STEP = "Require both complete successful browser projects";
+
+// CI history is newest first. Even a push of another tree replaces the batch.
+function nextBatchStart(runs, run) {
+  if (run.head_branch !== BATCH || run.conclusion !== "cancelled") return null;
+  return runs.findLast(r => r.head_branch === BATCH && r.created_at > run.created_at)?.created_at ?? null;
+}
 
 function unassigned(job) {
   return job?.status === "completed" && job.conclusion === "cancelled" &&
@@ -224,7 +231,7 @@ function unassigned(job) {
     Array.isArray(job.steps) && job.steps.length === 0;
 }
 
-function unassignedBatch(jobs, run, attempt) {
+function unassignedBatch(jobs, run, attempt, replacement) {
   const named = new Map(jobs.map(j => [j.name, j]));
   if (jobs.length !== BATCH_JOBS.length || !BATCH_JOBS.every(name => named.has(name)) ||
       new Set(jobs.map(j => j.id)).size !== jobs.length || !unassigned(named.get(MAC_JOB)) ||
@@ -236,27 +243,31 @@ function unassignedBatch(jobs, run, attempt) {
         !j.steps.every(s => s.status === "completed")) return false;
     if (!j.steps.length) return unassigned(j);
     if (!isId(j.runner_id)) return false;
+    // Timeouts also appear as cancellations. Only the last attempt can
+    // have been interrupted by the next push.
+    if (j.conclusion === "cancelled" && (!replacement || timestamp(j.completed_at) < timestamp(replacement))) return false;
     // The aggregate deliberately fails when a shard was cancelled. A failed
     // browser test, checkout or unrelated step must still veto reuse.
     const failures = j.steps.filter(s => !["success", "skipped", "cancelled"].includes(s.conclusion));
     if (j.name === "e2e" && j.conclusion === "failure") {
-      return failures.length === 1 && failures[0].name === "Require both complete successful browser projects" &&
+      return failures.length === 1 && failures[0].name === RECEIPT_STEP &&
         failures[0].conclusion === "failure" && BROWSER_JOBS.some(name => named.get(name).conclusion === "cancelled");
     }
     return !failures.length && ["success", "cancelled"].includes(j.conclusion);
   });
 }
 
-function assess(page, run, policy) {
+function assess(page, run, policy, runs) {
   const kind = source(run);
   const name = kind === "full" ? `${MAC_JOB} (full verification)` : policy.name;
   const job = matchingJob(page, name);
   const record = failedRecord(run, job);
-  if (policy === MAC && kind === "batch" && run.status === "completed" && run.conclusion === "cancelled" &&
-      unassignedBatch(page.jobs, run, run.run_attempt) &&
+  const replacement = nextBatchStart(runs, run);
+  if (policy === MAC && replacement && run.status === "completed" &&
+      unassignedBatch(page.jobs, run, run.run_attempt, replacement) &&
       (run.run_attempt === 1 || (page.prior?.length === run.run_attempt - 1 &&
         page.prior.every((jobs, i) => unassignedBatch(jobs, run, i + 1))))) {
-    return { ...record, result: "unassigned", created: run.created_at };
+    return { ...record, result: "unassigned", replacement };
   }
   if (!success(run) || !isId(job?.id) || job.head_sha !== run.head_sha ||
       job.run_id !== run.id || job.run_attempt !== run.run_attempt || !success(job) ||
@@ -275,8 +286,9 @@ async function attemptJobs(get, run) {
     // One bounded read even for retries. Never infer absence of work from a partial page.
     const page = await get(`actions/runs/${run.id}/jobs?filter=all&per_page=100`);
     if (!Array.isArray(page.jobs) || page.total_count !== page.jobs.length || page.total_count > 100 ||
-        new Set(page.jobs.map(j => j.id)).size !== page.total_count ||
-        page.total_count !== BATCH_JOBS.length * run.run_attempt) return { total_count: 0, jobs: [] };
+        new Set(page.jobs.map(j => j.id)).size !== page.jobs.length ||
+        run.run_attempt > page.jobs.length ||
+        page.jobs.some(j => !isId(j.run_attempt) || j.run_attempt > run.run_attempt)) return { total_count: 0, jobs: [] };
     const prior = Array.from({ length: run.run_attempt }, (_, i) => page.jobs.filter(j => j.run_attempt === i + 1));
     const jobs = prior.pop();
     return { total_count: jobs.length, jobs, prior };
@@ -367,9 +379,9 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
     await stage("job evidence", async () => {
       const pages = await Promise.all(group.map(run => attemptJobs(get, run)));
       for (const [index, run] of group.entries()) {
-        records.push(assess(pages[index], run, MAC));
+        records.push(assess(pages[index], run, MAC, runs));
         if (source(run) !== "full") {
-          const { job, jobConclusion, result } = assess(pages[index], run, WINDOWS);
+          const { job, jobConclusion, result } = assess(pages[index], run, WINDOWS, runs);
           windows[run.id] = { job, jobConclusion, result };
         }
       }
@@ -499,13 +511,16 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
       return matching.sort((a, b) => a.id - b.id);
     }
     const before = applicable(initial);
-    const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy)));
+    const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy, initial)));
     requireProof(verified.every((r, i) => r.result === "full" || (r.result === "unassigned" && predecessor(before[i]))) &&
       equal(records.sort((a, b) => a.id - b.id), verified));
-    const [after, latest, direct] = await Promise.all([
-      sources(get, clock()).then(applicable), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
+    const [final, latest, direct] = await Promise.all([
+      sources(get, clock()), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
     ]);
-    requireProof(equal(before.map(stamp), after.map(stamp)) && equal(stamp(guard), stamp(latest)) &&
+    const after = applicable(final);
+    requireProof(equal(before.map(stamp), after.map(stamp)) &&
+      before.every((r, i) => nextBatchStart(initial, r) === nextBatchStart(final, after[i])) &&
+      equal(stamp(guard), stamp(latest)) &&
       equal(producer(direct, workflow), audit.producer) && equal(stamp(guard), stamp(direct)) &&
       clock() - audit.auditedAt < TTL);
     return true;
@@ -531,7 +546,7 @@ async function main(env) {
   }
 }
 
-module.exports = { githubReads, reconcile, authorize, readAudit, failureReason, AuditFailure };
+module.exports = { githubReads, reconcile, authorize, readAudit, failureReason, AuditFailure, BATCH_JOBS, RECEIPT_STEP };
 if (require.main === module) main(process.env).catch(error => {
   process.stderr.write(`Unable to reconcile macOS receipts (${failureReason(error)}). Reuse withheld.\n`);
   process.exitCode = 1;

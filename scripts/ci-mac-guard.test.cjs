@@ -985,6 +985,7 @@ test("only the winning batch supplies Mac proof after both kinds of browser canc
     f.api.get = path => { reads++; return get(path); };
     const audit = await f.produce();
     assert.deepEqual(audit.records.map(r => r.result), [windows ? "fail" : "full", "unassigned", "unassigned"]);
+    for (const { run } of f.old) assert.equal(audit.windows[run.id].result, "fail");
     assert.ok(reads <= 120);
     f.install(audit);
     reads = 0;
@@ -1002,6 +1003,8 @@ test("the producer refuses failed, missing or assigned work on a cancelled batch
   for (const [object, change] of [
     [run, { conclusion: "failure" }], [run, { head_branch: "main" }],
     [mac, { runner_id: 3 }], [mac, { runner_name: "assigned" }],
+    [mac, { runner_id: 3, runner_name: "GitHub Actions", steps: win.steps }],
+    [mac, { labels: ["macos-latest", "other"] }],
     [mac, { steps: [{ name: "Set up job", status: "completed", conclusion: "cancelled" }] }],
     [mac, { labels: ["ubuntu-latest"] }], [mac, { conclusion: "failure" }], [mac, { run_id: f.run.id }],
     [mac, { head_sha: f.run.head_sha }], [mac, { run_attempt: 2 }], [mac, { status: "queued" }],
@@ -1011,8 +1014,9 @@ test("the producer refuses failed, missing or assigned work on a cancelled batch
     [win, { conclusion: "failure" }], [ui, { conclusion: "timed_out" }], [shard, { conclusion: "failure" }],
     [shard, { name: jobs[7].name }], [shard, { run_id: f.run.id }], [shard, { steps: aggregate.steps }],
     [shard, { id: 0 }], [shard, { id: mac.id }], [shard, { completed_at: at("12:01:00") }],
-    [shard, { completed_at: at("11:53:00") }], [shard, { runner_id: 0 }],
+    [ui, { completed_at: at("11:53:00") }], [shard, { runner_id: 0 }],
     [shard, { steps: [{ status: "in_progress", conclusion: "cancelled" }] }],
+    [shard, { steps: [{ status: "completed", conclusion: "timed_out" }] }],
     [shard, { status: "queued" }], [shard, { head_sha: f.run.head_sha }], [shard, { run_attempt: 2 }],
     [shard, { steps: [] }], [shard, { steps: null }],
     [aggregate, { steps: [{ name: "checkout", status: "completed", conclusion: "failure" }] }],
@@ -1031,9 +1035,60 @@ test("the producer refuses failed, missing or assigned work on a cancelled batch
   assert.equal(await result(), "fail", "no cancelled shard explains the failed aggregate");
 });
 
+function otherBatch(f, created) {
+  const sha = "a".repeat(40);
+  return { ...f.run, id: 82, head_sha: sha, head_commit: { id: sha, tree_id: "b".repeat(40) },
+    created_at: at(created), updated_at: at(created), status: "queued", conclusion: null };
+}
+
+test("assigned cancellations cannot predate the next push, even for the only cancelled shard", async () => {
+  const f = replacements();
+  const { run, jobs } = f.old[0];
+  const result = async () => (await f.produce()).records.find(r => r.id === run.id).result;
+  for (const j of jobs.slice(7)) {
+    j.conclusion = "success";
+    j.steps[0].conclusion = "success";
+  }
+  for (const peer of [jobs[4], jobs[6]]) {
+    peer.completed_at = at("11:59:59");
+    assert.equal(await result(), "fail", peer.name);
+    peer.completed_at = f.run.created_at;
+    assert.equal(await result(), "unassigned");
+  }
+  for (const j of [jobs[4], jobs[6]]) Object.assign(j, { runner_id: 0, runner_name: "", steps: [] });
+  run.created_at = f.run.created_at;
+  assert.equal(await result(), "fail", "no later batch");
+});
+
+test("the next batch can have another tree and must still be visible on the final read", async () => {
+  const f = replacements();
+  const { jobs } = f.old[0];
+  jobs[4].completed_at = at("11:59:59");
+  const history = f.routes[ci];
+  history.workflow_runs.splice(1, 0, otherBatch(f, "11:59:58"));
+  history.total_count++;
+  f.install(await f.produce());
+  assert.equal(await f.approve(), true);
+  const get = f.api.get;
+  let reads = 0;
+  f.api.get = async path => {
+    const response = await get(path);
+    if (path.startsWith(ci + "?") && ++reads === 2) {
+      response.workflow_runs.splice(2, 1);
+      response.total_count--;
+    }
+    return response;
+  };
+  assert.equal(await f.approve(), false);
+});
+
 test("only an earlier completed cancellation of a different batch commit can be ignored", async () => {
   for (const change of [
-    f => { f.old[0].run.created_at = f.run.created_at; },
+    f => {
+      f.old[0].run.created_at = f.run.created_at;
+      f.routes[ci].workflow_runs.pop();
+      f.routes[ci].workflow_runs.unshift(otherBatch(f, "12:00:01"));
+    },
     f => { f.old[0].run.updated_at = f.run.updated_at; },
     f => {
       Object.assign(f.old[0].run, { head_sha: f.run.head_sha, head_commit: f.run.head_commit });
@@ -1080,6 +1135,9 @@ test("a replacement retry must prove every earlier Mac loss and all peer outcome
   const { run, jobs } = f.old[0];
   run.run_attempt = 2;
   const retry = jobs.map(j => ({ ...j, id: j.id + 1000, run_attempt: 2 }));
+  for (const j of jobs) {
+    if (j.conclusion === "cancelled") Object.assign(j, { runner_id: 0, runner_name: "", steps: [] });
+  }
   const page = { total_count: 22, jobs: [...retry, ...jobs] };
   const path = `actions/runs/${run.id}/jobs?filter=all&per_page=100`;
   f.routes[path] = page;
@@ -1088,11 +1146,12 @@ test("a replacement retry must prove every earlier Mac loss and all peer outcome
   f.api.get = key => { reads.push(key); return get(key); };
   const audit = await f.produce();
   for (const [row, patch] of [
+    [jobs[4], { runner_id: 5, runner_name: "GitHub Actions", steps: retry[4].steps }],
     [jobs[0], { runner_id: 1 }], [jobs[0], { steps: [{}] }], [jobs[5], { conclusion: "timed_out" }],
     [jobs[2], { conclusion: "failure" }], [jobs[6], { run_attempt: 2 }], [retry[0], { runner_id: 3 }],
     [retry[0], { id: jobs[0].id }],
     [page, { total_count: 23 }], [page, { total_count: 11, jobs: retry }],
-    [page, { jobs: [...page.jobs, { ...jobs[0], run_attempt: 3, runner_id: 9 }] }],
+    [page, { total_count: 23, jobs: [...page.jobs, { ...jobs[0], id: 99, run_attempt: 3, runner_id: 9 }] }],
   ]) {
     const saved = { ...row };
     Object.assign(row, patch);
