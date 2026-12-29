@@ -462,7 +462,11 @@ test("source history limit identifies the filtered row cap and the full history 
     f.publish(await f.produce());
     f.routes[key] = key === ci ? list([f.mainRun, f.run, ...olderRuns(f.run, count - 2)])
       : list(olderRuns(f.canary, count));
+    f.context.histories = new Map();
     await assert.rejects(f.produce(), { message: "unproven audit: source history limit" });
+    assert.deepEqual([...f.context.histories.values()], [
+      key === ci ? "CI pushes 1000/1000 (limit exhausted)" : "full Mac 2400/2400 (limit exhausted)",
+    ]);
     assert.equal(await f.approve(), false);
   }
 });
@@ -685,6 +689,27 @@ function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
     ...run, id: 100 + i, created_at: created, updated_at: created,
   }));
 }
+
+test("warn at 80% of the 31-day window without extra reads or changes to the audit", async () => {
+  const f = fixture();
+  const baseline = await f.produce();
+  const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+  const unrelated = { ...f.canary, event: "workflow_dispatch", head_branch: "topic" };
+  const get = f.api.get;
+  for (const extra of [0, 1]) {
+    let reads = 0;
+    f.api.get = path => { reads++; return get(path); };
+    f.context.histories = new Map();
+    const pushes = olderRuns(other, 798 + extra);
+    const fullRuns = olderRuns(unrelated, 1919 + extra).map(r => ({ ...r, id: r.id + 3000 }));
+    f.routes[ci] = list([f.run, ...pushes, { ...pushes[0], id: 7000,
+      created_at: "2026-10-01T00:00:00Z" }]);
+    f.routes[full] = list(fullRuns);
+    assert.deepEqual(await f.produce(), baseline);
+    assert.equal(reads, 2 + 8 + extra + 20 + 1);
+    assert.deepEqual([...f.context.histories.values()].sort(), extra ? ["CI pushes 800/1000", "full Mac 1920/2400"] : []);
+  }
+});
 
 test("the archive redirect shares the 120-request limit even with concurrent reads", async t => {
   let requests = 0, downloads = 0;

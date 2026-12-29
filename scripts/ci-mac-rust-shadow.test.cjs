@@ -687,8 +687,14 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
       if (network === "separate-budgets" && signal === receiptSignal) throw Error("receipt deadline elapsed");
       if (network === "no-guard") return new Response(null, { status: 404 });
       if (!guard) {
-        const { fixture } = require(${JSON.stringify(join(__dirname, "ci-mac-guard-fixture.cjs"))});
+        const { fixture, guards, list } = require(${JSON.stringify(join(__dirname, "ci-mac-guard-fixture.cjs"))});
         guard = fixture({ windows: ${windows} });
+        if (network.startsWith("guard-rows-")) {
+          const count = Number(network.slice("guard-rows-".length));
+          guard.routes[guards] = list([guard.guard, ...Array.from({ length: count - 1 }, (_, i) => ({
+            ...guard.guard, id: i + 100, created_at: "2026-11-12T00:00:00Z", updated_at: "2026-11-12T00:00:00Z",
+          }))]);
+        }
         zip = guard.produce().then(audit => guard.publish(audit));
       }
       await zip;
@@ -730,6 +736,7 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   assert.ok(Number.isInteger(receiptMs) && receiptMs >= 0);
   return {
     status: result.status, decision: report, receiptReads, guardReads,
+    warnings: result.stdout.split("\n").filter(line => line.startsWith("::warning::")),
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -745,6 +752,17 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
   assert.match(result.summary, /\/actions\/runs\/12\/job\/32\)/);
+});
+
+test("the observer warns once for both snapshots and reports exhausted guard history", t => {
+  for (const count of [1919, 1920, 2400, 2401]) {
+    const result = runObserver(t, { network: `guard-rows-${count}` });
+    assert.equal(result.output, count > 2400 ? "" : "reuse=1\n");
+    const warning = `31-day receipt history at or above 80%: guard ${Math.min(count, 2400)}/2400` +
+      (count > 2400 ? " (limit exhausted)" : "");
+    assert.deepEqual(result.warnings, count < 1920 ? [] : ["::warning::" + warning]);
+    assert.equal(result.summary.includes(warning), count >= 1920);
+  }
 });
 
 test("CLI gives authorization its own deadline after receiving the batch receipt", t => {
