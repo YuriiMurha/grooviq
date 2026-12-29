@@ -295,7 +295,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const patternBank = new Map<number, PatternEntry>();
   let patternsRevision = 0;
   let historyOrder = 0;
-  let arrangementRevision = 0, playlistChangedAt = 0;
+  let arrangementRevision = 0, playlistChangedAt = 0, historySteppedAt = 0;
   type TrimChange = { channel: number; order: number; stamp: string | null;
     before: [number | undefined, number | undefined]; after: [number | undefined, number | undefined] };
   let trimUndo: TrimChange[] = [];
@@ -695,7 +695,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     (undo ? h.redo : h.undo).push(change);
     if (pattern === s.project.pattern.id) { notesChanged(); entry.revision = s.notesRevision; }
     else entry.revision++;
-    changedWithoutPlaylistPages(); return true;
+    changedWithoutPlaylistPages(); historySteppedAt = arrangementRevision; return true;
   };
   const clearHistory = () => {
     s.history.undo = [];
@@ -791,6 +791,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     else { trimRedo = trimRedo.filter((item) => item !== entry); trimUndo.push(entry); }
     trimUndo.sort((a,b) => a.order-b.order); trimRedo.sort((a,b) => b.order-a.order);
     changed();
+    historySteppedAt = arrangementRevision;
   };
   const trimMutation = async (channel: number, stamp: string, token?: string): Promise<TrimReply> => {
     let reply: TrimReply;
@@ -1088,7 +1089,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.previewPresses.clear();
     midiDiscardKeys();
     s.generation += 1;
-    trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; playlistChangedAt = 0; workspaceRefusal = null;
+    trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; playlistChangedAt = 0; historySteppedAt = 0; workspaceRefusal = null;
     editUndo = []; editRedo = []; s.liveTempo = null; s.liveParams.clear();
     s.project = normalise(clone(p));
     for (const intent of pendingMedia.values()) intent.cancelled = true;
@@ -1810,6 +1811,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         (undo ? editRedo : editUndo).push(entry);
         if (["mix", "instrument", "tempo", "preset", "choke", "key"].includes(entry.value?.(undo).kind ?? "")) changedWithoutPlaylistPages();
         else changed();
+        historySteppedAt = arrangementRevision;
         effect = entry.effect ?? { kind: "project" };
       } else if (choice?.kind === "workspace") {
         const clip = choice.item;
@@ -2442,14 +2444,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     try {
       workspaceStamp(args);
       const recheck = () => workspaceStamp(target.kind === "import" &&
-        playlistChangedAt <= args.revision && args.revision <= arrangementRevision
+        Math.max(playlistChangedAt, historySteppedAt) <= args.revision && args.revision <= arrangementRevision
         ? { generation: args.generation, revision: arrangementRevision } : args);
-      const before = s.project.arrangement ?? emptyArrangement();
+      const original = s.project.arrangement ?? emptyArrangement();
       if (target.kind === "import") {
-        if (!before.tracks.some(track => track.id === target.track) || target.startTick >= 38_400_000) {
+        if (!original.tracks.some(track => track.id === target.track) || target.startTick >= 38_400_000) {
           throw "Invalid import destination";
         }
-      } else if (!before.audioAssets.some(asset => asset.id === target.asset)) {
+      } else if (!original.audioAssets.some(asset => asset.id === target.asset)) {
         throw "Audio asset removed";
       }
       if (nextMediaRequest >= Number.MAX_SAFE_INTEGER) throw "Request identities exhausted";
@@ -2481,6 +2483,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (publishing) await publishing.promise;
       recheck();
       if (intent.cancelled || pendingMedia.get(key) !== intent) throw "Media request cancelled or superseded";
+      const before = s.project.arrangement ?? emptyArrangement();
       const arrangement = cloneArrangement(before);
       const candidate: Project = { ...s.project, arrangement };
       const name = path.split(/[/\\]/).at(-1) || "sample";

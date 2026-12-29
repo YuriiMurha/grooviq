@@ -184,6 +184,27 @@ for (const stage of ["file read", "publication"] as const) {
   });
 }
 
+test("Undo during a held drop still leaves the rack volume change available for Redo", async ({ app, mock }) => {
+  const { point } = await openPlaylist(app, mock);
+  const initial = (await mock.view()).channels[0].volume;
+  await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+  await expect.poll(async () => (await mock.view()).channels[0].volume).toBeLessThan(initial);
+  const lowered = (await mock.view()).channels[0].volume;
+  await mock.holdAudio(audio, "publication");
+  try {
+    await mock.dropAudio(audio, point, bytes);
+    await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+    const { generation, revision } = await arrangement(app);
+    expect(await ipc(app, "arrangement_history", { generation, revision, undo: true })).toMatchObject({ status: "applied" });
+    expect((await mock.view()).channels[0].volume).toBe(initial);
+  } finally { await mock.releaseAudio(audio); }
+  await expect.poll(async () => (await arrangement(app)).pendingRequests).toEqual([]);
+  const { generation, revision, clips } = await arrangement(app);
+  expect(clips).toEqual([]);
+  expect(await ipc(app, "arrangement_history", { generation, revision, undo: false })).toMatchObject({ status: "applied" });
+  expect((await mock.view()).channels[0].volume).toBe(lowered);
+});
+
 test("undo removes the clip and its asset in one step", async ({ app, mock }) => {
   const { playlist, point } = await openPlaylist(app, mock);
   const { generation, revision } = await arrangement(app);
@@ -359,6 +380,24 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
 
 test.describe("a missing audio asset", () => {
   test.use({ seed: { project: { ...scene, nextId: 6, arrangement: storedArrangement }, files: soundsFor(["Kick"]) } });
+
+  test("relink still requires the exact revision after a volume change", async ({ app, mock }) => {
+    const { playlist } = await openPlaylist(app, mock);
+    const before = await arrangement(app);
+    await clipPicker(playlist).click();
+    await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    await mock.registerAudio(audio, bytes);
+    await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
+    await mock.holdAudio(audio, "publication");
+    try {
+      await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+      await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
+      await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+      await expect.poll(async () => (await arrangement(app)).revision).toBe(before.revision + 1);
+    } finally { await mock.releaseAudio(audio); }
+    await expect(playlist.getByRole("alert")).toContainText("Stale arrangement revision");
+    expect(await arrangement(app)).toMatchObject({ audioAssets: before.audioAssets, pendingRequests: [] });
+  });
 
   test("relinks the selected asset and fetches its waveform", async ({ app, mock }) => {
     const { playlist } = await openPlaylist(app, mock);

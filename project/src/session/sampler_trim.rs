@@ -241,6 +241,7 @@ impl Session {
                 SessionError::InvalidValue("Undo reset is no longer available".into())
             })?;
         self.step_trim_history(channel, order, true, now)?;
+        self.history_stepped_at = self.arrangement_revision;
         Ok(TrimAck {
             state: self.sampler_trim_view(channel)?,
             changed: true,

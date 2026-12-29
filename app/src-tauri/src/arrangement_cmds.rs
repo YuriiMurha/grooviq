@@ -432,6 +432,101 @@ mod tests {
     }
 
     #[test]
+    fn native_import_refuses_history_movement_and_preserves_the_next_inverse() {
+        for undo in [true, false] {
+            let (session, assets, track) = media_rig();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("drop.wav");
+            std::fs::write(&path, wav()).unwrap();
+            let step = |undo| {
+                let mut s = lock(&session);
+                let v = s.arrangement_version();
+                s.step_project_history(v.generation, v.revision, undo, Instant::now())
+                    .unwrap();
+            };
+            move_master(&mut lock(&session));
+            if !undo {
+                step(true);
+            }
+            let before = lock(&session).patterns();
+            let (_, response) =
+                with_held_import(&session, &assets, track, &path, 1, Stage::Admitted, || {
+                    step(undo)
+                });
+            assert_eq!(response.status, ArrangementStatus::Refused);
+            assert_eq!(
+                response.message.as_deref(),
+                Some("Stale arrangement revision; reload arrangement")
+            );
+            assert_eq!(response.revision, before.arrangement_revision + 1);
+            assert_eq!(
+                lock(&session).patterns().playlist_changed_at,
+                before.playlist_changed_at
+            );
+            step(!undo);
+            let s = lock(&session);
+            assert!(s.project().arrangement.clips.is_empty());
+            assert_eq!(
+                s.project().mixer.tracks[0].level,
+                Level::Db(if undo { -3. } else { 0. })
+            );
+        }
+    }
+
+    #[test]
+    fn native_import_keeps_the_tick_after_a_tempo_change() {
+        let (session, assets, track) = media_rig();
+        let v = lock(&session).arrangement_version();
+        let target = MediaTarget::Import {
+            track,
+            start_tick: 960,
+            name: "Beat".into(),
+        };
+        let intent = lock(&session)
+            .media_intent(v.generation, v.revision, target)
+            .unwrap();
+        let worker = submit_media(&session, &assets, &intent, generated_file()).unwrap();
+        let mut s = lock(&session);
+        s.apply(
+            grooviq_project::session::Edit::SetTempo { bpm: 123. },
+            Instant::now(),
+        )
+        .unwrap();
+        let ack = publish_received(&mut s, &intent, worker.receive().unwrap()).unwrap();
+        assert_eq!(ack.state.revision, v.revision + 2);
+        assert_eq!(s.project().bpm, 123.);
+        assert_eq!(s.project().arrangement.clips[0].start_tick, 960);
+    }
+
+    #[test]
+    fn native_relink_still_needs_the_exact_revision_after_a_fader_change() {
+        let (session, assets, track) = media_rig();
+        let v = lock(&session).arrangement_version();
+        let drop = lock(&session)
+            .media_intent(v.generation, v.revision, import(track))
+            .unwrap();
+        let audio = submit_media(&session, &assets, &drop, generated_file())
+            .unwrap()
+            .receive()
+            .unwrap();
+        let ack = publish_received(&mut lock(&session), &drop, audio).unwrap();
+        let asset = ack.created_ids[0];
+        let intent = lock(&session)
+            .media_intent(
+                v.generation,
+                ack.state.revision,
+                MediaTarget::Relink { asset },
+            )
+            .unwrap();
+        let worker = submit_media(&session, &assets, &intent, generated_file()).unwrap();
+        let mut s = lock(&session);
+        move_master(&mut s);
+        assert!(s.check_media_intent(&intent).is_err());
+        let err = publish_received(&mut s, &intent, worker.receive().unwrap()).unwrap_err();
+        assert_eq!(err, "Stale arrangement revision; reload arrangement");
+    }
+
+    #[test]
     fn native_import_never_bypasses_other_guards_after_a_fader_change() {
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Case {
@@ -502,12 +597,33 @@ mod tests {
                         }
                         Invalid => {}
                     }
+                    let revision = s.arrangement_version().revision;
                     move_master(&mut s);
+                    assert_eq!(s.arrangement_version().revision, revision + 1);
                     (s.project().clone(), s.history_usage())
                 };
                 let ((before, history), response) =
                     with_held_import(&session, &assets, track, &path, 1, stage, interrupt);
                 assert_eq!(response.status, ArrangementStatus::Refused, "{case:?}");
+                let expected = match (case, stage) {
+                    (Replaced, Stage::Read) => "Project replaced; reload arrangement",
+                    (Deleted | Pages | Unproven, _) => {
+                        "Stale arrangement revision; reload arrangement"
+                    }
+                    (Cancelled | Superseded, Stage::Read) => "Older or cancelled media request",
+                    (Cancelled | Superseded | Replaced, Stage::Admitted) => {
+                        "Media preparation failed: Cancelled"
+                    }
+                    (Invalid, _) => "Media preparation failed: Decode",
+                };
+                assert!(
+                    response
+                        .message
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with(expected)),
+                    "{case:?}: {:?}",
+                    response.message
+                );
                 assert!(response.created_ids.is_empty());
                 if let Some(worker) = previous {
                     worker.receive().expect("stale import reached the worker");
