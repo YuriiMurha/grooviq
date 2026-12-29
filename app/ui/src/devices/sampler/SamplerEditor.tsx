@@ -70,6 +70,15 @@ function usePeaks(channel: number, sample: string | null, missing: boolean): Flo
  * velocity; gain and pan in the title bar. Every one of the 29 parameters has a control. */
 export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise, onError, onRelink }: Props) {
   const fileDetails = useRef<HTMLElement>(null);
+  const soundPanel = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel) return;
+    return () => {
+      // Relinking a long loop can replace Sound itself, including File details.
+      if (panel.contains(document.activeElement)) {
+        panel.closest("[data-device-window]")?.querySelector<HTMLElement>(".sampler-face button")?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const recoveryFocus = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     return () => {
@@ -191,6 +200,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       loopStart: v("loop_start"), reverse: v("reverse") >= 0.5, frames,
     },
     busy: repair.busy || trim.busy,
+    trimUnavailable: !sampler.view || sampler.view.quarantined || (!!edited && !frames),
     onTrimIntent: repair.invalidate,
     begin: id => edited && id !== "loop_start" ? trim.begin(id) : params.begin(id),
     set: (id, value) => {
@@ -255,14 +265,14 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
         sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
         <SliceBlocks key={sampler.identity} command={sampler.command} channel={channel.id} name={channel.sampleName ?? channel.name}
           controls={controls} sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
-      <div className="sampler">
+      <div className="sampler" ref={soundPanel}>
         <div className="sampler-r1">
           {card(
             "sample",
             "sample",
             <>
               {wave}
-              {!edited && (diagnosis.damaged || diagnosis.wholeFrame || repair.offer || repair.busy) && <div className="sampler-trim-repair">
+              {!controls.trimUnavailable && !edited && (diagnosis.damaged || diagnosis.wholeFrame || repair.offer || repair.busy) && <div className="sampler-trim-repair">
                 <span role="status">{repair.busy ? "Updating trim…" : diagnosis.stuck ? "This saved trim needs repair. Neither marker can leave a full frame." : diagnosis.damaged ? "This saved trim is shorter than a frame or crossed. Move a legal marker or use the whole sample." : diagnosis.wholeFrame ? "Whole sample selected. A one-frame sample cannot be trimmed smaller." : "Whole sample selected."}</span>
                 {diagnosis.damaged && <button type="button" className="dbutton" disabled={repair.busy || !repair.ready} onClick={repair.reset}>Use whole sample</button>}
                 {repair.offer && <button type="button" className="dbutton" disabled={repair.busy} onClick={repair.undo}>Undo reset</button>}
