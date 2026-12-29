@@ -61,12 +61,15 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
       else setSize(next);
     };
     const observer = new ResizeObserver(() => measure(true));
+    observer.observe(area);
+    let observed = new Set<Element>();
     const bind = () => {
-      observer.disconnect();
-      observer.observe(area);
-      for (const node of area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)")) {
-        observer.observe(node);
-      }
+      // Re-observing an unchanged ancestor during a resize queues another
+      // notification that WebKit cannot deliver in the same frame.
+      const next = new Set(area.querySelectorAll(".rack, .rack-head, .rack-rows > .channel-row:first-child, .roll-tools, .roll-lane, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)"));
+      for (const node of observed) if (!next.has(node)) observer.unobserve(node);
+      for (const node of next) if (!observed.has(node)) observer.observe(node);
+      observed = next;
     };
     bind();
     measure(false);
@@ -188,8 +191,9 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
     if (!viewport || !plate) return;
     const row = plate.getBoundingClientRect();
     const box = viewport.getBoundingClientRect();
-    if (row.top < box.top) viewport.scrollTop += row.top - box.top;
-    else if (row.bottom > box.bottom) viewport.scrollTop += row.bottom - box.bottom;
+    // A 30 px name centered in a 31 px row can end on a half pixel.
+    if (row.top < box.top) viewport.scrollTop += Math.floor(row.top - box.top);
+    else if (row.bottom > box.bottom) viewport.scrollTop += Math.ceil(row.bottom - box.bottom);
   }, [channel, editing, layout?.channels, size?.width]);
 
   useEffect(() => {
