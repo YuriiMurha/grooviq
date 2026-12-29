@@ -459,6 +459,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   const view = (): ProjectView => {
     const p = s.project;
+    const anySolo = p.channels.some(c => c.solo);
     const steps = p.pattern.steps;
     const cells: Record<string, (number | null)[]> = {};
     for (const c of p.channels) cells[String(c.id)] = Array(steps).fill(null);
@@ -482,6 +483,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         sampleNameBasis: c.sample === null ? null : c.embedded === false ? "storedReference" : "availableFile",
         sampleReference: c.sample,
         missing: missing(c),
+        stepAudible: !c.mute && (!anySolo || c.solo) && (c.kind === "synth" || (c.sample !== null && !missing(c))),
         // session.rs: the decoded sample's length; none while it is missing.
         sampleFrames: c.sample === null || missing(c) ? null : (c.frames ?? Math.round(48_000 * sampleSeconds(c.sample))),
         volume: c.volume,

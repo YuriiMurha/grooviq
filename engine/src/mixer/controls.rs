@@ -2,7 +2,7 @@ use super::runtime::{FaderGain, reserved};
 use super::{
     CompiledMixer, Input, InputId, InsertBypass, InsertId, MixerTrackId, PrepareError, Tap,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
 /// One assigned detector feed, independent of its source's audible outputs.
@@ -21,6 +21,71 @@ pub struct MixerControls {
     pub soloed_tracks: Vec<MixerTrackId>,
     pub muted_detectors: Vec<DetectorFeed>,
     pub bypass: Vec<InsertBypass>,
+}
+
+/// Control-side reachability at the accepted mixer targets, independent of gain.
+#[derive(Default)]
+pub struct ChannelGates(Option<BTreeSet<u64>>);
+
+impl ChannelGates {
+    pub fn is_open(&self, channel: crate::ChannelId) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|open| open.contains(&u64::from(channel.0)))
+    }
+
+    pub(super) fn from_compiled(
+        compiled: &CompiledMixer,
+        controls: &MixerControls,
+    ) -> Result<Self, PrepareError> {
+        // Every validated track has a main path to Master. With no gates, keep no table.
+        if controls.muted_tracks.is_empty() && controls.soloed_tracks.is_empty() {
+            return Ok(Self::default());
+        }
+        let order: Vec<_> = compiled
+            .levels
+            .iter()
+            .flatten()
+            .map(|id| {
+                compiled
+                    .tracks
+                    .binary_search_by_key(id, |t| t.track.id)
+                    .expect("compiled track")
+            })
+            .collect();
+        let node_of: BTreeMap<_, _> = order
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| (compiled.tracks[t].track.id, i))
+            .collect();
+        let plan = GatePlan::new(controls, compiled, &order, &node_of)?;
+        let mut reaches = vec![false; order.len()];
+        reaches[node_of[&super::MASTER]] = plan.track_open(super::MASTER);
+        let mut open = BTreeSet::new();
+        // Reverse render order visits every possible destination before its inputs.
+        for (i, &track) in order.iter().enumerate().rev() {
+            if !reaches[i] {
+                continue;
+            }
+            for input in &compiled.tracks[track].inputs {
+                if !plan.audible_open(input, i, &node_of) {
+                    continue;
+                }
+                match input.id {
+                    InputId::Main(_) | InputId::Send(_) => {
+                        if let Some(from) = input.from {
+                            reaches[node_of[&from]] = true;
+                        }
+                    }
+                    InputId::Source(super::SourceId::Channel(id)) => {
+                        open.insert(id);
+                    }
+                    InputId::Source(_) | InputId::Sidechain { .. } => {}
+                }
+            }
+        }
+        Ok(Self(Some(open)))
+    }
 }
 
 #[derive(Clone, Copy, Default)]

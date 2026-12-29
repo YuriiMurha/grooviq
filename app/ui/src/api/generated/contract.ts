@@ -173,7 +173,11 @@ missing: boolean,
  * region at least one frame long.
  * JSON range: 0 through 600 * (2^32 - 1) decoded frames, or null.
  */
-sampleFrames: number | null, volume: number, pan: number, mute: boolean, solo: boolean,
+sampleFrames: number | null,
+/**
+ * A hit on this channel can be heard, levels aside.
+ */
+stepAudible: boolean, volume: number, pan: number, mute: boolean, solo: boolean,
 /**
  * Every sampler parameter by id, with its value or default (empty for a synth).
  */

@@ -76,7 +76,7 @@ it("replacement while native read is held cannot publish or invalidate the new p
 });
 it("same numeric sampler state still publishes a fresh observed object, isolating its channel", async () => {
   const { adapter, view, adopt, invalidate } = historyLane();
-  const channel = { id: 42, name: "Sampler", color: 0, sampleName: "generated.wav", sampleNameBasis: null, sampleReference: null, missing: false, sampleFrames: 2,
+  const channel = { id: 42, name: "Sampler", color: 0, sampleName: "generated.wav", sampleNameBasis: null, sampleReference: null, missing: false, sampleFrames: 2, stepAudible: true,
     volume: 1, pan: 0, mute: false, solo: false, sampler: { start: 0, end: 1 }, kind: "sampler" as const, synth: {}, preset: null, choke: 0, roll: false };
   const before = { ...view, channels: [channel] };
   const fresh = { ...before, channels: [{ ...channel, sampler: { ...channel.sampler } }] };

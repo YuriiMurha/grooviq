@@ -1,6 +1,6 @@
 use super::*;
 use crate::compile::channel_setups;
-use crate::mixer_compile::compile_mix;
+use crate::mixer_compile::compile_with_gates;
 use crate::mixer_edit::{MixerAck, MixerEdit, MixerView};
 use grooviq_engine::{SongData, SourceEdit};
 
@@ -11,7 +11,7 @@ impl Session {
         song: SongData,
         decoded: Option<&HashMap<u32, Arc<SampleBuf>>>,
     ) -> Result<(), SessionError> {
-        let mix = compile_mix(candidate).map_err(mixer_error)?;
+        let (mix, gates) = compile_with_gates(candidate).map_err(mixer_error)?;
         let before: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
         let after: HashSet<_> = candidate.channels.iter().map(|c| c.id).collect();
         let remove = self
@@ -49,6 +49,7 @@ impl Session {
                 controller.set_sources_and_mix(edit)?;
             }
         }
+        self.channel_gates = gates;
         self.compiled_song = song;
         self.song_error = None;
         Ok(())

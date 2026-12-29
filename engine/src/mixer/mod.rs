@@ -15,7 +15,7 @@ pub(crate) mod memory;
 mod model;
 mod runtime;
 pub use compile::*;
-pub use controls::{DetectorFeed, MixerControls};
+pub use controls::{ChannelGates, DetectorFeed, MixerControls};
 pub use insert::{InsertIdentity, ParamError, PreparedInsert};
 pub use latency::*;
 pub use live::{

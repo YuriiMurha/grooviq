@@ -127,7 +127,7 @@ const sameChannel = compareFields<ChannelView>({
   mixerTrack: "value", mixerNumber: "value",
   id: "value", name: "value", color: "value", kind: "value", roll: "value", missing: "value",
   preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value",
-  sampleFrames: "value", volume: "value", pan: "value", mute: "value", solo: "value",
+  sampleFrames: "value", stepAudible: "value", volume: "value", pan: "value", mute: "value", solo: "value",
   choke: "value", sampler: sameParameters, synth: sameParameters,
 });
 

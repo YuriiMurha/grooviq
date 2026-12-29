@@ -152,6 +152,59 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await expect.poll(lighter, "Pattern mode").toEqual({ kick: true, snare: true, column: true });
     });
 
+    test("a Mixer mute stops just its row flashing while the pattern plays", async ({ app, mock }) => {
+      // Only the accepted native view changes stepAudible. Rack mute and solo stay untouched.
+      await app.evaluate(generation => {
+        type Invoke = (cmd: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown>;
+        const shell = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+        const invoke = shell.invoke.bind(shell);
+        const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
+        const bus = { ...master, id: 1, name: "Kick bus", output: 0 };
+        let revision = 0;
+        const state = () => structuredClone({
+          generation, revision, routeInputs: [{ track: 0, from: [1] }, { track: 1, from: [] }],
+          mixer: { mode: "routed", tracks: [master, bus], sends: [], sidechains: [],
+            sources: [{ source: { channel: 1 }, destination: 1 }], nextTrackId: 2, nextInsertId: 1, nextSendId: 1 },
+          sources: [{ source: { channel: 1 }, name: "Kick", instrument: "sampler" }], effects: [], unsupported: {},
+        });
+        shell.invoke = async (cmd, args, options) => {
+          if (cmd === "mixer_view") return state();
+          if (cmd === "mixer_meter") return null;
+          if (cmd === "mixer_edit") {
+            const request = JSON.parse(String(args?.requestJson));
+            if (request.generation !== generation || request.revision !== revision ||
+                request.edit.kind !== "setTrackMute" || request.edit.track !== 1) throw Error("Unexpected mixer edit");
+            bus.mute = request.edit.mute;
+            revision++;
+            return { status: "applied", changed: true, createdIds: [], message: null, state: state() };
+          }
+          const reply = await invoke(cmd, args, options);
+          if (cmd === "project_view") (reply as { channels: { stepAudible: boolean }[] }).channels[0].stepAudible = !bus.mute;
+          return reply;
+        };
+      }, (await mock.view()).generation);
+      await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
+      await playThrough(app, [13 * 240 + 30]);
+      const mixer = app.getByRole("button", { name: "Mixer", exact: true });
+      await mixer.click();
+      const mute = app.getByRole("button", { name: "Mute Kick bus", exact: true });
+      const flashing = async () => {
+        const at = await gridCells(app);
+        const pixels = await pixelsAt(app, grid(app), [0, 2].flatMap(row => [at(row, 13), at(row, 4)]));
+        return [0, 2].map(i => colourDistance(pixels[i], pixels[i + 1]) > 20);
+      };
+      await expect.poll(flashing).toEqual([true, true]);
+      const reads = (await mock.calls("project_view")).length;
+      await mute.click();
+      await expect.poll(flashing).toEqual([false, true]);
+      await mixer.click();
+      await expect.poll(flashing).toEqual([false, true]);
+      await mixer.click();
+      await mute.click();
+      await expect.poll(flashing).toEqual([true, true]);
+      expect(await mock.calls("project_view")).toHaveLength(reads + 2);
+    });
+
     test("the playhead leaves no trace where it has been", async ({ app, mock }) => {
       await grid(app).focus();
       await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");

@@ -259,6 +259,26 @@ impl MixSetup {
         &self,
         channels: impl IntoIterator<Item = crate::ChannelId>,
     ) -> Result<(), ControlError> {
+        self.validated_mixer(channels).map(drop)
+    }
+
+    /// Reuse the control-side validation graph when the caller also needs channel gates.
+    pub fn validated_channel_gates(
+        &self,
+        channels: impl IntoIterator<Item = crate::ChannelId>,
+    ) -> Result<super::ChannelGates, ControlError> {
+        let compiled = self.validated_mixer(channels)?;
+        if let (Self::Controlled { controls, .. }, Some(compiled)) = (self, compiled) {
+            return super::ChannelGates::from_compiled(&compiled, controls)
+                .map_err(|_| ControlError::Rejected);
+        }
+        Ok(super::ChannelGates::default())
+    }
+
+    fn validated_mixer(
+        &self,
+        channels: impl IntoIterator<Item = crate::ChannelId>,
+    ) -> Result<Option<super::CompiledMixer>, ControlError> {
         if let Some(mix) = self.routed() {
             mix.normalized_bytes()?;
             mix.checked()?;
@@ -276,8 +296,9 @@ impl MixSetup {
                 PreparedMixer::validate_controls(&compiled, controls)
                     .map_err(|_| ControlError::Rejected)?;
             }
+            return Ok(Some(compiled));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// A routed mix names every channel and every playlist track the song's audio uses;
