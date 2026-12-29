@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
-import { patternChip as chip, patternList as list } from "./patternHelpers";
+import { observeNativeChange, patternChip as chip, patternList as list } from "./patternHelpers";
 import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { clickCell, colourDistance, expect, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 
@@ -401,7 +401,7 @@ test("the Playlist offers a reload beside its failed read, then accepts input ag
   const canvas = panel.getByRole("application", { name: "Playlist clips" });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await mock.eval("m => m.refuseNext('arrangement_view', 'The Playlist read failed.')");
-  await clickCell(app, 0, 1);
+  await observeNativeChange(mock);
   const retry = panel.getByRole("alert").getByRole("button", { name: "Refresh playlist" });
   await expect(retry).toBeVisible();
   await retry.click();
