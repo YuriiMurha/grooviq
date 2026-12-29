@@ -46,7 +46,6 @@ fn summarize(sample: &SampleBuf) -> LibraryDetail {
             sample.l[span.clone()]
                 .iter()
                 .chain(&sample.r[span])
-                .filter(|v| v.is_finite())
                 .fold(0.0_f32, |max, v| max.max(v.abs()))
                 .min(1.0)
         })

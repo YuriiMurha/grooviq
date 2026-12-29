@@ -12,7 +12,7 @@ name = "grooviq_engine"
 
 [features]
 # Audio-health fault injection and worker scheduling hooks. Never on in the app.
-test-hooks = []
+test-hooks = ["grooviq-dsp/test-hooks"]
 profiling = ["dep:tracy-client"]
 
 [dependencies]

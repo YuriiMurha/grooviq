@@ -182,7 +182,9 @@ fn scalar_admission_guards_refuse_independently() {
     .unwrap();
     for rate in [7999.0, 384001.0] {
         let mut asset = admission_asset();
-        Arc::make_mut(asset.decoded.as_mut().unwrap()).rate = rate;
+        asset.decoded = Some(Arc::new(
+            SampleBuf::try_new(rate, vec![0.25; 8], vec![-0.25; 8]).unwrap(),
+        ));
         assert_eq!(
             AudioSchedule::build(vec![asset], vec![clip()]).unwrap_err(),
             ControlError::Rejected,
@@ -191,7 +193,9 @@ fn scalar_admission_guards_refuse_independently() {
     }
     for rate in [8000.0, 384000.0] {
         let mut asset = admission_asset();
-        Arc::make_mut(asset.decoded.as_mut().unwrap()).rate = rate;
+        asset.decoded = Some(Arc::new(
+            SampleBuf::try_new(rate, vec![0.25; 8], vec![-0.25; 8]).unwrap(),
+        ));
         AudioSchedule::build(vec![asset], vec![clip()]).unwrap();
     }
     let mut empty = admission_asset();
@@ -697,11 +701,6 @@ fn malformed_decoded_buffers_and_provenance_are_refused() {
     for b in [
         SampleBuf::try_new(f32::NAN, vec![0.], vec![0.]).unwrap(),
         SampleBuf::try_new(48000., vec![0.], vec![]).unwrap(),
-        SampleBuf {
-            rate: 48000.,
-            l: vec![f32::NAN],
-            r: vec![0.],
-        },
     ] {
         let a = AudioAsset {
             id: 1,

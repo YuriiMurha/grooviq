@@ -1,6 +1,8 @@
 use super::*;
 use crate::{arrangement_edit::ArrangementEdit, pattern_edit::PatternEdit};
-use grooviq_engine::{EngineConfig, engine, waveform::PeakPyramid};
+use grooviq_engine::{
+    EngineConfig, MAX_SAMPLE_SECONDS, decode_sample, engine, waveform::PeakPyramid,
+};
 use std::sync::atomic::Ordering;
 
 fn session() -> Session {

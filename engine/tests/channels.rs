@@ -678,9 +678,8 @@ fn unknown_channels_and_the_257th_channel_are_refused() {
 
 #[test]
 fn nan_in_one_channel_silences_only_that_channel() {
-    let mut bad = (*dc(0.25)).clone();
-    bad.l[0] = f32::NAN;
-    let bad = Arc::new(bad);
+    // Cubic interpolation overflows even though the input is finite.
+    let bad = dc(f32::MAX);
     let b = dc(0.5);
     let chans = vec![
         channel(1, &bad, ChannelMix::default()),

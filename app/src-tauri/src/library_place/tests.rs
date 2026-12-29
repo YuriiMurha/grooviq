@@ -733,3 +733,22 @@ fn one_session_budget_follows_the_ticket_through_placement_and_undo() {
         assert_eq!(budget.used(), bytes);
     }
 }
+
+#[test]
+fn invalid_values_refuse_both_library_destinations_before_publication() {
+    let f = Fixture::new();
+    let mut bytes = wav(0);
+    bytes[20..22].copy_from_slice(&3u16.to_le_bytes());
+    bytes[28..32].copy_from_slice(&192000u32.to_le_bytes());
+    bytes[32..34].copy_from_slice(&4u16.to_le_bytes());
+    bytes[34..36].copy_from_slice(&32u16.to_le_bytes());
+    bytes[100..104].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    fs::write(&f.path, bytes).unwrap();
+    for target in [HIT, CLIP] {
+        assert_eq!(
+            block_on(f.begin(target).prepare()),
+            Err(Refusal::InvalidValues)
+        );
+    }
+    f.empty();
+}

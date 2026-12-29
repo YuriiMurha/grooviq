@@ -80,6 +80,9 @@ impl From<Refusal> for PlacementFailure {
             Refusal::TooLong { seconds, limit } => Self::TooLong {
                 message: SampleError::TooLong { seconds, limit }.to_string(),
             },
+            Refusal::InvalidValues => Self::Refused {
+                message: SampleError::InvalidValues.to_string(),
+            },
             Refusal::DriveUnresponsive => Self::DriveUnresponsive,
             Refusal::Cancelled => Self::Cancelled,
             Refusal::Expired => Self::Expired,

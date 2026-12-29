@@ -309,11 +309,7 @@ mod tests {
     use super::*;
 
     fn sample(value: f32, frames: usize) -> Arc<SampleBuf> {
-        Arc::new(SampleBuf {
-            rate: 48_000.0,
-            l: vec![value; frames],
-            r: vec![-value; frames],
-        })
+        Arc::new(SampleBuf::try_new(48_000.0, vec![value; frames], vec![-value; frames]).unwrap())
     }
 
     fn submit(preview: &Preview, audio: &Arc<SampleBuf>) -> u64 {
@@ -341,7 +337,12 @@ mod tests {
         preview.stop();
         render.mix(&preview, &mut ramp, 2, false);
         let mut invalid = [0.75; 128];
-        submit(&preview, &sample(f32::NAN, 128));
+        // The difference between adjacent finite samples overflows during interpolation.
+        let extreme = [f32::MAX, f32::MIN].repeat(64);
+        submit(
+            &preview,
+            &Arc::new(SampleBuf::try_new(48000., extreme.clone(), extreme).unwrap()),
+        );
         render.mix(&preview, &mut invalid, 2, false);
         assert_eq!(invalid, [0.75; 128]);
     }
@@ -350,8 +351,9 @@ mod tests {
     fn negotiated_rate_and_callback_boundaries_preserve_the_same_samples() {
         let (preview, mut render) = channel();
         preview.set_rate(96_000);
-        let mut audio = sample(0., 128);
-        Arc::get_mut(&mut audio).unwrap().l[64] = 1.;
+        let mut l = vec![0.; 128];
+        l[64] = 1.;
+        let audio = Arc::new(SampleBuf::try_new(48000., l, vec![0.; 128]).unwrap());
         let id = submit(&preview, &audio);
         let mut out = [0.; 257 * 3 + 1];
         for chunk in out.chunks_mut(3 * 17) {
@@ -517,8 +519,7 @@ mod tests {
         let (preview, mut render) = channel();
         preview.set_rate(48_000);
         let id = preview.begin().unwrap();
-        let mut bad = sample(1., 64);
-        Arc::get_mut(&mut bad).unwrap().r.clear();
+        let bad = Arc::new(SampleBuf::try_new(48000., vec![1.; 64], vec![]).unwrap());
         assert!(preview.play(id, &bad).is_err());
         assert!(!preview.current(id));
         let current = submit(&preview, &sample(1., 256));

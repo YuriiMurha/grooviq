@@ -33,36 +33,8 @@ use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
 use std::sync::Arc;
 
-/// Decoded audio, planar stereo (a mono file is copied to both channels).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SampleBuf {
-    /// The sample's own rate in Hz.
-    pub rate: f32,
-    pub l: Vec<f32>,
-    pub r: Vec<f32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NonFiniteSample;
-
-impl SampleBuf {
-    /// Build a stereo buffer on the control side, rejecting invalid PCM values.
-    pub fn try_new(rate: f32, l: Vec<f32>, r: Vec<f32>) -> Result<Self, NonFiniteSample> {
-        if !l.iter().chain(&r).all(|s| s.is_finite()) {
-            return Err(NonFiniteSample);
-        }
-        Ok(Self { rate, l, r })
-    }
-
-    /// Frames (per channel).
-    pub fn len(&self) -> usize {
-        self.l.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.l.is_empty()
-    }
-}
+mod buffer;
+pub use buffer::{NonFiniteSample, SampleBuf, SamplePlanes};
 
 /// Notes that can sound at once; the next one steals the oldest.
 pub const VOICES: usize = 16;

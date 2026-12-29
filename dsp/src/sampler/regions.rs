@@ -1,4 +1,4 @@
-use super::{SampleBuf, Voice, resample};
+use super::{SampleBuf, SamplePlanes, Voice, resample};
 use std::{ops::Range, sync::Arc};
 
 /// Maximum stored Full level gain (+80 dB), independent of the decoder.
@@ -197,7 +197,6 @@ impl RegionBank {
             || source.is_empty()
             || source.len() != source.r.len()
             || source.len() > max_frames
-            || !source.l.iter().chain(&source.r).all(|s| s.is_finite())
         {
             return Err(RegionError::Source);
         }
@@ -500,12 +499,10 @@ fn continuous(
             }
         }
     }
-    if !l.iter().chain(&r).all(|s| s.is_finite()) {
-        return Err(RegionError::Source);
-    }
-    Ok(SampleBuf {
+    SampleBuf::rendered(SamplePlanes {
         rate: source.rate,
         l,
         r,
     })
+    .map_err(|_| RegionError::Source)
 }

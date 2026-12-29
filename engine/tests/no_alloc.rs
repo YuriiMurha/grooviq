@@ -373,10 +373,14 @@ fn every_command_and_channel_layout_is_allocation_free() {
 }
 
 fn tone_sample(len: usize) -> Arc<SampleBuf> {
+    tone_sample_at(len, SR)
+}
+
+fn tone_sample_at(len: usize, rate: f32) -> Arc<SampleBuf> {
     let l: Vec<f32> = (0..len)
         .map(|i| libm::sinf(i as f32 * 0.05) * 0.5)
         .collect();
-    Arc::new(SampleBuf::try_new(SR, l.clone(), l).unwrap())
+    Arc::new(SampleBuf::try_new(rate, l.clone(), l).unwrap())
 }
 
 #[test]
@@ -384,8 +388,7 @@ fn band_limited_sampler_loop_never_allocates_on_the_audio_thread() {
     // Step 4 keeps the old wide path. Step 2.98 reaches both the centered path
     // in the interior and its wide fallback at the reverse loop seam.
     for (rate, key) in [(SR, 84), (143_040.0, 60)] {
-        let mut sample = tone_sample(512);
-        Arc::get_mut(&mut sample).unwrap().rate = rate;
+        let sample = tone_sample_at(512, rate);
         let mut params = grooviq_dsp::sampler::SPEC.map(|(_, _, default)| default);
         params[5] = 1.0; // reverse
         params[15] = 1.0; // loop
@@ -1940,11 +1943,7 @@ fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
         c.lock().unwrap().check_health();
     }
 
-    let bad = Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![f32::NAN; 127],
-        r: vec![0.; 127],
-    });
+    let bad = Arc::new(SampleBuf::try_new(SR, vec![f32::MAX; 127], vec![0.; 127]).unwrap());
     let instance = c.lock().unwrap().channel_instance(id).unwrap();
     c.lock().unwrap().set_channel_sample(id, Some(bad)).unwrap();
     let token = out

@@ -11,11 +11,8 @@ static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 const RATE: f32 = 48_000.;
 
 fn source(l: Vec<f32>) -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: RATE,
-        r: l.iter().map(|&x| -x).collect(),
-        l,
-    })
+    let r = l.iter().map(|&x| -x).collect();
+    Arc::new(SampleBuf::try_new(RATE, l, r).unwrap())
 }
 
 fn set(device: &mut (impl Device + ?Sized), name: &str, value: f32) {
@@ -538,8 +535,12 @@ fn settings_and_pcm_are_validated_before_preparing_audio() {
         RegionBank::new(pcm.clone(), &[huge], KeyMode::Whole).err(),
         Some(RegionError::Capacity)
     );
+    for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(SampleBuf::try_new(RATE, vec![poison], vec![0.]).is_err());
+        assert!(SampleBuf::try_new(RATE, vec![0.], vec![poison]).is_err());
+    }
     for bad in [
-        source(vec![f32::NAN; 4]),
+        source(vec![]),
         Arc::new(SampleBuf::try_new(RATE, vec![0.; 4], vec![0.; 3]).unwrap()),
     ] {
         assert_eq!(
@@ -709,11 +710,11 @@ fn tune_and_fine_add_to_the_slice_pitch_even_on_a_late_event() {
 
 #[test]
 fn accepts_old_rates_but_rejects_an_oversized_build_before_allocating() {
-    let mut x = source(vec![0.25; 8]);
-    Arc::make_mut(&mut x).rate = 22050.;
+    let at = |rate| Arc::new(SampleBuf::try_new(rate, vec![0.25; 8], vec![-0.25; 8]).unwrap());
+    let x = at(22050.);
     let mut slot = Region::new(0, 60, 0..8);
     assert!(RegionBank::new(x.clone(), std::slice::from_ref(&slot), KeyMode::Slices).is_ok());
-    Arc::make_mut(&mut x).rate = 384000.;
+    let x = at(384000.);
     slot.slot_frames = 512 * 1024 * 1024 / 8 + 1;
     assert_eq!(
         RegionBank::new(x, &[slot], KeyMode::Whole).err(),
@@ -934,4 +935,14 @@ fn one_long_whole_slice_can_be_cancelled_before_its_last_frame() {
     );
     assert_eq!(result.unwrap_err(), RegionError::Cancelled);
     assert_eq!(Arc::strong_count(&audio), 1);
+}
+
+#[test]
+fn a_new_whole_render_must_still_reject_overflow() {
+    let mut slot = Region::new(0, 60, 0..16);
+    slot.gain = grooviq_dsp::db_to_gain(6.);
+    assert_eq!(
+        RegionBank::new(source(vec![f32::MAX; 16]), &[slot], KeyMode::Whole).unwrap_err(),
+        RegionError::Source
+    );
 }

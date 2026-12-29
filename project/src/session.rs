@@ -28,8 +28,7 @@ use grooviq_dsp::sampler::{self, PARAM_IDS, SampleBuf};
 use grooviq_dsp::synth;
 use grooviq_engine::{
     ChannelId, ChannelMix, Command, ControlError, Controller, EngineState, InstrumentKind,
-    MAX_CHANNELS, MAX_CHOKE_GROUP, MAX_SAMPLE_SECONDS, NoteId, RecordEvent, STEP_TICKS,
-    decode_sample,
+    MAX_CHANNELS, MAX_CHOKE_GROUP, NoteId, RecordEvent, STEP_TICKS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -384,7 +383,7 @@ pub struct OpenReport {
 #[derive(Debug, Default)]
 pub struct DecodedSamples {
     pub samples: HashMap<u32, Arc<SampleBuf>>,
-    /// One sentence per sample that did not decode.
+    /// Decode failures and repairs to the playback copy.
     pub warnings: Vec<String>,
     /// Channels that have a sample but no decoded buffer.
     pub missing: BTreeSet<u32>,
@@ -398,18 +397,18 @@ pub struct DecodedSamples {
 /// extension) are decoded once and share one buffer: a kick used on four channels costs one
 /// decode and one copy in memory. Each channel still gets its own warning if they fail.
 pub fn decode_samples(loaded: &Loaded) -> DecodedSamples {
-    decode_samples_inner(loaded, None)
+    decode_samples_inner(loaded, None).0
 }
 pub fn decode_samples_budgeted(
     loaded: &Loaded,
     budget: &grooviq_engine::media_budget::MediaBudget,
 ) -> DecodedSamples {
-    decode_samples_inner(loaded, Some(budget))
+    decode_samples_inner(loaded, Some(budget)).0
 }
 fn decode_samples_inner(
     loaded: &Loaded,
     budget: Option<&grooviq_engine::media_budget::MediaBudget>,
-) -> DecodedSamples {
+) -> (DecodedSamples, Option<String>) {
     /// One distinct sound seen so far, and what decoding it gave.
     struct Seen<'a> {
         bytes: &'a Arc<Vec<u8>>,
@@ -417,6 +416,7 @@ fn decode_samples_inner(
         result: Result<Arc<SampleBuf>, String>,
     }
     let mut out = DecodedSamples::default();
+    let mut limit = None;
     let mut seen: Vec<Seen<'_>> = Vec::new();
     let sources = loaded
         .project
@@ -449,24 +449,23 @@ fn decode_samples_inner(
                 && (Arc::ptr_eq(s.bytes, &file.bytes) || **s.bytes == *file.bytes)
         });
         let at = known.unwrap_or_else(|| {
-            let result = if let Some(budget) = budget {
-                budget
-                    .original(&file.bytes)
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| {
-                        grooviq_engine::decode_sample_budgeted(
-                            &file.bytes,
-                            extension,
-                            MAX_SAMPLE_SECONDS,
-                            budget,
-                        )
-                        .map_err(|e| e.to_string())
-                    })
-            } else {
-                decode_sample(&file.bytes, extension, MAX_SAMPLE_SECONDS)
-                    .map(Arc::new)
+            let decode = || {
+                if let Some(budget) = budget {
+                    budget.original(&file.bytes).map_err(|e| e.to_string())?;
+                }
+                grooviq_engine::decode_project_sample(&file.bytes, extension, budget)
                     .map_err(|e| e.to_string())
             };
+            let result = decode().map(|(sample, repaired)| {
+                if repaired {
+                    out.warnings.push(format!(
+                        "{}: invalid audio values in \"{}\" were replaced with silence for playback. The original file is unchanged.",
+                        label,
+                        crate::model::warning_label(&file.name)
+                    ));
+                }
+                sample
+            });
             seen.push(Seen {
                 bytes: &file.bytes,
                 extension,
@@ -480,14 +479,19 @@ fn decode_samples_inner(
             }
             Err(e) => {
                 out.missing.insert(id);
-                out.warnings.push(format!(
+                let warning = format!(
                     "{}: its sample \"{}\" could not be decoded ({e}). Relink it to hear the channel.",
-                    label, crate::model::warning_label(&file.name)
-                ));
+                    label,
+                    crate::model::warning_label(&file.name)
+                );
+                if e.contains("Retained media exceeds") && limit.is_none() {
+                    limit = Some(warning.clone());
+                }
+                out.warnings.push(warning);
             }
         }
     }
-    out
+    (out, limit)
 }
 
 /// Budget exhaustion is an admission refusal, not a silently missing decoder result.
@@ -495,13 +499,9 @@ pub fn decode_samples_budgeted_checked(
     loaded: &Loaded,
     budget: &grooviq_engine::media_budget::MediaBudget,
 ) -> Result<DecodedSamples, String> {
-    let decoded = decode_samples_budgeted(loaded, budget);
-    if let Some(error) = decoded
-        .warnings
-        .iter()
-        .find(|s| s.contains("Retained media exceeds"))
-    {
-        return Err(error.clone());
+    let (decoded, limit) = decode_samples_inner(loaded, Some(budget));
+    if let Some(error) = limit {
+        return Err(error);
     }
     Ok(decoded)
 }

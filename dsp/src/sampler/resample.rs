@@ -1,6 +1,6 @@
 use wide::{bytemuck::cast, f32x4, u32x4};
 
-use super::{SampleBuf, Voice};
+use super::{SamplePlanes, Voice};
 use crate::util::splat;
 
 include!(concat!(env!("OUT_DIR"), "/sampler-fir.rs"));
@@ -50,12 +50,12 @@ const FADE_START: f64 = 1.09;
 const FADE_END: f64 = 1.25;
 
 #[cfg(test)]
-pub(super) fn read(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+pub(super) fn read(sample: &SamplePlanes, voice: &Voice) -> (f32, f32) {
     read_voice::<false>(sample, voice)
 }
 
 #[inline(always)]
-pub(super) fn read_voice<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+pub(super) fn read_voice<const REGIONS: bool>(sample: &SamplePlanes, voice: &Voice) -> (f32, f32) {
     let step = voice.step.abs();
     if step <= FADE_START {
         cubic::<REGIONS>(sample, voice)
@@ -66,7 +66,7 @@ pub(super) fn read_voice<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice)
 
 /// Share the phase in stereo and check a contiguous four-frame window once per channel.
 #[inline(always)]
-fn cubic<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+fn cubic<const REGIONS: bool>(sample: &SamplePlanes, voice: &Voice) -> (f32, f32) {
     let i = voice.pos.floor() as i64;
     let t = (voice.pos - i as f64) as f32;
     let first = (i - 1) as usize;
@@ -83,7 +83,7 @@ fn cubic<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
 
 #[inline(never)]
 fn cubic_edges<const REGIONS: bool>(
-    sample: &SampleBuf,
+    sample: &SamplePlanes,
     voice: &Voice,
     i: i64,
     t: f32,
@@ -114,7 +114,11 @@ fn polynomial([y0, y1, y2, y3]: [f32; 4], t: f32) -> f32 {
 }
 
 #[inline(never)]
-fn band_limited<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
+fn band_limited<const REGIONS: bool>(
+    sample: &SamplePlanes,
+    voice: &Voice,
+    step: f64,
+) -> (f32, f32) {
     let (sl, sr) = sinc(sample, voice, step);
     if step >= FADE_END {
         return (sl, sr);
@@ -125,7 +129,7 @@ fn band_limited<const REGIONS: bool>(sample: &SampleBuf, voice: &Voice, step: f6
 }
 
 #[inline(never)]
-fn sinc(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
+fn sinc(sample: &SamplePlanes, voice: &Voice, step: f64) -> (f32, f32) {
     // The band index follows destination Nyquist. The narrow bands use wider kernels
     // with a transition closer to Nyquist than this nominal cutoff.
     let nyquist = 0.5 / step;
@@ -151,7 +155,7 @@ fn sinc(sample: &SampleBuf, voice: &Voice, step: f64) -> (f32, f32) {
 
 #[inline(always)]
 fn centered_wide_window<'a>(
-    sample: &'a SampleBuf,
+    sample: &'a SamplePlanes,
     voice: &Voice,
     band_index: usize,
 ) -> Option<(f64, &'a [f32], &'a [f32])> {
@@ -188,7 +192,7 @@ fn wide_tail_bits(samples: &[f32; WIDE_TAPS]) -> f32x4 {
 }
 
 #[inline(never)]
-fn sinc_extreme(sample: &SampleBuf, voice: &Voice, band: f64) -> (f32, f32) {
+fn sinc_extreme(sample: &SamplePlanes, voice: &Voice, band: f64) -> (f32, f32) {
     let band = band * EXTREME_SUBDIVISIONS as f64;
     let index = band as usize;
     let mix = splat((band - index as f64) as f32);
@@ -226,7 +230,7 @@ fn phase_rows<const N: usize>(
 
 #[inline(always)]
 fn convolve<const N: usize>(
-    sample: &SampleBuf,
+    sample: &SamplePlanes,
     voice: &Voice,
     fir: &[Band<N>],
     band_index: usize,
@@ -309,7 +313,7 @@ fn convolve_taps(
 
 #[inline(never)]
 fn gather_wrapped_loop<const N: usize>(
-    sample: &SampleBuf,
+    sample: &SamplePlanes,
     voice: &Voice,
     first: i64,
     edge_l: &mut [f32; N],
@@ -388,7 +392,7 @@ mod tests {
     use super::*;
     use crate::sampler::hermite;
 
-    fn old_sinc(sample: &SampleBuf, voice: &Voice) -> (f32, f32) {
+    fn old_sinc(sample: &SamplePlanes, voice: &Voice) -> (f32, f32) {
         let nyquist = 0.5 / voice.step.abs();
         let band = (nyquist - 0.025_f64.min(nyquist * 0.25)) * (2 * BANDS) as f64;
         let index = band as usize;
@@ -402,8 +406,8 @@ mod tests {
         }
     }
 
-    fn asymmetric_sample() -> SampleBuf {
-        SampleBuf {
+    fn asymmetric_sample() -> SamplePlanes {
+        SamplePlanes {
             rate: 144_000.0,
             l: (0..256)
                 .map(|i| (i * 43 % 251) as f32 / 128.0 - 1.0)
@@ -446,7 +450,7 @@ mod tests {
             end: 250.75,
             ..Voice::OFF
         };
-        let candidate_width = |sample: &SampleBuf, voice: &Voice, band| {
+        let candidate_width = |sample: &SamplePlanes, voice: &Voice, band| {
             centered_wide_window(sample, voice, band).map(|(_, l, r)| (l.len(), r.len()))
         };
         // A no-op candidate fails both width witnesses despite matching old PCM.
@@ -696,12 +700,12 @@ mod tests {
         }
     }
 
-    fn alternating_sample() -> SampleBuf {
+    fn alternating_sample() -> SamplePlanes {
         let l: Vec<f32> = (0..128)
             .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
             .collect();
         let r = l.iter().map(|&x| x * -0.5).collect();
-        SampleBuf {
+        SamplePlanes {
             rate: 48_000.0,
             l,
             r,
@@ -710,7 +714,7 @@ mod tests {
 
     #[test]
     fn wrapped_extreme_gather_matches_each_mapped_stereo_tap() {
-        let sample = SampleBuf {
+        let sample = SamplePlanes {
             rate: 384_000.0,
             l: (0..512).map(|i| i as f32).collect(),
             r: (0..512).map(|i| -(i as f32 + 0.5)).collect(),
@@ -959,7 +963,7 @@ mod tests {
     #[test]
     fn changing_fir_width_keeps_the_read_continuous() {
         let l: Vec<f32> = (0..128).map(|i| libm::sinf(i as f32 * 0.98)).collect();
-        let sample = SampleBuf {
+        let sample = SamplePlanes {
             rate: 48_000.0,
             r: l.iter().map(|&x| -x * 0.5).collect(),
             l,

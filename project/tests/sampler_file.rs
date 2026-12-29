@@ -883,7 +883,11 @@ fn a_geometry_mismatch_without_original_text_can_still_be_saved() {
     let mut loaded = load(&path).unwrap();
     loaded.project.channels[0].sampler_edit = project.channels[0].sampler_edit.clone();
     let mut decoded = decode_samples(&loaded);
-    Arc::make_mut(decoded.samples.get_mut(&1).unwrap()).rate = 44100.;
+    let pcm = &decoded.samples[&1];
+    decoded.samples.insert(
+        1,
+        Arc::new(grooviq_engine::SampleBuf::try_new(44100., pcm.l.clone(), pcm.r.clone()).unwrap()),
+    );
     let (c, _p) = engine(EngineConfig {
         sample_rate: 48000.,
     });
@@ -895,23 +899,30 @@ fn a_geometry_mismatch_without_original_text_can_still_be_saved() {
 }
 
 #[test]
-fn non_finite_audio_quarantines_only_its_sampler_and_preserves_the_recipe() {
+fn embedded_invalid_values_are_repaired_once_without_changing_original_bytes_or_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nan.grooviq");
     let (mut project, mut files) = fixture();
-    let mut good = project.channels[0].clone();
-    good.id = 3;
-    good.name = "Good".into();
-    good.sampler_edit = None;
-    project.channels.push(good);
+    let mut plain = project.channels[0].clone();
+    plain.id = 3;
+    plain.name = "Plain".into();
+    plain.sampler_edit = None;
+    project.channels.push(plain);
     project.next_id = 4;
-    files.insert(3, original());
+
     let mut wav = b"RIFF".to_vec();
     wav.extend(1060u32.to_le_bytes());
     wav.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x20\0data");
     wav.extend(1024u32.to_le_bytes());
     for i in 0..256 {
-        wav.extend(if i == 23 { f32::NAN } else { 0.25 }.to_le_bytes());
+        wav.extend(
+            match i {
+                23 => f32::NAN,
+                128 => f32::INFINITY,
+                _ => 0.25,
+            }
+            .to_le_bytes(),
+        );
     }
     let file = SampleFile {
         name: "broken.wav".into(),
@@ -920,11 +931,19 @@ fn non_finite_audio_quarantines_only_its_sampler_and_preserves_the_recipe() {
     let edit = SamplerEdit::new(&file, 48000, 256).unwrap();
     let text = serde_json::to_string(&edit).unwrap();
     project.channels[0].sampler_edit = Some(Box::new(edit.into()));
-    files.insert(1, file);
+    files.insert(1, file.clone());
+    files.insert(3, file.clone());
     save(&project, &files, &path).unwrap();
     let loaded = load(&path).unwrap();
     let decoded = decode_samples(&loaded);
-    assert!(decoded.samples[&1].l[23].is_nan());
+    assert_eq!(decoded.warnings.len(), 1);
+    assert!(decoded.missing.is_empty());
+    assert!(Arc::ptr_eq(&decoded.samples[&1], &decoded.samples[&3]));
+    for plane in [&decoded.samples[&1].l, &decoded.samples[&1].r] {
+        for (i, x) in plane.iter().enumerate() {
+            assert_eq!(*x, if matches!(i, 23 | 128) { 0. } else { 0.25 });
+        }
+    }
     let (c, mut p) = engine(EngineConfig {
         sample_rate: 48000.,
     });
@@ -932,19 +951,19 @@ fn non_finite_audio_quarantines_only_its_sampler_and_preserves_the_recipe() {
     let mut s = Session::new(c.clone());
     let report = s.open(&path, loaded, decoded).unwrap();
     assert!(report.warnings.iter().any(|w| w.contains("Loop")));
-    assert!(s.project().channels[0].sampler_quarantined());
-    assert!(s.checked_export_state().is_err());
+    assert!(!s.project().channels[0].sampler_quarantined());
+    assert!(s.checked_export_state().is_ok());
     assert!(
         c.lock().unwrap().state().channels[0]
             .instrument
             .sample()
-            .is_none()
+            .is_some()
     );
     p.process(&mut [0.; 128], 2);
     c.lock()
         .unwrap()
         .send(grooviq_engine::Command::ChannelNote {
-            channel: grooviq_engine::ChannelId(3),
+            channel: grooviq_engine::ChannelId(1),
             key: 60,
             on: true,
             velocity: 1.,
@@ -956,9 +975,20 @@ fn non_finite_audio_quarantines_only_its_sampler_and_preserves_the_recipe() {
     assert!(out.iter().all(|v| v.is_finite()));
     assert!(out.iter().any(|v| v.abs() > 0.01));
     s.save(None, dir.path()).unwrap();
+    let saved = load(&path).unwrap();
+    assert_eq!(saved.samples[&1].bytes, file.bytes);
+    assert_eq!(saved.samples[&3].bytes, file.bytes);
     let mut archive = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
     let doc = std::io::read_to_string(archive.by_name("project.json").unwrap()).unwrap();
     assert!(doc.contains(&text));
+    let decoded =
+        grooviq_project::decode_samples_budgeted_checked(&saved, &s.media_budget()).unwrap();
+    let recovery = s
+        .open_recovered(Some(&path), saved, decoded, Instant::now())
+        .unwrap();
+    assert_eq!(recovery.warnings, report.warnings);
+    assert_eq!(s.sample(3).unwrap().l[128], 0.);
+    assert!(s.checked_export_state().is_ok());
 }
 
 fn play_edit(
@@ -1034,6 +1064,15 @@ fn source_cuts_follow_moved_triggers_and_keep_the_loop_period() {
     assert!(play_edit(&edit, pcm, 60, true).iter().all(|&x| x == 0.));
 }
 
+fn replace_hidden_frames(pcm: &grooviq_engine::SampleBuf) -> grooviq_engine::SampleBuf {
+    let (mut l, mut r) = (pcm.l.clone(), pcm.r.clone());
+    for channel in [&mut l, &mut r] {
+        channel[..80].fill(-0.75);
+        channel[144..].fill(-0.75);
+    }
+    grooviq_engine::SampleBuf::try_new(pcm.rate, l, r).unwrap()
+}
+
 #[test]
 fn visible_whole_matches_the_slice_key_at_both_pitched_and_reversed_edges() {
     for cents in [0, 1200] {
@@ -1064,11 +1103,7 @@ fn visible_whole_matches_the_slice_key_at_both_pitched_and_reversed_edges() {
                 Some(bounds.start as usize..bounds.end as usize)
             );
             let whole = play_edit(&edit, pcm.clone(), 60, false);
-            let mut hidden = (*pcm).clone();
-            for channel in [&mut hidden.l, &mut hidden.r] {
-                channel[..80].fill(-0.75);
-                channel[144..].fill(-0.75);
-            }
+            let hidden = replace_hidden_frames(&pcm);
             assert_eq!(whole, play_edit(&edit, Arc::new(hidden), 60, false));
             edit.mode = Playback::Slices;
             let slice = play_edit(&edit, pcm, 61, false);
@@ -1089,11 +1124,7 @@ fn shared_whole_reads_only_visible_frames_at_fractional_pitches() {
         .unwrap();
     let bank = grooviq_project::sampler_edit::compile_edit(&edit, pcm.clone()).unwrap();
     assert!(Arc::ptr_eq(bank.audio(), &pcm));
-    let mut hidden = (*pcm).clone();
-    for channel in [&mut hidden.l, &mut hidden.r] {
-        channel[..80].fill(-0.75);
-        channel[144..].fill(-0.75);
-    }
+    let hidden = replace_hidden_frames(&pcm);
     let hidden = Arc::new(hidden);
     for reverse in [false, true] {
         for key in [59, 61] {
@@ -1405,4 +1436,103 @@ fn relink_and_history_refusals_do_not_advance_the_sample_or_undo_position() {
             c.lock().unwrap().state().channels
         );
     }
+}
+
+#[test]
+fn one_source_check_for_256_edited_channels_clips_and_exports() {
+    use grooviq_engine::{SampleBuf, media_budget::MediaBudget, waveform::PeakPyramid};
+    use grooviq_project::{AudioAsset, Loaded, SampleRef, decode_samples_budgeted_checked};
+    let (mut project, mut files) = fixture();
+    for id in 3..=257 {
+        let mut row = project.channels[0].clone();
+        row.id = id;
+        project.channels.push(row);
+        files.insert(id, files[&1].clone());
+    }
+    project.next_id = 261;
+    project
+        .arrangement
+        .tracks
+        .push(grooviq_project::PlaylistTrack {
+            id: 259,
+            name: "Track".into(),
+            color: 0,
+            mute: false,
+        });
+    project.arrangement.clips.push(grooviq_project::Clip {
+        id: 260,
+        track: 259,
+        name: "Loop".into(),
+        start_tick: 0,
+        muted: false,
+        content: grooviq_project::ClipContent::Audio {
+            asset: 258,
+            source_start: 0,
+            source_end: 256,
+            gain: 1.,
+            reverse: false,
+            fade_in: 0,
+            fade_out: 0,
+        },
+    });
+    project.arrangement.audio_assets.push(AudioAsset {
+        id: 258,
+        sample: SampleRef {
+            path: "loop.wav".into(),
+            file: None,
+        },
+        source_rate: 48000,
+        source_frames: 256,
+        original_tempo: None,
+        original_key: None,
+    });
+    files.insert(258, files[&1].clone());
+    let loaded = Loaded {
+        project,
+        samples: files,
+        warnings: vec![],
+    };
+    let budget = MediaBudget::default();
+    let (sources, renders) = SampleBuf::validation_counts();
+    let decoded = decode_samples_budgeted_checked(&loaded, &budget).unwrap();
+    assert_eq!(decoded.samples.len(), 257);
+    assert!(
+        decoded
+            .samples
+            .values()
+            .all(|v| Arc::ptr_eq(v, &decoded.samples[&1]))
+    );
+    let pcm = decoded.samples[&1].clone();
+    assert_eq!(SampleBuf::validation_counts(), (sources + 1, renders));
+    for _ in 0..2 {
+        PeakPyramid::new(pcm.clone()).unwrap();
+        grooviq_project::compile_song::compile_song(&loaded.project, &decoded.samples, None, 1000)
+            .unwrap();
+    }
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(c)));
+    s.set_media_budget(budget);
+    s.open(Path::new("shared.grooviq"), loaded, decoded)
+        .unwrap();
+    for level in [1., 0.5] {
+        use grooviq_project::session::{SamplerChange, SamplerDecision};
+        let stamp = s.sampler_stamp(1).unwrap();
+        let plan = s
+            .plan_sampler_edit(&stamp, SamplerChange::Level(level))
+            .unwrap();
+        s.apply_sampler_edit(plan, SamplerDecision::Apply, Instant::now())
+            .unwrap();
+        let state = s.checked_export_state().unwrap();
+        assert_eq!(state.channels.len(), 256);
+        assert!(!state.song.audio.is_empty());
+        assert!(
+            state
+                .channels
+                .iter()
+                .all(|c| Arc::ptr_eq(c.instrument.sampler_revision().unwrap().audio(), &pcm))
+        );
+    }
+    assert_eq!(SampleBuf::validation_counts(), (sources + 1, renders));
 }

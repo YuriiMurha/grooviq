@@ -49,6 +49,7 @@ pub enum Refusal {
     TrackChanged,
     TooLarge,
     TooLong { seconds: f32, limit: f32 },
+    InvalidValues,
     DriveUnresponsive,
     Expired,
     Cancelled,
@@ -363,6 +364,7 @@ impl Job<'_> {
 
 fn sample_error(error: SampleError) -> Refusal {
     match error {
+        SampleError::InvalidValues => Refusal::InvalidValues,
         SampleError::TooLong { seconds, limit } => Refusal::TooLong { seconds, limit },
         // With in-memory input only budget failures produce Unreadable.
         SampleError::Unreadable(_) => Error::MemoryFull.into(),

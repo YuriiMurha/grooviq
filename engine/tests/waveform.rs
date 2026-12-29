@@ -32,11 +32,6 @@ fn silence_impulse_tiny_and_invalid_buffers() {
     for sample in [
         SampleBuf::try_new(48000.0, vec![], vec![]).unwrap(),
         SampleBuf::try_new(1.0, vec![0.0], vec![0.0]).unwrap(),
-        SampleBuf {
-            rate: 48000.0,
-            l: vec![f32::NAN],
-            r: vec![0.0],
-        },
     ] {
         assert!(PeakPyramid::new(Arc::new(sample)).is_err());
     }

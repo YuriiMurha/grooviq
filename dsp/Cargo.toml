@@ -11,6 +11,7 @@ description = "Built-in instruments and effects (ranges live in each device modu
 name = "grooviq_dsp"
 
 [features]
+test-hooks = []
 # Test hook: `Synth::scalar_reference` renders its voices with the plain scalar code the SIMD
 # kernels replaced, so tests can compare the two bit for bit. Never enabled in a shipped build.
 scalar-reference = []

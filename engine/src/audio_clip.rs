@@ -150,9 +150,7 @@ impl AudioSchedule {
                         decoded_bytes = decoded_bytes
                             .checked_add(b.len().checked_mul(8).ok_or(ControlError::Rejected)?)
                             .ok_or(ControlError::Rejected)?;
-                        if decoded_bytes > 2 * 1024 * 1024 * 1024
-                            || b.l.iter().chain(&b.r).any(|x| !x.is_finite())
-                        {
+                        if decoded_bytes > 2 * 1024 * 1024 * 1024 {
                             return Err(ControlError::Rejected);
                         }
                     }

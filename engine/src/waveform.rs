@@ -67,7 +67,6 @@ impl PeakPyramid {
             || !(8000.0..=384000.0).contains(&sample.rate)
             || sample.rate.fract() != 0.0
             || sample.len() as f64 > sample.rate as f64 * 600.0
-            || sample.l.iter().chain(&sample.r).any(|v| !v.is_finite())
         {
             return Err(InvalidWaveform);
         }
@@ -234,11 +233,7 @@ mod tests {
 
     #[test]
     fn typed_peak_failures_preserve_the_string_api() {
-        let sample = Arc::new(SampleBuf {
-            rate: 48000.0,
-            l: vec![f32::NAN],
-            r: vec![0.0],
-        });
+        let sample = Arc::new(SampleBuf::try_new(1., vec![0.], vec![0.]).unwrap());
         for (limit, expected, message) in [
             (
                 0,

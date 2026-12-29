@@ -1015,3 +1015,55 @@ fn finished_audio_that_spells_metadata_is_preserved() {
     assert_eq!(actual.l, expected);
     assert_eq!(actual.r, expected);
 }
+
+#[test]
+fn invalid_pcm_is_refused_on_import_and_repaired_only_for_embedded_audio() {
+    use grooviq_engine::{
+        decode_project_sample, decode_sample_budgeted, media_budget::MediaBudget,
+    };
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for side in [0, 1] {
+            let mut wav = std::io::Cursor::new(Vec::new());
+            let mut writer = hound::WavWriter::new(
+                &mut wav,
+                hound::WavSpec {
+                    channels: 2,
+                    sample_rate: 48000,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )
+            .unwrap();
+            let mut frames = [[0.5, -0.5], [-0.0, 0.25], [1.5, -2.0]];
+            frames[1][side] = bad;
+            for x in frames.iter().flatten() {
+                writer.write_sample(*x).unwrap();
+            }
+            writer.finalize().unwrap();
+            let bytes = wav.into_inner();
+            let budget = MediaBudget::default();
+            assert_eq!(
+                decode_sample(&bytes, None, 600.),
+                Err(SampleError::InvalidValues)
+            );
+            assert_eq!(
+                decode_sample_budgeted(&bytes, None, 600., &budget),
+                Err(SampleError::InvalidValues)
+            );
+            assert_eq!(budget.used(), 0);
+            frames[1][side] = 0.;
+            for b in [None, Some(&budget)] {
+                let (sample, repaired) = decode_project_sample(&bytes, None, b).unwrap();
+                assert!(repaired);
+                assert_eq!(sample.len(), 3);
+                for (i, pair) in frames.iter().enumerate() {
+                    assert_eq!(
+                        [sample.l[i], sample.r[i]].map(f32::to_bits),
+                        pair.map(f32::to_bits)
+                    );
+                }
+            }
+            assert_eq!(budget.used(), 0);
+        }
+    }
+}

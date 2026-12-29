@@ -4,10 +4,11 @@
 //! Projects embed each sample's original file bytes, so decoding works from memory
 //! ([`decode_sample`]); [`load_sample`] reads a file and decodes it the same way.
 
-use grooviq_dsp::sampler::SampleBuf;
+use grooviq_dsp::sampler::{SampleBuf, SamplePlanes};
 use std::fmt;
 use std::io::{Cursor, ErrorKind};
 use std::path::Path;
+use std::sync::Arc;
 use symphonia::core::checksum::Crc32;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -36,10 +37,14 @@ pub enum SampleError {
     Unsupported,
     /// A known format, but damaged.
     Corrupt(String),
+    InvalidValues,
     /// Decodes to no frames.
     Empty,
     /// Longer than the limit; `limit` is the limit that was applied, in seconds.
-    TooLong { seconds: f32, limit: f32 },
+    TooLong {
+        seconds: f32,
+        limit: f32,
+    },
     /// A WAV whose header was never filled in (the recorder stopped before finishing it) and
     /// that holds no sound after it.
     Unfinished,
@@ -57,6 +62,10 @@ impl fmt::Display for SampleError {
                 "This file is not a sound Grooviq can open; use WAV, AIFF, FLAC, MP3 or OGG."
             ),
             Self::Corrupt(why) => write!(f, "This sample file is damaged ({why})."),
+            Self::InvalidValues => write!(
+                f,
+                "This sample file is damaged (the audio contains invalid values)."
+            ),
             Self::Empty => write!(f, "This sample file has no sound in it."),
             Self::TooLong { seconds, limit } => write!(
                 f,
@@ -155,7 +164,12 @@ pub fn decode_sample(
     extension: Option<&str>,
     max_seconds: f32,
 ) -> Result<SampleBuf, SampleError> {
-    decode_sample_inner(bytes, extension, max_seconds, None)
+    let planes = decode_sample_inner(bytes, extension, max_seconds, None)?;
+    strict(planes)
+}
+
+fn strict(planes: SamplePlanes) -> Result<SampleBuf, SampleError> {
+    SampleBuf::try_new(planes.rate, planes.l, planes.r).map_err(|_| SampleError::InvalidValues)
 }
 
 /// Shared-budget decoder; reserve planar growth before allocation. The borrowed Symphonia
@@ -166,11 +180,41 @@ pub fn decode_sample_budgeted(
     max_seconds: f32,
     budget: &crate::media_budget::MediaBudget,
 ) -> Result<std::sync::Arc<SampleBuf>, SampleError> {
-    let mut output = budget.reserve(0).map_err(media_error)?;
-    let sample = decode_sample_inner(bytes, extension, max_seconds, Some((&mut output, budget)))?;
-    let sample = std::sync::Arc::new(sample);
-    let allocated = (sample.l.capacity() + sample.r.capacity()) * 4;
-    output.bind(1, &sample, allocated).map_err(media_error)?;
+    decode_shared(bytes, extension, max_seconds, Some(budget), strict)
+}
+
+/// Embedded media is recoverable. The flag reports whether any values were replaced.
+pub fn decode_project_sample(
+    bytes: &[u8],
+    extension: Option<&str>,
+    budget: Option<&crate::media_budget::MediaBudget>,
+) -> Result<(Arc<SampleBuf>, bool), SampleError> {
+    let mut repaired = false;
+    let sample = decode_shared(bytes, extension, MAX_SAMPLE_SECONDS, budget, |planes| {
+        let (sample, changed) = SampleBuf::repair(planes);
+        repaired = changed;
+        Ok(sample)
+    })?;
+    Ok((sample, repaired))
+}
+
+fn decode_shared(
+    bytes: &[u8],
+    extension: Option<&str>,
+    max_seconds: f32,
+    budget: Option<&crate::media_budget::MediaBudget>,
+    check: impl FnOnce(SamplePlanes) -> Result<SampleBuf, SampleError>,
+) -> Result<Arc<SampleBuf>, SampleError> {
+    let mut output = budget
+        .map(|b| b.reserve(0))
+        .transpose()
+        .map_err(media_error)?;
+    let planes = decode_sample_inner(bytes, extension, max_seconds, output.as_mut().zip(budget))?;
+    let sample = Arc::new(check(planes)?);
+    if let Some(output) = output {
+        let allocated = (sample.l.capacity() + sample.r.capacity()) * 4;
+        output.bind(1, &sample, allocated).map_err(media_error)?;
+    }
     Ok(sample)
 }
 fn media_error(e: crate::media_budget::MediaLimit) -> SampleError {
@@ -184,7 +228,7 @@ fn decode_sample_inner(
         &mut crate::media_budget::MediaReservation,
         &crate::media_budget::MediaBudget,
     )>,
-) -> Result<SampleBuf, SampleError> {
+) -> Result<SamplePlanes, SampleError> {
     let mut repairs = if let Some((_, budget)) = &quota {
         Some(budget.reserve(0).map_err(media_error)?)
     } else {
@@ -402,7 +446,7 @@ fn decode_sample_inner(
     // The vectors grew by doubling; hand back exactly what was decoded.
     l.shrink_to_fit();
     r.shrink_to_fit();
-    Ok(SampleBuf {
+    Ok(SamplePlanes {
         rate: rate as f32,
         l,
         r,

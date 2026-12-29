@@ -179,11 +179,7 @@ fn pictures_have_a_separate_512_mib_pool() {
 
 #[test]
 fn peaks_preserve_stereo_transients_and_have_finite_bounds() {
-    let sample = SampleBuf {
-        rate: 48000.0,
-        l: vec![f32::NAN, -0.5, 0.0],
-        r: vec![f32::INFINITY, 0.75, 2.0],
-    };
+    let sample = SampleBuf::try_new(48000., vec![0., -0.5, 0.0], vec![0., 0.75, 2.0]).unwrap();
     let LibraryDetail::Audio { peaks, .. } = summarize(&sample) else {
         panic!()
     };

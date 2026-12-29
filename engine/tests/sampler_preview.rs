@@ -11,11 +11,8 @@ const CFG: EngineConfig = EngineConfig {
 };
 
 fn pcm(l: Vec<f32>) -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: 48000.,
-        r: l.iter().map(|x| -x).collect(),
-        l,
-    })
+    let r = l.iter().map(|x| -x).collect();
+    Arc::new(SampleBuf::try_new(48000., l, r).unwrap())
 }
 fn level(value: f32) -> Arc<SampleBuf> {
     pcm(vec![value; 1024])
@@ -827,7 +824,7 @@ fn one_period_includes_tape_rate_and_pitch() {
 
 #[test]
 fn nonfinite_audio_ends_the_bad_audition_instead_of_faulting_every_block() {
-    let r = Rig::new(state(level(f32::NAN)));
+    let r = Rig::new(state(level(f32::MAX)));
     let token = r.play(Original, true);
     assert_eq!(r.left(BLOCK), vec![0.; BLOCK]);
     assert_eq!(r.position(token), None);
