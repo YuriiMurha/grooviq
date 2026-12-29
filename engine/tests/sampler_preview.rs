@@ -961,3 +961,58 @@ fn refused_removals_leave_the_running_preview_intact() {
     drop(c);
     assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
 }
+
+#[test]
+fn stops_and_repeat_edits_fade_real_noise_without_a_low_thump() {
+    // Second difference of deterministic noise leaves little bass. Holding
+    // just the last sample through the ramp adds a large near-DC pulse.
+    let mut seed = 7u32;
+    let noise: Vec<_> = (0..1026)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32 as f32) / i32::MAX as f32
+        })
+        .collect();
+    let source = pcm(noise
+        .windows(3)
+        .map(|w| (w[2] - 2. * w[1] + w[0]) * 0.2)
+        .collect());
+    let bass_db = |samples: &[f32]| {
+        // Mean power of the normalized 0..149 Hz Fourier coefficients.
+        let power: f64 = (0..150)
+            .map(|hz| {
+                let step = std::f64::consts::TAU * f64::from(hz) / 48000.;
+                let (mut re, mut im) = (0., 0.);
+                for (i, &v) in samples.iter().enumerate() {
+                    let (sin, cos) = (step * i as f64).sin_cos();
+                    re += f64::from(v) * cos;
+                    im += f64::from(v) * sin;
+                }
+                re * re + im * im
+            })
+            .sum();
+        10. * (power / 150. / (samples.len() as f64).powi(2)).log10()
+    };
+    for edit in [true, false] {
+        let r = Rig::new(state(source.clone()));
+        let token = r.play(Edited, true);
+        let at = if edit { 1024 } else { 512 };
+        assert_eq!(r.left(at), source.l[..at]);
+        if edit {
+            r.edit(revision(0.));
+        } else {
+            r.c.lock().unwrap().stop_sampler_preview(token);
+        }
+        let release = r.left(256);
+        let db = bass_db(&release[..240]);
+        assert!(db < -55., "edit={edit}, bass={db} dB");
+        for (i, &sample) in release[..240].iter().enumerate() {
+            let expected = source.l[(at + i) % 1024] * (1. - (i + 1) as f32 / 240.);
+            assert!(
+                (sample - expected).abs() < 0.00001,
+                "edit={edit}, frame={i}"
+            );
+        }
+        assert_eq!(release[240..], [0.; 16]);
+    }
+}
