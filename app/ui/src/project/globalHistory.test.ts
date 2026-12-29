@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import type { ProjectHistoryReply } from "../api/arrangement";
 import { registerAdjustment } from "./pending";
+import { CommitQueue } from "../roll/commitQueue";
+import { NoteStore } from "../roll/noteStore";
 import { setRollHistory } from "./noteHistory";
 import { dispatchGlobalHistory, orderHistoryStep, type GlobalHistoryAdapter, type HistoryEffect, type HistoryResult } from "./globalHistory";
 
@@ -213,5 +215,54 @@ it("never suggests repeating a sent step with a stale reply", async () => {
   }));
   expect(await dispatchGlobalHistory(origin, false, { ...adapter, invoke, notSent })).toEqual({ status: "stale" });
   expect(invoke).toHaveBeenCalledTimes(1);
+  expect(notSent).not.toHaveBeenCalled();
+});
+
+it("never suggests repeating a sent Undo when a pattern switch cancels its barrier", async () => {
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: async () => ({ revision: 1, notes: [] }) });
+  const close = setRollHistory(roll);
+  const { adapter, invoke } = harness();
+  const notSent = vi.fn();
+  try {
+    const result = await dispatchGlobalHistory(origin, false, {
+      ...adapter, notSent, ordered: command => orderHistoryStep(command, () => true),
+      invoke: () => {
+        const reply = invoke();
+        roll.setPatternId(2);
+        return reply;
+      },
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ status: "stale" });
+    expect(notSent).not.toHaveBeenCalled();
+  } finally { close(); await roll.flush(); }
+});
+
+it("a failed roll command cancels the history step behind it as stale", async () => {
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  const { adapter, invoke } = harness();
+  const notSent = vi.fn();
+  try {
+    const result = await dispatchGlobalHistory(origin, false, {
+      ...adapter, notSent, ordered: command => {
+        roll.run(async () => { throw new Error("prior failure"); });
+        return orderHistoryStep(command, () => true);
+      },
+    });
+    expect(result).toEqual({ status: "stale" });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(notSent).not.toHaveBeenCalled();
+  } finally { close(); await roll.flush(); }
+});
+
+it("propagates an invalid native notes target through the roll barrier without inviting a retry", async () => {
+  const { adapter, invoke, refresh } = harness({ kind: "notes", pattern: -1 });
+  const notSent = vi.fn();
+  await expect(dispatchGlobalHistory(origin, false, {
+    ...adapter, notSent, ordered: command => orderHistoryStep(command, () => true),
+  })).rejects.toThrow("Invalid native history target");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
   expect(notSent).not.toHaveBeenCalled();
 });

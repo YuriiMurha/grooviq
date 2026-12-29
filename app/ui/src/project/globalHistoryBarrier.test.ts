@@ -185,12 +185,19 @@ it("closing the roll in the project queue drops the unsent step and leaves both 
   const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
   const close = setRollHistory(roll);
   let release!: () => void;
-  const prior = queue.enqueue(() => new Promise<void>(resolve => { release = resolve; }));
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const prior = queue.enqueue(() => held);
+  let queued!: () => void;
+  const inProjectQueue = new Promise<void>(resolve => { queued = resolve; });
   const send = vi.fn(async (): Promise<HistoryResult> => ({ status: "applied", generation: 7, revision: 12, effect: { kind: "empty" } }));
   try {
     const waiting = orderHistoryStep(still => runHistoryLane({ generation: 7, replacements: 0 }, send,
-      { ...adapter, canStart: still }), () => true);
-    await Promise.resolve();
+      { ...adapter, canStart: still, enqueueMutation: command => {
+        const pending = adapter.enqueueMutation(command);
+        queued();
+        return pending;
+      } }), () => true);
+    await inProjectQueue;
     close();
     release();
     await prior;
