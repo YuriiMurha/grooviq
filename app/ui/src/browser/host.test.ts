@@ -3,6 +3,7 @@ import type { invokeCommand } from "../api/ipc";
 import type { LibrarySnapshot } from "../api/generated/contract";
 import { BrowserModel } from "./browser";
 import { placementHost, type PlacementPort } from "./host";
+import { isSoundUndo } from "./placementUndo";
 import type { RecoveredPlacement } from "./placementFlow";
 import { soundNotices } from "./notices";
 import { nativeLibrary } from "./native";
@@ -427,4 +428,96 @@ test("a recovered retry clears the previous refusal without inventing Undo", asy
   expect(recovered.kind).toBe("added");
   expect(line.snapshot()).toBe(recovered);
   expect(line.snapshot()?.token).toBeUndefined();
+});
+
+async function undoFixture() {
+  const f = await fixture();
+  const stamp = { generation: f.project.generation, revision: 1 };
+  f.model.host.revision = async () => ({ ...stamp });
+  let reply!: () => void;
+  let stop!: () => void;
+  f.submit.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+    reply = resolve;
+    stop = () => reject("cancelled");
+  }));
+  const cancel = vi.fn(() => { stop(); return true; });
+  f.model.host.cancelUnsent = cancel;
+  f.model.move(0);
+  const placed = f.model.place();
+  return { ...f, stamp, cancel, reply, placed };
+}
+
+test("immediate Undo cancels only the unsent sound and reports its name", async () => {
+  const { model, cancel, placed, report } = await undoFixture();
+  const sound = model.pendingUndo.snapshot()!;
+  expect(isSoundUndo(sound.id)).toBe(true);
+  expect(isSoundUndo("9:1:45")).toBe(false);
+  expect(await model.undoPending(sound.id)).toBeNull();
+  await placed;
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(model.pendingUndo.snapshot()).toBeNull();
+  expect(report).toHaveBeenCalledExactlyOnceWith({ kind: "cancelled", text: expect.stringContaining(model.row(0)!.name) });
+  expect(await model.undoPending("9:1:45")).toBe("9:1:45");
+});
+
+test("a step or knob after the drop leaves placement alone and keeps native Undo targeted", async () => {
+  const { model, stamp, cancel, reply, placed } = await undoFixture();
+  const sound = model.pendingUndo.snapshot()!;
+  stamp.revision++;
+  expect(await model.pendingIsCurrent(sound)).toBe(false);
+  expect(await model.undoPending("9:1:46")).toBe("9:1:46");
+  expect(await model.undoPending()).toBeUndefined();
+  expect(cancel).not.toHaveBeenCalled();
+  reply();
+  await placed;
+  expect(model.selected).toBeUndefined();
+});
+
+test("a sound published between press and click resolves only its returned native token", async () => {
+  const { model, reply, placed, cancel } = await undoFixture();
+  const pressed = model.pendingUndo.snapshot()!.id;
+  model.acceptedPlacement("9:1:47");
+  reply();
+  await placed;
+  expect(await model.undoPending(pressed)).toBe("9:1:47");
+  expect(await model.undoPending(pressed + "0")).toBeNull();
+  expect(cancel).not.toHaveBeenCalled();
+});
+
+test("several waiting sounds undo newest first without sending the retired sounds", async () => {
+  const { model, submit, placed, cancel } = await undoFixture();
+  const first = model.pendingUndo.snapshot();
+  model.move(1);
+  const second = model.place();
+  const middle = model.pendingUndo.snapshot();
+  model.move(2);
+  const third = model.place();
+  expect(await model.undoPending()).toBeNull();
+  await third;
+  expect(model.pendingUndo.snapshot()).toBe(middle);
+  expect(await model.undoPending()).toBeNull();
+  await second;
+  expect(model.pendingUndo.snapshot()).toBe(first);
+  expect(cancel).not.toHaveBeenCalled();
+  expect(await model.undoPending()).toBeNull();
+  await placed;
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+test.each([false, true])("a previous placement advances the waiting revision only without an intervening edit (%s)", async edited => {
+  const { model, stamp, submit, reply, placed } = await undoFixture();
+  let complete!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
+  model.move(1);
+  const next = model.place();
+  if (edited) stamp.revision++;
+  const before = { ...stamp };
+  stamp.revision++;
+  model.acceptedPlacement("9:1:47", before, { ...stamp });
+  reply();
+  await placed;
+  expect(await model.pendingIsCurrent(model.pendingUndo.snapshot()!)).toBe(!edited);
+  complete();
+  await next;
 });
