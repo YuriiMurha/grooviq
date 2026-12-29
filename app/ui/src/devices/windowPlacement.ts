@@ -141,7 +141,17 @@ function allReachable(places: readonly Placement[], view: DeviceViewport) {
 }
 
 /** Opens above the current stack, preserving each title bar that can already be grabbed. */
-export function openingPlacement(stack: readonly Placement[], view: DeviceViewport): Placement {
+export function openingPlacement(
+  stack: readonly Placement[], view: DeviceViewport, row?: { top: number; bottom: number },
+): Placement {
+  if (!stack.length && row) {
+    const center = diagonal(view, 0);
+    const height = view.frameHeight * view.scale;
+    const lowest = Math.floor(view.h - view.reserveBottom - height);
+    const overlaps = row.bottom > center.y && row.top < center.y + height;
+    return overlaps && lowest - center.y >= CASCADE ? { x: center.x, y: lowest } : center;
+  }
+
   const reachable = reachableBars(stack, view);
   let earlier: Placement | undefined;
   let unused: Placement | undefined;

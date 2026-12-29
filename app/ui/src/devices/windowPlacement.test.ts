@@ -152,6 +152,44 @@ describe("placement with an existing stack", () => {
     w, h, frameHeight: DESIGN_H, reserveBottom: HINT_BAR_HEIGHT, scale: fitScale(w, h, HINT_BAR_HEIGHT),
   });
 
+  it.each([
+    { w: 1280, h: 800, top: 84, bottom: 124, y: 124 },
+    { w: 1280, h: 800, top: 108, bottom: 148, y: 248 },
+    { w: 1280, h: 800, top: 692, bottom: 720, y: 124 },
+    { w: 1680, h: 1050, top: 108, bottom: 148, y: 249 },
+    { w: 1680, h: 1050, top: 430, bottom: 470, y: 498 },
+    { w: 1680, h: 1050, top: 769, bottom: 809, y: 249 },
+    { w: 900, h: 560, top: 108, bottom: 148, y: 4 },
+    { w: 1280, h: 599, top: 108, bottom: 148, y: 24 },
+    { w: 1280, h: 600, top: 108, bottom: 148, y: 48 },
+  ])("places the first editor for a row at $top–$bottom in $w × $h", ({ w, h, top, bottom, y }) => {
+    expect(openingPlacement([], view(w, h), { top, bottom })).toEqual({ x: (w - DESIGN_W) / 2, y });
+  });
+
+  it("uses the shortened frame when placing a scaled editor below a row", () => {
+    const area = deviceViewport(640, 600, 56, HINT_BAR_HEIGHT);
+    const place = openingPlacement([], area, { top: 100, bottom: 140 });
+    expect(place.y).toBe(Math.floor(area.h - area.reserveBottom - area.frameHeight * area.scale));
+  });
+
+  it("keeps all three title bars reachable after raising each editor", () => {
+    const viewport = view(1280, 800);
+    const stack: Placement[] = [];
+    for (const bottom of [400, 500, 600]) {
+      stack.push(openingPlacement(stack, viewport, { top: bottom - 40, bottom }));
+    }
+    for (const raised of [...stack]) {
+      stack.splice(stack.indexOf(raised), 1);
+      stack.push(raised);
+      for (const [i, { x, y }] of stack.entries()) {
+        const above = stack.slice(i + 1);
+        // Either the top gutter or one side grip must remain clear.
+        expect(above.every(p => p.y >= y + 4) || above.every(p => p.x >= x + 10 || p.y >= y + 24)
+          || above.every(p => p.x <= x - 10 || p.y >= y + 24)).toBe(true);
+      }
+    }
+  });
+
   it.each([{ x: 224, y: 148 }, { x: 223, y: 147 }])(
     "skips a new position that would hide the survivor at ($x, $y)",
     (survivor) => {

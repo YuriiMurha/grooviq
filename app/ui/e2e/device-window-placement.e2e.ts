@@ -1,5 +1,5 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
-import { expect, presetValues, project, soundsFor, test, workspaceReady } from "./fixture";
+import { clickCell, expect, presetValues, project, soundsFor, test, workspaceReady } from "./fixture";
 
 const demo = project(["Kick"]);
 demo.channels.push({
@@ -16,7 +16,7 @@ demo.channels.push({
   synth: presetValues("Reese"), preset: "Reese",
 });
 demo.nextId = 5;
-test.use({ seed: { project: demo, files: soundsFor(["Kick"]) }, viewport: { width: 900, height: 560 }, reducedMotion: "reduce" });
+test.use({ seed: { project: demo, files: soundsFor(["Kick"]), audioLog: [] }, viewport: { width: 900, height: 560 }, reducedMotion: "reduce" });
 
 async function expectAboveHintBar(app: Page, dialog: Locator) {
   const hintBar = app.locator(".hintbar");
@@ -91,6 +91,39 @@ async function capturePlacement(app: Page, info: TestInfo, scenario: string) {
   });
 }
 
+test("opening a sampler leaves the source row playable", async ({ app, mock }, info) => {
+  await app.setViewportSize({ width: 1280, height: 800 });
+  await workspaceReady(app);
+  await openerFor(app, "Kick sampler").click();
+  const kick = dialogFor(app, "Kick sampler");
+  await expect(kick).toBeVisible();
+  await expectAboveHintBar(app, kick);
+  await app.screenshot({ path: info.outputPath("first.png"), animations: "disabled" });
+
+  const row = app.getByRole("group", { name: "Kick", exact: true });
+  const [rack, editor, toolbar, hint] = await Promise.all([
+    row.boundingBox(), kick.boundingBox(), app.locator(".toolbar").boundingBox(), app.locator(".hintbar").boundingBox(),
+  ]);
+  if (!rack || !editor || !toolbar || !hint) throw new Error("Expected the row, editor and both bars");
+  // The first row clears the centred editor by 4 px in this viewport.
+  expect(editor.y).toBeGreaterThanOrEqual(rack.y + rack.height);
+  expect(editor.y - (toolbar.y + toolbar.height)).toBe(hint.y - (editor.y + editor.height));
+  await clickCell(app, 0, 3);
+  await expect.poll(async () => (await mock.view()).pattern.cells["1"][3]).toBe(0.8);
+  expect(await kick.boundingBox()).toEqual(editor);
+
+  await kick.getByRole("button", { name: "Close the Kick sampler" }).click();
+  await openerFor(app, "Pad synth").click();
+  const pad = dialogFor(app, "Pad synth");
+  await expect(pad).toBeVisible();
+  await expectAboveHintBar(app, pad);
+  const fourth = app.getByRole("group", { name: "Pad", exact: true });
+  const [last, synth] = await Promise.all([fourth.boundingBox(), pad.boundingBox()]);
+  if (!last || !synth) throw new Error("The fourth row and synth must be visible");
+  expect(synth.y).toBeGreaterThanOrEqual(Math.min(last.y + last.height, hint.y - synth.height));
+  await app.screenshot({ path: info.outputPath("fourth.png"), animations: "disabled" });
+});
+
 test("closing the first editor leaves room to open another without moving the survivor", async ({ app }, info) => {
   await app.setViewportSize({ width: 1280, height: 800 });
   await workspaceReady(app);
@@ -124,7 +157,10 @@ test("resizing three editors keeps each title bar reachable", async ({ app }, in
   await openEditor(app, "Kick sampler");
   await openEditor(app, "Bass synth");
   await openEditor(app, "Lead synth");
-  await expectReachableEditors(app, "Kick sampler", "Bass synth", "Lead synth");
+  for (const name of ["Kick sampler", "Bass synth", "Lead synth"]) {
+    await openEditor(app, name);
+    await expectReachableEditors(app, "Kick sampler", "Bass synth", "Lead synth");
+  }
 
   await app.setViewportSize({ width: 900, height: 560 });
   await expectAboveHintBar(app, dialogFor(app, "Lead synth"));
