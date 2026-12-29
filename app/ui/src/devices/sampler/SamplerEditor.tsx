@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { channelWaveform } from "../../api/notes";
 import { useSampleRevision } from "../../rack/sampleRevision";
+import { ConfirmDialog } from "../../project/ConfirmDialog";
 import type { ChannelView } from "../../api/project";
 import { useAutomationCreation, useAutomationGestureGuard } from "../../playlist/automation/creationContext";
 import { EnvelopeGraph } from "../controls/EnvelopeGraph";
@@ -16,6 +18,7 @@ import { CHOKE_GROUPS, formatValue, samplerParam, section, type Placement, type 
 import { WaveformView, type MarkerControls, type MarkerInfo } from "./WaveformView";
 import { SliceBlocks } from "./SliceBlocks";
 import { useSampler } from "./useSampler";
+import { useRecipeTrim } from "./useRecipeTrim";
 import { trimRepairState } from "./trimRepair";
 import { useTrimRepair } from "./useTrimRepair";
 import "./trimRepair.css";
@@ -176,18 +179,24 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
   ) as Record<Marker, MarkerInfo>;
 
   const missing = peaks === "none";
-  const edited = sampler.view?.recipe;
+  const trim = useRecipeTrim(sampler.view, sampler.command, onError);
+  const edited = trim.range;
   const frames = channel.sampleFrames;
   const controls: MarkerControls = {
     name: channel.name, markers, loop: v("loop") >= 0.5,
     region: {
       start: edited && frames ? edited.start / frames : v("start"),
       end: edited && frames ? edited.end / frames : v("end"),
+      frameTrim: !!edited,
       loopStart: v("loop_start"), reverse: v("reverse") >= 0.5, frames,
     },
-    busy: repair.busy || !!edited,
+    busy: repair.busy || trim.busy,
     onTrimIntent: repair.invalidate,
-    begin: params.begin, set: params.set,
+    begin: id => edited && id !== "loop_start" ? trim.begin(id) : params.begin(id),
+    set: (id, value) => {
+      if (edited && id !== "loop_start") trim.begin(id).commit(value);
+      else params.set(id, value);
+    },
   };
   const wave = (
     <WaveformView {...controls} peaks={missing ? null : (peaks ?? EMPTY)}>
@@ -220,7 +229,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
     void params.send({ kind: "setChoke", channel: channel.id, group }).then(() => setChoke((c) => (c === group ? null : c)));
   };
 
-  return (
+  return <>
     <DeviceWindow
       title={channel.name}
       device="Sampler"
@@ -237,7 +246,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
           <Segmented name="Sampler view" min={0} value={sampler.face === "blocks" ? 0 : 1}
             className="sampler-face" options={["Blocks", "Sound"]} disabled={!sampler.sound}
             does="Show the slices or shape the whole sound."
-            onChange={i => { params.cancelAll(); sampler.choose(i ? "sound" : "blocks"); }} />
+            onChange={i => { params.cancelAll(); trim.cancel(); sampler.choose(i ? "sound" : "blocks"); }} />
           <div className="sampler-out">{slot("header", "head", { row: true, size: 26 })}</div>
         </>
       }
@@ -253,7 +262,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
             "sample",
             <>
               {wave}
-              {(diagnosis.damaged || diagnosis.wholeFrame || repair.offer || repair.busy) && <div className="sampler-trim-repair">
+              {!edited && (diagnosis.damaged || diagnosis.wholeFrame || repair.offer || repair.busy) && <div className="sampler-trim-repair">
                 <span role="status">{repair.busy ? "Updating trim…" : diagnosis.stuck ? "This saved trim needs repair. Neither marker can leave a full frame." : diagnosis.damaged ? "This saved trim is shorter than a frame or crossed. Move a legal marker or use the whole sample." : diagnosis.wholeFrame ? "Whole sample selected. A one-frame sample cannot be trimmed smaller." : "Whole sample selected."}</span>
                 {diagnosis.damaged && <button type="button" className="dbutton" disabled={repair.busy || !repair.ready} onClick={repair.reset}>Use whole sample</button>}
                 {repair.offer && <button type="button" className="dbutton" disabled={repair.busy} onClick={repair.undo}>Undo reset</button>}
@@ -328,7 +337,13 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
         </div>
       </div>}
     </DeviceWindow>
-  );
+    {trim.question && createPortal(<ConfirmDialog title={`Trim ${channel.name}?`}
+      message={`This changes which slices ${trim.question.affectedNotes === 1 ? "1 existing note can play" : trim.question.affectedNotes + " existing notes can play"}. The notes stay in their patterns.`}
+      actions={[
+        { label: "Cancel", primary: true, hint: "Keep the current region.", onSelect: () => trim.answer(false) },
+        { label: "Apply trim", hint: "Use the new region across all patterns.", onSelect: () => trim.answer(true) },
+      ]} onDismiss={() => trim.answer(false)} />, document.body)}
+  </>;
 }
 
 const EMPTY = new Float32Array(0);
