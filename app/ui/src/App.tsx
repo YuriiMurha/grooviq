@@ -302,7 +302,7 @@ export function App() {
         recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
       }, token).then((reply) => {
         if (!current()) return;
-        if (!redo && reply.status === "applied" && reply.appliedToken) {
+        if (reply.status === "applied" && reply.appliedToken) {
           const notice = sounds.notices.snapshot();
           if (notice?.kind === "added" && notice.token === reply.appliedToken) sounds.notices.hide(notice);
         }
