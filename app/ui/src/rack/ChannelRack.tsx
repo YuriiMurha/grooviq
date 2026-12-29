@@ -344,7 +344,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           actions={[
             { label: "Cancel", hint: "Keeps the channel.", onSelect: () => setRemoving(null) },
             {
-              label: "Remove",
+              label: "Remove", danger: true,
               hint: `Removes ${removing.name} from the project.`,
               primary: true,
               onSelect: () => void remove(removing),

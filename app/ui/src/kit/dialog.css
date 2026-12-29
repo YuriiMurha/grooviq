@@ -1,0 +1,11 @@
+.modal-actions { flex-wrap: wrap; }
+.modal-actions .btn.danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-color: var(--warn);
+  box-shadow: inset 3px 0 var(--warn);
+}
+.modal-actions .btn.danger svg { color: var(--warn); }
+.modal-actions .btn.danger:hover { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); }

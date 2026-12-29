@@ -1,5 +1,6 @@
 import { useId } from "react";
-import { Modal } from "./Modal";
+import { Icon } from "../kit/icons";
+import { Dialog } from "../kit/Dialog";
 
 export interface ConfirmAction {
   label: string;
@@ -8,6 +9,7 @@ export interface ConfirmAction {
   onSelect: () => void;
   /** The suggested answer: it has focus first. */
   primary?: boolean;
+  danger?: boolean;
 }
 
 interface Props {
@@ -21,22 +23,23 @@ interface Props {
 export function ConfirmDialog({ title, message, actions, onDismiss }: Props) {
   const messageId = useId();
   return (
-    <Modal title={title} descriptionId={messageId} onDismiss={onDismiss}>
+    <Dialog title={title} descriptionId={messageId} onDismiss={onDismiss}>
       <p id={messageId} className="modal-message">{message}</p>
       <div className="modal-actions">
         {actions.map((a) => (
           <button
             key={a.label}
             type="button"
-            className={a.primary ? "btn primary" : "btn"}
+            className={a.danger ? "btn danger" : a.primary ? "btn primary" : "btn"}
             data-autofocus={a.primary ? "" : undefined}
             data-hint={a.hint}
             onClick={a.onSelect}
           >
+            {a.danger && <Icon name="triangle-alert" />}
             {a.label}
           </button>
         ))}
       </div>
-    </Modal>
+    </Dialog>
   );
 }

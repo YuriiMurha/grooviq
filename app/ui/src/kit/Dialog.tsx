@@ -1,7 +1,6 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
-
-const FOCUSABLE =
-  "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+import { FOCUSABLE, moveTab } from "./focus";
+import "./dialog.css";
 
 type OpenModal = { dialog: HTMLDialogElement; restoreFocus: HTMLElement | null };
 const openModals: OpenModal[] = [];
@@ -21,7 +20,7 @@ interface Props {
 
 /** A modal dialog: it takes focus (the element marked `data-autofocus`, else the first control),
  * keeps Tab inside, gives focus back when it closes, and Escape dismisses it if it can be. */
-export function Modal({ title, descriptionId, onDismiss, children }: Props) {
+export function Dialog({ title, descriptionId, onDismiss, children }: Props) {
   const box = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -35,7 +34,13 @@ export function Modal({ title, descriptionId, onDismiss, children }: Props) {
     dialog.showModal();
     openModals.push(entry);
     focusFirst(dialog);
+    // A native dialog can still be open when its focused child has blurred.
+    const fromBody = (event: globalThis.KeyboardEvent) => {
+      if (event.target === document.body && openModals.at(-1) === entry) moveTab(dialog, event, true);
+    };
+    document.addEventListener("keydown", fromBody);
     return () => {
+      document.removeEventListener("keydown", fromBody);
       const index = openModals.indexOf(entry);
       const above = openModals[index + 1];
       // An overlapping dialog may outlive the one containing its original focus target.
@@ -65,19 +70,7 @@ export function Modal({ title, descriptionId, onDismiss, children }: Props) {
       e.preventDefault();
       e.stopPropagation();
       onDismiss?.();
-    } else if (e.key === "Tab" && box.current) {
-      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      const firstItem = items[0];
-      const lastItem = items[items.length - 1];
-      if (!firstItem || !lastItem) return;
-      if (e.shiftKey && document.activeElement === firstItem) {
-        e.preventDefault();
-        lastItem.focus();
-      } else if (!e.shiftKey && document.activeElement === lastItem) {
-        e.preventDefault();
-        firstItem.focus();
-      }
-    }
+    } else moveTab(e.currentTarget, e, true);
   };
 
   const onNativeClose = (event: SyntheticEvent<HTMLDialogElement>) => {

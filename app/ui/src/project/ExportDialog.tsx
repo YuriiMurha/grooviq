@@ -12,7 +12,7 @@ import { ExportChecks } from "./exportChecks";
 import { exportLoops, type ExportTarget } from "./exportTarget";
 import { exportMessage, formatDuration } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
-import { Modal } from "./Modal";
+import { Dialog } from "../kit/Dialog";
 
 const RATES = [44100, 48000, 96000] as const;
 /** The project default (spec 5.7). */
@@ -123,7 +123,7 @@ export function ExportDialog({ name, onClose }: Props) {
   };
 
   return (
-    <Modal title="Export WAV" onDismiss={running ? undefined : onClose}>
+    <Dialog title="Export WAV" onDismiss={running ? undefined : onClose}>
       {phase.kind === "running" ? (
         <>
           <div
@@ -222,6 +222,6 @@ export function ExportDialog({ name, onClose }: Props) {
           </div>
         </>
       )}
-    </Modal>
+    </Dialog>
   );
 }

@@ -1,3 +1,5 @@
+import { FOCUSABLE } from "../kit/focus";
+
 /** The bit of an element the focus helpers need, so they can be tested without a DOM. */
 export interface Focusable {
   focus(): void;
@@ -7,9 +9,6 @@ export interface Focusable {
 export interface FocusRoot extends Focusable {
   querySelector(selector: string): Focusable | null;
 }
-
-const FOCUSABLE =
-  "input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])";
 
 /** Moves focus to the first focusable control inside `root`, or to `root` itself (give it
  * `tabIndex={-1}`) when it holds none. */

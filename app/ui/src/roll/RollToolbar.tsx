@@ -1,6 +1,6 @@
 import { Icon, type IconName } from "../kit/icons";
 import { Menu, type MenuEntry } from "../kit/Menu";
-import { Modal } from "../project/Modal";
+import { Dialog as Modal } from "../kit/Dialog";
 import { visibleTools } from "./toolCapacity";
 import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";

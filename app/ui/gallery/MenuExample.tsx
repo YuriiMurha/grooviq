@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Menu } from "../src/kit/Menu";
 import { IconButton } from "../src/kit/icons";
-import { Modal } from "../src/project/Modal";
+import { Dialog } from "../src/kit/Dialog";
 
 function Example() {
   const [picked, setPicked] = useState("None");
@@ -24,11 +24,11 @@ export function MenuExample() {
   return <>
     <Example />
     <button className="btn" type="button" onClick={() => setOpen(true)}>Try in dialog</button>
-    {open && <Modal title="Menu in a dialog" onDismiss={close}>
+    {open && <Dialog title="Menu in a dialog" onDismiss={close}>
       <div className="gallery-strip">
         <Example />
         <IconButton label="Close dialog" icon="x" onClick={close} />
       </div>
-    </Modal>}
+    </Dialog>}
   </>;
 }
