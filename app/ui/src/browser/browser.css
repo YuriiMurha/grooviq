@@ -104,7 +104,7 @@
 .sb-picker > svg:first-child { color: var(--faint); }
 .sb-folders .kit-menu { max-width: min(320px, 85vw); }
 .sb-folders .menu-item span { overflow-wrap: anywhere; }
-.sb-folders .menu-item:last-child { border-top: 1px solid var(--line); margin-top: 4px; color: var(--muted); }
+.sb-folders:not([data-starter]) .menu-item:last-child { border-top: 1px solid var(--line); margin-top: 4px; color: var(--muted); }
 .sb-categories { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .sb-categories button:not(.menu-item) {
   height: 25px; padding: 0 7px; font-size: 11.5px; font-weight: 640;
@@ -217,6 +217,7 @@
 .sb-empty > svg { height: 32px; width: 32px; color: var(--faint); }
 .sb-empty p { font-weight: 700; margin: 0; }
 .sb-host .sb-choose:not(.menu-item) { height: 34px; padding-inline: 12px; font-weight: 750; }
+.sb-host .sb-title .sb-choose:not(.menu-item) { height: 30px; padding-inline: 7px; }
 .sb-nothing { position: absolute; inset: 0; color: var(--muted); }
 .sb-nothing button:not(.menu-item) { text-decoration: underline; min-height: 26px; }
 @media (max-height: 600px) {
