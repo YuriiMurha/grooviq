@@ -471,6 +471,7 @@ test.describe("rack focus without spare rows", () => {
     const notes = app.getByRole("group", { name: "Piano roll note grid" });
     await expect(notes).toBeFocused();
     await expect(source).toBeInViewport({ ratio: 1 });
+    await expect(app.getByRole("group", { name: "Piano keys" }).getByText("C4", { exact: true })).toBeInViewport({ ratio: 1 });
     await app.keyboard.press("ArrowRight");
     await app.keyboard.press("Escape");
     await expect(notes).toBeFocused();
