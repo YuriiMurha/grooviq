@@ -7,7 +7,8 @@ const KIT = ["Kick", "Snare", "Hat"];
 const kitSeed = { project: project(KIT, { 1: [0, 8] }), files: soundsFor(KIT) };
 /** The channel rows the rack shows, top to bottom. */
 const rows = (app: import("@playwright/test").Page) =>
-  app.getByRole("region", { name: "Channel rack" }).getByRole("group").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+  app.getByRole("region", { name: "Channel rack" }).getByRole("group").filter({ has: app.locator(".channel-name") })
+    .evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
 const sounding = (cmd: string, args: Record<string, unknown>) =>
   cmd === "transport_play" ||
   cmd === "synth_note" ||
