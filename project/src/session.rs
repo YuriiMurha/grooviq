@@ -670,6 +670,15 @@ impl SaveJob {
     }
 }
 
+fn relink_error(error: crate::sampler_edit::EditError) -> SessionError {
+    let message = if error == crate::sampler_edit::EditError::Settings {
+        "The saved edit of this sound can't be read. Return to original first."
+    } else {
+        "This sound has edits. Return to original first."
+    };
+    SessionError::InvalidValue(message.into())
+}
+
 fn mixer_error(error: crate::mixer::MixerError) -> SessionError {
     SessionError::InvalidValue(error.to_string())
 }
@@ -3146,25 +3155,85 @@ impl Session {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let index = self.channel_index(channel)?;
-        let before = (
-            self.project.channels[index].sample.clone(),
-            self.media_version(channel),
-        );
-        let after = (
-            Some(SampleRef {
+        let row = &self.project.channels[index];
+        if row.instrument != InstrumentKind::Sampler {
+            return Err(SessionError::Engine(ControlError::WrongInstrument));
+        }
+        let [old, new] =
+            crate::sampler_edit::SampleEdit::relink_sides(row, &file).map_err(relink_error)?;
+        let before = control_history::SampleVersion {
+            reference: row.sample.clone(),
+            media: self.media_version(channel),
+            edit: old,
+        };
+        let after = control_history::SampleVersion {
+            reference: Some(SampleRef {
                 path: path.to_path_buf(),
                 file: None,
             }),
-            crate::arrangement_history::MediaVersion {
+            media: crate::arrangement_history::MediaVersion {
                 id: channel,
                 file: Some(file),
                 decoded: Some(sample),
                 peaks: None,
             },
-        );
+            edit: new,
+        };
         self.commit_control(Control::Sample(channel, Box::new([before, after])))?;
         self.changed(true, now);
         Ok(self.view())
+    }
+
+    /// Initial relink, Undo and Redo use the same staged admission. The engine
+    /// must never receive the unedited sample for a kept or verified edit.
+    fn publish_sample(
+        &mut self,
+        candidate: &mut Project,
+        id: u32,
+        version: &control_history::SampleVersion,
+    ) -> Result<(), SessionError> {
+        self.next_trim_epoch()?;
+        let index = self.channel_index(id)?;
+        let channel = &mut candidate.channels[index];
+        channel.sample.clone_from(&version.reference);
+        let media = &version.media;
+        version
+            .edit
+            .restore(channel, media.file.as_ref(), media.decoded.as_deref())
+            .map_err(relink_error)?;
+        let mut files = self.files.clone();
+        let mut decoded = self.decoded.clone();
+        let mut peaks = self.media_peaks.clone();
+        media.install(&mut files, &mut decoded, &mut peaks);
+        // Both sides remain charged while history owns their audio.
+        self.admit_media(&self.files, &self.decoded)?;
+        let sample = media.decoded.clone();
+        let revision = if channel.recipe().is_some() {
+            Some(
+                crate::compile::prepare_bank(channel, sample.as_ref(), &self.media_budget)
+                    .map_err(mixer_error)?,
+            )
+        } else {
+            None
+        };
+        let silent = channel.sampler_quarantined();
+        self.admit_media(&files, &decoded)?;
+        crate::validate_save(candidate, &files).map_err(SessionError::Save)?;
+        if let Some(validate) = &self.precommit {
+            validate(candidate).map_err(SessionError::InvalidValue)?;
+        }
+        self.prepare_song_with(candidate, &decoded)?;
+        match (sample, revision) {
+            (Some(source), Some(bank)) => {
+                lock(&self.controller).relink_sampler_revision(ChannelId(id), source, bank)?
+            }
+            (sample, _) => lock(&self.controller)
+                .set_channel_sample(ChannelId(id), if silent { None } else { sample })?,
+        }
+        self.files = files;
+        self.decoded = decoded;
+        self.media_peaks = peaks;
+        Ok(())
     }
 
     /// Starts a preview of `channel`: key 60 at velocity 0.8. Only on the person's click or

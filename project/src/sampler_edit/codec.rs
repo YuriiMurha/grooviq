@@ -18,14 +18,21 @@ const RECIPE_VERSION: u32 = 1;
 const MAX_RECIPE_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Debug)]
-struct Original {
+pub(crate) struct Original {
     bytes: Weak<Vec<u8>>,
     sha256: [u8; 32],
     channels: u8,
 }
 
+#[cfg(test)]
+thread_local! {
+    static INSPECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Original {
     fn inspect(file: &SampleFile) -> Result<Self, EditError> {
+        #[cfg(test)]
+        INSPECTIONS.set(INSPECTIONS.get() + 1);
         let ext = Path::new(&file.name).extension().and_then(|s| s.to_str());
         let channels =
             grooviq_engine::source_channel_count(&file.bytes, ext).ok_or(EditError::Source)?;
@@ -458,15 +465,70 @@ impl ChannelEdit {
         }
         serde_json::from_str::<Named<Recipe>>(raw).ok()?.0.restore()
     }
+}
 
-    pub(crate) fn relink(&mut self, file: &SampleFile, pcm: &SampleBuf) -> Result<(), EditError> {
-        let mut recipe = self.parse().ok_or(EditError::Settings)?;
-        let original = Original::inspect(file)?;
-        if !recipe.source.matches(&original) || !recipe.matches_audio(pcm) {
-            return Err(EditError::Source);
+/// Relinking preserves the recipe. Only the identity of the verified bytes
+/// changes, except that a missing sound may have kept its exact original text.
+#[derive(Debug)]
+pub(crate) enum SampleEdit {
+    Plain,
+    Kept(Arc<RawValue>),
+    Verified(Original),
+}
+
+impl SampleEdit {
+    pub(crate) fn relink_sides(
+        channel: &crate::Channel,
+        file: &SampleFile,
+    ) -> Result<[Self; 2], EditError> {
+        let before = match channel.sampler_edit.as_deref() {
+            None => return Ok([Self::Plain, Self::Plain]),
+            Some(ChannelEdit::Kept(raw)) => Self::Kept(Arc::clone(raw)),
+            Some(ChannelEdit::Verified(recipe)) => {
+                Self::Verified(recipe.source.verified.clone().ok_or(EditError::Source)?)
+            }
+        };
+        Ok([before, Self::Verified(Original::inspect(file)?)])
+    }
+
+    pub(crate) fn text_bytes(&self) -> usize {
+        match self {
+            Self::Kept(raw) => raw.get().len(),
+            _ => 0,
         }
-        recipe.source.verified = Some(original);
-        *self = recipe.into();
+    }
+
+    pub(crate) fn restore(
+        &self,
+        channel: &mut crate::Channel,
+        file: Option<&SampleFile>,
+        pcm: Option<&SampleBuf>,
+    ) -> Result<(), EditError> {
+        match self {
+            Self::Plain => channel.sampler_edit = None,
+            Self::Kept(raw) => {
+                channel.sampler_edit = Some(Box::new(ChannelEdit::Kept(raw.clone())))
+            }
+            Self::Verified(original) => {
+                let entry = channel
+                    .sampler_edit
+                    .as_deref_mut()
+                    .ok_or(EditError::Settings)?;
+                if entry.quarantined() {
+                    *entry = entry.parse().ok_or(EditError::Settings)?.into();
+                }
+                let ChannelEdit::Verified(recipe) = entry else {
+                    return Err(EditError::Settings);
+                };
+                if file.is_none_or(|f| !Weak::ptr_eq(&original.bytes, &Arc::downgrade(&f.bytes)))
+                    || !recipe.source.matches(original)
+                    || pcm.is_none_or(|sample| !recipe.matches_audio(sample))
+                {
+                    return Err(EditError::Source);
+                }
+                recipe.source.verified = Some(original.clone());
+            }
+        }
         Ok(())
     }
 }
@@ -564,5 +626,79 @@ impl Project {
             remaining -= edit.buffer_bytes();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        decode_samples, load, save,
+        session::{Edit, Session},
+    };
+    use grooviq_engine::{EngineConfig, engine};
+    use std::{sync::Mutex, time::Instant};
+
+    #[test]
+    fn verified_relink_undo_and_redo_reuse_each_original_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verified.grooviq");
+        let file = SampleFile {
+            name: "blip.flac".into(),
+            bytes: Arc::new(include_bytes!("../../../engine/tests/data/blip.flac").to_vec()),
+        };
+        let pcm = grooviq_engine::decode_sample(&file.bytes, Some("flac"), 600.).unwrap();
+        let edit = SamplerEdit::new(&file, pcm.rate as u32, pcm.len() as u64).unwrap();
+        let mut project = Project::new();
+        let mut channel: crate::Channel =
+            serde_json::from_str(r#"{"id":1,"name":"Loop","sample":{"path":"blip.flac"}}"#)
+                .unwrap();
+        channel.sampler_edit = Some(Box::new(edit.into()));
+        project.channels.push(channel);
+        project.next_id = 2;
+        save(&project, &SampleFiles::from([(1, file.clone())]), &path).unwrap();
+        let loaded = load(&path).unwrap();
+        let old = loaded.samples[&1].bytes.clone();
+        let decoded = decode_samples(&loaded);
+        let (c, _p) = engine(EngineConfig {
+            sample_rate: 48000.,
+        });
+        let mut s = Session::new(Arc::new(Mutex::new(c)));
+        s.open(&path, loaded, decoded).unwrap();
+        assert!(!Arc::ptr_eq(&old, &file.bytes));
+        let baseline = INSPECTIONS.get();
+        let new = file.bytes.clone();
+        s.set_channel_sample(
+            1,
+            Path::new("other/blip.flac"),
+            file,
+            Arc::new(pcm),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(INSPECTIONS.get(), baseline + 1);
+        for undo in [true, false, true, false] {
+            let (g, r) = s.mixer_stamp();
+            s.step_project_history(g, r, undo, Instant::now()).unwrap();
+            let current = &s.project().channels[0];
+            let expected = if undo { &old } else { &new };
+            let identity = current.recipe().unwrap().source.verified.as_ref().unwrap();
+            assert!(Weak::ptr_eq(&identity.bytes, &Arc::downgrade(expected)));
+            let reference = &current.sample.as_ref().unwrap().path;
+            assert_eq!(
+                reference,
+                Path::new(if undo { "blip.flac" } else { "other/blip.flac" })
+            );
+            assert_eq!(INSPECTIONS.get(), baseline + 1);
+        }
+        s.apply(
+            Edit::ToggleStep {
+                channel: 1,
+                step: 2,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(INSPECTIONS.get(), baseline + 1);
     }
 }

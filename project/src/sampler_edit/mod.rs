@@ -3,6 +3,7 @@ mod map;
 mod metadata;
 mod timing;
 
+pub(crate) use codec::SampleEdit;
 pub use codec::{
     Accepted, ChannelEdit, EditError, Playback, SamplerEdit, SliceSettings, SourceIdentity,
     compile_edit,

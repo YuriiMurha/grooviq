@@ -454,7 +454,7 @@ fn every_mode_opens_and_exports_the_same_bank_with_trim_applied_once() {
 }
 
 use grooviq_engine::{AudioProcessor, Controller, EngineConfig, engine};
-use grooviq_project::session::{Edit, Session};
+use grooviq_project::session::{Edit, InstrumentParam, Session};
 use std::{sync::Mutex, time::Instant};
 
 fn open_session(path: &Path) -> (Session, Arc<Mutex<Controller>>, AudioProcessor) {
@@ -734,11 +734,26 @@ fn an_edit_owns_trim_even_with_conflicting_legacy_values() {
                 param: name.into(),
                 value: 0.4,
             },
+            Edit::SetInstrumentParams {
+                channel: 1,
+                values: vec![
+                    InstrumentParam {
+                        param: "gain".into(),
+                        value: -6.,
+                    },
+                    InstrumentParam {
+                        param: name.into(),
+                        value: 0.4,
+                    },
+                ],
+            },
         ] {
             assert!(s.apply(command, Instant::now()).is_err());
         }
     }
     assert_eq!(c.lock().unwrap().state(), &before);
+    assert!(s.history_head(true).is_none());
+    assert_eq!(s.project().channels[0].sampler, project.channels[0].sampler);
     assert_eq!(
         before.channels[0]
             .instrument
@@ -1226,4 +1241,167 @@ fn bank_refusals_identify_the_edited_channel_and_leave_history_intact() {
     s.set_media_budget(MediaBudget::default());
     s.step_project_history(g, r, true, Instant::now()).unwrap();
     assert_eq!(s.project().channels, before.channels);
+}
+
+fn history_step(s: &mut Session, undo: bool) {
+    let (g, r) = s.mixer_stamp();
+    s.step_project_history(g, r, undo, Instant::now()).unwrap();
+}
+
+#[test]
+fn recovering_a_missing_sound_is_one_step_and_undo_keeps_exact_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing-history.grooviq");
+    let (project, files) = fixture();
+    save(&project, &files, &path).unwrap();
+    let pcm = decode_samples(&load(&path).unwrap())
+        .samples
+        .remove(&1)
+        .unwrap();
+    let mut doc = manifest(&path);
+    let recipe = doc["channels"][0]["samplerEdit"].to_string();
+    doc["channels"][0]["samplerEdit"] = json!("replace");
+    let mut sizes = Vec::new();
+    for (extra, wrong_audio) in [(0, false), (512, false), (0, true)] {
+        let raw = recipe.replacen('{', &format!("{{\n{}", " ".repeat(extra)), 1);
+        let text = doc.to_string().replace(r#""replace""#, &raw);
+        let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("project.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+        if wrong_audio {
+            // A playable file with a different digest must also stay silent on Undo.
+            let name = doc["channels"][0]["sample"]["file"].as_str().unwrap();
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            let mut other = original();
+            Arc::make_mut(&mut other.bytes)[64] ^= 1;
+            zip.write_all(&other.bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let (mut s, c, mut p) = open_session(&path);
+        let hear = |p: &mut AudioProcessor, id| {
+            c.lock()
+                .unwrap()
+                .send(grooviq_engine::Command::ChannelNote {
+                    channel: grooviq_engine::ChannelId(1),
+                    key: 60,
+                    on: true,
+                    velocity: 1.,
+                    id: grooviq_engine::NoteId(id),
+                })
+                .unwrap();
+            let mut out = [0.; 1024];
+            p.process(&mut out, 2);
+            out
+        };
+        assert_eq!(hear(&mut p, 1), [0.; 1024]);
+        assert!(s.history_head(true).is_none());
+        s.set_channel_sample(
+            1,
+            Path::new("recovered.wav"),
+            original(),
+            pcm.clone(),
+            Instant::now(),
+        )
+        .unwrap();
+        let expected = hear(&mut p, 2);
+        assert!(expected.iter().any(|x| x.abs() > 0.01));
+        assert_eq!(s.history_usage().0, 1);
+        sizes.push(s.history_usage().2);
+        assert_eq!(s.history_head(true).unwrap().channel, Some(1));
+        assert!(s.history_head(false).is_none());
+        history_step(&mut s, true);
+        assert!(s.history_head(true).is_none());
+        assert_eq!(s.history_head(false).unwrap().channel, Some(1));
+        assert_eq!(hear(&mut p, 3), [0.; 1024]);
+        assert_eq!(s.sample(1).is_some(), wrong_audio);
+        assert!(s.project().channels[0].sampler_quarantined());
+        assert!(s.checked_export_state().is_err());
+        s.save(None, dir.path()).unwrap();
+        let mut zip = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let saved = std::io::read_to_string(zip.by_name("project.json").unwrap()).unwrap();
+        assert!(saved.contains(&raw));
+        drop(zip);
+        history_step(&mut s, false);
+        assert_eq!(hear(&mut p, 4), expected);
+        assert_eq!(
+            s.checked_export_state().unwrap().channels,
+            c.lock().unwrap().state().channels
+        );
+        assert_eq!(s.project().patterns[0].notes, project.patterns[0].notes);
+    }
+    assert_eq!(sizes[1] - sizes[0], 512);
+}
+
+#[test]
+fn relink_and_history_refusals_do_not_advance_the_sample_or_undo_position() {
+    use grooviq_engine::media_budget::MEDIA_BYTES;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refused.grooviq");
+    let (mut project, files) = fixture();
+    let mut edit = project.channels[0].recipe().unwrap().clone();
+    edit.mode = Playback::Whole;
+    project.channels[0].sampler_edit = Some(Box::new(edit.into()));
+    save(&project, &files, &path).unwrap();
+    let (mut s, c, mut p) = open_session(&path);
+    let snapshot = |s: &Session| {
+        (
+            s.project().clone(),
+            s.mixer_stamp(),
+            s.history_head(true),
+            s.history_head(false),
+            s.history_usage(),
+            s.needs_confirmation(),
+            s.sampler_trim_view(1).unwrap().stamp,
+            c.lock().unwrap().state().clone(),
+        )
+    };
+    let relink = |s: &mut Session| {
+        s.set_channel_sample(
+            1,
+            Path::new("relinked.wav"),
+            original(),
+            s.sample(1).unwrap(),
+            Instant::now(),
+        )
+    };
+    let before = snapshot(&s);
+    let budget = s.media_budget();
+    let fill = || budget.reserve(MEDIA_BYTES - budget.used()).unwrap();
+    let reservation = fill();
+    assert!(relink(&mut s).is_err());
+    assert_eq!(snapshot(&s), before);
+    drop(reservation);
+    s.set_precommit_validator(Some(Arc::new(|_| Err("refused".into()))));
+    assert!(relink(&mut s).is_err());
+    assert_eq!(snapshot(&s), before);
+    s.set_precommit_validator(None);
+    relink(&mut s).unwrap();
+    for undo in [true, false] {
+        p.process(&mut [0.; 512], 2);
+        c.lock().unwrap().check_health();
+        let before = snapshot(&s);
+        let (g, r) = s.mixer_stamp();
+        let reservation = fill();
+        assert!(s.step_project_history(g, r, undo, Instant::now()).is_err());
+        assert_eq!(snapshot(&s), before);
+        drop(reservation);
+        s.set_precommit_validator(Some(Arc::new(|_| Err("refused".into()))));
+        assert!(s.step_project_history(g, r, undo, Instant::now()).is_err());
+        assert_eq!(snapshot(&s), before);
+        s.set_precommit_validator(None);
+        let fill = grooviq_engine::Command::SetTempo {
+            bpm: s.project().bpm,
+        };
+        while c.lock().unwrap().send(fill).is_ok() {}
+        assert!(s.step_project_history(g, r, undo, Instant::now()).is_err());
+        assert_eq!(snapshot(&s), before);
+        p.process(&mut [0.; 512], 2);
+        history_step(&mut s, undo);
+        assert_ne!(s.history_head(true), before.2);
+        assert_eq!(
+            s.checked_export_state().unwrap().channels,
+            c.lock().unwrap().state().channels
+        );
+    }
 }

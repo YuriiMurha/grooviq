@@ -2,6 +2,14 @@
 //! reaches the engine via param_live and contributes only its final edit here.
 use super::*;
 use crate::arrangement_history::{Change, Histories, MediaVersion};
+use crate::sampler_edit::SampleEdit;
+
+#[derive(Debug)]
+pub(crate) struct SampleVersion {
+    pub(super) reference: Option<SampleRef>,
+    pub(super) media: MediaVersion,
+    pub(super) edit: SampleEdit,
+}
 
 #[derive(Debug)]
 pub(crate) struct Patch {
@@ -25,7 +33,7 @@ pub(crate) enum Control {
     Rename(u32, [String; 2]),
     Swing(u32, [f32; 2]),
     Key([Option<ProjectKey>; 2]),
-    Sample(u32, Box<[(Option<SampleRef>, MediaVersion); 2]>),
+    Sample(u32, Box<[SampleVersion; 2]>),
 }
 
 impl Control {
@@ -51,10 +59,11 @@ impl Control {
                 std::mem::size_of_val(versions.as_ref())
                     + versions
                         .iter()
-                        .map(|(reference, v)| {
-                            reference.as_ref().map_or(0, |r| {
+                        .map(|v| {
+                            v.reference.as_ref().map_or(0, |r| {
                                 r.path.capacity() + r.file.as_ref().map_or(0, String::capacity)
-                            }) + v.file.as_ref().map_or(0, |f| f.name.capacity())
+                            }) + v.media.file.as_ref().map_or(0, |f| f.name.capacity())
+                                + v.edit.text_bytes()
                         })
                         .sum::<usize>()
             }
@@ -235,6 +244,7 @@ impl Session {
                     batch.push((change.at as u32, value.unwrap_or(kind.spec()[change.at].2)));
                 }
                 if trim.is_some() {
+                    self.require_legacy_trim(*id)?;
                     self.next_trim_epoch()?;
                 }
                 self.admit(&candidate)?;
@@ -259,27 +269,7 @@ impl Session {
                 lock(&self.controller).set_channel_params(ChannelId(*id), &values)?;
             }
             Control::Sample(id, versions) => {
-                let (reference, media) = &versions[side];
-                self.next_trim_epoch()?;
-                candidate.channels[self.channel_index(*id)?]
-                    .sample
-                    .clone_from(reference);
-                let mut files = self.files.clone();
-                let mut decoded = self.decoded.clone();
-                let mut peaks = self.media_peaks.clone();
-                media.install(&mut files, &mut decoded, &mut peaks);
-                // Both sides stay charged while this history entry holds their Arcs.
-                self.admit_media(&self.files, &self.decoded)?;
-                self.admit_media(&files, &decoded)?;
-                crate::validate_save(&candidate, &files).map_err(SessionError::Save)?;
-                if let Some(validate) = &self.precommit {
-                    validate(&candidate).map_err(SessionError::InvalidValue)?;
-                }
-                self.prepare_song_with(&candidate, &decoded)?;
-                lock(&self.controller).set_channel_sample(ChannelId(*id), media.decoded.clone())?;
-                self.files = files;
-                self.decoded = decoded;
-                self.media_peaks = peaks;
+                self.publish_sample(&mut candidate, *id, &versions[side])?;
                 trim = Some(*id);
             }
             Control::Swing(id, values) => {
