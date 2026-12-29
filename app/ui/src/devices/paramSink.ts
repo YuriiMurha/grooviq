@@ -17,7 +17,9 @@ export type GuardedEdit = ((edit: Edit) => Promise<boolean>) & { readonly [guard
 export interface SinkDeps {
   channel: number;
   /** Sends a live value to the engine (`channelParamLive`). */
-  sendLive: (id: string, value: number) => Promise<unknown>;
+  sendLive: (id: string, value: number | null) => Promise<unknown>;
+  /** Orders previews and their cancellation with the session's edits. */
+  enqueueLive?: (work: () => Promise<void>) => Promise<void>;
   /** Queues a project edit; `still` is asked again when the edit's turn comes. */
   apply: (edit: Edit, still: () => boolean) => Promise<boolean>;
   stored: (id: string) => number;
@@ -46,9 +48,22 @@ export function editorSink(d: SinkDeps): {
   const send = (edit: Edit) => current()
     ? d.apply(edit, () => ours() && !isProjectReplacementPending())
     : Promise.resolve(false);
+  const enqueue = d.enqueueLive ?? (work => work());
+  // A slow edit can span many frames. Keep one waiting move per parameter
+  // and discard it if the gesture ends before its turn.
+  const waiting = new Map<string, { value: number }>();
   const live = new LiveCoalescer(
-    (id, v) => {
-      if (current()) d.sendLive(id, v).catch(report);
+    (id, value) => {
+      if (!current()) return;
+      const previous = waiting.get(id);
+      if (previous) { previous.value = value; return; }
+      const move = { value };
+      waiting.set(id, move);
+      void enqueue(async () => {
+        if (waiting.get(id) !== move) return;
+        waiting.delete(id);
+        if (current()) await d.sendLive(id, move.value);
+      }).catch(report);
     },
     d.schedule,
     d.unschedule,
@@ -61,11 +76,13 @@ export function editorSink(d: SinkDeps): {
     live: (id, v) => {
       if (current()) live.push(id, v);
     },
-    dropLive: (id) => live.settle(id),
+    dropLive: (id) => { live.settle(id); waiting.delete(id); },
     // Also while a replacement is on its way: the cancel that starts it puts the engine back on
     // the old project's value. Best effort: the channel may just have been removed.
-    restore: (id, v) => {
-      if (ours()) d.sendLive(id, v).catch(() => {});
+    restore: (id) => {
+      if (ours()) void enqueue(async () => {
+        if (ours()) await d.sendLive(id, null).catch(() => {});
+      });
     },
     edit: (id, v) => send({ kind: "setInstrumentParam", channel: d.channel, param: id, value: v }),
     shown: d.shown,

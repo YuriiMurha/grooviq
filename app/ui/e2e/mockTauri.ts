@@ -2829,9 +2829,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     },
     channel_param_live: (a) => {
       const c = s.project.channels[channelIndex(a.channel)];
-      const { spec, value } = instrumentParam(c, a.param, a.value);
-      s.liveParams.set(`${c.id}:${spec[0]}`, value);
-      if (c.kind !== "synth" && (spec[0] === "start" || spec[0] === "end")) invalidateTrim(c.id);
+      const { spec, value } = instrumentParam(c, a.param, a.value ?? 0);
+      const stored = c.kind === "synth" ? c.synth : c.sampler;
+      s.liveParams.set(`${c.id}:${spec[0]}`, a.value == null ? stored?.[spec[0]] ?? spec[3] : value);
+      if (a.value != null && c.kind !== "synth" && (spec[0] === "start" || spec[0] === "end")) invalidateTrim(c.id);
       return null;
     },
     channel_select: (a) => {
@@ -3332,7 +3333,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },
     channel_mix_live: { generation: u64, channel: u32, field: str, value: optional(f32) },
-    channel_param_live: { channel: u32, param: str, value: f32 },
+    channel_param_live: { channel: u32, param: str, value: optional(f32) },
     channel_select: { channel: optional(u32) },
     midi_set_enabled: { id: str, enabled: bool },
     channel_waveform: { channel: u32, points: u32 },

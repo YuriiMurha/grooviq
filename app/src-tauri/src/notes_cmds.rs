@@ -147,7 +147,7 @@ pub async fn channel_param_live(
     audio: State<'_, Audio>,
     channel: u32,
     param: String,
-    value: f32,
+    value: Option<f32>,
 ) -> Result<(), String> {
     lock(&audio.session)
         .param_live(channel, &param, value)

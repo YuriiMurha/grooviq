@@ -2191,6 +2191,49 @@ fn param_live_changes_the_engine_not_the_project() {
     assert!(session.param_live(99, "filter_cutoff", 1.0).is_err());
 }
 
+#[test]
+fn queued_synth_cancel_reads_the_latest_edit_unless_a_new_preview_took_over() {
+    for (edit, preview) in [(false, None), (true, None), (true, Some(720.))] {
+        let (mut s, c, mut p) = rig();
+        let channel = add_synth(&mut s, "Init");
+        let param = "filter_cutoff";
+        let at = grooviq_dsp::synth::PARAM_IDS
+            .iter()
+            .position(|id| *id == param)
+            .unwrap();
+        let heard = || c.lock().unwrap().state().channels[0].instrument.params()[at];
+        let original = heard();
+        s.param_live(channel, param, 1234.).unwrap();
+        while c.lock().unwrap().send(Command::Stop).is_ok() {}
+        s.param_live(channel, param, None).unwrap();
+        assert_eq!(heard(), 1234.);
+        p.process(&mut [0.; 1024], 2);
+        if edit {
+            s.apply(
+                Edit::SetInstrumentParam {
+                    channel,
+                    param: param.into(),
+                    value: 3000.,
+                },
+                Instant::now(),
+            )
+            .unwrap();
+        }
+        let stored = if edit { 3000. } else { original };
+        if let Some(value) = preview {
+            s.param_live(channel, param, value).unwrap();
+        }
+        s.collect_recorded(&[], Instant::now());
+        assert_eq!(heard(), preview.unwrap_or(stored));
+        assert_eq!(
+            s.checked_export_state().unwrap().channels[0]
+                .instrument
+                .params()[at],
+            stored
+        );
+    }
+}
+
 /// Starts the transport for a take; returns what was recorded so far (nothing).
 fn start_take(controller: &Mutex<Controller>, processor: &mut AudioProcessor) -> Vec<RecordEvent> {
     let mut events = Vec::new();

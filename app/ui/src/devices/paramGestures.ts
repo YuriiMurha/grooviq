@@ -1,6 +1,6 @@
 // The one owner of an editor's parameter gestures. A gesture (a drag, a wheel turn, a point on a
 // graph) previews live in the engine while it moves and ends exactly once: committed (one project
-// edit) or cancelled (the engine back on the value it started from, no edit). Every way an editor
+// edit) or cancelled (the engine back on the current project value, no edit). Every way an editor
 // can stop a gesture early goes through here: Escape, closing, a lost window focus, a pointer
 // cancel, a preset, a removed channel or a replaced project. A gesture's own late events (its
 // pointerup, its wheel timer) find it ended and do nothing.
@@ -13,8 +13,8 @@ export interface GestureSink {
   live(id: string, value: number): void;
   /** Drops a live value that has not gone out yet. */
   dropLive(id: string): void;
-  /** Sends a live value now: the engine back on a value the project holds. */
-  restore(id: string, value: number): void;
+  /** Asks the session to restore the value the project holds when it handles the request. */
+  restore(id: string): void;
   /** Stores a value in the project; resolves to whether it was applied. */
   edit(id: string, value: number): Promise<boolean>;
   /** Editors with multi-axis controls submit the whole drag as a single edit. */
@@ -31,7 +31,7 @@ export interface Gesture {
   input(value: number): boolean;
   /** Ends it, storing `value`. */
   commit(value: number): void;
-  /** Ends it, putting the value back where it started. */
+  /** Ends it, returning to the current project value. */
   cancel(): void;
 }
 
@@ -57,7 +57,7 @@ interface Active {
   token: number;
   /** The drag this gesture is part of, if any. */
   group?: GroupState;
-  /** What was shown when it started: where a cancel puts it back. */
+  /** What was shown when it started, to detect a return without an edit. */
   origin: number;
   /** The engine heard a live value of it. */
   heard: boolean;
@@ -167,7 +167,7 @@ export class ParamGestures {
         this.active.delete(id);
         this.sink.dropLive(id);
         if (value === a.origin) {
-          if (a.heard) this.sink.restore(id, value);
+          if (a.heard) this.sink.restore(id);
           this.showSettled(id);
           return;
         }
@@ -223,7 +223,7 @@ export class ParamGestures {
     const a = this.active.get(id)!;
     this.active.delete(id);
     this.sink.dropLive(id);
-    if (restore && a.heard) this.sink.restore(id, a.origin);
+    if (restore && a.heard) this.sink.restore(id);
     this.showSettled(id);
     // A member ended from outside its drag ends the whole drag.
     if (a.group) this.killGroup(a.group);
@@ -269,7 +269,7 @@ export class ParamGestures {
         // Keep its preview, but cancel back to the value the project actually accepted.
         const active = this.active.get(param);
         if (!ok && active) active.origin = this.sink.stored(param);
-        if (!ok && pending.heard && !active?.heard) this.sink.restore(param, this.sink.stored(param));
+        if (!ok && pending.heard && !active?.heard) this.sink.restore(param);
         if (!active?.heard) this.showSettled(param);
       }
     });

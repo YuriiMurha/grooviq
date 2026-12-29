@@ -637,6 +637,67 @@ fn a_swap_and_first_cut_preserve_earlier_paired_trim_history() {
 }
 
 #[test]
+fn cancel_start_after_undo_uses_the_restored_marker_and_preserves_redo() {
+    for trimmed in [false, true] {
+        let mut r = Rig::new(trimmed);
+        let before = r.s.project().channels[0].sampler.clone();
+        r.s.apply(
+            Edit::SetSamplerParam {
+                channel: 1,
+                param: "start".into(),
+                value: 0.4,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        r.s.param_live(1, "start", 0.5).unwrap();
+        r.step(true);
+        // The pointer moves again after Undo, before Escape.
+        r.s.param_live(1, "start", 0.6).unwrap();
+        let usage = r.s.history_usage();
+        r.s.param_live(1, "start", None).unwrap();
+        assert_eq!(r.s.history_usage(), usage);
+        assert_eq!(r.s.project().channels[0].sampler, before);
+        r.compare();
+        r.step(false);
+        assert_eq!(r.s.project().channels[0].sampler["start"], 0.4);
+        r.compare();
+    }
+}
+
+#[test]
+fn cancel_uses_the_voice_mode_of_the_first_cut_and_the_replacement_markers() {
+    let mut r = Rig::new(true);
+    r.s.apply(
+        Edit::SetSamplerParam {
+            channel: 1,
+            param: "voice_mode".into(),
+            value: 2.,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    r.s.param_live(1, "voice_mode", 0.).unwrap();
+    r.cut();
+    r.s.param_live(1, "voice_mode", 2.).unwrap();
+    r.s.param_live(1, "voice_mode", None).unwrap();
+    assert_eq!(r.s.project().channels[0].sampler["voice_mode"], 1.);
+    r.compare();
+    r.step(true);
+    let markers = ["start", "end", "loop_start"];
+    for param in markers {
+        r.s.param_live(1, param, 0.3).unwrap();
+    }
+    r.replace(-8192).unwrap();
+    for param in markers {
+        r.s.param_live(1, param, 0.45).unwrap();
+        r.s.param_live(1, param, None).unwrap();
+        assert!(!r.s.project().channels[0].sampler.contains_key(param));
+    }
+    r.compare();
+}
+
+#[test]
 fn live_gain_stays_out_of_the_project_until_the_knob_commits() {
     for cancel in [true, false] {
         let mut r = Rig::new(false);
@@ -651,7 +712,7 @@ fn live_gain_stays_out_of_the_project_until_the_knob_commits() {
         );
         assert_eq!(r.s.project().channels[0].sampler["gain"], -3.);
         if cancel {
-            r.s.param_live(1, "gain", -3.).unwrap();
+            r.s.param_live(1, "gain", None).unwrap();
         } else {
             r.s.apply(
                 Edit::SetInstrumentParam {
