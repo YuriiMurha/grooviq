@@ -111,7 +111,6 @@ test("Make unique selects the actual cloned source and preserves the eight-stage
   expect(await mock.eval<number>("m => m.state.project.nextId")).toBe(7);
   expect(await mock.eval("m => m.patterns().find(p => p.id === 0).notes")).toEqual(original.notes);
   expect((await state(app)).tracks).toEqual(before.tracks);
-  expect(await mock.calls("notes_undo")).toHaveLength(0);
   expect(await mock.calls("transport_play")).toHaveLength(0);
   await test.info().attach("m3-clip-unique-trace", { body: JSON.stringify(trace), contentType: "application/json" });
   for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 }]) {

@@ -38,8 +38,6 @@ const MIGRATED: &[&str] = &[
     "notes_cmds::channel_select",
     "notes_cmds::metronome_set",
     "notes_cmds::notes_edit",
-    "notes_cmds::notes_redo",
-    "notes_cmds::notes_undo",
     "notes_cmds::record_set",
     "notes_cmds::synth_meter",
     "patterns_cmds::pattern_edit",

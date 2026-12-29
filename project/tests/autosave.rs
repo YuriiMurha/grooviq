@@ -71,8 +71,13 @@ fn save_then_clear_note(s: &mut Session, saved: &Path, now: Instant) {
 }
 
 fn replay_note(s: &mut Session, undo: bool, now: Instant) {
-    let stamp = s.pattern_stamp();
-    assert!(s.history_stamped(stamp, undo, now).unwrap().is_some());
+    let at = s.arrangement_version();
+    assert!(matches!(
+        s.step_project_history(at.generation, at.revision, undo, now)
+            .unwrap()
+            .effect,
+        grooviq_project::arrangement_edit::HistoryEffect::Notes { .. }
+    ));
 }
 
 fn assert_saved_state(s: &Session, saved: &Path) {

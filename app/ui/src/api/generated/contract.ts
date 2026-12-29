@@ -507,11 +507,11 @@ notesRevision: number,
  */
 recording: boolean,
 /**
- * A note change can be undone ([`Session::undo_notes`]).
+ * A note change can be undone.
  */
 canUndo: boolean,
 /**
- * An undone note change can be made again ([`Session::redo_notes`]).
+ * An undone note change can be made again.
  */
 canRedo: boolean,
 /**
@@ -618,8 +618,6 @@ export type CommandMap = {
   midi_inputs: { args: undefined; reply: Array<MidiInputView> };
   midi_set_enabled: { args: { id: string; enabled: boolean }; reply: null };
   notes_edit: { args: { edit: NotesEdit }; reply: NotesAck };
-  notes_redo: { args: { stamp: PatternStamp }; reply: NotesAck | null };
-  notes_undo: { args: { stamp: PatternStamp }; reply: NotesAck | null };
   pattern_edit: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1 pattern list changes. */ revision: number; edit: PatternEdit }; reply: PatternReply };
   pattern_list: { args: undefined; reply: PatternsView };
   project_edit: { args: { edit: Edit; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; stamp?: PatternStamp | null }; reply: ProjectView };

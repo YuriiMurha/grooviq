@@ -234,7 +234,7 @@ fn project_menu_availability_includes_inactive_notes_and_trim_without_changing_l
 }
 
 #[test]
-fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
+fn shared_history_rejects_stale_requests_and_targets_the_most_recent_pattern() {
     let mut r = rig();
     let channel = r.channels[0];
     r.apply(Edit::ToggleStep { channel, step: 0 });
@@ -255,64 +255,18 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
             .find(|p| p.id == r.other)
             .unwrap()
             .clone();
-    let selected = r.s.pattern_stamp();
+    let at = r.s.arrangement_version();
     let before = r.state();
-    let wrong = grooviq_project::session::PatternStamp {
-        pattern_id: r.other,
-        revision: original_b.revision,
-        ..selected
-    };
-    assert!(r.s.history_stamped(wrong, true, Instant::now()).is_err());
-    assert_eq!(r.state(), before);
-    let ack =
-        r.s.history_stamped(selected, true, Instant::now())
-            .unwrap()
-            .unwrap();
-    r.drain();
-    assert_eq!(ack.view.pattern.id, 0);
     assert!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == 0)
-            .unwrap()
-            .notes
-            .is_empty()
+        r.s.step_project_history(at.generation, at.revision + 1, true, Instant::now())
+            .is_err()
     );
-    assert_eq!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == r.other)
-            .unwrap(),
-        &original_b
-    );
-    let stamp = r.s.pattern_stamp();
-    r.s.history_stamped(stamp, false, Instant::now())
-        .unwrap()
-        .unwrap();
-    r.drain();
-    let restored_a =
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == 0)
-            .unwrap()
-            .clone();
-    assert_eq!(restored_a.notes, original_a.notes);
-    assert_eq!(
-        r.s.project()
-            .patterns
-            .iter()
-            .find(|p| p.id == r.other)
-            .unwrap(),
-        &original_b
-    );
+    assert_eq!(r.state(), before);
     assert!(matches!(r.step(true), HistoryEffect::Notes { pattern } if pattern == r.other));
     assert_eq!(r.s.patterns().selected, 0);
     assert_eq!(
         r.s.project().patterns.iter().find(|p| p.id == 0).unwrap(),
-        &restored_a
+        &original_a
     );
     assert!(
         r.s.project()
@@ -339,7 +293,15 @@ fn selected_pattern_history_and_global_history_keep_distinct_native_targets() {
         ..r.s.pattern_stamp()
     };
     let before = r.state();
-    assert!(r.s.history_stamped(stale, true, Instant::now()).is_err());
+    assert!(
+        r.s.step_project_history(
+            stale.generation,
+            r.s.arrangement_version().revision,
+            true,
+            Instant::now()
+        )
+        .is_err()
+    );
     assert_eq!(r.state(), before);
 }
 
