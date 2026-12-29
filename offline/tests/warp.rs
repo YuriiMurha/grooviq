@@ -160,6 +160,49 @@ fn unchanged_cuts_preserve_the_entire_stereo_signal() {
     assert_eq!(a.right(), r);
 }
 
+// Locate the strongest Hann-windowed FFT bin, then refine the peak
+// with fractional-bin Goertzel power on the same samples.
+fn spectrum_peak(samples: &[f32], rate: u32) -> f64 {
+    use rustfft::{FftDirection, Radix4, num_complex::Complex};
+    const N: usize = 8192;
+    let n = samples.len().min(N);
+    let start = (samples.len() - n) / 2;
+    let angle = std::f64::consts::TAU / n as f64;
+    let window: Vec<_> = samples[start..start + n]
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| f64::from(s) * (1. - libm::cos(angle * i as f64)))
+        .collect();
+    let mut bins = vec![Complex::default(); N];
+    for (bin, &sample) in bins.iter_mut().zip(&window) {
+        bin.re = sample;
+    }
+    Radix4::new(N, FftDirection::Forward)
+        .unwrap()
+        .process_with_scratch(&mut bins, &mut vec![Complex::default(); N]);
+    let center = (0..=N / 2)
+        .max_by(|&a, &b| bins[a].norm_sqr().total_cmp(&bins[b].norm_sqr()))
+        .unwrap() as f64;
+    let power = |bin: f64| {
+        let c = 2. * libm::cos(std::f64::consts::TAU * bin / N as f64);
+        let (mut a, mut b) = (0., 0.);
+        for &s in &window {
+            (a, b) = (s + c * a - b, a);
+        }
+        a * a + b * b - c * a * b
+    };
+    let (mut lo, mut hi) = (center - 1., center + 1.);
+    for _ in 0..28 {
+        let delta = (hi - lo) / 3.;
+        if power(lo + delta) > power(hi - delta) {
+            hi -= delta;
+        } else {
+            lo += delta;
+        }
+    }
+    (lo + hi) * 0.5 * f64::from(rate) / N as f64
+}
+
 #[test]
 fn music_corrects_measured_pitch_and_keeps_length() {
     for (rate, cents, factor) in [
@@ -183,7 +226,7 @@ fn music_corrects_measured_pitch_and_keeps_length() {
         let a = render(&l, &r, rate, &p).unwrap();
         assert_eq!((a.frames(), a.right().len()), (frames, frames));
         for (samples, hz) in [(a.left(), 440.), (a.right(), right_hz)] {
-            let actual = frequency(&samples[frames / 4..frames * 3 / 4], rate);
+            let actual = spectrum_peak(&samples[frames / 4..frames * 3 / 4], rate);
             let error = 1200. * libm::log2(actual / hz) - f64::from(cents);
             eprintln!(
                 "{rate} Hz, {factor} duration, {cents} cents, {hz} Hz tone: {actual:.4} Hz, error {error:.3} cents"
@@ -229,7 +272,7 @@ fn rms(l: &[f32], r: &[f32]) -> f64 {
 }
 
 #[test]
-fn anchored_attacks_and_linked_level() {
+fn anchored_attacks_keep_their_source_peaks() {
     let n = 48000;
     let hits = [2400usize, 4080, 14160, 24000, 25680, 39120];
     let mut l = vec![0.; n];
@@ -244,7 +287,7 @@ fn anchored_attacks_and_linked_level() {
             r[i] = if j % 2 == 0 { -s * 0.3 } else { -s };
         }
     }
-    for frames in [24000, 96000] {
+    for frames in [24000, 36000, 48000, 72000, 96000] {
         let mut p = plan(n as u64, frames, WarpMode::Drums);
         p.hits = hits.iter().map(|&i| i as u64).collect();
         let a = render(&l, &r, 48000, &p).unwrap();
@@ -265,6 +308,13 @@ fn anchored_attacks_and_linked_level() {
         for (j, (&actual, &src)) in detected.iter().zip(&hits).enumerate() {
             let expected = src * frames as usize / n;
             worst = worst.max(actual.abs_diff(expected));
+            let original = l[src].abs().max(r[src].abs());
+            let peak = a.left()[actual..actual + 240]
+                .iter()
+                .chain(&a.right()[actual..actual + 240])
+                .fold(0f32, |p, x| p.max(x.abs()));
+            let change = 20. * libm::log10(f64::from(peak / original));
+            assert!(change.abs() <= 0.5, "{frames} hit {j} peak {change:.4} dB");
             assert_eq!(a.left()[actual].abs() > a.right()[actual].abs(), j % 2 == 0);
             // The previous hit is still decaying for the 35 ms pairs.
             if j == 0 || src - hits[j - 1] > 4800 {
@@ -281,7 +331,7 @@ fn anchored_attacks_and_linked_level() {
             "{frames} frames: {} hits, max error {worst} frames, {change:.4} dB",
             detected.len()
         );
-        assert!(worst <= 48 && change.abs() <= 0.5);
+        assert!(worst <= 48);
     }
 }
 
@@ -304,11 +354,22 @@ fn tiny_and_silent_audio_remain_finite_and_exact() {
 }
 
 #[test]
-fn repitched_drum_attack_is_audible_with_peak_headroom() {
+fn repitched_drums_keep_full_level() {
     let source: Vec<_> = tone(12000, 48000, 440.)
         .into_iter()
         .map(|s| s * 4.)
         .collect();
+    let unity = render(
+        &source,
+        &source,
+        48000,
+        &plan(12000, 12000, WarpMode::Drums),
+    )
+    .unwrap();
+    assert!(unity.left() == source);
+    let ptrs = (unity.left().as_ptr(), unity.right().as_ptr());
+    let (left, right) = unity.into_planes();
+    assert_eq!((left.as_ptr(), right.as_ptr()), ptrs);
     let mut p = plan(12000, 15000, WarpMode::Drums);
     p.cents[0] = 1200;
     let a = render(&source, &source, 48000, &p).unwrap();
@@ -317,7 +378,7 @@ fn repitched_drum_attack_is_audible_with_peak_headroom() {
         .iter()
         .chain(a.right())
         .fold(0f32, |peak, s| peak.max(s.abs()));
-    assert!((0.707..=0.707946).contains(&peak));
+    assert!(peak >= 0.99);
     assert!((frequency(&a.left()[100..1900], 48000) - 880.).abs() < 0.1);
     assert_eq!(a.frames(), 15000);
 }
@@ -348,16 +409,16 @@ fn prepared_pcm_matches_fixed_stereo_digests() {
         actual,
         vec![
             (
-                19901,
-                "d52d4a5f83bb7f81c764dae01212a1b443edfccd25a4d90887197a1a3fcca5e9".into()
+                20000,
+                "c42141fa931b99256d8491e2955c7aed180752e4b4f14ee3eef0cd8c922f57cc".into()
             ),
             (
                 20000,
-                "ab08616c11b949cef564592ff78d2c982317881ed5302236328a8e4e4762ea99".into()
+                "93bf97baed6da580b1590c470ad994cf4c010eaa2e21e5e988bee02004db1d00".into()
             ),
             (
                 20000,
-                "c0fed2f4ed6a7f68dd01c62e9b5b03000ca41101910fdc5aa7ca535b85a1a50d".into()
+                "e30cdd619cc8675838794309015fa65ded103df60631073446658e8430ad75ea".into()
             )
         ]
     );
@@ -520,4 +581,64 @@ fn preflight_names_bad_intervals_and_binds_the_input() {
         render(&data, &data, 48000, &p).unwrap_err(),
         RenderError::NonFinite
     );
+}
+
+#[test]
+fn music_joins_are_phase_aligned() {
+    let l = tone(48000, 48000, 220.);
+    let r: Vec<_> = l.iter().map(|s| -s).collect();
+    for at in [12000, 24000, 27131] {
+        let mut p = plan(48000, 48000, WarpMode::Music);
+        p.source = vec![0, at, 48000];
+        p.destination = p.source.clone();
+        p.cents.push(300);
+        let a = render(&l, &r, 48000, &p).unwrap();
+        let k = at as usize;
+        let reference = rms(&l[k - 4800..k], &r[k - 4800..k]);
+        let worst = (k - 96..=k + 240)
+            .map(|i| rms(&a.left()[i..i + 96], &a.right()[i..i + 96]))
+            .fold(f64::INFINITY, f64::min);
+        let db = 20. * libm::log10(worst / reference);
+        eprintln!("join {at}: {db:.3} dB");
+        assert!(db >= -3.);
+        assert!(
+            a.left()[k..k + 240]
+                .iter()
+                .zip(&a.right()[k..k + 240])
+                .all(|(l, r)| (l + r).abs() < 0.0001)
+        );
+    }
+}
+
+#[test]
+fn short_final_music_section_limits_the_overlap() {
+    let s = tone(24003, 48000, 220.);
+    let mut p = plan(24003, 24003, WarpMode::Music);
+    p.source = vec![0, 24000, 24003];
+    p.destination = p.source.clone();
+    p.cents.push(100);
+    assert_eq!(render(&s, &s, 48000, &p).unwrap().frames(), 24003);
+}
+
+#[test]
+fn close_drums_protect_four_fifths_of_the_slot() {
+    let s = tone(2000, 48000, 220.);
+    let a = render(&s, &s, 48000, &plan(2000, 1000, WarpMode::Drums)).unwrap();
+    assert!(a.left()[..800] == s[..800]);
+}
+
+#[test]
+fn drums_merge_neighbors_on_a_destination_frame_or_cut() {
+    let l = tone(4800, 48000, 220.);
+    let mut p = plan(4800, 2400, WarpMode::Drums);
+    p.source = vec![0, 2400, 4800];
+    p.destination = vec![0, 1200, 2400];
+    p.cents.push(0);
+    for (hits, expected) in [(vec![1199, 1200], 1199), (vec![2399], 2400)] {
+        p.hits = hits;
+        let a = render(&l, &l, 48000, &p).unwrap();
+        p.hits = vec![expected];
+        let b = render(&l, &l, 48000, &p).unwrap();
+        assert!(a.left() == b.left());
+    }
 }

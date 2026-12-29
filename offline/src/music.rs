@@ -78,12 +78,14 @@ pub(crate) fn stretch(
     input: StereoView<'_>,
     section: &Section,
     overlap: usize,
-    isolated: bool,
+    preroll: Option<usize>,
     cache: &mut PitchCache,
     cancel: &AtomicBool,
-    mut write: impl FnMut(usize, [f32; 2]),
+    out: &mut Stereo,
 ) -> Result<(), RenderError> {
     check(cancel)?;
+    let isolated = preroll.is_none();
+    let early = preroll.unwrap_or(0);
     let period = if isolated {
         crate::drums::tail_period(input, &section.source, cancel)?
     } else {
@@ -91,7 +93,7 @@ pub(crate) fn stretch(
     };
     let tempo = section.tempo;
     let lead = 4096usize;
-    let length = section.dest.len() + overlap;
+    let length = section.dest.len() + overlap + early;
     let total = lead + section.source.len() + (overlap as f64 * tempo).ceil() as usize + lead;
     let (clock, control) = cache.settings(section, input.rate);
     let config = SessionConfig {
@@ -109,7 +111,8 @@ pub(crate) fn stretch(
         ..Default::default()
     };
     let mut session = PreparedSession::new(config)?.activate();
-    let skip = (lead as f64 * session.applied_parameters().achieved_stretch).round() as usize;
+    let skip =
+        (lead as f64 * session.applied_parameters().achieved_stretch).round() as usize - early;
     let mut buffer = vec![0.; 2048];
     let mut written = 0;
     while !session.finished() && written < length {
@@ -164,7 +167,8 @@ pub(crate) fn stretch(
             .enumerate()
         {
             if stamp.start_frame as usize + i >= skip && written < length {
-                write(written, *pair);
+                out.left.push(pair[0]);
+                out.right.push(pair[1]);
                 written += 1;
             }
         }
@@ -176,11 +180,68 @@ pub(crate) fn stretch(
     Ok(())
 }
 
-pub(crate) fn fade(i: usize, frames: usize) -> f32 {
+fn fade(i: usize, frames: usize) -> f32 {
     if frames <= 1 {
         return 1.;
     }
     (0.5 - 0.5 * libm::cos(std::f64::consts::PI * i as f64 / (frames - 1) as f64)) as f32
+}
+
+// Choose one stereo offset, then keep exactly the requested part of the tail.
+// Music searches its preroll. Drums can move either side of the dry attack.
+pub(crate) fn blend(
+    out: &mut Stereo,
+    dest: Range<usize>,
+    attack: &[[f32; 2]],
+    dry: usize,
+    candidates: std::ops::RangeInclusive<usize>,
+    cancel: &AtomicBool,
+) -> Result<(), RenderError> {
+    let n = dest.len();
+    let left = &mut out.left[dest.start..];
+    let right = &mut out.right[dest.start..];
+    let join = attack.len() - dry;
+    let nominal = if dry == 0 { *candidates.end() } else { dry };
+    let mut best = nominal;
+    let mut score = f64::NEG_INFINITY;
+    for start in candidates {
+        if start % 16 == 0 {
+            check(cancel)?;
+        }
+        let mut dot = 0.;
+        let mut energy = 0.;
+        for (k, &[l, r]) in attack[dry..].iter().enumerate() {
+            let a = f64::from(left[start + k]);
+            let b = f64::from(right[start + k]);
+            dot += f64::from(l) * a + f64::from(r) * b;
+            energy += a * a + b * b;
+        }
+        let similarity = dot / libm::sqrt(energy + 1e-20);
+        if similarity > score
+            || (similarity == score && start.abs_diff(nominal) < best.abs_diff(nominal))
+        {
+            score = similarity;
+            best = start;
+        }
+    }
+    for (ch, samples) in [left, right].into_iter().enumerate() {
+        if best != dry {
+            for k in 0..n - dry {
+                if k % 1024 == 0 {
+                    check(cancel)?;
+                }
+                let i = if best > dry { dry + k } else { n - 1 - k };
+                samples[i] = samples[i - dry + best];
+            }
+        }
+        for (i, pair) in attack.iter().enumerate() {
+            let mix = if i < dry { 0. } else { fade(i - dry, join) };
+            samples[i] = pair[ch] * (1. - mix) + samples[i] * mix;
+        }
+    }
+    out.left.truncate(dest.end);
+    out.right.truncate(dest.end);
+    Ok(())
 }
 
 pub(crate) fn music(
@@ -197,18 +258,31 @@ pub(crate) fn music(
                 .min(next.dest.len() / 2)
                 .min(section.dest.len() / 2)
         });
-        let write = |j: usize, [l, r]: [f32; 2]| {
-            if j < previous {
-                let k = section.dest.start + j;
-                let mix = fade(j, previous);
-                out.left[k] = out.left[k] * (1. - mix) + l * mix;
-                out.right[k] = out.right[k] * (1. - mix) + r * mix;
-            } else {
-                out.left.push(l);
-                out.right.push(r);
-            }
-        };
-        stretch(input, section, overlap, false, &mut cache, cancel, write)?;
+        let start = section.dest.start;
+        let attack: Vec<_> = (start..out.left.len())
+            .map(|k| [out.left[k], out.right[k]])
+            .collect();
+        out.left.truncate(start);
+        out.right.truncate(start);
+        stretch(
+            input,
+            section,
+            overlap,
+            Some(previous),
+            &mut cache,
+            cancel,
+            out,
+        )?;
+        if previous > 0 {
+            blend(
+                out,
+                start..section.dest.end + overlap,
+                &attack,
+                0,
+                0..=previous,
+                cancel,
+            )?;
+        }
     }
     Ok(())
 }

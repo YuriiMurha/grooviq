@@ -83,6 +83,9 @@ pub struct PreparedAudio {
 }
 
 impl PreparedAudio {
+    pub fn into_planes(self) -> (Vec<f32>, Vec<f32>) {
+        (self.pcm.left, self.pcm.right)
+    }
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -164,7 +167,7 @@ impl ResolvedWarp {
     }
     fn capacity(&self) -> usize {
         self.frames()
-            + if self.mode == WarpMode::Drums {
+            + if self.mode != WarpMode::Tape {
                 self.rate as usize / 200
             } else {
                 0
