@@ -132,7 +132,8 @@ export async function withRollHistoryBarrier<Result>(command: (still: () => bool
     }, historyDragActive, accepted);
     return current() ? result : { status: "cancelled", reason: "stale" };
   }
-  const still = () => current() && !historyDragActive() && roll === opened;
+  // A press blocks a new send, but cannot invalidate a step already applied.
+  const still = () => current() && roll === opened;
   try {
     if (!still()) return { status: "cancelled", reason: "stale" };
     const value = await command(still);

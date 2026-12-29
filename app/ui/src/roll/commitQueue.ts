@@ -169,14 +169,15 @@ export class CommitQueue {
         settled = true; this.barriers.delete(entry); resolve(result);
       };
       const valid = () => !settled && !this.closed && this.epoch === epoch &&
-        this.generation === stamp.generation && this.patternId === stamp.patternId && !activeDrag();
+        this.generation === stamp.generation && this.patternId === stamp.patternId;
       const entry: BarrierEntry = { epoch, valid,
         cancel: (reason) => { if (!settled) { this.failures++; finish({ status: "cancelled", reason }); } },
         execute: async () => {
-          if (!valid()) { entry.cancel(activeDrag() ? "blocked" : "stale"); return; }
+          if (activeDrag()) { entry.cancel("blocked"); return; }
+          if (!valid()) { entry.cancel("stale"); return; }
           try {
             const value = await command(valid);
-            if (!valid()) { entry.cancel(activeDrag() ? "blocked" : "stale"); return; }
+            if (!valid()) { entry.cancel("stale"); return; }
             if (!accepted(value)) this.failures++;
             finish({ status: "completed", value });
           } catch (error) {
