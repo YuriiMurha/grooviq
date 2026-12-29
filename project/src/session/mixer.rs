@@ -84,6 +84,9 @@ impl Session {
     ) -> Result<MixerAck, SessionError> {
         self.arrangement_stamp(generation, revision)
             .map_err(SessionError::InvalidValue)?;
+        let faders_only = ops
+            .iter()
+            .all(|op| matches!(op, MixerEdit::SetFader { .. }));
         let mut candidate = self.project.clone();
         let created_ids =
             crate::mixer_edit::apply(&mut candidate, ops).map_err(SessionError::InvalidValue)?;
@@ -104,7 +107,11 @@ impl Session {
         self.publish_candidate(&candidate)?;
         self.project = candidate;
         self.install_histories(histories);
-        self.changed(true, now);
+        if faders_only {
+            self.changed_without_playlist_pages(true, now);
+        } else {
+            self.changed(true, now);
+        }
         Ok(MixerAck {
             state: self.mixer_view(),
             created_ids,

@@ -750,6 +750,7 @@ pub struct Session {
     trim_epoch: u64,
     history_limits: crate::HistoryLimits,
     arrangement_revision: u64,
+    playlist_changed_at: u64,
     pattern_note_floors: HashMap<u32, (u32, u32)>,
     compiled_song: grooviq_engine::SongData,
     song_error: Option<String>,
@@ -834,6 +835,11 @@ pub struct PatternsView {
     /// JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
     #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     pub arrangement_revision: u64,
+    /// Last revision that may have changed Playlist pages, within this generation.
+    /// JSON range: 0 through 2^53 - 1. Omitted when reuse cannot be certified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional, type = "number | null"))]
+    pub playlist_changed_at: Option<u64>,
     pub selected: u32,
     pub patterns: Vec<PatternSummary>,
     pub view: ProjectView,
@@ -932,6 +938,7 @@ impl Session {
             trim_epoch: 0,
             history_limits: Default::default(),
             arrangement_revision: 0,
+            playlist_changed_at: 0,
             pattern_note_floors: HashMap::new(),
             compiled_song: Default::default(),
             song_error: None,
@@ -1389,7 +1396,7 @@ impl Session {
                         .map_err(|e| e.to_string())?;
                     self.project = candidate;
                     self.install_histories(histories);
-                    self.changed(true, now);
+                    self.changed_without_playlist_pages(true, now);
                 }
                 Ok(HistoryEffect::Notes { pattern: id })
             } else {
@@ -1413,7 +1420,14 @@ impl Session {
                     }
                     self.publish_control(&control, undo, histories)
                         .map_err(|e| e.to_string())?;
-                    self.changed(matches!(control.as_ref(), Control::Sample(..)), now);
+                    if matches!(
+                        control.as_ref(),
+                        Control::Mix(..) | Control::Params(..) | Control::Tempo(..)
+                    ) {
+                        self.changed_without_playlist_pages(false, now);
+                    } else {
+                        self.changed(matches!(control.as_ref(), Control::Sample(..)), now);
+                    }
                     return Ok(match control.as_ref() {
                         Control::Rename(id, _) => HistoryEffect::PatternList { pattern: *id },
                         Control::Swing(id, _) => HistoryEffect::Notes { pattern: *id },
@@ -1490,6 +1504,13 @@ impl Session {
                 let patterns_changed = !change.patterns.is_empty() || selection_changed;
                 clip_change =
                     change.clip_change(self.arrangement_version(), &self.project, &candidate, undo);
+                let mixer_only = change.mixer.is_some()
+                    && change.clips.is_empty()
+                    && change.tracks.is_empty()
+                    && change.assets.is_empty()
+                    && change.region.is_none()
+                    && change.media.is_empty()
+                    && !patterns_changed;
                 let media = change.media.clone();
                 let mut files = self.files.clone();
                 let mut decoded = self.decoded.clone();
@@ -1524,7 +1545,11 @@ impl Session {
                 if patterns_changed {
                     self.patterns_revision += 1;
                 }
-                self.changed(true, now);
+                if mixer_only {
+                    self.changed_without_playlist_pages(true, now);
+                } else {
+                    self.changed(true, now);
+                }
                 Ok(HistoryEffect::Arrangement)
             }
         })();
@@ -1732,6 +1757,10 @@ impl Session {
             generation: self.generation,
             revision: self.patterns_revision,
             arrangement_revision: self.arrangement_revision,
+            playlist_changed_at: (self.song_error.is_none()
+                && self.media_requests.is_empty()
+                && self.media_warnings().is_empty())
+            .then_some(self.playlist_changed_at),
             selected: self.project.current_pattern,
             patterns: self
                 .project
@@ -2104,6 +2133,12 @@ impl Session {
 
     /// Records a change made at `now`.
     fn changed(&mut self, structural: bool, now: Instant) {
+        self.changed_without_playlist_pages(structural, now);
+        self.playlist_changed_at = self.arrangement_revision;
+    }
+
+    /// The edit guard still advances even when all paginated data stays identical.
+    fn changed_without_playlist_pages(&mut self, structural: bool, now: Instant) {
         self.revision += 1;
         self.arrangement_revision += 1;
         let was_dirty = self.dirty;
@@ -2152,8 +2187,24 @@ impl Session {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let structural = edit.structural();
+        let keeps_pages = matches!(
+            edit,
+            Edit::SetChannelMix { .. }
+                | Edit::SetSamplerParam { .. }
+                | Edit::SetInstrumentParam { .. }
+                | Edit::SetInstrumentParams { .. }
+                | Edit::SetTempo { .. }
+                | Edit::ToggleStep { .. }
+                | Edit::SetStepVelocity { .. }
+                | Edit::ClearStep { .. }
+                | Edit::SetPatternLength { .. }
+        );
         if self.apply_inner(edit)? {
-            self.changed(structural, now);
+            if keeps_pages {
+                self.changed_without_playlist_pages(structural, now);
+            } else {
+                self.changed(structural, now);
+            }
         }
         Ok(self.view())
     }
@@ -2489,7 +2540,7 @@ impl Session {
         self.admit_histories(&mut histories)?;
         self.keep_pattern(pattern)?;
         self.install_histories(histories);
-        self.changed(self.current().steps != steps, now);
+        self.changed_without_playlist_pages(self.current().steps != steps, now);
         Ok(())
     }
 
@@ -2684,7 +2735,7 @@ impl Session {
         })?;
         if changed {
             // A longer pattern changes the project's shape.
-            self.changed(self.current().steps != steps, now);
+            self.changed_without_playlist_pages(self.current().steps != steps, now);
         }
         Ok(applied.unwrap_or_default())
     }
@@ -3284,6 +3335,7 @@ impl Session {
         self.trim_identities.clear();
         self.record_floors.clear();
         self.arrangement_revision = 0;
+        self.playlist_changed_at = 0;
         self.pattern_note_floors.clear();
         self.retire_autosaves();
         Ok(())

@@ -125,6 +125,153 @@ function rig(separateTasks = false) {
     } };
 }
 
+describe("outside edits with a native Playlist page marker", () => {
+  const view = { generation: 2 } as ProjectView;
+  const bank = (revision: number, playlistChangedAt: number | null = 7) => ({
+    generation: 2, arrangementRevision: revision, playlistChangedAt,
+    patterns: [{ id: 7, name: "Clip source", revision: 1, steps: 16 },
+      { id: 8, name: "Other pattern", revision: 1, steps: 4 }],
+  });
+
+  async function ready(extra: Partial<ArrangementPage> = {}) {
+    const r = rig();
+    r.replaceSnapshot({ ...page(0, 1, [12]), ...extra });
+    r.sources(async () => bank(9));
+    expect(await r.controller.reload()).toBe(true);
+    r.effects.length = 0;
+    r.views.length = 0;
+    return r;
+  }
+
+  it("adopts neutral revisions without rereading pages or blocking, even when a pattern grows", async () => {
+    const r = await ready();
+    const before = r.controller.state.snapshot!;
+    const answer = bank(12);
+    answer.patterns[0].steps = 32;
+    r.sources(async () => answer);
+    await r.controller.projectViewChanged(view);
+    const after = r.controller.state.snapshot!;
+    expect(after.clips).toBe(before.clips);
+    expect(after.tracks).toBe(before.tracks);
+    expect(after.audioAssets).toBe(before.audioAssets);
+    expect(after.revision).toBe(12);
+    expect(after.sourcePeriods[7]).toBe(32 * 240);
+    expect(r.effects).not.toContain("read-arrangement");
+    expect(r.views.every(state => !state.busy)).toBe(true);
+    expect((await r.controller.mutate(before, operations)).status).toBe("stale");
+  });
+
+  it.each(["new clip", "missing", "fractional", "regressed", "older guard", "other generation", "unknown source", "bad steps", "failed read"])(
+    "reads authoritative pages after %s", async fault => {
+      const r = await ready();
+      const probe = bank(10);
+      let first = true;
+      r.replaceSnapshot({ ...page(0, 1, [13]), revision: 10 });
+      r.sources(async () => {
+        if (!first) return bank(10, 10);
+        first = false;
+        switch (fault) {
+          case "new clip": probe.playlistChangedAt = 10; break;
+          case "missing": probe.playlistChangedAt = null; break;
+          case "fractional": probe.playlistChangedAt = 7.5; break;
+          case "regressed": probe.playlistChangedAt = 6; break;
+          case "older guard": probe.arrangementRevision = 8; break;
+          case "other generation": probe.generation++; break;
+          case "unknown source": probe.patterns[0].id = 32; break;
+          case "bad steps": probe.patterns[0].steps = 0; break;
+          case "failed read": throw new Error("lost marker");
+        }
+        return probe;
+      });
+      await r.controller.projectViewChanged(view);
+      expect(r.effects.filter(x => x === "read-arrangement")).toHaveLength(1);
+      expect(r.controller.state.snapshot?.clips[0].id).toBe(13);
+      expect(r.views.some(state => state.busy)).toBe(true);
+    });
+
+  it.each([{ songError: "invalid" }, { warnings: ["missing"] }, { pendingRequests: [4] }])(
+    "does not reuse pages carrying %o", async extra => {
+      const r = await ready(extra);
+      await r.controller.projectViewChanged(view);
+      expect(r.effects).toContain("read-arrangement");
+    });
+
+  it("drops a marker delivered after replacement, even when the new revision matches", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
+    r.sources(() => { started.resolve(); return held.promise; });
+    const check = r.controller.projectViewChanged(view);
+    await started.promise;
+    expect(r.controller.state.busy).toBe(false);
+    r.replaceProject({ ...page(0, 1, [77]), generation: 3 });
+    held.resolve(bank(10));
+    await check;
+    expect(r.controller.state.snapshot).toBeNull();
+    r.sources(async () => ({ ...bank(9), generation: 3 }));
+    await r.controller.projectViewChanged({ ...view, generation: 3 });
+    expect(r.effects).toContain("read-arrangement");
+    expect(r.controller.state.snapshot?.clips[0].id).toBe(77);
+  });
+
+  it("does not publish a late marker over an admitted clip edit or release its busy state", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
+    r.sources(() => { started.resolve(); return held.promise; });
+    const check = r.controller.projectViewChanged(view);
+    await started.promise;
+    expect(r.controller.state.busy).toBe(false);
+    const edit = r.controller.mutate(page(), operations);
+    expect(r.controller.state.busy).toBe(true);
+    r.sources(async () => bank(10, 10));
+    held.resolve(bank(10));
+    await check;
+    expect(r.controller.state.busy).toBe(true);
+    expect(r.controller.state.snapshot?.revision).toBe(9);
+    expect((await edit).status).toBe("applied");
+    expect(r.controller.state.snapshot?.playlistChangedAt).toBe(10);
+    expect(r.controller.state.busy).toBe(false);
+  });
+
+  it("does not skip a clip change followed by a neutral edit during an earlier read", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
+    r.sources(() => { started.resolve(); return held.promise; });
+    const early = r.controller.projectViewChanged(view);
+    await started.promise;
+    r.replaceSnapshot({ ...page(0, 1, [13]), revision: 12 });
+    r.sources(async () => bank(12, 11));
+    const later = r.controller.projectViewChanged({ ...view });
+    held.resolve(bank(10));
+    await Promise.all([early, later]);
+    expect(r.effects.filter(x => x === "read-arrangement")).toHaveLength(1);
+    expect(r.controller.state.snapshot).toMatchObject({ revision: 12, clips: [{ id: 13 }] });
+  });
+
+  it.each(["project", "arrangement"] as const)("forwards a certified %s Undo in the history lane", async kind => {
+    const r = await ready();
+    r.sources(async () => bank(10));
+    const result = await dispatchGlobalHistory(origin, false, {
+      isCurrent: () => true, blocked: () => false, settle: async () => true,
+      stamp: () => ({ generation: 2, revision: 9 }),
+      invoke: async () => ({ status: "applied", generation: 2, revision: 10, effect: { kind } }),
+      ordered: command => runHistoryLane(origin, command, {
+        enqueueMutation: fn => r.queue.enqueue(fn, true), current: () => true,
+        publishArrangement: r.controller.publishHistory,
+        readView: async () => { throw new Error("redundant project read"); },
+        readPatterns: async () => { throw new Error("redundant pattern read"); },
+        adopt: () => { throw new Error("duplicate adoption"); },
+        invalidate: () => { throw new Error("unexpected note refresh"); },
+      }),
+    });
+    expect(result.status).toBe("applied");
+    expect(r.publications).toHaveLength(1);
+    await r.controller.projectViewChanged(r.publications[0]);
+    expect(r.effects).not.toContain("read-arrangement");
+    expect(r.controller.state.snapshot?.revision).toBe(10);
+    expect(r.views.every(state => !state.busy)).toBe(true);
+  });
+});
+
 describe("automatic Playlist observation after separately delivered replies", () => {
   async function publishedEdit() {
     const r = rig(true);

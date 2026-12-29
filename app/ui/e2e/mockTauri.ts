@@ -295,7 +295,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const patternBank = new Map<number, PatternEntry>();
   let patternsRevision = 0;
   let historyOrder = 0;
-  let arrangementRevision = 0;
+  let arrangementRevision = 0, playlistChangedAt = 0;
   type TrimChange = { channel: number; order: number; stamp: string | null;
     before: [number | undefined, number | undefined]; after: [number | undefined, number | undefined] };
   let trimUndo: TrimChange[] = [];
@@ -429,9 +429,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
 
   // --- The session: the same rules as project/src/session.rs. ---
   const dirty = () => s.revision !== s.savedRevision;
-  const changed = () => {
+  const changedWithoutPlaylistPages = () => {
     arrangementRevision += 1;
     s.revision += 1;
+  };
+  const changed = () => {
+    changedWithoutPlaylistPages();
+    playlistChangedAt = arrangementRevision;
   };
   const markClean = () => {
     s.revision += 1;
@@ -689,7 +693,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     (undo ? h.redo : h.undo).push(change);
     if (pattern === s.project.pattern.id) { notesChanged(); entry.revision = s.notesRevision; }
     else entry.revision++;
-    changed(); return true;
+    changedWithoutPlaylistPages(); return true;
   };
   const clearHistory = () => {
     s.history.undo = [];
@@ -1082,7 +1086,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.previewPresses.clear();
     midiDiscardKeys();
     s.generation += 1;
-    trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; workspaceRefusal = null;
+    trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; playlistChangedAt = 0; workspaceRefusal = null;
     editUndo = []; editRedo = []; s.liveTempo = null; s.liveParams.clear();
     s.project = normalise(clone(p));
     for (const intent of pendingMedia.values()) intent.cancelled = true;
@@ -1291,7 +1295,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }
       growToNotes(pat, touched);
     });
-    if (done) changed();
+    if (done) changedWithoutPlaylistPages();
     return { revision: s.notesRevision, addedIds: added, ignoredIds: ignored, reload: stale || clamped, view: view() };
   };
   /** session.rs `disarm`: recording switches itself off because `dropped` recorded notes did not
@@ -1355,6 +1359,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     }
   };
   const patternsView = (): PatternsView => { saveActivePattern(); return { generation: s.generation, revision: patternsRevision, arrangementRevision,
+    playlistChangedAt: pendingMedia.size || mediaWarnings().length ? undefined : playlistChangedAt,
     selected: s.project.pattern.id, patterns: [...patternBank.entries()].map(([id, entry]) => ({ id, name: entry.pattern.name, revision: entry.revision, steps: entry.pattern.steps })), view: view() }; };
   const managePattern = ({ edit, generation, revision }: CommandMap["pattern_edit"]["args"]): PatternReply => {
     const settlement = { recordingDisarmed: false, waiting: false };
@@ -1801,7 +1806,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         for (const history of noteHistories()) closeTakes(history);
         (undo ? editUndo : editRedo).pop();
         (undo ? editRedo : editUndo).push(entry);
-        changed();
+        if (["mix", "instrument", "tempo"].includes(entry.value?.(undo).kind ?? "")) changedWithoutPlaylistPages();
+        else changed();
         effect = entry.effect ?? { kind: "project" };
       } else if (choice?.kind === "workspace") {
         const clip = choice.item;
@@ -2650,7 +2656,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (a.generation !== s.generation) return view();
       const kind = a.edit.kind;
       if (["toggleStep", "setStepVelocity", "clearStep", "setPatternLength", "setSwing"].includes(kind)) checkStamp(a.stamp);
-      if (applyEdit(a.edit)) changed();
+      if (applyEdit(a.edit)) {
+        if (["setChannelMix", "setSamplerParam", "setInstrumentParam", "setInstrumentParams", "setTempo",
+          "toggleStep", "setStepVelocity", "clearStep", "setPatternLength"].includes(kind)) changedWithoutPlaylistPages();
+        else changed();
+      }
       return view();
     },
     channel_add: (a) => {

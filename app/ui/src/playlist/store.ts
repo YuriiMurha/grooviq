@@ -9,7 +9,7 @@ import { settleProjectEdits, TransitionWork } from "../project/pending";
 import { nextMediaTicket } from "./audio/mediaTicket";
 
 type MediaKind = "import" | "relink";
-export type PlaylistSnapshot = ArrangementPage & Readonly<{ complete: true; sourcePeriods: Readonly<Record<number, number>> }>;
+export type PlaylistSnapshot = ArrangementPage & Readonly<{ complete: true; playlistChangedAt?: number | null; sourcePeriods: Readonly<Record<number, number>> }>;
 export type PlaylistState = Readonly<{
   snapshot: PlaylistSnapshot | null;
   busy: boolean;
@@ -103,6 +103,15 @@ export async function readArrangement(read: PlaylistAdapter["readPage"], current
     requireProject(current);
   }
   return { ...first, clips, complete: true };
+}
+
+function periods(sources: PatternsView) {
+  const sourcePeriods: Record<number, number> = {};
+  for (const source of sources.patterns) {
+    if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, IPC_LIMITS.maxSteps) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
+    sourcePeriods[source.id] = source.steps * 240;
+  }
+  return sourcePeriods;
 }
 
 /** Rejection travels through the real mutation lane so its flush also sees a refusal. */
@@ -269,13 +278,38 @@ export class PlaylistController {
     const sources = await this.adapter.readPatterns();
     requireProject(current);
     if (sources.generation !== snapshot.generation || sources.arrangementRevision !== snapshot.revision || !Array.isArray(sources.patterns)) throw new Error("Pattern sources changed while reading the playlist; refresh it");
-    const sourcePeriods: Record<number, number> = {};
-    for (const source of sources.patterns) {
-      if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, IPC_LIMITS.maxSteps) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
-      sourcePeriods[source.id] = source.steps * 240;
-    }
+    const sourcePeriods = periods(sources);
     if (snapshot.clips.some(clip => clip.content.type === "pattern" && !Object.hasOwn(sourcePeriods, clip.content.pattern))) throw new Error("A playlist pattern source is unavailable; refresh it");
-    return { snapshot: { ...snapshot, sourcePeriods }, patterns: sources };
+    return { snapshot: { ...snapshot, sourcePeriods, playlistChangedAt: sources.playlistChangedAt }, patterns: sources };
+  }
+
+  private reusable() {
+    const { snapshot, busy, requiresRefresh, message } = this.value;
+    if (busy || requiresRefresh || message || this.mediaFlight || !snapshot?.complete ||
+        snapshot.clips.length !== snapshot.total || snapshot.songError !== null ||
+        snapshot.pendingRequests.length || snapshot.warnings.length ||
+        snapshot.playlistChangedAt == null || !integer(snapshot.playlistChangedAt) ||
+        snapshot.playlistChangedAt > snapshot.revision) return null;
+    return snapshot;
+  }
+
+  // The write guard advances even for a fader. Only native can certify the intervening edits.
+  private async reuse(base: PlaylistSnapshot) {
+    try {
+      const bank = await this.adapter.readPatterns();
+      const { playlistChangedAt, arrangementRevision: revision } = bank;
+      if (bank.generation !== base.generation || bank.view.generation !== base.generation || bank.view.pattern.id !== bank.selected ||
+          playlistChangedAt == null || !integer(playlistChangedAt) || base.playlistChangedAt == null || playlistChangedAt < base.playlistChangedAt ||
+          playlistChangedAt > base.revision || !integer(revision) || revision < base.revision ||
+          !Array.isArray(bank.patterns)) return null;
+      const sourcePeriods = periods(bank);
+      // The full read validated all clip sources. Check the pattern identities, not every clip.
+      const ids = Object.keys(base.sourcePeriods);
+      if (ids.length !== bank.patterns.length || ids.some(id => !Object.hasOwn(sourcePeriods, id))) return null;
+      return { snapshot: { ...base, revision, playlistChangedAt, sourcePeriods }, view: bank.view };
+    } catch {
+      return null;
+    }
   }
 
   private async selectUniqueSource(clipId: number, reply: ArrangementReply, current: () => boolean) {
@@ -306,18 +340,37 @@ export class PlaylistController {
     const published = this.publishedView;
     this.publishedView = null;
     if (view === null || (view === published && !this.value.requiresRefresh && this.value.snapshot)) return;
-    await this.reload();
+    const base = this.reusable();
+    await this.refresh(base !== null && base.generation === view.generation);
   };
 
-  reload = async (): Promise<boolean> => {
+  reload = () => this.refresh(false);
+
+  private async refresh(checkMarker: boolean): Promise<boolean> {
     this.publishedView = null;
     if (this.value.busy || this.adapter.blocked()) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
     const recoverPublication = this.value.requiresRefresh;
-    this.set({ ...this.value, busy: true });
+    let ownsBusy = !checkMarker;
+    if (ownsBusy) this.set({ ...this.value, busy: true });
     try {
       return await this.adapter.enqueueRead(async () => {
         const current = () => this.current(origin, epoch);
+        if (checkMarker) {
+          if (!current() || this.value.busy || this.mediaFlight || this.value.requiresRefresh) return false;
+          // Another observer may have refreshed the same generation while this read queued.
+          const cached = this.reusable();
+          if (cached?.generation === origin.generation) {
+            const result = await this.reuse(cached);
+            if (!current() || this.reusable() !== cached) return false;
+            if (result) {
+              this.set({ ...this.value, snapshot: result.snapshot });
+              return true;
+            }
+          }
+          ownsBusy = true;
+          this.set({ ...this.value, busy: true });
+        }
         const { snapshot } = await this.observe(current);
         if (snapshot.generation !== origin.generation) throw new Error("The project changed before the playlist loaded");
         if (recoverPublication) {
@@ -335,9 +388,9 @@ export class PlaylistController {
       if (this.current(origin, epoch)) this.set({ ...this.value, snapshot: null, message: messageOf(error) });
       return false;
     } finally {
-      if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
+      if (ownsBusy && this.current(origin, epoch)) this.set({ ...this.value, busy: false });
     }
-  };
+  }
 
   seek = async (expected: ArrangementStamp, tick: number): Promise<bigint | undefined> => {
     const blocked = () => this.adapter.blocked() || this.adapter.seekBlocked();
@@ -375,23 +428,29 @@ export class PlaylistController {
 
   // History already owns the session mutation queue. Never enqueue another read here.
   publishHistory = async (origin: ProjectStamp, request: ArrangementStamp,
-    reply: Extract<ProjectHistoryReply, { status: "applied" }>, still: () => boolean): Promise<boolean> => {
+    reply: Extract<ProjectHistoryReply, { status: "applied" }>, still: () => boolean): Promise<boolean | null> => {
     const epoch = this.epoch;
     const current = () => this.current(origin, epoch) && still();
     if (!current()) return false;
     const wasBusy = this.value.busy;
     try {
       const patch = this.value.requiresRefresh ? null : applyClipPatch(this.value.snapshot, request, reply);
-      if (!patch) {
+      const base = !patch && !reply.patch && (reply.effect.kind === "project" || reply.effect.kind === "arrangement")
+        ? this.reusable() : null;
+      if (!base && reply.effect.kind === "project") return null;
+      const candidate = base && await this.reuse(base);
+      if (!current()) return false;
+      const reused = candidate && this.reusable() === base && candidate.snapshot.revision >= reply.revision ? candidate : null;
+      if (!patch && !reused) {
         this.invalidateWaveforms();
         this.set({ ...this.value, busy: true });
       }
-      const { snapshot } = patch ?? await this.observe(current);
+      const { snapshot } = patch ?? reused ?? await this.observe(current);
       if (snapshot.generation !== origin.generation ||
           snapshot.revision < Math.max(request.revision, reply.revision, this.value.snapshot?.revision ?? 0)) {
         throw new Error("History is not yet observable");
       }
-      const view = patch ? patch.view : await this.adapter.readProject();
+      const view = patch?.view ?? reused?.view ?? await this.adapter.readProject();
       requireProject(current);
       if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) {
         throw new Error("History could not be published");

@@ -64,7 +64,7 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
       (reply.effect.kind === "samplerTrim" && (!Number.isSafeInteger(reply.effect.channel) || reply.effect.channel < 0)))) throw new Error("Invalid native history target");
     if (reply.status === "applied" && reply.effect.kind !== "empty") await adapter.refresh?.(reply.effect, reply, captured);
     if (!adapter.isCurrent(captured)) return { status: "stale" };
-    if (reply.status === "applied" && reply.effect.kind === "arrangement") {
+    if (reply.status === "applied" && (reply.effect.kind === "arrangement" || reply.effect.kind === "project")) {
       return { ...reply, requested: { generation: stamp.generation, revision: stamp.revision } };
     }
     return reply;
@@ -78,8 +78,9 @@ class HistoryOutcome extends Error {
 export type HistoryLaneAdapter = Readonly<{
   enqueueMutation: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   current: () => boolean;
+  // A project-only effect can fall back to ordinary view adoption when no pages are cached.
   publishArrangement?: (origin: ProjectStamp, request: ArrangementStamp,
-    reply: Extract<ProjectHistoryReply, { status: "applied" }>, current: () => boolean) => Promise<boolean>;
+    reply: Extract<ProjectHistoryReply, { status: "applied" }>, current: () => boolean) => Promise<boolean | null>;
   readView: () => Promise<ProjectView>;
   readPatterns: () => Promise<PatternsView>;
   adopt: (view: ProjectView) => void;
@@ -97,11 +98,11 @@ export async function runHistoryLane(origin: ProjectStamp, command: () => Promis
       requireCurrent();
       if (reply.status !== "applied" && reply.status !== "refused") throw new HistoryOutcome(reply);
       if (reply.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });
-      if (reply.status === "applied" && reply.effect.kind === "arrangement" && reply.requested && adapter.publishArrangement) {
+      if (reply.status === "applied" && (reply.effect.kind === "arrangement" || reply.effect.kind === "project") && reply.requested && adapter.publishArrangement) {
         const published = await adapter.publishArrangement(captured, reply.requested, reply, adapter.current);
         requireCurrent();
-        if (!published) throw new HistoryOutcome({ status: "stale" });
-        return reply;
+        if (published) return reply;
+        if (published === false || reply.effect.kind !== "project") throw new HistoryOutcome({ status: "stale" });
       }
       const view = await adapter.readView();
       requireCurrent();
