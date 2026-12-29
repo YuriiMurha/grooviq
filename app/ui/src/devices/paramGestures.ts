@@ -188,11 +188,12 @@ export class ParamGestures {
   }
 
   /** Cancels every running gesture (a preset is loading, the window lost focus). */
-  cancelAll() {
-    if (this.closed) return;
+  cancelAll(): boolean {
+    if (this.closed || (!this.active.size && !this.groups.size)) return false;
     // Drags first, moved or not: one cancelled before its first move must stay dead.
     for (const st of [...this.groups]) this.killGroup(st);
     for (const id of [...this.active.keys()]) this.end(id, true);
+    return true;
   }
 
   /** The editor closes: cancels every running gesture and ends the owner. */

@@ -54,7 +54,13 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     setSubmitted(null);
   }), [keys]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") { keys.cancel(); return; }
+    if (e.key === "Escape" && drag.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      drag.current = null;
+      setDragged(null);
+      return;
+    }
     if (modifiedKey(e) || isProjectReplacing()) return;
     const current = keys.current(e.key, shown);
     const moves: Record<string, number> = {

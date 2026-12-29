@@ -52,7 +52,7 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
     if (e.key === "Escape") {
       e.stopPropagation();
       e.preventDefault();
-      onClose();
+      if (!e.repeat) onClose();
     } else if (e.key === "Tab" && box.current) {
       // Tab cycles inside the window, the same in every engine (WebKit's own Tab skips buttons,
       // which would let focus out). A radio group is one stop: its checked button.

@@ -176,7 +176,8 @@ describe("gesture groups (one pointer drag over several parameters)", () => {
   it("a_group_cancelled_before_it_moves_accepts_nothing", () => {
     const { g, log } = harness({ cutoff: 650, res: 0.05 });
     const drag = g.group();
-    g.cancelAll();
+    expect(g.cancelAll()).toBe(true);
+    expect(g.cancelAll()).toBe(false);
     expect(drag.alive()).toBe(false);
     expect(drag.input("cutoff", 900)).toBe(false);
     expect(drag.input("res", 0.5)).toBe(false);

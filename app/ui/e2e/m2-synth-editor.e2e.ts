@@ -541,13 +541,21 @@ test.describe("ending a gesture early", () => {
     await open(app);
     await dragUp(app, control(app, "filter_cutoff"), 40);
     await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeGreaterThan(650);
-    await app.keyboard.press("Escape");
-    await expect(editor(app)).toHaveCount(0);
+    await app.keyboard.down("Escape");
+    await expect(editor(app)).toBeVisible();
+    // A held Escape repeats before the user releases the mouse.
+    await app.keyboard.down("Escape");
+    await app.keyboard.up("Escape");
+    await expect(editor(app)).toBeVisible();
+    await expect(control(app, "filter_cutoff")).toHaveAttribute("aria-valuenow", "650");
+    await app.mouse.move(0, 0);
     await app.mouse.up();
     await twoFrames(app);
     expect(await liveValue(mock, "filter_cutoff")).toBe(650);
     expect(await paramEdits(mock)).toEqual([]);
     expect((await stored(mock)).synth.filter_cutoff).toBe(650);
+    await app.keyboard.press("Escape");
+    await expect(editor(app)).toHaveCount(0);
   });
 
   test("window_blur_mid_drag_restores_the_value_without_an_edit", async ({ app, mock }) => {
