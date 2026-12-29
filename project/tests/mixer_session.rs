@@ -4212,8 +4212,7 @@ fn engine_strip_budget_falls_back_without_spending_an_id_or_a_history_step() {
     assert!(Arc::ptr_eq(&s.sample(id).unwrap(), sample));
 }
 
-#[test]
-fn expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existing_track() {
+fn open_expanded_routing(s: &mut Session) -> Mixer {
     let mut project = Project::new();
     // Two system sources, the new channel and its removal alias use the last
     // four nodes. The strip alone would push the compiled graph over budget.
@@ -4228,10 +4227,6 @@ fn expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existi
     }));
     m.next_track_id = count;
     let before = m.clone();
-    let (controller, mut processor) = engine::engine(engine::EngineConfig {
-        sample_rate: 48_000.0,
-    });
-    let mut s = Session::new(Arc::new(Mutex::new(controller)));
     s.open(
         "full.grooviq".as_ref(),
         Loaded {
@@ -4242,12 +4237,73 @@ fn expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existi
         Default::default(),
     )
     .unwrap();
+    before
+}
+
+#[test]
+fn expanded_routing_limit_keeps_the_channel_on_master_and_preserves_every_existing_track() {
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let mut s = Session::new(Arc::new(Mutex::new(controller)));
+    let before = open_expanded_routing(&mut s);
     processor.process(&mut [0.0; 128], 2);
     let view = s.add_synth_channel("Init", Instant::now()).unwrap();
     assert_eq!(view.mixer_fallback, Some(view.channels[0].id));
     assert!(view.channels[0].mixer_track.is_none());
     assert_eq!(s.project().mixer, before);
     assert_eq!(s.history_usage().0, 1);
+}
+
+#[test]
+fn redo_on_full_master_while_the_previous_sampler_is_fading() {
+    let (controller, mut processor) = engine::engine(engine::EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let controller = Arc::new(Mutex::new(controller));
+    let mut s = Session::new(controller.clone());
+    let routes = open_expanded_routing(&mut s);
+    let block = &mut [0.0; 128];
+    processor.process(block, 2);
+    let fixture = audio_fixture(false);
+    let decoded = grooviq_project::decode_samples(&fixture);
+    let sample = &decoded.samples[&4];
+    let view = s
+        .add_channel(
+            "Kick.wav".as_ref(),
+            fixture.samples[&4].clone(),
+            sample.clone(),
+            Instant::now(),
+        )
+        .unwrap();
+    let id = view.channels[0].id;
+    assert_eq!(view.mixer_fallback, Some(id));
+    let added = s.project().clone();
+    let instance = || {
+        controller
+            .lock()
+            .unwrap()
+            .channel_instance(engine::ChannelId(id))
+            .unwrap()
+    };
+    let original = instance();
+    let undo = s.history_head(true).unwrap();
+    processor.process(block, 2);
+    history(&mut s, true);
+    processor.process(block, 2);
+    assert!(s.project().channels.is_empty());
+    assert_eq!(s.project().mixer, routes);
+    let redo = s.history_head(false).unwrap();
+    s.step_history_head(s.generation(), false, &redo.token, Instant::now())
+        .unwrap();
+    assert_eq!(s.project(), &added);
+    assert_eq!(s.project().mixer, routes);
+    assert!(Arc::ptr_eq(&s.sample(id).unwrap(), sample));
+    assert_ne!(instance(), original);
+    assert_eq!(s.history_head(true).unwrap(), undo);
+    assert!(s.history_head(false).is_none());
+    processor.process(block, 2);
+    assert!(block.iter().all(|&x| x == 0.0));
 }
 
 #[test]

@@ -661,6 +661,76 @@ fn neutral_master(ids: impl IntoIterator<Item = u32>) -> RoutedMix {
 }
 
 #[test]
+fn full_master_restores_a_channel_without_cutting_the_old_fade_or_lending_nodes_to_tracks() {
+    let count = Budget::default().nodes - 4;
+    let routed = |ids: &[u32], tracks: u64| {
+        let mut mix = neutral_master(ids.iter().copied());
+        mix.mixer
+            .tracks
+            .extend((1..tracks).map(|id| track(id, Some(0), &[])));
+        MixSetup::Routed(mix)
+    };
+    let render = |restore: bool| {
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.0,
+            },
+            EngineState {
+                channels: vec![synth(1)],
+                mix: routed(&[1], count),
+                ..Default::default()
+            },
+        );
+        c.send(start_note(1, 1)).unwrap();
+        realtime_process(&mut p, &mut [0.0; BLOCK * 16]);
+        c.set_sources_and_mix(SourceEdit {
+            mix: routed(&[], count),
+            ..edit(vec![1], vec![])
+        })
+        .unwrap();
+        realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+        if restore {
+            c.set_sources_and_mix(SourceEdit {
+                mix: routed(&[1], count),
+                ..edit(vec![], vec![1])
+            })
+            .unwrap();
+            let revision = c.mix_revision();
+            assert_eq!(
+                c.set_mix(routed(&[1], count + 1)),
+                Err(ControlError::Rejected)
+            );
+            assert_eq!(c.mix_revision(), revision);
+        }
+        let mut tail = [0.0; BLOCK * 8];
+        realtime_process(&mut p, &mut tail[..2 * BLOCK]);
+        if restore {
+            // The old instance is still fading on Master. Moving an empty bus
+            // must keep its crossfade ticket without changing the voice tail.
+            assert!(c.check_health().is_empty());
+            let MixSetup::Routed(mut moved) = c.state().mix.clone() else {
+                unreachable!()
+            };
+            moved.mixer.tracks[1].output = Some(MixerTrackId(2));
+            c.set_mix(MixSetup::Routed(moved)).unwrap();
+        }
+        realtime_process(&mut p, &mut tail[2 * BLOCK..]);
+        if restore {
+            // Three blocks are shorter than the 240-frame route crossfade.
+            let small = MixSetup::Routed(neutral_master([1]));
+            assert_eq!(c.set_mix(small.clone()), Err(ControlError::Busy));
+            realtime_process(&mut p, &mut [0.0; BLOCK * 2]);
+            c.set_mix(small).unwrap();
+        }
+        assert!(tail[..2 * BLOCK].iter().any(|v| v.abs() > 0.001));
+        assert!(tail[6 * BLOCK..].iter().all(|v| *v == 0.0));
+        assert!(c.check_health().is_empty());
+        tail.map(f32::to_bits)
+    };
+    assert_eq!(render(true), render(false));
+}
+
+#[test]
 fn channel_strips_install_sum_and_retire_without_allocating_or_cutting_the_fade() {
     let strips = |ids: &[u32]| {
         let mut mix = neutral_master(ids.iter().copied());
