@@ -191,6 +191,13 @@ function installProbe(fallback: boolean) {
   };
 }
 
+async function playheadTick(app: Parameters<typeof stats>[0]) {
+  const x = await app.evaluate(() => window.rollProbe.playhead);
+  if (x === null) return null;
+  const { tickPx, scrollTick } = (await stats(app)).view;
+  return Math.round((x + 1) / tickPx + scrollTick);
+}
+
 async function ready(page: Parameters<typeof openRoll>[0]) {
   await openRoll(page);
   await expect(lane(page)).toBeVisible();
@@ -254,12 +261,7 @@ for (const fallback of [false, true]) {
           await mock.eval(`m => { m.hold(${position}); m.injectLive(true, "${seekId}"); }`);
           await nextFrame(app);
         };
-        const rollTick = async () => {
-          const x = await app.evaluate(() => window.rollProbe.playhead);
-          if (x === null) return null;
-          const { tickPx, scrollTick } = (await stats(app)).view;
-          return Math.round((x + 1) / tickPx + scrollTick);
-        };
+        const rollTick = () => playheadTick(app);
         const column = async () => {
           const cellPoint = await gridCells(app);
           const [hit, reference, empty, outside] = await pixelsAt(app, grid(app),
@@ -458,9 +460,15 @@ for (const fallback of [false, true]) {
       const before = await getDraws();
       await mock.eval("(m) => { m.pauseLive(true); return m.injectLive(true); }");
       await expect(play).toHaveAttribute("aria-pressed", "true");
-      await expect.poll(async () => (await getDraws()).roll).toBeGreaterThan(before.roll + 2);
-      expect(await getPlayhead()).not.toBeNull();
-      await mock.eval("(m) => { m.injectLive(false); m.pauseLive(false); }");
+      // A single packet can reach the 250 ms limit in one paint. At 120 BPM that is 480 ticks.
+      const rollTick = () => playheadTick(app);
+      await expect.poll(rollTick).toBe(480);
+      for (const tick of [960, 1920]) {
+        await mock.eval(`m => { m.state.transport.playing = true; m.hold(${tick}); m.injectLive(true); }`);
+        await expect.poll(rollTick).toBeGreaterThanOrEqual(tick);
+      }
+      expect((await getDraws()).roll).toBeGreaterThan(before.roll + 2);
+      await mock.eval("m => { m.state.transport.playing = false; m.hold(null); m.injectLive(false); m.pauseLive(false); }");
       await expect(play).toHaveAttribute("aria-pressed", "false");
       await nextFrame(app);
       expect(await getPlayhead()).toBeNull();
