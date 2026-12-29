@@ -5,6 +5,7 @@ import { Menu } from "../../kit/Menu";
 import { Segmented } from "../controls/Segmented";
 import type { SamplerSuggestions } from "../../api/generated/contract";
 import { useCuts } from "./useCuts";
+import { useBlockDrag } from "./useBlockDrag";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
@@ -13,7 +14,7 @@ import { loadDetail } from "./blockPeaks";
 import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
 import { moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
-import { sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
+import { hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
 import "./blocks.css";
 
@@ -108,6 +109,18 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
+  const amount = useBlockDrag<{ pointer: number; count: number }>(sound.stamp);
+  const hits = suggestions?.hits ?? [];
+  const total = hits.filter(hit => hit.frame > 0).length;
+  const current = slices.length - 1;
+  const matched = current && current <= total && hitStarts(hits, current).every((at, i) => slices[i].start === at);
+  const count = amount.draft?.count ?? (matched ? current : total);
+  const marks = amount.draft ? hitStarts(hits, count).slice(1) : hits.map(hit => hit.frame);
+  const applyHits = (n: number) => cuts.act({ type: "hits", starts: hitStarts(hits, n) });
+  const release = (pointer: number) => {
+    const draft = amount.finish(pointer);
+    if (draft && draft.count !== (matched ? current : total)) applyHits(draft.count);
+  };
   const [knife, setKnife] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -201,6 +214,28 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         icons={[<Icon name="mouse-pointer-2" />, <Icon name="scissors" />]} onChange={i => setKnife(!!i)}
         does="Select a slice or cut the wave. Hold Alt to cut without snapping." />
       <div className="block-cuts">
+        <button type="button" className="dbutton" disabled={!total || cuts.busy}
+          data-hint={total ? "Cut at the strongest hits." : "No detected hits. Try Grid or Cut."}
+          onClick={() => applyHits(count)}>
+          {suggestions === undefined ? "Finding hits…" : suggestions === null ? "Scan failed" : total ? "Hits " + count : "No hits"}
+        </button>
+        {total > 1 && <Slider min={1} max={total} value={count} aria-label="Hit amount" disabled={cuts.busy}
+          data-hint="Choose how many hits to cut. Release to apply."
+          onPointerDown={e => {
+            if (e.button !== 0 || !e.isPrimary) return;
+            // WebKit needs to capture its native range thumb itself.
+            amount.update({ pointer: e.pointerId, count });
+          }}
+          onKeyDown={e => {
+            if (!e.repeat && /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(e.key)) amount.update({ pointer: -1, count });
+          }}
+          onInput={e => {
+            const draft = amount.current();
+            if (draft) amount.update({ ...draft, count: e.currentTarget.valueAsNumber });
+          }}
+          onKeyUp={() => release(-1)} onBlur={() => amount.finish(-1)}
+          onPointerUp={e => release(e.pointerId)} onPointerCancel={e => amount.finish(e.pointerId)}
+          onLostPointerCapture={e => amount.finish(e.pointerId)} />}
         <Menu label="Grid" title="Cut on the grid" triggerClass="dbutton" hint="Cut at equal note intervals."
           items={([4, 8, 16] as const).map(n => ({ action: String(n), label: "1/" + n, icon: "grid-2x2", disabled: cuts.busy }))}
           onAction={n => cuts.act({ type: "grid", division: Number(n) as 4 | 8 | 16 })} onError={onError}>Grid</Menu>
@@ -234,7 +269,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} busy={cuts.busy} />
-        {suggestions?.hits.map(({ frame }) => {
+        {marks.map(frame => {
           const x = position(frame / frames);
           if (x < 0 || x >= 1 || slices.some(s => s.start === frame)) return null;
           return <button key={frame} type="button" className="block-suggestion" style={{ left: x * w }}
@@ -252,6 +287,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
+      {!!suggestions?.omitted && <span>{suggestions.omitted} hits omitted</span>}
     </div>
     <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse} />
     {cuts.question}

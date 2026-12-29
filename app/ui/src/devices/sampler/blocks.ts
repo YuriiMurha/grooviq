@@ -1,4 +1,4 @@
-import type { HistoryHead } from "../../api/generated/contract";
+import type { HistoryHead, SamplerHit } from "../../api/generated/contract";
 import { roundHalfAway } from "../controls/paramDrag";
 
 // Slice IDs are opaque. A recut can change both the index and its relation to the MIDI key.
@@ -90,6 +90,11 @@ const MAX_SLICES = 64;
 const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 
 export const sliceNumber = (slice: SliceBlock) => slice.key - 60 + 1;
+
+export function hitStarts(hits: readonly SamplerHit[], amount: number) {
+  const strongest = hits.filter(h => h.frame > 0).sort((a, b) => b.strength - a.strength || a.frame - b.frame);
+  return [0, ...strongest.slice(0, amount).map(h => h.frame).sort((a, b) => a - b)];
+}
 
 /** The block a MIDI key addresses. Whole plays the continuous sound. */
 export function sliceForKey({ slices, playback }: BlockSound, key: number): SliceBlock | undefined {

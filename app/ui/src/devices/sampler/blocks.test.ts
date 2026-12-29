@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockState, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
+  blockState, hitStarts, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
   type BlockGesture, type BlockSound, type BlockState,
 } from "./blocks";
 
@@ -173,6 +173,14 @@ describe("Chop timing", () => {
 
 describe("Cut proposals and source trim", () => {
   const whole = () => blockState({ ...sound, playback: { mode: "whole" } });
+
+  it("chooses the strongest hits, breaking ties in time order, without changing analysis", () => {
+    const hits = [2, 9, 3, 5, 5, 7].map((strength, i) => ({ frame: i * 100, strength }));
+    expect(hitStarts(hits, 3)).toEqual([0, 100, 300, 500]);
+    expect(hitStarts(hits, 1)).toEqual([0, 100]);
+    expect(hitStarts(hits, 6)).toEqual([0, 100, 200, 300, 400, 500]);
+    expect(hits.map(h => h.frame)).toEqual([0, 100, 200, 300, 400, 500]);
+  });
 
   it("uses absolute grid frames at fractional tempos and never truncates the map", () => {
     const state = blockState({ ...whole().sound, bpm: 137, rate: 44_100 });
