@@ -1,14 +1,10 @@
 import params from "../../../../tests/fixtures/device-params.json";
+import type { AutomationCapture as WireCapture } from "../api/generated/contract";
 import type { LiveFrame } from "../live/decode";
 import { subscribeInstrumentPoll } from "./instrumentClock";
 
-export type InstrumentTarget = Readonly<{ generation: number; channel: number; kind: "sampler" | "synth" }>;
-export type AutomationCapture = InstrumentTarget & Readonly<{
-  instance: string;
-  frames: string;
-  appliedSeekId: string;
-  values: Readonly<Record<string, number>>;
-}>;
+export type AutomationCapture = Readonly<WireCapture>;
+export type InstrumentTarget = Pick<AutomationCapture, "generation" | "channel" | "kind">;
 export type ReadAutomation = (target: InstrumentTarget, instance: string | null) => Promise<AutomationCapture | null>;
 export interface AutomationReader {
   value(id: string): number | undefined;
@@ -80,7 +76,8 @@ export function createAutomationReader(target: InstrumentTarget, schedule = subs
     if (performance.now() - started >= expiryMs || !capture || capture.generation !== target.generation || capture.channel !== target.channel ||
         capture.kind !== target.kind || (instance !== null && instance !== capture.instance) ||
         typeof capture.instance !== "string" || typeof capture.frames !== "string" ||
-        !/^[1-9]\d{0,19}$/.test(capture.instance) || !/^(0|[1-9]\d{0,19})$/.test(capture.frames) ||
+        !/^[1-9]\d{0,19}$/.test(capture.instance) || BigInt(capture.instance) > 0xffffffffffffffffn ||
+        !/^(0|[1-9]\d{0,19})$/.test(capture.frames) ||
         capture.appliedSeekId !== String(transport.appliedSeekId) || !validValues(target.kind, capture.values)) {
       clear();
       return;

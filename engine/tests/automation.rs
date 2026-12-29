@@ -429,3 +429,70 @@ fn leased_parameter_readback_tracks_the_device_without_changing_samples() {
         assert!(live.automation_meter(instance).is_none());
     }
 }
+
+#[test]
+fn one_live_lease_switches_between_instruments_in_a_full_rack() {
+    let synth = ChannelId(MAX_CHANNELS as u32);
+    let sampler = ChannelId(synth.0 - 1);
+    let mut channels: Vec<_> = (1..synth.0)
+        .map(|id| ChannelSetup::sampler(ChannelId(id), None, vec![], ChannelMix::default()))
+        .collect();
+    channels.push(ChannelSetup::synth(synth, vec![], ChannelMix::default()));
+    let mut clips = Vec::new();
+    for (channel, instrument) in [
+        (synth, InstrumentKind::Synth),
+        (sampler, InstrumentKind::Sampler),
+    ] {
+        for (i, &(_, _, value)) in instrument.spec().iter().enumerate() {
+            clips.push(AutomationClip {
+                target: AutomationTarget::InstrumentParam {
+                    channel,
+                    instrument,
+                    param: i as u32,
+                },
+                priority: clips.len() as u32 + 1,
+                points: vec![AutomationPoint {
+                    tick: 0,
+                    value,
+                    segment: AutomationSegment::Hold,
+                }],
+                ..clip()
+            });
+        }
+    }
+    let automation = AutomationSchedule::build(clips, &channels).unwrap();
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        EngineState {
+            channels,
+            playback_mode: PlaybackMode::Song,
+            song: SongData {
+                automation,
+                end_tick: 960,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let live = controller.live_shared();
+    controller.send(Command::Play).unwrap();
+    for (channel, kind, frames) in [
+        (synth, InstrumentKind::Synth, 1024),
+        (sampler, InstrumentKind::Sampler, 2048),
+        (synth, InstrumentKind::Synth, 3072),
+    ] {
+        let instance = controller.channel_instance(channel).unwrap();
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 0..16 {
+            assert_no_alloc::assert_no_alloc(|| processor.process(&mut [0.; 128], 2));
+        }
+        let capture = live.automation_meter(instance).unwrap();
+        assert_eq!(capture.instance, instance);
+        assert_eq!(capture.kind, kind);
+        assert_eq!(capture.frames, frames);
+        assert_eq!(capture.parameters().count(), kind.spec().len());
+        assert_eq!(capture.values.iter().flatten().count(), kind.spec().len());
+    }
+}
