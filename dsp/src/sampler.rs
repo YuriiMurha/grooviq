@@ -141,7 +141,7 @@ const GAIN: usize = 12;
 const PAN: usize = 13;
 const DECLICK: usize = 14;
 const LOOP: usize = 15;
-const LOOP_START: usize = 16;
+pub const LOOP_START: usize = 16;
 const FILTER_TYPE: usize = 17;
 const CUTOFF: usize = 18;
 const RES: usize = 19;
@@ -1063,8 +1063,14 @@ impl Sampler {
     /// decides where it is freed (never on the audio thread).
     pub fn set_sample(&mut self, sample: Option<Arc<SampleBuf>>) -> Option<Arc<SampleBuf>> {
         self.voices.silence();
-        self.voices.current = None;
         self.rest();
+        self.use_original(sample)
+    }
+
+    /// Return future hits to the same original without disturbing pinned voices.
+    /// A different sound must use set_sample.
+    pub fn use_original(&mut self, sample: Option<Arc<SampleBuf>>) -> Option<Arc<SampleBuf>> {
+        self.voices.current = None;
         std::mem::replace(&mut self.sample, sample)
     }
 
