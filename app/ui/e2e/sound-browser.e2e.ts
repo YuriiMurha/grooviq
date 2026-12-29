@@ -19,12 +19,13 @@ type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
 
 // Supply generated library results to the empty-library mock. Exercise its
 // existing rack, Playlist and history commands for the resulting edits.
-async function openLibrary(app: Page, hold = false) {
+async function openLibrary(app: Page, hold?: "prepare" | "description") {
   await app.evaluate(hold => {
     const host = window as unknown as Host;
     const shell = host.__TAURI_INTERNALS__;
     const invoke = shell.invoke;
     const probe = host.probe = { preparing: false, ready: false } as Probe;
+    const description = hold === "description" ? new Promise<void>(resolve => { probe.release = resolve; }) : undefined;
     const hits = ["Bell", "Rim"].map((name, i) => ({ id: String(i + 1).repeat(32), name, folder: "" }));
     let request: PlacementRequest;
     let ticket = 0;
@@ -39,12 +40,15 @@ async function openLibrary(app: Page, hold = false) {
         probe.searched = revision;
         return { revision: String(revision), next: null, hits };
       }
-      if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
+      if (cmd === "library_describe") {
+        await description;
+        return { kind: "audio", seconds: 1, peaks: [1] };
+      }
       if (cmd === "library_preview") return;
       if (cmd === "library_prepare_placement") {
         request = args?.request as PlacementRequest;
         probe.preparing = true;
-        if (hold && !ticket) await new Promise<void>(resolve => { probe.release = resolve; });
+        if (hold === "prepare" && !ticket) await new Promise<void>(resolve => { probe.release = resolve; });
         probe.ready = true;
         return ++ticket;
       }
@@ -96,7 +100,7 @@ async function dragToStep(app: Page) {
 
 test("a second drag keeps the first prepared sound and the captured step", async ({ app, mock }) => {
   await app.clock.install();
-  await openLibrary(app, true);
+  await openLibrary(app, "prepare");
   await startBell(app);
   await app.setViewportSize({ width: 640, height: 650 });
   await app.getByRole("button", { name: "Sounds", exact: true }).click();
@@ -141,7 +145,8 @@ test.describe("known sound duration", () => {
   test.use({ seed: { project: song, files: { ...soundsFor(["Kick"]), [bell]: { kind: "sample", wav } } } });
 
   test("previews the whole sound below a later clip and reveals the accepted row", async ({ app, mock }) => {
-    await openLibrary(app, true);
+    await app.clock.install();
+    await openLibrary(app, "prepare");
     const playlist = app.getByRole("region", { name: "Playlist", exact: true });
     const canvas = playlist.getByRole("application", { name: "Playlist clips" });
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
@@ -156,7 +161,7 @@ test.describe("known sound duration", () => {
     const shown = await pixels();
     expect(shown[0]).toEqual(before[0]);
     expect(shown[2]).toEqual(before[2]);
-    await expect(app.locator(".sound-action")).toContainText("track 2");
+    await expect(app.locator(".sound-action")).toContainText("to Room");
     await app.mouse.up();
     await app.waitForFunction(() => (window as unknown as Host).probe.preparing);
     const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
@@ -165,9 +170,37 @@ test.describe("known sound duration", () => {
     await expect(selection).toHaveAccessibleName(/Bell.*Track 2 · 960 ticks$/);
     await expect(playlist.getByRole("status")).toHaveText("No room on Hits. Placed on Room.");
     expect((await mock.calls("audio_import"))[0].args).toMatchObject({ track: 7, startTick: 960 });
-    await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
+    await app.getByRole("button", { name: /^Undo:/ }).click();
     await expect(playlist.getByRole("status")).toHaveText("1 clips");
     await expect(selection).toHaveAccessibleName("Selected playlist clip: None");
+  });
+});
+
+test.describe("full Playlist", () => {
+  const tracks = Array.from({ length: 256 }, (_, i) => ({ id: i + 2, name: `Row ${i + 1}`, color: 3, mute: false }));
+  test.use({ seed: { project: project(["Kick"], {}, { nextId: 514, arrangement: {
+    tracks, audioAssets: [], loopRegion: null,
+    clips: tracks.map(({ id }, i) => ({ id: 258 + i, track: id, name: "Later beat", startTick: 2400, muted: false,
+      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } })),
+  } }), files: soundsFor(["Kick", "Bell"]) } });
+
+  test("a late duration refuses a stationary drop before preparation", async ({ app, mock }) => {
+    await openLibrary(app, "description");
+    const canvas = app.getByRole("application", { name: "Playlist clips" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    const box = (await canvas.boundingBox())!;
+    await app.getByRole("option", { name: /Bell/ }).hover();
+    await app.mouse.down();
+    await app.mouse.move(box.x + 60, box.y + 32, { steps: 8 });
+    const line = app.locator(".sound-action");
+    await expect(line).toContainText("to Row 1");
+    await app.evaluate(() => (window as unknown as Host).probe.release?.());
+    await expect(line).toContainText("No room");
+    const reason = await line.locator(".sound-message").innerText();
+    await app.mouse.up();
+    await expect(app.getByRole("status").filter({ hasText: reason })).toHaveCount(1);
+    expect(await app.evaluate(() => (window as unknown as Host).probe.preparing)).toBe(false);
+    expect(await mock.calls("audio_import")).toHaveLength(0);
   });
 });
 
@@ -223,7 +256,7 @@ test("the Open picker holds a ready sound until Cancel or a different project", 
   const modifier = await app.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta" : "Control");
   for (const chosen of [null, nextProject]) {
     if (chosen) { await app.reload(); await workspaceReady(app); }
-    await openLibrary(app, true);
+    await openLibrary(app, "prepare");
     await mock.eval("m => m.holdCommand('plugin:dialog|open')");
     await mock.eval("m => m.queueDialog(" + JSON.stringify(chosen) + ")");
     await startBell(app);
@@ -287,7 +320,7 @@ test.describe("Undo during a slow sound drop", () => {
   const button = (app: Page) => app.getByRole("button", { name: /^Undo:/ });
   test.beforeEach(async ({ app, mock }) => {
     await app.clock.install();
-    await openLibrary(app, true);
+    await openLibrary(app, "prepare");
     await clickCell(app, 0, 0);
     await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).not.toBeNull();
     await expect(button(app)).toBeEnabled();
@@ -458,7 +491,7 @@ test.describe("Undo during a slow sound drop", () => {
 });
 
 test("a piano-roll note still in flight at the drop belongs before the sound", async ({ app, mock }) => {
-  await openLibrary(app, true);
+  await openLibrary(app, "prepare");
   await openRoll(app);
   await mock.eval("m => m.holdCommand('notes_edit')");
   const point = await at(app, 800, 60);

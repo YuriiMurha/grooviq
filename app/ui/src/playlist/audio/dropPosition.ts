@@ -45,18 +45,19 @@ export function audioDropPreview(
   tracks: readonly { id: number; color: number }[],
   lanes: readonly (readonly Pick<RenderClip, "startTick" | "lengthTicks">[])[],
   tickWidth: number, bpm: number, name = "", seconds?: number,
-): RenderClip | null {
+): { clip: RenderClip | null; reason?: "songEnd" | "trackLimit" } {
   const requested = tracks.findIndex(track => track.id === target.track);
   const { startTick } = target;
-  if (requested < 0 || lanes.length !== tracks.length || startTick < 0 || startTick >= MAX_SONG_TICKS) return null;
+  if (requested < 0 || lanes.length !== tracks.length || startTick < 0 || startTick >= MAX_SONG_TICKS) return { clip: null };
   let trackIndex = requested;
   let lengthTicks = Math.min(2 / tickWidth, MAX_SONG_TICKS - startTick);
   if (seconds !== undefined) {
     lengthTicks = Math.ceil(seconds * Math.fround(bpm) * 16);
-    if (!Number.isSafeInteger(lengthTicks) || lengthTicks <= 0 || startTick + lengthTicks > MAX_SONG_TICKS) return null;
+    if (!Number.isSafeInteger(lengthTicks) || lengthTicks <= 0) return { clip: null };
+    if (startTick + lengthTicks > MAX_SONG_TICKS) return { clip: null, reason: "songEnd" };
     const placement = placementForSpan(requested, lanes, startTick, lengthTicks);
-    if (placement.trackIndex === null) return null;
+    if (placement.trackIndex === null) return { clip: null, reason: "trackLimit" };
     trackIndex = placement.trackIndex;
   }
-  return { id: null, name, kind: "audio", trackIndex, startTick, lengthTicks, ink: tracks[trackIndex]?.color ?? 0, muted: false };
+  return { clip: { id: null, name, kind: "audio", trackIndex, startTick, lengthTicks, ink: tracks[trackIndex]?.color ?? 0, muted: false } };
 }

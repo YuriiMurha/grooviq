@@ -1,4 +1,4 @@
-import type { ArrangementStamp } from "../api/arrangement";
+import type { ArrangementReply, ArrangementStamp } from "../api/arrangement";
 import type { PatternStamp } from "../api/patterns";
 import type { Point } from "../playlist/geometry";
 
@@ -8,7 +8,8 @@ type Hit<T> = Readonly<{ layout: number; destination: T }> | null;
 type Reader<T> = (client: Point) => Hit<T>;
 type PlaylistTarget = {
   hit: Reader<Clip>;
-  preview: (hit: Hit<Clip>, name: string, seconds?: number) => number | undefined;
+  preview: (hit: Hit<Clip>, name: string, seconds?: number) => { trackName: string; reason?: never } | { reason: string; trackName?: never } | undefined;
+  generation: () => number | undefined;
   placed: (stamp: ArrangementStamp, clip: number, requestedTrack: number) => void;
 };
 
@@ -48,6 +49,9 @@ export function previewPlaylistSoundDrop(hit: Hit<Step | Clip>, name = "", secon
   return playlist?.preview(hit?.destination.kind === "clip" ? { layout: hit.layout, destination: hit.destination } : null, name, seconds);
 }
 
-export function revealPlaylistSound(stamp: ArrangementStamp, clip: number, requestedTrack: number) {
-  playlist?.placed(stamp, clip, requestedTrack);
+export function revealPlaylistSound(reply: Pick<ArrangementReply, "generation" | "revision" | "createdIds" | "status">, requestedTrack: number) {
+  const clip = reply.createdIds.at(-1);
+  if (reply.status === "applied" && clip !== undefined && playlist?.generation() === reply.generation) {
+    playlist.placed(reply, clip, requestedTrack);
+  }
 }

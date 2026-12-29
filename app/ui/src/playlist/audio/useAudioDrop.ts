@@ -55,16 +55,20 @@ export function useAudioDrop(options: Options) {
       preview(hit, name, seconds) {
         const { showPreview, lanes, bpm } = latest.current;
         const surface = hit && current();
-        const clip = hit && surface && surface.layout === hit.layout &&
+        const preview = hit && surface && surface.layout === hit.layout &&
           surface.snapshot.generation === hit.destination.stamp.generation
           ? audioDropPreview(hit.destination, surface.snapshot.tracks, lanes, surface.view.tickWidth, bpm, name, seconds)
           : null;
-        showPreview(clip);
-        return clip?.trackIndex;
+        showPreview(preview?.clip ?? null);
+        if (preview?.reason === "songEnd") return { reason: "This sound extends past the end of the song. Drop it earlier." };
+        if (preview?.reason === "trackLimit") return { reason: "No room on this track or below. Try another track or time." };
+        if (!surface || !preview?.clip) return;
+        const row = preview.clip.trackIndex;
+        const track = surface.snapshot.tracks[row];
+        return { trackName: track ? track.name || `Track ${row + 1}` : `new Track ${row + 1}` };
       },
-      placed(stamp, clip, requestedTrack) {
-        if (latest.current.snapshot?.generation === stamp.generation) latest.current.placed(stamp, clip, requestedTrack);
-      },
+      generation: () => latest.current.snapshot?.generation,
+      placed: (stamp, clip, requestedTrack) => latest.current.placed(stamp, clip, requestedTrack),
     });
   }, [dropLayout]);
 
@@ -114,6 +118,6 @@ export function useAudioDrop(options: Options) {
       if (path) commit(captured.stamp, { ...target, name: audioClipName(path), path }, event.paths.length - 1);
       return;
     }
-    showPreview(audioDropPreview(target, snapshot.tracks, latest.current.lanes, view.tickWidth, latest.current.bpm));
+    showPreview(audioDropPreview(target, snapshot.tracks, latest.current.lanes, view.tickWidth, latest.current.bpm).clip);
   });
 }

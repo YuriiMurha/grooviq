@@ -22,12 +22,11 @@ import { completionNotice, placementFlow, placementProblem, sameProject } from "
 type Session = ReturnType<typeof useSession>;
 type Binding = { session: Session; playlist: PlaylistModel };
 
-function describeClip(destination: { track: number; startTick: number; previewRow?: number }, { session }: Binding) {
+function describeClip(destination: { startTick: number; trackName?: string }, { session }: Binding) {
   const view = session.view;
   if (!view) return "";
-  const { bar, beat } = clipPosition(destination.startTick, destination.track, undefined, view.timeSignature);
-  const row = destination.previewRow;
-  return (row === undefined ? "" : " to track " + (row + 1)) + " at bar " + bar + ", beat " + beat;
+  const { bar, beat } = clipPosition(destination.startTick, view.timeSignature);
+  return (destination.trackName ? " to " + destination.trackName : "") + " at bar " + bar + ", beat " + beat;
 }
 
 function bind(
@@ -134,10 +133,7 @@ function bind(
         if (destination?.kind === "clip") {
           // The requested track may have filled during preparation. The Playlist
           // reveals the actual row from its next snapshot, without another read.
-          const clip = reply.arrangement.createdIds.at(-1);
-          if (reply.arrangement.status === "applied" && clip !== undefined) {
-            revealPlaylistSound(reply.arrangement, clip, destination.track);
-          }
+          revealPlaylistSound(reply.arrangement, destination.track);
           message += describeClip(destination, latest);
         }
       }
@@ -164,9 +160,9 @@ function bind(
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
     if (!target) return preview.show(null);
-    const text = target.offTrack ? "Drop on a Playlist track." :
+    const text = target.clip?.reason ?? (target.offTrack ? "Drop on a Playlist track." :
       "Add " + soundName(target.sound.name) + (target.clip ? describeClip(target.clip, latest) :
-        target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel");
+        target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel"));
     preview.show({ ...target, text });
   });
   return { model, work, flow, latest, drag, notices, preview };
