@@ -239,6 +239,28 @@ test.describe("native cut with two written keys", () => {
     expect(await decisions(mock)).toEqual(["confirm", "confirm"]);
   });
 
+  test("Apply publishes the accepted trim before a delayed view refresh", async ({ app, mock }) => {
+    const dialog = await open(app);
+    const views = async () => (await mock.calls("sampler_command")).filter(c => (c.args.request as SamplerRequest).kind === "view").length;
+    const seen = await views();
+    await mock.eval(`m => {
+      const shell = window.__TAURI_INTERNALS__, invoke = shell.invoke;
+      shell.invoke = async (command, args) => {
+        const reply = await invoke(command, args);
+        if (command === "sampler_command" && args.request.kind === "apply") m.holdCommand(command);
+        return reply;
+      };
+    }`);
+    await trim(app, 21000);
+    await expect.poll(views).toBeGreaterThan(seen);
+    const marker = dialog.getByRole("slider", { name: /region end/i });
+    await expect(marker).toHaveAttribute("aria-disabled", "false");
+    await nextFrame(app);
+    expect(await marker.getAttribute("aria-valuenow")).toBe("0.875");
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
+  });
+
   test("closing a sampler while its plan is pending cannot submit the edit", async ({ app, mock }) => {
     const dialog = await open(app);
     await mock.eval("m => m.holdCommand('sampler_command')");
@@ -252,5 +274,46 @@ test.describe("native cut with two written keys", () => {
     await nextFrame(app);
     expect(await decisions(mock)).toEqual([]);
     expect(await end(mock)).toBe(editor.frames);
+  });
+});
+
+test("a failed sampler view locks the trim but leaves Loop available", async ({ app, mock }) => {
+  await mock.eval("m => m.refuseNext('sampler_command', 'View failed')");
+  const dialog = await open(app, "Short");
+  await expect(app.getByRole("status", { name: "Messages" })).toContainText("View failed");
+  const marker = dialog.getByRole("slider", { name: /region start/i });
+  await expect(marker).toHaveAttribute("aria-disabled", "true");
+  await marker.press("ArrowRight");
+  await dialog.getByRole("slider", { name: /loop start/i }).press("ArrowRight");
+  await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+  expect(await mock.eval("m => m.view().channels[1].sampler.loop_start")).toBeGreaterThan(0);
+});
+
+test.describe("a missing sample", () => {
+  const song = project(["Missing", "Cut"]);
+  song.channels.forEach(c => { c.embedded = false; });
+  song.channels[1].recipe = beat.channels[1].recipe;
+  test.use({ seed: { project: song, files: { "/qa/Long.wav": { kind: "sample", seconds: 4 } }, audioLog: [] } });
+  test("trim waits for the sampler view and stays off without the edited length", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await app.getByRole("button", { name: "Edit the Cut sampler" }).click();
+    const marker = app.getByRole("slider", { name: /region end/i });
+    await expect(marker).toHaveAttribute("aria-disabled", "true");
+    await expect.poll(() => mock.calls("sampler_command")).toHaveLength(1);
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await nextFrame(app);
+    await expect(marker).toHaveAttribute("aria-disabled", "true");
+    await marker.press("ArrowLeft");
+    await nextFrame(app);
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+  });
+
+  test("the recovered length decides the first face after relink", async ({ app, mock }) => {
+    await app.getByRole("button", { name: "Edit the Missing sampler" }).click();
+    await mock.eval("m => m.queueDialog('/qa/Long.wav')");
+    await app.getByRole("button", { name: "Relink Missing" }).click();
+    await expect(app.getByRole("group", { name: "Slice keys" })).toBeVisible();
+    await app.keyboard.press("Escape");
+    await expect(app.getByRole("dialog", { name: "Missing sampler" })).toHaveCount(0);
   });
 });

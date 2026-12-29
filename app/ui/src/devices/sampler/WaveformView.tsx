@@ -35,6 +35,7 @@ export interface MarkerControls {
   begin: (id: Marker) => Gesture;
   set: (id: Marker, value: number) => void;
   busy?: boolean;
+  trimUnavailable?: boolean;
   onTrimIntent?: () => void;
 }
 
@@ -166,7 +167,8 @@ interface MarkerProps extends MarkerControls {
   zoom?: { position: (source: number) => number; source: (position: number) => number; reveal: (source: number) => void; span: number };
 }
 
-export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onTrimIntent, host, w, zoom }: MarkerProps) {
+export function WaveMarkers({ name, region, loop, markers, begin, set, busy, trimUnavailable, onTrimIntent, host, w, zoom }: MarkerProps) {
+  const disabled = (id: Marker) => busy || (id !== "loop_start" && trimUnavailable);
   const [dragging, setDragging] = useState<Marker | null>(null);
   const [focused, setFocused] = useState<Marker | null>(null);
   const drag = useRef<{ id: Marker; offset: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
@@ -188,7 +190,7 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
     return d;
   };
   const onDown = (id: Marker) => (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || busy) return;
+    if (e.button !== 0 || disabled(id)) return;
     if (id !== "loop_start") onTrimIntent?.();
     if (!markerRange(id, region)) return;
     e.preventDefault();
@@ -227,7 +229,7 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
 
   const keys = useKeyAdjustment();
   const onKeyDown = (id: Marker) => (e: KeyboardEvent<HTMLDivElement>) => {
-    if (busy || modifiedKey(e)) return;
+    if (disabled(id) || modifiedKey(e)) return;
     const value = keys.current(e.key, regionValue(region, id));
     const coarse = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP * (zoom?.span ?? 1)) * (e.shiftKey ? FINE : 1);
     const step = region.frameTrim && region.frames ? Math.max(coarse, 1 / region.frames) : coarse;
@@ -269,14 +271,15 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
         role="slider"
         tabIndex={0}
         aria-label={`${name} ${m.name.toLowerCase()}`}
-        aria-disabled={busy || !range || min === max}
+        aria-disabled={disabled(id) || !range || min === max}
         aria-orientation="horizontal"
         aria-valuemin={Number(min.toFixed(4))}
         aria-valuemax={Number(max.toFixed(4))}
         aria-valuenow={Number(value.toFixed(4))}
         aria-valuetext={m.format(value)}
         data-param={id}
-        data-hint={`${busy ? "Trim update pending. " : !range ? "This marker has no legal position that leaves one full frame. Use whole sample to repair the trim. " : min === max ? "This marker cannot move on a one-frame sample. " : ""}${m.does} Drag it along the waveform (it stops at the other markers), or use the arrow keys; double-click resets it.`}
+        data-hint={trimUnavailable && id !== "loop_start" ? "Trim is unavailable until the sample and its region are loaded." :
+          `${busy ? "Trim update pending. " : !range ? "This marker has no legal position that leaves one full frame. Use whole sample to repair the trim. " : min === max ? "This marker cannot move on a one-frame sample. " : ""}${m.does} Drag it along the waveform (it stops at the other markers), or use the arrow keys; double-click resets it.`}
         onPointerDown={onDown(id)}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -286,8 +289,8 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
         onFocus={() => setFocused(id)}
         onBlur={() => { setFocused(null); keys.finish(); }}
         onDoubleClick={() => {
-          if (!busy && id !== "loop_start") onTrimIntent?.();
-          if (!range || busy) return;
+          if (!range || disabled(id)) return;
+          if (id !== "loop_start") onTrimIntent?.();
           const v = Math.min(max, Math.max(min, m.default));
           if (v !== value) set(id, v);
         }}
