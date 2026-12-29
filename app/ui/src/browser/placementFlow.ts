@@ -49,6 +49,7 @@ type Active = {
   cancel: () => void;
   stopped: boolean;
   escapeAfterSend: boolean;
+  retired?: boolean;
   done: Promise<void>;
 };
 
@@ -66,6 +67,7 @@ async function readBack<T>(read: (signal: AbortSignal) => Promise<T>) {
 export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session: PlacementSession<Reply>) {
   let startup: Promise<boolean> | undefined;
   let active: Active | undefined;
+  const waiting = new Set<() => void>();
 
   async function clear(ticket?: number) {
     try { await commands.clear(ticket); return true; }
@@ -78,8 +80,15 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
 
   function cancelPlacement(teardown = false) {
     if (!active) return false;
+    if (active.retired || active.stopped) {
+      const first = waiting.values().next().value;
+      if (!first) return false;
+      first();
+      return true;
+    }
     if (active.stage === "sent") {
-      if (!teardown) active.escapeAfterSend = true;
+      if (teardown) active.retired = true;
+      else active.escapeAfterSend = true;
     } else active.cancel();
     return true;
   }
@@ -87,11 +96,15 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
   async function submit(input: Submission) {
     const origin = { ...input.project };
     const request = placementRequest(input);
-    // A remount may start a fresh model before the old native clear has finished.
-    while (active) await active.done;
     let finish!: () => void;
     let stop!: () => void;
     const cancelled = new Promise<never>((_, reject) => { stop = () => reject("cancelled"); });
+    // A remounted panel can cancel its own wait, never the old panel’s send.
+    if (active) {
+      waiting.add(stop);
+      try { while (active) await Promise.race([active.done, cancelled]); }
+      finally { waiting.delete(stop); }
+    }
     let cleanup: Promise<boolean> | undefined;
     const job: Active = {
       done: new Promise<void>(resolve => { finish = resolve; }),
@@ -129,7 +142,7 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
       check();
       let result: "added" | "recovered" | undefined;
       await wait(session.ordered(async () => {
-        if (active !== job || job.stopped || job.stage !== "ready") return;
+        if (job.stage !== "ready") return;
         check();
         const clip = request.destination.kind === "clip";
         const before = session.ids(clip);
@@ -138,9 +151,9 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
         try {
           reply = await commands.commit(ticket);
         } catch (reason) {
-          if (isRefusal(reason)) throw reason;
           // A lost reply can also mean the command never reached native code.
           cleanup = clear(ticket);
+          if (isRefusal(reason)) throw reason;
           check();
           const after = await readBack(signal => session.recover(origin, clip, signal));
           check();
@@ -153,6 +166,9 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
         check();
         await session.publish(reply, origin, job.escapeAfterSend);
         result = "added";
+      }).catch(reason => {
+        if (job.stage !== "sent") throw "unsettled";
+        throw reason;
       }));
       check();
       if (!result) throw "unsettled";
@@ -169,11 +185,12 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
     }
   }
 
-  return { start, submit, cancelPlacement, active: () => !!active && !active.stopped };
+  return { start, submit, cancelPlacement, active: () => waiting.size > 0 || !!active && !active.stopped && !active.retired };
 }
 
-export const unreadableNotice = "Can't read this sound. Try another one.";
-export const removedNotice = "This folder is no longer in the list. Choose another sound.";
+export const folderNotice = "Couldn’t update sound folders. Try again.";
+export const unreadableNotice = "Can’t read this sound. Try another one.";
+export const removedNotice = "This folder is no longer in the list.";
 export const workerNotice = "Couldn’t load the sound. Try again.";
 
 function isRefusal(reason: unknown): reason is { kind: string; reason?: unknown; message?: unknown } {
@@ -193,7 +210,7 @@ export function placementProblem(reason: unknown, name = "this sound") {
     case "missing": return { code: reason, message: "Reconnect the drive and refresh the folder." };
     case "gone": return { code: reason, message: "That sound is no longer there." };
     case "busy": return { code: reason, message: "Grooviq is still loading other sounds. Try again in a moment." };
-    case "driveUnresponsive": return { code: reason, message: "A drive with your sounds isn't answering." };
+    case "driveUnresponsive": return { code: reason, message: "A drive with your sounds isn’t answering." };
     case "expired":
     case "timeout": return { code: reason, message: "That took too long. Try again." };
     case "memoryFull": return { code: reason, message: "Not enough memory. Let exports finish or remove unused sounds." };
@@ -202,7 +219,7 @@ export function placementProblem(reason: unknown, name = "this sound") {
     case "queueFull": return { code: reason, message: "Eight sounds are waiting. Try again when one finishes." };
     case "rackFull": return { code: reason, message: "The rack is full. Remove a channel first." };
     case "patternFull": return { code: reason, message: "This pattern is full. Remove a note first." };
-    case "unknownFolder": return { code: reason, message: removedNotice };
+    case "unknownFolder": return { code: reason, message: removedNotice + " Choose another sound." };
     case "stale": return { code: reason, message: "This folder changed. Choose the sound again." };
     case "projectChanged": return { code: reason, message: "The project changed. Place the sound again." };
     case "patternChanged": return { code: reason, message: "The pattern changed. Pick a step again." };
@@ -211,7 +228,7 @@ export function placementProblem(reason: unknown, name = "this sound") {
     case "invalidId":
     case "invalidTicket": return { code: reason, message: "Choose the sound again." };
     case "unsettled": return { code: reason, message: "Finish the current edit and try again." };
-    case "notAdded": return { code: reason, message: "Couldn't add " + name + ". Try again." };
+    case "notAdded": return { code: reason, message: "Couldn’t add " + name + ". Try again." };
     case "uncertain": return { code: reason, message: "Check the project before trying again." };
     default: return { code: "workerFailed", message: workerNotice };
   }

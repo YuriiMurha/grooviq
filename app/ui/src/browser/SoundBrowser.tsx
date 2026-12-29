@@ -151,7 +151,7 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
         </div>
         <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
           onKeyDown={event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
-          aria-label="Add to rack" disabled={!model.canPlace} onClick={event => { if (event.detail <= 1) void model.place(); }}>
+          aria-label="Add to rack" disabled={!model.canPlace} onClick={event => model.addClick(event.detail)}>
           <Glyph name="plus" />
         </button>
       </div>

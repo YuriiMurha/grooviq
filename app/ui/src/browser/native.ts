@@ -1,4 +1,4 @@
-import { removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
+import { folderNotice, removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
 import { invokeCommand } from "../api/ipc";
 import type { LibraryError, LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
 
@@ -79,9 +79,9 @@ export function nativeLibrary(invoke = invokeCommand) {
     return id;
   }
 
-  function report(id: number, error: LibraryError) {
+  function report(id: number, error: LibraryError, message = notices[error]) {
     if (id !== actionId || !update || !open) return;
-    actionNotice = notices[error];
+    actionNotice = message;
     publish();
   }
 
@@ -127,7 +127,7 @@ export function nativeLibrary(invoke = invokeCommand) {
       if (request !== serial || !open) return;
       const delay = [500, 1000, 2000][failures++] ?? 5000;
       snapshot ??= [];
-      listNotice = notices.workerFailed;
+      listNotice = folderNotice;
       publish();
       if (request === serial) timer = setTimeout(sync, delay);
     }
@@ -157,7 +157,7 @@ export function nativeLibrary(invoke = invokeCommand) {
     try { await action(); }
     catch (error) {
       const reason = typeof error === "string" && Object.hasOwn(notices, error) ? error as LibraryError : "workerFailed";
-      if (reason !== "superseded") report(id, reason);
+      if (reason !== "superseded") report(id, reason, reason === "workerFailed" ? folderNotice : notices[reason]);
     }
     await sync();
   }

@@ -328,3 +328,57 @@ test("teardown withdraws a visible hint once and a late answer cannot hide anoth
   expect(progress).toHaveBeenCalledTimes(1);
   expect(hidden).toHaveBeenCalledTimes(1);
 });
+
+test("recovery crosses the native adapter and host once with the captured name", async () => {
+  const { model, submit, report, waiting } = await fixture();
+  submit.mockResolvedValueOnce("recovered");
+  model.move(0);
+  await model.place();
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(model.row(0)!.name));
+  expect(waiting).toHaveBeenLastCalledWith(null);
+  expect(model.selected).toBeUndefined();
+});
+
+test("a retired queue cannot report recovery or clear the remounted choice", async () => {
+  const { model, submit, report, close } = await fixture();
+  let resolve!: (result: "recovered") => void;
+  submit.mockReturnValueOnce(new Promise<"recovered">(done => { resolve = done; }));
+  model.move(0);
+  const pending = model.place();
+  close();
+  await pending;
+  model.connect();
+  await vi.advanceTimersByTimeAsync(0);
+  model.move(1);
+  const picked = model.selected!;
+  expect(picked).toBeDefined();
+  resolve("recovered");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(report).not.toHaveBeenCalled();
+  expect(model.selected).toBe(picked);
+});
+
+test("a success after the choice was cleared does not clear a newer error", async () => {
+  const { model, submit } = await fixture();
+  let resolve!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
+  model.move(0);
+  const pending = model.place();
+  model.clearSelection();
+  await model.place();
+  expect(model.error).toBeTruthy();
+  resolve();
+  await pending;
+  expect(model.error).toBeTruthy();
+});
+
+test("a second pointer click only repeats the add when a different pick is waiting", async () => {
+  const { model, submit } = await fixture();
+  model.move(0);
+  model.addClick(1);
+  model.addClick(2);
+  model.move(1);
+  model.addClick(3);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(1)!.id]);
+});

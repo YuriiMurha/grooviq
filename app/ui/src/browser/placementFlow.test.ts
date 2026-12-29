@@ -28,7 +28,7 @@ function fixture() {
   const session = {
     current: vi.fn<PlacementSession<typeof receipt>["current"]>(() => project),
     stamp: () => project,
-    ids: () => [1],
+    ids: vi.fn<PlacementSession<typeof receipt>["ids"]>(() => [1]),
     settle: vi.fn(async () => true),
     ordered: vi.fn(async (edit: () => Promise<void>) => edit()),
     publish: vi.fn(),
@@ -93,7 +93,7 @@ test("Escape while preparing waits for the page-wide clear and retires a late ti
   expect(commands.clear.mock.calls).toEqual([[undefined], [undefined]]);
   slow.resolve(27);
   const next = flow.submit(input);
-  await Promise.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(commands.prepare).toHaveBeenCalledTimes(1);
   gate.resolve();
   await expect(pending).rejects.toBe("cancelled");
@@ -183,6 +183,7 @@ test("native rejections keep their identity and never cause a retry", async () =
   const expired = { kind: "expired" };
   commands.commit.mockRejectedValueOnce(expired);
   await expect(flow.submit(input)).rejects.toBe(expired);
+  expect(commands.clear.mock.calls).toEqual([[undefined], [11]]);
   expect(session.recover).not.toHaveBeenCalled();
   expect(placementProblem({ kind: "library", reason: "busy" }).code).toBe("busy");
   expect(placementProblem({ kind: "driveUnresponsive" }).code).toBe("driveUnresponsive");
@@ -259,4 +260,89 @@ test("readback has a ten second limit and invalidates late work", async () => {
   await pending;
   expect(session.recover.mock.calls[0][2].aborted).toBe(true);
   expect(flow.active()).toBe(false);
+});
+
+test("without an accepted list of IDs a readback cannot prove addition", async () => {
+  const { flow, commands, session, input } = fixture();
+  session.ids.mockReturnValueOnce(null);
+  commands.commit.mockRejectedValueOnce(new Error("lost reply"));
+  session.recover.mockResolvedValueOnce([1, 2]);
+  await expect(flow.submit(input)).rejects.toBe("uncertain");
+  expect(session.publish).not.toHaveBeenCalled();
+});
+
+test("two waiters recheck ownership when the same active placement finishes", async () => {
+  const { flow, commands, input } = fixture();
+  const first = deferred<number>();
+  const second = deferred<number>();
+  commands.prepare.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const a = flow.submit(input);
+  const b = flow.submit(input);
+  const c = flow.submit(input);
+  const finished = Promise.all([a, b, c]);
+  first.resolve(41);
+  await a;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(commands.prepare).toHaveBeenCalledTimes(2);
+  second.resolve(42);
+  await finished;
+  expect(commands.commit.mock.calls).toEqual([[41], [42], [11]]);
+});
+
+test("failed ticket cleanup requires another page clear before the next read", async () => {
+  const { flow, session, commands, input } = fixture();
+  await flow.start();
+  session.settle.mockResolvedValueOnce(false);
+  commands.clear.mockRejectedValueOnce(new Error("disconnected"));
+  await expect(flow.submit(input)).rejects.toBe("unsettled");
+  await flow.submit(input);
+  expect(commands.clear.mock.calls).toEqual([[undefined], [11], [undefined]]);
+  expect(commands.clear.mock.invocationCallOrder[2]).toBeLessThan(commands.prepare.mock.invocationCallOrder[1]);
+});
+
+test("a receipt remains active through asynchronous publication", async () => {
+  const { flow, session, input } = fixture();
+  const gate = deferred<void>();
+  session.publish.mockReturnValueOnce(gate.promise);
+  const pending = flow.submit(input);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(session.publish).toHaveBeenCalledTimes(1);
+  expect(flow.active()).toBe(true);
+  gate.resolve();
+  await pending;
+  expect(flow.active()).toBe(false);
+});
+
+test("teardown after send does not mark the receipt as a late Escape", async () => {
+  const { flow, session, commands, project, input, receipt } = fixture();
+  commands.commit.mockImplementationOnce(async () => { flow.cancelPlacement(true); return receipt; });
+  await flow.submit(input);
+  expect(session.publish).toHaveBeenCalledExactlyOnceWith(receipt, project, false);
+});
+
+test("Escape after remount drops the new waiting sound and leaves the old send alone", async () => {
+  const { flow, session, commands, project, input, receipt } = fixture();
+  const gate = deferred<typeof receipt>();
+  commands.commit.mockReturnValueOnce(gate.promise);
+  const sent = flow.submit(input);
+  await vi.waitFor(() => expect(commands.commit).toHaveBeenCalledTimes(1));
+  flow.cancelPlacement(true);
+  expect(flow.active()).toBe(false);
+  const next = flow.submit(input);
+  expect(flow.active()).toBe(true);
+  expect(flow.cancelPlacement()).toBe(true);
+  gate.resolve(receipt);
+  await expect(next).rejects.toBe("cancelled");
+  await sent;
+  expect(commands.prepare).toHaveBeenCalledTimes(1);
+  expect(session.publish).toHaveBeenCalledExactlyOnceWith(receipt, project, false);
+});
+
+test("queue admission failure is distinct from a media worker failure", async () => {
+  const { flow, session, commands, input } = fixture();
+  session.ordered.mockRejectedValueOnce(new Error("blocked"));
+  await expect(flow.submit(input)).rejects.toBe("unsettled");
+  expect(placementProblem("unsettled").code).toBe("unsettled");
+  expect(commands.commit).not.toHaveBeenCalled();
+  expect(commands.clear).toHaveBeenLastCalledWith(11);
 });

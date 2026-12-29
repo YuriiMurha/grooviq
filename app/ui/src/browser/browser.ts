@@ -1,5 +1,5 @@
 import { Details } from "./details";
-import { placementProblem, sameProject, unreadableNotice } from "./placementFlow";
+import { folderNotice, placementProblem, sameProject, unreadableNotice } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
@@ -192,6 +192,7 @@ export class BrowserModel {
   private version = 0;
   private ticket = 0;
   private pick = 0;
+  private lastAddPick?: number;
   private listeners = new Set<() => void>();
   private pages = new Map<number, Sound[]>();
   private cursors = new Map<number, number>();
@@ -507,6 +508,12 @@ export class BrowserModel {
     });
   }
 
+  addClick(detail: number) {
+    if (!this.canPlace || (detail > 1 && this.lastAddPick === this.pick)) return;
+    this.lastAddPick = this.pick;
+    void this.place();
+  }
+
   cancelPlacement() {
     if (!this.host.cancelPlacement?.()) return false;
     this.finishProgress?.();
@@ -542,8 +549,9 @@ export class BrowserModel {
         if (typeof detail === "string") throw detail;
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
-        if (queue === this.placements && result === "recovered") this.host.report("Added " + (queue[0].name || "sound") + ".");
-        if (queue === this.placements && pick === this.pick && this.selected) this.clearSelection();
+        if (queue !== this.placements) return;
+        if (result === "recovered") this.host.report("Added " + (queue[0].name || "sound") + ".");
+        if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;
         const { code } = placementProblem(reason);
@@ -565,7 +573,7 @@ export class BrowserModel {
       else if (current) await this.host[action](current.id);
     } catch {
       if (this.connected && this.folder?.id === current?.id) {
-        this.message = "Couldn’t update sound folders. Try again.";
+        this.message = folderNotice;
         this.changed();
       }
     }
