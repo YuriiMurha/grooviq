@@ -52,7 +52,7 @@ export function useSession(onError: (message: string) => void) {
     async (command: () => Promise<ProjectView>) => {
       unanswered.current += 1;
       try {
-        adopt(await enqueueMutation(command));
+        await enqueueMutation(async () => adopt(await command()));
         return true;
       } catch (e) {
         if (e !== STALE) onError(errorText(e));
