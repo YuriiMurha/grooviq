@@ -175,7 +175,8 @@ export function RollToolbar(p: Props) {
   ];
 
   useFindGroup("roll", () => noteCommands(p.channelName, {
-    ...p.noteSelection(), commands: [...groups.flatMap(group => group.commands), scaleLock], amounts: p.amounts.values,
+    ...p.noteSelection(), expanded: document.querySelector(".expand-notes")?.getAttribute("aria-pressed") === "true",
+    commands: [...groups.flatMap(group => group.commands), scaleLock], amounts: p.amounts.values,
   }));
   const root = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(p.icons ? 0 : Infinity);
