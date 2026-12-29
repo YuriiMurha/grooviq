@@ -1,3 +1,7 @@
+import { SoundBrowser } from "../browser/SoundBrowser";
+import type { SoundPlacement } from "../browser/useSoundPlacement";
+import { placementEscape } from "../browser/placement";
+import { isCompactWindow } from "./compactWindow";
 import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Icon } from "../kit/icons";
@@ -17,7 +21,7 @@ import { ChannelRack } from "../rack/ChannelRack";
 import { fitTransport, playlistMinimum } from "./panelLayout";
 import { fitRowEditor, revealRow } from "./inlineRack";
 import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
-import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
+import { changePanels, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
 import { TRACK_HEIGHT } from "../playlist/viewport";
 import { historyDragActive } from "../project/noteHistory";
@@ -154,6 +158,7 @@ function sameEditors(a: ReturnType<typeof useProject>, b: ReturnType<typeof useP
 }
 
 interface Props {
+  sounds: SoundPlacement;
   panelControls: HTMLDivElement | null;
   playlist?: ReactNode;
   latest: RefObject<LiveFrame | null>;
@@ -168,8 +173,9 @@ interface Props {
 }
 
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
-export function Workspace({ latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
+export function Workspace({ sounds, latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
+  const overlay = useRef<(() => void) | null>(null);
   const { view, runFor, stamp } = project;
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
@@ -300,26 +306,51 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   }, [panels, editing, channel]);
 
   useEffect(() => {
+    // A menu or editor may consume Escape before it bubbles. Remember the
+    // press that stopped listening so it cannot also clear the waiting row.
+    let silenced: globalThis.KeyboardEvent | undefined;
+    const silence = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.repeat && !event.isComposing && sounds.model.auditionPending) {
+        silenced = event;
+        sounds.model.stop();
+      }
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-          modalIsOpen() || isTypingTarget(event.target, "project")) return;
+          event.isComposing || modalIsOpen()) return;
+      if (event.key === "Escape" && !event.repeat) {
+        if (isTypingTarget(event.target, "project") &&
+            !(event.target instanceof Element && event.target.closest(".sb-host"))) return;
+        const { model } = sounds;
+        const { stopPreview, dismiss } = placementEscape({
+          drag: historyDragActive(),
+          menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not(.sb-results):not([hidden]), .roll-feel[open]'),
+          find: false, overlay: !!overlay.current, placement: sounds.active(), row: editing,
+          waiting: !!model.selected, preview: silenced === event || model.auditionPending,
+        });
+        if (stopPreview && silenced !== event) model.stop();
+        if (dismiss === "overlay") overlay.current?.();
+        else if (dismiss === "placement") model.cancelPlacement();
+        else if (dismiss === "row") dispatch({ type: "rack" });
+        else if (dismiss === "waiting") model.clearSelection();
+        else if (dismiss || !stopPreview) return;
+        event.preventDefault();
+        return;
+      }
+      if (isTypingTarget(event.target, "project")) return;
       const action = panelShortcut(event.key, channel, collapsed);
       if (action) {
         event.preventDefault();
         if (!event.repeat) dispatch(action);
-      } else if (event.key === "Escape" && editing && !event.repeat) {
-        const dismiss = escapeAction(panels, {
-          dragging: historyDragActive(),
-          menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not([hidden]), .roll-feel[open]'),
-        });
-        if (dismiss !== "row") return;
-        event.preventDefault();
-        dispatch({ type: "rack" });
       }
     };
+    window.addEventListener("keydown", silence, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [channel, collapsed, dispatch, editing, panels]);
+    return () => {
+      window.removeEventListener("keydown", silence, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [channel, collapsed, dispatch, editing, sounds]);
   if (!view) return null;
 
   return (
@@ -340,12 +371,13 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
               <Icon name="sliders-vertical" /><span>Mixer</span>
             </button>
           </div>, panelControls)}
+        <SoundBrowser model={sounds.model} narrow={isCompactWindow(size?.width ?? window.innerWidth)} overlayRef={overlay} startDrag={sounds.startDrag} />
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>
               <div className="workspace">
                 <div className="panel panel-rack" style={{ flex: "1 1 0" }}>
-                  <Rack resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
+                  <Rack sounds={sounds} resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
                     onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel} onOpenMixer={openMixerTrack}
                     editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}
                     focusNotes={focusNotes} keyboard={keyboard} releaseKeys={releaseKeys} />

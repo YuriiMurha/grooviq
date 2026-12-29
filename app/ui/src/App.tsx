@@ -1,3 +1,4 @@
+import { useSoundPlacement } from "./browser/useSoundPlacement";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
 import { dispatchGlobalHistory } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
@@ -143,6 +144,7 @@ export function App() {
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
+  const sounds = useSoundPlacement(session, playlist);
   const { historyStamp, publishHistory, seek } = playlist;
   const [songReader] = useState(() => new SongReader());
   useLayoutEffect(() => {
@@ -176,7 +178,7 @@ export function App() {
     enqueue: session.enqueue,
     toast,
     stopIfPlaying,
-    unsettled: () => session.unsettled() || rollEditsUnsettled() || patterns.unsettled() || playlist.unsettled(),
+    unsettled: () => sounds.unsettled() || session.unsettled() || rollEditsUnsettled() || patterns.unsettled() || playlist.unsettled(),
     settle: settleProjectEdits,
     settleReplacement: () => settleProjectEdits(playlist.settleMedia),
   });
@@ -552,10 +554,16 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace sounds={sounds} panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <HintBar history={{ line: session.undoLine, undo: token => stepHistory(false, token),
-          patterns: patterns.state.canonical, view }} />
+        {sounds.notice ? <footer className="hintbar sound-action" role="status">
+          <span>{sounds.notice.text}</span>
+          {sounds.notice.token && <button type="button" onClick={() => {
+            if (sounds.notice?.token) stepHistory(false, sounds.notice.token);
+            sounds.dismiss();
+          }}>Undo</button>}
+        </footer> : <HintBar history={{ line: session.undoLine, undo: token => stepHistory(false, token),
+          patterns: patterns.state.canonical, view }} />}
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
         {flows.dialogs}
       </div>

@@ -1,0 +1,115 @@
+import { flushSync } from "react-dom";
+import type { ProjectView } from "../api/project";
+import { registerGestureCancellation } from "../project/pending";
+import { onProjectReplacing } from "../project/replacement";
+import { soundName, type BrowserModel, type Sound } from "./browser";
+import { PlacementDrag, type DropHit } from "./placement";
+import { createDropLayout, hitPlaylistSoundDrop, hitStepGridDrop, previewPlaylistSoundDrop } from "./soundDropTargets";
+
+export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number }; offTrack?: boolean };
+export type StartDrag = (event: PointerEvent, host: HTMLElement, sound: Sound, collapse?: () => void) => void;
+
+function rackTarget(view: ProjectView, element: Element, layout: ReturnType<typeof createDropLayout>): DropHit {
+  const rack = element.closest(".rack");
+  if (!rack) return null;
+  const cell = element.closest<HTMLElement>("[data-waiting-step]");
+  const plate = element.closest(".channel-name");
+  if (plate) {
+    const index = Array.from(rack.querySelectorAll(".channel-name")).indexOf(plate);
+    if (view.channels[index]?.kind !== "synth") return null;
+  } else if (element.closest('.step-grid, [role="menu"], [role="dialog"]')) {
+    return null;
+  }
+  const rect = element.getBoundingClientRect();
+  const version = layout(element, rect.left, rect.top, rect.width, rect.height);
+  if (!cell) return { layout: version, destination: { kind: "append" } };
+  return { layout: version, destination: { kind: "hit", step: Number(cell.dataset.waitingStep),
+    pattern: { generation: view.generation, patternId: view.pattern.id, revision: view.notesRevision } } };
+}
+
+export function soundDrag(model: BrowserModel, view: () => ProjectView | null, show: (preview: DragPreview | null) => void) {
+  let cancel: (() => void) | undefined;
+  const start: StartDrag = (event, host, sound, collapse) => {
+    if (!event.isPrimary || event.button !== 0 || cancel) return;
+    const source = () => {
+      const project = model.host.current();
+      const folder = model.folders.find(f => f.id === sound.root);
+      return project && folder?.revision === sound.revision && folder.status !== "missing" ? { project, sound } : null;
+    };
+    const initial = source();
+    if (!initial) return;
+    const point = (e: PointerEvent) => ({ pointerId: e.pointerId, x: e.clientX, y: e.clientY });
+    const drag = new PlacementDrag(point(event), initial);
+    const layout = createDropLayout();
+    const id = event.pointerId;
+    const events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    const unregister = registerGestureCancellation(stop);
+    const retire = onProjectReplacing(stop);
+    let shown: DragPreview | null = null;
+    function hit(e: PointerEvent) {
+      const target = document.elementFromPoint(e.clientX, e.clientY);
+      const project = view();
+      if (!target || !project) return null;
+      return hitStepGridDrop(point(e)) ?? hitPlaylistSoundDrop(point(e)) ?? rackTarget(project, target, layout);
+    }
+    function stop() {
+      drag.cancel();
+      events.abort();
+      unregister();
+      retire();
+      if (host.hasPointerCapture(id)) host.releasePointerCapture(id);
+      if (shown) show(null);
+      previewPlaylistSoundDrop(null);
+      cancel = undefined;
+    }
+    cancel = stop;
+    window.addEventListener("pointermove", e => {
+      if (e.pointerId !== id) return;
+      const now = source();
+      if (!now) return stop();
+      if (!drag.dragging) {
+        drag.move(point(e), now, null);
+        if (!drag.dragging) return;
+        // The narrow panel and the virtual result row can both disappear.
+        // Capture on the host that survives them.
+        host.setPointerCapture(id);
+        if (collapse) flushSync(collapse);
+      }
+      // Mount the dashed row before resolving a drop on the Add footer.
+      if (!shown && document.elementFromPoint(e.clientX, e.clientY)?.closest(".rack-foot")) {
+        shown = { sound };
+        flushSync(() => show({ sound }));
+      }
+      const target = hit(e);
+      drag.move(point(e), now, target);
+      previewPlaylistSoundDrop(target, soundName(sound.name));
+      const step = target?.destination.kind === "hit" ? target.destination.step : undefined;
+      const clip = target?.destination.kind === "clip" ? target.destination : undefined;
+      const offTrack = !target && !!document.elementFromPoint(e.clientX, e.clientY)?.closest(".playlist, .panel-mixer");
+      if (!!shown !== (!!target || offTrack) || shown?.step !== step || !!shown?.offTrack !== offTrack ||
+          shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick) {
+        shown = target || offTrack ? { sound, step, clip, offTrack } : null;
+        show(shown);
+      }
+    }, options);
+    window.addEventListener("pointerup", e => {
+      if (e.pointerId !== id) return;
+      const result = drag.release(point(e), source(), drag.dragging ? hit(e) : null);
+      stop();
+      if (result?.kind === "place") void model.place(result.request);
+    }, options);
+    const lost = (e: PointerEvent) => { if (e.pointerId === id) stop(); };
+    host.addEventListener("lostpointercapture", e => { if (e.target === host) lost(e); }, options);
+    window.addEventListener("pointercancel", lost, options);
+    window.addEventListener("blur", stop, { signal: events.signal });
+    window.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || e.isComposing || e.repeat) return;
+      model.stop();
+      stop();
+      e.preventDefault();
+      e.stopPropagation();
+    }, options);
+  };
+  return { start, cancel: () => cancel?.() };
+}

@@ -151,6 +151,7 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  get placingName() { return this.placements[0]?.name; }
   private finishProgress?: () => void;
   notice = "";
   private message = "";

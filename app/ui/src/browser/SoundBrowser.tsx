@@ -4,6 +4,7 @@ import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
 import type { Detail, Folder, Sound } from "./browser";
+import type { StartDrag } from "./soundDrag";
 import "./browser.css";
 
 export type Density = "compact" | "roomy";
@@ -49,7 +50,7 @@ function Row({ model, sound, index, id, pitch, inView }: {
   return (
     <div className="sb-row" role="option" aria-selected={selected}
       id={id} aria-posinset={index + 1} aria-setsize={model.resultSize}
-      data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
+      data-index={index} data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
       aria-label={[name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
       title={sound.folder ? sound.folder + " / " + name : name}
       onClick={() => model.audition(index, true)}>
@@ -108,7 +109,7 @@ function Results({ model, list, pitch }: {
   }
 
   return (
-    <div ref={list} role="listbox" aria-label="Sounds" aria-busy={model.loading}
+    <div ref={list} role="listbox" data-project-keys="" aria-label="Sounds" aria-busy={model.loading}
       aria-activedescendant={visible ? id + active : undefined} tabIndex={0} className="sb-results"
       onKeyDown={key}
       onKeyUp={e => { if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key)) model.release(); }}
@@ -205,8 +206,8 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
 
 // The workspace and the panel share one model so a drop and Enter go
 // through the same placement guard, even when the overlay is hidden.
-export function SoundBrowser({ model, narrow, density = "compact" }: {
-  model: BrowserModel; narrow: boolean; density?: Density;
+export function SoundBrowser({ model, narrow, density = "compact", overlayRef, startDrag }: {
+  model: BrowserModel; narrow: boolean; density?: Density; startDrag?: StartDrag; overlayRef?: RefObject<(() => void) | null>;
 }) {
   useSyncExternalStore(model.subscribe, model.snapshot);
   useEffect(() => model.connect(), [model]);
@@ -263,7 +264,14 @@ export function SoundBrowser({ model, narrow, density = "compact" }: {
     };
   }, [expanded, narrow, model]);
 
+  useLayoutEffect(() => {
+    if (!overlayRef) return;
+    overlayRef.current = narrow && expanded ? close : null;
+    return () => { overlayRef.current = null; };
+  }, [overlayRef, narrow, expanded, close]);
+
   useEffect(() => {
+    if (overlayRef) return;
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing || event.repeat || event.defaultPrevented) return;
       if (narrow && expanded) close();
@@ -285,14 +293,23 @@ export function SoundBrowser({ model, narrow, density = "compact" }: {
       window.removeEventListener("keydown", silenceMenu, true);
       window.removeEventListener("keydown", escape);
     };
-  }, [expanded, narrow, model, close]);
+  }, [expanded, narrow, model, close, overlayRef]);
 
   return (
-    <div className="sb-host" data-narrow={narrow}>
+    <div className="sb-host" data-narrow={narrow}
+      onKeyDown={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
+      onKeyUp={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
+      onPointerDown={event => {
+      if (!startDrag || !(event.target instanceof Element) || event.target.closest("button")) return;
+      const row = event.target.closest<HTMLElement>(".sb-row");
+      const sound = row ? model.row(Number(row.dataset.index)) : event.target.closest(".sb-preview") ? model.card : undefined;
+      if (sound) startDrag(event.nativeEvent, event.currentTarget, sound, narrow ? close : undefined);
+    }}>
       {narrow && <button type="button" className="sb-icon sb-trigger" aria-controls={open ? panelId : undefined}
         aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
+      {overlayRef && narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">

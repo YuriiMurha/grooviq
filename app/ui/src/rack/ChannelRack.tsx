@@ -1,3 +1,5 @@
+import type { SoundPlacement } from "../browser/useSoundPlacement";
+import { WaitingRow } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
 import type { PatternStamp } from "../api/patterns";
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
@@ -30,6 +32,7 @@ const Roll = memo(PianoRoll);
 export const EMPTY_RACK = "Drop a sound here to make a channel";
 
 interface Props {
+  sounds?: SoundPlacement;
   latest: RefObject<LiveFrame | null>;
   resizeRef?: Ref<() => void>;
   /** The output's rate, for the latency shift of the playhead. */
@@ -96,7 +99,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
+export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
   onExpand, onAdded, onOpenMixer, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
@@ -104,6 +107,10 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
+  const reveal = sounds?.notice?.reveal;
+  useLayoutEffect(() => {
+    if (reveal !== undefined) rowsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [reveal]);
   const editorId = useId();
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const notes = usePatternNotes(view?.notesRevision, onError);
@@ -322,7 +329,8 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
           )}
         </div>
       )}
-      {editor?.footer !== 0 && <footer className="rack-foot">
+      {sounds && (sounds.waiting || sounds.preview) ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
+        : editor?.footer !== 0 && <footer className="rack-foot">
         <AddChannelMenu onSample={addSamples} onSynth={addSynth} />
         <span className="rack-drop">{EMPTY_RACK}</span>
         {!editor && <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />}
