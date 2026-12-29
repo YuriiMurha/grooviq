@@ -1518,10 +1518,16 @@ impl Session {
                 // Keep this exhaustive. A new history field needs a page-reuse decision.
                 let mixer_only = matches!(&change, crate::arrangement_history::Change {
                     mixer: Some(_), pattern_action: None, control: None, channel: None,
-                    clips, tracks, patterns, assets, media, region: None, time_signature: None,
+                    added_rows, clips, tracks, patterns, assets, media, region: None, time_signature: None,
                     single_clip_edit: false, order: _,
-                } if clips.is_empty() && tracks.is_empty() && patterns.is_empty() &&
+                } if added_rows.is_empty() && clips.is_empty() && tracks.is_empty() && patterns.is_empty() &&
                     assets.is_empty() && media.is_empty() && !selection_changed);
+                let rows = change.added_rows.clone();
+                let row_epoch = if rows.is_empty() {
+                    None
+                } else {
+                    Some(self.next_trim_epoch().map_err(|e| e.to_string())?)
+                };
                 let media = change.media.clone();
                 let mut files = self.files.clone();
                 let mut decoded = self.decoded.clone();
@@ -1541,6 +1547,7 @@ impl Session {
                 };
                 histories.floors = floors;
                 histories.admit(self.history_limits, candidate.current_pattern)?;
+                let note_floor = (!undo && !rows.is_empty()).then(NoteId::live);
                 if media.is_empty() {
                     self.publish_candidate(&candidate)
                         .map_err(|e| e.to_string())?;
@@ -1552,6 +1559,16 @@ impl Session {
                 self.files = files;
                 self.decoded = decoded;
                 self.media_peaks = peaks;
+                if let Some(epoch) = row_epoch {
+                    for row in rows.iter() {
+                        self.finish_channel_history(
+                            row.channel(),
+                            note_floor,
+                            epoch,
+                            &mut histories,
+                        );
+                    }
+                }
                 self.install_histories(histories);
                 if patterns_changed {
                     self.patterns_revision += 1;
@@ -2560,11 +2577,10 @@ impl Session {
             .undo
             .iter()
             .any(|step| matches!(step.channel, Some(ChannelChange::Removed(_))))
-            || self
-                .arrangement_history
-                .redo
-                .iter()
-                .any(|step| matches!(step.channel, Some(ChannelChange::UndoneAdd(_))))
+            || self.arrangement_history.redo.iter().any(|step| {
+                !step.added_rows.is_empty()
+                    || matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+            })
         {
             return self.history_note_channels_exist(change).then_some(change);
         }
@@ -4409,3 +4425,5 @@ pub use sampler_edit::{
     SamplerChange, SamplerDecision, SamplerPlan, SamplerReplacement, SamplerStamp,
 };
 pub mod sampler_trim;
+mod sampler_write;
+pub use sampler_write::SliceWritePlan;

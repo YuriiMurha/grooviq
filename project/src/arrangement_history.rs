@@ -51,7 +51,7 @@ enum ChannelStrip {
 
 impl ChannelSnapshot {
     pub fn take(project: &mut Project, row: usize) -> Result<Self, String> {
-        let mut channel = project.channels.remove(row);
+        let channel = project.channels.remove(row);
         let key = SourceKey::Channel(channel.id);
         let sources = &mut project.mixer.sources;
         let route = sources
@@ -94,27 +94,42 @@ impl ChannelSnapshot {
                 });
             }
         }
+        Ok(Self {
+            notes,
+            route,
+            strip,
+            ..Self::added(row, channel)
+        })
+    }
+
+    // A group of new rows shares one pattern and mixer delta, so its row
+    // snapshots retain just the instrument settings.
+    pub fn added(row: usize, mut channel: Channel) -> Self {
         // Contiguous retained param entries give the byte budget their actual allocation sizes.
         let sampler = std::mem::take(&mut channel.sampler).into_iter().collect();
         let synth = std::mem::take(&mut channel.synth).into_iter().collect();
-        Ok(Self {
+        Self {
             row,
             channel,
             sampler,
             synth,
-            notes,
-            route,
-            strip,
-        })
+            notes: Vec::new(),
+            route: None,
+            strip: None,
+        }
     }
 
-    pub fn restore(&self, project: &mut Project) -> Result<(), String> {
+    fn insert_row(&self, project: &mut Project) {
         let mut channel = self.channel.clone();
         channel.sampler.extend(self.sampler.iter().cloned());
         channel.synth.extend(self.synth.iter().cloned());
         project
             .channels
             .insert(self.row.min(project.channels.len()), channel);
+    }
+
+    pub fn restore(&self, project: &mut Project) -> Result<(), String> {
+        self.insert_row(project);
         let tracks = &mut project.mixer.tracks;
         match &self.strip {
             Some(ChannelStrip::Removed(at, strip)) => {
@@ -245,6 +260,7 @@ pub(crate) struct Change {
     pub pattern_action: Option<&'static str>,
     pub control: Option<Arc<crate::session::control_history::Control>>,
     pub channel: Option<ChannelChange>,
+    pub added_rows: Arc<[ChannelSnapshot]>,
     pub clips: Vec<Delta<Clip>>,
     pub tracks: Vec<Delta<PlaylistTrack>>,
     pub patterns: Vec<Delta<Pattern>>,
@@ -529,6 +545,7 @@ impl Change {
             pattern_action: None,
             control: None,
             channel: None,
+            added_rows: Arc::default(),
             assets: diff(
                 &a.arrangement.audio_assets,
                 &b.arrangement.audio_assets,
@@ -560,6 +577,13 @@ impl Change {
         apply(&mut p.arrangement.clips, &self.clips, undo, |c| c.id);
         apply(&mut p.arrangement.tracks, &self.tracks, undo, |c| c.id);
         apply(&mut p.patterns, &self.patterns, undo, |p| p.id);
+        for row in self.added_rows.iter() {
+            if undo {
+                p.channels.retain(|c| c.id != row.channel());
+            } else {
+                row.insert_row(p);
+            }
+        }
         if let Some(mixer) = &self.mixer {
             mixer.apply(&mut p.mixer, undo);
         }
@@ -625,6 +649,11 @@ impl Change {
                 .as_ref()
                 .and_then(ChannelChange::snapshot)
                 .map_or(0, ChannelSnapshot::bytes)
+            + self
+                .added_rows
+                .iter()
+                .map(ChannelSnapshot::bytes)
+                .sum::<usize>()
             + self.assets.capacity() * std::mem::size_of::<Delta<AudioAsset>>()
             + self.media.capacity() * std::mem::size_of::<(MediaVersion, MediaVersion)>();
         for (_, a) in self
@@ -939,6 +968,7 @@ impl Histories {
                     if self.arrangement.redo.iter().any(|step| {
                         step.order == order
                             && (matches!(step.channel, Some(ChannelChange::UndoneAdd(_)))
+                                || !step.added_rows.is_empty()
                                 || step.patterns.iter().any(|d| d.before.is_none()))
                     }) =>
                 {
