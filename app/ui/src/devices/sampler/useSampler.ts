@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChannelView } from "../../api/project";
-import type { SamplerView } from "../../api/sampler";
+import type { SamplerReply } from "../../api/sampler";
 import { onProjectReplaced, onProjectReplaceFailed } from "../../project/replacement";
 import { useSamplerCommands } from "../useDeviceParams";
 import { useLatest } from "../controls/gesture";
 import { blockSound, initialFace, type Face } from "./blockView";
+import { nextSamplerState, type SamplerState } from "./samplerState";
 
 const choices = new Map<number, Face>();
 onProjectReplaced(() => choices.clear());
@@ -16,22 +17,19 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
   const identity = JSON.stringify([generation, channel.id, revision, channel.sampleReference, channel.missing]);
   const source = useLatest(identity);
   const serial = useRef(0);
-  const [accepted, setAccepted] = useState<{ identity: string; order: number; view: SamplerView | null } | null>(null);
+  const [accepted, setAccepted] = useState<SamplerState | null>(null);
   const command = useCallback(async (request: Parameters<typeof send>[0]) => {
     const issued = ++serial.current;
+    const publish = (current: string, answer: SamplerReply | "failed") => {
+      const completion = { identity, kind: request.kind, issued, received: ++serial.current, answer };
+      setAccepted(prev => nextSamplerState(prev, current, completion));
+    };
     const reply = await send(request).catch(error => {
-      if (request.kind === "view" && source.current === identity) {
-        setAccepted(prev => prev && prev.order > issued ? prev : { identity, order: issued, view: null });
-      }
+      publish(source.current, "failed");
       throw error;
     });
     if (!reply || source.current !== identity) return null;
-    // Publish Apply before the gesture drops its preview. Reads already in
-    // flight may describe the previous edit, even if they arrive later.
-    if (reply.state || request.kind === "view") {
-      const order = request.kind === "apply" || request.kind === "edit" ? ++serial.current : issued;
-      setAccepted(prev => prev && prev.order > order ? prev : { identity, order, view: reply.state });
-    }
+    publish(source.current, reply);
     return reply;
   }, [send, identity, source]);
   const [face, setFace] = useState(() => choices.get(channel.id));
