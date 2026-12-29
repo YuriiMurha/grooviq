@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
+import type { MockSeed } from "./mockTauri";
 import type { SamplerRequest } from "../src/api/sampler";
 import { expect, project, soundsFor, test, type Mock } from "./fixture";
 import { nextFrame } from "./rollHelpers";
@@ -125,4 +127,73 @@ test("Start in the zoomed wave commits once, Escape and a late release cancel", 
   expect(Math.abs(stored - 0.5)).toBeLessThan(1 / width);
   await editor.getByRole("radio", { name: "Sound" }).click();
   await expect(marker).toHaveAttribute("aria-valuenow", String(Number(stored.toFixed(4))));
+});
+
+test.describe("native cut with two written keys", () => {
+  const { editor, write } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/sampler-replay.json", import.meta.url), "utf8")) as {
+    editor: NonNullable<MockSeed["samplerEditor"]>;
+    write: NonNullable<MockSeed["samplerWrite"]>;
+  };
+  const initial = project(["Loop"], {}, { bpm: 140 });
+  initial.channels[0].frames = editor.frames;
+  initial.channels[0].recipe = { ...editor.cut.recipe, start: 3000 };
+  initial.pattern.notes = write.notes!;
+  // With 800 CSS pixels of wave, both recorded trim positions fall on whole pixels.
+  test.use({ viewport: { width: 890, height: 640 }, seed: { project: initial, samplerEditor: editor, audioLog: [] } });
+  const end = (mock: Mock) => mock.eval<number>("m => m.state.project.channels[0].recipe.end");
+  const decisions = async (mock: Mock) => (await mock.calls("sampler_command"))
+    .map(c => c.args.request as SamplerRequest).filter(r => r.kind === "apply").map(r => r.decision);
+
+  async function trim(app: Page, target: number) {
+    const marker = app.getByRole("slider", { name: /region end/i });
+    const box = (await marker.boundingBox())!;
+    const before = Number(await marker.getAttribute("aria-valuenow"));
+    const wave = await app.getByRole("img", { name: /Loop.*waveform/ }).boundingBox();
+    const x = box.x + box.width / 2;
+    await app.mouse.move(x, box.y + 6);
+    await app.mouse.down();
+    await app.mouse.move(x + wave!.width * (target / editor.frames - before), box.y + 6, { steps: 4 });
+    await app.mouse.up();
+  }
+
+  test("confirm only the trim that silences a key and Undo restores both the wave and Sound", async ({ app, mock }) => {
+    const dialog = await open(app);
+    const notes = await mock.eval("m => m.state.project.pattern.notes");
+    await trim(app, 21000);
+    await expect.poll(() => end(mock)).toBe(21000);
+    const marker = dialog.getByRole("slider", { name: /region end/i });
+    await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
+    await trim(app, 12000);
+    const question = app.getByRole("dialog", { name: /Trim Loop/ });
+    await expect(question).toBeVisible();
+    expect(await end(mock)).toBe(21000);
+    await app.keyboard.press("Escape");
+    await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
+    await expect(marker).toBeFocused();
+    await trim(app, 12000);
+    await question.getByRole("button", { name: "Apply trim" }).click();
+    await expect.poll(() => end(mock)).toBe(12000);
+    expect(await decisions(mock)).toEqual(["apply", "discard", "confirm"]);
+    expect(await mock.eval("m => m.state.project.pattern.notes")).toEqual(notes);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => end(mock)).toBe(21000);
+    await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
+    await dialog.getByRole("radio", { name: "Sound" }).click();
+    await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
+  });
+
+  test("closing a sampler while its plan is pending cannot submit the edit", async ({ app, mock }) => {
+    const dialog = await open(app);
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await trim(app, 21000);
+    await expect.poll(async () => (await mock.calls("sampler_command"))
+      .some(c => (c.args.request as SamplerRequest).kind === "plan")).toBe(true);
+    await dialog.getByRole("button", { name: /Close the/ }).click();
+    await expect(dialog).toHaveCount(0);
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await open(app);
+    await nextFrame(app);
+    expect(await decisions(mock)).toEqual([]);
+    expect(await end(mock)).toBe(editor.frames);
+  });
 });
