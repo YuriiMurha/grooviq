@@ -82,6 +82,13 @@ class AgentTests(unittest.TestCase):
                     self.assertEqual(agent_module.main(), 0)
                     agent.enable.assert_called_once_with(expected)
                     agent.enable.reset_mock()
+            for flag, expected in (("on", True), ("off", False)):
+                with (patch.dict(os.environ, {"MAC_REBUILDS": "off" if expected else "on"}),
+                      patch.object(sys, "argv", ["agent", "enable", "--mac-rebuilds", flag]),
+                      redirect_stdout(io.StringIO())):
+                    self.assertEqual(agent_module.main(), 0)
+                    agent.enable.assert_called_once_with(expected)
+                    agent.enable.reset_mock()
             for value in ("", "yes", "ON"):
                 with (patch.dict(os.environ, {"MAC_REBUILDS": value}), patch.object(sys, "argv", ["agent", "enable"]),
                       redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
@@ -1529,14 +1536,15 @@ class AgentTests(unittest.TestCase):
 
     def test_mac_rebuild_child_requires_matching_supervisor_order(self):
         self.agent.set_order(ORDER)
-        self.agent.registration.write_text(json.dumps({"mac_rebuilds": True}))
-        for entries in ([f"12={HEAD}"], [f"12={NEXT}"]):
+        for option, head, armed in ((True, HEAD, True), (True, NEXT, False), ("on", HEAD, False), (1, HEAD, False)):
+            self.agent.registration.write_text(json.dumps({"mac_rebuilds": option}))
+            entries = [f"12={head}"]
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 script = Path(tmp) / "train.py"
                 script.write_text("import sys, json\nprint(json.dumps(sys.argv))\n")
                 result = agent_module.Agent.run_tick(self.agent, self.root, script, entries, 4)
                 argv = json.loads(result.stdout)
-                if entries == [f"12={HEAD}"]:
+                if armed:
                     self.assertEqual(argv[-2:], ["--mac-rebuild-order", hashlib.sha256(ORDER.encode()).hexdigest()])
                 else:
                     self.assertNotIn("--mac-rebuild-order", argv)
@@ -1884,6 +1892,28 @@ class SourceTests(unittest.TestCase):
         self.assertTrue(self.agent.status()["mac_rebuilds"])
         self.assertFalse(self.agent.enable(False)["mac_rebuilds"])
         self.assertFalse(self.agent.status()["mac_rebuilds"])
+
+    def test_enable_repairs_damaged_registration_without_arming_rebuilds(self):
+        self.publish(self.reviewed_sources())
+        self.agent.state.mkdir(parents=True, exist_ok=True)
+        for raw in (b"{", b"[]", b"null", b"\xff", b'{"mac_rebuilds": 1}'):
+            with self.subTest(raw=raw):
+                self.agent.registration.write_bytes(raw)
+                self.assertFalse(self.agent.enable()["mac_rebuilds"])
+                self.assertIs(json.loads(self.agent.registration.read_text())["mac_rebuilds"], False)
+
+    def test_status_reports_only_valid_mac_budget_fields(self):
+        self.agent.state.mkdir(parents=True, exist_ok=True)
+        state = self.agent.state / "mac-rebuild.json"
+        self.assertIsNone(self.agent.status()["mac_rebuild_budget"])
+        for raw in ("{", "[]", '{"sha":"bad","count":1}', json.dumps({"sha": HEAD, "count": -1}),
+                    json.dumps({"sha": HEAD, "count": True}), json.dumps({"sha": HEAD, "count": 6})):
+            state.write_text(raw)
+            self.assertIsNone(self.agent.status()["mac_rebuild_budget"])
+        for count in (0, 5):
+            budget = {"sha": HEAD, "count": count}
+            state.write_text(json.dumps(budget))
+            self.assertEqual(self.agent.status()["mac_rebuild_budget"], budget)
 
     def test_enable_reports_saved_approved_heads_in_priority_order(self):
         self.publish(self.reviewed_sources())

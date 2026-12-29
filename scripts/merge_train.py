@@ -291,7 +291,7 @@ class MacRebuilds:
             pair = repo.batch_native_jobs(head)
             if not self.waiting(pair) or not repo.mac_capacity(self.enabled):
                 return False
-            replacement = git.commit(git.tree(head), git.parent(head), git.message(head))
+            replacement = git.commit(git.tree(head), git.parent(head), batch.message())
             for number, approved in batch.members:
                 if not self.enabled() or hold_reason(repo.pull(number), approved, approved):
                     return False
@@ -936,8 +936,10 @@ class GitHub:
                 return False
             for run in page["workflow_runs"]:
                 rid = run["id"]
-                if not enabled() or type(rid) is not int or rid <= 0 or rid in seen:
+                if not enabled() or type(rid) is not int or rid <= 0:
                     return False
+                if rid in seen:  # Queued work can start between the two listings.
+                    continue
                 seen.add(rid)
                 jobs = self.api(f"actions/runs/{rid}/jobs?filter=latest&per_page=100")
                 if jobs["total_count"] != len(jobs["jobs"]):

@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from merge_train import Batch, GITHUB_READ_TIMEOUT_EXIT, INITIAL_REF_TIMEOUT_EXIT
+from merge_train import Batch, GITHUB_READ_TIMEOUT_EXIT, INITIAL_REF_TIMEOUT_EXIT, MacRebuilds
 from refresh_install import LockBusy, atomic_json, atomic_text, locked, safe_path
 
 LABEL = "io.github.yuriimurha.grooviq.merge-train"
@@ -198,6 +198,23 @@ def read_text(path):
         return safe_path(path).read_bytes().decode("utf-8")
     except FileNotFoundError:
         return None
+
+
+def optional_record(path):
+    # Re-enabling can repair a broken registration. Source verification remains strict.
+    try:
+        record = json.loads(read_text(path) or "{}")
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def mac_budget(state):
+    record = optional_record(state / "mac-rebuild.json")
+    sha, count = record.get("sha"), record.get("count")
+    if isinstance(sha, str) and SHA.fullmatch(sha) and type(count) is int and 0 <= count <= MacRebuilds.LIMIT:
+        return {"sha": sha, "count": count}
+    return None
 
 
 def last_observation(lines):
@@ -400,7 +417,7 @@ class Agent:
         disabled_match = re.search(rf'"{re.escape(LABEL)}"\s*=>\s*(disabled|enabled|true|false)\b',
                                    os.fsdecode(disabled.stdout or b""))
         plist = safe_path(self.plist)
-        registration = json.loads(read_text(self.registration) or "{}")
+        registration = optional_record(self.registration)
         python = registration.get("python")
         ticks = (read_text(self.ticks) or "").splitlines()
         _, last_tick = last_observation(ticks)
@@ -417,6 +434,7 @@ class Agent:
                             "print_disabled_exit": disabled.returncode},
                 "source_sha": registration.get("source_sha"),
                 "mac_rebuilds": registration.get("mac_rebuilds") is True,
+                "mac_rebuild_budget": mac_budget(self.state),
                 "pinned_python": python, "pinned_python_exists": bool(python and Path(python).is_file() and os.access(python, os.X_OK)),
                 "last_tick": last_tick, "last_tick_age_seconds": age,
                 "last_tick_stale": age is not None and age > 2 * INTERVAL,
@@ -922,7 +940,7 @@ class Agent:
             revision = self.refresh_main()
             # Opt in for the supervised evening and retain that choice across re-pins.
             if mac_rebuilds is None:
-                mac_rebuilds = json.loads(read_text(self.registration) or "{}").get("mac_rebuilds") is True
+                mac_rebuilds = optional_record(self.registration).get("mac_rebuilds") is True
             outcome = {"status": "enabled", "interval_seconds": INTERVAL, "source_sha": revision,
                        "mac_rebuilds": mac_rebuilds,
                        "order_entries": entries}
