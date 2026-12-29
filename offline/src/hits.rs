@@ -26,6 +26,7 @@ pub enum AnalysisError {
     InvalidRate,
     InvalidAmount,
     NonFinite,
+    Cancelled,
 }
 
 fn power(left: &[f32], right: &[f32], i: usize) -> f64 {
@@ -45,7 +46,7 @@ pub fn detect_hits(
     rate: u32,
     amount: u8,
 ) -> Result<HitSuggestions, AnalysisError> {
-    Ok(rank(onsets(left, right, rate, amount)?))
+    Ok(rank(onsets(left, right, rate, amount, &|| false)?))
 }
 
 pub(crate) fn onsets(
@@ -53,6 +54,7 @@ pub(crate) fn onsets(
     right: &[f32],
     rate: u32,
     amount: u8,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<Hit>, AnalysisError> {
     if left.is_empty() || left.len() != right.len() {
         return Err(AnalysisError::ChannelLength);
@@ -80,6 +82,9 @@ pub(crate) fn onsets(
     let mut ms = 0u64;
     let mut start = 0;
     while start < left.len() {
+        if ms.is_multiple_of(64) && cancelled() {
+            return Err(AnalysisError::Cancelled);
+        }
         ms += 1;
         let end = (((ms * u64::from(rate) + 500) / 1000) as usize).min(left.len());
         let threshold = factor * (5.0_f64 * smooth).max(floor);
