@@ -350,7 +350,7 @@ fn open_mixed_song(session: &Mutex<Session>) {
 #[test]
 fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions() {
     use grooviq_project::{
-        mixer::{Level, MASTER},
+        mixer::{Level, MASTER, SourceKey},
         mixer_edit::{IdRef, MixerEdit},
         notes::{NewNote, NotesEdit},
         session::Edit,
@@ -379,21 +379,37 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         .lock()
         .unwrap()
         .add_channel(
-            Path::new("silence.wav"),
+            Path::new("hit.wav"),
             grooviq_project::SampleFile {
-                name: "silence.wav".into(),
+                name: "hit.wav".into(),
                 bytes: Arc::new(Vec::new()),
             },
             Arc::new(grooviq_engine::SampleBuf {
                 rate: 48_000.,
-                l: vec![0.; 8],
-                r: vec![0.; 8],
+                l: vec![0.25; 8],
+                r: vec![0.25; 8],
             }),
             Instant::now(),
         )
         .unwrap()
         .channels[1]
         .id;
+    let strip = {
+        let mut s = session.lock().unwrap();
+        s.apply(
+            Edit::ToggleStep {
+                channel: sampler,
+                step: 0,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let mixer = &s.project().mixer;
+        let strip = mixer.destination(SourceKey::Channel(sampler));
+        assert_ne!(strip, MASTER);
+        assert_eq!(mixer.destination(SourceKey::AudioTrack(1)), MASTER);
+        IdRef::Id(strip)
+    };
     let initial = session.lock().unwrap().patterns();
     let generation = initial.generation;
     let channel = initial.view.channels[0].id;
@@ -490,19 +506,27 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         )
         .unwrap();
     });
-    check(&|s, at| {
-        s.edit_mixer(
-            generation,
-            at,
-            vec![MixerEdit::SetFader {
-                track: IdRef::Id(MASTER),
-                level: Level::Db(-3.0),
-                pan: 0.0,
-            }],
-            Instant::now(),
-        )
-        .unwrap();
-    });
+    for edit in [
+        MixerEdit::SetFader {
+            track: IdRef::Id(MASTER),
+            level: Level::Db(-3.0),
+            pan: 0.0,
+        },
+        // Solo silences the direct audio clip, then mute silences the pattern's sampler.
+        MixerEdit::SetTrackSolo {
+            track: strip,
+            solo: true,
+        },
+        MixerEdit::SetTrackMute {
+            track: strip,
+            mute: true,
+        },
+    ] {
+        check(&|s, at| {
+            s.edit_mixer(generation, at, vec![edit.clone()], Instant::now())
+                .unwrap();
+        });
+    }
 
     // Selection moves the guard and the marker. Undo still targets the previous pattern.
     {
@@ -544,7 +568,7 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         processor.process(&mut [0.0; 128], 2);
     }
 
-    // Only fader writes are certified on submission. A mixer-only history delta
+    // Creating a strip still invalidates the pages on submission. A mixer-only history delta
     // also proves that the pages stayed intact for other mixer operations.
     session
         .lock()
