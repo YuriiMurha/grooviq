@@ -1,0 +1,430 @@
+import { afterEach, expect, test, vi } from "vitest";
+import type { invokeCommand } from "../api/ipc";
+import type { LibrarySnapshot } from "../api/generated/contract";
+import { BrowserModel } from "./browser";
+import { placementHost, type PlacementPort } from "./host";
+import type { RecoveredPlacement } from "./placementFlow";
+import { soundNotices } from "./notices";
+import { nativeLibrary } from "./native";
+import { PlacementDrag, type Destination } from "./placement";
+
+afterEach(() => { vi.useRealTimers(); });
+
+async function fixture() {
+  vi.useFakeTimers();
+  const project = { generation: 9, replacements: 2 };
+  const folder: LibrarySnapshot["folders"][number] = {
+    id: 8, revision: "9007199254740993", status: "ready", sounds: 3, name: "Pack", limits: [], unreadable: 0, scanned: null,
+  };
+  const hits = ["Kick", "Snare", "Hat"].map((name, i) => ({ id: String(i).padStart(32, "0"), name, folder: "Kit" }));
+  const invoke = vi.fn(async (cmd: string): Promise<unknown> => {
+    switch (cmd) {
+      case "library_folders": return { folders: [{ ...folder }], ticket: "0", notice: null, restoring: false };
+      case "library_search": return { revision: folder.revision, hits, next: null };
+      case "library_contains": return true;
+      case "library_preview":
+      case "library_stop":
+      case "library_refresh": return null;
+      default: throw new Error(cmd);
+    }
+  });
+  const waiting = vi.fn<PlacementPort["waiting"]>();
+  const submit = vi.fn<PlacementPort["submit"]>().mockResolvedValue(undefined);
+  const current = vi.fn<PlacementPort["current"]>(() => project);
+  const library = nativeLibrary(invoke as typeof invokeCommand);
+  const report = vi.fn();
+  const hidden = vi.fn();
+  const progress = vi.fn((message: string) => () => hidden(message));
+  const cancelPlacement = vi.fn(() => false);
+  const host = placementHost({ waiting, submit, current, report, progress, cancelPlacement }, library);
+  const model = new BrowserModel(host);
+  const close = model.connect();
+  await vi.advanceTimersByTimeAsync(0);
+  return { model, host, project, folder, waiting, submit, current, close, invoke, report, progress, hidden, cancelPlacement };
+}
+
+test("keyboard placement flushes the latest choice and submits only the original IDs and exact revision", async () => {
+  const { model, waiting, submit, folder, project } = await fixture();
+  model.move(0);
+  model.move(1);
+  const picked = model.selected!;
+  expect(waiting).not.toHaveBeenCalled();
+  model.enter();
+  expect(waiting).toHaveBeenCalledWith(picked);
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    project, destination: { kind: "append" }, sound: { root: 8, revision: folder.revision, id: picked.id },
+  });
+  await vi.advanceTimersByTimeAsync(150);
+  expect(waiting.mock.calls).toEqual([[picked], [null]]);
+});
+
+test("releasing an unselected sound on a step or Playlist preserves the other waiting pick", async () => {
+  const { model, project, submit, waiting } = await fixture();
+  model.move(0);
+  const selected = model.selected!;
+  const source = { project, sound: model.row(1)! };
+  const targets: Destination[] = [
+    { kind: "hit", pattern: { generation: 9, patternId: 7, revision: 3 }, step: 3 },
+    { kind: "clip", stamp: { generation: 9, revision: 8 }, track: 12, startTick: 960 },
+  ];
+  for (const destination of targets) {
+    const pointer = { pointerId: 1, x: 10, y: 1 };
+    const away = { ...pointer, x: 50 };
+    const drag = new PlacementDrag(pointer, source);
+    const target = { destination, layout: 2 };
+    drag.move(away, source, target);
+    const released = drag.release(away, source, target);
+    if (released?.kind !== "place") throw new Error("No placement");
+    await model.place(released.request);
+    expect(model.selected).toEqual(selected);
+    expect(submit.mock.lastCall?.[0].destination).toEqual(destination);
+    expect(submit.mock.lastCall?.[0].sound.id).toBe(source.sound.id);
+  }
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(waiting.mock.calls).toEqual([[selected]]);
+});
+
+test("a refreshed local ID cannot silently switch the original drag to a new native revision", async () => {
+  const { model, project, submit, host, folder } = await fixture();
+  model.move(0);
+  const original = model.selected!;
+  folder.revision = "9007199254740994";
+  await host.refresh(8);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(model.selected?.revision).not.toBe(original.revision);
+  await model.place({ project, sound: original, destination: { kind: "append" } });
+  expect(submit).not.toHaveBeenCalled();
+  expect(model.selected?.id).toBe(original.id);
+  expect(model.error).toBeTruthy();
+});
+
+test("a modal, replacement or stale pattern generation blocks the handoff", async () => {
+  const { model, current, project, submit } = await fixture();
+  const sound = model.row(1)!;
+  current.mockReturnValueOnce(null).mockReturnValueOnce({ ...project, replacements: 3 });
+  await model.place({ project, sound, destination: { kind: "append" } });
+  await model.place({ project, sound, destination: { kind: "append" } });
+  await model.place({ project, sound, destination: { kind: "hit", pattern: { generation: 10, patternId: 1, revision: 2 }, step: 0 } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test("closing the panel stops polling and teardown cannot republish a pending choice", async () => {
+  const { model, invoke, host, waiting, folder, close } = await fixture();
+  folder.status = "scanning";
+  await host.refresh(8);
+  model.move(0);
+  host.setOpen?.(false);
+  close();
+  const calls = invoke.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(invoke).toHaveBeenCalledTimes(calls);
+  expect(waiting.mock.calls).toEqual([[null]]);
+});
+
+test("a delayed drop never clears a newer pick, and a release after teardown cannot submit", async () => {
+  const { model, project, close, submit } = await fixture();
+  let resolve!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
+  model.move(0);
+  const request = { project, sound: model.selected!, destination: { kind: "append" as const } };
+  const placing = model.place(request);
+  model.move(1);
+  const newer = model.selected!;
+  resolve();
+  await placing;
+  expect(model.selected).toEqual(newer);
+  close();
+  await model.place(request);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("a disconnected folder refuses placement while retaining the waiting sound", async () => {
+  const { host, folder, model, submit } = await fixture();
+  model.move(0);
+  const sound = model.selected!;
+  folder.status = "missing";
+  await host.refresh(8);
+  await model.place();
+  expect(submit).not.toHaveBeenCalled();
+  expect(model.selected).toEqual(sound);
+});
+
+test("rapid drops and a real Enter wait in order and preserve the original target", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const kick = model.row(0)!;
+  const snare = model.row(1)!;
+  const hat = model.row(2)!;
+  const step = { kind: "hit" as const, pattern: { generation: 9, patternId: 7, revision: 3 }, step: 3 };
+  const first = model.place({ project, sound: kick, destination: { kind: "append" } });
+  model.move(1);
+  model.enter();
+  for (let i = 0; i < 20; i++) model.enter(false, true);
+  const last = model.place({ project, sound: hat, destination: step });
+  step.step = 4;
+  step.pattern.revision = 5;
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(model.canPlace).toBe(true);
+  release();
+  await Promise.all([first, last]);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([kick.id, snare.id, hat.id]);
+  expect(submit.mock.lastCall?.[0].destination).toEqual({ ...step, step: 3, pattern: { ...step.pattern, revision: 3 } });
+  expect(report).not.toHaveBeenCalled();
+});
+
+test("eight placements may wait and the next refusal reaches the bottom line", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = () => model.place({ sound: model.row(0)!, project, destination: { kind: "append" } });
+  const accepted = Array.from({ length: 9 }, drop);
+  expect(report).not.toHaveBeenCalled();
+  await drop();
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "refused", text: model.error }));
+  expect(model.error).toBeTruthy();
+  release();
+  await Promise.all(accepted);
+  expect(submit).toHaveBeenCalledTimes(9);
+});
+
+test("an unreadable drop is reported even when another pick is waiting", async () => {
+  const { model, invoke, project, report, submit } = await fixture();
+  model.move(0);
+  const hat = model.row(2)!;
+  invoke.mockResolvedValueOnce({ kind: "unreadable" });
+  model.details.request(hat);
+  await vi.advanceTimersByTimeAsync(60);
+  await model.place({ sound: hat, project, destination: { kind: "append" } });
+  expect(submit).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "refused", text: model.error }));
+  expect(model.error).toBeTruthy();
+  expect(model.selected).toEqual(model.row(0));
+});
+
+test("a failed placement reports its reason and lets the next request run", async () => {
+  const { model, project, submit, report } = await fixture();
+  submit.mockRejectedValueOnce("unreadable");
+  const place = (row: number) => model.place({ sound: model.row(row)!, project, destination: { kind: "append" } });
+  await Promise.all([place(0), place(1)]);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(report).toHaveBeenCalledTimes(1);
+});
+
+test("a queued Enter cannot move into the project opened while it waited", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  model.enter();
+  model.move(1);
+  model.enter();
+  project.replacements++;
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledTimes(1);
+});
+
+test("teardown retires queued drops without sending them into a new session", async () => {
+  const { model, project, submit, close } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = () => model.place({ sound: model.row(0)!, project, destination: { kind: "append" } });
+  const requests = [drop(), drop()];
+  close();
+  model.connect();
+  release();
+  await Promise.all(requests);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("an unreadable answer that arrives while queued prevents submission and reaches the bottom line", async () => {
+  const { model, project, submit, invoke, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = (n: number) => model.place({ project, sound: model.row(n)!, destination: { kind: "append" } });
+  const sequence = [drop(0), drop(1), drop(2)];
+  invoke.mockResolvedValueOnce({ kind: "unreadable" });
+  model.details.request(model.row(1)!);
+  await vi.advanceTimersByTimeAsync(60);
+  release();
+  await Promise.all(sequence);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(2)!.id]);
+});
+
+test("the active name appears at 300 ms and a queued gesture keeps its own start time", async () => {
+  const { model, project, submit, progress, hidden } = await fixture();
+  let first!: () => void;
+  let second!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { first = resolve; }))
+    .mockReturnValueOnce(new Promise<void>(resolve => { second = resolve; }));
+  const drop = (index: number) => model.place({ project, destination: { kind: "append" }, sound: model.row(index)! });
+  const a = drop(0);
+  await vi.advanceTimersByTimeAsync(150);
+  const b = drop(1);
+  await vi.advanceTimersByTimeAsync(149);
+  expect(progress).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(progress.mock.calls[0][0]).toContain(model.row(0)!.name);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(progress).toHaveBeenCalledTimes(1);
+  first();
+  await a;
+  expect(hidden.mock.calls[0]).toEqual(progress.mock.calls[0]);
+  expect(progress.mock.calls[1][0]).toContain(model.row(1)!.name);
+  second();
+  await b;
+  expect(hidden.mock.calls).toEqual(progress.mock.calls);
+});
+
+test("fast success and refusal leave no timer that can replace the next action", async () => {
+  const { model, project, submit, progress, report } = await fixture();
+  const drop = () => model.place({ project, destination: { kind: "append" }, sound: model.row(0)! });
+  await drop();
+  submit.mockRejectedValueOnce({ kind: "patternChanged" });
+  await drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(progress).not.toHaveBeenCalled();
+});
+
+test("Escape hides the active hint, keeps the pick and lets only the next gesture proceed", async () => {
+  const { model, project, submit, progress, hidden, cancelPlacement, report } = await fixture();
+  let stop!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>((_, reject) => { stop = () => reject("cancelled"); }));
+  cancelPlacement.mockImplementationOnce(() => { stop(); return true; });
+  model.move(0);
+  const pick = model.selected!;
+  const a = model.place();
+  const b = model.place({ project, sound: model.row(1)!, destination: { kind: "append" } });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(model.cancelPlacement()).toBe(true);
+  expect(hidden).toHaveBeenCalledTimes(1);
+  await Promise.all([a, b]);
+  expect(model.selected).toEqual(pick);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([pick.id, model.row(1)!.id]);
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(hidden).toHaveBeenCalledTimes(2);
+  expect(report).not.toHaveBeenCalled();
+  expect(model.cancelPlacement()).toBe(false);
+});
+
+test("teardown withdraws a visible hint once and a late answer cannot hide another", async () => {
+  const { model, submit, close, hidden, progress, cancelPlacement } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  const pending = model.place();
+  await vi.advanceTimersByTimeAsync(350);
+  close();
+  await pending;
+  expect(cancelPlacement).toHaveBeenCalledExactlyOnceWith(true);
+  expect(hidden).toHaveBeenCalledTimes(1);
+  model.connect();
+  release();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(hidden).toHaveBeenCalledTimes(1);
+});
+
+test("the native adapter and host report the recovered pick and distinguish a late Escape", async () => {
+  const { model, submit, report, waiting } = await fixture();
+  for (const escapeAfterSend of [false, true]) {
+    submit.mockResolvedValueOnce({ escapeAfterSend });
+    model.audition(0);
+    await model.place();
+    expect(report).toHaveBeenLastCalledWith({
+      kind: "added", sound: expect.objectContaining({ id: model.row(0)!.id }), text: expect.stringContaining(model.row(0)!.name),
+    });
+    expect(waiting).toHaveBeenLastCalledWith(null);
+    expect(model.selected).toBeUndefined();
+  }
+  expect(report).toHaveBeenCalledTimes(2);
+  expect(report.mock.calls[0][0].text).not.toBe(report.mock.calls[1][0].text);
+});
+
+test("a retired queue cannot report recovery or clear the remounted choice", async () => {
+  const { model, submit, report, close } = await fixture();
+  let resolve!: (result: RecoveredPlacement) => void;
+  submit.mockReturnValueOnce(new Promise<RecoveredPlacement>(done => { resolve = done; }));
+  model.move(0);
+  const pending = model.place();
+  close();
+  await pending;
+  model.connect();
+  await vi.advanceTimersByTimeAsync(0);
+  model.move(1);
+  const picked = model.selected!;
+  expect(picked).toBeDefined();
+  resolve({ escapeAfterSend: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(report).not.toHaveBeenCalled();
+  expect(model.selected).toBe(picked);
+});
+
+test("a success after the choice was cleared does not clear a newer error", async () => {
+  const { model, submit } = await fixture();
+  let resolve!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
+  model.move(0);
+  const pending = model.place();
+  model.clearSelection();
+  await model.place();
+  expect(model.error).toBeTruthy();
+  resolve();
+  await pending;
+  expect(model.error).toBeTruthy();
+});
+
+test("a second pointer click only repeats the add when a different pick is waiting", async () => {
+  const { model, submit } = await fixture();
+  model.move(0);
+  model.addClick(1);
+  model.addClick(2);
+  model.move(1);
+  model.addClick(3);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(1)!.id]);
+});
+
+test("two separate single clicks on the same waiting pick both add it", async () => {
+  const { model, submit } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  model.addClick(1);
+  await vi.advanceTimersByTimeAsync(1500);
+  model.addClick(1);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(0)!.id]);
+});
+
+test("a replacement accounts for the active sound and all queued choices", async () => {
+  const { model, submit } = await fixture();
+  submit.mockReturnValueOnce(new Promise<void>(() => {}));
+  const pending = [0, 1, 2].map(index => { model.move(index); return model.place(); });
+  expect(model.retirePlacements()).toContain("3");
+  await Promise.all(pending);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("a recovered retry clears the previous refusal without inventing Undo", async () => {
+  const { model, submit, report } = await fixture();
+  const line = soundNotices();
+  report.mockImplementation(line.show);
+  model.move(0);
+  submit.mockRejectedValueOnce("timeout");
+  await model.place();
+  expect(line.snapshot()).toMatchObject({ kind: "refused", sound: { id: model.row(0)!.id } });
+  submit.mockResolvedValueOnce({ escapeAfterSend: false });
+  await model.place();
+  const recovered = report.mock.lastCall![0];
+  expect(recovered.kind).toBe("added");
+  expect(line.snapshot()).toBe(recovered);
+  expect(line.snapshot()?.token).toBeUndefined();
+});

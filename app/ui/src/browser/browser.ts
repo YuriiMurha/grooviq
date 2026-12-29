@@ -1,4 +1,7 @@
+import type { NoticeSound, SoundResult } from "./notices";
 import { Details } from "./details";
+import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
+import { copyDestination, type Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
 export type Category = typeof categories[number];
@@ -36,6 +39,7 @@ export interface Query { root: number; revision: number; text: string; category:
 // The adapter supplies a cached folder snapshot and updates it at a bounded
 // rate. Every file operation takes an ID and revision, never a display path.
 export interface BrowserHost {
+  setOpen?: (open: boolean) => void;
   watch: (update: (folders: readonly Folder[], notice?: string) => void) => () => void;
   choose: () => Promise<void>;
   refresh: (id: number) => Promise<void>;
@@ -49,9 +53,23 @@ export interface BrowserHost {
   preview: (sound: SoundRef, ticket: number) => Promise<void>;
   stop: (ticket: number) => void;
   waiting: (sound: Sound | null) => void;
-  place: (sound: SoundRef) => Promise<void>;
+  current: () => Placement["project"] | null;
+  report: (result: SoundResult) => void;
+  // Release only this hint. The host may have displayed another action since.
+  progress?: (message: string) => () => void;
+  active?: () => boolean;
+  cancelPlacement?: (teardown?: boolean) => boolean;
+  place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
+type PendingPlacement = {
+  request: Placement;
+  source: NoticeSound;
+  started: number;
+  pick?: number;
+  done: () => void;
+};
+const maxWaiting = 8;
 export const pageSize = 128;
 const cloudNotice = "Only in the cloud. Download it first.";
 
@@ -134,7 +152,9 @@ export class BrowserModel {
   private voice?: Sound;
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
-  placing = false;
+  private placements: PendingPlacement[] = [];
+  get placingSound() { return this.placements[0]?.source; }
+  private finishProgress?: () => void;
   notice = "";
   private message = "";
   private failedPage?: number;
@@ -158,7 +178,7 @@ export class BrowserModel {
   }
 
   get canPlace() {
-    return !!this.selected && !this.placing && !this.unavailable && typeof this.selectedDetail !== "string";
+    return !!this.selected && !this.unavailable && typeof this.selectedDetail !== "string";
   }
 
   get enterAdds() {
@@ -175,6 +195,7 @@ export class BrowserModel {
   private version = 0;
   private ticket = 0;
   private pick = 0;
+  private lastAddPick?: number;
   private listeners = new Set<() => void>();
   private pages = new Map<number, Sound[]>();
   private cursors = new Map<number, number>();
@@ -226,12 +247,22 @@ export class BrowserModel {
     });
     return () => {
       this.connected = false;
+      this.retirePlacements();
       unwatch();
       this.stop();
       this.clearSelection();
       this.folder = undefined;
       this.generation++;
     };
+  }
+
+  retirePlacements() {
+    const retired = this.placements;
+    this.placements = [];
+    this.host.cancelPlacement?.(true);
+    this.finishProgress?.();
+    for (const item of retired) item.done();
+    return retired.length > 1 ? retired.length + " sounds" : retired[0]?.source.name;
   }
 
   private refreshSelection(sound: Sound, revision: number) {
@@ -361,8 +392,8 @@ export class BrowserModel {
     this.playActive();
   }
 
-  enter(fromSearch = false) {
-    if (!this.count) return;
+  enter(fromSearch = false, repeat = false) {
+    if (repeat || !this.count) return;
     const index = fromSearch || this.active < 0 ? 0 : this.active;
     const sound = this.row(index);
     if (!fromSearch && this.active >= 0 && sound && this.isSelected(sound)) {
@@ -422,7 +453,7 @@ export class BrowserModel {
     if (message === "gone") return this.clearSelection();
     if (message === "online") this.online = this.selected;
     this.message = message === "online" ? cloudNotice :
-      message ? "Can’t play this sound. Try another file." : "";
+      message ? unreadableNotice : "";
     this.changed();
   }
 
@@ -444,34 +475,104 @@ export class BrowserModel {
     this.changed();
   }
 
-  async place() {
-    const sound = this.selected;
-    if (!sound || !this.canPlace) {
-      if (this.selectedDetail === "online") {
-        this.message = cloudNotice;
-        this.changed();
-      }
-      return;
-    }
-    this.cancelMove();
-    const pick = this.pick;
-    this.placing = true;
-    this.message = "";
+  private refuse(reason: unknown, sound?: NoticeSound) {
+    const { message } = placementProblem(reason, sound?.name || undefined);
+    if (!message) return;
+    this.message = message;
+    this.host.report({ kind: "refused", text: message, sound });
     this.changed();
-    try {
-      await this.host.place(reference(sound));
-      if (this.connected && pick === this.pick && this.selected) {
-        this.clearSelection();
-      }
-    } catch (reason) {
-      if (this.connected && this.pick === pick && this.selected) {
-        if (reason === "gone") return this.clearSelection();
-        if (reason === "online") this.online = sound;
-        this.message = reason === "online" ? cloudNotice : "Couldn’t add this sound. Try again.";
-      }
-    } finally {
-      this.placing = false;
+  }
+
+  // Capture the pick, project and destination at the gesture, before a slow
+  // earlier sound can change the visible list or the current project.
+  async place(request?: Placement) {
+    if (!this.connected) return;
+    const sound = request?.sound ?? this.selected;
+    if (!sound) return this.refuse("gone");
+    const picked = this.isSelected(sound);
+    const name = soundName(sound.name ?? (picked ? this.selected?.name : undefined) ?? "");
+    const source = { root: sound.root, id: sound.id, name };
+    const detail = picked ? this.selectedDetail : this.details.get(sound);
+    if (typeof detail === "string") return this.refuse(detail, source);
+    if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale", source);
+    const current = this.host.current();
+    const origin = request?.project ?? current;
+    if (!current || !origin || current.generation !== origin.generation || current.replacements !== origin.replacements) {
+      return this.refuse("projectChanged", source);
+    }
+    if (this.placements.length > maxWaiting) return this.refuse("queueFull", source);
+    const item: Placement = {
+      sound: reference(sound),
+      project: { generation: origin.generation, replacements: origin.replacements },
+      destination: copyDestination(request?.destination ?? { kind: "append" }),
+    };
+    this.cancelMove();
+    if (this.message) {
+      this.message = "";
       this.changed();
+    }
+    return new Promise<void>(done => {
+      this.placements.push({ request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done });
+      if (this.placements.length === 1) void this.drain(this.placements);
+    });
+  }
+
+  addClick(detail: number) {
+    if (!this.canPlace || (detail > 1 && this.lastAddPick === this.pick)) return;
+    this.lastAddPick = this.pick;
+    void this.place();
+  }
+
+  cancelPlacement() {
+    if (!this.host.cancelPlacement?.()) return false;
+    this.finishProgress?.();
+    return true;
+  }
+
+  private showProgress(item: PendingPlacement) {
+    if (!this.host.progress) return;
+    let hide: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const show = () => {
+      if (this.placements[0] !== item || !sameProject(this.host.current(), item.request.project)) return;
+      hide = this.host.progress?.(item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
+    };
+    this.finishProgress = () => {
+      clearTimeout(timer);
+      this.finishProgress = undefined;
+      hide?.();
+    };
+    const remaining = item.started + 300 - performance.now();
+    if (remaining <= 0) show();
+    else timer = setTimeout(show, remaining);
+  }
+
+  // Only placements wait here. Unrelated project edits remain independent.
+  private async drain(queue: PendingPlacement[]) {
+    while (queue.length && queue === this.placements) {
+      const { request, source, pick, done } = queue[0];
+      const { sound, project, destination } = request;
+      try {
+        // A description can finish while this request waits behind another.
+        const detail = this.isSelected(sound) ? this.selectedDetail : this.details.get(sound);
+        if (typeof detail === "string") throw detail;
+        this.showProgress(queue[0]);
+        const result = await this.host.place(sound, { project, destination });
+        if (queue !== this.placements) return;
+        if (result) this.host.report({ kind: "added", sound: source,
+          text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+        if (pick === this.pick && this.selected) this.clearSelection();
+      } catch (reason) {
+        if (queue !== this.placements) return;
+        const { code } = placementProblem(reason);
+        if (code === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
+        if (code === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
+        this.refuse(reason, source);
+      } finally {
+        if (queue === this.placements) this.finishProgress?.();
+        queue.shift();
+        done();
+      }
     }
   }
 
@@ -482,7 +583,7 @@ export class BrowserModel {
       else if (current) await this.host[action](current.id);
     } catch {
       if (this.connected && this.folder?.id === current?.id) {
-        this.message = "Couldn’t update sound folders. Try again.";
+        this.message = folderNotice;
         this.changed();
       }
     }

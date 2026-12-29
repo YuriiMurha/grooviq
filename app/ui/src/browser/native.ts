@@ -1,3 +1,4 @@
+import { folderNotice, removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
 import { invokeCommand } from "../api/ipc";
 import type { LibraryError, LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
 
@@ -16,7 +17,7 @@ const notices: Record<LibraryError, string> = {
   damagedSettings: "The saved folder list is damaged. Choose folders again.",
   otherInstance: "Change sound folders in the other Grooviq window or restart this one.",
   cacheCleanup: "Some old sound lists couldn’t be cleared.",
-  unknownFolder: "That folder was removed.",
+  unknownFolder: removedNotice,
   invalidFolder: "Choose an accessible sound folder.",
   tooManyFolders: "Remove a folder before adding more.",
   invalidQuery: "Shorten the search and try again.",
@@ -25,13 +26,13 @@ const notices: Record<LibraryError, string> = {
   missing: "Reconnect the drive and refresh the folder.",
   gone: "That sound is no longer there.",
   online: "Only in the cloud. Download it first.",
-  unreadable: "Can’t read this sound. Try another file.",
+  unreadable: unreadableNotice,
   busy: "Preview is busy. Try again.",
   memoryFull: "Not enough memory. Let exports finish or remove unused sounds, then try again.",
   timeout: "That took too long. Try again.",
   noDevice: "Choose an audio output to hear sounds.",
   superseded: "",
-  workerFailed: "Couldn’t load the sound library. Try again.",
+  workerFailed: workerNotice,
 };
 
 function folderView(folder: LibraryFolder, revision: number): Folder {
@@ -78,9 +79,9 @@ export function nativeLibrary(invoke = invokeCommand) {
     return id;
   }
 
-  function report(id: number, error: LibraryError) {
+  function report(id: number, error: LibraryError, message = notices[error]) {
     if (id !== actionId || !update || !open) return;
-    actionNotice = notices[error];
+    actionNotice = message;
     publish();
   }
 
@@ -126,7 +127,7 @@ export function nativeLibrary(invoke = invokeCommand) {
       if (request !== serial || !open) return;
       const delay = [500, 1000, 2000][failures++] ?? 5000;
       snapshot ??= [];
-      listNotice = notices.workerFailed;
+      listNotice = folderNotice;
       publish();
       if (request === serial) timer = setTimeout(sync, delay);
     }
@@ -156,7 +157,7 @@ export function nativeLibrary(invoke = invokeCommand) {
     try { await action(); }
     catch (error) {
       const reason = typeof error === "string" && Object.hasOwn(notices, error) ? error as LibraryError : "workerFailed";
-      if (reason !== "superseded") report(id, reason);
+      if (reason !== "superseded") report(id, reason, reason === "workerFailed" ? folderNotice : notices[reason]);
     }
     await sync();
   }
@@ -164,7 +165,7 @@ export function nativeLibrary(invoke = invokeCommand) {
   async function stopNative(ticket: string) {
     const id = actionId;
     try { await invoke("library_stop", { ticket }); }
-    catch { report(id, "workerFailed"); }
+    catch { report(id, "workerFailed", "Couldn’t stop the preview."); }
   }
 
   function stop(ticket: number) {
@@ -201,6 +202,16 @@ export function nativeLibrary(invoke = invokeCommand) {
       const page = await checked(() => invoke("library_search", { root, revision: wire(root, revision), text, category, start }));
       if (wire(root, revision) !== page.revision) throw "stale";
       return { next: page.next, hits: page.hits.map(hit => ({ ...hit, root, revision })) };
+    },
+    // Resolve the original revision immediately before handing the edit to
+    // the project queue. A rejected stale ID refreshes the same panel.
+    async submit<T>(sound: Ref, send: (source: ReturnType<typeof ref>) => Promise<T>) {
+      beginAction();
+      return checked(() => {
+        const source = ref(sound);
+        if (snapshot?.find(f => f.id === source.root)?.status === "missing") throw "missing";
+        return send(source);
+      });
     },
     async contains(sound: Ref) {
       return checked(() => invoke("library_contains", ref(sound)));

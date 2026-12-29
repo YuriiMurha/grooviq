@@ -14,19 +14,6 @@ export type WorkspacePanels = Readonly<{
 
 export const INITIAL_WORKSPACE: WorkspacePanels = { lower: "playlist", open: null, height: null, full: false };
 
-type EscapeLayers = Readonly<{
-  dragging: boolean;
-  menu: boolean;
-}>;
-
-/** Rule 3. Resolve one target before dismissing anything, including when a drag
- * ends synchronously and the same key would otherwise reach an underlying panel. */
-export function escapeAction(state: WorkspacePanels, layers: EscapeLayers) {
-  if (layers.dragging) return "drag";
-  if (layers.menu) return "menu";
-  return state.open ? "row" : null;
-}
-
 export type PanelAction =
   | { type: "playlist"; collapsed?: boolean }
   | { type: "mixer"; target?: MixerTarget }

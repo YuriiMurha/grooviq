@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
+import { createDropLayout, registerPlaylistDrop } from "../../browser/soundDropTargets";
 import type { ArrangementStamp } from "../../api/arrangement";
 import { isProjectReplacing, projectGeneration } from "../../project/replacement";
 import { modalIsOpen } from "../../project/shortcuts";
@@ -25,6 +26,44 @@ export function useAudioDrop(options: Options) {
   const latest = useRef(options);
   const drag = useRef<{ stamp: ArrangementStamp; replacements: number } | null>(null);
   useLayoutEffect(() => { latest.current = options; }, [options]);
+
+  const [dropLayout] = useState(createDropLayout);
+  useLayoutEffect(() => {
+    function current() {
+      const { canvas, snapshot, view, quantum, busy } = latest.current;
+      const element = canvas.current;
+      if (!element || !snapshot || busy || isProjectReplacing() || modalIsOpen()) return null;
+      const rect = element.getBoundingClientRect();
+      const layout = dropLayout(element, rect.left, rect.top, rect.width, rect.height, view.width, view.height,
+        view.tickWidth, view.rowHeight, view.scrollTick, view.scrollTrack, quantum);
+      return { element, rect, layout, snapshot, view, quantum };
+    }
+    return registerPlaylistDrop({
+      hit(client) {
+        const surface = current();
+        if (!surface || !Number.isFinite(client.x) || !Number.isFinite(client.y) ||
+            document.elementFromPoint(client.x, client.y) !== surface.element) return null;
+        const { rect, layout, snapshot, view, quantum } = surface;
+        const target = hitAudioDrop(client, rect, view, snapshot.tracks, quantum);
+        if (!target) return null;
+        const { generation, revision } = snapshot;
+        return { layout, destination: { kind: "clip", stamp: { generation, revision }, ...target } };
+      },
+      preview(hit, name) {
+        const { showPreview } = latest.current;
+        const surface = hit && current();
+        if (!hit || !surface || surface.layout !== hit.layout ||
+            surface.snapshot.generation !== hit.destination.stamp.generation) return showPreview(null);
+        const { snapshot, quantum } = surface;
+        const { track, startTick } = hit.destination;
+        const trackIndex = snapshot.tracks.findIndex(t => t.id === track);
+        if (trackIndex < 0) return showPreview(null);
+        showPreview({ id: null, name, kind: "audio", trackIndex, startTick,
+          lengthTicks: Math.min(quantum, MAX_SONG_TICKS - startTick),
+          ink: snapshot.tracks[trackIndex].color, muted: false });
+      },
+    });
+  }, [dropLayout]);
 
   // Undefined gives the rack the drop. Null reserves a canvas drop while its snapshot loads.
   function destination(event: Exclude<DragDropEvent, { type: "leave" }>, modal: boolean) {
