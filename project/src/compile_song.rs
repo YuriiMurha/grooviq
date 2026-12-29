@@ -14,6 +14,26 @@ pub fn compile_song(
 ) -> Result<SongData, String> {
     crate::mixer::require_runtime_support(project).map_err(|e| e.to_string())?;
     project.validate_arrangement()?;
+    compile_valid(project, decoded, unchanged_audio, max_notes)
+}
+
+pub(crate) fn compile_after_edit(
+    checked: crate::arrangement_edit::CheckedArrangement<'_>,
+    decoded: &HashMap<u32, Arc<SampleBuf>>,
+    unchanged_audio: Option<&engine::AudioSchedule>,
+    max_notes: usize,
+) -> Result<SongData, String> {
+    let project = checked.project();
+    crate::mixer::require_runtime_support(project).map_err(|e| e.to_string())?;
+    compile_valid(project, decoded, unchanged_audio, max_notes)
+}
+
+fn compile_valid(
+    project: &Project,
+    decoded: &HashMap<u32, Arc<SampleBuf>>,
+    unchanged_audio: Option<&engine::AudioSchedule>,
+    max_notes: usize,
+) -> Result<SongData, String> {
     if !project.bpm.is_finite() || !(20.0..=400.0).contains(&project.bpm) {
         return Err("Song tempo must be between 20 and 400 BPM".into());
     }
