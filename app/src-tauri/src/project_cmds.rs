@@ -309,14 +309,21 @@ pub async fn channel_set_sample(
     generation: u64,
 ) -> Result<ProjectView, String> {
     let path = PathBuf::from(path);
+    let (stamp, budget) = {
+        let session = session(&audio);
+        if session.generation() != generation {
+            return Err(SessionError::ProjectReplaced.to_string());
+        }
+        let stamp = session.sampler_stamp(channel).map_err(|e| e.to_string())?;
+        (stamp, session.media_budget())
+    };
     let (file, buf) = blocking({
         let path = path.clone();
-        let budget = session(&audio).media_budget();
         move || read_and_decode(&path, &budget)
     })
     .await?;
     session(&audio)
-        .set_channel_sample_in(generation, channel, &path, file, buf, Instant::now())
+        .set_channel_sample_checked(&stamp, &path, file, buf, Instant::now())
         .map_err(|e| e.to_string())
 }
 
