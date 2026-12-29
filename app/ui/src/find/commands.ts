@@ -11,11 +11,18 @@ export const projectItems = [
 ] as const satisfies readonly (MenuEntry<MenuAction | "settings"> & { aliases: readonly string[] })[];
 
 export const transportItems = [
-  { action: "pattern", icon: "music-2", label: "Pattern", aliases: ["playback mode"] },
+  { action: "pattern", icon: "music-2", label: "Pattern", aliases: ["playback mode", "loop"] },
   { action: "song", icon: "list-music", label: "Song", aliases: ["playback mode"] },
   { action: "metronome", icon: "metronome", label: "Metronome", aliases: ["click"] },
   { action: "keyboard", icon: "keyboard", label: "Typing keyboard", aliases: ["computer piano"] },
 ] as const;
+
+export function transportResult(label: string, checked: MenuEntry<string>["checked"], reason?: string) {
+  if (checked?.kind === "radio") {
+    return { label: `Play mode: ${label}`, disabled: reason ?? (checked.value ? "This is the play mode now." : undefined) };
+  }
+  return { label: `Turn ${checked?.value ? "off" : "on"} the ${label.toLowerCase()}` };
+}
 
 export const modKeys = {
   new: "N", open: "O", save: "S", saveAs: "Shift+S", export: "R", undo: "Z", redo: "Shift+Z", find: "K",

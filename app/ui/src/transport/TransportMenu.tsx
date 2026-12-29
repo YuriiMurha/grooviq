@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ListPicker } from "../layout/ListPicker";
 import { Icon } from "../kit/icons";
 import { useFindBindings } from "../find/bindings";
-import { transportItems } from "../find/commands";
+import { transportItems, transportResult } from "../find/commands";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { modeDisabled } from "../patterns/playbackMode";
 import type { PatternPicker } from "../patterns/usePatterns";
@@ -62,8 +62,8 @@ export function TransportMenu({ picker, metronome, keyboard, onMetronome, onKeyb
     } else if (action === "metronome") onMetronome();
     else onKeyboard();
   };
-  useFindBindings(Object.fromEntries(items.map(({ action, label, disabled, checked }) => [action, {
-    run: () => choose(action), disabled: disabled ? reason : undefined,
+  useFindBindings(Object.fromEntries(items.map(({ action, label, checked }) => [action, {
+    run: () => choose(action), ...transportResult(label, checked, reason),
     place: small ? "Top bar, Transport options" : "Top bar",
     anchor: () => document.querySelector<HTMLElement>(small ? ".transport-more" : checked?.kind === "radio"
       ? ".pattern-mode-controls button" : `.transport-buttons [aria-label="${label}"]`),
