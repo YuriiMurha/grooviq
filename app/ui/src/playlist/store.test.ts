@@ -1568,3 +1568,141 @@ describe("authoritative pattern clip publications", () => {
     expect(r.effects.filter(e => e.startsWith("read-"))).toEqual([]);
   });
 });
+
+describe("audio inspector follow-up", () => {
+  const initial = { type: "audio" as const, asset: 21, sourceStart: 10, sourceEnd: 1010, reverse: false, gain: 1, fadeIn: 0, fadeOut: 0 };
+  const at = { generation: 2, revision: 9 };
+  const row = { ...page(0, 1, [12]).clips[0], content: initial };
+  const gain = { field: "gain", value: 1.5 } as const;
+  const fade = { field: "fadeIn", value: 120 } as const;
+  const reply = (revision: number, message?: string): ArrangementReply => ({
+    ...at, revision, request: null, status: message ? "refused" : "applied", changed: !message,
+    reload: !!message, message: message ?? null, createdIds: [], warnings: [],
+  });
+
+  async function held() {
+    const r = rig();
+    const update = (revision: number, clips: ArrangementPage["clips"]) => r.replaceSnapshot({
+      ...page(), revision, total: clips.length, clips,
+    });
+    update(9, [row]);
+    await r.controller.reload();
+    const first = deferred<ArrangementReply>(), second = deferred<ArrangementReply>();
+    const started = deferred<void>(), following = deferred<void>();
+    const sent: { stamp: ArrangementStamp; batch: readonly ArrangementOperation[] }[] = [];
+    r.invoke((batch, stamp) => {
+      sent.push({ batch, stamp });
+      if (sent.length === 1) { started.resolve(); return first.promise; }
+      following.resolve();
+      return second.promise;
+    });
+    const result = r.controller.adjustAudio(at, 12, gain);
+    await started.promise;
+    return { ...r, update, first, second, following, sent, result };
+  }
+
+  it("merges the latest slider fields on the accepted clip while Save waits for both edits", async () => {
+    const r = await held();
+    expect(r.controller.canFollowAudio(at, 12)).toBe(true);
+    expect(r.controller.canFollowAudio(at, 13)).toBe(false);
+    expect(r.controller.canFollowAudio({ ...at, generation: 3 }, 12)).toBe(false);
+    expect((await r.controller.mutate(at, operations)).status).toBe("blocked");
+    expect((await r.controller.adjustAudio(at, 13, fade)).status).toBe("stale");
+    const next = r.controller.adjustAudio(at, 12, fade);
+    expect(r.controller.adjustAudio(at, 12, { ...fade, value: 180 })).toBe(next);
+    expect(r.controller.adjustAudio(at, 12, { field: "fadeOut", value: 95 })).toBe(next);
+    const finish = beginProjectTransition();
+    cleanups.push(finish);
+    let saved = false;
+    const saving = settleProjectEdits().then(ok => { saved = true; return ok; });
+    const accepted = { ...row, startTick: 240, content: { ...initial, gain: 1.5, reverse: true } };
+    r.update(10, [accepted]);
+    r.first.resolve(reply(10));
+    await r.following.promise;
+    expect(saved).toBe(false);
+    expect(r.controller.state.busy).toBe(true);
+    expect(r.controller.canFollowAudio(at, 12)).toBe(false);
+    const content = { ...accepted.content, fadeIn: 180, fadeOut: 95 };
+    expect(r.sent[1]).toEqual({ stamp: { generation: 2, revision: 10 },
+      batch: [{ kind: "resize", clip: 12, startTick: 240, content }] });
+    r.update(11, [{ ...accepted, content }]);
+    r.second.resolve(reply(11));
+    expect((await r.result).status).toBe("applied");
+    const follow = await next;
+    expect(follow.status).toBe("applied");
+    if (follow.status === "applied") expect(follow.afterRefusal).toBeUndefined();
+    expect(await saving).toBe(true);
+    expect(r.sent).toHaveLength(2);
+    expect(r.controller.unsettled()).toBe(false);
+    expect(r.controller.state.snapshot?.clips[0].content).toEqual(content);
+  });
+
+  it("closes the follow-up slot when a single slider edit settles", async () => {
+    const r = await held();
+    r.update(10, [{ ...row, content: { ...initial, gain: 1.5 } }]);
+    r.first.resolve(reply(10));
+    expect((await r.result).status).toBe("applied");
+    expect(r.controller.canFollowAudio(at, 12)).toBe(false);
+  });
+
+  it("reports a refused follow-up exactly once after a successful first edit", async () => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, fade);
+    r.update(10, [{ ...row, content: { ...initial, gain: 1.5 } }]);
+    r.first.resolve(reply(10));
+    r.second.resolve({ ...reply(10, "Fade refused"), reload: false });
+    expect((await r.result).status).toBe("applied");
+    expect((await next).status).toBe("refused");
+    expect(await r.controller.settle()).toBe(false);
+    expect(await r.controller.settle()).toBe(true);
+  });
+
+  it("drops the follow-up if the queue returns a stale first result even with the same project open", async () => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, fade);
+    // The edit loses its origin check at acknowledgement, before the queue returns to the caller.
+    const current = r.adapter.current;
+    r.adapter.current = () => { r.adapter.current = current; return false; };
+    r.first.resolve(reply(10));
+    r.second.resolve(reply(11));
+    expect((await r.result).status).toBe("stale");
+    expect((await next).status).toBe("stale");
+    expect(r.sent).toHaveLength(1);
+  });
+
+  it("keeps a refusal visible and applies the next field to the refreshed clip", async () => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, fade);
+    const accepted = { ...row, content: { ...initial, sourceEnd: 70, gain: 0.75 } };
+    r.update(10, [accepted]);
+    const before = r.views.length;
+    r.first.resolve(reply(10, "First refused"));
+    await r.following.promise;
+    expect(r.controller.state.busy).toBe(true);
+    expect(r.views.slice(before).every(state => state.busy)).toBe(true);
+    const content = { ...accepted.content, fadeIn: 60 };
+    expect(r.sent[1]).toEqual({ stamp: { generation: 2, revision: 10 },
+      batch: [{ kind: "resize", clip: 12, startTick: row.startTick, content }] });
+    r.update(11, [{ ...accepted, content }]);
+    r.second.resolve(reply(11));
+    expect((await r.result).status).toBe("refused");
+    expect(await next).toMatchObject({ status: "applied", afterRefusal: true });
+    expect(r.controller.state).toMatchObject({ busy: false, message: "First refused", requiresRefresh: false });
+    expect(await settleProjectEdits()).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it.each(["removed", "replaced", "unpublished", "duplicate"])("does not send a %s follow-up", async reason => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, reason === "duplicate" ? gain : fade);
+    if (reason === "replaced") r.replaceProject({ ...page(0, 1, [12]), generation: 3, revision: 0 });
+    else if (reason === "unpublished") r.read(async () => { throw new Error("Read failed"); });
+    else r.update(10, reason === "removed" ? [] : [{ ...row, content: { ...initial, gain: 1.5 } }]);
+    r.first.resolve(reply(10));
+    await r.result;
+    expect((await next).status).toBe(reason === "duplicate" ? "blocked" : "stale");
+    expect(r.sent).toHaveLength(1);
+    expect(r.controller.canFollowAudio(at, 12)).toBe(false);
+    if (reason === "unpublished") expect(r.controller.state.requiresRefresh).toBe(true);
+  });
+});

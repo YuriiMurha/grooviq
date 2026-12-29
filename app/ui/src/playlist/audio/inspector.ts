@@ -20,6 +20,12 @@ export function sliderDraftAt(draft: SliderDraft | null, field: SliderField, sta
   return draft?.field === field && sameInspectorStamp(draft.stamp, stamp) ? draft : null;
 }
 
+/** Only this inspector's acknowledged edit may carry a later gesture across a revision. */
+export function advanceSliderStamp(current: ArrangementStamp, sent: ArrangementStamp, accepted: ArrangementStamp) {
+  return sameInspectorStamp(current, sent) && accepted.generation === sent.generation && accepted.revision > sent.revision
+    ? { generation: accepted.generation, revision: accepted.revision } : current;
+}
+
 export function audioInspectorEdit(clip: InspectorClip, edit: InspectorEdit): InspectorResize | null {
   const { content } = clip;
   let next: AudioContent;

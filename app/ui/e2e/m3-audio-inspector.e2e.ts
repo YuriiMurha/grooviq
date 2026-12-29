@@ -258,19 +258,17 @@ test("commits each audio setting once, with one undo, and keeps the settings on 
 
   await edit("gain", 2, async () => {
     await gain.press("End");
-    expect(await calls()).toEqual(expected);
     await expect(gain).toHaveValue("2");
     await gain.press("Enter");
   });
   await edit("fadeIn", 44100, async () => {
-    await fadeIn.press("End");
-    expect(await calls()).toEqual(expected);
     const count = (await mock.calls("arrangement_edit")).length;
     await mock.eval('m => m.holdCommand("arrangement_edit")');
     try {
-      await fadeIn.press("Enter");
+      await fadeIn.press("End");
       await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(count + 1);
       await expect(canvas).toHaveAttribute("aria-disabled", "true");
+      await expect(fadeIn).toHaveValue("44100");
       await expect(fadeIn).toBeFocused();
     } finally {
       await mock.eval('m => m.releaseCommand("arrangement_edit")');
@@ -280,7 +278,6 @@ test("commits each audio setting once, with one undo, and keeps the settings on 
   });
   await edit("fadeOut", 0, async () => {
     await fadeOut.press("Home");
-    expect(await calls()).toEqual(expected);
     await fadeOut.press("Tab");
   });
   await edit("reverse", true, () => reverse.click());
@@ -306,9 +303,9 @@ test("commits each audio setting once, with one undo, and keeps the settings on 
   await expect.poll(async () => (await mock.view()).path).toBe(path);
   await expect.poll(calls).toEqual(expected);
 
-  await fadeOut.press("End");
-  await expect(fadeOut).toHaveValue("44100");
+  await dragTowardsEnd(app, fadeOut);
   await app.keyboard.press("ControlOrMeta+o");
+  await app.mouse.up();
   expected.push({ cmd: "project_open", args: { path } });
   await expect.poll(async () => (await mock.view()).generation).toBe(saved.generation + 1);
   await expect.poll(async () => (await arrangement(app)).clips).toEqual(saved.clips);
@@ -385,7 +382,8 @@ test("releasing fractional Gain leaves the next fade drag free to edit", async (
 test("dragging the same slider takes over an unsent arrow edit in one Undo step", async ({ app, mock }) => {
   const { inspector, canvas } = await openInspector(app);
   const gain = slider(inspector, "Gain");
-  await gain.press("ArrowRight");
+  await gain.focus();
+  await app.keyboard.down("ArrowRight");
   await expect(gain).toHaveValue("0.76");
   const { right, y } = await dragTowardsEnd(app, gain);
   try {
@@ -393,6 +391,7 @@ test("dragging the same slider takes over an unsent arrow edit in one Undo step"
     await expect(gain).toHaveValue("2");
     expect(await mock.calls("arrangement_edit")).toEqual([]);
   } finally {
+    await app.keyboard.up("ArrowRight");
     await app.mouse.up();
   }
   await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: 2 });
@@ -548,12 +547,218 @@ for (const interruption of ["Escape", "pointer cancel", "window blur", "dialog",
   });
 }
 
+test("a held arrow continues to adjust after the shared pause", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.focus();
+  await app.keyboard.down("ArrowRight");
+  try {
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("ArrowRight");
+    expect(await gain.inputValue()).toBe("0.78");
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.78) });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+    await expect(gain).toHaveValue("0.79");
+  } finally {
+    await app.keyboard.up("ArrowRight");
+  }
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await canvas.press("ControlOrMeta+z");
+  await expect(gain).toHaveValue("0.78");
+  await canvas.press("ControlOrMeta+z");
+  await expect(gain).toHaveValue("0.75");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+});
+
+test("a held arrow keeps its repeats when a save replies in the middle of the next press", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.focus();
+  await mock.eval('m => m.holdReply("arrangement_edit")');
+  try {
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("ArrowRight");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.77) });
+    await app.keyboard.down("ArrowRight");
+    await expect(gain).toHaveValue("0.78");
+    await mock.eval('m => m.releaseReply("arrangement_edit")');
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.79) });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+  } finally {
+    await app.keyboard.up("ArrowRight");
+    await mock.eval('m => m.releaseReply("arrangement_edit")');
+  }
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.8) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(3);
+  for (const value of ["0.79", "0.77", "0.75"]) {
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await canvas.press("ControlOrMeta+z");
+    await expect(gain).toHaveValue(value);
+  }
+});
+
+for (const refused of [false, true]) {
+  test(`a queued fade follows a ${refused ? "refused" : "saved"} gain on the same clip`, async ({ app, mock }) => {
+    const { inspector, canvas, playlist } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const fade = slider(inspector, "Fade in");
+    await mock.eval('m => m.holdCommand("arrangement_edit")');
+    let frames: number;
+    try {
+      if (refused) await mock.eval('m => m.refuseWorkspaceNext("Gain refused")');
+      await gain.press("ArrowRight");
+      await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+      await expect(gain).toHaveValue("0.76");
+      await expect(fade).toBeEnabled();
+      await dragTowardsEnd(app, fade);
+      frames = Number(await fade.inputValue());
+      await app.mouse.up();
+      expect(frames).toBeGreaterThan(audio.fadeIn);
+      await expect(fade).toHaveValue(String(frames));
+      await expect(gain).toHaveValue("0.76");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+    } finally {
+      await mock.eval('m => m.releaseCommand("arrangement_edit")');
+    }
+    const expected = refused ? audio.gain : Math.fround(0.76);
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: expected, fadeIn: frames });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+    if (refused) {
+      await expect(playlist.getByRole("alert")).toContainText("Gain refused");
+      await expect(gain).toHaveValue("0.75");
+    } else {
+      await canvas.press("ControlOrMeta+z");
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: expected, fadeIn: audio.fadeIn });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+      await canvas.press("ControlOrMeta+z");
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toEqual(audio);
+    }
+  });
+}
+
+test("a fade drag stays live across the previous gain acknowledgement", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  const fade = slider(inspector, "Fade out");
+  await mock.eval('m => m.holdReply("arrangement_edit")');
+  await gain.press("ArrowRight");
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.76) });
+  const { right, y } = await dragTowardsEnd(app, fade);
+  try {
+    const before = Number(await fade.inputValue());
+    expect(before).toBeGreaterThan(audio.fadeOut);
+    await mock.eval('m => m.releaseReply("arrangement_edit")');
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await expect(fade).toHaveValue(String(before));
+    await app.mouse.move(right, y, { steps: 3 });
+    await expect(fade).toHaveValue("44100");
+  } finally {
+    await app.mouse.up();
+  }
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.76), fadeOut: 44100 });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+});
+
+test("a double click on fractional gain sends one edit", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.scrollIntoViewIfNeeded();
+  const box = (await gain.boundingBox())!;
+  await app.mouse.dblclick(box.x + box.width - 22, box.y + box.height / 2);
+  await gain.press("Tab");
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).not.toMatchObject({ gain: audio.gain });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test.describe("a queued adjustment belongs to its original clip", () => {
+  const other = { ...inspectorArrangement.clips[0], id: 6, name: "Other", startTick: 5760 };
+  test.use({ seed: { ...inspectorSeed, project: { ...inspectorSeed.project, nextId: 7,
+    arrangement: { ...inspectorArrangement, clips: [...inspectorArrangement.clips, other] },
+  } } });
+
+  test("changing selection after the wait cannot redirect either edit", async ({ app, mock }) => {
+    const { inspector, playlist, canvas, pickClip } = await openInspector(app);
+    await mock.eval('m => m.holdCommand("arrangement_edit")');
+    try {
+      await slider(inspector, "Gain").press("End");
+      await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+      await slider(inspector, "Fade in").press("Home");
+      await expect(playlist.getByRole("button", { name: /^Selected playlist clip:/ })).toBeDisabled();
+    } finally {
+      await mock.eval('m => m.releaseCommand("arrangement_edit")');
+    }
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await pickClip("Other · Track 1 · 5760 ticks");
+    await expect(slider(inspector, "Gain")).toHaveValue("0.75");
+    await expect(slider(inspector, "Fade in")).toHaveValue("441");
+    expect((await arrangement(app)).clips).toMatchObject([
+      { id: 5, content: { gain: 2, fadeIn: 0 } }, { id: 6, content: audio },
+    ]);
+  });
+});
+
+for (const flow of ["save", "new", "open", "close"] as const) {
+  test(`${flow} waits for the latest clip adjustments before saving`, async ({ app, mock }) => {
+    const { inspector } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const fade = slider(inspector, "Fade in");
+    const out = slider(inspector, "Fade out");
+    const before = (await mock.view()).generation;
+    const path = "/qa/projects/Adjusted clip.grooviq";
+    await mock.eval(`m => m.queueDialog(${JSON.stringify(path)}, ${JSON.stringify(path)})`);
+    // Close only prompts once the session is dirty. Keep the first reply pending
+    // while the other adjustments and the Save from the prompt are requested.
+    await mock.eval(flow === "close" ? 'm => m.holdReply("arrangement_edit")' : 'm => m.holdCommand("arrangement_edit")');
+    try {
+      await gain.press("ArrowRight");
+      await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+      await fade.press("End");
+      await fade.press("ArrowLeft");
+      await out.press("Home");
+      await expect(fade).toHaveValue("44099");
+      await expect(out).toHaveValue("0");
+      if (flow === "save") await app.keyboard.press("ControlOrMeta+s");
+      else {
+        if (flow === "close") {
+          await expect.poll(async () => (await mock.view()).dirty).toBe(true);
+          expect(await mock.eval("m => m.requestClose()")).toBe(true);
+        } else await app.keyboard.press(flow === "new" ? "ControlOrMeta+n" : "ControlOrMeta+o");
+        await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
+      }
+      await expect.poll(async () => (await mock.calls("plugin:dialog|save")).length).toBe(1);
+      expect(await mock.calls("project_save_as")).toHaveLength(0);
+      expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+    } finally {
+      await mock.eval(flow === "close" ? 'm => m.releaseReply("arrangement_edit")' : 'm => m.releaseCommand("arrangement_edit")');
+    }
+    await expect.poll(async () => (await mock.calls("project_save_as")).length).toBe(1);
+    const commands = (await mock.calls()).filter(({ cmd }) => ["arrangement_edit", "project_save_as"].includes(cmd));
+    expect(commands.map(({ cmd }) => cmd)).toEqual(["arrangement_edit", "arrangement_edit", "project_save_as"]);
+    await expect.poll(() => mock.eval(`m => m.file(${JSON.stringify(path)})?.project.arrangement.clips[0].content`))
+      .toMatchObject({ gain: Math.fround(0.76), fadeIn: 44099, fadeOut: 0 });
+    if (flow === "close") await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    if (flow === "new" || flow === "open") {
+      await expect.poll(async () => (await mock.view()).generation).toBe(before + 1);
+      if (flow === "new") expect((await arrangement(app)).clips).toHaveLength(0);
+    }
+  });
+}
+
 test("Escape discards a keyboard draft before Tab can commit it", async ({ app, mock }) => {
   const { inspector } = await openInspector(app);
   const fadeIn = slider(inspector, "Fade in");
-  await fadeIn.press("End");
+  await fadeIn.focus();
+  await app.keyboard.down("End");
   await expect(fadeIn).toHaveValue("44100");
   await fadeIn.press("Escape");
+  await app.keyboard.up("End");
   await fadeIn.press("Tab");
   await expect(fadeIn).toHaveValue("441");
   expect(await mock.calls("arrangement_edit")).toEqual([]);
@@ -566,8 +771,6 @@ test("the first slider step after global undo starts from the restored value", a
   await fadeIn.press("Enter");
   await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ fadeIn: 44100 });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
-  await fadeIn.press("Home");
-  await expect(fadeIn).toHaveValue("0");
   await app.keyboard.press("ControlOrMeta+z");
   await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(1);
   await expect(fadeIn).toHaveValue("441");
@@ -586,9 +789,9 @@ test("a pending project replacement discards the old draft and blocks new slider
   const count = (await mock.calls("pattern_edit")).length;
   await mock.eval('m => m.holdCommand("pattern_edit")');
   try {
-    await fadeIn.press("End");
-    await expect(fadeIn).toHaveValue("44100");
+    await dragTowardsEnd(app, fadeIn);
     await app.keyboard.press("ControlOrMeta+n");
+    await app.mouse.up();
     // Hold replacement in preflight, before it retires the old playlist.
     await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(count + 1);
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
@@ -607,9 +810,9 @@ test("a pending project replacement discards the old draft and blocks new slider
 test("opening a modal discards the slider draft on focus transfer", async ({ app, mock }) => {
   const { inspector } = await openInspector(app);
   const fadeIn = slider(inspector, "Fade in");
-  await fadeIn.press("End");
-  await expect(fadeIn).toHaveValue("44100");
+  await dragTowardsEnd(app, fadeIn);
   await app.keyboard.press("ControlOrMeta+r");
+  await app.mouse.up();
   const dialog = app.getByRole("dialog", { name: "Export WAV" });
   await expect(dialog).toBeVisible();
   await expect(fadeIn).not.toBeFocused();
