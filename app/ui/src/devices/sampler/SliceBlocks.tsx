@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { requestSampler } from "../../api/sampler";
+import { Slider } from "../../kit/Slider";
+import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
@@ -12,6 +13,7 @@ import { noteName } from "./samplerLayout";
 import "./blocks.css";
 
 interface Props {
+  command: ReturnType<typeof useSamplerCommands>;
   channel: number;
   name: string;
   sound: BlockSound;
@@ -28,18 +30,18 @@ function describe(slice: SliceBlock) {
     slice.reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].join(", ");
 }
 
-function useDetail(channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
+function useDetail(command: Props["command"], channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
   const { stamp, frames } = sound;
   const { start, end, bins } = peakRange(sound, view, width) ?? { start: 0, end: frames, bins: 0 };
   const [detail, setDetail] = useState<(Peaks & { stamp: string; bins: number }) | null>(null);
   useEffect(() => {
     if (!bins) return;
     return loadDetail(async () => {
-      const { result } = await requestSampler({ kind: "peaks", target: { channel, stamp }, start, end, bins });
-      if (result.kind !== "peaks") throw Error("No detail");
+      const result = (await command({ kind: "peaks", target: { channel, stamp }, start, end, bins }))?.result;
+      if (result?.kind !== "peaks") throw Error("No detail");
       return new Float32Array(result.pairs.flat());
     }, data => setDetail(data && { start, end, bins, stamp, data }));
-  }, [channel, stamp, start, end, bins]);
+  }, [channel, stamp, start, end, bins, command]);
   return detail && detail.stamp === stamp && detail.start === start && detail.end === end && detail.bins === bins
     ? detail : { start: 0, end: frames, data: overview };
 }
@@ -81,7 +83,7 @@ function KeyStrip({ slices, selected, pick, navigate }: {
   </div>;
 }
 
-export function SliceBlocks({ channel, name, sound, controls, beats, unit, peaks }: Props) {
+export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks }: Props) {
   const { frames, rate, slices } = sound;
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -96,7 +98,7 @@ export function SliceBlocks({ channel, name, sound, controls, beats, unit, peaks
   const { size, center } = pitchLayout(h);
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
   const blocks = visibleBlocks(sound, view, w).map(b => ({ ...b, top: center(b.slice.cents) - size / 2, height: size }));
-  const detail = useDetail(channel, sound, view, w * scale, peaks);
+  const detail = useDetail(command, channel, sound, view, w * scale, peaks);
   const position = (source: number) => (timeFrame(sound, source * frames) - view.start) / span;
   const source = (x: number) => sourceFrame(sound, view.start + x * span) / frames;
   const start = position(controls.region.start) * w, end = position(controls.region.end) * w;
@@ -178,7 +180,7 @@ export function SliceBlocks({ channel, name, sound, controls, beats, unit, peaks
             {right - left >= 70 && slice.cents !== 0 && size > 36 && <span>{pitch(slice.cents)}</span>}
           </button>)}
       </div>
-      <input type="range" className="block-scroll" min={0} max={frames - span} value={view.start}
+      <Slider className="block-scroll" min={0} max={frames - span} value={view.start}
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
         onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
     </div>
