@@ -1,5 +1,5 @@
 import { beginProjectTransition, finishAdjustments, hasProjectDraft } from "./pending";
-import { closeRequests } from "./closeRequest";
+import { closeRequests, settleForClose } from "./closeRequest";
 import { settlePattern } from "../api/patterns";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -66,6 +66,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   const [exporting, setExporting] = useState(false);
   const [autosavedAt, setAutosavedAt] = useState<number | null>(null);
   const viewRef = useRef(view);
+  const pendingRef = useRef(pending);
   const busy = useRef(false);
   const unsettledRef = useRef(unsettled);
   const settleRef = useRef({ settle, settleReplacement });
@@ -73,9 +74,10 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   // Shortcuts can arrive as soon as the project view commits, before passive effects run.
   useLayoutEffect(() => {
     viewRef.current = view;
+    pendingRef.current = pending;
     unsettledRef.current = unsettled;
     settleRef.current = { settle, settleReplacement };
-  }, [view, unsettled, settle, settleReplacement]);
+  }, [view, pending, unsettled, settle, settleReplacement]);
 
   const fail = useCallback((e: unknown) => toast(errorText(e), true), [toast]);
 
@@ -233,16 +235,17 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   };
 
   useEffect(() => {
-    const close = closeRequests(busy, async signal => {
-      if (!await settleRef.current.settle() || signal.aborted) return false;
-      const reply = await settlePattern(undefined, signal);
-      if (reply.status === "refused" || signal.aborted) return false;
-      adopt(reply.state.view);
-      return reply.state.view;
-    }, () => {
-      setPending({ why: "close", name: viewRef.current?.name ?? "this project", proceed: async () => { await appExit(); } });
-    }, () => { void appExit().catch(fail); });
-    const unlisten = onCloseRequested(() => close.request(viewRef.current?.dirty ?? true));
+    const close = closeRequests(
+      busy,
+      signal => settleForClose(signal, settleRef.current.settle, adopt),
+      () => {
+        setPending({ why: "close", name: viewRef.current?.name ?? "this project", proceed: async () => { await appExit(); } });
+      },
+      () => { void appExit().catch(fail); },
+    );
+    const unlisten = onCloseRequested(() => {
+      close.request(viewRef.current?.dirty ?? true, pendingRef.current?.why === "close");
+    });
     return () => {
       close.stop();
       void unlisten.then(stop => stop());
