@@ -111,5 +111,184 @@
         "slide": false
       }
     ]
+  },
+  "editor": {
+    "channel": 1,
+    "cut": {
+      "action": {
+        "kind": "recut",
+        "starts": [
+          0,
+          12000
+        ]
+      },
+      "recipe": {
+        "end": 24000,
+        "fadeIn": 0,
+        "fadeOut": 0,
+        "key": null,
+        "level": 1.0,
+        "mode": {
+          "kind": "slices"
+        },
+        "slices": [
+          {
+            "key": 60,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "0"
+            },
+            "start": 0,
+            "trigger": 0
+          },
+          {
+            "key": 61,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "1"
+            },
+            "start": 12000,
+            "trigger": 12000
+          }
+        ],
+        "start": 0,
+        "tempo": null
+      }
+    },
+    "frames": 24000,
+    "peaks": {
+      "bins": 16,
+      "end": 24000,
+      "pairs": [
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "start": 0
+    },
+    "settings": {
+      "action": {
+        "kind": "settings",
+        "values": [
+          {
+            "cents": 100,
+            "fadeOut": 120,
+            "gain": 0.5,
+            "muted": false,
+            "reverse": true,
+            "slice": "1"
+          }
+        ]
+      },
+      "recipe": {
+        "end": 24000,
+        "fadeIn": 0,
+        "fadeOut": 0,
+        "key": null,
+        "level": 1.0,
+        "mode": {
+          "kind": "slices"
+        },
+        "slices": [
+          {
+            "key": 60,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "0"
+            },
+            "start": 0,
+            "trigger": 0
+          },
+          {
+            "key": 61,
+            "settings": {
+              "cents": 100,
+              "fadeOut": 120,
+              "gain": 0.5,
+              "muted": false,
+              "reverse": true,
+              "slice": "1"
+            },
+            "start": 12000,
+            "trigger": 12000
+          }
+        ],
+        "start": 0,
+        "tempo": null
+      }
+    }
   }
 }

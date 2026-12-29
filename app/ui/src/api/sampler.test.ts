@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { analyseSampler, requestSampler, samplerTarget, type SamplerReply, type SamplerRequest } from "./sampler";
+import { project } from "../test/fakeEngine";
+import { ProjectCommandQueue } from "../project/pending";
+import { analyseSampler, decideSampler, requestSampler, samplerTarget, type SamplerReply, type SamplerRequest } from "./sampler";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -47,4 +49,24 @@ describe("sampler requests", () => {
       ? ["prepareAnalysis", "cancelAnalysis"] : ["prepareAnalysis", "analyse", "cancelAnalysis"]);
     expect(requests.at(-1)).toEqual({ kind: "cancelAnalysis", ticket, target });
   });
+});
+
+it.each(["apply", "write"] as const)("publishes an accepted %s before the next queued edit, even without note changes", async kind => {
+  const queue = new ProjectCommandQueue();
+  const original = project([]);
+  const changed = { ...original, dirty: true, projectCanUndo: true };
+  let shown = original;
+  const reply: SamplerReply = { state: null, result: { kind: "applied", view: changed } };
+  invoke.mockResolvedValueOnce(reply);
+  const pending = decideSampler({ kind, target, ticket, decision: "apply" }, {
+    stamp: () => ({ generation: 0, replacements: 0 }),
+    acceptedView: () => shown,
+    runFor: (at, command) => queue.enqueue(async () => {
+      shown = await command(at.generation);
+      return true;
+    }),
+  });
+  const next = queue.enqueue(async () => shown);
+  expect(await pending).toBe(reply);
+  expect(await next).toBe(changed);
 });

@@ -1096,3 +1096,50 @@ fn a_write_plan_supersedes_an_edit_in_flight() {
     });
     assert!(matches!(write.result, SamplerResult::Applied { .. }));
 }
+
+#[test]
+fn cut_settings_and_peaks_match_the_browser_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/sampler-replay.json"
+    ))
+    .unwrap();
+    let r = Rig::new();
+    let state = r
+        .request(SamplerRequest::View {
+            channel: r.channel,
+            generation: r.generation(),
+        })
+        .state
+        .unwrap();
+    let frames = state.trim.frames.unwrap() as u32;
+    let bins = 16;
+    let SamplerResult::Peaks { pairs } = r
+        .request(SamplerRequest::Peaks {
+            target: r.target(),
+            start: 0,
+            end: frames,
+            bins,
+        })
+        .result
+    else {
+        panic!()
+    };
+    let commit = |action: serde_json::Value| {
+        let ticket = r.plan(from_value(action.clone()).unwrap());
+        let reply = r.request(SamplerRequest::Apply {
+            target: r.target(),
+            ticket,
+            decision: SamplerChoice::Apply,
+        });
+        assert!(matches!(reply.result, SamplerResult::Applied { .. }));
+        json!({"action":action,"recipe":reply.state.unwrap().recipe.unwrap()})
+    };
+    let cut = commit(json!({"kind":"recut","starts":[0,12000]}));
+    let settings = commit(json!({"kind":"settings","values":[{
+        "slice":cut["recipe"]["slices"][1]["settings"]["slice"],
+        "gain":0.5,"cents":100,"muted":false,"reverse":true,"fadeOut":120
+    }]}));
+    let actual = json!({"channel":r.channel,"frames":frames,"cut":cut,"settings":settings,
+        "peaks":{"start":0,"end":frames,"bins":bins,"pairs":pairs}});
+    assert_eq!(actual, fixture["editor"]);
+}
