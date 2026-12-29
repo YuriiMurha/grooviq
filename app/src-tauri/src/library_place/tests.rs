@@ -49,10 +49,13 @@ fn wav(value: i16) -> Vec<u8> {
 
 impl Fixture {
     fn new() -> Self {
+        Self::named("Bell 04.WaV")
+    }
+    fn named(name: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let root = base.join("pack");
-        let path = root.join("drums/Bell 04.WaV");
+        let path = root.join("drums").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, wav(16384)).unwrap();
         let library = Library::start_private(Some(&base.join("settings")));
@@ -204,9 +207,18 @@ fn cancelling_expiring_or_abandoning_a_ticket_releases_media() {
     f.service.cancel(ready);
     assert_eq!(f.publish(ready), Err(Refusal::InvalidTicket));
     f.empty();
+    // The publication check must also catch expiry before the timer runs.
+    let late = block_on(f.begin(HIT).prepare()).unwrap();
+    {
+        let mut state = lock(&f.service.state);
+        let entry = state.active.as_mut().unwrap();
+        entry.ready.as_mut().unwrap().expires = Instant::now();
+    }
+    assert_eq!(f.publish(late), Err(Refusal::Expired));
+    f.empty();
     let expired = block_on(f.begin(CLIP).run(Duration::ZERO, |_| {})).unwrap();
     f.empty();
-    assert_eq!(f.publish(expired), Err(Refusal::InvalidTicket));
+    assert_eq!(f.publish(expired), Err(Refusal::Expired));
     let ready = block_on(f.begin(Target::Append).prepare()).unwrap();
     f.service.clear();
     assert_eq!(f.publish(ready), Err(Refusal::InvalidTicket));
@@ -242,10 +254,12 @@ fn refused_sources_targets_and_memory_leave_no_prepared_media() {
     );
     fs::rename(away, &f.root).unwrap();
     fs::write(&f.path, b"invalid").unwrap();
-    assert_eq!(
-        block_on(f.begin(HIT).prepare()),
-        Err(Refusal::Library(Error::Unreadable))
-    );
+    for target in [HIT, CLIP] {
+        assert_eq!(
+            block_on(f.begin(target).prepare()),
+            Err(Refusal::Library(Error::Unreadable))
+        );
+    }
     fs::remove_file(&f.path).unwrap();
     assert_eq!(
         block_on(f.begin(HIT).prepare()),
@@ -257,38 +271,65 @@ fn refused_sources_targets_and_memory_leave_no_prepared_media() {
 #[test]
 fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
     let f = Fixture::new();
-    let mut gates = vec![];
-    for _ in 0..2 {
-        let job = f.begin(HIT);
-        let ticket = job.ticket();
-        let (entered, wait) = mpsc::channel();
-        let (resume, gate) = mpsc::channel();
-        gates.push(resume);
-        std::thread::scope(|scope| {
-            let task = scope.spawn(move || {
-                block_on(job.run(READY_LIFETIME, move |_| {
-                    entered.send(()).unwrap();
-                    let _ = gate.recv_timeout(Duration::from_secs(8));
-                }))
-            });
-            wait.recv_timeout(Duration::from_secs(8)).unwrap();
-            f.service.cancel(ticket);
-            assert_eq!(task.join().unwrap(), Err(Refusal::Cancelled));
+    let mut sources = vec![f.source];
+    for name in ["second", "third"] {
+        let dir = f.root.with_file_name(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("bell.wav"), wav(128)).unwrap();
+        f.library.picked(Some(vec![dir])).unwrap();
+        until(|| {
+            f.library
+                .folders()
+                .iter()
+                .all(|folder| folder.status == super::super::Status::Ready)
+        });
+        let folder = f
+            .library
+            .folders()
+            .into_iter()
+            .find(|folder| !sources.iter().any(|source| source.root == folder.id))
+            .unwrap();
+        let result = f
+            .library
+            .search(folder.id, folder.revision, "", None, 0)
+            .unwrap();
+        sources.push(Source {
+            root: folder.id,
+            revision: folder.revision,
+            id: result.hits[0].id,
         });
     }
+    let mut gates = vec![];
+    for &source in &sources[..2] {
+        for _ in 0..2 {
+            let job = f.service.begin(&f.library, 5, source, HIT).unwrap();
+            let ticket = job.ticket();
+            let (entered, wait) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            gates.push(resume);
+            std::thread::scope(|scope| {
+                let task = scope.spawn(move || {
+                    block_on(job.run(READY_LIFETIME, move |_| {
+                        entered.send(()).unwrap();
+                        let _ = gate.recv_timeout(Duration::from_secs(8));
+                    }))
+                });
+                wait.recv_timeout(Duration::from_secs(8)).unwrap();
+                f.service.cancel(ticket);
+                assert_eq!(task.join().unwrap(), Err(Refusal::Cancelled));
+            });
+        }
+        assert!(matches!(
+            f.service.begin(&f.library, 5, source, HIT),
+            Err(Refusal::DriveUnresponsive)
+        ));
+    }
     assert!(matches!(
-        f.service.begin(&f.library, 5, f.source, HIT),
-        Err(Refusal::Library(Error::Busy))
+        f.service.begin(&f.library, 5, sources[2], HIT),
+        Err(Refusal::DriveUnresponsive)
     ));
-    gates.pop().unwrap().send(()).unwrap();
-    until(|| {
-        lock(&f.service.state)
-            .workers
-            .iter()
-            .filter(|(_, token)| token.strong_count() > 0)
-            .count()
-            == 1
-    });
+    gates.remove(0).send(()).unwrap();
+    until(|| f.service.begin(&f.library, 5, f.source, HIT).is_ok());
     let next = block_on(f.begin(HIT).prepare()).unwrap();
     drop(gates);
     assert_eq!(f.publish(next), Ok(HIT));
@@ -356,4 +397,90 @@ fn a_refresh_during_the_read_never_yields_a_ticket_for_the_old_revision() {
     });
     assert_eq!(f.publish(id), Err(Refusal::InvalidTicket));
     f.empty();
+}
+
+#[test]
+fn decoding_over_budget_is_not_a_bad_file_for_either_destination() {
+    let f = Fixture::new();
+    let service = Preparations::new(MediaBudget::with_limit(1024));
+    for target in [HIT, CLIP] {
+        let job = service.begin(&f.library, 5, f.source, target).unwrap();
+        assert_eq!(
+            block_on(job.prepare()),
+            Err(Refusal::Library(Error::MemoryFull))
+        );
+        assert_eq!(service.budget.high_water(), 1024);
+        assert_eq!(service.budget.used(), 0);
+    }
+}
+
+#[test]
+fn long_audio_is_not_a_byte_limit_or_a_bad_file() {
+    let f = Fixture::new();
+    let mut bytes = wav(0);
+    let len = 660_u32 * 8000 * 2;
+    bytes[4..8].copy_from_slice(&(36 + len).to_le_bytes());
+    bytes[24..28].copy_from_slice(&8000_u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&16000_u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&len.to_le_bytes());
+    bytes.resize(44 + len as usize, 0);
+    fs::write(&f.path, bytes).unwrap();
+    let results = [HIT, CLIP].map(|target| block_on(f.begin(target).prepare()));
+    for result in results {
+        assert_eq!(
+            result,
+            Err(Refusal::TooLong {
+                seconds: 660.0,
+                limit: 600.0
+            })
+        );
+    }
+    f.empty();
+}
+
+#[test]
+fn cancellation_after_one_chunk_releases_the_reservation_before_another_read() {
+    struct CancelAfterRead<'a>(&'a AtomicBool);
+    impl Read for CancelAfterRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.0.swap(true, Ordering::SeqCst));
+            Ok(buf.len())
+        }
+    }
+    let budget = MediaBudget::default();
+    let cancelled = AtomicBool::new(false);
+    let result = read_original(
+        CancelAfterRead(&cancelled),
+        "test.wav".into(),
+        &budget,
+        || {
+            if cancelled.load(Ordering::SeqCst) {
+                Err(Refusal::Cancelled)
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(result, Err(Refusal::Cancelled)));
+    assert_eq!(budget.high_water(), 65536);
+    assert_eq!(budget.used(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn names_for_both_destinations_replace_controls_and_direction_overrides() {
+    let f = Fixture::named("Bell\u{202e}04\u{7}.wav");
+    for target in [HIT, CLIP] {
+        let ticket = block_on(f.begin(target).prepare()).unwrap();
+        f.service
+            .publish(&f.library, 5, ticket, |_, media| {
+                let file = match &media {
+                    Prepared::Sampler { file, .. } => file,
+                    Prepared::Clip(clip) => &clip.original,
+                };
+                assert_eq!(file.name, "Bell\u{fffd}04\u{fffd}.wav");
+            })
+            .unwrap();
+        f.empty();
+    }
 }

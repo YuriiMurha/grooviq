@@ -2,20 +2,21 @@
 //! ticket crosses into publication. The window never supplies a name or path.
 
 use super::{Error, Library, display, lock};
-use crate::library_media::Source;
+use crate::library_media::{Permit, Slots, Source};
 use grooviq_engine::{
     MAX_SAMPLE_SECONDS, SampleBuf, SampleError, decode_sample_budgeted,
     media_budget::{MediaBudget, ORIGINAL_BYTES},
+    waveform::PeakBuildError,
 };
 use grooviq_project::{
     MAX_SONG_TICKS, MAX_STEPS, SampleFile,
-    audio_assets::{AssetError, AudioAssets, PreparedAudio},
+    audio_assets::{AssetError, ClipPreparer, PreparedAudio},
 };
 use grooviq_sound_index::{Index, OpenError, Opened};
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -43,13 +44,16 @@ pub enum Prepared {
     Clip(Arc<PreparedAudio>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Refusal {
     Library(Error),
     ProjectChanged,
     PatternChanged,
     TrackChanged,
     TooLarge,
+    TooLong { seconds: f32, limit: f32 },
+    DriveUnresponsive,
+    Expired,
     Cancelled,
     InvalidTicket,
 }
@@ -70,7 +74,6 @@ struct Entry {
     ticket: Ticket,
     generation: u64,
     source: Source,
-    index: Weak<Index>,
     target: Target,
     cancelled: Arc<AtomicBool>,
     ready: Option<Ready>,
@@ -89,8 +92,8 @@ impl Drop for Entry {
 struct State {
     next: u32,
     active: Option<Entry>,
-    // Cancellation must not free a place while the disk still owns the worker.
-    workers: Vec<(u32, Weak<AtomicBool>)>,
+    // Keep only the last expiry, without retaining its media.
+    expired: Option<Ticket>,
 }
 
 pub struct Preparations {
@@ -98,7 +101,8 @@ pub struct Preparations {
     budget: MediaBudget,
     // Use a separate import lane so browser jobs cannot supersede a Playlist
     // file drop with the same import key. Both use the project media budget.
-    assets: Arc<OnceLock<AudioAssets>>,
+    assets: Arc<ClipPreparer>,
+    workers: Slots<2, 4>,
 }
 
 pub struct Job<'a> {
@@ -111,14 +115,16 @@ pub struct Job<'a> {
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
     delivered: bool,
+    permit: Option<Permit>,
 }
 
 impl Preparations {
     pub fn new(budget: MediaBudget) -> Self {
         Self {
             state: Arc::default(),
+            assets: Arc::new(ClipPreparer::new(budget.clone())),
             budget,
-            assets: Arc::default(),
+            workers: Slots::default(),
         }
     }
 
@@ -140,29 +146,20 @@ impl Preparations {
         }
         let index = library.snapshot(source.root, source.revision)?;
         let mut state = lock(&self.state);
-        state.workers.retain(|(_, token)| token.strong_count() > 0);
-        if state.active.is_some()
-            || state.workers.len() >= 4
-            || state
-                .workers
-                .iter()
-                .filter(|(root, _)| *root == source.root)
-                .count()
-                >= 2
-        {
+        if state.active.is_some() {
             return Err(Error::Busy.into());
         }
+        let permit = self
+            .workers
+            .take(source.root)
+            .map_err(|_| Refusal::DriveUnresponsive)?;
         state.next = state.next.checked_add(1).ok_or(Refusal::InvalidTicket)?;
         let ticket = Ticket(state.next);
         let cancelled = Arc::new(AtomicBool::new(false));
-        state
-            .workers
-            .push((source.root, Arc::downgrade(&cancelled)));
         state.active = Some(Entry {
             ticket,
             generation,
             source,
-            index: Arc::downgrade(&index),
             target,
             cancelled: cancelled.clone(),
             ready: None,
@@ -177,6 +174,7 @@ impl Preparations {
             cancelled,
             deadline: Instant::now() + PREPARE_LIMIT,
             delivered: false,
+            permit: Some(permit),
         })
     }
 
@@ -192,8 +190,8 @@ impl Preparations {
         drop(retired);
     }
 
-    // Called with the current project locked. The caller validates the captured
-    // target against that project and commits the edit inside this callback.
+    // The callback holds both the caller's project lock and the library state
+    // lock. Validate the target and commit there, but never call Library again.
     pub fn publish<T>(
         &self,
         library: &Library,
@@ -201,22 +199,25 @@ impl Preparations {
         ticket: Ticket,
         commit: impl FnOnce(Target, Prepared) -> T,
     ) -> Result<T, Refusal> {
-        let mut entry = lock(&self.state)
-            .active
-            .take_if(|e| e.ticket == ticket && e.ready.is_some())
-            .ok_or(Refusal::InvalidTicket)?;
+        let mut entry = {
+            let mut state = lock(&self.state);
+            if state.expired == Some(ticket) {
+                return Err(Refusal::Expired);
+            }
+            state
+                .active
+                .take_if(|e| e.ticket == ticket && e.ready.is_some())
+                .ok_or(Refusal::InvalidTicket)?
+        };
         let ready = entry.ready.take().unwrap();
         ready.timer.abort();
         if entry.generation != generation {
             return Err(Refusal::ProjectChanged);
         }
         let source = entry.source;
-        library.with_snapshot(source.root, source.revision, |index| {
+        library.with_snapshot(source.root, source.revision, |_| {
             if Instant::now() >= ready.expires {
-                return Err(Refusal::InvalidTicket);
-            }
-            if !entry.index.ptr_eq(&Arc::downgrade(index)) {
-                return Err(Error::StalePage.into());
+                return Err(Refusal::Expired);
             }
             Ok(commit(entry.target, ready.media))
         })?
@@ -253,7 +254,9 @@ impl Job<'_> {
         let target = self.target;
         let deadline = self.deadline;
         let ticket = self.ticket;
+        let permit = self.permit.take().unwrap();
         let mut worker = async_runtime::spawn_blocking(move || {
+            let _permit = permit;
             let check = || {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(Refusal::Cancelled);
@@ -275,19 +278,14 @@ impl Job<'_> {
             let file = read_original(opened.file, name, &budget, check)?;
             check()?;
             if matches!(target, Target::Clip { .. }) {
-                let assets = assets.get_or_init(|| AudioAssets::with_budget(budget.clone()));
-                let request = assets
-                    .submit_cancellable(0, ticket.0, u64::from(ticket.0), file, cancelled.clone())
-                    .map_err(asset_error)?;
-                return request.receive().map(Prepared::Clip).map_err(asset_error);
+                return assets
+                    .prepare(ticket.0, file, cancelled)
+                    .map(Prepared::Clip)
+                    .map_err(asset_error);
             }
             let hint = Path::new(&file.name).extension().and_then(|s| s.to_str());
             let sample = decode_sample_budgeted(&file.bytes, hint, MAX_SAMPLE_SECONDS, &budget)
-                .map_err(|error| match error {
-                    SampleError::TooLong { .. } => Refusal::TooLarge,
-                    SampleError::Unreadable(_) => Error::MemoryFull.into(),
-                    _ => Error::Unreadable.into(),
-                })?;
+                .map_err(sample_error)?;
             Ok(Prepared::Sampler { file, sample })
         });
         // An open on an unavailable disk can outlive the caller. Only this
@@ -321,8 +319,12 @@ impl Job<'_> {
         let timer = async_runtime::spawn(async move {
             sleep_until(expires).await;
             if let Some(owner) = owner.upgrade() {
-                let expired = lock(&owner).active.take_if(|entry| entry.ticket == ticket);
-                drop(expired);
+                let mut state = lock(&owner);
+                if let Some(expired) = state.active.take_if(|entry| entry.ticket == ticket) {
+                    state.expired = Some(ticket);
+                    drop(state);
+                    drop(expired);
+                }
             }
         });
         entry.ready = Some(Ready {
@@ -335,17 +337,24 @@ impl Job<'_> {
     }
 }
 
+fn sample_error(error: SampleError) -> Refusal {
+    match error {
+        SampleError::TooLong { seconds, limit } => Refusal::TooLong { seconds, limit },
+        // With in-memory input only budget failures produce Unreadable.
+        SampleError::Unreadable(_) => Error::MemoryFull.into(),
+        _ => Error::Unreadable.into(),
+    }
+}
+
 fn asset_error(error: AssetError) -> Refusal {
     match error {
         AssetError::Busy => Error::Busy.into(),
         AssetError::Cancelled => Refusal::Cancelled,
         AssetError::TooLarge => Refusal::TooLarge,
-        AssetError::Decode(message)
-            if message == grooviq_engine::media_budget::MediaLimit.to_string() =>
-        {
-            Error::MemoryFull.into()
-        }
-        AssetError::Decode(_) => Error::Unreadable.into(),
+        AssetError::WorkerFailed => Error::WorkerFailed.into(),
+        AssetError::Decode(error) => sample_error(error),
+        AssetError::Peaks(PeakBuildError::Memory(_)) => Error::MemoryFull.into(),
+        AssetError::Peaks(PeakBuildError::Invalid(_)) => Error::Unreadable.into(),
     }
 }
 

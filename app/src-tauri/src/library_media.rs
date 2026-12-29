@@ -114,14 +114,14 @@ fn read_sample(
 // The list is tiny (at most six workers). Each entry belongs to a worker,
 // not its caller, so timeout and cancellation cannot manufacture capacity.
 #[derive(Default)]
-struct Slots<const PER_FOLDER: usize, const TOTAL: usize>(Arc<Mutex<Vec<u32>>>);
-struct Permit {
+pub(crate) struct Slots<const PER_FOLDER: usize, const TOTAL: usize>(Arc<Mutex<Vec<u32>>>);
+pub(crate) struct Permit {
     slots: Arc<Mutex<Vec<u32>>>,
     root: u32,
 }
 
 impl<const PER_FOLDER: usize, const TOTAL: usize> Slots<PER_FOLDER, TOTAL> {
-    fn take(&self, root: u32) -> Result<Permit, Error> {
+    pub(crate) fn take(&self, root: u32) -> Result<Permit, Error> {
         let mut used = lock(&self.0);
         if used.len() >= TOTAL || used.iter().filter(|&&id| id == root).count() >= PER_FOLDER {
             return Err(Error::Busy);

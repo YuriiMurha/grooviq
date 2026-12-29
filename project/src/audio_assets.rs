@@ -1,6 +1,10 @@
 //! Bounded control-worker asset preparation, independent of Session and persisted schemas.
 use crate::SampleFile;
-use grooviq_engine::{MAX_SAMPLE_SECONDS, waveform::PeakPyramid};
+use grooviq_engine::{
+    MAX_SAMPLE_SECONDS, SampleError,
+    media_budget::MediaBudget,
+    waveform::{PeakBuildError, PeakPyramid},
+};
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -61,12 +65,14 @@ pub struct PreparedAudio {
     /// Shared immutable decoded samples and peaks, independent of original file metadata.
     pub peaks: Arc<PeakPyramid>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AssetError {
     Busy,
     TooLarge,
     Cancelled,
-    Decode(String),
+    WorkerFailed,
+    Decode(SampleError),
+    Peaks(PeakBuildError),
 }
 struct Job {
     reservation: Arc<SourceReservation>,
@@ -93,15 +99,16 @@ impl AssetRequest {
     }
     /// Blocking control-thread receive; rechecks identity after a held worker completes.
     pub fn receive(&self) -> Result<Arc<PreparedAudio>, AssetError> {
-        let result = self.reply.recv().unwrap_or(Err(AssetError::Cancelled));
+        let result = self.reply.recv();
+        // A terminal error is not an abandoned request. Drop must not mark the
+        // caller's cancellation token before it can observe the real failure.
+        self.received.store(true, Ordering::SeqCst);
+        let result = result.map_err(|_| AssetError::WorkerFailed)?;
         if self.cancelled.load(Ordering::SeqCst)
             || self.epoch.load(Ordering::SeqCst) != self.generation
         {
             Err(AssetError::Cancelled)
         } else {
-            if result.is_ok() {
-                self.received.store(true, Ordering::SeqCst);
-            }
             result
         }
     }
@@ -135,6 +142,49 @@ pub struct AudioAssets {
     limits: Limits,
     budget: grooviq_engine::media_budget::MediaBudget,
 }
+/// A separate, lazy lane for browser clips. A failed worker is discarded,
+/// never retried with the same file. A later placement starts a fresh worker.
+pub struct ClipPreparer {
+    worker: Mutex<Option<Arc<AudioAssets>>>,
+    budget: MediaBudget,
+}
+
+impl ClipPreparer {
+    pub fn new(budget: MediaBudget) -> Self {
+        Self {
+            worker: Mutex::default(),
+            budget,
+        }
+    }
+
+    /// Blocking control-worker call. A cancelled read can still be unwinding
+    /// when a new one arrives, so never hold the lane lock across receive.
+    pub fn prepare(
+        &self,
+        ticket: u32,
+        file: SampleFile,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Arc<PreparedAudio>, AssetError> {
+        let lane = self
+            .worker
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| Arc::new(AudioAssets::with_budget(self.budget.clone())))
+            .clone();
+        let result = lane
+            .submit_cancellable(0, ticket, u64::from(ticket), file, cancelled.clone())
+            .and_then(|request| request.receive());
+        if matches!(result, Err(AssetError::WorkerFailed)) {
+            let mut worker = self.worker.lock().unwrap();
+            worker.take_if(|current| Arc::ptr_eq(current, &lane));
+            if cancelled.load(Ordering::Acquire) {
+                return Err(AssetError::Cancelled);
+            }
+        }
+        result
+    }
+}
+
 impl Default for AudioAssets {
     fn default() -> Self {
         Self::new()
@@ -204,14 +254,14 @@ impl AudioAssets {
                             MAX_SAMPLE_SECONDS,
                             &worker_budget,
                         )
-                        .map_err(|e| AssetError::Decode(e.to_string()))
+                        .map_err(AssetError::Decode)
                         .and_then(|sample| {
                             hook(Stage::Decoded);
                             if !live() {
                                 return Err(AssetError::Cancelled);
                             }
-                            let peaks = PeakPyramid::budgeted(sample, &worker_budget)
-                                .map_err(AssetError::Decode)?;
+                            let peaks = PeakPyramid::try_budgeted(sample, &worker_budget)
+                                .map_err(AssetError::Peaks)?;
                             hook(Stage::Built);
                             Ok(peaks)
                         })
@@ -329,7 +379,7 @@ impl AudioAssets {
         if let Err(error) = self.sender.as_ref().unwrap().try_send(job) {
             return Err(match error {
                 TrySendError::Full(_) => AssetError::Busy,
-                TrySendError::Disconnected(_) => AssetError::Cancelled,
+                TrySendError::Disconnected(_) => AssetError::WorkerFailed,
             });
         }
         if let Some(old) = latest
@@ -702,6 +752,81 @@ mod tests {
         drop(worker);
         assert!(!stages.lock().unwrap().contains(&Stage::Built));
     }
+    #[test]
+    fn failed_clip_decoder_is_replaced_and_only_real_cancellations_are_cancelled() {
+        for cancel in [false, true] {
+            let flag = Arc::new(AtomicBool::new(false));
+            let observed = flag.clone();
+            let budget = MediaBudget::default();
+            let worker = AudioAssets::build(
+                Limits::default(),
+                move |stage| {
+                    if stage == Stage::Decode {
+                        observed.store(cancel, Ordering::SeqCst);
+                        panic!("injected decoder failure");
+                    }
+                },
+                budget.clone(),
+            );
+            let clips = ClipPreparer::new(budget.clone());
+            *clips.worker.lock().unwrap() = Some(Arc::new(worker));
+            let error = clips.prepare(1, wav(32), flag.clone()).err().unwrap();
+            assert_eq!(flag.load(Ordering::SeqCst), cancel);
+            assert_eq!(
+                error,
+                if cancel {
+                    AssetError::Cancelled
+                } else {
+                    AssetError::WorkerFailed
+                }
+            );
+            assert_eq!(budget.used(), 0);
+            let fresh = clips.prepare(2, wav(64), Arc::default()).unwrap();
+            assert_eq!(fresh.peaks.sample().len(), 64);
+            drop(fresh);
+            assert_eq!(budget.used(), 0);
+        }
+    }
+
+    #[test]
+    fn a_disconnected_clip_queue_is_replaced_on_failed_submission() {
+        let mut worker = AudioAssets::with_hooks(Limits::default(), |stage| {
+            if stage == Stage::Published {
+                panic!("worker stopped between jobs");
+            }
+        });
+        let first = worker.submit(0, 1, 1, wav(32)).unwrap().receive().unwrap();
+        assert!(worker.worker.take().unwrap().join().is_err());
+        let clips = ClipPreparer::new(MediaBudget::default());
+        *clips.worker.lock().unwrap() = Some(Arc::new(worker));
+        assert!(matches!(
+            clips.prepare(2, wav(48), Arc::default()),
+            Err(AssetError::WorkerFailed)
+        ));
+        let next = clips.prepare(3, wav(64), Arc::default()).unwrap();
+        assert_eq!(first.peaks.sample().len(), 32);
+        assert_eq!(next.peaks.sample().len(), 64);
+    }
+
+    #[test]
+    fn cancelling_a_browser_clip_during_decode_stops_peak_building() {
+        let (worker, release, wait, stages) = held(Limits::default(), Stage::Decoded);
+        let clips = ClipPreparer::new(MediaBudget::default());
+        *clips.worker.lock().unwrap() = Some(Arc::new(worker));
+        let flag = Arc::new(AtomicBool::new(false));
+        thread::scope(|scope| {
+            let mut release = release;
+            let result = scope.spawn(|| clips.prepare(1, wav(32), flag.clone()));
+            wait.recv_timeout(std::time::Duration::from_secs(8))
+                .unwrap();
+            flag.store(true, Ordering::SeqCst);
+            release.open();
+            assert!(matches!(result.join().unwrap(), Err(AssetError::Cancelled)));
+        });
+        drop(clips);
+        assert!(!stages.lock().unwrap().contains(&Stage::Built));
+    }
+
     #[test]
     fn held_gate_releases_during_assertion_unwind() {
         let failure = std::panic::catch_unwind(|| {
