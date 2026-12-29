@@ -35,9 +35,9 @@
 .waiting-grid button:nth-child(8n+5), .waiting-grid button:nth-child(8n+6),
 .waiting-grid button:nth-child(8n+7), .waiting-grid button:nth-child(8n+8) { background: var(--step-b); }
 .waiting-row button:is(:hover, :focus-visible, [data-preview]) { border-color: var(--select); outline: 2px solid var(--select); outline-offset: -2px; }
-.sound-action { display: flex; align-items: center; gap: 10px; }
-.sound-action span { overflow: hidden; text-overflow: ellipsis; }
-.sound-action button { color: var(--text); cursor: pointer; border: 1px solid var(--line); background: var(--raised); border-radius: var(--radius-s); }
+.sound-idle, .sound-action > .hintbar { display: contents; }
+.sound-action .hint-copy { display: none; }
+.sound-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sb-row, .sb-preview { user-select: none; -webkit-user-select: none; }
 .sb-row, .sb-caption, .sb-detail { cursor: grab; }
 .waiting-grid button[data-preview] { background: var(--select); }
