@@ -395,9 +395,32 @@ class MergeTrainTests(unittest.TestCase):
         self.written([20])
         self.git.batch([10])
         self.repo.pr_checks = Mock(side_effect=refused)
-        with self.assertRaisesRegex(RuntimeError, "Held #10: CI evidence refused: CI runs created"):
+        with self.assertRaisesRegex(RuntimeError, "Held #10: CI evidence refused: CI runs created in the same second$"):
             train.squash(self.repo, self.git, ACTIVE, 10, sha(10), BASE, batch_base=BASE)
         self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_unattended_refusal_rebuilds_an_active_batch_with_the_other_member(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20])
+        green = {name: ("success", E2E_RUN) for name in self.repo.required}
+
+        def checks(number, head):
+            if number == 10:
+                raise train.EvidenceRefused("ambiguous suite")
+            return green
+
+        self.repo.pr_checks = checks
+        self.run_tick((10, 20), agent_deadline=float("inf"))
+        self.written([20], expected=ACTIVE)
+        self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_baseline_squash_does_not_read_pr_checks_again(self):
+        self.repo.required = REQUIRED
+        self.git.batch([10])
+        self.repo.pr_checks = Mock()
+        train.squash(self.repo, self.git, ACTIVE, 10, sha(10), BASE, batch_base=BASE)
+        self.repo.pr_checks.assert_not_called()
+        self.assertEqual(self.repo.merged, [(10, sha(10))])
 
     def test_pilot_rechecks_pr_before_retrying_405(self):
         self.repo.required = train.PILOT_REQUIRED

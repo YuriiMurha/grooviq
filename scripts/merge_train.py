@@ -352,7 +352,7 @@ def squash(repo, git, active, number, head, expected_main, *, batch_base, agent_
             try:
                 checks = repo.pr_checks(number, head)
             except EvidenceRefused as error:
-                raise RuntimeError(f"Held #{number}: CI evidence refused: {error}.") from error
+                raise RuntimeError(f"Held #{number}: CI evidence refused: {error}") from error
             if any(check_status(repo, head, scope="pr", checks=checks)):
                 raise RuntimeError(f"Held pr {head}: required checks changed before squash")
         failures, cancelled, pending = check_status(repo, active, scope="batch", git=git, batch_base=batch_base)
