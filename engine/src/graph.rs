@@ -37,6 +37,7 @@ const MAX_CHOKES: usize = 256;
 type Choke = (u8, u32, ChannelId);
 
 pub(crate) struct Graph {
+    pub(crate) preview: Option<Box<crate::sampler_preview::Player>>,
     /// The controller's `reconfigure` count when the graph was built.
     generation: u64,
     pub(crate) host_epoch: u64,
@@ -106,6 +107,7 @@ impl Graph {
     pub(crate) fn new(sample_rate: f32, generation: u64) -> Self {
         let ramp_len = ramp_len(sample_rate);
         Self {
+            preview: None,
             generation,
             host_epoch: 0,
             host: None,
@@ -525,6 +527,29 @@ impl Graph {
         }
     }
 
+    pub(crate) fn start_preview(
+        &mut self,
+        player: Box<crate::sampler_preview::Player>,
+    ) -> Option<Box<crate::sampler_preview::Player>> {
+        if player.ticket.position().is_none()
+            || !self
+                .present()
+                .any(|c| c.instance == player.ticket.instance && c.id() == player.ticket.channel)
+        {
+            player.ticket.finish();
+            return Some(player);
+        }
+        self.preview.replace(player)
+    }
+
+    fn preview_param(&mut self, id: ChannelId, index: u32, value: f32) {
+        if let Some(p) = &mut self.preview
+            && p.ticket.channel == id
+        {
+            p.param(index, value);
+        }
+    }
+
     pub(crate) fn set_sampler_trim(
         &mut self,
         id: ChannelId,
@@ -537,18 +562,23 @@ impl Graph {
             for (index, value) in params.iter().enumerate() {
                 channel.set_param(index as u32, *value);
             }
+            for (index, value) in params.iter().enumerate() {
+                self.preview_param(id, index as u32, *value);
+            }
         }
     }
 
     pub(crate) fn set_sampler_param(&mut self, id: ChannelId, index: u32, value: f32) {
         if let Some(channel) = self.channel(id) {
             channel.set_sampler_param(index, value);
+            self.preview_param(id, index, value);
         }
     }
 
     pub(crate) fn set_channel_param(&mut self, id: ChannelId, index: u32, value: f32) {
         if let Some(channel) = self.channel(id) {
             channel.set_param(index, value);
+            self.preview_param(id, index, value);
         }
     }
 
@@ -576,6 +606,15 @@ impl Graph {
             && channel.instance == update.instance
         {
             channel.publish_sampler(update);
+            if let Some(p) = &mut self.preview
+                && p.ticket.instance == update.instance
+            {
+                if update.replace {
+                    p.ticket.finish();
+                } else {
+                    p.stage(&mut update.preview);
+                }
+            }
         }
     }
 
@@ -821,7 +860,12 @@ impl Graph {
                         let splits = splits_for(channel, chokes, &mut self.splits);
                         channel.set_host(self.host);
                         let [left, right] = tap;
-                        if !channel.render(left, right, splits) {
+                        if !channel.render_with_preview(
+                            left,
+                            right,
+                            splits,
+                            self.preview.as_deref_mut(),
+                        ) {
                             tap.fill([0.0; BLOCK]);
                             continue;
                         }
@@ -891,7 +935,7 @@ impl Graph {
             let splits = splits_for(channel, chokes, &mut self.splits);
             // A silent channel adds nothing.
             channel.set_host(self.host);
-            if !channel.render(node_l, node_r, splits) {
+            if !channel.render_with_preview(node_l, node_r, splits, self.preview.as_deref_mut()) {
                 continue;
             }
             if guard(node_l, node_r) {
@@ -929,6 +973,7 @@ impl Graph {
             tone,
             synth,
             channels,
+            preview,
             chokes,
             splits,
             node_l,
@@ -970,7 +1015,7 @@ impl Graph {
             }
             let splits = splits_for(channel, chokes, splits);
             channel.set_host(*host);
-            if !channel.render(node_l, node_r, splits) {
+            if !channel.render_with_preview(node_l, node_r, splits, preview.as_deref_mut()) {
                 continue;
             }
             if guard(node_l, node_r) {

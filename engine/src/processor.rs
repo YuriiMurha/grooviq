@@ -278,6 +278,10 @@ impl AudioProcessor {
         }
     }
 
+    pub(crate) fn sampler_preview_mut(&mut self) -> Option<&mut crate::sampler_preview::Player> {
+        self.graph.preview.as_deref_mut()
+    }
+
     /// Restarts with `graph`, built for `sample_rate` in a new generation. Only
     /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped, so the
     /// old graph is freed on its thread. The transport keeps playing from the tick it reached.
@@ -313,6 +317,7 @@ impl AudioProcessor {
             .graph
             .transition_ticket()
             .or_else(|| self.unsent.as_ref().and_then(Trash::transition_ticket));
+        graph.preview = self.graph.preview.take();
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
@@ -688,6 +693,17 @@ impl AudioProcessor {
                         self.graph.remove_channel(id);
                     }
                 }
+                Msg::SamplerPreview(player) => {
+                    let old = if self.faulted {
+                        player.ticket.finish();
+                        Some(player)
+                    } else {
+                        self.graph.start_preview(player)
+                    };
+                    if let Some(old) = old {
+                        self.discard(Trash::SamplerPreview(old));
+                    }
+                }
                 Msg::PublishSampler(mut update) => {
                     if !self.faulted {
                         self.graph.publish_sampler(&mut update);
@@ -939,9 +955,17 @@ impl AudioProcessor {
                         }
                     }
                     Command::PlayLoops { loops } => self.play(start, Some(loops)),
-                    Command::Stop => self.stop(start),
+                    Command::Stop => {
+                        if let Some(p) = &self.graph.preview {
+                            p.ticket.finish();
+                        }
+                        self.stop(start)
+                    }
                     Command::SetTempo { bpm } => self.transport.set_bpm(start, bpm),
                     Command::AllSoundOff => {
+                        if let Some(p) = &self.graph.preview {
+                            p.ticket.finish();
+                        }
                         self.stop(start);
                         self.live.insert_meter.clear();
                         self.with_graph(Graph::all_sound_off);
@@ -1016,6 +1040,16 @@ impl AudioProcessor {
                 break;
             };
             self.discard(Trash::Channel(node));
+        }
+        if self.unsent.is_none()
+            && let Some(p) = &mut self.graph.preview
+        {
+            if p.ticket.position().is_none() {
+                let old = self.graph.preview.take().unwrap();
+                self.discard(Trash::SamplerPreview(old));
+            } else if let Some(old) = p.retired() {
+                self.discard(Trash::PreviewPass(old));
+            }
         }
         // One deferred release per block bounds scanning even after many swaps.
         if self.unsent.is_none()
@@ -1246,6 +1280,7 @@ impl AudioProcessor {
                     graph.keep_audio(&self.graph);
                 }
                 self.faulted = false;
+                graph.preview = self.graph.preview.take();
                 let leaving = std::mem::replace(&mut self.graph, graph);
                 // A pattern swap a faulted graph refused arrives with the fresh graph.
                 if self.graph.playback_mode == crate::PlaybackMode::Pattern {
@@ -1484,6 +1519,7 @@ mod tests {
                 .unwrap(),
             );
             let update = crate::command::SamplerUpdate {
+                preview: None,
                 channel: ChannelId(1),
                 instance,
                 replace: true,
@@ -1512,6 +1548,7 @@ mod tests {
         };
         let publish = || {
             Msg::PublishSampler(Box::new(crate::command::SamplerUpdate {
+                preview: None,
                 channel: ChannelId(1),
                 instance: 0,
                 replace: true,

@@ -52,6 +52,8 @@ mod processor;
 mod profiling;
 mod record;
 mod sample_file;
+mod sampler_preview;
+pub use sampler_preview::SamplerPreview;
 mod sequencer;
 mod song;
 mod state;

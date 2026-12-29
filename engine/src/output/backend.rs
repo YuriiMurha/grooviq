@@ -434,6 +434,22 @@ impl AudioOutput {
         lock(&self.shared.seen).current.clone()
     }
 
+    /// Start a sampler audition only on an installed stream. As with poll_now,
+    /// callers must not hold the controller lock.
+    pub fn begin_sampler_preview(
+        &self,
+        channel: crate::ChannelId,
+        instance: u64,
+        mode: crate::SamplerPreview,
+        repeat: bool,
+    ) -> Result<std::num::NonZeroU64, ControlError> {
+        let state = lock(&self.shared.state);
+        if state.open.is_none() || self.shared.slot.failed.load(Ordering::Acquire) {
+            return Err(ControlError::NoOutput);
+        }
+        lock(&state.controller).begin_sampler_preview(channel, instance, mode, repeat)
+    }
+
     /// Reserve a live audition before starting decode. Replacing a request
     /// silences its predecessor. No device means no ticket.
     pub fn begin_preview(&self) -> Option<u64> {
@@ -487,7 +503,9 @@ impl Drop for AudioOutput {
             // Its loop catches panics, so there is nothing to pass on.
             let _ = poller.join();
         }
-        lock(&self.shared.state).close(&self.shared.slot);
+        let mut state = lock(&self.shared.state);
+        state.close(&self.shared.slot);
+        lock(&state.controller).end_sampler_preview();
     }
 }
 
@@ -669,7 +687,9 @@ impl State {
         if let Some(processor) = self.processor.as_mut() {
             // No stream owns it: deliver retained take boundaries even with no callback
             // and no device available for another rebuild attempt.
-            lock(&self.controller).settle_recovery_stop(processor);
+            let mut controller = lock(&self.controller);
+            controller.end_sampler_preview();
+            controller.settle_recovery_stop(processor);
         }
         let mut seen = lock(&shared.seen);
         seen.devices = devices;
@@ -1985,6 +2005,48 @@ mod tests {
             assert_eq!(lock(&self.shared.seen).current.as_ref(), Some(&actual));
             assert_eq!(lock(&self.controller).sample_rate(), 384_000.0);
         }
+    }
+
+    #[test]
+    fn sampler_preview_survives_a_refused_switch_back_to_the_old_output() {
+        use crate::{ChannelId, ChannelSetup, SampleBuf, SamplerPreview, mixer::*};
+
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let id = ChannelId(1);
+        let token = {
+            let mut c = lock(&f.controller);
+            let mut state = c.state().clone();
+            let MixSetup::Routed(mix) = &mut state.mix else {
+                unreachable!()
+            };
+            mix.mixer.sources.push(Source {
+                id: SourceId::Channel(1),
+                destination: MASTER,
+            });
+            let sample = Arc::new(SampleBuf {
+                rate: 48000.,
+                l: vec![0.25; 1024],
+                r: vec![0.25; 1024],
+            });
+            state.channels.push(ChannelSetup::sampler(
+                id,
+                Some(sample),
+                vec![],
+                Default::default(),
+            ));
+            c.load_state(state).unwrap();
+            let instance = c.channel_instance(id).unwrap();
+            c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+                .unwrap()
+        };
+        let mut out = [0.; BLOCK * 2];
+        f.shared.slot.process(&mut out, 2);
+        let position = || lock(&f.controller).sampler_preview_position(token);
+        assert_eq!(position(), Some(0.0625));
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.process(&mut out, 2);
+        assert_eq!(position(), Some(0.125));
     }
 
     #[test]

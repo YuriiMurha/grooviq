@@ -1841,3 +1841,90 @@ fn rtsan_self_check() {
     }
     println!("RTSan controls passed: clean, malloc, open, pthread_mutex_lock");
 }
+
+#[test]
+fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
+    use grooviq_dsp::sampler::{KeyMode, Region, RegionBank};
+    use grooviq_engine::{BLOCK, SamplerChange, SamplerPreview};
+    let id = ChannelId(1);
+    let source = Arc::new(SampleBuf {
+        rate: SR,
+        l: vec![0.25; 127],
+        r: vec![-0.25; 127],
+    });
+    let state = EngineState {
+        channels: vec![ChannelSetup::sampler(
+            id,
+            Some(source.clone()),
+            vec![],
+            ChannelMix::default(),
+        )],
+        ..Default::default()
+    };
+    let (c, p) = engine_with(EngineConfig { sample_rate: SR }, state);
+    let instance = c.channel_instance(id).unwrap();
+    let c = Arc::new(Mutex::new(c));
+    let opened = Arc::new(Mutex::new(None));
+    let out = AudioOutput::start(
+        Box::new(OneDevice(opened.clone())),
+        c.clone(),
+        p,
+        OutputChoice::SystemDefault,
+        false,
+        Box::new(|_| {}),
+    );
+    let slot = opened.lock().unwrap().clone().unwrap();
+    let mut buf = [0.; BLOCK * 2];
+    let first = out
+        .begin_sampler_preview(id, instance, SamplerPreview::Edited, true)
+        .unwrap();
+    realtime(|| slot.process(&mut buf, 2));
+    assert!(buf.iter().any(|&v| v != 0.));
+    for _ in 0..12 {
+        let bank = RegionBank::new(
+            source.clone(),
+            &[Region::new(1, 63, 0..63), Region::new(2, 60, 63..127)],
+            KeyMode::Slices,
+        )
+        .unwrap();
+        c.lock()
+            .unwrap()
+            .publish_sampler(id, instance, SamplerChange::Edit, Some(Arc::new(bank)), &[])
+            .unwrap();
+        realtime(|| slot.process(&mut buf, 2));
+    }
+    // A one-frame pass wraps 64 times per block. The held release and
+    // the following trigger must always fit their prepared event storage.
+    let tiny = RegionBank::prepare_trimmed(
+        source.clone(),
+        &[Region::new(0, 60, 0..127)],
+        KeyMode::Whole,
+        0,
+        0,
+        1.,
+        Some(0..1),
+    )
+    .unwrap();
+    c.lock()
+        .unwrap()
+        .publish_sampler(id, instance, SamplerChange::Edit, Some(Arc::new(tiny)), &[])
+        .unwrap();
+    for _ in 0..4 {
+        realtime(|| slot.process(&mut buf, 2));
+    }
+    c.lock()
+        .unwrap()
+        .set_channel_params(id, &[(0, 72.), (1, -12.)])
+        .unwrap();
+    realtime(|| slot.process(&mut buf, 2));
+    let second = out
+        .begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+        .unwrap();
+    c.lock().unwrap().stop_sampler_preview(first);
+    realtime(|| slot.process(&mut buf, 2));
+    assert!(buf.iter().any(|&v| v != 0.));
+    c.lock().unwrap().stop_sampler_preview(second);
+    realtime(|| slot.process(&mut buf, 2));
+    assert_eq!(buf, [0.; BLOCK * 2]);
+    c.lock().unwrap().check_health();
+}
