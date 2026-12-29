@@ -194,7 +194,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     {state.pending && <span className="visually-hidden" role="status">Updating patterns…</span>}
     {picker.modePending && <span className="visually-hidden" role="status">Changing mode…</span>}
     {!open && (!loadError || !dismissedLoad) && alert}
-    {open && <div id={id} ref={popup} className="pattern-popup" data-find-blocked={draft ? "Finish the pattern name first." : undefined} role="dialog" aria-label="Patterns" data-project-keys=""
+    {open && <div id={id} ref={popup} className="pattern-popup" data-find-blocked={draft && !busy ? "Finish the pattern name first." : undefined} role="dialog" aria-label="Patterns" data-project-keys=""
       onFocusCapture={e => { lastFocus.current = e.target; }}
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>

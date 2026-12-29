@@ -98,11 +98,15 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
     if (!binding || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
     if (reveal ? !item.canReveal || !binding.anchor() : item.disabled) return false;
     const back = close(false);
-    if (blocked()) return false;
+    if (blocked()) { restoreFocus(back); return false; }
     if (reveal) {
       flushSync(() => binding.reveal?.());
       pointAt(item.id);
-    } else binding.run();
+    } else {
+      // A command can open a modal that immediately remembers its return target.
+      restoreFocus(back, binding.anchor());
+      binding.run();
+    }
     queueMicrotask(() => restoreFocus(back, bindingFor(item.id)?.anchor()));
     return true;
   }

@@ -54,6 +54,7 @@
 .find-targets button:disabled { visibility: hidden; }
 .find-sheet button:hover { color: var(--text); background: var(--raised); }
 .find-sheet footer { padding: 8px 6px 2px; border-top: 1px solid var(--line); justify-content: space-between; }
+.find-sheet footer [role="status"] { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .find-sheet footer kbd { margin-inline: 8px 2px; }
 .find-ring { outline: 3px solid var(--select) !important; outline-offset: -2px !important; }
 @media (max-height: 500px) {

@@ -13,6 +13,7 @@ interface Item {
 interface Props<T extends Item> {
   label: string;
   query: string;
+  notice: string;
   results: readonly T[];
   onQuery: (query: string) => void;
   onPick: (item: T, reveal: boolean) => void;
@@ -20,7 +21,7 @@ interface Props<T extends Item> {
   children: (item: T) => ReactNode;
 }
 
-export function SearchDialog<T extends Item>({ label, query, results, onQuery, onPick, onClose, children }: Props<T>) {
+export function SearchDialog<T extends Item>({ label, query, notice, results, onQuery, onPick, onClose, children }: Props<T>) {
   const input = useRef<HTMLInputElement>(null);
   const marked = useRef<T | undefined>(undefined);
   const help = useId();
@@ -74,7 +75,7 @@ export function SearchDialog<T extends Item>({ label, query, results, onQuery, o
             </div>
           </div>
           <footer>
-            <Autocomplete.Status>{results.length ? `${results.length} result${results.length === 1 ? "" : "s"}` : "Nothing by that name."}</Autocomplete.Status>
+            <Autocomplete.Status>{notice || (results.length ? `${results.length} result${results.length === 1 ? "" : "s"}` : "Nothing by that name.")}</Autocomplete.Status>
             <span id={help}><kbd>Enter</kbd> Run <kbd>Shift+Enter</kbd> Show where</span>
           </footer>
         </Autocomplete.Root>

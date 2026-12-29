@@ -83,7 +83,8 @@ test("Rename, a held pointer and a modal keep control of the keyboard", async ({
   await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue("Keep this");
-  await expect(app.getByRole("status", { name: "Messages" })).toContainText(/pattern name/i);
+  await key(app);
+  await expect(app.getByRole("status", { name: "Messages" }).getByText(/pattern name/i)).toHaveCount(1);
   await draft.press("Escape");
   await app.keyboard.press("Escape");
   const knob = app.getByRole("slider", { name: "Kick volume" });
@@ -226,6 +227,8 @@ test.describe("Find during a clip edit", () => {
     await expect(priority).toHaveValue("42");
     await priority.press("Escape");
     await expect(priority).toHaveValue("7");
+    await priority.fill("42");
+    await priority.fill("7");
     await find(app);
   });
 
@@ -298,6 +301,7 @@ test("a late tempo change refreshes a stale Undo row before it can run", async (
     await app.getByLabel("BPM", { exact: true }).fill("135");
     await find(app, "undo");
     await expect(undo).toHaveAttribute("aria-disabled", "true");
+    await expect(undo).toContainText(/wait/i);
   } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
   await expect(app.locator(".undo-button")).toHaveAttribute("aria-disabled", "false");
   await field(app).press("Enter");
@@ -305,4 +309,53 @@ test("a late tempo change refreshes a stale Undo row before it can run", async (
   expect((await mock.view()).bpm).toBe(135);
   await field(app).press("Enter");
   await expect.poll(async () => (await mock.view()).bpm).toBe(120);
+});
+
+test("Export returns to the control that opened Find", async ({ app }) => {
+  const origin = app.getByRole("button", { name: "Stop", exact: true });
+  await origin.focus();
+  await find(app, "wav");
+  await field(app).press("Enter");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  await expect(dialog).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(origin).toBeFocused();
+});
+
+test("when recording stops, a stale Stop command cannot start it again", async ({ app, mock }) => {
+  const record = app.locator(".transport-btn.record");
+  await record.click();
+  await expect(record).toHaveAttribute("aria-busy", "false");
+  await find(app, "record");
+  const row = app.getByRole("option", { name: /record/i }).first();
+  await expect(row).toHaveAttribute("aria-disabled", "false");
+  await expect(row).toContainText(/stop/i);
+  await mock.eval("m => m.recordingStopsItself(1)");
+  await expect(record).toHaveAttribute("aria-pressed", "false");
+  await field(app).press("Enter");
+  await expect(field(app)).toBeFocused();
+  await expect(row).toHaveAttribute("aria-disabled", "false");
+  await expect(row).not.toContainText(/stop/i);
+  expect(await mock.calls("record_set")).toHaveLength(1);
+  await expect(app.getByRole("dialog").getByRole("status")).toContainText("Record");
+});
+
+test("clicking a result from the page body gives focus to its control", async ({ app }) => {
+  await app.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  expect(await app.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await app.getByRole("button", { name: "Find anything" }).click();
+  await field(app).fill("mute kick");
+  await app.getByRole("option", { name: /Mute Kick/ }).click();
+  await expect(app.getByRole("button", { name: "Mute Kick" })).toBeFocused();
+});
+
+test("choosing an already open Mixer stays in the Mixer", async ({ app }) => {
+  await app.keyboard.press("F9");
+  const mixer = app.getByRole("region", { name: "Mixer", exact: true });
+  await expect(mixer).toBeVisible();
+  await find(app, "mixer");
+  await field(app).press("Enter");
+  await expect(field(app)).toBeHidden();
+  await expect(mixer).toBeFocused();
 });

@@ -17,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
 import { isProjectReplacing, isProjectReplacementPending } from "./project/replacement";
-import { finishAdjustments, settleProjectEdits } from "./project/pending";
+import { finishAdjustments, hasPendingInput, settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -137,7 +137,7 @@ export function App() {
 
   const toast = useCallback((message: string, warn: boolean) => {
     const id = nextToast.current++;
-    setToasts((all) => [...all, { id, message, warn }]);
+    setToasts((all) => [...all.filter(t => t.message !== message), { id, message, warn }]);
     setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), TOAST_MS);
   }, []);
 
@@ -532,7 +532,13 @@ export function App() {
       run: () => toggleRecord(recordPresses.get() ?? recording) },
     undo: { anchor: undo, run: () => undo()?.click(),
       get label() { return undo()?.getAttribute("aria-label") ?? "Undo"; },
-      get disabled() { return undo()?.getAttribute("aria-disabled") === "false" ? undefined : recording ? "Recording…" : "Nothing to undo."; } },
+      get disabled() {
+        if (hasPendingInput()) return "Wait for the last change to save.";
+        if (undo()?.getAttribute("aria-disabled") === "false") return undefined;
+        const state = undoLine.snapshot();
+        if (state === "adjusting" || state === "reading") return "Wait for the last change to save.";
+        return recording ? "Recording…" : "Nothing to undo.";
+      } },
     redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
     tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),
     unit: control(".signature-choice:last-of-type button"), length: control(".pattern-length input"), swing: control(".swing input"),
