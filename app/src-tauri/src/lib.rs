@@ -664,6 +664,7 @@ pub fn run() {
             notes_cmds::pattern_notes,
             notes_cmds::notes_edit,
             notes_cmds::channel_add_synth,
+            notes_cmds::channel_mix_live,
             notes_cmds::channel_note,
             notes_cmds::channel_param_live,
             notes_cmds::tempo_live,

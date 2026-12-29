@@ -865,6 +865,15 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     return true;
   };
 
+  // Key by this channel instance. A replacement can reuse its numeric ID.
+  const heldMix = new WeakMap<MockChannel, { volume?: number; pan?: number }>();
+  const applyMix = (channel: MockChannel, next: Pick<MockChannel, "volume" | "pan" | "mute" | "solo">) => {
+    const held = heldMix.get(channel);
+    if (held && channel.volume !== next.volume) delete held.volume;
+    if (held && channel.pan !== next.pan) delete held.pan;
+    Object.assign(channel, next);
+  };
+
   const applyEdit = (e: Edit): boolean => {
     const p = s.project;
     switch (e.kind) {
@@ -925,9 +934,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const after = { volume, pan, mute, solo };
         const control = volume !== c.volume ? "Volume of " : pan !== c.pan ? "Pan of "
           : mute !== c.mute ? (mute ? "Mute " : "Unmute ") : (solo ? "Solo " : "Unsolo ");
-        Object.assign(c, after);
+        applyMix(c, after);
         remember({ label: control + c.name, channel: e.channel,
-          apply: undo => Object.assign(s.project.channels[channelIndex(e.channel)], undo ? before : after),
+          apply: undo => applyMix(s.project.channels[channelIndex(e.channel)], undo ? before : after),
           value: undo => ({ kind: "mix", ...(undo ? before : after) }) });
         return true;
       }
@@ -2808,6 +2817,15 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     sampler_trim_view: (a) => trimView(a.channel),
     sampler_trim_reset: (a) => trimMutation(a.channel, a.stamp),
     sampler_trim_undo: (a) => trimMutation(a.channel, a.stamp, a.token),
+    channel_mix_live: ({ channel, field, value }) => {
+      const row = s.project.channels[channelIndex(channel)];
+      if (field !== "volume" && field !== "pan") throw "Unknown channel mix control.";
+      const held = heldMix.get(row) ?? {};
+      if (value == null) delete held[field];
+      else held[field] = field === "volume" ? clamp(value, 0, 2) : clamp(value, -1, 1);
+      heldMix.set(row, held);
+      return null;
+    },
     channel_param_live: (a) => {
       const c = s.project.channels[channelIndex(a.channel)];
       const { spec, value } = instrumentParam(c, a.param, a.value);
@@ -3312,6 +3330,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     channel_add_synth: { preset: str, generation: u64 },
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },
+    channel_mix_live: { channel: u32, field: str, value: optional(f32) },
     channel_param_live: { channel: u32, param: str, value: f32 },
     channel_select: { channel: optional(u32) },
     midi_set_enabled: { id: str, enabled: bool },
@@ -3385,6 +3404,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     unregisterListener: (_event: string, id: number) => callbacks.delete(id),
   };
   w.__grooviqMock = {
+    heardMix: (id: number) => {
+      const row = s.project.channels[channelIndex(id)];
+      const { volume, pan, mute, solo } = row;
+      return { volume, pan, mute, solo, ...heldMix.get(row) };
+    },
     setSynthMotion: (snapshot: SynthMotionSnapshot | null) => { synthMotion = snapshot; },
     trimState: trimView,
     trimInverseCount: () => trimUndo.length,

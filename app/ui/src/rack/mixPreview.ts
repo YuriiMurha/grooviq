@@ -1,3 +1,4 @@
+import { invokeCommand } from "../api/ipc";
 import { LiveCoalescer } from "../devices/controls/paramDrag";
 import type { ProjectContextValue, ProjectStamp } from "../project/context";
 import type { ProjectView } from "../api/project";
@@ -29,6 +30,13 @@ type Adapter = {
   enqueue: PreviewQueue;
   send: (channel: number, field: RackField, value: number | null) => Promise<void>;
 };
+
+export function rackMixPreview(enqueue: PreviewQueue) {
+  return new MixPreview({
+    enqueue,
+    send: async (channel, field, value) => { await invokeCommand("channel_mix_live", { channel, field, value }); },
+  });
+}
 
 /** One frame per control and at most one waiting move behind other session work.
  * A restore takes its own place in the same lane, after any ordinary release edit. */
