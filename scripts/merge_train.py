@@ -30,6 +30,7 @@ REQUIRED = (*RUST, "ui")
 PILOT_REQUIRED = (*REQUIRED, "e2e")
 SELECTOR = "changes"
 LINUX = "dsp-wasm32"
+WASM_BUILD = "Run cargo build -p grooviq-dsp --target wasm32-unknown-unknown"
 BUDGETS = ("Optimized 10,000-note edit budget", "Optimized 8-second export budget")
 PENDING = {None, "queued", "in_progress", "pending", "requested", "waiting"}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "stale", "neutral", "skipped"}
@@ -159,10 +160,18 @@ def api_time(value):
 def linux_budget_status(job):
     if job.get("status") and job["status"] in PENDING and job.get("conclusion") is None:
         return "pending"
-    if (job.get("status") != "completed" or job.get("conclusion") != "success"
+    if (job.get("status") != "completed"
             or job.get("labels") != ["ubuntu-latest"] or job.get("runner_group_name") != "GitHub Actions"
             or type(job.get("runner_id")) is not int or job["runner_id"] <= 0
             or not isinstance(job.get("steps"), list)):
+        return "unproven"
+    # A runner/setup failure is not evidence against a batch member.
+    if job.get("conclusion") == "failure" and any(
+        step.get("name") in (WASM_BUILD, *BUDGETS) and step.get("status") == "completed"
+        and step.get("conclusion") == "failure" for step in job["steps"]
+    ):
+        return "failure"
+    if job.get("conclusion") != "success":
         return "unproven"
     results = []
     for name in BUDGETS:
@@ -208,6 +217,8 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
         budgets = linux_budget_status(jobs.get(LINUX, {}))
         if budgets == "pending":
             pending = True
+        elif budgets == "failure":
+            failures.append(f"{LINUX} (failure)")
         elif budgets == "unproven" or (budgets == "skipped" and not mac_skipped):
             cancelled.append(f"{LINUX} (unproven Linux budgets)")
         elif mac_skipped:
@@ -215,7 +226,8 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
             if selected and git is not None and batch_base and repo.confirm_mac_skip(jobs):
                 decision = git.mac_decision(head, batch_base, budgets=budgets == "skipped")
             if budgets == "skipped" and decision == "skip-mac":
-                cancelled.append(f"{LINUX} (unproven Linux budget skip)")
+                # Retrying the same run carries the selector's disputed exemption.
+                cancelled.append("unproven Mac skip: unproven Linux budget skip")
             elif decision != ("skip-budgets" if budgets == "skipped" else "skip-mac"):
                 cancelled.append(f"unproven Mac skip: {decision[:300]}")
     return ", ".join(failures), ", ".join(cancelled), pending
@@ -238,6 +250,11 @@ def main_check_hold(repo, git, base, failed_checks=""):
     failures, _, pending = check_status(repo, base, scope="main", checks=checks)
     if failures:
         return f"main is red ({failures})"
+    if LINUX in failed_checks and LINUX in checks:
+        state = checks[LINUX][0]
+        if state == "failure":
+            return f"main is red ({LINUX})"
+        pending |= state in PENDING
     if pending:
         return f"main is pending at {base}"
     if RUST[0] not in failed_checks or checks.get(RUST[0], (None,))[0] == "success":
@@ -938,7 +955,7 @@ class GitHub:
         sources = checks.sources
         for check in self.check_runs(sha) if rows is None else rows:
             name = check["name"]
-            if ((name in self.required or name == SELECTOR) and check["head_sha"] == sha
+            if ((name in self.required or name in (SELECTOR, LINUX)) and check["head_sha"] == sha
                     and (check.get("app") or {}).get("id") == ACTIONS_APP):
                 if name in checks:
                     if name != SELECTOR:
