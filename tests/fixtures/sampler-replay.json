@@ -166,6 +166,98 @@
     "frames": 24000,
     "gestures": {
       "recipes": {
+        "audible": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 62,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "2"
+              },
+              "start": 1800,
+              "trigger": 1800
+            },
+            {
+              "key": 63,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "3"
+              },
+              "start": 6000,
+              "trigger": 6000
+            },
+            {
+              "key": 64,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "4"
+              },
+              "start": 7800,
+              "trigger": 7800
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 18000
+            },
+            {
+              "key": 65,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "5"
+              },
+              "start": 13800,
+              "trigger": 19800
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
         "cut": {
           "end": 24000,
           "fadeIn": 0,
@@ -201,6 +293,59 @@
               },
               "start": 12000,
               "trigger": 12000
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
+        "dashed": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 18000
+            },
+            {
+              "key": 62,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "2"
+              },
+              "start": 13800,
+              "trigger": 19800
             }
           ],
           "start": 0,
@@ -281,6 +426,46 @@
               },
               "start": 12000,
               "trigger": 12000
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
+        "left": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 5143
             }
           ],
           "start": 0,
@@ -456,6 +641,99 @@
               },
               "start": 12000,
               "trigger": 12000
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
+        "right": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 18000
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
+        "scissors": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 10286
+            },
+            {
+              "key": 62,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "2"
+              },
+              "start": 17143,
+              "trigger": 15429
             }
           ],
           "start": 0,
@@ -758,6 +1036,72 @@
           "affectedNotes": 0,
           "from": "keep",
           "to": "whole"
+        },
+        {
+          "action": {
+            "frames": [
+              0,
+              18000
+            ],
+            "kind": "triggers"
+          },
+          "affectedNotes": 0,
+          "from": "cut",
+          "to": "right"
+        },
+        {
+          "action": {
+            "kind": "recut",
+            "starts": [
+              0,
+              12000,
+              13800
+            ]
+          },
+          "affectedNotes": 0,
+          "from": "right",
+          "to": "dashed"
+        },
+        {
+          "action": {
+            "kind": "recut",
+            "starts": [
+              0,
+              12000,
+              17143
+            ]
+          },
+          "affectedNotes": 0,
+          "from": "moved",
+          "to": "scissors"
+        },
+        {
+          "action": {
+            "frames": [
+              0,
+              5143
+            ],
+            "kind": "triggers"
+          },
+          "affectedNotes": 0,
+          "from": "moved",
+          "to": "left"
+        },
+        {
+          "action": {
+            "kind": "recut",
+            "starts": [
+              0,
+              1800,
+              6000,
+              7800,
+              12000,
+              13800
+            ]
+          },
+          "affectedNotes": 0,
+          "from": "right",
+          "to": "audible"
         }
       ]
     },
