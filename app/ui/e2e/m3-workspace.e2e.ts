@@ -1,3 +1,4 @@
+import { nextFrame } from "./rollHelpers";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import type { Page } from "@playwright/test";
 import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
@@ -457,6 +458,25 @@ test("T9 Playlist and rack focus respect modifiers and text entry", async ({ app
   await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeHidden();
 });
 
+test("T9 the Playlist follows a newly opened rack across the compact breakpoint", async ({ app }) => {
+  const channel = app.getByRole("group", { name: "B", exact: true }).locator(".channel-name");
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  const top = () => playlist.evaluate(el => el.getBoundingClientRect().top);
+  await channel.focus();
+  // Let the empty rack acquire its rows, then present the resize before a panel key can hide it.
+  await nextFrame(app);
+  await app.setViewportSize({ width: 900, height: 560 });
+  await nextFrame(app);
+  const compact = await top();
+  await app.setViewportSize({ width: 1280, height: 560 });
+  await nextFrame(app);
+  expect(await top()).toBeGreaterThan(compact);
+  await app.setViewportSize({ width: 900, height: 560 });
+  await nextFrame(app);
+  expect(await top()).toBe(compact);
+  await expect(channel).toBeFocused();
+  await expect(playlist).toBeInViewport({ ratio: 0.99 });
+});
 test("T9 bringing back a folded Playlist preserves the rack and selected channel", async ({ app }) => {
   const rack = app.getByRole("region", { name: "Channel rack" });
   const original = await rack.elementHandle();
