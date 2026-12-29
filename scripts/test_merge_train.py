@@ -221,7 +221,7 @@ class MacRebuildTests(unittest.TestCase):
     def jobs(self, mac=70, windows=90):
         def stamp(age):
             return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now-age))
-        return dict(id=11, run_id=44, created_at=stamp(mac)), dict(id=12, started_at=stamp(windows))
+        return dict(id=11, run_id=44, created_at=stamp(mac)), dict(id=12, status="in_progress", started_at=stamp(windows))
 
     def tick(self):
         with redirect_stdout(io.StringIO()) as out:
@@ -259,13 +259,13 @@ class MacRebuildTests(unittest.TestCase):
         self.mac.save(ACTIVE, self.mac.LIMIT)
         self.git.classify({10, 30})
         # Windows is already green. Only the Mac is still waiting for a runner.
-        self.repo.batch_native_jobs.side_effect = lambda head, allow_finished_windows=False: (
-            self.jobs(windows=640) if allow_finished_windows else None)
+        self.repo.batch_native_jobs.return_value[1].update(status="completed", conclusion="success")
         order = {n: sha(n) for n in (10, 20, 30, 40, 50)}
         with redirect_stdout(io.StringIO()):
             train.tick(self.repo, self.git, order, limit=2, agent_deadline=self.mac.deadline)
         [(free, lease)] = self.git.writes
         self.assertEqual(lease, ACTIVE)
+        self.repo.cancel_replaced_batch.assert_called_once_with(44, ACTIVE, free, self.mac.enabled)
         self.git.active, self.git.description = free, self.git.commits[free][2]
         self.assertEqual(train.Batch.parse(self.git.description),
                          train.Batch(BASE, [(20, sha(20)), (40, sha(40))], []))
@@ -278,6 +278,67 @@ class MacRebuildTests(unittest.TestCase):
         self.assertEqual(train.Batch.parse(self.git.commits[native][2]),
                          train.Batch(sha(340), [(10, sha(10)), (30, sha(30))], [], True))
         self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": native, "count": 0})
+
+    def test_switch_on_expired_windows_or_exhaustion_gives_every_mac_70_seconds(self):
+        for count, windows, done, age, fresh_age, switch in (
+            (1, 300, False, 70, 70, True),
+            (0, 120, True, 70, 70, True),
+            (4, 600, False, 69, 70, False),
+            (5, 120, False, 69, 70, False),
+            (5, 120, False, 70, 69, False),
+            (5, 120, False, 70, 70, True),
+        ):
+            with self.subTest(count=count, windows=windows, done=done, age=age, fresh=fresh_age):
+                self.git.writes.clear()
+                self.mac.save(ACTIVE, count)
+                self.git.classify({10})
+                pairs = [self.jobs(mac=seconds, windows=windows) for seconds in (age, fresh_age)]
+                for _, win in pairs:
+                    win.update(status="completed" if done else "in_progress", conclusion="success" if done else None)
+                self.repo.batch_native_jobs.side_effect = pairs
+                with redirect_stdout(io.StringIO()):
+                    train.tick(self.repo, self.git, {10: sha(10), 20: sha(20)}, agent_deadline=self.mac.deadline)
+                self.assertEqual(len(self.git.writes), int(switch))
+                if switch:
+                    [(head, lease)] = self.git.writes
+                    self.assertEqual(lease, ACTIVE)
+                    self.assertEqual(train.Batch.parse(self.git.commits[head][2]), train.Batch(BASE, [(20, sha(20))], []))
+                self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": ACTIVE, "count": count})
+
+    def test_switch_ignores_held_refused_and_conflicting_heads_without_rejecting(self):
+        self.mac.save(ACTIVE, self.mac.LIMIT)
+        self.git.classify({10})
+        self.repo.prs[20]["draft"] = True
+        def checks(n, h):
+            if n == 30:
+                raise train.EvidenceRefused("ambiguous")
+            return self.repo.checks(h)
+
+        self.repo.pr_checks = checks
+        self.git.conflicts.update({(BASE, sha(40)), (ACTIVE, sha(50))})
+        with redirect_stdout(io.StringIO()) as output:
+            train.tick(self.repo, self.git, {n: sha(n) for n in self.repo.prs}, agent_deadline=self.mac.deadline)
+        [(head, lease)] = self.git.writes
+        self.assertEqual(lease, ACTIVE)
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]), train.Batch(BASE, [(60, sha(60))], []))
+        self.assertFalse(self.repo.rejected)
+        self.assertNotIn("Held", output.getvalue())
+
+    def test_switch_checks_combined_free_changes_against_displaced_tree(self):
+        self.mac.save(ACTIVE, self.mac.LIMIT)
+        self.git.classify({10})
+        merge = self.git.merge_tree
+
+        def combined_conflict(parent, head):
+            if parent == ACTIVE and head in self.git.commits and self.git.commits[head][1] != BASE:
+                return None
+            return merge(parent, head)
+
+        self.git.merge_tree = combined_conflict
+        with redirect_stdout(io.StringIO()):
+            train.tick(self.repo, self.git, {n: sha(n) for n in (10, 20, 30)}, agent_deadline=self.mac.deadline)
+        [(head, _)] = self.git.writes
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]).members, [(20, sha(20))])
 
     def test_exhaustion_keeps_active_if_no_proven_free_batch_or_late_change(self):
         for case in ("all native", "combined needs Mac", "pending", "assignment", "other job", "other run",
@@ -414,9 +475,9 @@ class MacRebuildTests(unittest.TestCase):
             for zone in ("UTC", "UTC-2"):
                 with self.subTest(zone=zone), patch.dict(os.environ, {"TZ": zone}):
                     time.tzset()
-                    self.assertTrue(self.mac.waiting(self.jobs()))
-                    self.assertFalse(self.mac.waiting(self.jobs(mac=69)))
-                    self.assertFalse(self.mac.waiting(self.jobs(windows=300)))
+                    self.assertEqual(self.mac.action(self.jobs(), 0), "rebuild")
+                    self.assertIsNone(self.mac.action(self.jobs(mac=69), 0))
+                    self.assertEqual(self.mac.action(self.jobs(windows=300), 0), "switch")
         finally:
             time.tzset()
 
@@ -587,20 +648,19 @@ class MacAcquisitionApiTests(unittest.TestCase):
                  "runner_id": None, "steps": []} for i, name in enumerate((*train.PILOT_REQUIRED, "changes"), 1)]
         jobs[-1].update(status="completed", conclusion="success")
 
-        def pair(rows, count=1, switching=False, **changes):
+        def pair(rows, count=1, **changes):
             repo.api = Mock(side_effect=[{"total_count": count, "workflow_runs": [{**run, **changes}]},
                                          {"total_count": len(rows), "jobs": rows}])
-            result = repo.batch_native_jobs(E2E_BATCH, allow_finished_windows=switching)
+            result = repo.batch_native_jobs(E2E_BATCH)
             self.assertEqual(repo.api.call_args_list[0].args[0], E2E_WORKFLOW_PATH)
             return result
 
         self.assertEqual(pair(jobs), tuple(jobs[:2]))
         finished = deepcopy(jobs)
         finished[1].update(status="completed", conclusion="success")
-        self.assertEqual(pair(finished, switching=True), tuple(finished[:2]))
-        self.assertIsNone(pair(finished))
+        self.assertEqual(pair(finished), tuple(finished[:2]))
         finished[1]["conclusion"] = "failure"
-        self.assertIsNone(pair(finished, switching=True))
+        self.assertIsNone(pair(finished))
         self.assertFalse(pair(jobs, count=2))
         for changes in (dict(head_sha=BASE), dict(event="pull_request"), dict(head_branch="main"),
                         dict(run_attempt=2), dict(status="completed")):
@@ -609,7 +669,7 @@ class MacAcquisitionApiTests(unittest.TestCase):
                               (0, dict(runner_name="assigned")), (0, dict(runner_id=False)),
                               (0, dict(run_id=77)), (2, dict(conclusion="failure")),
                               (-1, dict(status="queued", conclusion=None)),
-                              (1, dict(status="completed", conclusion="success")), (1, dict(id=0)),
+                              (1, dict(status="completed", conclusion=None)), (1, dict(id=0)),
                               (0, dict(steps=[{}])), (0, dict(head_sha=BASE)), (1, dict(run_attempt=2)),
                               (2, dict(status="completed", conclusion="failure")),
                               (3, dict(status="completed", conclusion="failure"))]:
@@ -617,8 +677,6 @@ class MacAcquisitionApiTests(unittest.TestCase):
             rows[index].update(change)
             with self.subTest(index=index, change=change):
                 self.assertFalse(pair(rows))
-                if index == 0:
-                    self.assertFalse(pair(rows, switching=True))
         self.assertFalse(pair([*jobs, {**jobs[1], "name": "e2e-browser (webkit, 1, 3)",
                                       "status": "completed", "conclusion": "failure"}]))
         self.assertFalse(pair([*jobs, jobs[0]]))
@@ -691,6 +749,28 @@ class MergeTrainTests(unittest.TestCase):
         self.run_tick((30, 10, 20, 40), limit=2)
         self.written([30, 10])
         self.assertFalse(self.repo.merged)
+
+    def test_unattended_lookahead_cannot_latch_on_late_conflicts_or_failures(self):
+        self.git.classify({10, 50})
+        self.repo.reject = GitHub(hold_rejections=True).reject
+        self.git.conflicts.add((BASE, sha(30)))
+        self.repo.states[sha(40)] = {**GREEN, "ui": ("failure", "")}
+        out = self.run_tick((10, 20, 30, 40, 50, 60), limit=2, agent_deadline=float("inf"))
+        self.assertNotIn("Held", out)
+        [(head, _)] = self.git.writes
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]).members, [(10, sha(10)), (50, sha(50))])
+        with self.assertRaisesRegex(RuntimeError, "conflicts with main"):
+            self.run_tick((10, 30), limit=2, agent_deadline=float("inf"))
+
+    def test_three_free_members_keep_the_complete_chain_in_priority_order(self):
+        self.git.classify({10, 30}, last_native=True)
+        self.run_tick((40, 10, 20, 30, 50), limit=3)
+        self.written([40, 20, 50])
+        [(tip, _)] = self.git.writes
+        _, second, _ = self.git.commits[tip]
+        _, first, message = self.git.commits[second]
+        self.assertEqual(message, "Train squash of #20")
+        self.assertEqual(self.git.commits[first][1:], (BASE, "Train squash of #40"))
 
     def test_independent_squashes_alternate_kinds_and_keep_order_within_each_kind(self):
         for last_native in (False, True):
@@ -3003,10 +3083,12 @@ class GitIntegrationTest(unittest.TestCase):
 
             repo = Repo()
             order = {10: edit("app/ui/a.ts"), 20: edit("engine/macos.rs"),
-                     30: edit("app/ui/b.ts"), 40: edit("engine/unix.rs")}
+                     30: edit("app/ui/b.ts"), 40: edit("engine/unix.rs"),
+                     50: edit("app/ui/c.ts"), 60: edit("engine/darwin.rs")}
             for number, head in order.items():
                 repo.prs[number]["head"]["sha"] = head
-            for last, expected, mac in (("app/ui/previous.ts", [20, 40], True), ("engine/apple.rs", [10, 30], False)):
+            for last, expected, mac in (("app/ui/previous.ts", [20, 40, 60], True),
+                                        ("engine/apple.rs", [10, 30, 50], False)):
                 tip = edit(last)
                 # Only the main commit is available to this fresh instance.
                 layer = train.Git(root)
@@ -3014,7 +3096,7 @@ class GitIntegrationTest(unittest.TestCase):
                 layer.fetch_pull = lambda n, h: order[n] == h
                 layer.publish = Mock()
                 with redirect_stdout(io.StringIO()):
-                    train.build_batch(repo, layer, tip, "", order, 2)
+                    train.build_batch(repo, layer, tip, "", order, 3)
                 published, lease = layer.publish.call_args.args
                 self.assertEqual(lease, "")
                 batch = train.Batch.parse(layer.message(published))

@@ -220,18 +220,22 @@ def main_check_hold(repo, git, base, failed_checks=""):
     return None
 
 
-def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
+def eligible(repo, git, candidate, order, base, *, wait_for_checks=False, quiet=False):
     """Return None only for a pending member whose active batch should be preserved."""
     number, head = candidate
     reason = hold_reason(repo.pull(number), head, order.get(number))
     if reason:
-        print(f"Held #{number}: {reason}.")
+        if not quiet:
+            print(f"Held #{number}: {reason}.")
         return False
     try:
         failures, cancelled, pending = check_status(repo, head, scope="pr", checks=repo.pr_checks(number, head))
     except EvidenceRefused as error:
-        print(f"Held #{number}: CI evidence refused: {error}.")
+        if not quiet:
+            print(f"Held #{number}: CI evidence refused: {error}.")
         return False
+    if quiet:
+        return not (failures or cancelled or pending)
     if failures:
         main_hold = main_check_hold(repo, git, base, failures)
         if main_hold:
@@ -272,14 +276,20 @@ class MacRebuilds:
             os.fsync(f.fileno())
         tmp.replace(self.path)
 
-    @staticmethod
-    def waiting(pair):
+    @classmethod
+    def action(cls, pair, count):
         if not pair:
-            return False
+            return None
         mac, windows = pair
         now = time.time()
-        return (now - api_time(mac["created_at"]).replace(tzinfo=timezone.utc).timestamp() >= 70
-                and 0 <= now - api_time(windows["started_at"]).replace(tzinfo=timezone.utc).timestamp() < 300)
+        if now - api_time(mac["created_at"]).replace(tzinfo=timezone.utc).timestamp() < 70:
+            return None
+        if count == cls.LIMIT or windows["status"] == "completed":
+            return "switch"
+        age = now - api_time(windows["started_at"]).replace(tzinfo=timezone.utc).timestamp()
+        if age < 0:
+            return None
+        return "rebuild" if age < 300 else "switch"
 
     def replace(self, repo, git, head, batch, *, order=None, limit=4):
         try:
@@ -289,56 +299,52 @@ class MacRebuilds:
             count = saved["count"]
             if saved["sha"] != head or type(count) is not int or not 0 <= count <= self.LIMIT:
                 return False
-            switch = count == self.LIMIT
+            pair = repo.batch_native_jobs(head)
+            action = self.action(pair, count)
+            if not action:
+                return False
             next_batch = batch
-            if switch:
+            if action == "switch":
                 # Never displace a bisection. The native pins stay in the approved
                 # order and get a new budget on the next base after the free batch.
                 if batch.suspects or not order:
                     return False
                 other = [item for item in order.items() if item not in batch.members]
-                if not other:
-                    return False
-                pair = repo.batch_native_jobs(head, allow_finished_windows=True)
-                if not pair:
-                    return False
-                git.fetch(batch.base)
-                plan = plan_batch(repo, git, batch.base, order, other, limit, free_only=True)
+                plan = plan_batch(repo, git, batch.base, order, other, limit, overtake=head)
                 if not plan:
                     return False
                 replacement, next_batch, _ = plan
             else:
-                pair = repo.batch_native_jobs(head)
-                if not self.waiting(pair) or not repo.mac_capacity(self.enabled):
+                if not repo.mac_capacity(self.enabled):
                     return False
                 replacement = git.commit(git.tree(head), git.parent(head), batch.message())
-            pins = batch.members + next_batch.members if switch else batch.members
+            pins = batch.members + next_batch.members if action == "switch" else batch.members
             for number, approved in pins:
                 if not self.enabled() or hold_reason(repo.pull(number), approved, approved):
                     return False
             if replacement == head or git.refs() != (batch.base, head) or not self.enabled():
                 return False
-            fresh = repo.batch_native_jobs(head, allow_finished_windows=True) if switch else repo.batch_native_jobs(head)
-            if not fresh or (not switch and not self.waiting(fresh)) or not self.enabled():
+            fresh = repo.batch_native_jobs(head)
+            if self.action(fresh, count) != action or not self.enabled():
                 return False
             if fresh[0]["run_id"] != pair[0]["run_id"] or [j["id"] for j in fresh] != [j["id"] for j in pair]:
                 return False
             # Reserve the attempt before the leased push. On a lost response,
             # only the proposed tip may continue under this budget.
-            if not switch:
+            if action == "rebuild":
                 self.save(replacement, count + 1)
         except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
             return False
 
-        if switch:
-            publish_batch(repo, git, replacement, head, next_batch, f" ahead of {head} after Mac rebuild limit")
-            return True
-        git.publish(replacement, head)
-        print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
-              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).", flush=True)
+        if action == "switch":
+            publish_batch(repo, git, replacement, head, next_batch, f" ahead of {head} after Mac rebuild window closed")
+        else:
+            git.publish(replacement, head)
+            print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
+                  f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).", flush=True)
+            if count + 1 == self.LIMIT:
+                print(f"Mac rebuild limit reached for {replacement}. Leaving it waiting.")
         repo.cancel_replaced_batch(fresh[0]["run_id"], head, replacement, self.enabled)
-        if count + 1 == self.LIMIT:
-            print(f"Mac rebuild limit reached for {replacement}. Leaving it waiting.")
         return True
 
 
@@ -352,35 +358,29 @@ def publish_batch(repo, git, head, active, batch, suffix=""):
             print("Mac rebuild budget unavailable. Leaving this batch waiting.")
 
 
-def plan_batch(repo, git, base, order, candidates, limit, *, suspects=None, free_only=False):
+def plan_batch(repo, git, base, order, candidates, limit, *, suspects=None, overtake=None):
     """Classify independent squashes on main, then verify the exact combined tree."""
-    prefer_mac = False if free_only else None
+    prefer_mac = False if overtake else None
     groups = {False: [], True: []}
     deferred = []
     for candidate in candidates:
         number, head = candidate
-        if free_only:
-            # A speculative switch must not reject PRs or disturb an ordinary waiting tick.
-            if not repo.mac_rebuilds.enabled():
-                return None
-            if hold_reason(repo.pull(number), head, order.get(number)):
-                continue
-            try:
-                checks = repo.pr_checks(number, head)
-            except EvidenceRefused:
-                continue
-            if any(check_status(repo, head, scope="pr", checks=checks)):
-                continue
-        elif not eligible(repo, git, candidate, order, base):
+        if overtake and not repo.mac_rebuilds.enabled():
+            return None
+        # Looking beyond the original batch limit must not reject a later head or latch the supervisor.
+        quiet = overtake is not None or len(groups[True]) + len(groups[False]) >= limit
+        if not eligible(repo, git, candidate, order, base, quiet=quiet):
             continue
         if not git.fetch_pull(number, head):
-            if not free_only:
+            if not quiet:
                 print(f"Held #{number}: fetched head moved; supply the new approved head.")
             continue
         tree = git.merge_tree(base, head)
         if tree is None:
-            if not free_only:
+            if not quiet:
                 reject(repo, number, head, "conflicts with main; refresh and re-enrol")
+            continue
+        if overtake and git.merge_tree(overtake, head) is None:
             continue
         message = f"Train squash of #{number}"
         trial = git.commit(tree, base, message)
@@ -389,8 +389,6 @@ def plan_batch(repo, git, base, order, candidates, limit, *, suspects=None, free
         if prefer_mac is None:
             prefer_mac = git.mac_decision(base, None) == "skip-mac"
         group = groups[needs_mac]
-        if free_only and needs_mac:
-            continue
         if len(group) == limit:
             continue
         parent = base
@@ -398,11 +396,13 @@ def plan_batch(repo, git, base, order, candidates, limit, *, suspects=None, free
             parent = group[-1][1]
             tree = git.merge_tree(parent, head)
             if tree is None:
-                if not free_only:
+                if not quiet:
                     print(f"Deferred #{number}: conflicts with an earlier batch member.")
                 deferred.append(candidate)
                 continue
             trial = git.commit(tree, parent, message)
+            if overtake and git.merge_tree(overtake, trial) is None:
+                continue
         group.append((candidate, trial, tree, parent))
         if len(groups[prefer_mac]) == limit:
             break
@@ -422,7 +422,7 @@ def plan_batch(repo, git, base, order, candidates, limit, *, suspects=None, free
     if selected and decision == "skip-mac":
         decision = "run-mac (individual squash requires Mac)"
     if decision != "skip-mac":
-        if free_only:
+        if overtake:
             return None
         batch.mac_required = True
         head = git.commit(tree, parent, batch.message())
@@ -968,7 +968,7 @@ class GitHub:
             return unknown
         return unknown
 
-    def batch_native_jobs(self, sha, *, allow_finished_windows=False):
+    def batch_native_jobs(self, sha):
         query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 1})
         page = self.api(f"actions/workflows/ci.yml/runs?{query}")
         if page["total_count"] != 1 or len(page["workflow_runs"]) != 1:
@@ -1002,7 +1002,7 @@ class GitHub:
         runner = mac["runner_id"]
         if (mac["status"] != "queued" or (runner is not None and (type(runner) is not int or runner != 0))
                 or mac.get("runner_name") not in (None, "") or mac["steps"] != []
-                or (windows["status"] not in ("queued", "in_progress") and not allow_finished_windows)):
+                or windows["status"] not in ("queued", "in_progress", "completed")):
             return None
         return mac, windows
 
