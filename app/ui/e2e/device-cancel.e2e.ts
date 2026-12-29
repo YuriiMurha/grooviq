@@ -80,21 +80,3 @@ for (const refused of [false, true]) {
     expect(await stored(mock)).toBe(expected);
   });
 }
-
-test("the bank owns trim after a first cut, and a stale page cannot send a parameter", async ({ app, mock }) => {
-  const { generation } = await mock.view();
-  const request = (param: string, value: number | null, at = generation) => app.evaluate(args => {
-    const shell = window as unknown as { __TAURI_INTERNALS__: { invoke(name: string, args: object): Promise<unknown> } };
-    return shell.__TAURI_INTERNALS__.invoke("channel_param_live", args);
-  }, { generation: at, channel: 1, param, value });
-  await request("start", 0.3);
-  await mock.eval("m => { m.state.project.channels[0].samplerEdit = true; }");
-  for (const [param, expected] of [["start", 0], ["end", 1]] as const) {
-    await expect(request(param, 0.4)).rejects.toBeDefined();
-    await request(param, null);
-    expect(await mock.eval(`m => m.state.liveParams.get('1:${param}')`)).toBe(expected);
-  }
-  await request("gain", -6);
-  await expect(request("gain", null, generation + 1)).rejects.toBeDefined();
-  expect(await mock.eval("m => m.state.liveParams.get('1:gain')")).toBe(-6);
-});

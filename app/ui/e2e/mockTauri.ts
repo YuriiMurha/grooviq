@@ -69,8 +69,6 @@ export interface MockChannel {
   mute: boolean;
   solo: boolean;
   sampler: Record<string, number>;
-  /** A cut bank owns the trim, independent of the displayed markers. */
-  samplerEdit?: boolean;
   /** Sampler unless said otherwise. */
   kind?: "sampler" | "synth";
   synth?: Record<string, number>;
@@ -845,7 +843,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const instrument = c.kind === "synth" ? "synth" : "sampler";
     const store = instrument === "synth" ? c.synth : c.sampler;
     const changes = inputs.map(({ param, value }) => {
-      if (c.samplerEdit && (param === "start" || param === "end")) throw "Trim is part of the sampler edit.";
       const checked = instrumentParam(c, param, value);
       if (strict && checked.value !== value) throw "Parameter outside range";
       return { param, before: store?.[param], after: checked.value, fallback: checked.spec[3] };
@@ -2841,9 +2838,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const c = s.project.channels[channelIndex(a.channel)];
       const { spec, value } = instrumentParam(c, a.param, a.value ?? 0);
       const trim = c.kind !== "synth" && (a.param === "start" || a.param === "end");
-      if (trim && c.samplerEdit && a.value != null) throw "Trim is part of the sampler edit.";
       const stored = c.kind === "synth" ? c.synth : c.sampler;
-      const restore = trim && c.samplerEdit ? spec[3] : stored?.[spec[0]] ?? spec[3];
+      const restore = stored?.[spec[0]] ?? spec[3];
       s.liveParams.set(`${c.id}:${spec[0]}`, a.value == null ? restore : value);
       if (trim && a.value != null) invalidateTrim(c.id);
       return null;

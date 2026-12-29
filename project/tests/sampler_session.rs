@@ -678,13 +678,16 @@ fn cancelling_either_marker_after_the_first_cut_leaves_trim_to_the_bank() {
 }
 
 #[test]
-fn a_dropped_marker_move_does_not_invalidate_the_trim_stamp() {
+fn only_a_marker_move_accepted_by_the_engine_invalidates_the_trim_stamp() {
     let mut r = Rig::new(true);
     let stamp = r.s.sampler_trim_view(1).unwrap().stamp;
     while r.c.lock().unwrap().send(Command::Stop).is_ok() {}
     r.s.param_live(1, "start", 0.3).unwrap();
     assert_eq!(r.s.sampler_trim_view(1).unwrap().stamp, stamp);
     r.drain();
+    r.s.param_live(1, "start", 0.3).unwrap();
+    assert_ne!(r.s.sampler_trim_view(1).unwrap().stamp, stamp);
+    r.s.param_live(1, "start", None).unwrap();
     r.compare();
 }
 
