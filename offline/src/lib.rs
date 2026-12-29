@@ -6,6 +6,7 @@ mod hits;
 pub use analysis::{Analysis, analyse};
 pub use hits::{AnalysisError, Hit, HitSuggestions, detect_hits};
 
+mod drums;
 mod music;
 mod warp;
 pub use warp::{

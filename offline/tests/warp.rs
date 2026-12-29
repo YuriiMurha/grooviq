@@ -209,3 +209,67 @@ fn music_groups_equal_intervals_and_crossfades_speed_changes() {
         assert!(join.iter().any(|s| s.abs() > 0.05));
     }
 }
+
+fn rms(l: &[f32], r: &[f32]) -> f64 {
+    libm::sqrt(
+        l.iter()
+            .chain(r)
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / (2 * l.len()) as f64,
+    )
+}
+
+#[test]
+fn anchored_attacks_and_linked_level() {
+    let n = 48000;
+    let hits = [2400usize, 4080, 14160, 24000, 25680, 39120];
+    let mut l = vec![0.; n];
+    let mut r = vec![0.; n];
+    for (j, &hit) in hits.iter().enumerate() {
+        let until = hits.get(j + 1).copied().unwrap_or(n);
+        for i in hit..until {
+            let time = (i - hit) as f64 / 48000.;
+            let s = (0.24 * libm::exp(-time * 55.) * libm::cos(std::f64::consts::TAU * 150. * time))
+                as f32;
+            l[i] = if j % 2 == 0 { s } else { s * 0.3 };
+            r[i] = if j % 2 == 0 { -s * 0.3 } else { -s };
+        }
+    }
+    for frames in [24000, 96000] {
+        let mut p = plan(n as u64, frames, WarpMode::Drums);
+        p.hits = hits.iter().map(|&i| i as u64).collect();
+        let a = render(&l, &r, 48000, &p).unwrap();
+        assert_eq!(
+            (a.frames(), a.right().len()),
+            (frames as usize, frames as usize)
+        );
+        let mut detected = Vec::new();
+        for i in 1..a.frames() {
+            let dl = (a.left()[i] - a.left()[i - 1]).abs();
+            let dr = (a.right()[i] - a.right()[i - 1]).abs();
+            if dl.max(dr) > 0.08 && detected.last().is_none_or(|&prev| i - prev > 480) {
+                detected.push(i);
+            }
+        }
+        assert_eq!(detected.len(), hits.len(), "{detected:?}");
+        let mut worst = 0;
+        for (j, (&actual, &src)) in detected.iter().zip(&hits).enumerate() {
+            let expected = src * frames as usize / n;
+            worst = worst.max(actual.abs_diff(expected));
+            assert_eq!(a.left()[actual].abs() > a.right()[actual].abs(), j % 2 == 0);
+            assert!(
+                rms(
+                    &a.left()[expected - 24..expected],
+                    &a.right()[expected - 24..expected]
+                ) < 0.015
+            );
+        }
+        let change = 20. * libm::log10(rms(a.left(), a.right()) / rms(&l, &r));
+        eprintln!(
+            "{frames} frames: {} hits, max error {worst} frames, {change:.4} dB",
+            detected.len()
+        );
+        assert!(worst <= 48 && change.abs() <= 0.5);
+    }
+}

@@ -7,6 +7,7 @@ pub const WARP_VERSION: u32 = 1;
 pub enum WarpMode {
     Tape,
     Music,
+    Drums,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +140,7 @@ struct Geometry {
     source: Vec<u64>,
     dest: Vec<u64>,
     trim: Range<u64>,
+    hits: Vec<u64>,
 }
 
 impl RenderPlan {
@@ -186,7 +188,7 @@ impl RenderPlan {
         for (pair, &cents) in self.destination.windows(2).zip(&self.cents) {
             let ratio = match self.mode {
                 WarpMode::Tape => pitch(cents),
-                WarpMode::Music => 1.,
+                WarpMode::Music | WarpMode::Drums => 1.,
             };
             end += (pair[1] - pair[0]) as f64 / ratio;
             dest.push((end * f64::from(rate) / f64::from(input.rate)).round() as u64);
@@ -212,6 +214,7 @@ impl RenderPlan {
             source,
             dest,
             trim,
+            hits: self.hits.iter().copied().map(convert).collect(),
         })
     }
 }
@@ -310,6 +313,39 @@ pub fn prepare_warp(
     };
     let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize);
     match plan.mode {
+        WarpMode::Drums => {
+            // A protected attack can lie inside a timing interval.
+            let mut cuts = geo.source.clone();
+            cuts.extend_from_slice(&geo.hits);
+            cuts.sort_unstable();
+            cuts.dedup();
+            let frames: Vec<_> = cuts
+                .iter()
+                .map(|&f| map(f, &geo.source, &geo.dest))
+                .collect();
+            if !valid_spans(&cuts, &frames) {
+                return Err(RenderError::InvalidPlan);
+            }
+            let mut sections: Vec<crate::music::Section> = Vec::new();
+            for (s, d) in cuts.windows(2).zip(frames.windows(2)) {
+                let index = geo.source.partition_point(|&f| f <= s[0]) - 1;
+                let section = crate::music::Section {
+                    source: s[0] as usize..s[1] as usize,
+                    dest: d[0] as usize..d[1] as usize,
+                    cents: plan.cents[index],
+                };
+                if let Some(last) = sections.last_mut()
+                    && geo.hits.binary_search(&s[0]).is_err()
+                    && last.extends(&section)
+                {
+                    last.source.end = section.source.end;
+                    last.dest.end = section.dest.end;
+                } else {
+                    sections.push(section);
+                }
+            }
+            crate::drums::drums(input, sections, &mut pcm, cancel)?;
+        }
         WarpMode::Music => {
             let sections = geo
                 .source

@@ -24,7 +24,7 @@ impl Section {
         self.source.len() as f64 / self.dest.len() as f64
     }
 
-    fn extends(&self, next: &Section) -> bool {
+    pub(crate) fn extends(&self, next: &Section) -> bool {
         self.cents == next.cents
             && self.source.len() as u64 * next.dest.len() as u64
                 == next.source.len() as u64 * self.dest.len() as u64
