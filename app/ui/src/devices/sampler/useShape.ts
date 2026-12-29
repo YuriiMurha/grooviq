@@ -89,7 +89,8 @@ export function useShape(sound: BlockSound, selected: SliceBlock, cuts: ReturnTy
       },
     };
   }
-  return { picture, down, held: !!draft, disabled, all, setAll, control, key,
+  return { picture, down, held: !!draft, field: draft?.field, disabled, all, setAll, control, key,
+    blur: () => finish(-1),
     keyUp: (e: KeyboardEvent) => { if (current()?.key === e.key) release(-1); },
     pointer: { onPointerMove: move, onPointerUp: (e: PointerEvent) => release(e.pointerId),
       onPointerCancel: (e: PointerEvent) => finish(e.pointerId), onLostPointerCapture: (e: PointerEvent) => finish(e.pointerId) } };

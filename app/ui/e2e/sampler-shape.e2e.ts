@@ -123,3 +123,80 @@ test("Reverse, Mute and their shortcuts expose mixed states and leave plain note
     await undo(app, mock);
   }
 });
+
+test.describe("three slices", () => {
+  test.use({ seed: seed("split") });
+  test("Tighten previews the grid, moves both flags together and restores both in one Undo", async ({ app, mock }) => {
+    const { dialog } = await open(app);
+    const tighten = dialog.getByRole("button", { name: "Tighten" });
+    await tighten.hover();
+    await expect(dialog.getByRole("status", { name: "Tighten result" })).toContainText("2");
+    expect(await edits(mock)).toEqual([]);
+    await tighten.click();
+    await expect.poll(() => recipe(mock)).toEqual(recipes.tighten);
+    await app.mouse.move(2, 2);
+    await expect(dialog.getByRole("status", { name: "Tighten result" })).toContainText("0");
+    await undo(app, mock, "split");
+  });
+
+  test("One confirms the chosen slice, selection stays independent and Undo restores Slices", async ({ app, mock }) => {
+    const { dialog, wave, first } = await open(app);
+    const mode = dialog.getByRole("radiogroup", { name: "Keys play" });
+    await expect(mode.getByRole("radio", { name: "Slices" })).toBeChecked();
+    await wave.getByRole("button", { name: /Slice 3,/ }).click();
+    const one = mode.getByRole("radio", { name: "One" });
+    await one.click();
+    const question = app.getByRole("dialog", { name: "Change how keys play?" });
+    await expect(question).toContainText("1 note");
+    await app.keyboard.press("Escape");
+    expect(await recipe(mock)).toEqual(recipes.split);
+    await one.click();
+    await question.getByRole("button", { name: "Change mode" }).click();
+    await expect(one).toBeChecked();
+    await first.click();
+    await expect(dialog.getByRole("button", { name: /One plays/ })).toHaveAccessibleName(/Slice 3,/);
+    expect(await recipe(mock)).toEqual(recipes.one);
+    await undo(app, mock, "split");
+    await expect(mode.getByRole("radio", { name: "Slices" })).toBeChecked();
+    await dialog.getByRole("radio", { name: "Sound" }).click();
+    await expect(dialog.getByRole("slider", { name: "Root key" })).toBeDisabled();
+    await expect(dialog.getByRole("slider", { name: "Glide" })).toBeDisabled();
+    await expect(dialog.getByRole("switch", { name: "Follow keys" })).toBeDisabled();
+  });
+});
+
+test("narrow editors keep shape, timing and key mode reachable without stealing Escape", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  const { dialog } = await open(app);
+  await expect(dialog.getByRole("slider", { name: "Slice pitch" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("radiogroup", { name: "Keys play" })).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: "More" }).click();
+  await expect(dialog.getByRole("slider", { name: "Slice end fade" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "Tighten" })).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: "Reverse" }).click();
+  await expect.poll(() => recipe(mock)).toEqual(recipes.reverse);
+  await app.keyboard.press("Escape");
+  await expect(dialog.getByRole("button", { name: "More" })).toBeFocused();
+  await expect(dialog).toBeVisible();
+});
+
+test.describe("colliding sixteenths", () => {
+  const song = seed("split");
+  song.project.channels[0].recipe = { ...recipes.split, slices: recipes.split.slices.map((s, i) =>
+    ({ ...s, trigger: [0, 5143, 5500][i] })) };
+  test.use({ seed: song });
+  test("a conflict stays marked and an unchanged Tighten creates no history entry", async ({ app, mock }) => {
+    const { dialog } = await open(app);
+    const button = dialog.getByRole("button", { name: "Tighten" });
+    await button.focus();
+    const skipped = dialog.getByRole("button", { name: /Join slice 2 / });
+    await expect(skipped).toHaveAccessibleDescription(/Cannot move/);
+    await button.click();
+    await dialog.getByRole("slider", { name: "Slice pitch" }).focus();
+    await app.mouse.move(2, 2);
+    await expect(dialog.getByRole("status", { name: "Tighten result" })).toContainText("1 hit stayed");
+    await expect(skipped).toHaveAccessibleDescription(/Cannot move/);
+    expect(await edits(mock)).toEqual([]);
+    expect(await mock.view()).toMatchObject({ projectCanUndo: false });
+  });
+});

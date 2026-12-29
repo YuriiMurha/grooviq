@@ -16,10 +16,11 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
   onError: (message: string) => void, disabled: boolean) {
   const [pending, setPending] = useState<Question | null>(null);
   const [released, retain] = useState<SliceIntent | null>(null);
+  const [tightened, mark] = useState<string>();
   const source = sourceIdentity(sound.stamp);
   const version = useRef(0);
   useLayoutEffect(() => {
-    const reset = () => { version.current++; setPending(null); retain(null); };
+    const reset = () => { version.current++; setPending(null); retain(null); mark(undefined); };
     const off = onProjectReplacing(reset);
     return () => { off(); reset(); };
   }, [source]);
@@ -42,6 +43,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
       ask: (target, action, ticket, affectedNotes) => ask({ target, action, ticket, affectedNotes }),
     });
     if (current() && reply?.result.kind === "refused") onError(reply.result.message);
+    if (current()) return reply;
   }
 
   function act(gesture: BlockGesture, selected?: string, all = false) {
@@ -68,7 +70,15 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
       if (change?.type === "recut") return { kind: "recut", starts: change.starts };
       if (change?.type === "triggers") return { kind: "triggers", frames: change.frames };
       if (change?.type === "settings") return { kind: "settings", values: change.values.map(({ id, ...s }) => ({ slice: id, ...s })) };
+      if (change?.type === "playback") {
+        const { playback } = change;
+        return { kind: "playback", mode: playback.mode === "one" ? { kind: "one", slice: playback.id } : { kind: playback.mode } };
+      }
       return null;
+    }).then(reply => {
+      if (gesture.type === "tighten" && reply?.state && (reply.result.kind === "applied" || reply.result.kind === "current")) {
+        mark(reply.state.trim.stamp);
+      }
     }).finally(() => retain(last => last === intent ? null : last));
   }
 
@@ -80,17 +90,19 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
     const { ticket, target, action, affectedNotes: n } = pending;
     const first = action.kind === "recut" && sound.slices.length === 1;
     const whole = action.kind === "recut" && action.starts.length === 1;
+    const mode = action.kind === "playback";
     const cancel = () => void submit(target, action, { ticket, decision: "discard" });
     const effect = first ? "switch to Slices and Mono" : whole ? "play the whole sound" : "change which slices play";
-    question = createPortal(<ConfirmDialog title={first ? "Play slices?" : whole ? "Play the whole sound?" : "Change slices?"}
+    question = createPortal(<ConfirmDialog title={mode ? "Change how keys play?" : first ? "Play slices?" : whole ? "Play the whole sound?" : "Change slices?"}
       message={`This will ${effect} for ${n} ${n === 1 ? "note" : "notes"}. The notes stay in their patterns.`}
       actions={[
         { label: "Cancel", primary: true, hint: "Keep the current cuts.", onSelect: cancel },
         ...first ? [{ label: "Keep current mode", hint: "Cut without changing how keys play.",
           onSelect: () => void submit(target, { kind: "recutAs", starts: action.starts, mode: { kind: "whole" } }) }] : [],
-        { label: first ? "Play slices" : whole ? "Play whole" : "Apply cuts", hint: "Use these cuts in all patterns.",
+        { label: mode ? "Change mode" : first ? "Play slices" : whole ? "Play whole" : "Apply cuts",
+          hint: mode ? "Use this key mode in all patterns." : "Use these cuts in all patterns.",
           onSelect: () => void submit(target, action, { ticket, decision: "confirm" }) },
       ]} onDismiss={cancel} />, document.body);
   }
-  return { busy: !!pending || disabled, question, act, released };
+  return { busy: !!pending || disabled, question, act, released, tightened: tightened === sound.stamp };
 }

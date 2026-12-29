@@ -7,16 +7,18 @@ export interface ToggleProps {
   does: string;
   /** On: the engine's switches are on at 0.5 and up. */
   on: boolean;
+  disabled?: boolean;
   onChange: (on: boolean) => void;
 }
 
 /** An on/off parameter: a pill that lights up while it is on. A click or Enter flips it (Space
  * plays and stops in a device window). */
-export function Toggle({ id, label, does, on, onChange }: ToggleProps) {
+export function Toggle({ id, label, does, on, onChange, disabled }: ToggleProps) {
   return (
     <button
       type="button"
       role="switch"
+      disabled={disabled}
       aria-checked={on}
       className={`dtoggle${on ? " on" : ""}`}
       data-param={id}
