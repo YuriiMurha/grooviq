@@ -183,6 +183,19 @@ test("Windows shadow is bounded, non-blocking and isolated to canonical main pus
   }
 });
 
+test("the cancelled batch job names and receipt check agree with ci.yml", () => {
+  const { BATCH_JOBS, RECEIPT_STEP } = require("./ci-mac-guard.cjs");
+  const { jobs } = readWorkflow();
+  const names = Object.entries(jobs).flatMap(([key, job]) => {
+    const name = job.name ?? key;
+    if (!job.strategy?.matrix) return [name];
+    assert.deepEqual(Object.keys(job.strategy.matrix), ["include"]);
+    return job.strategy.matrix.include.map(row => `${name} (${Object.values(row).join(", ")})`);
+  });
+  assert.deepEqual(names.sort(), [...BATCH_JOBS].sort());
+  assert.equal(jobs.e2e.steps.find(step => step.id === "verify-receipts").name, RECEIPT_STEP);
+});
+
 test("the receipt's ordered step names agree with ci.yml", () => {
   const steps = readWorkflow().jobs["rust-macos"].steps;
   const names = ["Set up job", ...steps.map(step => step.name ?? `Run ${step.uses ?? step.run.split("\n")[0]}`),
