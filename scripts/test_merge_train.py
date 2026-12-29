@@ -47,6 +47,7 @@ E2E_JOBS_PATH = "actions/runs/45872387560/jobs?filter=latest&per_page=100"
 
 
 class Repo:
+    mac_rebuilds = None
     required = REQUIRED
 
     def __init__(self):
@@ -176,6 +177,204 @@ class FakeGit:
             *(f"Train-PR: {n} {sha(n)}" for n in members),
             *(f"Train-Suspect: {n} {sha(n)}" for n in suspects),
         ])
+
+
+class MacRebuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.now = 1800000000
+        self.start = self.now
+        self.repo = Repo()
+        self.git = FakeGit(self.repo)
+        self.git.batch([10])
+        self.batch = train.Batch(BASE, [(10, sha(10))], [(20, sha(20))], True)
+        self.git.description = self.batch.message()
+        (self.root / "order").write_text("order")
+        self.mac = self.controller()
+        self.mac.start(self.git, ACTIVE, self.batch)
+        self.repo.batch_native_jobs = Mock(side_effect=self.jobs)
+        self.repo.mac_capacity = Mock(return_value=True)
+        self.git.publish = self.push
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.enterContext(patch.object(train.time, "time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(train.time, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(train.time, "sleep", side_effect=self.advance))
+
+    def controller(self):
+        return train.MacRebuilds(self.root, self.now + 600, train.hashlib.sha256(b"order").hexdigest())
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def jobs(self, head):
+        self.assertEqual(self.git.active, head)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.start))
+        return (dict(id=11, run_id=44, created_at=stamp), dict(id=12, started_at=stamp))
+
+    def push(self, head, expected):
+        self.assertEqual(self.git.active, expected)
+        self.assertGreaterEqual(self.now-self.start, 60)
+        self.assertLessEqual(self.now-self.start, 90)
+        self.assertEqual(self.git.commits[head], (self.git.tested_tree, BASE, self.batch.message()))
+        pending = json.loads(self.mac.path.read_text())["publications"]
+        self.assertEqual((pending[-1]["sha"], pending[-2]["sha"], pending[-2]["mac"]), (head, expected, 11))
+        self.git.writes.append((head, expected))
+        self.git.active = head
+        self.start = self.now
+
+    def watch(self, *, resume=False):
+        with redirect_stdout(io.StringIO()) as out:
+            self.mac.watch(self.repo, self.git, self.git.active, self.batch, resume=resume)
+        return out.getvalue()
+
+    def test_deadline_and_restart_keep_one_budget_and_leave_last_request_waiting(self):
+        self.mac.deadline = self.now + 260
+        self.watch()
+        self.assertEqual(len(self.git.writes), 2)
+        self.mac = self.controller()
+        self.assertIn("limit reached", self.watch(resume=True))
+        self.assertEqual(len(self.git.writes), 5)
+        self.mac = self.controller()
+        self.watch(resume=True)
+        self.assertEqual(len(self.git.writes), 5)
+
+    def test_no_replacement_after_assignment_capacity_or_missing_evidence(self):
+        self.repo.batch_native_jobs.side_effect = [self.jobs(ACTIVE), None]
+        self.watch()
+        self.repo.batch_native_jobs.side_effect = self.jobs
+        self.repo.mac_capacity.return_value = False
+        self.watch()
+        self.repo.mac_capacity.return_value = True
+        self.repo.batch_native_jobs.side_effect = [self.jobs(ACTIVE), self.jobs(ACTIVE), None]
+        self.watch()
+        self.repo.batch_native_jobs.side_effect = OSError("no evidence")
+        self.watch()
+        self.assertFalse(self.git.writes)
+
+    def test_final_job_refresh_must_still_identify_the_same_request(self):
+        mac, windows = self.jobs(ACTIVE)
+        self.git.publish = Mock()
+        self.repo.batch_native_jobs.side_effect = [(mac, windows), (mac, windows), ({**mac, "id": 19}, windows)]
+        self.watch()
+        self.git.publish.assert_not_called()
+
+    def test_no_replacement_at_five_windows_minutes_or_after_member_or_ref_change(self):
+        self.now += 300
+        self.watch()
+        self.start = self.now
+        self.repo.prs[10]["labels"] = []
+        self.watch()
+        self.repo.prs[10]["labels"] = [{"name": "merge-train"}]
+        self.git.refs = Mock(side_effect=[(BASE, ACTIVE), (sha(42), ACTIVE)])
+        self.watch()
+        self.assertFalse(self.git.writes)
+
+    def test_stop_disable_and_order_change_during_wait_prevent_publication(self):
+        for name in (".grooviq-train/STOP", "disabled", "order"):
+            marker = self.root / name
+            marker.parent.mkdir(exist_ok=True)
+            self.start = self.now
+            def stop(seconds):
+                self.advance(seconds)
+                marker.write_text("changed")
+            with patch.object(train.time, "sleep", side_effect=stop):
+                self.watch()
+            self.assertTrue(marker.exists())
+            marker.unlink()
+        self.assertFalse(self.git.writes)
+
+    def test_ambiguous_push_cannot_retry_against_the_previous_tip(self):
+        self.git.publish = Mock(side_effect=OSError("lost response"))
+        with self.assertRaises(OSError):
+            self.watch()
+        self.mac = self.controller()
+        self.git.publish.side_effect = None
+        self.watch(resume=True)
+        self.git.publish.assert_called_once()
+
+    def test_resumption_requires_the_approved_chain_and_the_recorded_tree(self):
+        self.git.validated = False
+        with self.assertRaises(RuntimeError):
+            self.watch(resume=True)
+        self.git.validated = True
+        self.git.trees[ACTIVE] = sha(72)
+        self.git.publish = Mock()
+        self.watch(resume=True)
+        self.git.publish.assert_not_called()
+
+    def test_pending_tick_resumes_only_the_same_required_batch(self):
+        self.repo.mac_rebuilds = self.mac
+        self.repo.states[ACTIVE] = {**GREEN, REQUIRED[0]: ("queued", "")}
+        self.repo.batch_native_jobs.side_effect = [self.jobs(ACTIVE)] * 3 + [None]
+        with redirect_stdout(io.StringIO()):
+            train.tick(self.repo, self.git, {10: sha(10)}, agent_deadline=self.mac.deadline)
+        self.assertEqual(len(self.git.writes), 1)
+        self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_only_a_required_batch_arms_the_acquisition_window(self):
+        self.repo.mac_rebuilds = Mock()
+        self.git.publish = Mock()
+        self.git.active = ""
+        train.build_batch(self.repo, self.git, BASE, "", {10: sha(10)}, 1)
+        self.repo.mac_rebuilds.start.assert_not_called()
+        self.repo.mac_rebuilds.watch.assert_not_called()
+        self.git.mac_decision = Mock(return_value="run-mac")
+        train.build_batch(self.repo, self.git, BASE, "", {10: sha(10)}, 1)
+        self.repo.mac_rebuilds.start.assert_called_once()
+        self.repo.mac_rebuilds.watch.assert_called_once()
+
+
+class MacAcquisitionApiTests(unittest.TestCase):
+    def test_only_the_current_unassigned_batch_with_healthy_peers_qualifies(self):
+        repo = GitHub()
+        repo.required = train.PILOT_REQUIRED
+        run = {**E2E_WORKFLOW, "status": "in_progress", "workflow_id": 419584594}
+        jobs = [{**E2E_JOB, "id": i, "name": name, "status": "queued", "conclusion": None,
+                 "runner_id": None, "steps": []} for i, name in enumerate((*train.PILOT_REQUIRED, "changes"), 1)]
+        jobs[-1].update(status="completed", conclusion="success")
+
+        def pair(rows, **changes):
+            repo.api = Mock(side_effect=[{"total_count": 1, "workflow_runs": [{**run, **changes}]},
+                                         {"total_count": len(rows), "jobs": rows}])
+            result = repo.batch_native_jobs(E2E_BATCH)
+            self.assertEqual(repo.api.call_args_list[0].args[0], E2E_WORKFLOW_PATH)
+            return result
+
+        self.assertEqual(pair(jobs), tuple(jobs[:2]))
+        for changes in (dict(head_sha=BASE), dict(event="pull_request"), dict(head_branch="main"),
+                        dict(workflow_id=42), dict(run_attempt=2), dict(status="completed")):
+            self.assertFalse(pair(jobs, **changes))
+        for index, change in [(0, dict(status="in_progress")), (0, dict(runner_id=81)),
+                              (0, dict(steps=[{}])), (0, dict(head_sha=BASE)), (1, dict(run_attempt=2)),
+                              (2, dict(status="completed", conclusion="failure")),
+                              (3, dict(status="completed", conclusion="failure"))]:
+            rows = deepcopy(jobs)
+            rows[index].update(change)
+            self.assertFalse(pair(rows))
+        self.assertFalse(pair([*jobs, {**jobs[1], "name": "e2e-browser (webkit, 1, 3)",
+                                      "status": "completed", "conclusion": "failure"}]))
+        self.assertFalse(pair([*jobs, jobs[0]]))
+        self.assertFalse(pair(jobs[1:]))
+
+    def test_five_busy_macs_including_queued_workflows_prevent_a_rebuild(self):
+        repo = GitHub()
+        def capacity(count):
+            def api(path):
+                if path == "actions/runs?status=in_progress&per_page=100":
+                    return {"total_count": 0, "workflow_runs": []}
+                if path == "actions/runs?status=queued&per_page=100":
+                    return {"total_count": 1, "workflow_runs": [{"id": 44}]}
+                self.assertEqual(path, "actions/runs/44/jobs?filter=latest&per_page=100")
+                jobs = [dict(id=i, status="in_progress", labels=["macos-latest"], runner_id=9+i)
+                        for i in range(count)]
+                jobs.append(dict(id=10, status="queued", labels=["macos-latest"], runner_id=None))
+                return {"total_count": len(jobs), "jobs": jobs}
+            repo.api = api
+            return repo.mac_capacity(lambda: True)
+        self.assertTrue(capacity(4))
+        self.assertFalse(capacity(5))
 
 
 class MergeTrainTests(unittest.TestCase):

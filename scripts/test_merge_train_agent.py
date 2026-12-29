@@ -1510,6 +1510,20 @@ class AgentTests(unittest.TestCase):
         self.assertIn("wall-clock limit", " ".join(record["reason"]))
         self.assertTrue(self.agent.stopped.exists())
 
+    def test_mac_rebuild_child_requires_matching_supervisor_order(self):
+        self.agent.set_order(ORDER)
+        self.agent.registration.write_text(json.dumps({"mac_rebuilds": True}))
+        for entries in ([f"12={HEAD}"], [f"12={NEXT}"]):
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                script = Path(tmp) / "train.py"
+                script.write_text("import sys, json\nprint(json.dumps(sys.argv))\n")
+                result = agent_module.Agent.run_tick(self.agent, self.root, script, entries, 4)
+                argv = json.loads(result.stdout)
+                if entries == [f"12={HEAD}"]:
+                    self.assertEqual(argv[-2:], ["--mac-rebuild-order", hashlib.sha256(ORDER.encode()).hexdigest()])
+                else:
+                    self.assertNotIn("--mac-rebuild-order", argv)
+
     def test_child_exit_after_deadline_latches_as_timeout(self):
         self.agent.run_tick = agent_module.Agent.run_tick.__get__(self.agent)
         self.agent.set_order(ORDER)
@@ -1844,6 +1858,15 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(error.exception.path, train_lock)
         self.launchctl.assert_not_called()
         self.assertFalse(self.agent.plist.exists())
+
+    def test_mac_rebuild_switch_is_local_and_survives_repin(self):
+        self.publish(self.reviewed_sources())
+        self.assertFalse(self.agent.enable()["mac_rebuilds"])
+        self.assertTrue(self.agent.enable(True)["mac_rebuilds"])
+        self.assertTrue(self.agent.enable()["mac_rebuilds"])
+        self.assertTrue(self.agent.status()["mac_rebuilds"])
+        self.assertFalse(self.agent.enable(False)["mac_rebuilds"])
+        self.assertFalse(self.agent.status()["mac_rebuilds"])
 
     def test_enable_reports_saved_approved_heads_in_priority_order(self):
         self.publish(self.reviewed_sources())
