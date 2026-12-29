@@ -228,7 +228,8 @@ function browserFixture() {
   const sha = "a".repeat(40), tree = "b".repeat(40), batch = "c".repeat(40);
   const repository = { id: 1459356589 };
   const context = { eventName: "push", ref: "refs/heads/main", sha, repo: { owner: "o", repo: "r" },
-    payload: { repository, after: sha, ref: "refs/heads/main", head_commit: { id: sha, tree_id: tree } } };
+    payload: { repository, after: sha, ref: "refs/heads/main", head_commit: { id: sha, tree_id: tree },
+      forced: false, deleted: false, created: false } };
   const ref = { ref: context.ref, object: { type: "commit", sha } };
   const result = { status: "completed", conclusion: "success" };
   const run = { ...result, id: 123, run_attempt: 2, workflow_id: 419584594, path: ".github/workflows/ci.yml",
@@ -270,22 +271,31 @@ test("only main tip can reuse a matching successful batch and a real aggregate",
 test("only a main ref proven ahead of this push can omit the aggregate", async () => {
   const { context, ref, rest } = browserFixture();
   let calls = 0;
+  const ahead = { status: "ahead", ahead_by: 2, behind_by: 0,
+    base_commit: { sha: context.sha }, merge_base_commit: { sha: context.sha } };
   rest.repos = { compareCommitsWithBasehead: async args => {
     calls++;
     assert.equal(args.basehead, context.sha + "..." + ref.object.sha);
-    return { data: { status: "ahead" } };
+    return { data: ahead };
   } };
   assert.deepEqual(await browserPlan(context, rest), { browser_run: "123" });
   assert.equal(calls, 0);
   ref.object.sha = "d".repeat(40);
-  assert.deepEqual(await browserPlan(context, rest), { e2e: "false" });
+  assert.deepEqual(await browserPlan(context, rest, "1"), { superseded: ref.object.sha });
+  for (const attempt of [undefined, "2", "0", "01"]) assert.deepEqual(await browserPlan(context, rest, attempt), {});
+  for (const field of ["forced", "deleted", "created"]) {
+    context.payload[field] = true;
+    assert.deepEqual(await browserPlan(context, rest, "1"), {});
+    context.payload[field] = false;
+  }
   assert.equal(calls, 1);
-  for (const status of ["behind", "identical", "diverged", undefined]) {
-    rest.repos.compareCommitsWithBasehead = async () => ({ data: { status } });
-    assert.deepEqual(await browserPlan(context, rest), {}, String(status));
+  for (const change of [{ status: "behind" }, { status: "identical" }, { status: "diverged" }, { status: undefined },
+    { ahead_by: 0 }, { behind_by: 1 }, { base_commit: { sha: ref.object.sha } }, { merge_base_commit: null }]) {
+    rest.repos.compareCommitsWithBasehead = async () => ({ data: { ...ahead, ...change } });
+    assert.deepEqual(await browserPlan(context, rest, "1"), {}, JSON.stringify(change));
   }
   rest.repos.compareCommitsWithBasehead = async () => { throw Error("offline"); };
-  assert.deepEqual(await browserPlan(context, rest), {});
+  assert.deepEqual(await browserPlan(context, rest, "1"), {});
 });
 
 test("incomplete main push and ref metadata never justify a browser skip", async () => {
@@ -293,14 +303,20 @@ test("incomplete main push and ref metadata never justify a browser skip", async
     f => { delete f.ref.object.sha; },
     f => { f.ref.object.type = "tag"; },
     f => { f.ref.ref = "refs/heads/another"; },
+    f => { f.context.eventName = "pull_request"; },
+    f => { f.context.ref = f.context.payload.ref = f.ref.ref = "refs/heads/merge-train/batch"; },
+    f => { f.context.payload.repository.id = 1; },
+    f => { f.context.payload.ref = "refs/heads/another"; },
+    f => { f.context.payload.after = f.ref.object.sha; },
     f => { f.context.payload.head_commit.id = "b".repeat(40); },
     f => { f.context.payload.head_commit.tree_id = "invalid"; },
   ]) {
     const f = browserFixture();
     f.ref.object.sha = "d".repeat(40);
-    f.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: "ahead" } }) };
+    f.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: "ahead", ahead_by: 1, behind_by: 0,
+      base_commit: { sha: f.context.sha }, merge_base_commit: { sha: f.context.sha } } }) };
     change(f);
-    assert.deepEqual(await browserPlan(f.context, f.rest), {});
+    assert.deepEqual(await browserPlan(f.context, f.rest, "1"), {});
   }
 });
 

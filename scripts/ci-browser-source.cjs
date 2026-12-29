@@ -20,18 +20,31 @@ function matches(run, tree) {
     run.head_commit?.id === run.head_sha && run.head_commit.tree_id === tree;
 }
 
-async function browserPlan(context, rest) {
-  if (!mainPush(context)) return {};
+// A stale ref can point behind this push while the landing propagates.
+// Only an actual descendant can supersede an initial main run.
+async function mainTip(context, rest, attempt) {
+  if (!mainPush(context)) return;
   try {
     const { data: ref } = await rest.git.getRef({ ...context.repo, ref: "heads/main" });
-    if (ref?.ref !== context.ref || ref.object?.type !== "commit" || !sha(ref.object.sha)) return {};
-    if (ref.object.sha !== context.sha) {
-      // A stale ref read can point behind this push while the landing propagates.
-      const { data } = await rest.repos.compareCommitsWithBasehead({
-        ...context.repo, basehead: `${context.sha}...${ref.object.sha}`, per_page: 1,
-      });
-      return data.status === "ahead" ? { e2e: "false" } : {};
-    }
+    if (ref?.ref !== context.ref || ref.object?.type !== "commit" || !sha(ref.object.sha)) return;
+    if (ref.object.sha === context.sha) return context.sha;
+    if (attempt !== "1" || context.payload.forced !== false || context.payload.deleted !== false ||
+        context.payload.created !== false) return;
+    const { data } = await rest.repos.compareCommitsWithBasehead({
+      ...context.repo, basehead: `${context.sha}...${ref.object.sha}`, per_page: 1,
+    });
+    if (data.status === "ahead" && isId(data.ahead_by) && data.behind_by === 0 &&
+        data.base_commit?.sha === context.sha && data.merge_base_commit?.sha === context.sha) return ref.object.sha;
+  } catch {
+    return;
+  }
+}
+
+async function browserPlan(context, rest, attempt) {
+  const tip = await mainTip(context, rest, attempt);
+  if (!tip) return {};
+  if (tip !== context.sha) return { superseded: tip };
+  try {
     const commit = context.payload.head_commit;
     const { data } = await rest.actions.listWorkflowRuns({
       ...context.repo, workflow_id: "ci.yml", branch: BATCH, event: "push", status: "success", per_page: 10,
@@ -65,4 +78,4 @@ async function verifyBrowserSource(context, rest, source) {
   return `[Browser results reused from run ${id}](https://github.com/YuriiMurha/grooviq/actions/runs/${id})`;
 }
 
-module.exports = { browserPlan, verifyBrowserSource };
+module.exports = { mainTip, browserPlan, verifyBrowserSource };

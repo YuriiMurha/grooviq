@@ -212,6 +212,27 @@ function failedRecord(run, job) {
   };
 }
 
+// A skipped matrix has one job with its unexpanded name. Missing jobs or a
+// partial execution must never be confused with a deliberate supersession.
+function supersededMain(page, run) {
+  const expected = new Set(["changes", MAC_JOB, WINDOWS.name, "dsp-wasm32", "ui", "e2e-browser", "e2e"]);
+  if (!success(run) || run.run_attempt !== 1 || page.jobs.length !== expected.size ||
+      new Set(page.jobs.map(j => j.id)).size !== expected.size) return false;
+  return page.jobs.every(job => {
+    if (!expected.delete(job.name) || !isId(job.id) || job.head_sha !== run.head_sha ||
+        job.run_id !== run.id || job.run_attempt !== 1 || job.status !== "completed" ||
+        !Array.isArray(job.steps) || timestamp(job.completed_at) < timestamp(run.created_at) ||
+        timestamp(job.completed_at) > timestamp(run.updated_at)) return false;
+    if (job.name !== "changes") {
+      return job.conclusion === "skipped" && (job.runner_id === null || job.runner_id === 0) &&
+        (job.runner_name == null || job.runner_name === "") && job.steps.length === 0;
+    }
+    const markers = job.steps.filter(s => s.name === "Skip superseded main push");
+    return success(job) && isId(job.runner_id) && markers.length === 1 && success(markers[0]) &&
+      job.steps.every(s => s.status === "completed" && ["success", "skipped"].includes(s.conclusion));
+  });
+}
+
 const BROWSER_JOBS = [
   "e2e-browser (chromium, 1, 2)", "e2e-browser (chromium, 2, 2)",
   "e2e-browser (webkit, 1, 3)", "e2e-browser (webkit, 2, 3)", "e2e-browser (webkit, 3, 3)",
@@ -262,6 +283,9 @@ function assess(page, run, policy, runs) {
   const name = kind === "full" ? `${MAC_JOB} (full verification)` : policy.name;
   const job = matchingJob(page, name);
   const record = failedRecord(run, job);
+  if (kind === "main" && job?.conclusion === "skipped" && supersededMain(page, run)) {
+    return { ...record, result: "superseded", selector: matchingJob(page, "changes").id };
+  }
   const replacement = nextBatchStart(runs, run);
   if (policy === MAC && replacement && run.status === "completed" &&
       unassignedBatch(page.jobs, run, run.run_attempt, replacement) &&
@@ -436,8 +460,10 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
   requireProof(new Set(audit.records.map(r => r.id)).size === audit.records.length);
   for (const record of audit.records) {
     requireProof(isId(record.id) && isId(record.attempt) && isSha(record.sha) && isSha(record.tree) &&
-      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail", "unassigned"].includes(record.result) &&
+      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail", "unassigned", "superseded"].includes(record.result) &&
       (record.result === "fail" || isId(record.job)));
+    if (record.result === "superseded") requireProof(record.workflow === WORKFLOW_ID && record.branch === "main" &&
+      record.attempt === 1 && record.jobConclusion === "skipped" && isId(record.selector));
   }
   return audit;
 }
@@ -467,7 +493,8 @@ function policyRecords(audit, policy) {
   requireProof(policy === WINDOWS && audit.windows && !Array.isArray(audit.windows));
   return audit.records.filter(record => record.workflow === WORKFLOW_ID).map(record => {
     const { job, jobConclusion, result } = audit.windows[record.id];
-    requireProof(["full", "fail"].includes(result));
+    requireProof(["full", "fail", "superseded"].includes(result) &&
+      (result === "superseded") === (record.result === "superseded"));
     return { ...record, job, jobConclusion, result };
   });
 }
@@ -512,7 +539,8 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     }
     const before = applicable(initial);
     const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy, initial)));
-    requireProof(verified.every((r, i) => r.result === "full" || (r.result === "unassigned" && predecessor(before[i]))) &&
+    requireProof(verified.every((r, i) => r.result === "full" || r.result === "superseded" ||
+      (r.result === "unassigned" && predecessor(before[i]))) &&
       equal(records.sort((a, b) => a.id - b.id), verified));
     const [final, latest, direct] = await Promise.all([
       sources(get, clock()), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),

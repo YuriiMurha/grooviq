@@ -16,6 +16,76 @@ test("a completed batch on the previous main tip can authorize the first landing
   assert.equal(await f.approve(), true);
 });
 
+function supersededFixture(windows = false) {
+  const f = fixture({ windows });
+  const sha = "a".repeat(40);
+  const old = { ...f.mainRun, id: 77, head_sha: sha, head_commit: { id: sha, tree_id: tree },
+    created_at: at("11:30:00"), updated_at: at("11:31:00"), status: "completed", conclusion: "success" };
+  const jobs = ["changes", "rust (macos-latest)", "rust (windows-latest)", "ui", "dsp-wasm32", "e2e-browser", "e2e"]
+    .map((name, i) => ({ name, id: 200 + i, run_id: old.id, run_attempt: 1, head_sha: sha,
+      status: "completed", conclusion: i ? "skipped" : "success", completed_at: old.updated_at,
+      runner_id: i ? null : 42, steps: i ? [] : [
+        { name: "Skip superseded main push", status: "completed", conclusion: "success" },
+      ] }));
+  const page = { total_count: jobs.length, jobs };
+  f.routes[ci] = list([f.run, old]);
+  f.routes["actions/runs/77/attempts/1/jobs?per_page=30"] = page;
+  function install(audit) {
+    f.publish(audit);
+    f.routes[ci] = list([f.mainRun, f.run, old]);
+  }
+  return { ...f, old, jobs, page, install };
+}
+
+test("a proven superseded main push is neutral for both policies and never replaces the batch", async () => {
+  for (const windows of [false, true]) {
+    const f = supersededFixture(windows);
+    const audit = await f.produce();
+    assert.equal(audit.records.find(r => r.id === f.old.id).result, "superseded");
+    assert.equal(audit.windows[f.old.id].result, "superseded");
+    f.install(audit);
+    assert.equal(await f.approve(), true);
+    f.jobs[0].id = 777;
+    assert.equal(await f.approve(), false, "the selector job changed after the audit");
+    f.jobs[0].id = 200;
+    f.job.runner_id = 0;
+    assert.equal(await f.approve(), false);
+    f.job.runner_id = 41;
+    f.jobs[0].steps[0].conclusion = "skipped";
+    assert.equal(await f.approve(), false);
+    f.jobs[0].steps[0].conclusion = "success";
+    f.install({ ...audit, records: audit.records.filter(r => r.id === f.old.id) });
+    assert.equal(await f.approve(), false);
+  }
+});
+
+test("supersession requires an unambiguous selector and no execution of any dependent job", async () => {
+  const f = supersededFixture();
+  const [selector, mac, win, ui] = f.jobs;
+  for (const [object, change] of [
+    [f.old, { head_branch: "merge-train/batch" }], [f.old, { conclusion: "failure" }],
+    [selector, { runner_id: 0 }], [selector, { conclusion: "failure" }], [selector, { steps: [] }],
+    [selector, { steps: [...selector.steps, ...selector.steps] }],
+    [selector.steps[0], { name: "other" }], [selector.steps[0], { conclusion: "skipped" }],
+    [mac, { runner_id: 1 }], [win, { runner_name: "assigned" }], [ui, { steps: [{}] }],
+    [ui, { conclusion: "failure" }], [ui, { conclusion: "success" }], [ui, { status: "queued" }],
+    [ui, { run_attempt: 2 }], [ui, { run_id: f.run.id }], [ui, { head_sha: f.run.head_sha }],
+    [ui, { completed_at: at("11:29:59") }], [ui, { completed_at: at("11:31:01") }],
+    [ui, { name: "e2e" }], [ui, { id: mac.id }], [ui, { id: 0 }],
+    [f.page, { jobs: f.jobs.slice(0, -1), total_count: 6 }],
+  ]) {
+    const saved = { ...object };
+    Object.assign(object, change);
+    assert.equal((await f.produce()).records.find(r => r.id === f.old.id).result, "fail", JSON.stringify(change));
+    for (const key of Object.keys(change)) if (!Object.hasOwn(saved, key)) delete object[key];
+    Object.assign(object, saved);
+  }
+  f.old.run_attempt = 2;
+  for (const job of f.jobs) job.run_attempt = 2;
+  f.routes["actions/runs/77/attempts/2/jobs?per_page=30"] = f.page;
+  assert.equal((await f.produce()).records.find(r => r.id === f.old.id).result, "fail");
+});
+
 test("the guard needs a real RTSan pass on both the batch and same-tree full verification", async () => {
   const f = fixture();
   f.routes[full] = list([f.canary]);

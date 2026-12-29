@@ -228,7 +228,8 @@ function expand(expression, context) {
 test("every native PR exemption has a required UI test command", () => {
   const { UI_TESTED_SCRIPTS, classifyFiles } = require("./ci-paths.cjs");
   const { ui } = readWorkflow().jobs;
-  assert.equal(ui.if, undefined);
+  assert.equal(evaluate(ui.if, { github: { event_name: "pull_request" }, cancelled: () => false,
+    needs: { changes: { result: "success", outputs: {} } } }, true), true);
   assert.ok(!ui["continue-on-error"]);
   const covered = new Set();
   function requireTests(target, command, ...files) {
@@ -265,6 +266,69 @@ test("every native PR exemption has a required UI test command", () => {
     assert.ok(readFileSync(join(__dirname, "..", filename)).length, filename);
     assert.deepEqual(classifyFiles([{ filename, status: "modified" }]),
       { rust: "false", wasm: "false", e2e: "false" }, filename);
+  }
+});
+
+test("only a proven superseded first push omits every dependent job in CI, performance and Loom", async () => {
+  const workflows = [
+    ["ci.yml", "changes", ["rust-macos", "rust-windows", "dsp-wasm32", "ui", "e2e-browser", "e2e"], []],
+    ["perf.yml", "optional-inputs", ["roll", "playlist-timing", "bench", "song-export", "determinism", "instructions"],
+      ["capture", "rt-workers-probe"]],
+    ["rtsan.yml", "optional-inputs", ["loom"], []],
+  ];
+  for (const [file, selector, dependents, manual] of workflows) {
+    const { jobs } = readWorkflow(file);
+    assert.deepEqual(Object.keys(jobs).sort(), [selector, ...dependents, ...manual].sort(), file);
+    const job = jobs[selector];
+    for (const scenario of ["current", "superseded", "lookup failed", "selector failed", "retry"]) {
+      const attempt = scenario === "retry" ? "2" : "1";
+      const ref = "refs/heads/main", tip = scenario === "current" ? main : first;
+      const context = { eventName: "push", sha: main, ref, repo: {}, payload: { ref, after: main,
+        created: false, forced: false, deleted: false, repository: { id: repo }, head_commit: { id: main, tree_id: tree } } };
+      const rest = {
+        git: { getRef: async () => {
+          if (scenario === "lookup failed") throw Error("offline");
+          return { data: { ref, object: { type: "commit", sha: tip } } };
+        } },
+        repos: { compareCommitsWithBasehead: async () => ({ data: { status: "ahead", ahead_by: 1, behind_by: 0,
+          base_commit: { sha: main }, merge_base_commit: { sha: main } } }) },
+        actions: { listWorkflowRuns: async () => ({ data: { total_count: 0, workflow_runs: [] } }) },
+      };
+      const steps = {}, needs = {}, messages = [];
+      const scope = { github: { event_name: "push", ref, run_attempt: attempt }, inputs: {}, steps, needs,
+        cancelled: () => false, always: () => true };
+      for (const step of job.steps) {
+        const run = !step.if || evaluate(step.if, scope);
+        const outputs = {};
+        if (step.id) steps[step.id] = { outcome: run ? "success" : "skipped", outputs };
+        if (!run) continue;
+        if (step.with?.script) {
+          const core = { info: s => messages.push(s), setOutput: (key, value) => { outputs[key] = String(value); } };
+          const load = path => require(join(__dirname, "..", path));
+          const invoke = new Function("context", "github", "core", "require", "process",
+            `return (async () => { ${step.with.script} })()`);
+          outputs.result = String(await invoke(context, { rest }, core, load, { env: { GITHUB_RUN_ATTEMPT: attempt } }));
+        } else if (step.name === "Skip superseded main push") {
+          messages.push(expand(step.env.NEWER, scope));
+        }
+      }
+      const outputs = Object.fromEntries(Object.entries(job.outputs).map(([k, v]) => [k, evaluate(v, scope)]));
+      needs[selector] = { result: scenario === "selector failed" ? "failure" : "success", outputs };
+      const selected = [];
+      for (const id of [...dependents, ...manual]) {
+        const job = jobs[id];
+        const direct = Object.fromEntries([].concat(job.needs ?? []).map(name => [name, needs[name]]));
+        const run = !job.if || evaluate(job.if, { ...scope, needs: direct }, true);
+        if (run) selected.push(id);
+        needs[id] = { result: run ? "success" : "skipped" };
+      }
+      if (scenario === "superseded") {
+        assert.deepEqual(selected, [], file);
+        assert.ok(messages.some(message => message.includes(tip)), file);
+      } else {
+        assert.deepEqual(selected, dependents, file + " " + scenario);
+      }
+    }
   }
 });
 
