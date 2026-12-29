@@ -33,7 +33,8 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
   if (!face && (view !== undefined || channel.missing || !channel.sampleName)) setFace(initialFace(sound));
   return {
     sound, view, identity, face: sound ? face : "sound",
-    loading: view === undefined && !channel.missing && !!channel.sampleName,
+    // Keep File details and the relink focus target mounted while the new source loads.
+    loading: face !== "sound" && view === undefined && !channel.missing && !!channel.sampleName,
     choose(next: Face) {
       choices.set(channel.id, next);
       setFace(next);
