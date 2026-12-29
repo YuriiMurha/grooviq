@@ -344,3 +344,28 @@ test("trimming a cut sound asks only when a written key becomes silent", async (
     expect(actual.after).toEqual(actual.before);
   }
 });
+
+test("the native loop analysis returns the detected hits on the current ticket", async ({ page }) => {
+  const { editor } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/sampler-replay.json", import.meta.url), "utf8")) as {
+    editor: NonNullable<MockSeed["samplerEditor"]>;
+  };
+  const { filename, bpm, beats, unit, result } = editor.analysis;
+  const initial = project([filename.slice(0, -4)], {}, { bpm, timeSignature: { beats, unit } });
+  initial.channels[0].frames = editor.frames;
+  await page.evaluate(installMockTauri, mockSeed({ project: initial, samplerEditor: editor }));
+  const actual = await page.evaluate(async channel => {
+    const { invoke } = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke(command: string, args: unknown): Promise<import("../src/api/sampler").SamplerReply> };
+    }).__TAURI_INTERNALS__;
+    const send = (request: import("../src/api/sampler").SamplerRequest) => invoke("sampler_command", { request });
+    const { state } = await send({ kind: "view", generation: 0, channel });
+    const target = { channel, stamp: state!.trim.stamp };
+    const ready = await send({ kind: "prepareAnalysis", target, oneShot: false });
+    if (ready.result.kind !== "analysisReady") throw new Error("Missing analysis ticket");
+    const { ticket } = ready.result;
+    const reply = await send({ kind: "analyse", target, ticket });
+    return { ticket, result: reply.result, after: reply.state, before: state };
+  }, editor.channel);
+  expect(actual.result).toEqual({ ...result, ticket: actual.ticket });
+  expect(actual.after).toEqual(actual.before);
+});

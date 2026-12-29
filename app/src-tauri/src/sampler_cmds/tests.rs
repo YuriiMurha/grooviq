@@ -1183,3 +1183,37 @@ fn trim_replies_match_the_browser_fixture_on_both_sides_of_a_cut() {
     }
     assert_eq!(json!(cases), fixture["editor"]["trims"]);
 }
+
+#[test]
+fn analysed_loop_matches_the_browser_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/sampler-replay.json"
+    ))
+    .unwrap();
+    let r = Rig::new();
+    let target = r.target();
+    let SamplerResult::AnalysisReady { ticket } = r
+        .request(SamplerRequest::PrepareAnalysis {
+            target: target.clone(),
+            one_shot: false,
+        })
+        .result
+    else {
+        panic!()
+    };
+    let reply = r.request(SamplerRequest::Analyse {
+        target,
+        ticket: ticket.clone(),
+    });
+    // Record wire precision and leave the page's unique ticket out of the replay.
+    let mut result: serde_json::Value =
+        serde_json::from_slice(&serde_json::to_vec(&reply.result).unwrap()).unwrap();
+    assert_eq!(
+        result.as_object_mut().unwrap().remove("ticket"),
+        Some(json!(ticket))
+    );
+    assert!(!result["suggestions"]["hits"].as_array().unwrap().is_empty());
+    let state = reply.state.unwrap();
+    let analysis = json!({"filename":NAME,"bpm":state.bpm,"beats":state.beats,"unit":state.unit,"result":result});
+    assert_eq!(analysis, fixture["editor"]["analysis"]);
+}

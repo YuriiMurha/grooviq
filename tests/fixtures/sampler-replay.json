@@ -397,6 +397,60 @@
           "start": 0.125
         }
       }
-    ]
+    ],
+    "analysis": {
+      "beats": 4,
+      "bpm": 140.0,
+      "filename": "drums 120bpm C minor.wav",
+      "result": {
+        "kind": "analysed",
+        "suggestions": {
+          "hits": [
+            {
+              "frame": 1800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 6000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 7800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 12000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 13800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 18000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 19800,
+              "strength": 0.037252903
+            }
+          ],
+          "key": {
+            "confidence": "high",
+            "origin": "filename",
+            "root": 0,
+            "scale": "minor"
+          },
+          "omitted": 0,
+          "shift": null,
+          "tempo": {
+            "bpm": 120.0,
+            "confidence": "high",
+            "origin": "filename"
+          }
+        }
+      },
+      "unit": 4
+    }
   }
 }

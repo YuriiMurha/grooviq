@@ -117,6 +117,10 @@ export interface MockSeed {
   /** Exact native replies for one generated sound, scoped to its initial source. */
   samplerEditor?: {
     channel: number; frames: number;
+    analysis: {
+      filename: string; bpm: number; beats: number; unit: number;
+      result: Omit<Extract<SamplerResult, { kind: "analysed" }>, "ticket">;
+    };
     cut: EditorFixture<"recut">; settings: EditorFixture<"settings">;
     trims: Array<EditorFixture<"trim"> & {
       affectedNotes: number; refusal: string | null; trim: Pick<TrimView, "start" | "end">;
@@ -2701,7 +2705,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   // The browser exercises ownership and refusal. Native Session replay owns the DSP and note writer.
   let samplerSerial = 0n;
   let writePlan: { ticket: string; stamp: string; revision: string; fixture: SamplerWriteFixture } | null = null;
-  let analysis: { ticket: string; channel: number; source: string; timing: string; started: boolean } | null = null;
+  let analysis: { ticket: string; channel: number; source: string; timing: string; oneShot: boolean; started: boolean } | null = null;
   let planned: { ticket: string; stamp: string; affectedNotes: number; recipe: SamplerRecipe | null } | null = null;
   let audition: { channel: number; token: string; instance: string } | null = null;
   const samplerSource = (stamp: string) => stamp.split(":").slice(0, 3).join(":");
@@ -2766,7 +2770,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const ticket = () => String(++samplerSerial);
     switch (request.kind) {
       case "prepareAnalysis":
-        analysis = { ticket: ticket(), channel, source, timing: samplerTiming(), started: false };
+        analysis = { ticket: ticket(), channel, source, timing: samplerTiming(), oneShot: request.oneShot, started: false };
         return done({ kind: "analysisReady", ticket: analysis.ticket });
       case "analyse": {
         const job = analysis;
@@ -2778,6 +2782,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (held) await held.promise;
         try { state = samplerView(channel); } catch { return refused(stale, null); }
         if (analysis !== job || job.source !== samplerSource(state.trim.stamp) || job.timing !== samplerTiming()) return refused(stale, state);
+        const native = replay?.analysis;
+        if (native && !job.oneShot && !s.project.key && native.bpm === state.bpm &&
+            native.beats === state.beats && native.unit === state.unit &&
+            native.filename === fileName(s.project.channels[channelIndex(channel)].sample ?? "")) {
+          return done({ ...clone(native.result), ticket: request.ticket });
+        }
         return done({ kind: "analysed", ticket: request.ticket, suggestions: { hits: [], omitted: 0, tempo: null, key: null, shift: null } });
       }
       case "plan": {
