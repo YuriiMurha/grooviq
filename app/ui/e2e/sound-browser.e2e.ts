@@ -130,6 +130,47 @@ test("drop a named sound on a Playlist track without adding a channel", async ({
   await expect(playlist.getByRole("status")).toHaveText("0 clips");
 });
 
+test.describe("known sound duration", () => {
+  const song = project(["Kick"], {}, { bpm: 120, nextId: 10, arrangement: {
+    tracks: [{ id: 7, name: "Hits", color: 3, mute: false }, { id: 8, name: "Room", color: 1, mute: false }],
+    clips: [{ id: 9, track: 7, name: "Later beat", startTick: 2400, muted: false,
+      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } }],
+    audioAssets: [], loopRegion: null,
+  } });
+  const wav = generatedWav({ rate: 8000, samples: Array.from({ length: 8000 }, (_, i) => Math.round(16000 * Math.sin(i / 10))) });
+  test.use({ seed: { project: song, files: { ...soundsFor(["Kick"]), [bell]: { kind: "sample", wav } } } });
+
+  test("previews the whole sound below a later clip and reveals the accepted row", async ({ app, mock }) => {
+    await openLibrary(app, true);
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    const box = (await canvas.boundingBox())!;
+    // One second spans x=48..144. Only the second row should change, including past one snap.
+    const pixels = () => pixelsAt(app, canvas, [{ x: 70, y: 42 }, { x: 126, y: 106 }, { x: 158, y: 106 }]);
+    const before = await pixels();
+    await app.getByRole("option", { name: /Bell.*1\.00 s/ }).hover();
+    await app.mouse.down();
+    await app.mouse.move(box.x + 60, box.y + 32, { steps: 8 });
+    await expect.poll(async () => (await pixels())[1]).not.toEqual(before[1]);
+    const shown = await pixels();
+    expect(shown[0]).toEqual(before[0]);
+    expect(shown[2]).toEqual(before[2]);
+    await expect(app.locator(".sound-action")).toContainText("track 2");
+    await app.mouse.up();
+    await app.waitForFunction(() => (window as unknown as Host).probe.preparing);
+    const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
+    await expect(selection).toHaveAccessibleName("Selected playlist clip: None");
+    await ready(app);
+    await expect(selection).toHaveAccessibleName(/Bell.*Track 2 · 960 ticks$/);
+    await expect(playlist.getByRole("status")).toHaveText("No room on Hits. Placed on Room.");
+    expect((await mock.calls("audio_import"))[0].args).toMatchObject({ track: 7, startTick: 960 });
+    await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
+    await expect(playlist.getByRole("status")).toHaveText("1 clips");
+    await expect(selection).toHaveAccessibleName("Selected playlist clip: None");
+  });
+});
+
 test("Escape cancels the drag and preserves the earlier choice and Playlist position", async ({ app, mock }) => {
   await openLibrary(app);
   const canvas = app.getByRole("application", { name: "Playlist clips" });

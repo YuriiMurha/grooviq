@@ -12,6 +12,7 @@ import { isProjectReplacing, onProjectReplacing, onProjectReplaced, onProjectRep
 import { modalIsOpen } from "../project/shortcuts";
 import type { useSession } from "../project/useSession";
 import { BrowserModel, soundName, type Sound } from "./browser";
+import { revealPlaylistSound } from "./soundDropTargets";
 import { soundDrag, type DragPreview } from "./soundDrag";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 import { soundNotices, soundSlot } from "./notices";
@@ -21,11 +22,12 @@ import { completionNotice, placementFlow, placementProblem, sameProject } from "
 type Session = ReturnType<typeof useSession>;
 type Binding = { session: Session; playlist: PlaylistModel };
 
-function describeClip(destination: { track: number; startTick: number }, { session, playlist }: Binding) {
+function describeClip(destination: { track: number; startTick: number; previewRow?: number }, { session }: Binding) {
   const view = session.view;
   if (!view) return "";
-  const { bar, beat, track } = clipPosition(destination.startTick, destination.track, playlist.state.snapshot?.tracks, view.timeSignature);
-  return (track ? " to track " + track : "") + " at bar " + bar + ", beat " + beat;
+  const { bar, beat } = clipPosition(destination.startTick, destination.track, undefined, view.timeSignature);
+  const row = destination.previewRow;
+  return (row === undefined ? "" : " to track " + (row + 1)) + " at bar " + bar + ", beat " + beat;
 }
 
 function bind(
@@ -130,6 +132,12 @@ function bind(
       } else {
         message = "Added " + (model.placingSound?.name || "audio clip");
         if (destination?.kind === "clip") {
+          // The requested track may have filled during preparation. The Playlist
+          // reveals the actual row from its next snapshot, without another read.
+          const clip = reply.arrangement.createdIds.at(-1);
+          if (reply.arrangement.status === "applied" && clip !== undefined) {
+            revealPlaylistSound(reply.arrangement, clip, destination.track);
+          }
           message += describeClip(destination, latest);
         }
       }

@@ -165,7 +165,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const missingAsset = selectedAsset?.missing ? selectedAsset.id : null;
   const selectedIndex = useMemo(() => selected === null ? -1 : clips.findIndex(clip => clip.id === selected), [clips, selected]);
   const cancel = useCallback(() => {
-    if (dropPreview.current) { dropPreview.current = null; draw.current(); }
+    if (dropPreview.current) { dropPreview.current = null; setDropTrack(null); draw.current(); }
     const loop = loopActive.current; loopActive.current = null; loop?.gesture.cancel(); setLoopPreview(null);
     if (loop && ruler.current?.hasPointerCapture(loop.pointerId)) ruler.current.releasePointerCapture(loop.pointerId);
     const seeking = seekActive.current; seekActive.current = null;
@@ -311,13 +311,17 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
   const busy = !visible || state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
   const inspectorDisabled = busy || inspectorId !== selected;
+  const placed = (stamp: ArrangementStamp, clip: number, requestedTrack: number) => {
+    setSelected({ generation: stamp.generation, ids: [clip], audioDrop: { requestedTrack, revision: stamp.revision } });
+  };
   useAudioDrop({
-    canvas, snapshot, view, quantum, busy, bpm, lanes,
+    canvas, snapshot, view, quantum, busy, bpm, lanes, placed,
     showPreview: clip => {
       const previous = dropPreview.current;
       if (previous === clip || (previous && clip && previous.startTick === clip.startTick &&
           previous.trackIndex === clip.trackIndex && previous.lengthTicks === clip.lengthTicks)) return;
       dropPreview.current = clip;
+      if (previous?.trackIndex !== clip?.trackIndex) setDropTrack(clip?.trackIndex ?? null);
       draw.current();
     },
     report: notifyAudioDrop,
@@ -328,8 +332,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         if (replacements !== projectGeneration()) return;
         const id = result.status === "applied" ? result.reply.createdIds.at(-1) : undefined;
         if (id !== undefined && result.status === "applied") {
-          setSelected({ generation: stamp.generation, ids: [id],
-            audioDrop: { requestedTrack: input.track, revision: result.reply.revision } });
+          placed(result.reply, id, input.track);
         }
         const notice = dropNotice(result.status, skipped);
         const files = skipped === 1 ? "1 more file was skipped" : `${skipped} more files were skipped`;

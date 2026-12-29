@@ -20,6 +20,7 @@ type Options = {
   lanes: readonly (readonly RenderClip[])[];
   busy: boolean;
   showPreview: (clip: RenderClip | null) => void;
+  placed: (stamp: ArrangementStamp, clip: number, requestedTrack: number) => void;
   report: (message: string) => void;
   commit: (stamp: ArrangementStamp, input: AudioImportInput, skipped: number) => void;
 };
@@ -51,18 +52,18 @@ export function useAudioDrop(options: Options) {
         const { generation, revision } = snapshot;
         return { layout, destination: { kind: "clip", stamp: { generation, revision }, ...target } };
       },
-      preview(hit, name) {
-        const { showPreview } = latest.current;
+      preview(hit, name, seconds) {
+        const { showPreview, lanes, bpm } = latest.current;
         const surface = hit && current();
-        if (!hit || !surface || surface.layout !== hit.layout ||
-            surface.snapshot.generation !== hit.destination.stamp.generation) return showPreview(null);
-        const { snapshot, quantum } = surface;
-        const { track, startTick } = hit.destination;
-        const trackIndex = snapshot.tracks.findIndex(t => t.id === track);
-        if (trackIndex < 0) return showPreview(null);
-        showPreview({ id: null, name, kind: "audio", trackIndex, startTick,
-          lengthTicks: Math.min(quantum, MAX_SONG_TICKS - startTick),
-          ink: snapshot.tracks[trackIndex].color, muted: false });
+        const clip = hit && surface && surface.layout === hit.layout &&
+          surface.snapshot.generation === hit.destination.stamp.generation
+          ? audioDropPreview(hit.destination, surface.snapshot.tracks, lanes, surface.view.tickWidth, bpm, name, seconds)
+          : null;
+        showPreview(clip);
+        return clip?.trackIndex;
+      },
+      placed(stamp, clip, requestedTrack) {
+        if (latest.current.snapshot?.generation === stamp.generation) latest.current.placed(stamp, clip, requestedTrack);
       },
     });
   }, [dropLayout]);

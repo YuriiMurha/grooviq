@@ -6,7 +6,7 @@ import { soundName, type BrowserModel, type Sound } from "./browser";
 import { PlacementDrag, type DropHit } from "./placement";
 import { createDropLayout, hitPlaylistSoundDrop, hitStepGridDrop, previewPlaylistSoundDrop } from "./soundDropTargets";
 
-export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number }; offTrack?: boolean };
+export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number; previewRow?: number }; offTrack?: boolean };
 export type StartDrag = (event: PointerEvent, host: HTMLElement, sound: Sound, collapse?: () => void) => void;
 
 function rackTarget(view: ProjectView, element: Element, layout: ReturnType<typeof createDropLayout>): DropHit {
@@ -95,12 +95,14 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       }
       const target = hit(e);
       drag.move(point(e), now, target);
-      previewPlaylistSoundDrop(target, soundName(sound.name));
+      const detail = target?.destination.kind === "clip" ? model.details.get(sound) : undefined;
+      const previewRow = previewPlaylistSoundDrop(target, soundName(sound.name), typeof detail === "object" ? detail.seconds : undefined);
       const step = target?.destination.kind === "hit" ? target.destination.step : undefined;
-      const clip = target?.destination.kind === "clip" ? target.destination : undefined;
+      // Keep the requested track in the ticket. The final row depends on occupancy at commit.
+      const clip = target?.destination.kind === "clip" ? { ...target.destination, previewRow } : undefined;
       const offTrack = !target && !!document.elementFromPoint(e.clientX, e.clientY)?.closest(".playlist, .panel-mixer");
       if (!!shown !== (!!target || offTrack) || shown?.step !== step || !!shown?.offTrack !== offTrack ||
-          shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick) {
+          shown?.clip?.track !== clip?.track || shown?.clip?.previewRow !== clip?.previewRow || shown?.clip?.startTick !== clip?.startTick) {
         shown = target || offTrack ? { sound, step, clip, offTrack } : null;
         show(shown);
       }
