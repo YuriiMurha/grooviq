@@ -75,6 +75,9 @@ class Repo:
     def pull(self, number):
         return deepcopy(self.prs[number])
 
+    def pr_checks(self, number, head):
+        return self.checks(head)
+
     def checks(self, head):
         return self.states.get(head, GREEN)
 
@@ -382,6 +385,55 @@ class MergeTrainTests(unittest.TestCase):
                 self.run_tick((10, 20), agent_deadline=float("inf"))
                 self.written([20], expected=ACTIVE)
                 self.assertFalse(self.repo.merged or self.repo.rejected)
+
+    def test_refused_evidence_holds_only_that_candidate_and_stops_a_late_squash(self):
+        self.repo.required = train.PILOT_REQUIRED
+        green = {name: ("success", E2E_RUN) for name in self.repo.required}
+        refused = train.EvidenceRefused("CI runs created in the same second")
+        self.repo.pr_checks = Mock(side_effect=[refused, green])
+        self.assertIn("Held #10: CI evidence refused: CI runs created in the same second.", self.run_tick((10, 20)))
+        self.written([20])
+        self.git.batch([10])
+        self.repo.pr_checks = Mock(side_effect=refused)
+        with self.assertRaisesRegex(RuntimeError, "Held #10: CI evidence refused: CI runs created in the same second$"):
+            train.squash(self.repo, self.git, ACTIVE, 10, sha(10), BASE, batch_base=BASE)
+        self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_unattended_refusal_rebuilds_an_active_batch_with_the_other_member(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10, 20])
+        green = {name: ("success", E2E_RUN) for name in self.repo.required}
+
+        def checks(number, head):
+            if number == 10:
+                raise train.EvidenceRefused("ambiguous suite")
+            return green
+
+        self.repo.pr_checks = checks
+        self.run_tick((10, 20), agent_deadline=float("inf"))
+        self.written([20], expected=ACTIVE)
+        self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_baseline_squash_does_not_read_pr_checks_again(self):
+        self.repo.required = REQUIRED
+        self.git.batch([10])
+        self.repo.pr_checks = Mock()
+        train.squash(self.repo, self.git, ACTIVE, 10, sha(10), BASE, batch_base=BASE)
+        self.repo.pr_checks.assert_not_called()
+        self.assertEqual(self.repo.merged, [(10, sha(10))])
+
+    def test_pilot_rechecks_pr_before_retrying_405(self):
+        self.repo.required = train.PILOT_REQUIRED
+        self.git.batch([10])
+        green = {name: ("success", E2E_RUN) for name in self.repo.required}
+        self.repo.states[ACTIVE] = green
+        self.repo.pr_checks = Mock(side_effect=[green, green, {}])
+        self.repo.merge = Mock(side_effect=subprocess.CalledProcessError(
+            1, "gh", stderr="Base branch was modified (HTTP 405)"))
+        with patch("time.sleep"), self.assertRaisesRegex(RuntimeError, "required checks changed"):
+            self.run_tick((10,))
+        self.repo.merge.assert_called_once_with(10, sha(10))
+        self.repo.pr_checks.assert_called_with(10, sha(10))
 
     def test_pilot_rechecks_second_head_after_first_squash(self):
         self.repo.required = train.PILOT_REQUIRED
@@ -1504,6 +1556,8 @@ class CliTests(unittest.TestCase):
         git.batch([10])
         git.active = E2E_BATCH
         writes, batch_reads, aggregate_reads = [], [], []
+        evidence = PrEvidence()
+        evidence.add_run(1, "2026-12-28T10:00:00Z")
 
         def api(path, method, body):
             if method != "GET":
@@ -1523,6 +1577,8 @@ class CliTests(unittest.TestCase):
                 if squash_timeout and writes:
                     raise subprocess.TimeoutExpired("gh", 45)
                 return fixture.pull(10)
+            if path.startswith((f"commits/{sha(10)}/", "actions/workflows/ci.yml/runs?head_sha=")):
+                return evidence.api(path, paginate=True)
             if path.startswith("commits/"):
                 head = path.split("/")[1]
                 checks = [{"name": name, "head_sha": head, "app": {"id": ACTIONS_APP},
@@ -1723,6 +1779,12 @@ class CliTests(unittest.TestCase):
             fixture = Repo()
             pr = fixture.prs[10]
             git_calls, api_calls = [], []
+            evidence = PrEvidence()
+            run = evidence.add_run(1, "2026-12-28T10:00:00Z")
+            run["conclusion"] = "failure"
+            for row in evidence.checks:
+                if row["name"] == "ui":
+                    row["conclusion"] = "failure"
 
             def git(argv, **kwargs):
                 git_calls.append(argv)
@@ -1750,6 +1812,8 @@ class CliTests(unittest.TestCase):
                     return [[{"number": 10, "pull_request": {}}]]
                 if path == "pulls/10":
                     return pr if "DELETE" not in api_calls else {**pr, "labels": []}
+                if path.startswith((f"commits/{sha(10)}/", "actions/workflows/ci.yml/runs?head_sha=")):
+                    return evidence.api(path, **kwargs)
                 if path.startswith("commits/"):
                     head = path.split("/")[1]
                     return [{"check_runs": [
@@ -1822,6 +1886,140 @@ class CliTests(unittest.TestCase):
             self.assertEqual(train.main(), 1)
         git.assert_not_called()
         self.assertIn("ORDER", stderr.getvalue())
+
+
+class PrEvidence:
+    def __init__(self):
+        self.runs, self.checks = [], []
+
+    def add_run(self, rid, created, result="success", attempt=1):
+        repo = {"id": 1459356589}
+        head = {"sha": sha(10), "ref": "topic", "repo": repo}
+        pr = {"number": 10, "head": head, "base": {"ref": "main", "repo": repo}}
+        run = dict(id=rid, check_suite_id=rid+100, created_at=created, run_started_at=created,
+                   run_attempt=attempt, status="completed", conclusion=result, event="pull_request",
+                   head_sha=sha(10), head_branch="topic", repository=repo, head_repository=repo, pull_requests=[pr])
+        self.runs.append(run)
+        for i, name in enumerate((*train.PILOT_REQUIRED, "changes")):
+            job = 100*rid+i
+            self.checks.append(dict(id=job, name=name, head_sha=sha(10), check_suite={"id": rid+100},
+                                    app={"id": ACTIONS_APP}, status="completed",
+                                    conclusion=result if i == 0 else "success",
+                                    details_url=f"{train.ACTIONS_RUN_URL}{rid}/job/{job}"))
+        return run
+
+    def api(self, path, *, paginate=False):
+        assert paginate
+        if path == f"actions/workflows/ci.yml/runs?head_sha={sha(10)}&per_page=100":
+            return ([{"total_count": len(self.runs), "workflow_runs": [deepcopy(run)]} for run in self.runs]
+                    or [{"total_count": 0, "workflow_runs": []}])
+        if path == f"commits/{sha(10)}/check-runs?filter=latest&per_page=100":
+            return [{"total_count": len(self.checks), "check_runs": deepcopy(self.checks)}]
+        raise AssertionError(path)
+
+
+class PrRunTests(unittest.TestCase):
+    def setUp(self):
+        self.data = PrEvidence()
+        self.repo = GitHub()
+        self.repo.required = train.PILOT_REQUIRED
+        self.repo.api = self.data.api
+        self.latest = self.data.add_run(1, "2026-12-28T10:01:00Z")
+        self.old = self.data.add_run(2, "2026-12-28T10:00:00Z", "cancelled", attempt=2)
+
+    def evidence(self):
+        return self.repo.pr_checks(10, sha(10))
+
+    def test_newest_original_event_wins_even_after_a_later_retry_of_the_old_run(self):
+        self.old["run_started_at"] = "2026-12-28T10:02:00Z"
+        self.latest["run_attempt"] = 2
+        checks = self.evidence()
+        self.assertEqual(set(checks), {*train.PILOT_REQUIRED, "changes"})
+        self.assertEqual(set(checks.values()), {("success", train.ACTIONS_RUN_URL+"1")})
+
+    def test_green_then_cancelled_or_running_never_falls_back_to_green(self):
+        self.old["conclusion"] = "success"
+        self.data.checks[5]["conclusion"] = "success"
+        self.latest["conclusion"] = "cancelled"
+        self.assertEqual(set(self.evidence().values()), {("cancelled", train.ACTIONS_RUN_URL+"1")})
+        self.latest.update(status="queued", conclusion=None)
+        self.assertEqual(self.evidence(), {})
+
+    def test_cancelled_latest_means_one_rerun_link_even_with_a_failed_aggregate(self):
+        self.latest["conclusion"] = "cancelled"
+        self.data.checks[3]["conclusion"] = "failure"
+        self.repo.pull = Repo().pull
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(train.eligible(self.repo, None, (10, sha(10)), {10: sha(10)}, BASE))
+        self.assertEqual(out.getvalue(), f"Held #10: re-run {train.ACTIONS_RUN_URL}1.\n")
+
+    def test_missing_and_unfinished_runs_wait(self):
+        self.latest.update(status="in_progress", conclusion=None)
+        self.assertEqual(self.evidence(), {})
+        self.data.runs.clear()
+        self.assertEqual(self.evidence(), {})
+
+    def test_stable_refusals_name_the_problem(self):
+        for reason, change in (
+            ("same second", lambda: self.latest.update(created_at=self.old["created_at"])),
+            ("another event", lambda: self.latest.update(event="workflow_dispatch")),
+            ("another event", lambda: self.old.update(head_sha=BASE)),
+            ("this PR alone", lambda: self.old["pull_requests"][0].update(number=11)),
+            ("this PR alone", lambda: self.latest.update(pull_requests=[])),
+            ("different repository", lambda: self.latest.update(head_repository={"id": 5})),
+            ("duplicate CI suite", lambda: self.latest.update(check_suite_id=102)),
+            ("another workflow", lambda: self.data.checks[0].update(check_suite={"id": 77})),
+            ("another workflow", lambda: self.data.checks[0].update(app={"id": 12})),
+            ("another workflow", lambda: self.data.checks[-1].update(details_url=train.ACTIONS_RUN_URL+"12/job/204")),
+            ("incomplete required", lambda: self.data.checks.pop(0)),
+            ("incomplete required", lambda: self.data.checks[1].update(name=REQUIRED[0])),
+            ("incomplete required", lambda: self.data.checks[0].update(status="queued")),
+            ("incomplete required", lambda: self.data.checks[0].update(conclusion="unknown")),
+            ("unexpected CI conclusion", lambda: self.latest.update(conclusion="timed_out")),
+            ("unknown CI status", lambda: self.latest.update(status="unknown")),
+            ("incomplete GitHub", lambda: self.data.checks.append(self.data.checks[-1])),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(train.EvidenceRefused, reason):
+                    self.evidence()
+
+    def test_changed_run_set_or_latest_attempt_waits_but_older_retry_is_irrelevant(self):
+        for row, changes, ready in (("old", {"run_attempt": 3, "status": "in_progress"}, True),
+                                    ("latest", {"run_attempt": 2}, False),
+                                    ("latest", {"status": "in_progress"}, False),
+                                    ("latest", {"conclusion": "cancelled"}, False),
+                                    ("old", {"created_at": "2026-12-28T09:00:00Z"}, False)):
+            with self.subTest(row=row, changes=changes):
+                self.setUp()
+                def race(path, **kwargs):
+                    result = self.data.api(path, **kwargs)
+                    if "/check-runs?" in path:
+                        getattr(self, row).update(changes)
+                    return result
+
+                self.repo.api = race
+                self.assertEqual(bool(self.evidence()), ready)
+
+    def test_reopening_while_reading_checks_waits_for_the_next_tick(self):
+        def reopen(path, **kwargs):
+            result = self.data.api(path, **kwargs)
+            if "/check-runs?" in path:
+                self.data.add_run(3, "2026-12-28T10:05:00Z")
+            return result
+
+        self.repo.api = reopen
+        self.assertEqual(self.evidence(), {})
+
+    def test_partial_history_cannot_hide_a_later_run(self):
+        def partial(path, **kwargs):
+            result = self.data.api(path, **kwargs)
+            return result[:1] if path.startswith("actions/workflows/") else result
+
+        self.repo.api = partial
+        with self.assertRaisesRegex(train.EvidenceRefused, "incomplete GitHub"):
+            self.evidence()
 
 
 class GitHubTests(unittest.TestCase):
