@@ -326,10 +326,14 @@ fn replacing_a_project_releases_the_old_ticket_before_another_prepare() {
     );
     let mut args = r.args(json!({"kind":"append"}));
     let old = r.prepare(args.clone()).unwrap();
-    let refused =
-        crate::project_cmds::replace_session(&mut lock(&r.session), &output, &r.state, |_| {
-            Err::<(), _>("refused".into())
-        });
+    let exit = crate::exit::ExitState::default();
+    let refused = crate::project_cmds::replace_session(
+        &mut lock(&r.session),
+        &output,
+        &r.state,
+        &exit,
+        |_| Err::<(), _>("refused".into()),
+    );
     assert!(refused.is_err());
     assert_eq!(
         r.prepare(args.clone()),
@@ -337,11 +341,14 @@ fn replacing_a_project_releases_the_old_ticket_before_another_prepare() {
             reason: Error::Busy
         })
     );
-    let (view, _, _) =
-        crate::project_cmds::replace_session(&mut lock(&r.session), &output, &r.state, |session| {
-            session.new_project().map_err(|e| e.to_string())
-        })
-        .unwrap();
+    let (view, _, _) = crate::project_cmds::replace_session(
+        &mut lock(&r.session),
+        &output,
+        &r.state,
+        &exit,
+        |session| session.new_project().map_err(|e| e.to_string()),
+    )
+    .unwrap();
     assert_eq!(
         r.prepare(args.clone()),
         Err(PlacementFailure::ProjectChanged)

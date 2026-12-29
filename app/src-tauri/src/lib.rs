@@ -550,6 +550,13 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .on_page_load(|view, load| {
+            if matches!(load.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(audio) = view.try_state::<Audio>()
+            {
+                audio.exit.page_started(view.label());
+            }
+        })
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
             if qa_endpoint.is_some() {
@@ -667,6 +674,7 @@ pub fn run() {
             project_cmds::recovery_status,
             project_cmds::recovery_restore,
             project_cmds::recovery_discard,
+            project_cmds::app_pending_input,
             project_cmds::app_exit,
             patterns_cmds::pattern_list,
             patterns_cmds::pattern_edit,
