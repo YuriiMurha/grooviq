@@ -52,6 +52,10 @@ struct Staged {
     counts: Counts,
 }
 
+fn stale() -> SessionError {
+    SessionError::InvalidValue("The project changed in the meantime. Try again.".into())
+}
+
 fn refusal(error: WriteError) -> SessionError {
     use WriteError::*;
     SessionError::InvalidValue(
@@ -62,10 +66,16 @@ fn refusal(error: WriteError) -> SessionError {
             NoCuts => "Cut the sample first.",
             NoPlayableSlices => "No slices can play inside the trim.",
             Timing(_) => "Check the tempo and move the slice markers farther apart.",
-            TooLong => "The slices would extend past the end of the longest pattern.",
-            TooManyRows => "Steps can create at most 16 channels at once.",
-            TooManyChannels => return SessionError::TooManyChannels,
-            TooManyNotes => return SessionError::TooManyNotes,
+            TooLong => "The slices don’t fit into the longest pattern (256 steps in whole bars). Trim the sound first.",
+            TooManyRows => "Steps adds at most 16 rows at once. Join some slices or use Notes.",
+            TooManyChannels { requested, available } => {
+                let rows = if requested == 1 { "row" } else { "rows" };
+                let fit = if available == 1 { "fits" } else { "fit" };
+                return SessionError::InvalidValue(format!(
+                    "Steps adds {requested} {rows}, but only {available} more {fit}. Remove some rows or use Notes."
+                ));
+            }
+            TooManyNotes => "A pattern holds at most 100,000 notes. These slices would go over that.",
             ChannelIdsExhausted => {
                 return SessionError::Pattern(crate::pattern_edit::PatternError::IdExhausted);
             }
@@ -82,7 +92,9 @@ impl Session {
         source: u32,
         mode: WriteMode,
     ) -> Result<SliceWritePlan, SessionError> {
-        self.same_project(stamp.generation)?;
+        if stamp != self.arrangement_version() {
+            return Err(stale());
+        }
         self.arrangement_stamp(stamp.generation, stamp.revision)
             .map_err(SessionError::InvalidValue)?;
         let sampler = self.sampler_stamp(source)?;
@@ -98,7 +110,7 @@ impl Session {
             .map_err(mixer_error)?
             .check_sample_rate(lock(&self.controller).sample_rate())
             .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
-        // Reserve all new banks together, just as publication does.
+        // Build every One bank against the shared PCM before offering the write.
         let _banks = p.channels[self.project.channels.len()..]
             .iter()
             .map(|row| {
@@ -126,12 +138,12 @@ impl Session {
         if decision == SamplerDecision::Discard {
             return Ok(self.view());
         }
-        self.check_stamp(preview.pattern)?;
-        if !preview.session.ptr_eq(&Arc::downgrade(&self.controller))
+        if preview.pattern != self.pattern_stamp()
+            || !preview.session.ptr_eq(&Arc::downgrade(&self.controller))
             || self.arrangement_version() != preview.stamp
             || self.sampler_stamp(preview.source)? != preview.sampler
         {
-            return Err(SessionError::StalePatternRevision);
+            return Err(stale());
         }
         if preview.needs_confirmation() && decision != SamplerDecision::Confirm {
             return Err(SessionError::InvalidValue(
@@ -140,7 +152,7 @@ impl Session {
         }
         let stage = self.stage_slice_write(preview.source, preview.mode)?;
         if stage.counts != preview.counts {
-            return Err(SessionError::StalePatternRevision);
+            return Err(stale());
         }
         self.publish_media_candidate(&stage.project, &stage.files, &stage.decoded)?;
         self.project = stage.project;

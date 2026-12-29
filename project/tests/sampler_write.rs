@@ -1,6 +1,7 @@
 use WriteMode::{Notes, Steps};
 use grooviq_engine::{
-    AudioProcessor, Command, Controller, EngineConfig, MAX_CHANNELS, STEP_TICKS, engine,
+    AudioProcessor, ChannelId, Command, Controller, EngineConfig, MAX_CHANNELS, NoteId,
+    RecordEvent, STEP_TICKS, engine,
 };
 use grooviq_project::{
     DEFAULT_KEY, DEFAULT_VELOCITY, HistoryLimits, Loaded, MAX_NOTES_PER_PATTERN, MAX_STEPS, Note,
@@ -319,7 +320,14 @@ fn step_rows_and_channel_ids_are_all_or_nothing() {
     reject(&p, Steps, WriteError::ChannelIdsExhausted);
     p.channels
         .push(serde_json::from_str(r#"{"id":241}"#).unwrap());
-    reject(&p, Steps, WriteError::TooManyChannels);
+    reject(
+        &p,
+        Steps,
+        WriteError::TooManyChannels {
+            requested: 16,
+            available: 15,
+        },
+    );
 }
 
 #[test]
@@ -953,6 +961,13 @@ fn exact_write_history_budget_accounts_for_the_new_rows() {
     let mut probe = WriteRig::new(true);
     probe.confirm(Steps);
     let (_, notes, bytes) = probe.s.history_usage();
+    let mut notes_only = WriteRig::new(true);
+    notes_only.confirm(Notes);
+    // Each One row retains an instrument and its independent three-slice recipe.
+    let row = size_of::<grooviq_project::Channel>()
+        + size_of::<SamplerEdit>()
+        + 3 * size_of::<grooviq_project::sampler_edit::Slice<SliceSettings>>();
+    assert!(bytes >= notes_only.s.history_usage().2 + 3 * row);
     let mut r = WriteRig::new(true);
     let before = r.snapshot();
     for (notes, bytes) in [(notes - 1, bytes), (notes, bytes - 1)] {
@@ -995,11 +1010,14 @@ fn session_accepts_the_last_note_and_channel_and_refuses_one_more() {
     r.confirm(Steps);
     assert_eq!(r.s.project().channels.len(), MAX_CHANNELS);
     assert_eq!(r.s.project().patterns[0].notes.len(), MAX_NOTES_PER_PATTERN);
-    assert!(matches!(
-        r.preview(Steps),
-        Err(SessionError::TooManyChannels)
-    ));
-    assert!(matches!(r.preview(Notes), Err(SessionError::TooManyNotes)));
+    let full = r.snapshot();
+    for mode in [Steps, Notes] {
+        assert!(matches!(
+            r.preview(mode),
+            Err(SessionError::InvalidValue(_))
+        ));
+        assert_eq!(r.snapshot(), full);
+    }
     r.history(true);
     assert_eq!(r.s.project().channels.len(), MAX_CHANNELS - 3);
     assert_eq!(
@@ -1091,4 +1109,229 @@ fn preview_and_commit_check_the_expanded_song_before_publishing() {
         r.s.checked_export_state().unwrap().song,
         r.controller.lock().unwrap().state().song
     );
+}
+
+#[test]
+fn a_muted_tail_neither_extends_the_last_note_nor_hides_a_small_overrun() {
+    for (end, tail, expected) in [(3000, 3843, 3000), (3843, 3990, 3840), (3960, 3990, 3960)] {
+        let mut p = cuts(tail * 25, &[0, 1000 * 25, end * 25]);
+        let e = recipe(&mut p);
+        e.map = e
+            .map
+            .with_settings(
+                2,
+                SliceSettings {
+                    muted: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let write = plan(&p, 1, Notes).unwrap();
+        let pattern = &write.project.patterns[0];
+        let last = pattern.notes.last().unwrap();
+        assert_eq!(last.tick, 1000);
+        assert_eq!(last.tick + last.length, expected);
+        assert_eq!(pattern.steps, if expected > 3840 { 32 } else { 16 });
+    }
+}
+
+#[test]
+fn trim_slivers_under_half_a_tick_are_skipped_on_either_edge() {
+    for mode in [Notes, Steps] {
+        for (trim, count) in [
+            (588..1212, 1),
+            (587..1225, 3),
+            (588..1213, 2),
+            (587..1212, 2),
+        ] {
+            let mut p = cuts(1800, &[0, 600, 1200]);
+            let e = recipe(&mut p);
+            e.map = e.map.trim(trim).unwrap();
+            let write = plan(&p, 1, mode).unwrap();
+            assert_eq!(write.added_notes, count);
+            if mode == Steps {
+                assert_eq!(write.new_channels.len(), count);
+            }
+        }
+        // At 125 BPM the first 12 frames are exactly half a tick.
+        let mut p = cuts(1800, &[0, 600, 1200]);
+        p.bpm = 125.;
+        let e = recipe(&mut p);
+        e.map = e.map.trim(588..1800).unwrap();
+        assert_eq!(plan(&p, 1, mode).unwrap().added_notes, 3);
+    }
+}
+
+#[test]
+fn blank_source_names_use_slice_numbers_and_steps_keep_solo_but_clear_mute() {
+    let mut p = cuts(12000, &[0, 6000]);
+    p.channels[0].name = "  ".into();
+    p.channels[0].mute = true;
+    p.channels[0].solo = true;
+    let write = plan(&p, 1, Steps).unwrap();
+    assert_eq!(write.project.channels[0], p.channels[0]);
+    for (i, c) in write.project.channels[1..].iter().enumerate() {
+        assert_eq!(c.name, format!("Slice {}", i + 1));
+        assert!(c.solo && !c.mute);
+    }
+}
+
+fn recorded(channel: u32, id: NoteId, on: bool) -> RecordEvent {
+    let position = if on { 0 } else { 100 };
+    RecordEvent::Note {
+        channel: ChannelId(channel),
+        key: 65,
+        velocity: 0.7,
+        on,
+        tick: u64::from(position),
+        position,
+        take: 9,
+        id,
+    }
+}
+
+impl WriteRig {
+    fn mark(&self) -> RecordEvent {
+        RecordEvent::Mark {
+            id: self.controller.lock().unwrap().record_mark(),
+        }
+    }
+}
+
+#[test]
+fn a_late_release_after_a_write_starts_a_separate_undo_step() {
+    let mut r = WriteRig::new(false);
+    let first = NoteId::live();
+    let late = NoteId::live();
+    let events = [
+        r.mark(),
+        recorded(3, first, true),
+        recorded(3, late, true),
+        recorded(3, first, false),
+    ];
+    assert!(
+        r.s.collect_recorded(&events, Instant::now())
+            .revision
+            .is_some()
+    );
+    let initial = r.s.current_pattern().notes;
+    r.confirm(Steps);
+    let written = r.s.current_pattern().notes;
+    assert!(
+        r.s.collect_recorded(&[recorded(3, late, false)], Instant::now())
+            .revision
+            .is_some()
+    );
+    assert_eq!(r.s.current_pattern().notes.len(), written.len() + 1);
+    r.history(true);
+    assert_eq!(r.s.current_pattern().notes, written);
+    r.history(true);
+    assert_eq!(r.s.current_pattern().notes, initial);
+    r.history(false);
+    r.history(false);
+    assert_eq!(r.s.current_pattern().notes.len(), written.len() + 1);
+}
+
+#[test]
+fn a_gesture_captured_before_the_write_cannot_edit_the_new_pattern() {
+    for mode in [Notes, Steps] {
+        let mut r = WriteRig::new(true);
+        let stamp = r.s.pattern_stamp();
+        r.confirm(mode);
+        let before = r.snapshot();
+        assert!(
+            r.s.apply_stamped(
+                stamp,
+                Edit::ToggleStep {
+                    channel: 3,
+                    step: 2
+                },
+                Instant::now()
+            )
+            .is_err()
+        );
+        assert_eq!(r.snapshot(), before);
+    }
+}
+
+#[test]
+fn undo_forgets_a_press_held_on_a_written_row() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    let events = [r.mark(), recorded(4, NoteId::live(), true)];
+    r.s.collect_recorded(&events, Instant::now());
+    assert!(matches!(
+        r.s.settle_recording(),
+        Err(SessionError::RecordingSettling)
+    ));
+    r.history(true);
+    r.s.settle_recording().unwrap();
+}
+
+#[test]
+fn redo_ignores_events_from_the_previous_row_instance_but_records_new_presses() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    let old = NoteId::live();
+    r.history(true);
+    r.history(false);
+    let before = r.snapshot();
+    let events = [r.mark(), recorded(4, old, true), recorded(4, old, false)];
+    assert!(
+        r.s.collect_recorded(&events, Instant::now())
+            .revision
+            .is_none()
+    );
+    assert_eq!(r.snapshot(), before);
+    let new = NoteId::live();
+    assert!(
+        r.s.collect_recorded(
+            &[recorded(4, new, true), recorded(4, new, false)],
+            Instant::now()
+        )
+        .revision
+        .is_some()
+    );
+}
+
+#[test]
+fn a_written_row_can_return_to_original_repair_its_trim_and_replay_every_step() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    let stamp = r.s.sampler_stamp(4).unwrap();
+    let original =
+        r.s.plan_sampler_edit(&stamp, SamplerChange::Original)
+            .unwrap();
+    r.s.apply_sampler_edit(original, SamplerDecision::Confirm, Instant::now())
+        .unwrap();
+    r.s.apply(
+        Edit::SetSamplerParam {
+            channel: 4,
+            param: "start".into(),
+            value: 0.25,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let trim = r.s.sampler_trim_view(4).unwrap();
+    assert!(
+        r.s.sampler_trim_reset(4, &trim.stamp, Instant::now())
+            .unwrap()
+            .changed
+    );
+    let repaired = r.s.project().channels.clone();
+    r.drain();
+    for _ in 0..4 {
+        r.history(true);
+    }
+    assert_eq!(r.s.project().channels.len(), 2);
+    for _ in 0..4 {
+        r.history(false);
+    }
+    assert_eq!(r.s.project().channels, repaired);
+    let current = r.s.sampler_trim_view(4).unwrap();
+    assert_ne!(current.stamp, trim.stamp);
+    r.s.sampler_trim_undo(4, &current.stamp, &current.undo.unwrap(), Instant::now())
+        .unwrap();
+    assert_eq!(r.s.sampler_trim_view(4).unwrap().start, 0.25);
 }

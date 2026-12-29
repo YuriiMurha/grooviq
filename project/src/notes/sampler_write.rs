@@ -26,7 +26,7 @@ pub enum WriteError {
     Timing(TimingError),
     TooLong,
     TooManyRows,
-    TooManyChannels,
+    TooManyChannels { requested: usize, available: usize },
     TooManyNotes,
     ChannelIdsExhausted,
     NoteIdsExhausted,
@@ -80,6 +80,11 @@ fn hits(edit: &SamplerEdit, bpm: f32, bar: u32, mode: WriteMode) -> Result<Vec<H
         if start >= end || slice.settings.muted || slice.settings.gain == 0. {
             continue;
         }
+        // A trim can leave less than half a tick of a valid slot. Keep
+        // checking collisions between actual markers below.
+        if (start > slot[0] || end < slot[1]) && timing.pattern_tick(end - start, false) == 0 {
+            continue;
+        }
         // Keep silent gaps. The trim, not the first unmuted hit, is tick zero.
         let frame = start - trim.start;
         let tick = timing.pattern_tick(frame, false);
@@ -105,8 +110,9 @@ fn hits(edit: &SamplerEdit, bpm: f32, bar: u32, mode: WriteMode) -> Result<Vec<H
     // A small overrun shouldn't add a whole bar. Never extend a shorter
     // note through silence, or cut off a new hit on or beyond the line.
     if mode == WriteMode::Notes && bar != 0 {
-        let over = extent as u32 % bar;
-        let line = extent as u32 - over;
+        let end = last.tick + last.length;
+        let over = end % bar;
+        let line = end - over;
         if over < STEP_TICKS / 2 && last.tick < line {
             last.length = last.length.min(line - last.tick);
         }
@@ -135,7 +141,10 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
         return Err(WriteError::TooManyRows);
     }
     if project.channels.len() + rows > MAX_CHANNELS {
-        return Err(WriteError::TooManyChannels);
+        return Err(WriteError::TooManyChannels {
+            requested: rows,
+            available: MAX_CHANNELS.saturating_sub(project.channels.len()),
+        });
     }
     let index = project
         .patterns
@@ -175,11 +184,17 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
             .sources
             .iter()
             .find(|r| r.source == SourceKey::Channel(source));
+        let name = if channel.name.trim().is_empty() {
+            "Slice"
+        } else {
+            &channel.name
+        };
         for hit in &hits {
             let id = candidate.take_id().ok_or(WriteError::ChannelIdsExhausted)?;
             let mut row = channel.clone();
             row.id = id;
-            row.name = format!("{} {}", channel.name, hit.key - DEFAULT_KEY + 1);
+            row.name = format!("{name} {}", hit.key - DEFAULT_KEY + 1);
+            row.mute = false;
             row.choke = 0;
             row.sampler.insert("root".into(), f32::from(DEFAULT_KEY));
             let Some(ChannelEdit::Verified(recipe)) = row.sampler_edit.as_deref_mut() else {
