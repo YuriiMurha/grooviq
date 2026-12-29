@@ -92,7 +92,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
     solo: { run: toggleSolo, anchor: onRow(".solo"), label: `${solo ? "Unsolo" : "Solo"} ${name}` },
     volume: { run: () => volume()?.focus(), anchor: volume, label: `Volume of ${name}` },
     pan: { run: () => pan()?.focus(), anchor: pan, label: `Pan of ${name}` },
-    route: { run: openMixer, anchor: mixer, label: `Mixer track of ${name}` },
+    route: { channel, run: openMixer, anchor: mixer, label: `Mixer track of ${name}` },
   } : {});
 
   // A preview plays only while the person holds the name down: the sample, or the synth's C4.

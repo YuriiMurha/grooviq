@@ -93,3 +93,74 @@ test("hidden Playlist actions cannot edit the selected clip", async ({ app, mock
   await run(app, "slice tool clips");
   await expect(canvas).toBeFocused();
 });
+
+test("opening a folder focuses Sounds and Escape returns to the narrow rail", async ({ app }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  await app.evaluate(() => {
+    const shell = (window as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string, args: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    shell.invoke = async (cmd, args) => {
+      if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders:
+        ["Kit", "Hats"].map((name, i) => ({ id: i + 1, revision: "1", status: "ready", sounds: 0, name, limits: [], unreadable: 0 })) };
+      if (cmd === "library_search") return { revision: "1", next: null, hits: [] };
+      return invoke(cmd, args);
+    };
+  });
+  await run(app, "add folder");
+  await expect(app.locator(".sb-picker")).toBeVisible();
+  await app.keyboard.press("Escape");
+  await run(app, "open folder hats");
+  const search = app.getByRole("textbox", { name: "Search sounds" });
+  await expect(search).toBeFocused();
+  await expect(app.locator(".sb-picker")).toHaveText("Hats");
+  await app.keyboard.press("Escape");
+  await expect(search).toBeHidden();
+});
+
+test("inserts only on the newly confirmed route, then uses the open Mixer's selected strip", async ({ app }) => {
+  const change = await app.evaluateHandle(() => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: { invoke(cmd: string, args: Record<string, unknown>): Promise<unknown> };
+      __grooviqMock: { state: { generation: number } };
+    };
+    const host = w.__TAURI_INTERNALS__, invoke = host.invoke;
+    let destination = 7, revision = 1;
+    const edits: number[] = [];
+    const read = () => ({
+      generation: w.__grooviqMock.state.generation, revision, effects: ["reverb", "algorithmic_reverb", "shimmer_reverb"],
+      unsupported: {}, routeInputs: null, sources: [{ source: { channel: 1 }, name: "Kick", instrument: "sampler" }],
+      mixer: { mode: "routed", nextTrackId: 9, nextInsertId: 1, nextSendId: 1, sends: [], sidechains: [],
+        sources: destination ? [{ source: { channel: 1 }, destination }] : [],
+        tracks: ["Master", "Drums", "Room"].map((name, i) => ({ id: [0, 7, 8][i], name, output: i ? 0 : null,
+          level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] })) },
+    });
+    host.invoke = async (cmd, args) => {
+      if (cmd === "mixer_view") return read();
+      if (cmd === "mixer_meter") return null;
+      if (cmd !== "mixer_edit") return invoke(cmd, args);
+      const { edit } = JSON.parse(String(args.requestJson));
+      if (edit.kind !== "addInsert" || edit.effectId !== "reverb") throw new Error("Unexpected edit");
+      edits.push(edit.track);
+      revision++;
+      return { status: "applied", changed: true, state: read(), message: null, createdIds: [] };
+    };
+    return { route(id: number) { destination = id; revision++; }, edits };
+  });
+  await find(app, "reverb");
+  await expect(result(app)).toContainText("Drums");
+  await change.evaluate(state => state.route(8));
+  await box(app).press("Enter");
+  await expect(result(app)).toContainText("Room");
+  expect(await change.evaluate(state => state.edits)).toEqual([]);
+  await box(app).press("Enter");
+  await expect.poll(() => change.evaluate(state => state.edits)).toEqual([8]);
+  await change.evaluate(state => state.route(0));
+  await find(app, "reverb");
+  await expect(result(app)).toHaveAttribute("aria-disabled", "true");
+  await app.keyboard.press("Escape");
+  await app.keyboard.press("F9");
+  const mixer = app.getByRole("region", { name: "Mixer", exact: true });
+  await mixer.getByRole("button", { name: "Drums", exact: true }).click();
+  await run(app, "reverb");
+  await expect.poll(() => change.evaluate(state => state.edits)).toEqual([8, 7]);
+});
