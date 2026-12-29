@@ -309,6 +309,7 @@ for (const { id } of themes) {
         expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(48);
       }
       for (const ink of inks.filter((name) => !name.endsWith("b"))) {
+        expect(contrastRatio(rgb(ink), rgb("--step-lit")), `${ink} versus the unfilled step face`).toBeGreaterThanOrEqual(2.5);
         for (const { level, white, least } of flashes) {
           const lit = lightened(bytes(ink), white);
           expect(colourDistance(lit, bytes(ink)), `${ink} ${level} versus off the playhead's column`).toBeGreaterThanOrEqual(least);
