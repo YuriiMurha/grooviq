@@ -3154,6 +3154,68 @@ mod tests {
     }
 
     #[test]
+    fn idle_channel_finishes_an_outgoing_preview_before_load() {
+        use crate::{BLOCK, SamplerPreview, engine_with};
+
+        let setup = |id, frames| {
+            ChannelSetup::sampler(
+                id,
+                Some(Arc::new(SampleBuf {
+                    rate: 48000.,
+                    l: vec![0.25; frames],
+                    r: vec![0.25; frames],
+                })),
+                vec![],
+                Default::default(),
+            )
+        };
+        let (a, b) = (ChannelId(1), ChannelId(2));
+        let state = EngineState {
+            channels: vec![setup(a, 1024), setup(b, 8)],
+            ..Default::default()
+        };
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48000.,
+            },
+            state,
+        );
+        let mut block = [0.; BLOCK * 2];
+        c.begin_sampler_preview(
+            a,
+            c.channel_instance(a).unwrap(),
+            SamplerPreview::Original,
+            true,
+        )
+        .unwrap();
+        p.process(&mut block, 2);
+        assert_eq!(block[0], 0.25);
+        let short = c
+            .begin_sampler_preview(
+                b,
+                c.channel_instance(b).unwrap(),
+                SamplerPreview::Original,
+                false,
+            )
+            .unwrap();
+        p.process(&mut block, 2);
+        assert_eq!(c.sampler_preview_position(short), None);
+
+        // Only A's outgoing player remains. Its idle channel must render
+        // the rest of the fade before the old graph can be detached.
+        c.send(Command::Stop).unwrap();
+        c.load_state(EngineState::default()).unwrap();
+        c.send(Command::Play).unwrap();
+        let mut tail = [0.; 12 * BLOCK * 2];
+        p.process(&mut tail, 2);
+        assert!(c.commands_drained());
+        assert!(c.live().playing);
+        assert!(tail[0] > 0.1 && tail[0] < 0.25);
+        assert!(tail[BLOCK * 2] > 0. && tail[BLOCK * 2] < tail[0]);
+        assert!(tail[BLOCK * 6..].iter().all(|&v| v == 0.));
+    }
+
+    #[test]
     fn late_preview_finish_after_departure_cannot_block_a_project_load() {
         use crate::{BLOCK, SamplerPreview};
 
