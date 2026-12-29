@@ -44,6 +44,21 @@ test("shared inputs, tooling and unknown paths retain all checks", async () => {
   }
 });
 
+test("only modifications to the existing bundled NOTICE are inert", async () => {
+  await check(inertOnly, "NOTICE");
+  await check(rustOnly, "app/src-tauri/NOTICE");
+  await check(all, "sub/NOTICE");
+  await check(all, "notice");
+  await check(uiOnly, "NOTICE", "app/ui/src/kit/icons.tsx");
+  await check(all, "NOTICE", "app/ui/package.json");
+  for (const status of ["added", "removed", "renamed", "copied", "changed"]) {
+    const change = { filename: "NOTICE", previous_filename: "docs/old.md", status };
+    assert.deepEqual(await selectJobs(request([change])), all, status);
+  }
+  const moved = { filename: "docs/old.md", previous_filename: "NOTICE", status: "renamed" };
+  assert.deepEqual(await selectJobs(request([moved])), all);
+});
+
 test("both sides of a rename inform coverage", async () => {
   const renamed = (filename, previous_filename) => ({ filename, previous_filename, status: "renamed" });
   for (const entry of [
@@ -296,6 +311,7 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   };
   const commit = (parent, message) => git("commit-tree", git("write-tree"), ...(parent ? ["-p", parent] : []), "-m", message);
   const native = "engine/src/lib.rs", ui = "app/ui/src/App.tsx";
+  write("NOTICE", "original credits");
   write(native, "portable");
   write(ui, "base");
   for (const name of ["merge_train", "merge_train_agent", "refresh_install"]) write(`scripts/${name}.py`, "base");
@@ -308,6 +324,15 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
       forced: ref === batch, created: false, deleted: false, ...override },
   });
   const skip = { ...all, mac: "false" };
+  write("NOTICE", "updated credits");
+  const credits = commit(base, message([1]));
+  git("update-index", "--force-remove", "NOTICE");
+  const missing = commit(base, message([1]));
+  for (const ref of [batch, main]) {
+    assert.deepEqual(await select(credits, ref), skip);
+    assert.deepEqual(await select(missing, ref), all);
+  }
+  git("read-tree", base);
   write(ui, "first");
   const one = commit(base, message([1]));
   assert.deepEqual(await select(one), skip);
