@@ -99,7 +99,8 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
   const { playlist, canvas, point } = await openPlaylist(app, mock);
   const droppedOption = "Break.Take.2 · Track 1 · 960 ticks";
   const { generation, revision } = await arrangement(app);
-  const insertion = [{ x: 49, y: 42 }, { x: 56, y: 42 }];
+  // Below the empty hint, which goes away during the drag.
+  const insertion = [{ x: 49, y: 55 }, { x: 56, y: 55 }];
   const background = await pixelsAt(app, canvas, insertion);
   const dpr = await app.evaluate(() => devicePixelRatio);
   const position = { x: point.x * dpr, y: point.y * dpr };
@@ -116,7 +117,7 @@ test("drops one snapped edit, renders a waveform, and saves and reopens it", asy
   await expect(clipPicker(playlist)).toHaveAccessibleName(`${selectName}: ${droppedOption}`);
   await expectClipOption(playlist, droppedOption);
   await expect.poll(() => edits(mock)).toEqual([importCall({ generation, revision }), waveform(generation, 4, 1)]);
-  await expect.poll(() => pixelsAt(app, canvas, [{ x: 56, y: 42 }])).not.toEqual([background[1]]);
+  await expect.poll(async () => (await pixelsAt(app, canvas, insertion))[1]).not.toEqual(background[1]);
   const peakPixels = await pixelsAt(app, canvas, [{ x: 56, y: 39 }, { x: 56, y: 43 }]);
   expect(peakPixels[0]).not.toEqual(peakPixels[1]);
   await mock.eval(`m => m.queueDialog(${JSON.stringify(saved)}, ${JSON.stringify(saved)})`);
