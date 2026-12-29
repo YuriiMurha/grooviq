@@ -322,11 +322,19 @@ impl Index {
     /// Rewalk from a directory handle, even on a cache hit. Do not turn the
     /// result back into a path and reopen it in a decoder.
     pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
+        self.open_with(id, platform::root)
+    }
+
+    fn open_with(
+        &self,
+        id: SoundId,
+        mut root: impl FnMut(&Path) -> io::Result<File>,
+    ) -> Result<File, OpenError> {
         let relative = self.resolve(id)?;
-        let parent = platform::root(&self.root).map_err(root_error)?;
+        let parent = root(&self.root).map_err(root_error)?;
         let result = Self::open_relative(parent, relative);
         if matches!(&result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound)
-            && let Err(error) = platform::root(&self.root)
+            && let Err(error) = root(&self.root)
         {
             return Err(root_error(error));
         }

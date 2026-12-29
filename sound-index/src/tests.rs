@@ -673,3 +673,42 @@ fn only_absent_roots_count_as_missing() {
         assert!(matches!(root_error(kind.into()), OpenError::Io(e) if e.kind()==kind));
     }
 }
+
+#[test]
+fn saved_classifier_and_native_spelling_each_affect_startup_equality() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("kick.wav"), []).unwrap();
+    let pending = f.empty().scan(&Cancel::default(), |_| {}).unwrap();
+    for field in ["category", "key", "path"] {
+        let mut old = f.scan();
+        let entry = &mut old.entries[0];
+        match field {
+            "category" => entry.categories ^= 1,
+            "key" => old.text.replace_range(entry.key.clone(), "old!.wav"),
+            // Preserve the ID and search key to isolate the native path comparison.
+            _ => entry.relative = Relative::Native("Kick.wav".into()),
+        }
+        old.save(&f.storage).unwrap();
+        assert!(!pending.matches(&f.load(Source::Cache)), "{field}");
+    }
+}
+
+#[test]
+fn losing_access_during_the_root_recheck_is_not_a_missing_drive() {
+    let f = Fixture::new();
+    let file = f.folder.join("kick.wav");
+    fs::write(&file, []).unwrap();
+    let index = f.scan();
+    fs::remove_file(file).unwrap();
+    let mut first_open = true;
+    let result = index.open_with(first(&index), |path| {
+        if std::mem::take(&mut first_open) {
+            platform::root(path)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    });
+    assert!(
+        matches!(result, Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+    );
+}

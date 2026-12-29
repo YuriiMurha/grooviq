@@ -638,7 +638,7 @@ impl Job {
         let cached = lock(&shared.state)
             .lists
             .get(&id)
-            .filter(|list| !list.manual && list.revision != 0)
+            .filter(|list| list.revision != 0)
             .map(|list| Arc::clone(&list.index));
         let unchanged = cached.filter(|old| result.as_ref().is_ok_and(|new| new.matches(old)));
         let mut state = shared.admit(worker);

@@ -119,8 +119,10 @@ fn three_expired_reads_hold_their_slots_until_the_disk_answers() {
 #[test]
 fn preview_capacity_is_per_folder_and_global() {
     let media = Media::new(MediaBudget::default(), Arc::new(FakeOutput::default()));
+    let other = media.previews.take(2).unwrap();
     let first = media.previews.take(1).unwrap();
     let _second = media.previews.take(1).unwrap();
+    drop(other);
     assert!(matches!(media.previews.take(1), Err(Error::Busy)));
     let _third = media.previews.take(2).unwrap();
     let _fourth = media.previews.take(2).unwrap();

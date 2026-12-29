@@ -84,7 +84,7 @@ export function nativeLibrary(invoke = invokeCommand) {
     publish();
   }
 
-  function accept(result: LibrarySnapshot) {
+  function observeTicket(result: LibrarySnapshot) {
     const floor = BigInt(result.ticket);
     if (floor > nextTicket) nextTicket = floor;
     // A reloaded webview has no local ticket for the previous page's voice.
@@ -92,6 +92,9 @@ export function nativeLibrary(invoke = invokeCommand) {
       first = false;
       if (floor > 0n) void stopNative(result.ticket);
     }
+  }
+
+  function accept(result: LibrarySnapshot) {
     const next = new Map<number, { native: string; local: number }>();
     const folders = result.folders.map(folder => {
       const old = versions.get(folder.id);
@@ -108,18 +111,19 @@ export function nativeLibrary(invoke = invokeCommand) {
     return result.restoring || folders.some(f => f.status === "queued" || f.status === "scanning" || f.status === "stalled");
   }
 
-  async function sync() {
+  async function sync(initial = false) {
     clearTimeout(timer);
     const request = ++serial;
-    if (!open || !update) return;
+    if (!update || (!open && !initial)) return;
     try {
       const result = await invoke("library_folders");
-      if (request !== serial) return;
+      observeTicket(result);
+      if (request !== serial || !open) return;
       failures = 0;
       const active = accept(result);
       if (active && request === serial) timer = setTimeout(sync, 250);
     } catch {
-      if (request !== serial) return;
+      if (request !== serial || !open) return;
       const delay = [500, 1000, 2000][failures++] ?? 5000;
       snapshot ??= [];
       listNotice = notices.workerFailed;
@@ -173,7 +177,7 @@ export function nativeLibrary(invoke = invokeCommand) {
   return {
     watch(next: Update) {
       update = next;
-      void sync();
+      void sync(first);
       return () => {
         if (next !== update) return;
         update = undefined;

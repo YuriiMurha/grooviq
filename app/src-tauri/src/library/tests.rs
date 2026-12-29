@@ -111,7 +111,8 @@ fn cancel_picker_and_failed_settings_write_do_not_change_live_selection() {
 fn cached_list_is_available_during_refresh_and_old_cursors_are_refused() {
     let f = Fixture::new();
     drop(f.populated());
-    fs::write(f.root.join("bass.wav"), []).unwrap();
+    // An appended row leaves all zipped pairs equal.
+    fs::write(f.root.join("snare.wav"), []).unwrap();
     let (hook, waiting, resume) = pause(Event::Scanning);
     let library = Library::init(Some(&f.storage), Box::new(hook));
     waiting.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -961,8 +962,33 @@ fn unchanged_startup_reuses_the_cache_but_manual_refresh_replaces_it() {
     assert!(!Arc::ptr_eq(&cached, &library.snapshot(1, 2).unwrap()));
 }
 
+#[test]
+fn refresh_during_startup_publishes_a_new_revision_even_when_unchanged() {
+    let f = Fixture::new();
+    drop(f.populated());
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(library.folders()[0].revision, 1);
+    library.refresh(1).unwrap();
+    resume.send(()).unwrap();
+    idle(&library);
+    assert_eq!(library.folders()[0].revision, 2);
+}
+
+#[test]
+fn first_scan_of_an_empty_folder_publishes_its_initial_revision() {
+    let f = Fixture::new();
+    fs::remove_file(f.root.join("kick.wav")).unwrap();
+    assert_eq!(f.populated().folders()[0].revision, 1);
+}
+
 fn media_source(library: &Library) -> crate::library_media::Source {
-    let folder = &library.folders()[0];
+    source_at(library, 0)
+}
+
+fn source_at(library: &Library, row: usize) -> crate::library_media::Source {
+    let folder = &library.folders()[row];
     let page = library
         .search(folder.id, folder.revision, "", None, 0)
         .unwrap();
@@ -1020,7 +1046,7 @@ fn preview_requires_revision_until_accepted_then_only_the_grant() {
 #[test]
 fn stale_decode_error_is_discarded_and_stop_abandons_a_blocked_read() {
     use crate::library_media::{Media, tests::FakeOutput};
-    use grooviq_engine::media_budget::MediaBudget;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     for stop in [false, true] {
         let f = Fixture::new();
         // An invalid stream would return Unreadable if decoded.
@@ -1039,8 +1065,12 @@ fn stale_decode_error_is_discarded_and_stop_abandons_a_blocked_read() {
                 gate.recv_timeout(Duration::from_secs(8)).unwrap();
             }
         }));
-        let budget = MediaBudget::default();
-        let media = Media::new(budget.clone(), output.clone());
+        let opens = Arc::new(AtomicUsize::new(0));
+        let counter = opens.clone();
+        let mut media = Media::new(Default::default(), output.clone());
+        media.on_open = Arc::new(move |_| {
+            counter.fetch_add(1, SeqCst);
+        });
         std::thread::scope(|scope| {
             let media = &media;
             let library = &library;
@@ -1058,12 +1088,71 @@ fn stale_decode_error_is_discarded_and_stop_abandons_a_blocked_read() {
             action.join().unwrap();
             if stop {
                 assert!(result.is_ok());
-                assert_eq!(budget.high_water(), 0);
+                until(|| Arc::strong_count(&media.on_open) == 1);
+                assert_eq!(opens.load(SeqCst), 0);
             } else {
                 assert_eq!(result, Err(Error::StalePage));
+                assert_eq!(opens.load(SeqCst), 1);
             }
             assert!(!output.active());
             assert_eq!(output.played(), 0);
         });
     }
+}
+
+#[test]
+fn a_blocked_folder_leaves_room_for_other_details_and_previews() {
+    use crate::library_media::{LibraryDetail, Media, tests::FakeOutput};
+    use tauri::async_runtime::block_on;
+    let f = Fixture::new();
+    let library = f.populated();
+    let second = f.root.with_file_name("local");
+    fs::create_dir(&second).unwrap();
+    fs::write(second.join("snare.wav"), generated_wav()).unwrap();
+    library.picked(Some(vec![second])).unwrap();
+    idle(&library);
+    let slow = source_at(&library, 0);
+    let local = source_at(&library, 1);
+    let output = Arc::new(FakeOutput::default());
+    let mut media = Media::new(Default::default(), output.clone());
+    let (arrive, entered) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = gate.clone();
+    media.on_open = Arc::new(move |id| {
+        if id == slow.id {
+            arrive.send(()).unwrap();
+            let _guard = held
+                .1
+                .wait_timeout_while(lock(&held.0), Duration::from_secs(8), |open| !*open)
+                .unwrap();
+        }
+    });
+    let wait = || entered.recv_timeout(Duration::from_secs(8)).unwrap();
+    std::thread::scope(|scope| {
+        let details: Vec<_> = (0..3)
+            .map(|_| {
+                let job = scope.spawn(|| block_on(media.describe(&library, slow)));
+                wait();
+                job
+            })
+            .collect();
+        let _first = scope.spawn(|| block_on(media.preview(&library, slow, 1)));
+        wait();
+        let _second = scope.spawn(|| block_on(media.preview(&library, slow, 2)));
+        wait();
+        let detail = block_on(media.describe(&library, local));
+        let playing = scope.spawn(|| block_on(media.preview(&library, local, 3)));
+        until(|| output.played() == 1 || playing.is_finished());
+        output.complete();
+        library.refresh(slow.root).unwrap();
+        idle(&library);
+        *lock(&gate.0) = true;
+        gate.1.notify_all();
+        assert!(matches!(detail, Ok(LibraryDetail::Audio { .. })));
+        playing.join().unwrap().unwrap();
+        assert_eq!(output.played(), 1);
+        for job in details {
+            assert!(matches!(job.join().unwrap(), Err(Error::StalePage)));
+        }
+    });
 }

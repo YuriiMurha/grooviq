@@ -277,3 +277,82 @@ test("a reload stops the previous ticket once and later snapshots raise the floo
   play.resolve();
   await result;
 });
+
+test.each(["before", "after"] as const)("a closed panel stops the old page even when closed %s watch", async order => {
+  vi.useFakeTimers();
+  const invoke = vi.fn().mockResolvedValue({ ...snapshot("scanning"), ticket: "17" });
+  const host = nativeLibrary(invoke as typeof invokeCommand);
+  if (order === "before") host.setOpen(false);
+  const update = vi.fn();
+  host.watch(update);
+  if (order === "after") host.setOpen(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(invoke.mock.calls).toEqual([["library_folders"], ["library_stop", { ticket: "17" }]]);
+  expect(update).not.toHaveBeenCalled();
+  host.setOpen(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "library_stop")).toHaveLength(1);
+});
+
+test("an overtaken first answer stops the old ticket without publishing its list", async () => {
+  vi.useFakeTimers();
+  let deliver!: (value: LibrarySnapshot) => void;
+  let newer!: (value: LibrarySnapshot) => void;
+  const invoke = vi.fn().mockReturnValueOnce(new Promise<LibrarySnapshot>(resolve => { deliver = resolve; }))
+    .mockReturnValueOnce(new Promise<LibrarySnapshot>(resolve => { newer = resolve; }));
+  const update = vi.fn();
+  const host = nativeLibrary(invoke as typeof invokeCommand);
+  host.watch(update);
+  host.setOpen(false);
+  host.setOpen(true);
+  // Both requests are in flight. Settle the retired one first.
+  deliver({ ...snapshot("scanning"), ticket: "10" });
+  newer({ ...snapshot(), ticket: "11" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === "library_stop")).toEqual([["library_stop", { ticket: "10" }]]);
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(update.mock.lastCall?.[0][0].status).toBe("ready");
+});
+
+test.each(["late poll", "stale preview", "closed", "disposed", "unknown folder", "non-string failure", "ended preview"])(
+  "adapter guard · %s", async scenario => {
+    const { host, invoke, sound, update, close } = fixture();
+    await vi.advanceTimersByTimeAsync(0);
+    if (scenario === "late poll") {
+      let fail!: () => void;
+      invoke.mockResolvedValueOnce(null).mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject("failed"); }));
+      const old = host.refresh(8);
+      await vi.advanceTimersByTimeAsync(0);
+      await host.cancel(8);
+      fail();
+      await old;
+      expect(update.mock.lastCall?.[1]).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } else if (scenario === "closed" || scenario === "disposed") {
+      let fail!: () => void;
+      invoke.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject("invalidFolder"); }));
+      const pending = host.choose();
+      if (scenario === "closed") host.setOpen(false);
+      else { close(); host.watch(update); }
+      fail();
+      await pending;
+      expect(update.mock.lastCall?.[1]).toBeUndefined();
+    } else if (scenario === "stale preview") {
+      invoke.mockRejectedValueOnce("stale");
+      await expect(host.preview(sound, 1)).resolves.toBeUndefined();
+      expect(update.mock.lastCall?.[1]).toBeTruthy();
+    } else if (scenario === "unknown folder") {
+      invoke.mockRejectedValueOnce("unknownFolder").mockResolvedValueOnce({ ...snapshot(), folders: [] });
+      await expect(host.contains(sound)).rejects.toBe("unknownFolder");
+      expect(update.mock.lastCall?.[0]).toEqual([]);
+    } else if (scenario === "non-string failure") {
+      invoke.mockRejectedValueOnce(new Error("failure"));
+      await host.choose();
+      expect(update.mock.lastCall?.[1]).toBeTruthy();
+    } else {
+      await host.preview(sound, 5);
+      host.stop(5);
+      expect(invoke.mock.calls.some(([cmd]) => cmd === "library_stop")).toBe(false);
+    }
+  },
+);

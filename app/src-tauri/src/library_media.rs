@@ -54,13 +54,19 @@ fn summarize(sample: &SampleBuf) -> LibraryDetail {
     }
 }
 
+#[cfg(test)]
+type ObserveOpen = Arc<dyn Fn(SoundId) + Send + Sync>;
+
 fn decode(
+    #[cfg(test)] observe: ObserveOpen,
     index: &Index,
     id: SoundId,
     budget: &MediaBudget,
     wanted: impl Fn() -> Result<(), Error>,
 ) -> Result<Arc<SampleBuf>, Error> {
     wanted()?;
+    #[cfg(test)]
+    observe(id);
     let file = index.open(id).map_err(|error| match error {
         OpenError::OnlineOnly => Error::Online,
         OpenError::MissingRoot => Error::Missing,
@@ -176,6 +182,8 @@ impl Output for AudioOutput {
 }
 
 pub struct Media {
+    #[cfg(test)]
+    pub(crate) on_open: ObserveOpen,
     budget: MediaBudget,
     output: Arc<dyn Output>,
     latest: Mutex<u64>,
@@ -187,6 +195,8 @@ pub struct Media {
 impl Media {
     pub fn new(budget: MediaBudget, output: Arc<dyn Output>) -> Self {
         Self {
+            #[cfg(test)]
+            on_open: Arc::new(|_| {}),
             budget,
             output,
             latest: Mutex::new(0),
@@ -208,8 +218,17 @@ impl Media {
         let index = library.snapshot(source.root, source.revision)?;
         let budget = self.detail_budget.clone();
         let deadline = Instant::now() + DETAIL_LIMIT;
+        #[cfg(test)]
+        let observe = Arc::clone(&self.on_open);
         let job = self.start_detail(source.root, move || {
-            match decode(&index, source.id, &budget, || before(deadline)) {
+            match decode(
+                #[cfg(test)]
+                observe,
+                &index,
+                source.id,
+                &budget,
+                || before(deadline),
+            ) {
                 Ok(sample) => {
                     before(deadline)?;
                     Ok(summarize(&sample))
@@ -280,16 +299,25 @@ impl Media {
         let output = Arc::downgrade(&self.output);
         let budget = self.budget.clone();
         let deadline = Instant::now() + PREVIEW_LIMIT;
+        #[cfg(test)]
+        let observe = Arc::clone(&self.on_open);
         let mut job = tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            decode(&index, source.id, &budget, || {
-                before(deadline)?;
-                if output.upgrade().is_some_and(|out| out.current(voice)) {
-                    Ok(())
-                } else {
-                    Err(Error::Superseded)
-                }
-            })
+            decode(
+                #[cfg(test)]
+                observe,
+                &index,
+                source.id,
+                &budget,
+                || {
+                    before(deadline)?;
+                    if output.upgrade().is_some_and(|out| out.current(voice)) {
+                        Ok(())
+                    } else {
+                        Err(Error::Superseded)
+                    }
+                },
+            )
         });
         let sample = loop {
             if !self.output.current(voice) {
