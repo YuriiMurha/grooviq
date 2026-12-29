@@ -114,3 +114,25 @@ it("a rename publishes the new list revision without selecting or reloading the 
   expect(invalidate).not.toHaveBeenCalled();
   expect(readPatterns).not.toHaveBeenCalled();
 });
+
+it.each([false, true])("publishes an applied history step during a later press (roll open: %s)", async open => {
+  const target = new EventTarget();
+  const off = trackDrags(target as unknown as Window);
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = open ? setRollHistory(roll) : undefined;
+  const { adapter, adopt, invalidate, queue, view } = historyLane();
+  try {
+    const reply = await withRollHistoryBarrier(still => runHistoryLane({ generation: 7, replacements: 0 }, async () => {
+      target.dispatchEvent(Object.assign(new Event("pointerdown"), { pointerId: 7 }));
+      return { status: "applied", generation: 7, revision: 12, effect: { kind: "notes", pattern: 1 } };
+    }, { ...adapter, current: still }), () => true);
+    expect(adopt).toHaveBeenCalledWith(view);
+    expect(invalidate).toHaveBeenCalledWith({ generation: 7, patternId: 1, revision: 8 });
+    expect(reply).toMatchObject({ status: "completed", value: { status: "applied" } });
+    expect(await queue.flush()).toBe(true);
+    expect(await roll.flush()).toBe(true);
+    const next = vi.fn(async () => 1);
+    expect(await withRollHistoryBarrier(next, () => true)).toEqual({ status: "cancelled", reason: "blocked" });
+    expect(next).not.toHaveBeenCalled();
+  } finally { close?.(); off(); await roll.flush(); }
+});

@@ -24,8 +24,7 @@ export async function publishInOrder(
         refusal = { reason: "notAdded" };
         return;
       }
-      // The roll barrier's still() checks the pointer again at this turn.
-      if (!still() || !allowed()) return;
+      if (!still() || historyDragActive() || !allowed()) return;
       await work.run(async () => {
         try { await edit(); }
         catch (reason) { refusal = { reason }; }

@@ -187,3 +187,19 @@ test("a pointer held on entry to the roll barrier defers without sending", async
     expect(send).not.toHaveBeenCalled();
   } finally { untrack(); }
 });
+
+test.each([false, true])("a drag starting during the placement check prevents sending (roll open: %s)", async open => {
+  const { queue, work, valid, allowed } = fixture();
+  const win = new EventTarget();
+  const off = trackDrags(win);
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = open ? setRollHistory(roll) : undefined;
+  const send = vi.fn(async () => {});
+  try {
+    const result = await publishInOrder(job => queue.enqueue(job), work, valid, allowed, send,
+      performance.now() + 30_000, async () => { win.dispatchEvent(new Event("pointerdown")); });
+    expect(result).toBe("deferred");
+    expect(send).not.toHaveBeenCalled();
+    expect(await roll.flush()).toBe(true);
+  } finally { close?.(); off(); await roll.flush(); }
+});
