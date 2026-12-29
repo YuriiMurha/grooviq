@@ -280,7 +280,9 @@ test("only a proven superseded first push omits every dependent job in CI, perfo
     const { jobs } = readWorkflow(file);
     assert.deepEqual(Object.keys(jobs).sort(), [selector, ...dependents, ...manual].sort(), file);
     const job = jobs[selector];
-    for (const scenario of ["current", "superseded", "lookup failed", "selector failed", "retry"]) {
+    assert.equal(job.permissions.actions, "read");
+    for (const scenario of ["current", "superseded", "lookup failed", "selector failed", "retry",
+      "missing run", "cancelled run", "run lookup failed"]) {
       const attempt = scenario === "retry" ? "2" : "1";
       const ref = "refs/heads/main", tip = scenario === "current" ? main : first;
       const context = { eventName: "push", sha: main, ref, repo: {}, payload: { ref, after: main,
@@ -292,7 +294,15 @@ test("only a proven superseded first push omits every dependent job in CI, perfo
         } },
         repos: { compareCommitsWithBasehead: async () => ({ data: { status: "ahead", ahead_by: 1, behind_by: 0,
           base_commit: { sha: main }, merge_base_commit: { sha: main } } }) },
-        actions: { listWorkflowRuns: async () => ({ data: { total_count: 0, workflow_runs: [] } }) },
+        actions: { listWorkflowRuns: async args => {
+          if (scenario === "run lookup failed") throw Error("offline");
+          if (scenario === "missing run" || args.workflow_id !== file || args.head_sha !== tip ||
+              args.event !== "push" || args.branch !== "main") return { data: { total_count: 0, workflow_runs: [] } };
+          const run = { id: 90, path: ".github/workflows/" + file, event: "push", head_branch: "main",
+            repository: { id: repo }, head_repository: { id: repo }, head_sha: tip, status: "queued", conclusion: null };
+          if (scenario === "cancelled run") Object.assign(run, { status: "completed", conclusion: "cancelled" });
+          return { data: { total_count: 1, workflow_runs: [run] } };
+        } },
       };
       const steps = {}, needs = {}, messages = [];
       const scope = { github: { event_name: "push", ref, run_attempt: attempt }, inputs: {}, steps, needs,
@@ -307,7 +317,8 @@ test("only a proven superseded first push omits every dependent job in CI, perfo
           const load = path => require(join(__dirname, "..", path));
           const invoke = new Function("context", "github", "core", "require", "process",
             `return (async () => { ${step.with.script} })()`);
-          outputs.result = String(await invoke(context, { rest }, core, load, { env: { GITHUB_RUN_ATTEMPT: attempt } }));
+          const result = await invoke(context, { rest }, core, load, { env: { GITHUB_RUN_ATTEMPT: attempt } });
+          outputs.result = step.with["result-encoding"] === "string" ? String(result) : JSON.stringify(result);
         } else if (step.name === "Skip superseded main push") {
           messages.push(expand(step.env.NEWER, scope));
         }

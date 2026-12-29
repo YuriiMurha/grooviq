@@ -20,30 +20,52 @@ function matches(run, tree) {
     run.head_commit?.id === run.head_sha && run.head_commit.tree_id === tree;
 }
 
-// A stale ref can point behind this push while the landing propagates.
-// Only an actual descendant can supersede an initial main run.
-async function mainTip(context, rest, attempt) {
-  if (!mainPush(context)) return;
+async function mainRef(context, rest) {
+  if (!mainPush(context)) return "";
   try {
     const { data: ref } = await rest.git.getRef({ ...context.repo, ref: "heads/main" });
-    if (ref?.ref !== context.ref || ref.object?.type !== "commit" || !sha(ref.object.sha)) return;
-    if (ref.object.sha === context.sha) return context.sha;
-    if (attempt !== "1" || context.payload.forced !== false || context.payload.deleted !== false ||
-        context.payload.created !== false) return;
-    const { data } = await rest.repos.compareCommitsWithBasehead({
-      ...context.repo, basehead: `${context.sha}...${ref.object.sha}`, per_page: 1,
-    });
-    if (data.status === "ahead" && isId(data.ahead_by) && data.behind_by === 0 &&
-        data.base_commit?.sha === context.sha && data.merge_base_commit?.sha === context.sha) return ref.object.sha;
+    if (ref?.ref === context.ref && ref.object?.type === "commit" && sha(ref.object.sha)) return ref.object.sha;
   } catch {
-    return;
+    // An uncertain ref must keep normal coverage.
   }
+  return "";
+}
+
+// The ref can lag behind a landing. A descendant can also lose its pending
+// run to concurrency or never trigger this workflow in the first place.
+async function supersedingRun(context, rest, attempt, file, ref) {
+  if (!mainPush(context) || attempt !== "1" || context.payload.forced !== false ||
+      context.payload.deleted !== false || context.payload.created !== false) return "";
+  const tip = ref ?? await mainRef(context, rest);
+  if (!sha(tip) || tip === context.sha) return "";
+  try {
+    const { data } = await rest.repos.compareCommitsWithBasehead({
+      ...context.repo, basehead: `${context.sha}...${tip}`, per_page: 1,
+    });
+    if (data.status !== "ahead" || !isId(data.ahead_by) || data.behind_by !== 0 ||
+        data.base_commit?.sha !== context.sha || data.merge_base_commit?.sha !== context.sha) return "";
+    const { data: page } = await rest.actions.listWorkflowRuns({
+      ...context.repo, workflow_id: file, head_sha: tip, event: "push", branch: "main", per_page: 2,
+    });
+    if (page.total_count !== 1 || !Array.isArray(page.workflow_runs) || page.workflow_runs.length !== 1) return "";
+    const [run] = page.workflow_runs;
+    if (isId(run.id) && run.path === `.github/workflows/${file}` && run.event === "push" &&
+        run.repository?.id === REPOSITORY && run.head_repository?.id === REPOSITORY &&
+        run.head_branch === "main" && run.head_sha === tip && run.conclusion === null &&
+        ["queued", "requested", "waiting", "pending", "in_progress"].includes(run.status)) return tip;
+  } catch {
+    // A failed history or replacement lookup cannot authorize a skip.
+  }
+  return "";
 }
 
 async function browserPlan(context, rest, attempt) {
-  const tip = await mainTip(context, rest, attempt);
-  if (!tip) return {};
-  if (tip !== context.sha) return { superseded: tip };
+  const ref = await mainRef(context, rest);
+  if (!ref) return {};
+  if (ref !== context.sha) {
+    const superseded = await supersedingRun(context, rest, attempt, "ci.yml", ref);
+    return superseded ? { superseded } : {};
+  }
   try {
     const commit = context.payload.head_commit;
     const { data } = await rest.actions.listWorkflowRuns({
@@ -78,4 +100,4 @@ async function verifyBrowserSource(context, rest, source) {
   return `[Browser results reused from run ${id}](https://github.com/YuriiMurha/grooviq/actions/runs/${id})`;
 }
 
-module.exports = { mainTip, browserPlan, verifyBrowserSource };
+module.exports = { supersedingRun, browserPlan, verifyBrowserSource };

@@ -268,6 +268,43 @@ test("only main tip can reuse a matching successful batch and a real aggregate",
   assert.deepEqual(await browserPlan(context, rest), {});
 });
 
+function mainRunFor(ref) {
+  return { id: 456, path: ".github/workflows/ci.yml", event: "push", head_branch: "main",
+    repository: { id: 1459356589 }, head_repository: { id: 1459356589 },
+    head_sha: ref.object.sha, status: "queued", conclusion: null };
+}
+
+test("a descendant needs a live run of the same workflow at the exact newer SHA", async () => {
+  const { context, ref, rest } = browserFixture();
+  ref.object.sha = "d".repeat(40);
+  rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: "ahead", ahead_by: 1, behind_by: 0,
+    base_commit: { sha: context.sha }, merge_base_commit: { sha: context.sha } } }) };
+  const run = mainRunFor(ref);
+  let request;
+  const data = { total_count: 1, workflow_runs: [run] };
+  rest.actions.listWorkflowRuns = async args => { request = args; return { data }; };
+  for (const status of ["queued", "requested", "waiting", "pending", "in_progress"]) {
+    run.status = status;
+    assert.deepEqual(await browserPlan(context, rest, "1"), { superseded: ref.object.sha });
+    assert.deepEqual(request, { ...context.repo, workflow_id: "ci.yml", branch: "main", event: "push",
+      head_sha: ref.object.sha, per_page: 2 });
+  }
+  for (const change of [{ status: "completed" }, { status: "cancelled" }, { conclusion: "cancelled" },
+    { status: "completed", conclusion: "success" }, { status: "completed", conclusion: "cancelled" },
+    { id: 0 }, { path: ".github/workflows/perf.yml" }, { event: "pull_request" }, { head_branch: "other" },
+    { repository: { id: 1 } }, { head_repository: { id: 1 } }, { head_sha: context.sha }]) {
+    data.workflow_runs = [{ ...run, ...change }];
+    assert.deepEqual(await browserPlan(context, rest, "1"), {}, JSON.stringify(change));
+  }
+  for (const page of [{ total_count: 0, workflow_runs: [] }, { total_count: 2, workflow_runs: [run] },
+    { total_count: 1, workflow_runs: [run, run] }, {}]) {
+    rest.actions.listWorkflowRuns = async () => ({ data: page });
+    assert.deepEqual(await browserPlan(context, rest, "1"), {});
+  }
+  rest.actions.listWorkflowRuns = async () => { throw Error("offline"); };
+  assert.deepEqual(await browserPlan(context, rest, "1"), {});
+});
+
 test("only a main ref proven ahead of this push can omit the aggregate", async () => {
   const { context, ref, rest } = browserFixture();
   let calls = 0;
@@ -281,6 +318,7 @@ test("only a main ref proven ahead of this push can omit the aggregate", async (
   assert.deepEqual(await browserPlan(context, rest), { browser_run: "123" });
   assert.equal(calls, 0);
   ref.object.sha = "d".repeat(40);
+  rest.actions.listWorkflowRuns = async () => ({ data: { total_count: 1, workflow_runs: [mainRunFor(ref)] } });
   assert.deepEqual(await browserPlan(context, rest, "1"), { superseded: ref.object.sha });
   for (const attempt of [undefined, "2", "0", "01"]) assert.deepEqual(await browserPlan(context, rest, attempt), {});
   for (const field of ["forced", "deleted", "created"]) {
@@ -315,6 +353,7 @@ test("incomplete main push and ref metadata never justify a browser skip", async
     f.ref.object.sha = "d".repeat(40);
     f.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: "ahead", ahead_by: 1, behind_by: 0,
       base_commit: { sha: f.context.sha }, merge_base_commit: { sha: f.context.sha } } }) };
+    f.rest.actions.listWorkflowRuns = async () => ({ data: { total_count: 1, workflow_runs: [mainRunFor(f.ref)] } });
     change(f);
     assert.deepEqual(await browserPlan(f.context, f.rest, "1"), {});
   }

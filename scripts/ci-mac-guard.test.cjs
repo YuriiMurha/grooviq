@@ -71,8 +71,9 @@ test("supersession requires an unambiguous selector and no execution of any depe
     [ui, { conclusion: "failure" }], [ui, { conclusion: "success" }], [ui, { status: "queued" }],
     [ui, { run_attempt: 2 }], [ui, { run_id: f.run.id }], [ui, { head_sha: f.run.head_sha }],
     [ui, { completed_at: at("11:29:59") }], [ui, { completed_at: at("11:31:01") }],
-    [ui, { name: "e2e" }], [ui, { id: mac.id }], [ui, { id: 0 }],
-    [f.page, { jobs: f.jobs.slice(0, -1), total_count: 6 }],
+    [ui, { name: "changes" }], [ui, { id: mac.id }], [ui, { id: 0 }], [ui, { steps: { length: 0 } }],
+    [selector, { steps: [...selector.steps, { name: "other", status: "queued", conclusion: "skipped" }] }],
+    [f.page, { jobs: [selector], total_count: 1 }],
   ]) {
     const saved = { ...object };
     Object.assign(object, change);
@@ -84,6 +85,50 @@ test("supersession requires an unambiguous selector and no execution of any depe
   for (const job of f.jobs) job.run_attempt = 2;
   f.routes["actions/runs/77/attempts/2/jobs?per_page=30"] = f.page;
   assert.equal((await f.produce()).records.find(r => r.id === f.old.id).result, "fail");
+});
+
+test("a successful skip marker and an executed native job cannot become full proof", async () => {
+  for (const windows of [false, true]) {
+    const f = supersededFixture(windows);
+    const job = f.jobs.find(j => j.name === f.job.name);
+    Object.assign(job, f.job, { id: job.id, run_id: f.old.id, run_attempt: 1, head_sha: f.old.head_sha,
+      started_at: at("11:30:01"), completed_at: f.old.updated_at });
+    const result = async () => {
+      const audit = await f.produce();
+      return windows ? audit.windows[f.old.id].result : audit.records.find(r => r.id === f.old.id).result;
+    };
+    assert.equal(await result(), "fail");
+    f.jobs[0].steps[0].conclusion = "skipped";
+    assert.equal(await result(), "full");
+  }
+});
+
+test("supersession is independent of skipped job names and requires a complete page", async () => {
+  const f = supersededFixture();
+  for (const job of f.jobs.slice(1)) job.name = "Renamed " + job.id;
+  f.install(await f.produce());
+  assert.equal(await f.approve(), true);
+  f.page.total_count++;
+  assert.equal(await f.approve(), false);
+});
+
+test("a superseded audit needs a first main attempt, a selector and agreement between platforms", async () => {
+  const f = supersededFixture();
+  const audit = await f.produce();
+  f.publish(audit);
+  assert.deepEqual(await readAudit(f.api, f.guard, now), audit);
+  for (const change of [{ branch: "merge-train/batch" }, { attempt: 2 }, { selector: undefined }]) {
+    const bad = structuredClone(audit);
+    Object.assign(bad.records.find(r => r.id === f.old.id), change);
+    f.publish(bad);
+    await assert.rejects(readAudit(f.api, f.guard, now), /unproven audit/);
+  }
+  for (const [id, result] of [[f.old.id, "fail"], [f.run.id, "superseded"]]) {
+    const bad = structuredClone(audit);
+    bad.windows[id].result = result;
+    f.publish(bad);
+    await assert.rejects(readAudit(f.api, f.guard, now), /unproven audit/);
+  }
 });
 
 test("the guard needs a real RTSan pass on both the batch and same-tree full verification", async () => {
@@ -1295,4 +1340,25 @@ test("a late predecessor retry or a second successful batch still prevents reuse
   assert.equal(audit.records.filter(r => r.result === "full").length, 2);
   f.install(audit);
   assert.equal(await f.approve(), false);
+});
+
+test("mixed history still requires winning batch and sanitizer evidence", async () => {
+  for (const windows of [false, true]) {
+    const f = replacements(windows);
+    const stale = supersededFixture(windows);
+    const path = "actions/runs/77/attempts/1/jobs?per_page=30";
+    f.routes[path] = stale.routes[path];
+    const sources = [f.run, ...f.old.map(o => o.run), stale.old];
+    f.routes[ci] = list(sources);
+    const audit = await f.produce();
+    assert.deepEqual(audit.records.map(r => r.result), [windows ? "fail" : "full", "superseded", "unassigned", "unassigned"]);
+    f.publish(audit);
+    f.routes[ci] = list([f.mainRun, ...sources]);
+    assert.equal(await f.approve(), !windows);
+    stale.jobs[1].runner_id = 88;
+    assert.equal(await f.approve(), false);
+    stale.jobs[1].runner_id = null;
+    f.job.steps = f.job.steps.filter(s => s.name !== "RealtimeSanitizer no_alloc");
+    assert.equal(await f.approve(), false);
+  }
 });

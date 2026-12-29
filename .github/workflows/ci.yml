@@ -74,7 +74,7 @@ jobs:
             for (const [job, run] of Object.entries(jobs)) core.setOutput(job, run);
       - name: Skip superseded main push
         id: superseded
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && steps.select.outputs.superseded
+        if: steps.select.outputs.superseded
         env:
           NEWER: ${{ steps.select.outputs.superseded }}
         run: echo "Main advanced to $NEWER"

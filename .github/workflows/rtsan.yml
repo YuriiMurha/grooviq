@@ -28,23 +28,23 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
-      run: ${{ steps.tip.outputs.superseded == 'true' && 'false' || steps.select.outputs.result }}
+      run: ${{ steps.tip.outputs.result && 'false' || steps.select.outputs.result }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/github-script@v8
         id: tip
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
+          result-encoding: string
           script: |
-            const { mainTip } = require('./scripts/ci-browser-source.cjs');
-            const tip = await mainTip(context, github.rest, process.env.GITHUB_RUN_ATTEMPT);
-            if (tip && tip !== context.sha) {
-              core.info(`Main advanced to ${tip}`);
-              core.setOutput('superseded', 'true');
-            }
+            const { supersedingRun } = require('./scripts/ci-browser-source.cjs');
+            const tip = await supersedingRun(context, github.rest, process.env.GITHUB_RUN_ATTEMPT, "rtsan.yml");
+            if (tip) core.info(`Main advanced to ${tip}`);
+            return tip;
       - run: rustup toolchain install
-        if: &current steps.tip.outputs.superseded != 'true'
+        if: &current ${{ !steps.tip.outputs.result }}
         timeout-minutes: 3
       - run: make optional-rust-policy-test
         if: *current
