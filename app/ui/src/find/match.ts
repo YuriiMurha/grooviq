@@ -47,14 +47,16 @@ export function indexCommands<T extends Searchable>(entries: readonly T[], sugge
     const text = fold(query);
     if (!text) return [];
     const terms = text.split(" ");
-    const groups: T[][] = [[], [], [], [], []];
+    const groups: T[][] = [[], [], [], [], [], []];
     for (const { entry, label, words, aliases } of index) {
       let rank = 0;
-      if (text !== label) {
+      // “pattern” should reach Patterns before Play mode: Pattern.
+      if (label === text + "s") rank = 1;
+      else if (text !== label) {
         for (const term of terms) {
           const score = termRank(term, label, words, aliases);
           if (score === -1) { rank = -1; break; }
-          rank = Math.max(rank, score);
+          rank = Math.max(rank, score + 1);
         }
       }
       if (rank !== -1) groups[rank].push(entry);

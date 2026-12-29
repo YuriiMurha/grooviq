@@ -66,3 +66,12 @@ it("skips missing or repeated suggestions and caps only the empty list at seven"
   expect(match("")).toEqual(all.slice(0, 7));
   expect(match("act")).toEqual(all);
 });
+
+it("finds the Patterns list before commands that mention a pattern", () => {
+  const match = indexCommands([
+    { id: "pattern", label: "Play mode: Pattern" },
+    { id: "patterns", label: "Patterns" },
+    { id: "new", label: "New pattern" },
+  ], []);
+  expect(match("pattern").map(item => item.id)).toEqual(["patterns", "pattern", "new"]);
+});
