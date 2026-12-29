@@ -1,4 +1,4 @@
-import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffectEvent, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "../kit/icons";
 import { isProjectReplacing } from "../project/replacement";
 import type { PickerAction } from "./lifecycle";
@@ -24,6 +24,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const drag = useRef<ReturnType<typeof startPatternDrag> | null>(null);
   const endedOutside = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -34,6 +35,13 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const row = list.current?.querySelector<HTMLButtonElement>(pattern === undefined ? '[aria-current="true"]' : `button[data-pattern="${pattern}"]`);
     (row ?? popup.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? popup.current)?.focus();
   };
+  const restoreFocus = useCallback((pattern?: number) => {
+    if (nameField.current) nameField.current.focus();
+    else focusRow(pattern);
+  }, []);
+  // Select the original name once. Returning after a refusal keeps the draft's caret.
+  useLayoutEffect(() => { nameField.current?.select(); }, [draft?.id]);
+
   const dismiss = (restore: boolean) => {
     setOpen(null);
     setDraft(null);
@@ -70,7 +78,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const active = document.activeElement;
     const keepFocus = active !== document.body && !anchor.current?.contains(active);
     if (open === "list" && !endedOutside.current && held.element !== trigger.current) {
-      if (!keepFocus) focusRow(held.payload.pattern);
+      if (!keepFocus) restoreFocus(held.payload.pattern);
     } else dismiss(!keepFocus);
   });
   useLayoutEffect(() => {
@@ -82,8 +90,8 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     if (held && (busy || !held.element.isConnected || held.payload.generation !== bank?.generation)) endPatternDrag(held);
     // Undo or a new bank can remove the focused row without a blur event.
     if (open === "list" && !held && lastFocus.current && !lastFocus.current.isConnected &&
-        document.activeElement === document.body) focusRow();
-  }, [bank, busy, open]);
+        document.activeElement === document.body) restoreFocus();
+  }, [bank, busy, open, restoreFocus]);
 
   const start = (event: DragEvent<HTMLButtonElement>, pattern: number | undefined) => {
     if (busy || !bank || pattern === undefined || isProjectReplacing()) { event.preventDefault(); return; }
@@ -100,18 +108,25 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const commit = async (action: PickerAction) => {
     if (busy) return;
     const source = popup.current;
+    // macOS WebKit can leave focus on the popup when a button is clicked.
+    const before = document.activeElement;
+    const canRestore = () => {
+      const active = document.activeElement;
+      return popup.current === source && !drag.current && (!active || active === document.body || active === before);
+    };
     const accepted = await act(action);
     if (!source || source !== popup.current) return;
     if (!accepted) {
-      const field = action.kind === "rename" && source.querySelector<HTMLInputElement>("input");
-      if (field) field.focus();
-      else focusRow();
+      if (canRestore()) restoreFocus();
       return;
     }
     if (action.kind === "select") dismiss(true);
     else {
-      setDraft(null);
-      requestAnimationFrame(() => { if (popup.current === source) focusRow(); });
+      setDraft(current => current === draft ? null : current);
+      // Rename can open in the same popup between the edit and this frame.
+      requestAnimationFrame(() => {
+        if (canRestore()) restoreFocus();
+      });
     }
   };
   const cancelName = () => {
@@ -200,8 +215,8 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
         event.preventDefault();
         if (draft.name.trim()) void commit({ kind: "rename", pattern: draft.id, name: draft.name.trim() });
       }}>
-        <label>Pattern name<input autoFocus value={draft.name} readOnly={busy}
-          onFocus={event => event.currentTarget.select()} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
+        <label>Pattern name<input ref={nameField} autoFocus value={draft.name} readOnly={busy}
+          onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
         <button type="submit" className="btn" disabled={busy || !draft.name.trim()}>Save name</button>
         <button type="button" className="btn" onClick={cancelName}>Cancel</button>
       </form>}

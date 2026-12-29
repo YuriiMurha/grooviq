@@ -233,6 +233,54 @@ test("undoing the pattern being renamed clears the draft and restores focus", as
   await expect(field).toBeHidden();
 });
 
+test("Rename keeps the next keystrokes when opened before New's focus frame", async ({ app }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await expect(panel.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await app.clock.runFor(32);
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("Verse");
+  await expect(field).toHaveValue("Verse");
+});
+
+test("New and selection restore focus when a click leaves it on the popup", async ({ app }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  // macOS WebKit can activate a button without focusing it.
+  await panel.focus();
+  await panel.getByRole("button", { name: "New", exact: true }).dispatchEvent("click");
+  const created = panel.getByRole("button", { name: "New pattern", exact: true });
+  await expect(created).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Main beat", exact: true })).toBeFocused();
+  await panel.focus();
+  await created.dispatchEvent("click");
+  await expect(panel).toBeHidden();
+  await expect(chip(app)).toBeFocused();
+  await expect(chip(app)).toHaveAccessibleName(/New pattern/);
+});
+
+test("a refused New returns to the caret in a half-written pattern name", async ({ app, mock }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("Ver");
+  await expect(field).toHaveValue("Ver");
+  await mock.eval("m => m.refuseNext('pattern_edit', 'Wait for the current edit.')");
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("se");
+  await expect(field).toHaveValue("Verse");
+});
+
 test("a pointer press on the list clears the native menu's remembered text focus", async ({ app, mock }) => {
   const panel = list(app);
   await chip(app).press("ArrowDown");
