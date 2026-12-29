@@ -233,6 +233,22 @@ test("undoing the pattern being renamed clears the draft and restores focus", as
   await expect(field).toBeHidden();
 });
 
+test("Rename keeps the next keystrokes when opened before New's focus frame", async ({ app }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await expect(panel.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await app.clock.runFor(32);
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("Verse");
+  await expect(field).toHaveValue("Verse");
+});
+
 test("a pointer press on the list clears the native menu's remembered text focus", async ({ app, mock }) => {
   const panel = list(app);
   await chip(app).press("ArrowDown");

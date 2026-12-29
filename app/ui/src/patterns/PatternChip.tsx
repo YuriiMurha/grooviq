@@ -10,6 +10,11 @@ import "./patternChip.css";
 type Draft = { id: number; name: string };
 type Open = "list" | "drag" | null;
 
+function focusStayedOn(control: Element | null) {
+  const active = document.activeElement;
+  return !active || active === document.body || active === control;
+}
+
 export function PatternChip({ picker }: { picker: PatternPicker }) {
   const { state, loading, message, loadError, act } = picker;
   const bank = state.canonical;
@@ -24,6 +29,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const drag = useRef<ReturnType<typeof startPatternDrag> | null>(null);
   const endedOutside = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -70,7 +76,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const active = document.activeElement;
     const keepFocus = active !== document.body && !anchor.current?.contains(active);
     if (open === "list" && !endedOutside.current && held.element !== trigger.current) {
-      if (!keepFocus) focusRow(held.payload.pattern);
+      if (!nameField.current && focusStayedOn(held.element)) focusRow(held.payload.pattern);
     } else dismiss(!keepFocus);
   });
   useLayoutEffect(() => {
@@ -81,7 +87,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const held = drag.current;
     if (held && (busy || !held.element.isConnected || held.payload.generation !== bank?.generation)) endPatternDrag(held);
     // Undo or a new bank can remove the focused row without a blur event.
-    if (open === "list" && !held && lastFocus.current && !lastFocus.current.isConnected &&
+    if (open === "list" && !held && !nameField.current && lastFocus.current && !lastFocus.current.isConnected &&
         document.activeElement === document.body) focusRow();
   }, [bank, busy, open]);
 
@@ -97,21 +103,24 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     if (drag.current?.element === event.currentTarget) endPatternDrag(drag.current);
   };
 
-  const commit = async (action: PickerAction) => {
+  const commit = async (action: PickerAction, control: Element | null) => {
     if (busy) return;
     const source = popup.current;
     const accepted = await act(action);
     if (!source || source !== popup.current) return;
     if (!accepted) {
-      const field = action.kind === "rename" && source.querySelector<HTMLInputElement>("input");
-      if (field) field.focus();
-      else focusRow();
+      if (drag.current || !focusStayedOn(control)) return;
+      if (!nameField.current) focusRow();
+      else if (action.kind === "rename") nameField.current.focus();
       return;
     }
-    if (action.kind === "select") dismiss(true);
+    if (action.kind === "select") dismiss(focusStayedOn(control));
     else {
-      setDraft(null);
-      requestAnimationFrame(() => { if (popup.current === source) focusRow(); });
+      setDraft(current => current === draft ? null : current);
+      // Rename can open in the same popup between the edit and this frame.
+      requestAnimationFrame(() => {
+        if (popup.current === source && !drag.current && !nameField.current && focusStayedOn(control)) focusRow();
+      });
     }
   };
   const cancelName = () => {
@@ -163,7 +172,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>
         <button type="button" className="btn" disabled={busy || !bank} title="New pattern"
-          onClick={() => void commit({ kind: "create", name: "New pattern" })}>
+          onClick={event => void commit({ kind: "create", name: "New pattern" }, event.currentTarget)}>
           <Icon name="plus" /> New
         </button>
       </div>
@@ -185,22 +194,22 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
             aria-label={pattern.name} aria-disabled={busy} title={pattern.name}
             data-hint="Select this pattern or drag it to the Playlist."
             draggable={!busy} onDragStart={e => start(e, pattern.id)} onDragEnd={end}
-            onClick={() => void commit({ kind: "select", pattern: pattern.id })}>
+            onClick={event => void commit({ kind: "select", pattern: pattern.id }, event.currentTarget)}>
             <Icon name="grip-vertical" /><span className="pattern-number">{index + 1}</span>
             <span className="pattern-name">{pattern.name}</span>
             {index === selected && <Icon name="check" />}
           </button>
           <button type="button" aria-label={`Duplicate ${pattern.name}`} title="Duplicate pattern" disabled={busy}
-            onClick={() => void commit({ kind: "duplicate", pattern: pattern.id })}><Icon name="copy" /></button>
+            onClick={event => void commit({ kind: "duplicate", pattern: pattern.id }, event.currentTarget)}><Icon name="copy" /></button>
           <button type="button" aria-label={`Rename ${pattern.name}`} title="Rename pattern" disabled={busy}
             onClick={() => setDraft({ id: pattern.id, name: pattern.name })}><Icon name="pen-line" /></button>
         </li>)}
       </ul>
       {draft && <form key={draft.id} onSubmit={event => {
         event.preventDefault();
-        if (draft.name.trim()) void commit({ kind: "rename", pattern: draft.id, name: draft.name.trim() });
+        if (draft.name.trim()) void commit({ kind: "rename", pattern: draft.id, name: draft.name.trim() }, document.activeElement);
       }}>
-        <label>Pattern name<input autoFocus value={draft.name} readOnly={busy}
+        <label>Pattern name<input ref={nameField} autoFocus value={draft.name} readOnly={busy}
           onFocus={event => event.currentTarget.select()} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
         <button type="submit" className="btn" disabled={busy || !draft.name.trim()}>Save name</button>
         <button type="button" className="btn" onClick={cancelName}>Cancel</button>
