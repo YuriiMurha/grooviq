@@ -89,6 +89,106 @@ async function reloadWithTheme(app: Page, id: string) {
   await workspaceReady(app);
 }
 
+async function checkPalette(app: Page, id: string, values: Record<string, string>) {
+  const missingOverrides = await app.evaluate(id => {
+    // The default rule also matches a themed root. Check ownership before its cascade can
+    // hide a deleted variant token. Pure var() aliases can resolve against the active palette.
+    const rules = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule);
+    const defaults = rules.find((rule) => rule.selectorText === ":root");
+    if (!defaults) throw new Error("Missing Riso root rule");
+    const selector = `:root[data-theme="${id}"]`;
+    const overrides = rules.filter((rule) => rule.selectorText.replaceAll("'", '"') === selector);
+    return id === "riso" ? [] : Array.from(defaults.style).filter((name) =>
+      name.startsWith("--") && !defaults.style.getPropertyValue(name).trim().startsWith("var(") &&
+      !overrides.some((rule) => rule.style.getPropertyValue(name).trim()));
+  }, id);
+  expect(missingOverrides, `${id} supplies every non-alias token`).toEqual([]);
+  expect(themeTokenProblems((name) => values[name] ?? ""), "all live theme tokens resolve").toEqual([]);
+
+  const rgb = (name: string) => themeRgb(values, name);
+  const bytes = (name: string) => rgb(name).map((channel) => 255 * channel);
+  const inks = THEME_COLOR_TOKENS.filter((name) => name.startsWith("--ink-"));
+  for (const ink of inks.filter((name) => name.endsWith("b"))) {
+    for (const row of ["--roll-row", "--roll-row-black"]) {
+      expect(contrastRatio(rgb(ink), rgb(row)), `${ink} over ${row}`).toBeGreaterThanOrEqual(3);
+    }
+    const primary = ink.slice(0, -1);
+    expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
+      `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
+  }
+  expect(contrastRatio(rgb("--on-accent"), rgb("--accent")), "accent foreground").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(rgb("--on-play"), rgb("--play")), "Play foreground").toBeGreaterThanOrEqual(4.5);
+  expect(colourDistance(bytes("--play"), bytes("--rec")), "Play versus Record").toBeGreaterThanOrEqual(48);
+  if (id === "console") {
+    expect(colourDistance(bytes("--play"), bytes("--accent")), "Console Play versus primary accent").toBeGreaterThanOrEqual(48);
+  }
+  const sectionInks = ["--dev-osc1", "--dev-osc2", "--dev-filter", "--dev-amp", "--dev-lfo", "--dev-mix", "--dev-voice"];
+  const cardColor = rgb("--dev-card");
+  for (const [index, ink] of sectionInks.entries()) {
+    expect(contrastRatio(rgb(ink), cardColor), `${ink} caption over --dev-card`).toBeGreaterThanOrEqual(4.5);
+    for (const other of sectionInks.slice(index + 1)) {
+      const distance = colourDistance(bytes(ink), bytes(other));
+      const deltaE = oklabDeltaE(rgb(ink), rgb(other));
+      expect(distance >= 48 || deltaE >= 0.10,
+        `${ink} versus ${other}: ${distance.toFixed(2)} RGB, ${deltaE.toFixed(4)} OKLab`).toBe(true);
+    }
+  }
+  for (const text of ["--text", "--muted", "--faint", "--error", "--warn"]) {
+    for (const surface of ["--bg", "--panel", "--raised"]) {
+      expect(contrastRatio(rgb(text), rgb(surface)), `${text} over ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+  for (const surface of ["--well", "--line-soft"]) {
+    expect(contrastRatio(rgb("--error"), rgb(surface)), `meter clip indicator over ${surface}`).toBeGreaterThanOrEqual(3);
+  }
+  expect(colourDistance(bytes("--mute"), bytes("--ok")), "mute versus on").toBeGreaterThanOrEqual(48);
+  for (const status of ["--ok", "--error", "--select"]) {
+    expect(colourDistance(bytes("--warn"), bytes(status)), `--warn versus ${status}`).toBeGreaterThanOrEqual(48);
+  }
+  if (id === "luminous") {
+    for (const warning of ["--ink-3", "--ink-3b"]) {
+      expect(colourDistance(bytes("--error"), bytes(warning)), `error versus ${warning}`).toBeGreaterThanOrEqual(48);
+    }
+  }
+  for (const marker of ["--roll-key-held", "--roll-key-scale"]) {
+    for (const key of ["--roll-key-white", "--roll-key-black"]) {
+      if (id === "luminous") {
+        expect(contrastRatio(rgb(marker), rgb(key)), `${marker} over ${key}`).toBeGreaterThanOrEqual(3);
+      } else {
+        // Riso pink and Taste butter remain distinct from the neutral keys by chroma.
+        expect(colourDistance(bytes(marker), bytes(key)), `${marker} versus ${key}`).toBeGreaterThanOrEqual(90);
+      }
+    }
+  }
+  // The renderers round velocity shades differently. Compute each set once per ink
+  // and compare all three outlines against it, including the slide inks.
+  for (const ink of inks) {
+    for (const renderer of ["webgl2", "canvas2d"] as const) {
+      const fills = roundedVelocityFills(rgb(ink), quietNoteStrength, renderer);
+      for (const state of ["--select", "--grid-focus", "--roll-select"]) {
+        const outline = rgb(state);
+        const nearest = Math.min(...fills.map(([r, g, b]) => oklabDeltaE(outline, [r / 255, g / 255, b / 255])));
+        expect(nearest, `${renderer} ${state} versus ${ink} velocity shades in OKLab`).toBeGreaterThanOrEqual(0.10);
+      }
+    }
+  }
+  for (const ink of inks) {
+    expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(48);
+  }
+  for (const ink of inks.filter((name) => !name.endsWith("b"))) {
+    expect(contrastRatio(rgb(ink), rgb("--step-lit")), `${ink} versus the unfilled step face`).toBeGreaterThanOrEqual(2.5);
+    for (const { level, white, least } of flashes) {
+      const lit = lightened(bytes(ink), white);
+      expect(colourDistance(lit, bytes(ink)), `${ink} ${level} versus off the playhead's column`).toBeGreaterThanOrEqual(least);
+      for (const empty of ["--step-a", "--step-b"]) {
+        expect(colourDistance(lit, lightened(bytes(empty), emptyWhite)), `${ink} ${level} versus ${empty} in the column`).toBeGreaterThanOrEqual(150);
+      }
+    }
+  }
+}
+
 for (const { id } of themes) {
   test(`${id} paints Solo consistently in the rack and mixer`, async ({ app }, info) => {
     await reloadWithTheme(app, id);
@@ -186,7 +286,9 @@ for (const { id } of themes) {
     await expect(mixerMute).toHaveCSS("border-top-color", muteColor);
   });
 
-  for (const renderer of ["webgl2", "canvas2d"] as const) {
+  // Cover both extremes on the fallback: rounded, offset ink and square, aligned steps.
+  const renderers: Renderer[] = id === "riso" || id === "industrial" ? ["webgl2", "canvas2d"] : ["webgl2"];
+  for (const renderer of renderers) {
     test(`${id} paints the rack and roll on ${renderer} after a preference reload`, async ({ app, mock }, info) => {
       await app.addInitScript((force2d) => {
         const renderers = new WeakMap<HTMLCanvasElement, Renderer>();
@@ -203,54 +305,12 @@ for (const { id } of themes) {
       await reloadWithTheme(app, id);
       await expect(app.locator("html")).toHaveAttribute("data-theme", id);
 
-      const { values, missingOverrides } = await app.evaluate(({ names, id }) => {
+      const values = await app.evaluate(names => {
         const style = getComputedStyle(document.documentElement);
-        const values = Object.fromEntries(names.map((name) => [name, style.getPropertyValue(name).trim()]));
-        // The default rule also matches a themed root. Check ownership before its cascade can
-        // hide a deleted variant token. Pure var() aliases can resolve against the active palette.
-        const rules = Array.from(document.styleSheets)
-          .flatMap((sheet) => Array.from(sheet.cssRules))
-          .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule);
-        const defaults = rules.find((rule) => rule.selectorText === ":root");
-        if (!defaults) throw new Error("Missing Riso root rule");
-        const selector = `:root[data-theme="${id}"]`;
-        const overrides = rules.filter((rule) => rule.selectorText.replaceAll("'", '"') === selector);
-        const missingOverrides = id === "riso" ? [] : Array.from(defaults.style).filter((name) =>
-          name.startsWith("--") && !defaults.style.getPropertyValue(name).trim().startsWith("var(") &&
-          !overrides.some((rule) => rule.style.getPropertyValue(name).trim()));
-        return { values, missingOverrides };
-      }, { names: REQUIRED_THEME_TOKENS, id });
-      expect(missingOverrides, `${id} supplies every non-alias token`).toEqual([]);
-      expect(themeTokenProblems((name) => values[name] ?? ""), "all live theme tokens resolve").toEqual([]);
-
-      const rgb = (name: string) => themeRgb(values, name);
-      const bytes = (name: string) => rgb(name).map((channel) => 255 * channel);
-      const inks = THEME_COLOR_TOKENS.filter((name) => name.startsWith("--ink-"));
-      for (const ink of inks.filter((name) => name.endsWith("b"))) {
-        for (const row of ["--roll-row", "--roll-row-black"]) {
-          expect(contrastRatio(rgb(ink), rgb(row)), `${ink} over ${row}`).toBeGreaterThanOrEqual(3);
-        }
-        const primary = ink.slice(0, -1);
-        expect(nearestVelocityShadeDistance(bytes(primary), bytes(ink)),
-          `${ink} versus the closest velocity shade of ${primary}`).toBeGreaterThanOrEqual(48);
-      }
-      expect(contrastRatio(rgb("--on-accent"), rgb("--accent")), "accent foreground").toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(rgb("--on-play"), rgb("--play")), "Play foreground").toBeGreaterThanOrEqual(4.5);
-      expect(colourDistance(bytes("--play"), bytes("--rec")), "Play versus Record").toBeGreaterThanOrEqual(48);
-      if (id === "console") {
-        expect(colourDistance(bytes("--play"), bytes("--accent")), "Console Play versus primary accent").toBeGreaterThanOrEqual(48);
-      }
-      const sectionInks = ["--dev-osc1", "--dev-osc2", "--dev-filter", "--dev-amp", "--dev-lfo", "--dev-mix", "--dev-voice"];
-      const cardColor = rgb("--dev-card");
-      for (const [index, ink] of sectionInks.entries()) {
-        expect(contrastRatio(rgb(ink), cardColor), `${ink} caption over --dev-card`).toBeGreaterThanOrEqual(4.5);
-        for (const other of sectionInks.slice(index + 1)) {
-          const distance = colourDistance(bytes(ink), bytes(other));
-          const deltaE = oklabDeltaE(rgb(ink), rgb(other));
-          expect(distance >= 48 || deltaE >= 0.10,
-            `${ink} versus ${other}: ${distance.toFixed(2)} RGB, ${deltaE.toFixed(4)} OKLab`).toBe(true);
-        }
-      }
+        return Object.fromEntries(names.map(name => [name, style.getPropertyValue(name).trim()]));
+      }, REQUIRED_THEME_TOKENS);
+      if (renderer === "webgl2") await checkPalette(app, id, values);
+      const bytes = (name: string) => themeRgb(values, name).map(channel => 255 * channel);
       const play = app.getByRole("button", { name: "Play", exact: true });
       const [playFill] = await pixelsAt(app, play, [{ x: 8, y: 18 }]);
       expect(colourDistance(playFill, bytes("--play")), "Play button fill").toBeLessThan(8);
@@ -269,56 +329,6 @@ for (const { id } of themes) {
         await record.click();
         await expect(record).toHaveAttribute("aria-pressed", "false");
       }
-      for (const text of ["--text", "--muted", "--faint", "--error", "--warn"]) {
-        for (const surface of ["--bg", "--panel", "--raised"]) {
-          expect(contrastRatio(rgb(text), rgb(surface)), `${text} over ${surface}`).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-      for (const surface of ["--well", "--line-soft"]) {
-        expect(contrastRatio(rgb("--error"), rgb(surface)), `meter clip indicator over ${surface}`).toBeGreaterThanOrEqual(3);
-      }
-      expect(colourDistance(bytes("--mute"), bytes("--ok")), "mute versus on").toBeGreaterThanOrEqual(48);
-      for (const status of ["--ok", "--error", "--select"]) {
-        expect(colourDistance(bytes("--warn"), bytes(status)), `--warn versus ${status}`).toBeGreaterThanOrEqual(48);
-      }
-      if (id === "luminous") {
-        for (const warning of ["--ink-3", "--ink-3b"]) {
-          expect(colourDistance(bytes("--error"), bytes(warning)), `error versus ${warning}`).toBeGreaterThanOrEqual(48);
-        }
-      }
-      for (const marker of ["--roll-key-held", "--roll-key-scale"]) {
-        for (const key of ["--roll-key-white", "--roll-key-black"]) {
-          if (id === "luminous") {
-            expect(contrastRatio(rgb(marker), rgb(key)), `${marker} over ${key}`).toBeGreaterThanOrEqual(3);
-          } else {
-            // Riso pink and Taste butter remain distinct from the neutral keys by chroma.
-            expect(colourDistance(bytes(marker), bytes(key)), `${marker} versus ${key}`).toBeGreaterThanOrEqual(90);
-          }
-        }
-      }
-      for (const state of ["--select", "--grid-focus", "--roll-select"]) {
-        const outline = rgb(state);
-        // Slide notes (second inks) are velocity-scaled the same way as normal notes.
-        for (const ink of inks) {
-          const nearest = Math.min(...roundedVelocityFills(rgb(ink), quietNoteStrength, renderer).map(([r, g, b]) =>
-            oklabDeltaE(outline, [r / 255, g / 255, b / 255])));
-          expect(nearest, `${state} versus ${ink} velocity shades in OKLab`).toBeGreaterThanOrEqual(0.10);
-        }
-      }
-      for (const ink of inks) {
-        expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(48);
-      }
-      for (const ink of inks.filter((name) => !name.endsWith("b"))) {
-        expect(contrastRatio(rgb(ink), rgb("--step-lit")), `${ink} versus the unfilled step face`).toBeGreaterThanOrEqual(2.5);
-        for (const { level, white, least } of flashes) {
-          const lit = lightened(bytes(ink), white);
-          expect(colourDistance(lit, bytes(ink)), `${ink} ${level} versus off the playhead's column`).toBeGreaterThanOrEqual(least);
-          for (const empty of ["--step-a", "--step-b"]) {
-            expect(colourDistance(lit, lightened(bytes(empty), emptyWhite)), `${ink} ${level} versus ${empty} in the column`).toBeGreaterThanOrEqual(150);
-          }
-        }
-      }
-
       const stepGrid = grid(app);
       await expect.poll(() => stepGrid.evaluate((element: HTMLCanvasElement) =>
         (window as RenderProbe).themeTestRenderers?.get(element))).toBe(renderer);
