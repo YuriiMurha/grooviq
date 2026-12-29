@@ -1494,7 +1494,7 @@ impl Session {
                     } else {
                         histories.arrangement.undo.push(change);
                     }
-                    self.publish_control(&control, undo, histories)
+                    self.publish_control(&control, undo, histories, None)
                         .map_err(|e| e.to_string())?;
                     if matches!(
                         control.as_ref(),
@@ -4588,8 +4588,8 @@ pub use media::{MediaIntent, MediaTarget};
 
 mod sampler_edit;
 pub use sampler_edit::{
-    SamplerChange, SamplerDecision, SamplerPlan, SamplerPlanSnapshot, SamplerReplacement,
-    SamplerStamp,
+    PreparedRelink, RenderedBank, SamplerChange, SamplerDecision, SamplerPlan, SamplerPlanSnapshot,
+    SamplerRelinkSnapshot, SamplerRender, SamplerReplacement, SamplerStamp,
 };
 pub mod sampler_trim;
 mod sampler_write;

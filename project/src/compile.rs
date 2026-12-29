@@ -238,6 +238,15 @@ pub(crate) fn prepare_bank(
     pcm: Option<&Arc<SampleBuf>>,
     budget: &MediaBudget,
 ) -> Result<Arc<sampler::RegionBank>, MixerError> {
+    prepare_bank_cancellable(channel, pcm, budget, &|| false)
+}
+
+pub(crate) fn prepare_bank_cancellable(
+    channel: &Channel,
+    pcm: Option<&Arc<SampleBuf>>,
+    budget: &MediaBudget,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Arc<sampler::RegionBank>, MixerError> {
     let name = || crate::model::warning_label(&channel.name);
     let invalid = || MixerError::SamplerPreparation(name());
     let budget_error =
@@ -249,8 +258,8 @@ pub(crate) fn prepare_bank(
         .ok_or_else(invalid)?;
     budget.sample(pcm).map_err(budget_error)?;
     let reservation = budget.reserve(edit.buffer_bytes()).map_err(budget_error)?;
-    let bank =
-        crate::sampler_edit::compile_edit(edit, pcm.clone()).map_err(|error| match error {
+    let bank = crate::sampler_edit::compile_edit_cancellable(edit, pcm.clone(), cancelled)
+        .map_err(|error| match error {
             crate::sampler_edit::EditError::Capacity => MixerError::SamplerMemory(name()),
             _ => invalid(),
         })?;

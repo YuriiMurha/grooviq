@@ -318,19 +318,30 @@ pub async fn channel_duplicate(
 #[tauri::command]
 pub async fn channel_set_sample(
     audio: State<'_, Audio>,
+    sampler: State<'_, crate::sampler_cmds::SamplerState>,
     channel: u32,
     path: String,
     generation: u64,
 ) -> Result<ProjectView, String> {
     let path = PathBuf::from(path);
-    let (stamp, budget) = {
+    let (stamp, budget, work) = {
         let session = session(&audio);
         if session.generation() != generation {
             return Err(SessionError::ProjectReplaced.to_string());
         }
         let stamp = session.sampler_stamp(channel).map_err(|e| e.to_string())?;
-        (stamp, session.media_budget())
+        let snapshot = session
+            .sampler_relink_snapshot(&stamp)
+            .map_err(|e| e.to_string())?;
+        let work = snapshot
+            .edited()
+            .then(|| (snapshot, sampler.relink_job(channel, stamp.clone())));
+        (stamp, session.media_budget(), work)
     };
+    if let Some((snapshot, job)) = work {
+        return blocking(move || job.run(snapshot, &path, || read_and_decode(&path, &budget)))
+            .await;
+    }
     let (file, buf) = blocking({
         let path = path.clone();
         move || read_and_decode(&path, &budget)

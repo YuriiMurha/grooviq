@@ -202,6 +202,15 @@ fn parameter(kind: InstrumentKind, index: usize) -> &'static str {
 
 impl Session {
     pub(super) fn commit_control(&mut self, control: Control) -> Result<bool, SessionError> {
+        self.commit_control_with_bank(control, None)
+    }
+
+    // The prepared audio is consumed on admission, never retained by Undo.
+    pub(super) fn commit_control_with_bank(
+        &mut self,
+        control: Control,
+        bank: Option<RenderedBank>,
+    ) -> Result<bool, SessionError> {
         let control = Arc::new(control);
         let mut histories = self.staged_histories();
         histories.clear_redo_preserving_takes();
@@ -212,7 +221,7 @@ impl Session {
             order,
             ..Change::default()
         });
-        self.publish_control(&control, false, histories)?;
+        self.publish_control(&control, false, histories, bank)?;
         Ok(true)
     }
 
@@ -221,6 +230,7 @@ impl Session {
         control: &Control,
         undo: bool,
         mut histories: Histories,
+        bank: Option<RenderedBank>,
     ) -> Result<(), SessionError> {
         let side = usize::from(!undo);
         self.admit_histories(&mut histories)?;
@@ -305,7 +315,7 @@ impl Session {
             }
             Control::Sample(id, versions) => {
                 let version = &versions[side];
-                self.publish_sample(&mut candidate, *id, version)?;
+                self.publish_sample(&mut candidate, *id, version, bank)?;
                 trim = Some((*id, !matches!(version.action, SampleAction::Edit(_))));
             }
             Control::Swing(id, values) => {

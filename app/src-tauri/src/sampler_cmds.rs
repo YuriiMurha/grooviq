@@ -7,7 +7,10 @@ use grooviq_project::{
     ProjectKey, TimeSignature,
     notes::sampler_write::WriteMode,
     sampler_edit::{SourceView, Suggestions, suggest_cancellable},
-    session::{SamplerDecision, SamplerPlan, SamplerStamp, Session, SessionError, SliceWritePlan},
+    session::{
+        RenderedBank, SamplerDecision, SamplerPlan, SamplerStamp, Session, SessionError,
+        SliceWritePlan,
+    },
 };
 use std::{
     num::NonZeroU64,
@@ -334,6 +337,7 @@ impl Editor {
         id: String,
         decision: SamplerChoice,
         write: bool,
+        bank: Option<RenderedBank>,
     ) -> Result<SamplerResult, String> {
         let pending = self.pending.as_ref().filter(|p| {
             p.target == target && p.id == id && matches!(p.plan, Plan::Write(_)) == write
@@ -367,7 +371,7 @@ impl Editor {
         let now = Instant::now();
         let before = s.arrangement_version();
         let view = match self.pending.take().ok_or(STALE)?.plan {
-            Plan::Edit(plan, _) => s.apply_sampler_edit(*plan, decision, now),
+            Plan::Edit(plan, _) => s.apply_sampler_edit_with_bank(*plan, decision, now, bank),
             Plan::Write(plan) => s.write_slices(plan, decision, now),
         }
         .map_err(text)?;
@@ -391,13 +395,16 @@ pub struct SamplerState {
     page: Arc<AtomicUsize>,
 }
 
-// Reserve one scan of each kind. An edit waits only behind another
-// edit, before taking the session lock.
+// Register the latest request before waiting. Only one expensive preparation
+// runs at a time, and nobody waits for it while holding the session lock.
 #[derive(Default)]
 struct Jobs {
     analysis: Mutex<()>,
     waveform: Mutex<()>,
     plan: Mutex<()>,
+    relinks: Mutex<std::collections::HashMap<u32, std::sync::Weak<()>>>,
+    #[cfg(test)]
+    during_render: tests::Gate,
     #[cfg(test)]
     after_plan_snapshot: tests::Gate,
     #[cfg(test)]
@@ -469,7 +476,6 @@ impl SamplerState {
         target: SamplerTarget,
         action: SamplerAction,
     ) -> Result<SamplerResult, String> {
-        let _plan = lock(&self.jobs.plan);
         let (ticket, input, origin, change) = {
             let s = lock(&self.session);
             let mut editor = lock(&self.editor);
@@ -486,12 +492,27 @@ impl SamplerState {
         };
         #[cfg(test)]
         self.jobs.after_plan_snapshot.run();
+        let _plan = lock(&self.jobs.plan);
+        let cancelled = || {
+            self.page.load(Ordering::Acquire) != page
+                || self
+                    .editor
+                    .try_lock()
+                    .is_ok_and(|e| e.planning.as_ref() != Some(&ticket))
+        };
+        if cancelled() {
+            return Err(STALE.into());
+        }
         let suggested_cuts = origin.is_some()
             && matches!(
                 change,
                 grooviq_project::session::SamplerChange::Recut { .. }
             );
-        let plan = input.plan(change).map_err(text)?;
+        let plan = input.plan_cancellable(change, &cancelled);
+        if cancelled() {
+            return Err(STALE.into());
+        }
+        let plan = plan.map_err(text)?;
         if suggested_cuts && let Some(edit) = plan.recipe() {
             let trim = edit.map.trim_range();
             // The first slice always starts at frame zero, even on a trimmed sound.
@@ -607,6 +628,76 @@ impl SamplerState {
         Ok(SamplerResult::Peaks { pairs })
     }
 
+    // A plan awaiting confirmation owns no rendered PCM. Keep the work permit
+    // through admission so the next render cannot overlap this temporary bank.
+    fn render_for_apply(
+        &self,
+        page: usize,
+        request: &SamplerRequest,
+    ) -> Result<Option<(MutexGuard<'_, ()>, RenderedBank)>, String> {
+        let SamplerRequest::Apply {
+            target,
+            ticket,
+            decision,
+        } = request
+        else {
+            return Ok(None);
+        };
+        if matches!(decision, SamplerChoice::Discard) {
+            return Ok(None);
+        }
+        let job = {
+            let s = lock(&self.session);
+            let editor = lock(&self.editor);
+            let pending = editor
+                .pending
+                .as_ref()
+                .filter(|p| p.id == *ticket && p.target == *target)
+                .ok_or(STALE)?;
+            let Plan::Edit(plan, _) = &pending.plan else {
+                return Err(STALE.into());
+            };
+            if plan.affected_notes() != 0 && !matches!(decision, SamplerChoice::Confirm) {
+                return Ok(None);
+            }
+            s.sampler_render(plan).map_err(text)?
+        };
+        let Some(job) = job else { return Ok(None) };
+        let permit = lock(&self.jobs.plan);
+        let cancelled = || {
+            #[cfg(test)]
+            self.jobs.during_render.run();
+            self.page.load(Ordering::Acquire) != page
+                || self
+                    .editor
+                    .try_lock()
+                    .is_ok_and(|e| e.pending.as_ref().is_none_or(|p| p.id != *ticket))
+                || self
+                    .session
+                    .try_lock()
+                    .is_ok_and(|s| target.check(&s).is_err())
+        };
+        let bank = job.render(&cancelled);
+        if cancelled() {
+            return Err(STALE.into());
+        }
+        Ok(Some((permit, bank.map_err(text)?)))
+    }
+
+    pub(crate) fn relink_job(&self, channel: u32, stamp: SamplerStamp) -> RelinkJob {
+        let token = Arc::new(());
+        let mut jobs = lock(&self.jobs.relinks);
+        jobs.retain(|_, job| job.strong_count() > 0);
+        jobs.insert(channel, Arc::downgrade(&token));
+        RelinkJob {
+            state: self.clone(),
+            page: self.page.load(Ordering::Acquire),
+            channel,
+            stamp,
+            token,
+        }
+    }
+
     fn command(
         &self,
         page: usize,
@@ -635,6 +726,16 @@ impl SamplerState {
                 (target, result)
             }
             request => {
+                let (_permit, bank) = match self.render_for_apply(page, &request) {
+                    Ok(Some((permit, bank))) => (Some(permit), Some(bank)),
+                    Ok(None) => (None, None),
+                    Err(message) => {
+                        let Apply { target, .. } = request else {
+                            unreachable!()
+                        };
+                        return reply(&lock(&self.session), target.channel, Err(message));
+                    }
+                };
                 let mut s = lock(&self.session);
                 let before = s.notes_revision();
                 let mut editor = lock(&self.editor);
@@ -697,12 +798,12 @@ impl SamplerState {
                         target,
                         ticket,
                         decision,
-                    } => editor.decide(&mut s, target, ticket, decision, false),
+                    } => editor.decide(&mut s, target, ticket, decision, false, bank),
                     Write {
                         target,
                         ticket,
                         decision,
-                    } => editor.decide(&mut s, target, ticket, decision, true),
+                    } => editor.decide(&mut s, target, ticket, decision, true, None),
                     Preview {
                         target,
                         sound,
@@ -764,6 +865,54 @@ impl SamplerState {
             _ => target.check(&s),
         };
         reply(&s, target.channel, current.and(result))
+    }
+}
+
+pub(crate) struct RelinkJob {
+    state: SamplerState,
+    page: usize,
+    channel: u32,
+    stamp: SamplerStamp,
+    token: Arc<()>,
+}
+impl RelinkJob {
+    pub(crate) fn run(
+        self,
+        snapshot: grooviq_project::session::SamplerRelinkSnapshot,
+        path: &std::path::Path,
+        decode: impl FnOnce() -> Result<(grooviq_project::SampleFile, Arc<SampleBuf>), String>,
+    ) -> Result<grooviq_project::session::ProjectView, String> {
+        let cancelled = || {
+            self.state.page.load(Ordering::Acquire) != self.page
+                || lock(&self.state.jobs.relinks)
+                    .get(&self.channel)
+                    .is_none_or(|active| !active.ptr_eq(&Arc::downgrade(&self.token)))
+        };
+        let stale_source =
+            |s: &Session| s.sampler_stamp(self.channel).ok().as_ref() != Some(&self.stamp);
+        if cancelled() {
+            return Err(STALE.into());
+        }
+        let (file, sample) = decode()?;
+        let _permit = lock(&self.state.jobs.plan);
+        let stopped = || {
+            cancelled()
+                || self
+                    .state
+                    .session
+                    .try_lock()
+                    .is_ok_and(|s| stale_source(&s))
+        };
+        if stopped() {
+            return Err(STALE.into());
+        }
+        let prepared = snapshot.prepare(file, sample, &stopped);
+        let mut s = lock(&self.state.session);
+        if cancelled() || stale_source(&s) {
+            return Err(STALE.into());
+        }
+        s.apply_sampler_relink(prepared.map_err(text)?, path, Instant::now())
+            .map_err(text)
     }
 }
 

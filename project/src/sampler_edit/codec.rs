@@ -31,14 +31,28 @@ thread_local! {
 
 impl Original {
     fn inspect(file: &SampleFile) -> Result<Self, EditError> {
+        Self::inspect_cancellable(file, &|| false)
+    }
+
+    fn inspect_cancellable(
+        file: &SampleFile,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, EditError> {
         #[cfg(test)]
         INSPECTIONS.set(INSPECTIONS.get() + 1);
         let ext = Path::new(&file.name).extension().and_then(|s| s.to_str());
         let channels =
             grooviq_engine::source_channel_count(&file.bytes, ext).ok_or(EditError::Source)?;
+        let mut hash = Sha256::new();
+        for chunk in file.bytes.chunks(1024 * 1024) {
+            if cancelled() {
+                return Err(EditError::Source);
+            }
+            hash.update(chunk);
+        }
         Ok(Self {
             bytes: Arc::downgrade(&file.bytes),
-            sha256: Sha256::digest(&*file.bytes).into(),
+            sha256: hash.finalize().into(),
             channels,
         })
     }
@@ -246,10 +260,19 @@ impl Recipe {
 
 impl SamplerEdit {
     pub fn new(file: &SampleFile, rate: u32, frames: u64) -> Result<Self, EditError> {
+        Self::new_cancellable(file, rate, frames, &|| false)
+    }
+
+    pub(crate) fn new_cancellable(
+        file: &SampleFile,
+        rate: u32,
+        frames: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, EditError> {
         if !(8000..=384000).contains(&rate) || frames == 0 || frames > u64::from(rate) * 600 {
             return Err(EditError::Source);
         }
-        let original = Original::inspect(file)?;
+        let original = Original::inspect_cancellable(file, cancelled)?;
         Ok(Self {
             version: RECIPE_VERSION,
             source: SourceIdentity {
@@ -347,6 +370,14 @@ impl SamplerEdit {
 }
 
 pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<RegionBank, EditError> {
+    compile_edit_cancellable(edit, source, &|| false)
+}
+
+pub(crate) fn compile_edit_cancellable(
+    edit: &SamplerEdit,
+    source: Arc<SampleBuf>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<RegionBank, EditError> {
     edit.validate()?;
     if !edit.matches_audio(&source) {
         return Err(EditError::Source);
@@ -377,7 +408,7 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         })
         .collect();
     let trim = edit.map.trim_range();
-    RegionBank::prepare_trimmed(
+    RegionBank::prepare_trimmed_cancellable(
         source,
         &regions,
         mode,
@@ -385,6 +416,7 @@ pub fn compile_edit(edit: &SamplerEdit, source: Arc<SampleBuf>) -> Result<Region
         edit.fade_out as usize,
         edit.level,
         Some(trim.start as usize..trim.end as usize),
+        cancelled,
     )
     .and_then(|bank| match &edit.tempo {
         Some(accepted) => bank.with_preview_bpm(accepted.value),
@@ -487,6 +519,7 @@ impl SampleEdit {
     pub(crate) fn relink_sides(
         channel: &crate::Channel,
         file: &SampleFile,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<[Self; 2], EditError> {
         let before = match channel.sampler_edit.as_deref() {
             None => return Ok([Self::Plain, Self::Plain]),
@@ -495,7 +528,10 @@ impl SampleEdit {
                 Self::Verified(recipe.source.verified.clone().ok_or(EditError::Source)?)
             }
         };
-        Ok([before, Self::Verified(Original::inspect(file)?)])
+        Ok([
+            before,
+            Self::Verified(Original::inspect_cancellable(file, cancelled)?),
+        ])
     }
 
     pub(crate) fn snapshot(channel: &crate::Channel) -> Self {
@@ -699,15 +735,19 @@ mod tests {
         assert!(!Arc::ptr_eq(&old, &file.bytes));
         let baseline = INSPECTIONS.get();
         let new = file.bytes.clone();
-        s.set_channel_sample(
-            1,
-            Path::new("other/blip.flac"),
-            file,
-            Arc::new(pcm),
-            Instant::now(),
-        )
+        let snapshot = s
+            .sampler_relink_snapshot(&s.sampler_stamp(1).unwrap())
+            .unwrap();
+        let prepared = std::thread::spawn(move || {
+            let prepared = snapshot.prepare(file, Arc::new(pcm), &|| false).unwrap();
+            assert_eq!(INSPECTIONS.get(), 1);
+            prepared
+        })
+        .join()
         .unwrap();
-        assert_eq!(INSPECTIONS.get(), baseline + 1);
+        s.apply_sampler_relink(prepared, Path::new("other/blip.flac"), Instant::now())
+            .unwrap();
+        assert_eq!(INSPECTIONS.get(), baseline);
         for undo in [true, false, true, false] {
             let (g, r) = s.mixer_stamp();
             s.step_project_history(g, r, undo, Instant::now()).unwrap();
@@ -720,7 +760,7 @@ mod tests {
                 reference,
                 Path::new(if undo { "blip.flac" } else { "other/blip.flac" })
             );
-            assert_eq!(INSPECTIONS.get(), baseline + 1);
+            assert_eq!(INSPECTIONS.get(), baseline);
         }
         s.apply(
             Edit::ToggleStep {
@@ -730,6 +770,6 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
-        assert_eq!(INSPECTIONS.get(), baseline + 1);
+        assert_eq!(INSPECTIONS.get(), baseline);
     }
 }

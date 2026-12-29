@@ -122,6 +122,105 @@ pub struct SamplerPlanSnapshot {
     keys: [usize; 128],
 }
 
+/// Independent of the live session while the decode worker inspects a relink.
+pub struct SamplerRelinkSnapshot {
+    stamp: SamplerStamp,
+    owner: std::sync::Weak<Mutex<Controller>>,
+    row: Channel,
+    budget: grooviq_engine::media_budget::MediaBudget,
+}
+
+pub struct PreparedRelink {
+    stamp: SamplerStamp,
+    owner: std::sync::Weak<Mutex<Controller>>,
+    file: crate::SampleFile,
+    sample: Arc<SampleBuf>,
+    sides: [SampleEdit; 2],
+    bank: Option<RenderedBank>,
+}
+
+/// Only an accepted Whole edit which needs its own PCM gets a render job.
+pub struct SamplerRender {
+    stamp: SamplerStamp,
+    row: Channel,
+    sample: Arc<SampleBuf>,
+    budget: grooviq_engine::media_budget::MediaBudget,
+}
+
+pub struct RenderedBank {
+    stamp: SamplerStamp,
+    source: std::sync::Weak<SampleBuf>,
+    recipe: SamplerEdit,
+    bank: Arc<sampler::RegionBank>,
+}
+
+impl SamplerRender {
+    pub fn render(self, cancelled: &dyn Fn() -> bool) -> Result<RenderedBank, SessionError> {
+        if cancelled() {
+            return Err(stale());
+        }
+        let bank = crate::compile::prepare_bank_cancellable(
+            &self.row,
+            Some(&self.sample),
+            &self.budget,
+            cancelled,
+        )
+        .map_err(mixer_error);
+        if cancelled() {
+            return Err(stale());
+        }
+        Ok(RenderedBank {
+            stamp: self.stamp,
+            source: Arc::downgrade(&self.sample),
+            recipe: self.row.recipe().expect("render has a recipe").clone(),
+            bank: bank?,
+        })
+    }
+}
+
+impl SamplerRelinkSnapshot {
+    pub fn edited(&self) -> bool {
+        self.row.sampler_edit.is_some()
+    }
+
+    pub fn prepare(
+        mut self,
+        file: crate::SampleFile,
+        sample: Arc<SampleBuf>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<PreparedRelink, SessionError> {
+        let sides = SampleEdit::relink_sides(&self.row, &file, cancelled);
+        if cancelled() {
+            return Err(stale());
+        }
+        let sides = sides.map_err(relink_error)?;
+        sides[1]
+            .restore(&mut self.row, Some(&file), Some(&sample))
+            .map_err(relink_error)?;
+        let bank = if self.row.recipe().is_some_and(|e| e.buffer_bytes() > 0) {
+            Some(
+                SamplerRender {
+                    stamp: self.stamp.clone(),
+                    row: self.row,
+                    sample: sample.clone(),
+                    budget: self.budget,
+                }
+                .render(cancelled)?,
+            )
+        } else {
+            None
+        };
+        Ok(PreparedRelink {
+            stamp: self.stamp,
+            owner: self.owner,
+            file,
+            sample,
+            sides,
+            bank,
+        })
+    }
+}
+
 /// Count this channel's notes across all patterns when the key assignment
 /// changes or a trim cuts off or restores a hit. Direct mute and level edits
 /// leave the assignment intact and take effect without confirmation.
@@ -240,6 +339,14 @@ impl Session {
 
 impl SamplerPlanSnapshot {
     pub fn plan(self, change: SamplerChange) -> Result<SamplerPlan, SessionError> {
+        self.plan_cancellable(change, &|| false)
+    }
+
+    pub fn plan_cancellable(
+        self,
+        change: SamplerChange,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SamplerPlan, SessionError> {
         let row = &self.row;
         let mut mono = false;
         let (recipe, label) = if matches!(change, SamplerChange::Original) {
@@ -254,7 +361,7 @@ impl SamplerPlanSnapshot {
                     let (file, rate, frames) = self
                         .source
                         .ok_or_else(|| invalid("Relink this sample first."))?;
-                    let mut edit = SamplerEdit::new(&file, rate, frames)
+                    let mut edit = SamplerEdit::new_cancellable(&file, rate, frames, cancelled)
                         .map_err(|_| invalid("Cannot edit this sample."))?;
                     // Legacy markers can cross or coincide. Preserve the region
                     // in whole frames, leaving the exact stored values for Original.
@@ -355,17 +462,52 @@ impl SamplerPlanSnapshot {
 }
 
 impl Session {
+    pub fn sampler_render(
+        &self,
+        plan: &SamplerPlan,
+    ) -> Result<Option<SamplerRender>, SessionError> {
+        let Some(edit) = plan.recipe().filter(|e| e.buffer_bytes() != 0) else {
+            return Ok(None);
+        };
+        let current = self.check_sampler(&plan.stamp)?;
+        if current.recipe() == Some(edit) {
+            return Ok(None);
+        }
+        let mut row = current.clone();
+        row.sampler_edit = Some(Box::new(edit.clone().into()));
+        let sample = self.sample(row.id).ok_or_else(stale)?;
+        Ok(Some(SamplerRender {
+            stamp: plan.stamp.clone(),
+            row,
+            sample,
+            budget: self.media_budget(),
+        }))
+    }
+
     pub fn apply_sampler_edit(
         &mut self,
         plan: SamplerPlan,
         decision: SamplerDecision,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
+        self.apply_sampler_edit_with_bank(plan, decision, now, None)
+    }
+
+    pub fn apply_sampler_edit_with_bank(
+        &mut self,
+        plan: SamplerPlan,
+        decision: SamplerDecision,
+        now: Instant,
+        bank: Option<RenderedBank>,
+    ) -> Result<ProjectView, SessionError> {
         let Some(row) =
             self.check_decision(&plan.stamp, plan.recipe.as_ref(), plan.affected, decision)?
         else {
             return Ok(self.view());
         };
+        if bank.as_ref().is_some_and(|b| b.stamp != plan.stamp) {
+            return Err(stale());
+        }
         let next = plan.recipe.map(|edit| Box::new(edit.into()));
         if next == row.sampler_edit {
             return Ok(self.view());
@@ -382,7 +524,7 @@ impl Session {
             before.params = Box::new([(voice, row.sampler.get("voice_mode").copied())]);
             after.params = Box::new([(voice, Some(1.))]);
         }
-        self.commit_sample(row.id, [before, after], now)
+        self.commit_sample(row.id, [before, after], now, bank)
     }
 
     fn sample_version(
@@ -405,10 +547,11 @@ impl Session {
         channel: u32,
         sides: [SampleVersion; 2],
         now: Instant,
+        bank: Option<RenderedBank>,
     ) -> Result<ProjectView, SessionError> {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
-        self.commit_control(Control::Sample(channel, Box::new(sides)))?;
+        self.commit_control_with_bank(Control::Sample(channel, Box::new(sides)), bank)?;
         self.changed(true, now);
         Ok(self.view())
     }
@@ -423,14 +566,49 @@ impl Session {
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        let row = self.check_sampler(stamp)?;
+        let prepared = self
+            .sampler_relink_snapshot(stamp)?
+            .prepare(file, sample, &|| false)?;
+        self.apply_sampler_relink(prepared, path, now)
+    }
+
+    pub fn sampler_relink_snapshot(
+        &self,
+        stamp: &SamplerStamp,
+    ) -> Result<SamplerRelinkSnapshot, SessionError> {
+        Ok(SamplerRelinkSnapshot {
+            row: self.check_sampler(stamp)?.clone(),
+            stamp: stamp.clone(),
+            owner: Arc::downgrade(&self.controller),
+            budget: self.media_budget(),
+        })
+    }
+
+    pub fn apply_sampler_relink(
+        &mut self,
+        prepared: PreparedRelink,
+        path: &Path,
+        now: Instant,
+    ) -> Result<ProjectView, SessionError> {
+        let PreparedRelink {
+            stamp,
+            owner,
+            file,
+            sample,
+            sides: [old, new],
+            bank,
+        } = prepared;
+        if !owner.ptr_eq(&Arc::downgrade(&self.controller)) {
+            return Err(stale());
+        }
+        let row = self.check_sampler(&stamp)?;
         if row.sampler_edit.is_none()
             && self
                 .files
                 .get(&row.id)
                 .is_some_and(|old| old.bytes != file.bytes)
         {
-            let plan = self.plan_sampler_replacement(stamp)?;
+            let plan = self.plan_sampler_replacement(&stamp)?;
             return self.replace_sampler_sound(
                 plan,
                 SamplerDecision::Apply,
@@ -440,11 +618,10 @@ impl Session {
                 now,
             );
         }
-        let [old, new] = SampleEdit::relink_sides(row, &file).map_err(relink_error)?;
         let before = self.sample_version(row, SampleAction::Relink, old);
         let after =
             SampleVersion::new_source(row.id, SampleAction::Relink, path, file, sample, new);
-        self.commit_sample(row.id, [before, after], now)
+        self.commit_sample(row.id, [before, after], now, bank)
     }
 
     pub fn plan_sampler_replacement(
@@ -483,7 +660,7 @@ impl Session {
         let markers = [sampler::START, sampler::END, sampler::LOOP_START];
         before.params = Box::new(markers.map(|i| (i, row.sampler.get(PARAM_IDS[i]).copied())));
         after.params = Box::new(markers.map(|i| (i, None)));
-        self.commit_sample(row.id, [before, after], now)
+        self.commit_sample(row.id, [before, after], now, None)
     }
 }
 
@@ -521,6 +698,7 @@ impl Session {
         candidate: &mut Project,
         id: u32,
         version: &SampleVersion,
+        prepared: Option<RenderedBank>,
     ) -> Result<(), SessionError> {
         self.next_trim_epoch()?;
         let index = self.channel_index(id)?;
@@ -544,7 +722,20 @@ impl Session {
         let mut decoded = self.decoded.clone();
         let mut peaks = self.media_peaks.clone();
         media.install(&mut files, &mut decoded, &mut peaks);
-        let bank = if channel.recipe().is_some() {
+        let bank = if let Some(rendered) = prepared {
+            if channel.recipe() != Some(&rendered.recipe)
+                || media
+                    .decoded
+                    .as_ref()
+                    .is_none_or(|pcm| !rendered.source.ptr_eq(&Arc::downgrade(pcm)))
+            {
+                return Err(stale());
+            }
+            self.media_budget
+                .sample(rendered.bank.audio())
+                .map_err(|e| invalid(&e.to_string()))?;
+            Some(rendered.bank)
+        } else if channel.recipe().is_some() {
             Some(
                 crate::compile::prepare_bank(channel, media.decoded.as_ref(), &self.media_budget)
                     .map_err(mixer_error)?,

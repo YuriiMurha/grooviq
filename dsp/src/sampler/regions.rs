@@ -97,6 +97,7 @@ pub enum RegionError {
     Settings,
     MissingSlice,
     Capacity,
+    Cancelled,
 }
 
 /// Prepared on the control side. One and Slices share the original PCM. Whole
@@ -163,6 +164,30 @@ impl RegionBank {
         fade_out: usize,
         level: f32,
         trim: Option<Range<usize>>,
+    ) -> Result<Self, RegionError> {
+        Self::prepare_trimmed_cancellable(
+            source,
+            slots,
+            mode,
+            fade_in,
+            fade_out,
+            level,
+            trim,
+            &|| false,
+        )
+    }
+
+    /// Control-side preparation. A superseded render releases its partial buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_trimmed_cancellable(
+        source: Arc<SampleBuf>,
+        slots: &[Region],
+        mode: KeyMode,
+        fade_in: usize,
+        fade_out: usize,
+        level: f32,
+        trim: Option<Range<usize>>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, RegionError> {
         if slots.is_empty() || slots.len() > MAX_REGIONS {
             return Err(RegionError::Count);
@@ -269,6 +294,7 @@ impl RegionBank {
                 total,
                 trim.as_ref(),
                 playback_trim.clone().unwrap_or(0..total),
+                cancelled,
             )?)
         } else {
             source
@@ -354,6 +380,7 @@ fn continuous(
     total: usize,
     trim: Option<&Range<usize>>,
     output: Range<usize>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<SampleBuf, RegionError> {
     const MAX_FRAMES: usize = 512 * 1024 * 1024 / size_of::<[f32; 2]>();
     if total > MAX_FRAMES {
@@ -365,12 +392,20 @@ fn continuous(
         channel
             .try_reserve_exact(total)
             .map_err(|_| RegionError::Capacity)?;
-        channel.resize(total, 0.);
+        while channel.len() < total {
+            if cancelled() {
+                return Err(RegionError::Cancelled);
+            }
+            channel.resize((channel.len() + 262144).min(total), 0.);
+        }
     }
     let release = (source.rate * 0.002).round() as usize;
     let mut gaps: Vec<Range<usize>> = Vec::new();
     let mut base = 0;
     for s in slots {
+        if cancelled() {
+            return Err(RegionError::Cancelled);
+        }
         let trigger = base;
         base += s.slot_frames;
         let begin = trigger.max(output.start);
@@ -405,6 +440,9 @@ fn continuous(
                 Timing::Tape => s.cents < 0,
             };
             for i in 0..available {
+                if i.is_multiple_of(16384) && cancelled() {
+                    return Err(RegionError::Cancelled);
+                }
                 let distance = i as f64 * speed;
                 if distance >= visible.len() as f64 {
                     break;

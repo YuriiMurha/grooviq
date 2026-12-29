@@ -1143,3 +1143,143 @@ fn cut_settings_and_peaks_match_the_browser_fixture() {
         "peaks":{"start":0,"end":frames,"bins":bins,"pairs":pairs}});
     assert_eq!(actual, fixture["editor"]);
 }
+
+fn whole_gain(gain: f32) -> SamplerAction {
+    from_value(json!({"kind":"settings","values":[{
+        "slice":"0","gain":gain,"cents":100,"muted":false,"reverse":true,"fadeOut":0
+    }]}))
+    .unwrap()
+}
+
+#[test]
+fn only_the_newest_of_five_slice_changes_can_finish_a_held_render() {
+    let r = Rig::new();
+    let first = r.plan(whole_gain(0.1));
+    let before = r.snapshot();
+    let (entered, wait) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    r.api.jobs.during_render.set(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+    });
+    let timeout = std::time::Duration::from_secs(3);
+    std::thread::scope(|scope| {
+        let rig = &r;
+        let rendering = scope.spawn(move || rig.apply(first, SamplerChoice::Apply));
+        wait.recv_timeout(timeout).unwrap();
+        assert!(r.api.jobs.plan.try_lock().is_err());
+        assert_eq!(r.snapshot(), before);
+        let mut workers = Vec::new();
+        for n in 2..=5 {
+            let (send, ready) = std::sync::mpsc::channel();
+            r.api
+                .jobs
+                .after_plan_snapshot
+                .set(move || send.send(()).unwrap());
+            workers.push(scope.spawn(move || {
+                rig.request(SamplerRequest::Plan {
+                    target: rig.target(),
+                    action: whole_gain(n as f32 / 10.),
+                })
+                .result
+            }));
+            ready.recv_timeout(timeout).unwrap();
+        }
+        release.send(()).unwrap();
+        assert!(matches!(
+            rendering.join().unwrap(),
+            SamplerResult::Refused { .. }
+        ));
+        let newest = workers.pop().unwrap();
+        for handle in workers {
+            assert!(matches!(
+                handle.join().unwrap(),
+                SamplerResult::Refused { .. }
+            ));
+        }
+        let SamplerResult::Planned { ticket, .. } = newest.join().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.snapshot(), before);
+        assert!(matches!(
+            r.apply(ticket, SamplerChoice::Apply),
+            SamplerResult::Applied { .. }
+        ));
+    });
+    let s = lock(&r.api.session);
+    assert_eq!(
+        s.project().channels[0].recipe().unwrap().map.slices()[0]
+            .settings
+            .gain,
+        0.5
+    );
+}
+
+#[test]
+fn discarding_during_a_whole_render_never_publishes_or_retains_the_bank() {
+    let r = Rig::new();
+    let before = r.snapshot();
+    let budget = lock(&r.api.session).media_budget();
+    let used = budget.used();
+    let ticket = r.plan(whole_gain(0.5));
+    assert_eq!(budget.used(), used);
+    let api = r.api.clone();
+    let target = r.target();
+    let old = ticket.clone();
+    r.api.jobs.during_render.set(move || {
+        let reply = api.command(
+            0,
+            SamplerRequest::Apply {
+                target,
+                ticket: old,
+                decision: SamplerChoice::Discard,
+            },
+            |_, _| {},
+        );
+        assert!(matches!(reply.result, SamplerResult::Current));
+    });
+    assert!(matches!(
+        r.apply(ticket, SamplerChoice::Apply),
+        SamplerResult::Refused { .. }
+    ));
+    assert_eq!(before, r.snapshot());
+    assert_eq!(budget.used(), used);
+}
+
+#[test]
+fn an_edited_relink_cannot_win_after_a_newer_request_or_edit() {
+    let r = Rig::new();
+    let edit = r.plan(SamplerAction::Level { gain: 0.5 });
+    assert!(matches!(
+        r.apply(edit, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let capture = || {
+        let s = lock(&r.api.session);
+        let stamp = s.sampler_stamp(r.channel).unwrap();
+        (
+            s.sampler_relink_snapshot(&stamp).unwrap(),
+            r.api.relink_job(r.channel, stamp),
+        )
+    };
+    let (old, job) = capture();
+    let before = r.snapshot();
+    let (current, new_job) = capture();
+    assert!(
+        job.run(old, Path::new(NAME), || panic!("obsolete decode"))
+            .is_err()
+    );
+    assert_eq!(before, r.snapshot());
+    let reply = new_job.run(current, Path::new(NAME), || {
+        let edit = r.plan(SamplerAction::Level { gain: 0.25 });
+        assert!(matches!(
+            r.apply(edit, SamplerChoice::Apply),
+            SamplerResult::Applied { .. }
+        ));
+        Ok(sample(8000))
+    });
+    assert!(reply.is_err());
+    let s = lock(&r.api.session);
+    assert_eq!(s.project().channels[0].recipe().unwrap().level, 0.25);
+}

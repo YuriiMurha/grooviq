@@ -915,3 +915,27 @@ fn silent_one_hit_clears_legato_priority_even_for_a_slide() {
         assert_eq!(d.active_voices(), 0);
     }
 }
+
+#[test]
+fn one_long_whole_slice_can_be_cancelled_before_its_last_frame() {
+    let len = 128 * 1024;
+    let audio = source(vec![0.25; len]);
+    let mut slice = Region::new(0, 60, 0..len);
+    slice.reverse = true;
+    let polls = std::cell::Cell::new(0);
+    let result = RegionBank::prepare_trimmed_cancellable(
+        audio.clone(),
+        &[slice],
+        KeyMode::Whole,
+        0,
+        0,
+        1.,
+        None,
+        &|| {
+            polls.set(polls.get() + 1);
+            polls.get() >= 6
+        },
+    );
+    assert_eq!(result.unwrap_err(), RegionError::Cancelled);
+    assert_eq!(Arc::strong_count(&audio), 1);
+}

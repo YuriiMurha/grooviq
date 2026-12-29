@@ -1389,3 +1389,136 @@ fn a_background_first_cut_cannot_land_after_the_sound_changes() {
         assert!(r.s.project().channels[0].recipe().is_none());
     }
 }
+
+fn render_whole() -> Change {
+    Change::Settings(vec![(
+        0,
+        SliceSettings {
+            reverse: true,
+            cents: 100,
+            gain: 0.5,
+            ..Default::default()
+        },
+    )])
+}
+
+#[test]
+fn a_whole_render_is_prepared_once_and_released_on_discard_or_stale_apply() {
+    use grooviq_engine::media_budget::MEDIA_BYTES;
+    let mut r = Rig::new(false);
+    let budget = r.s.media_budget();
+    let baseline = budget.used();
+    let plan = r.plan(render_whole());
+    assert_eq!(budget.used(), baseline);
+    let render = r.s.sampler_render(&plan).unwrap().unwrap();
+    let bank = render.render(&|| false).unwrap();
+    assert_eq!(budget.used(), baseline + 2048 * 8);
+    r.s.apply_sampler_edit_with_bank(plan, SamplerDecision::Discard, Instant::now(), Some(bank))
+        .unwrap();
+    assert_eq!(budget.used(), baseline);
+
+    let stale = r.plan(render_whole());
+    let bank =
+        r.s.sampler_render(&stale)
+            .unwrap()
+            .unwrap()
+            .render(&|| false)
+            .unwrap();
+    r.apply(Change::Level(0.75));
+    let before = r.snapshot();
+    assert!(
+        r.s.apply_sampler_edit_with_bank(stale, SamplerDecision::Apply, Instant::now(), Some(bank))
+            .is_err()
+    );
+    assert_eq!(r.snapshot(), before);
+    assert_eq!(budget.used(), baseline);
+
+    let plan = r.plan(render_whole());
+    let bank =
+        r.s.sampler_render(&plan)
+            .unwrap()
+            .unwrap()
+            .render(&|| false)
+            .unwrap();
+    let hold = budget.reserve(MEDIA_BYTES - budget.used()).unwrap();
+    r.s.apply_sampler_edit_with_bank(plan, SamplerDecision::Apply, Instant::now(), Some(bank))
+        .unwrap();
+    drop(hold);
+    r.compare();
+    r.step(true);
+    r.compare();
+    r.step(false);
+    r.compare();
+}
+
+#[test]
+fn a_prepared_render_cannot_be_substituted_for_another_recipe_or_source() {
+    let mut r = Rig::new(false);
+    let plan = r.plan(render_whole());
+    let render = || {
+        r.s.sampler_render(&plan)
+            .unwrap()
+            .unwrap()
+            .render(&|| false)
+            .unwrap()
+    };
+    let mut other = Rig::new(false);
+    let before = other.snapshot();
+    let same_edit = other.plan(render_whole());
+    assert!(
+        other
+            .s
+            .apply_sampler_edit_with_bank(
+                same_edit,
+                SamplerDecision::Apply,
+                Instant::now(),
+                Some(render())
+            )
+            .is_err()
+    );
+    assert_eq!(other.snapshot(), before);
+    let bank = render();
+    let before = r.snapshot();
+    let other_edit = r.plan(Change::Level(0.75));
+    assert!(
+        r.s.apply_sampler_edit_with_bank(
+            other_edit,
+            SamplerDecision::Apply,
+            Instant::now(),
+            Some(bank)
+        )
+        .is_err()
+    );
+    assert_eq!(r.snapshot(), before);
+}
+
+#[test]
+fn a_relink_prepared_for_another_session_or_an_old_edit_cannot_publish() {
+    let mut r = Rig::new(false);
+    r.apply(Change::Level(0.5));
+    let prepare = || {
+        let (file, sample) = sound(8192);
+        r.s.sampler_relink_snapshot(&r.stamp())
+            .unwrap()
+            .prepare(file, sample, &|| false)
+            .unwrap()
+    };
+    let mut other = Rig::new(false);
+    other.apply(Change::Level(0.5));
+    let before = other.snapshot();
+    assert!(
+        other
+            .s
+            .apply_sampler_relink(prepare(), Path::new("other/loop.wav"), Instant::now())
+            .is_err()
+    );
+    assert_eq!(other.snapshot(), before);
+    let old = prepare();
+    r.apply(Change::Level(0.25));
+    let before = r.snapshot();
+    assert!(
+        r.s.apply_sampler_relink(old, Path::new("other/loop.wav"), Instant::now())
+            .is_err()
+    );
+    assert_eq!(r.snapshot(), before);
+}
