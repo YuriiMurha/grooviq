@@ -2829,7 +2829,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (planned.affectedNotes && request.decision !== "confirm") return refused("Confirm the changes first.", state);
         const count = planned.affectedNotes;
         planned = null;
-        if (count !== affectedNotes(state, recipe)) return refused(stale, state);
+        if (count !== affectedNotes(state, recipe)) return refused("The notes changed. Review the change and apply it again.", state);
         const before = state.recipe;
         if (JSON.stringify(before) === JSON.stringify(recipe)) return done({ kind: "current" });
         const mono = !before && recipe?.mode.kind === "slices";

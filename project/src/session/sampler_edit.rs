@@ -203,7 +203,9 @@ impl Session {
         }
         let row = self.check_sampler(stamp)?;
         if affected(&key_counts(&self.project, row.id), row, recipe) != previewed {
-            return Err(invalid("The notes changed. Check the sound again."));
+            return Err(invalid(
+                "The notes changed. Review the change and apply it again.",
+            ));
         }
         if previewed != 0 && decision != SamplerDecision::Confirm {
             return Err(invalid("Confirm how existing notes will play first."));

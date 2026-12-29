@@ -345,7 +345,7 @@ fn first_cut_confirms_all_patterns_reserves_used_keys_and_restores_the_voice_mod
             .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "The notes changed. Check the sound again."
+        "The notes changed. Review the change and apply it again."
     );
     r.step(true);
     r.cut();
@@ -973,7 +973,7 @@ fn notes_added_during_decode_survive_plain_swaps_and_invalidate_edited_swaps() {
                 .unwrap_err();
             assert_eq!(
                 error.to_string(),
-                "The notes changed. Check the sound again."
+                "The notes changed. Review the change and apply it again."
             );
             assert_eq!(r.snapshot(), before);
         } else {

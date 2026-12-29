@@ -1217,3 +1217,61 @@ fn analysed_loop_matches_the_browser_fixture() {
     let analysis = json!({"filename":NAME,"bpm":state.bpm,"beats":state.beats,"unit":state.unit,"result":result});
     assert_eq!(analysis, fixture["editor"]["analysis"]);
 }
+
+#[test]
+fn navigation_start_revokes_the_old_page_plan_and_analysis() {
+    let r = Rig::new();
+    let page = r.api.page.load(Ordering::Acquire);
+    let plan = r.plan(SamplerAction::Level { gain: 0.5 });
+    let (target, ticket, snapshot) = r.analyse();
+    let before = r.snapshot();
+    r.api.page_load(PageLoadEvent::Started);
+    let queued = r.api.command(
+        page,
+        SamplerRequest::View {
+            channel: r.channel,
+            generation: r.generation(),
+        },
+        |_, _| {},
+    );
+    assert!(matches!(queued.result, SamplerResult::Refused { .. }));
+    assert!(matches!(
+        r.apply(plan, SamplerChoice::Apply),
+        SamplerResult::Refused { .. }
+    ));
+    assert!(r.finish(&target, ticket, &snapshot).is_err());
+    let (current, ticket, snapshot) = r.analyse();
+    r.api.page_load(PageLoadEvent::Finished);
+    r.finish(&current, ticket, &snapshot).unwrap();
+    assert_eq!(before, r.snapshot());
+}
+
+#[test]
+fn suggested_hits_inside_a_nonzero_trim_keep_the_frame_zero_anchor() {
+    let r = Rig::new();
+    let (target, ticket, snapshot) = r.analyse();
+    let result = r.finish(&target, ticket.clone(), &snapshot).unwrap();
+    let analysis = to_value(result).unwrap();
+    let hits = analysis["suggestions"]["hits"].as_array().unwrap();
+    let trim = r.plan(SamplerAction::Trim {
+        start: 1000,
+        end: 21000,
+    });
+    assert!(matches!(
+        r.apply(trim, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let cuts = r.plan(accepted(&ticket, SamplerProposal::Cuts));
+    assert!(matches!(
+        r.apply(cuts, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let s = lock(&r.api.session);
+    let map = &s.project().channels[0].recipe().unwrap().map;
+    assert_eq!(map.trim_range(), 1000..21000);
+    assert_eq!(map.slices()[0].start, 0);
+    assert_eq!(map.slices().len(), hits.len() + 1);
+    for (slice, hit) in map.slices()[1..].iter().zip(hits) {
+        assert_eq!(hit["frame"], slice.start);
+    }
+}

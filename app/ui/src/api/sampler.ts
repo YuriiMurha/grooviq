@@ -24,14 +24,13 @@ export async function decideSampler(
 ): Promise<SamplerReply | null> {
   checkTarget(request.target);
   let reply: SamplerReply | null = null;
-  await project.runFor(project.stamp(), async () => {
+  const completed = await project.runFor(project.stamp(), async () => {
     reply = await invokeCommand("sampler_command", { request });
-    if (reply.result.kind === "refused") throw new Error(reply.result.message);
     if (reply.result.kind === "applied") return reply.result.view;
-    // Discard and unchanged plans have no new project view.
+    // The window reports refusals. A dropped or already reported command returns null.
     return project.acceptedView?.() ?? projectView();
   });
-  return reply;
+  return completed ? reply : null;
 }
 
 export function requestSampler(request: Exclude<SamplerRequest, Decision>): Promise<SamplerReply> {

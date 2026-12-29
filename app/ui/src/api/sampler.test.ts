@@ -70,3 +70,29 @@ it.each(["apply", "write"] as const)("publishes an accepted %s before the next q
   expect(await pending).toBe(reply);
   expect(await next).toBe(changed);
 });
+
+it("reports a refused decision in the window and a failed call in the queue, each once", async () => {
+  const view = project([]);
+  const reports: string[] = [];
+  const refusal: SamplerReply = { state: null, result: { kind: "refused", message: "Notes changed" } };
+  invoke.mockResolvedValueOnce(refusal).mockRejectedValueOnce(new Error("Offline"));
+  const decide = () => decideSampler({ kind: "apply", target, ticket, decision: "apply" }, {
+    stamp: () => ({ generation: 0, replacements: 0 }),
+    acceptedView: () => view,
+    runFor: async (at, command) => {
+      try {
+        expect(await command(at.generation)).toBe(view);
+        return true;
+      } catch (error) {
+        reports.push(String(error));
+        return false;
+      }
+    },
+  });
+  const reply = await decide();
+  if (reply?.result.kind === "refused") reports.push(reply.result.message);
+  expect(reply).toBe(refusal);
+  expect(reports).toEqual(["Notes changed"]);
+  expect(await decide()).toBeNull();
+  expect(reports).toEqual(["Notes changed", "Error: Offline"]);
+});
