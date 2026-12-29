@@ -269,3 +269,163 @@ fn empty_curve_is_inert_and_source_bounds_match_project_contract() {
     c.points[0].tick = MAX_SONG_TICKS as u32 + 1;
     assert!(AutomationSchedule::build(vec![c], &[channel()]).is_err());
 }
+
+#[test]
+fn leased_parameter_readback_tracks_the_device_without_changing_samples() {
+    for (instrument, index, low, high) in [
+        (InstrumentKind::Sampler, 0, 60.2, 65.6),
+        (InstrumentKind::Synth, 1, -1.2, 1.5),
+    ] {
+        let id = ChannelId(1);
+        let instrument_setup = match instrument {
+            InstrumentKind::Sampler => ChannelSetup::sampler(
+                id,
+                Some(std::sync::Arc::new(SampleBuf {
+                    rate: 48000.0,
+                    l: vec![0.25; 48000],
+                    r: vec![0.25; 48000],
+                })),
+                vec![],
+                ChannelMix::default(),
+            ),
+            InstrumentKind::Synth => ChannelSetup::synth(id, vec![], ChannelMix::default()),
+        };
+        let target = AutomationTarget::InstrumentParam {
+            channel: id,
+            instrument,
+            param: index,
+        };
+        let hold = |tick, value| AutomationPoint {
+            tick,
+            value,
+            segment: AutomationSegment::Hold,
+        };
+        let schedule = AutomationSchedule::build(
+            vec![
+                AutomationClip {
+                    target,
+                    priority: 1,
+                    start_tick: 0,
+                    offset_tick: 0,
+                    length_ticks: 220,
+                    points: vec![hold(0, low)],
+                },
+                AutomationClip {
+                    target,
+                    priority: 2,
+                    start_tick: 50,
+                    offset_tick: 80,
+                    length_ticks: 60,
+                    points: vec![hold(0, low), hold(80, high)],
+                },
+            ],
+            std::slice::from_ref(&instrument_setup),
+        )
+        .unwrap();
+        let state = EngineState {
+            bpm: 120.,
+            channels: vec![instrument_setup],
+            playback_mode: PlaybackMode::Song,
+            pattern: PatternData {
+                length: 3840,
+                notes: vec![],
+            },
+            song: SongData {
+                automation: schedule,
+                end_tick: 1000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let config = EngineConfig {
+            sample_rate: 48000.,
+        };
+        let (mut c, mut p) = engine_with(config, state.clone());
+        let (mut control, mut reference) = engine_with(
+            EngineConfig {
+                sample_rate: 48000.,
+            },
+            state.clone(),
+        );
+        let live = c.live_shared();
+        let instance = c.channel_instance(id).unwrap();
+        assert!(live.automation_meter(instance).is_none());
+        for ctl in [&mut c, &mut control] {
+            ctl.send(Command::Play).unwrap();
+            ctl.send(Command::ChannelNote {
+                channel: id,
+                key: 60,
+                velocity: 0.8,
+                on: true,
+                id: NoteId::live(),
+            })
+            .unwrap();
+        }
+        let mut out = [0.0; 128];
+        let mut dry = [0.0; 128];
+        let mut heard = false;
+        for block in 1..=96 {
+            if block == 17 {
+                for ctl in [&mut c, &mut control] {
+                    ctl.send(Command::SetChannelParam {
+                        channel: id,
+                        index,
+                        value: low + 1.,
+                    })
+                    .unwrap();
+                }
+            }
+            assert_no_alloc::assert_no_alloc(|| p.process(&mut out, 2));
+            reference.process(&mut dry, 2);
+            assert_eq!(out.map(f32::to_bits), dry.map(f32::to_bits));
+            heard |= out.iter().any(|&v| v != 0.);
+            let meter = live.automation_meter(instance);
+            if block < 16 {
+                assert!(meter.is_none());
+                continue;
+            }
+            let m = meter.unwrap();
+            assert_eq!(m.frames, block / 16 * 1024);
+            assert_eq!(m.kind, instrument);
+            let expected = match block / 16 {
+                1 | 3..=5 => Some(low.round()),
+                2 => Some(high.round()),
+                _ => None,
+            };
+            assert_eq!(
+                m.values[index as usize], expected,
+                "{instrument:?} block {block}"
+            );
+            assert_eq!(
+                m.values.iter().flatten().count(),
+                usize::from(expected.is_some())
+            );
+        }
+        assert!(heard);
+        let seek = c.seek_song(50).unwrap();
+        assert_no_alloc::assert_no_alloc(|| p.process(&mut out, 2));
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 1..16 {
+            p.process(&mut out, 2);
+        }
+        let m = live.automation_meter(instance).unwrap();
+        assert_eq!(m.applied_seek_id, seek.get());
+        assert_eq!(m.values[index as usize], Some(high.round()));
+        c.send(Command::Stop).unwrap();
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+        c.send(Command::Play).unwrap();
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 2..16 {
+            p.process(&mut out, 2);
+        }
+        assert!(live.automation_meter(instance).is_some());
+        c.load_state(state).unwrap();
+        let replacement = c.channel_instance(id).unwrap();
+        assert_ne!(replacement, instance);
+        assert!(live.automation_meter(replacement).is_none());
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+    }
+}

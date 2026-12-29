@@ -51,6 +51,7 @@ pub struct LiveShared {
     pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
     pub(crate) synth: crate::synth_meter::SynthMeterShared,
+    pub(crate) automation: crate::automation_meter::AutomationMeterShared,
     peak_l: AtomicU32,
     peak_r: AtomicU32,
     playing: AtomicBool,
@@ -113,6 +114,20 @@ impl LiveShared {
         self.synth
             .request(instance, self.frames.load(Relaxed).saturating_add(24000));
         self.synth.read(instance)
+    }
+
+    /// Renew the display lease. Discard readings from before a seek, stop or expired lease.
+    pub fn automation_meter(&self, instance: u64) -> Option<crate::AutomationMeter> {
+        let now = self.frame_clock();
+        self.automation.request(instance, now);
+        let capture = self.automation.read(instance)?;
+        if now.checked_sub(capture.frames)? >= crate::automation_meter::INTERVAL
+            || !self.playing.load(SeqCst)
+            || self.applied_seek_id.load(SeqCst) != capture.applied_seek_id
+        {
+            return None;
+        }
+        Some(capture)
     }
 
     pub(crate) fn frame_clock(&self) -> u64 {

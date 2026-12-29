@@ -137,6 +137,28 @@ impl ChannelNode {
         }
     }
 
+    pub(crate) fn capture_automation(
+        &self,
+        output: &crate::automation_meter::AutomationMeterShared,
+        frames: u64,
+        seek: u64,
+    ) {
+        let targets = match &self.source {
+            Source::Sampler(s) => s.parameter_targets(),
+            Source::Synth(s) => s.parameter_targets(),
+            #[cfg(test)]
+            Source::Recording(_) => return,
+        };
+        output.publish(
+            self.instance,
+            frames,
+            seek,
+            self.kind,
+            targets,
+            &self.parameter_automated,
+        );
+    }
+
     pub(crate) fn synth_meter(&self) -> Option<crate::SynthMeter> {
         let Source::Synth(synth) = &self.source else {
             return None;

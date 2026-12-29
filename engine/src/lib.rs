@@ -27,9 +27,11 @@
 
 mod arrangement;
 mod automation;
+mod automation_meter;
 pub use automation::{
     AutomationClip, AutomationPoint, AutomationSchedule, AutomationSegment, AutomationTarget,
 };
+pub use automation_meter::AutomationMeter;
 mod channel;
 mod command;
 mod controller;

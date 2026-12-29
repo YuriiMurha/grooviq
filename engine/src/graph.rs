@@ -378,6 +378,20 @@ impl Graph {
         self.mix.take()
     }
 
+    pub(crate) fn capture_automation(
+        &self,
+        instance: u64,
+        output: &crate::automation_meter::AutomationMeterShared,
+        frames: u64,
+        seek: u64,
+    ) {
+        if let Some(channel) = self.present().find(|c| c.instance == instance) {
+            channel.capture_automation(output, frames, seek);
+        } else {
+            output.clear();
+        }
+    }
+
     pub(crate) fn synth_meter(&self, instance: u64) -> Option<crate::SynthMeter> {
         self.present()
             .find(|c| c.instance == instance)?
