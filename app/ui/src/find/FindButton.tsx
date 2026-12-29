@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Icon } from "../kit/icons";
+import { finishAdjustments } from "../project/pending";
 import { historyDragActive } from "../project/noteHistory";
 import { isProjectReplacing } from "../project/replacement";
 import { modalIsOpen, modShortcut, shortcutLabel } from "../project/shortcuts";
@@ -9,10 +10,6 @@ import type { Result } from "./catalogue";
 import "./button.css";
 
 type Sheet = typeof import("./FindSheet").default;
-
-function blocked() {
-  return modalIsOpen() || historyDragActive() || isProjectReplacing() || !!document.querySelector("[data-find-blocked]");
-}
 
 let ring: ReturnType<typeof setTimeout> | undefined;
 function pointAt(id: string) {
@@ -36,6 +33,12 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
     flushSync(() => setSheet(null));
     if (restore) (back?.isConnected && back !== document.body ? back : trigger.current)?.focus({ preventScroll: true });
   }
+  function blocked() {
+    if (modalIsOpen() || historyDragActive() || isProjectReplacing()) return true;
+    const reason = document.querySelector<HTMLElement>("[data-find-blocked]")?.dataset.findBlocked;
+    if (reason) onError(reason);
+    return !!reason;
+  }
   function open() {
     if (origin.current || blocked()) return;
     const back = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
@@ -43,6 +46,7 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
     import("./FindSheet").then(module => {
       if (!origin.current) return;
       if (blocked()) { origin.current = null; return; }
+      finishAdjustments();
       setSheet(() => module.default);
     }, () => {
       if (!origin.current) return;

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { PROD_URL } from "./ports";
 import type { Page } from "@playwright/test";
-import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
+import { expect, generatedWav, project, soundsFor, test, workspaceReady } from "./fixture";
 import { openPatterns } from "./patternHelpers";
+import { choosePickerOption } from "./listPickerHelpers";
 
 const names = ["Kick", "Snare", "Hat", "Clap", "Bass"];
 test.use({ seed: { project: project(names, { 1: [0, 6, 8, 11], 2: [4, 12], 3: [2, 6, 10, 14] }), files: soundsFor(names) } });
@@ -82,6 +83,7 @@ test("Rename, a held pointer and a modal keep control of the keyboard", async ({
   await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue("Keep this");
+  await expect(app.getByRole("status", { name: "Messages" })).toContainText(/pattern name/i);
   await draft.press("Escape");
   await app.keyboard.press("Escape");
   const knob = app.getByRole("slider", { name: "Kick volume" });
@@ -184,4 +186,61 @@ test("the top bar and all seven suggestions fit in each look", async ({ app }, i
       await expect(field(app)).toBeHidden();
     }
   }
+});
+
+test.describe("Find during a clip edit", () => {
+  const song = project(["Kick"], {}, { nextId: 7, arrangement: {
+    tracks: [{ id: 2, name: "Drums", color: 1, mute: false }],
+    clips: [
+      { id: 3, track: 2, name: "Sweep", startTick: 0, muted: false, content: {
+        type: "automation", target: { type: "channelPan", channel: 1 }, priority: 7, offsetTick: 0,
+        lengthTicks: 3840, points: [{ tick: 0, value: 0, mode: "linear" }] } },
+      { id: 4, track: 2, name: "Break", startTick: 3840, muted: false, content: {
+        type: "audio", asset: 5, sourceStart: 0, sourceEnd: 8000, gain: 1, fadeIn: 0, fadeOut: 0, reverse: false } },
+    ],
+    audioAssets: [{ id: 5, sourceRate: 8000, sourceFrames: 8000, sample: { path: "break.wav", file: "samples/break.wav" },
+      originalTempo: null, originalKey: null }],
+    loopRegion: null,
+  }, arrangementMedia: { 5: generatedWav({ rate: 8000, samples: Array<number>(8000).fill(0) }) } });
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) } });
+
+  test("an automation draft survives both ways of opening Find until cancelled", async ({ app }) => {
+    await choosePickerOption(app, "Selected playlist clip", "Sweep · Track 1 · 0 ticks");
+    const priority = app.getByRole("textbox", { name: "Overlap priority" });
+    await priority.fill("42");
+    const messages = app.getByRole("status", { name: "Messages" });
+    await key(app);
+    await expect(messages).toContainText(/apply or cancel/i);
+    await expect(priority).toHaveValue("42");
+    await app.getByRole("button", { name: "Find anything" }).click();
+    await expect(priority).toBeFocused();
+    await expect(priority).toHaveValue("42");
+    await priority.press("Escape");
+    await expect(priority).toHaveValue("7");
+    await find(app);
+  });
+
+  test("opening Find commits the last held gain adjustment", async ({ app, mock }) => {
+    await find(app);
+    await app.keyboard.press("Escape");
+    await choosePickerOption(app, "Selected playlist clip", "Break · Track 1 · 3840 ticks");
+    const gain = app.getByRole("slider", { name: "Gain", exact: true });
+    await gain.focus();
+    const modifier = await app.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta" : "Control");
+    await app.keyboard.down("ArrowRight");
+    try {
+      await expect(gain).toHaveValue("1.01");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+      // Releasing Meta itself finishes adjustments. Keep it down until the field takes focus.
+      await app.keyboard.down(modifier);
+      await app.keyboard.press("k");
+      await expect(field(app)).toBeFocused();
+    } finally {
+      await app.keyboard.up(modifier);
+      await app.keyboard.up("ArrowRight");
+    }
+    await app.keyboard.press("Escape");
+    await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
+    await expect(gain).toHaveAttribute("aria-valuetext", "1.01");
+  });
 });
