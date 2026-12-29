@@ -17,7 +17,7 @@ type Props = {
   onEdit: (stamp: ArrangementStamp, operation: InspectorResize) => void;
 };
 
-type Drag = { stamp: ArrangementStamp; id: number; cancelled: boolean };
+type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; cancelled: boolean };
 
 const sliders = [["gain", "Gain"], ["fadeIn", "Fade in"], ["fadeOut", "Fade out"]] as const;
 
@@ -84,8 +84,8 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
             }}
             onPointerDown={event => {
               if (event.button !== 0 || !event.isPrimary || blocked()) return;
-              drag.current = { stamp: origin(), id: event.pointerId, cancelled: false };
-              event.currentTarget.setPointerCapture(event.pointerId);
+              // Capturing here prevents WebKit's native range thumb from dragging.
+              drag.current = { stamp: origin(), id: event.pointerId, field, cancelled: false };
             }}
             onPointerUp={event => {
               const held = drag.current;
@@ -94,12 +94,16 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
               if (!held.cancelled && current(held.stamp)) take(field);
               else clear();
             }}
-            onLostPointerCapture={event => {
+            onPointerCancel={event => {
               if (drag.current?.id !== event.pointerId) return;
               drag.current = null;
               clear();
             }}
-            onBlur={() => take(field)}
+            onBlur={() => {
+              // WebKit blurs a focused range on press. Keep its keyboard draft
+              // in the drag so committing it here cannot invalidate the drag.
+              if (drag.current?.field !== field) take(field);
+            }}
             onKeyDown={event => {
               if (event.key === "Escape") cancel();
               if (event.key === "Enter") { event.preventDefault(); take(field); }
