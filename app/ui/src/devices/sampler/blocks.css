@@ -61,7 +61,7 @@
   color: var(--muted);
 }
 .block-axis { position: relative; grid-area: 2 / 1; }
-.block-ruler { position: relative; grid-area: 1 / 2; border-bottom: 1px solid var(--line); }
+.block-ruler { position: relative; grid-area: 1 / 2; border-bottom: 1px solid var(--line); overflow: clip; }
 .block-axis span, .block-ruler span { position: absolute; }
 .block-axis span { transform: translateY(-50%); right: 9px; }
 .block-ruler span { padding: 4px; }
@@ -128,6 +128,22 @@
 .block-keys button:hover:enabled { box-shadow: inset 0 -4px 0 var(--accent); }
 .block-flag {
   position: absolute;
+  bottom: 0;
+  margin-left: -8px;
+  width: 18px;
+  height: 20px;
+  border: none;
+  padding: 0;
+  background: none;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.block-flag:hover, .block-flag:focus-visible { background: var(--raised); z-index: 1; }
+.block-flag:focus-visible { outline-offset: -2px; }
+.block-flag::before {
+  content: "";
+  position: absolute;
+  left: 8px;
   bottom: 1px;
   height: 15px;
   width: 10px;
@@ -183,7 +199,8 @@
   .block-ruler span { padding: 0 2px; }
   .slice-hit b, .slice-hit span { font-size: 11px; margin: 0 4px; }
   .block-keys button { padding-bottom: 2px; }
-  .block-flag { height: 12px; }
+  .block-flag { height: 16px; }
+  .block-flag::before { height: 12px; }
   .block-axis span { line-height: 11px; right: 6px; }
 }
 @container (max-width: 536px) {

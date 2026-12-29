@@ -39,6 +39,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
     if (!edit || edit.stamp !== stamp) return;
     const change = edit.change;
     if (change.type === "recut") void submit({ kind: "recut", starts: change.starts });
+    if (change.type === "triggers") void submit({ kind: "triggers", frames: change.frames });
   }
 
   function question() {
