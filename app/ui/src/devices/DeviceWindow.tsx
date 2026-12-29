@@ -16,6 +16,8 @@ interface Props {
   z: number;
   /** Controls in the title bar, after the title. */
   toolbar?: ReactNode;
+  /** Editors with a narrow layout take the available pixels at normal text size. */
+  reflow?: boolean;
   /** Where focus goes back to on close. */
   opener: HTMLElement | null;
   onClose: () => void;
@@ -26,7 +28,7 @@ interface Props {
 /** An in-app floating window for a device: laid out at the design size and scaled down to fit,
  * dragged by its title bar, closed with × or Escape. Focus moves in when it opens, Tab stays
  * inside it, and focus goes back to the opener when it closes. */
-export function DeviceWindow({ title, device, color, channelId, z, toolbar, opener, onClose, onRaise, children }: Props) {
+export function DeviceWindow({ title, device, color, channelId, z, toolbar, reflow, opener, onClose, onRaise, children }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const location = useDeviceLocation(channelId);
   const drag = useRef<{ x: number; y: number; start: Placement; view: DeviceViewport } | null>(null);
@@ -98,7 +100,8 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
         role="dialog"
         aria-label={label}
         data-device-window=""
-        style={{ width: DESIGN_W, height: frameHeight, transform: scale === 1 ? undefined : `scale(${scale})` }}
+        style={reflow ? { width: "100%", height: "100%", containerType: "inline-size" }
+          : { width: DESIGN_W, height: frameHeight, transform: scale === 1 ? undefined : `scale(${scale})` }}
         onKeyDown={onKeyDown}
       >
         <div
@@ -120,7 +123,7 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
             </svg>
           </button>
         </div>
-        <DeviceScale.Provider value={scale}>{children}</DeviceScale.Provider>
+        <DeviceScale.Provider value={reflow ? 1 : scale}>{children}</DeviceScale.Provider>
       </div>
     </div>
   );

@@ -61,7 +61,7 @@ export function DeviceWindows({ generation, channels, onError, onRelink }: Props
           {channel.kind === "synth" ? (
             <SynthEditor {...common} active={selected === channel.id} generation={generation} />
           ) : (
-            <SamplerEditor {...common} onRelink={onRelink} />
+            <SamplerEditor {...common} generation={generation} onRelink={onRelink} />
           )}
         </ErrorArea>;
       })}

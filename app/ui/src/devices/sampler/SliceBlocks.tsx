@@ -1,0 +1,183 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { requestSampler } from "../../api/sampler";
+import { subscribeThemeChange } from "../../theme/changes";
+import { useBoxSize } from "../controls/gesture";
+import { useDeviceScale } from "../deviceScale";
+import { loadDetail } from "./blockPeaks";
+import { paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
+import { moveView, peakRange, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
+import { noteName } from "./samplerLayout";
+import "./blocks.css";
+
+interface Props {
+  channel: number;
+  name: string;
+  sound: BlockSound;
+  beats: number;
+  unit: number;
+  peaks: Float32Array;
+}
+
+const seconds = (frames: number, rate: number) => (frames / rate).toFixed(3) + " s";
+const pitch = (cents: number) => (cents > 0 ? "+" : "") + cents / 100 + " st";
+function describe(slice: SliceBlock) {
+  return ["Slice " + sliceNumber(slice), noteName(slice.key), slice.cents / 100 + " semitones",
+    slice.reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].join(", ");
+}
+
+function useDetail(channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
+  const { stamp, frames } = sound;
+  const { start, end, bins } = peakRange(sound, view, width) ?? { start: 0, end: frames, bins: 0 };
+  const [detail, setDetail] = useState<(Peaks & { stamp: string; bins: number }) | null>(null);
+  useEffect(() => {
+    if (!bins) return;
+    return loadDetail(async () => {
+      const { result } = await requestSampler({ kind: "peaks", target: { channel, stamp }, start, end, bins });
+      if (result.kind !== "peaks") throw Error("No detail");
+      return new Float32Array(result.pairs.flat());
+    }, data => setDetail(data && { start, end, bins, stamp, data }));
+  }, [channel, stamp, start, end, bins]);
+  return detail && detail.stamp === stamp && detail.start === start && detail.end === end && detail.bins === bins
+    ? detail : { start: 0, end: frames, data: overview };
+}
+
+function KeyStrip({ slices, selected, pick }: {
+  slices: readonly SliceBlock[]; selected: SliceBlock; pick: (slice: SliceBlock) => void;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const byKey = new Map(slices.map(s => [s.key, s]));
+  const last = Math.max(84, ...byKey.keys());
+  const white = (key: number) => !noteName(key).includes("#");
+  const count = Array.from({ length: last - 59 }, (_, i) => 60 + i).filter(white).length;
+  useLayoutEffect(() => {
+    const row = strip.current;
+    const key = row?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (!key || !row) return;
+    if (key.offsetLeft < row.scrollLeft) row.scrollLeft = key.offsetLeft;
+    if (key.offsetLeft + key.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = key.offsetLeft + key.offsetWidth - row.clientWidth;
+  }, [selected]);
+  let n = 0;
+  const keys = [];
+  for (let key = 60; key <= last; key++) {
+    const dark = !white(key);
+    const slice = byKey.get(key);
+    const held = selected.key === key;
+    keys.push(<button type="button" className={dark ? "black" : "white"} key={key}
+      style={{ left: (n - (dark ? 0.32 : 0)) * 100 / count + "%", width: (dark ? 64 : 100) / count + "%" }}
+      disabled={!slice} tabIndex={-1} aria-pressed={held} aria-label={slice ? describe(slice) : noteName(key)}
+      data-hint={slice ? `Select slice ${sliceNumber(slice)} on ${noteName(key)}.` : undefined}
+      onClick={() => slice && pick(slice)}>
+      {slice && <b>{sliceNumber(slice)}</b>}{key % 12 === 0 && <span>{noteName(key)}</span>}
+    </button>);
+    if (!dark) n++;
+  }
+  return <div ref={strip} className="block-keys" role="group" aria-label="Slice keys">
+    <div style={{ minWidth: count * 30 }}>{keys}</div>
+  </div>;
+}
+
+export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props) {
+  const { frames, rate, slices } = sound;
+  const surface = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { w, h } = useBoxSize(surface);
+  const scale = useDeviceScale() * (window.devicePixelRatio || 1);
+  const [view, setView] = useState({ start: 0, end: frames });
+  const [id, setId] = useState(sound.playback.mode === "one" ? sound.playback.id : slices[0].id);
+  const selected = slices.find(s => s.id === id) ?? slices[0];
+  const index = slices.indexOf(selected);
+  const span = view.end - view.start;
+  const zoom = frames / span;
+  const { size, center } = pitchLayout(h);
+  const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
+  const blocks = visibleBlocks(sound, view, w).map(b => ({ ...b, top: center(b.slice.cents) - size / 2, height: size }));
+  const detail = useDetail(channel, sound, view, w * scale, peaks);
+  const x = (frame: number) => (timeFrame(sound, frame) - view.start) / span * w;
+  const start = x(sound.trim.start), end = x(sound.trim.end);
+  useLayoutEffect(() => {
+    const draw = () => paintBlocks(canvas.current!, w, h, scale, ticks, blocks, detail, { start, end });
+    draw();
+    return subscribeThemeChange(draw);
+  }, [w, h, scale, ticks, blocks, detail, start, end]);
+
+  useEffect(() => {
+    const el = surface.current!;
+    function wheel(event: WheelEvent) {
+      event.preventDefault();
+      const bounds = el.getBoundingClientRect();
+      const factor = event.deltaMode === 1 ? 16 : 1;
+      const zoom = event.ctrlKey || event.metaKey;
+      const pan = event.shiftKey ? event.deltaY || event.deltaX : event.deltaX;
+      const anchor = (event.clientX - bounds.left) / bounds.width;
+      setView(v => moveView(v, frames, zoom ? 0 : pan * factor / bounds.width,
+        zoom ? Math.exp(-event.deltaY * factor * 0.002) : 1, anchor));
+    }
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [frames]);
+
+  const choose = (slice: SliceBlock) => {
+    setId(slice.id);
+    const end = slices[slices.indexOf(slice) + 1]?.trigger ?? frames;
+    if (slice.trigger >= view.end || end <= view.start) {
+      setView(moveView(view, frames, (slice.trigger - view.start) / span));
+    }
+  };
+  const key = (event: KeyboardEvent) => {
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: slices.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (slices[next]) choose(slices[next]);
+  };
+  return <section className="slice-blocks" aria-label="Blocks">
+    <div className="block-bar">
+      <strong title={name}>{name}</strong>
+      <span>{seconds(frames, rate)}</span>
+      <span>{slices.length === 1 ? "Uncut" : slices.length + " slices"}</span>
+      <div className="block-zoom" role="group" aria-label="Waveform zoom">
+        <button type="button" aria-label="Zoom out" disabled={zoom === 1}
+          onClick={() => setView(moveView(view, frames, 0, 0.5))}>−</button>
+        <button type="button" aria-label="Fit whole sample" data-hint="Show the whole sample."
+          onClick={() => setView({ start: 0, end: frames })}>{Number(zoom.toFixed(1))}×</button>
+        <button type="button" aria-label="Zoom in" disabled={span <= 16}
+          onClick={() => setView(moveView(view, frames, 0, 2))}>+</button>
+      </div>
+    </div>
+    <div className="block-chart">
+      <div className="block-ruler" aria-hidden="true">
+        {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} style={{ left: t.x }}>{t.label}</span>)}
+        {blocks.map(b => b.slice.trigger > 0 && b.slice.trigger >= view.start &&
+          <i className="block-flag" key={b.slice.id} style={{ left: b.left }} />)}
+      </div>
+      <div className="block-axis" aria-hidden="true">
+        {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
+      </div>
+      <div className="block-surface" ref={surface} tabIndex={0} role="group"
+        style={{ "--trim-height": Math.max(0, h - 15) + "px" } as React.CSSProperties}
+        aria-label={name + " slices"} data-hint="Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."
+        onKeyDown={key}>
+        <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
+        {start >= 0 && <span className="block-trim" style={{ left: start }}>S</span>}
+        {end <= w && <span className="block-trim end" style={{ left: end }}>E</span>}
+        {blocks.map(({ slice, left, right, top, height }) =>
+          <button type="button" key={slice.id} tabIndex={-1} aria-pressed={selected.id === slice.id}
+            aria-label={describe(slice)} className="slice-hit" onClick={() => choose(slice)}
+            style={{ left, top, width: right - left, height }}>
+            {right - left >= 20 && size > 28 && <b>{sliceNumber(slice)}</b>}
+            {right - left >= 70 && slice.cents !== 0 && size > 36 && <span>{pitch(slice.cents)}</span>}
+          </button>)}
+      </div>
+      <input type="range" className="block-scroll" min={0} max={frames - span} value={view.start}
+        aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
+        onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
+    </div>
+    <div className="block-detail" role="status" aria-label={describe(selected)}>
+      <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
+      <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
+      <span>{pitch(selected.cents)}</span>{selected.reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
+    </div>
+    <KeyStrip slices={slices} selected={selected} pick={choose} />
+  </section>;
+}
