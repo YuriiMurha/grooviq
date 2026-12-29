@@ -751,6 +751,22 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_the_same_bank_does_not_validate_a_different_revision() {
+        let running = bank(1);
+        let mut revisited = running.clone();
+        revisited.prepare_exchange(&bank(1));
+        let mut next = bank(1);
+        next.prepare_exchange(&revisited);
+        let mut runtime = AudioRuntime {
+            seek: false,
+            ..Default::default()
+        };
+        runtime.start(0, 0.1);
+        runtime.exchange(&running, &next, &mut RemapBudget::default());
+        assert!(runtime.seek && !runtime.active());
+    }
+
+    #[test]
     fn notes_and_audio_share_one_drain_budget() {
         let mut previous = bank(1);
         let mut budget = RemapBudget::default();

@@ -168,7 +168,29 @@ fn replace(c: &mut Controller, audio: AudioSchedule) {
     c.set_song(song).unwrap();
 }
 
-fn unchanged_after_edit(region: Option<SongLoop>) {
+fn compare_blocks(p: &mut AudioProcessor, reference: &mut AudioProcessor, blocks: usize) -> f32 {
+    let mut actual = [0.; 2 * BLOCK];
+    let mut expected = [0.; 2 * BLOCK];
+    let mut first = 0.;
+    for block in 0..blocks {
+        p.process(&mut actual, 2);
+        reference.process(&mut expected, 2);
+        if block == 0 {
+            first = expected[0];
+        }
+        for (i, (&a, b)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "block {block}, sample {i}: {a} vs {b}"
+            );
+        }
+    }
+    assert!(first > 0.);
+    first
+}
+
+fn unchanged_after_edit(region: Option<SongLoop>, insert: bool) {
     let asset = ramp();
     let clip = main_clip();
     let early = AudioClip {
@@ -177,40 +199,132 @@ fn unchanged_after_edit(region: Option<SongLoop>) {
         source_end: 8,
         ..clip
     };
-    let original = bank(&asset, &[early, clip]);
-    let (mut c, mut p) = playing(original, region);
-    let (_rc, mut reference) = playing(bank(&asset, &[clip]), region);
-    replace(&mut c, bank(&asset, &[clip]));
-    let mut actual = [0.; 128];
-    let mut expected = [0.; 128];
-    for block in 0..300 {
-        p.process(&mut actual, 2);
-        reference.process(&mut expected, 2);
-        if block == 0 {
-            assert!(expected[0] > 0.008);
-        }
-        assert_eq!(
-            actual
-                .iter()
-                .zip(expected)
-                .position(|(a, b)| a.to_bits() != b.to_bits()),
-            None,
-            "block {block}"
-        );
-    }
+    let single = bank(&asset, &[clip]);
+    let pair = bank(&asset, &[early, clip]);
+    let (before, after) = if insert {
+        (single, pair)
+    } else {
+        (pair, single)
+    };
+    let (mut c, mut p) = playing(before, region);
+    let (_rc, mut reference) = playing(after.clone(), region);
+    replace(&mut c, after);
+    // Without a loop this covers the rest of the 48,000-frame clip and its end.
+    let first = compare_blocks(
+        &mut p,
+        &mut reference,
+        if region.is_some() { 300 } else { 640 },
+    );
+    assert!(first > 0.008);
 }
 
 #[test]
 fn removing_an_earlier_entry_preserves_the_shifted_voice() {
-    unchanged_after_edit(None);
+    unchanged_after_edit(None, false);
+}
+
+#[test]
+fn inserting_an_earlier_entry_preserves_the_shifted_voice() {
+    unchanged_after_edit(None, true);
 }
 
 #[test]
 fn overlapping_loop_instances_keep_their_individual_progress() {
-    unchanged_after_edit(Some(SongLoop {
+    unchanged_after_edit(
+        Some(SongLoop {
+            start_tick: 0,
+            end_tick: 160,
+        }),
+        false,
+    );
+}
+
+#[test]
+fn an_edit_starts_each_onset_once_at_the_block_edge_and_inside_it() {
+    let asset = ramp();
+    let original = AudioClip {
+        start_tick: 409,
+        ..main_clip()
+    };
+    let kept = AudioClip {
+        gain: 0.5,
+        ..original
+    };
+    let edge = AudioClip {
+        id: 3,
+        start_tick: 471,
+        ..main_clip()
+    };
+    let inside = AudioClip {
+        id: 4,
+        start_tick: 472,
+        ..main_clip()
+    };
+    let after = bank(&asset, &[kept, edge, inside]);
+    let (mut c, mut p) = playing(bank(&asset, &[original]), None);
+    let (_rc, mut reference) = playing(after.clone(), None);
+
+    // At frame 8192 (tick 409.6) tick 409 has already sounded.
+    replace(&mut c, bank(&asset, &[kept]));
+    compare_blocks(&mut p, &mut reference, 16);
+    // At frame 9216 (tick 471.04) tick 471 rounds up to the first frame.
+    replace(&mut c, after);
+    compare_blocks(&mut p, &mut reference, 3);
+}
+
+#[test]
+fn an_edit_at_the_loop_end_does_not_resume_a_new_clip_from_the_previous_pass() {
+    let asset = ramp();
+    let clip = main_clip();
+    let region = Some(SongLoop {
         start_tick: 0,
-        end_tick: 160,
-    }));
+        end_tick: 471,
+    });
+    let original = bank(&asset, &[clip]);
+    let (mut c, mut p) = playing(original.clone(), region);
+    let (_rc, mut reference) = playing(original, region);
+    // The loop wraps on frame 9216. The new clip belongs near the end of the next pass.
+    p.process(&mut [0.; 2048], 2);
+    reference.process(&mut [0.; 2048], 2);
+    let late = AudioClip {
+        id: 3,
+        start_tick: 470,
+        ..clip
+    };
+    replace(&mut c, bank(&asset, &[clip, late]));
+    compare_blocks(&mut p, &mut reference, 3);
+}
+
+#[test]
+fn moving_tracks_after_an_edit_in_one_drain_does_not_double_the_kept_voice() {
+    let asset = ramp();
+    let clip = main_clip();
+    let (mut c, mut p) = playing(bank(&asset, &[clip]), None);
+    let edited = bank(&asset, &[AudioClip { gain: 0.5, ..clip }]);
+    let (_rc, mut reference) = playing(edited.clone(), None);
+    replace(&mut c, edited.with_tracks(&[(clip.id, 1)]).unwrap());
+    replace(&mut c, edited.with_tracks(&[(clip.id, 2)]).unwrap());
+    compare_blocks(&mut p, &mut reference, 3);
+}
+
+#[test]
+fn reversing_at_the_same_source_boundary_restarts_from_transport() {
+    let asset = ramp();
+    let forward = AudioClip {
+        source_start: 24000,
+        ..main_clip()
+    };
+    let reverse = AudioClip {
+        reverse: true,
+        source_end: 24000,
+        ..main_clip()
+    };
+    let (mut c, mut p) = playing(bank(&asset, &[forward]), None);
+    replace(&mut c, bank(&asset, &[reverse]));
+    let mut out = [0.; 2 * BLOCK];
+    p.process(&mut out, 2);
+    // At tick 409.6 and 180 BPM the reversed clip is 6,810 frames in.
+    assert!((out[0] - (24000. - 6810.) / 1_000_000.).abs() < 1e-8);
 }
 
 #[test]
@@ -252,11 +366,23 @@ fn queued_edits_resume_a_new_clip_once_and_never_restart_a_finished_one() {
         remove_channel: None,
     })
     .unwrap();
-    let mut out = [0.; 128];
-    p.process(&mut out, 2);
     // 4,096 frames at 120 BPM then 4,096 at 180. The new clip resumes
     // 4,096 * 2/3 + 4,096 - 10 * 50/3 = 6,660 frames into its source.
-    assert!((out[0] - (8168. + 6661. * 0.5) / 1_000_000.).abs() < 1e-8);
+    let mut out = [0.; 2 * BLOCK];
+    for block in 0..3 {
+        p.process(&mut out, 2);
+        for (i, [left, right]) in out.as_chunks::<2>().0.iter().enumerate() {
+            let frame = (block * BLOCK + i) as f32;
+            let kept = (8168. + frame) / 1_000_000.;
+            let added = (6661. + frame) / 1_000_000.;
+            assert_eq!(
+                left.to_bits(),
+                (kept + added * 0.5).to_bits(),
+                "frame {frame}"
+            );
+            assert_eq!(right.to_bits(), 0);
+        }
+    }
 }
 
 #[test]
