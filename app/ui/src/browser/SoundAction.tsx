@@ -21,13 +21,14 @@ export function SoundAction({ model, notices, preview: drag, history, question }
   const native = useSyncExternalStore(history.line.subscribe, history.line.snapshot);
   const pendingSound = soundForUndo(pending, native);
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&
-    !modalIsOpen() && !isProjectReplacing() && !line.current?.matches(":hover, :focus-within"));
+    !modalIsOpen() && !isProjectReplacing() && !!line.current?.getClientRects().length &&
+    !line.current.matches(":hover, :focus-within"));
   useEffect(() => {
     if (!notice || notice.kind === "hint") return;
     return noticeLifetime(() => visible(), () => notices.hide(notice));
   }, [notice, notices]);
   const message = preview ?? notice?.text;
-  return <div className={message ? "hintbar sound-action" : "sound-idle"}>
+  return <div className={message ? "hintbar sound-action" : "sound-idle"} data-kind={notice?.kind}>
     <span role="status" aria-atomic="true" className="visually-hidden">{notice?.text}</span>
     {message && <span ref={line} className="sound-message">{message}</span>}
     {swap && <ConfirmDialog title={"Swap the sound of " + swap.name + "?"}

@@ -1000,3 +1000,76 @@ test("the first outside click plays a waiting step or a freshly added row only",
   expect(await mock.calls("arrangement_edit")).toHaveLength(0);
   expect(await mock.calls("project_edit")).toHaveLength(edits);
 });
+
+test("the panel dismisses a filled step and a double click on a fresh step adds only one hit", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 900, height: 620 });
+  const sounds = app.getByRole("button", { name: "Sounds", exact: true });
+  const panel = app.getByRole("complementary", { name: "Sound browser" });
+  const add = async (name: string) => {
+    await app.getByRole("option", { name }).click();
+    await app.getByRole("button", { name: "Add to rack" }).click();
+    await expect.poll(async () => (await mock.view()).channels.at(-1)?.name).toBe(name);
+    return (await mock.view()).channels.at(-1)!.id;
+  };
+  await sounds.click();
+  await openLibrary(app);
+  const bell = await add("Bell");
+  // A step can arrive while the panel stays open, for example from recording.
+  await mock.eval("m => m.addNote({ channel:" + bell + ", tick:960, key:60, length:240, velocity:0.8 })");
+  await expect.poll(async () => (await mock.view()).pattern.cells[bell][4]).not.toBeNull();
+  const point = async (row: number, step: number) => {
+    const box = (await grid(app).boundingBox())!;
+    const p = (await gridCells(app))(row, step);
+    return { x: box.x + p.x, y: box.y + p.y };
+  };
+  const full = await point(1, 4);
+  await app.mouse.click(full.x, full.y);
+  await expect(panel).toBeHidden();
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  expect((await mock.view()).pattern.cells[bell][4]).not.toBeNull();
+
+  await sounds.click();
+  const rim = await add("Rim");
+  const empty = await point(2, 8);
+  await app.mouse.dblclick(empty.x, empty.y);
+  await expect(panel).toBeHidden();
+  await expect(app.getByRole("button", { name: /^Undo:.*Rim.*step 9/ })).toBeEnabled();
+  expect(await mock.calls("project_edit")).toHaveLength(1);
+  expect((await mock.view()).pattern.cells[rim][8]).not.toBeNull();
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim][8]).toBeNull();
+  expect((await mock.view()).channels.at(-1)?.id).toBe(rim);
+});
+
+test("a placement refusal is visible while the waiting step keeps keyboard focus", async ({ app }) => {
+  await openLibrary(app);
+  await app.evaluate(() => {
+    const shell = (window as unknown as Host).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    shell.invoke = async (cmd, args) => {
+      if (cmd === "library_prepare_placement") throw { kind: "refused", message: "Couldn’t add Bell. Try again." };
+      return invoke(cmd, args);
+    };
+  });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const step = app.getByRole("button", { name: "Add Bell at step 5", exact: true });
+  await step.press("Enter");
+  await expect(step).toBeFocused();
+  await expect(app.locator(".sound-message")).toBeVisible();
+});
+
+test("time behind a focused waiting step does not expire a placement notice", async ({ app }) => {
+  await app.clock.install();
+  await openLibrary(app);
+  await startBell(app);
+  const notice = app.locator(".sound-message");
+  await expect(notice).toBeVisible();
+  await app.getByRole("option", { name: /Rim/ }).click();
+  await app.getByRole("button", { name: "Add Rim at step 5", exact: true }).focus();
+  await expect(notice).toBeHidden();
+  await app.clock.runFor(5500);
+  await app.getByRole("textbox", { name: "Search sounds" }).focus();
+  await expect(notice).toBeVisible();
+  await app.clock.runFor(5500);
+  await expect(notice).toHaveCount(0);
+});
