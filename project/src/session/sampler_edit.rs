@@ -90,23 +90,36 @@ impl SamplerPlan {
     }
 }
 
-fn channel_notes(project: &Project, channel: u32) -> impl Iterator<Item = &Note> {
-    project
+fn key_counts(project: &Project, channel: u32) -> [usize; 128] {
+    let mut keys = [0; 128];
+    for note in project
         .patterns
         .iter()
         .flat_map(|p| &p.notes)
-        .filter(move |n| n.channel == channel)
+        .filter(|n| n.channel == channel)
+    {
+        keys[note.key as usize] += 1;
+    }
+    keys
+}
+
+/// Owned input for a background plan. Only the original bytes are shared.
+/// Apply still rechecks the stamp and affected notes against the live session.
+pub struct SamplerPlanSnapshot {
+    stamp: SamplerStamp,
+    row: Channel,
+    source: Option<(crate::SampleFile, u32, u64)>,
+    keys: [usize; 128],
 }
 
 /// Count this channel's notes across all patterns when the key assignment
 /// changes or a trim cuts off or restores a hit. Direct mute and level edits
 /// leave the assignment intact and take effect without confirmation.
-fn affected(project: &Project, row: &Channel, next: Option<&SamplerEdit>) -> usize {
+fn affected(keys: &[usize; 128], row: &Channel, next: Option<&SamplerEdit>) -> usize {
     let old = row.recipe();
     let mode = old.map_or(Playback::Whole, |e| e.mode);
-    let notes = channel_notes(project, row.id);
     if row.sampler_quarantined() || mode != next.map_or(Playback::Whole, |e| e.mode) {
-        return notes.count();
+        return keys.iter().sum();
     }
     let (Some(old), Some(new)) = (old, next) else {
         return 0;
@@ -124,7 +137,7 @@ fn affected(project: &Project, row: &Channel, next: Option<&SamplerEdit>) -> usi
             if playable(old) == playable(new) {
                 0
             } else {
-                notes.count()
+                keys.iter().sum()
             }
         }
         Playback::Slices => {
@@ -140,9 +153,10 @@ fn affected(project: &Project, row: &Channel, next: Option<&SamplerEdit>) -> usi
             if before == after {
                 return 0;
             }
-            notes
-                .filter(|n| before[n.key as usize] != after[n.key as usize])
-                .count()
+            (0..128)
+                .filter(|&i| before[i] != after[i])
+                .map(|i| keys[i])
+                .sum()
         }
     }
 }
@@ -178,7 +192,7 @@ impl Session {
             return Ok(None);
         }
         let row = self.check_sampler(stamp)?;
-        if affected(&self.project, row, recipe) != previewed {
+        if affected(&key_counts(&self.project, row.id), row, recipe) != previewed {
             return Err(invalid("The notes changed. Check the sound again."));
         }
         if previewed != 0 && decision != SamplerDecision::Confirm {
@@ -192,7 +206,31 @@ impl Session {
         stamp: &SamplerStamp,
         change: SamplerChange,
     ) -> Result<SamplerPlan, SessionError> {
+        self.sampler_plan_snapshot(stamp)?.plan(change)
+    }
+
+    pub fn sampler_plan_snapshot(
+        &self,
+        stamp: &SamplerStamp,
+    ) -> Result<SamplerPlanSnapshot, SessionError> {
         let row = self.check_sampler(stamp)?;
+        let source = self
+            .files
+            .get(&row.id)
+            .zip(self.decoded.get(&row.id))
+            .map(|(file, pcm)| (file.clone(), pcm.rate as u32, pcm.len() as u64));
+        Ok(SamplerPlanSnapshot {
+            stamp: stamp.clone(),
+            row: row.clone(),
+            source,
+            keys: key_counts(&self.project, row.id),
+        })
+    }
+}
+
+impl SamplerPlanSnapshot {
+    pub fn plan(self, change: SamplerChange) -> Result<SamplerPlan, SessionError> {
+        let row = &self.row;
         let mut mono = false;
         let (recipe, label) = if matches!(change, SamplerChange::Original) {
             (None, "Original")
@@ -203,16 +241,10 @@ impl Session {
             let mut edit = match row.recipe() {
                 Some(edit) => edit.clone(),
                 None => {
-                    let file = self
-                        .files
-                        .get(&row.id)
+                    let (file, rate, frames) = self
+                        .source
                         .ok_or_else(|| invalid("Relink this sample first."))?;
-                    let pcm = self
-                        .decoded
-                        .get(&row.id)
-                        .ok_or_else(|| invalid("Relink this sample first."))?;
-                    let frames = pcm.len() as u64;
-                    let mut edit = SamplerEdit::new(file, pcm.rate as u32, frames)
+                    let mut edit = SamplerEdit::new(&file, rate, frames)
                         .map_err(|_| invalid("Cannot edit this sample."))?;
                     // Legacy markers can cross or coincide. Preserve the region
                     // in whole frames, leaving the exact stored values for Original.
@@ -231,9 +263,10 @@ impl Session {
             let label = match change {
                 SamplerChange::Recut { starts, mode } => {
                     let first = edit.map.slices().len() == 1 && starts.len() > 1;
-                    let used = channel_notes(&self.project, row.id)
-                        .filter(|n| (60..=123).contains(&n.key))
-                        .fold(0u64, |mask, n| mask | (1 << (n.key - 60)));
+                    let used = self.keys[60..124]
+                        .iter()
+                        .enumerate()
+                        .fold(0u64, |mask, (i, &count)| mask | (u64::from(count > 0) << i));
                     edit.map = edit.map.recut(&starts, used).map_err(bounds)?;
                     if starts.len() == 1 {
                         edit.mode = Playback::Whole;
@@ -300,16 +333,18 @@ impl Session {
                 .map_err(|_| invalid("Check the sampler settings and One assignment."))?;
             (Some(edit), label)
         };
-        let affected = affected(&self.project, row, recipe.as_ref());
+        let affected = affected(&self.keys, row, recipe.as_ref());
         Ok(SamplerPlan {
-            stamp: stamp.clone(),
+            stamp: self.stamp,
             recipe,
             mono,
             label,
             affected,
         })
     }
+}
 
+impl Session {
     pub fn apply_sampler_edit(
         &mut self,
         plan: SamplerPlan,
@@ -409,7 +444,7 @@ impl Session {
         let row = self.check_sampler(stamp)?;
         Ok(SamplerReplacement {
             stamp: stamp.clone(),
-            affected: affected(&self.project, row, None),
+            affected: affected(&key_counts(&self.project, row.id), row, None),
         })
     }
 

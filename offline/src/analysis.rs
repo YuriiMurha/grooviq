@@ -11,14 +11,26 @@ pub struct Analysis {
 }
 
 pub fn analyse(left: &[f32], right: &[f32], rate: u32) -> Result<Analysis, AnalysisError> {
+    analyse_cancellable(left, right, rate, || false)
+}
+
+pub fn analyse_cancellable(
+    left: &[f32],
+    right: &[f32],
+    rate: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<Analysis, AnalysisError> {
     // Rank only after estimating the pulse. Dropping quiet beats changes the rhythm.
-    let attacks = hits::onsets(left, right, rate, 50)?;
+    let attacks = hits::onsets(left, right, rate, 50, &cancelled)?;
     let pulse_bpm = pulse(&attacks, rate);
     let accented_threes = pulse_bpm.is_some() && accented_threes(&attacks);
     let mut pitches = [0; 12];
     let mut audible = false;
     let size = (rate as usize).div_ceil(10);
     for (l, r) in left.chunks(size).zip(right.chunks(size)) {
+        if cancelled() {
+            return Err(AnalysisError::Cancelled);
+        }
         let peak = |x: &[f32]| x.iter().fold(0f32, |a, b| a.max(b.abs()));
         let (lp, rp) = (peak(l), peak(r));
         if lp.max(rp) < 1e-5 {

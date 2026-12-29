@@ -1354,3 +1354,23 @@ fn identical_keys_on_another_sampler_do_not_count_toward_the_edit() {
         2
     );
 }
+
+#[test]
+fn a_background_first_cut_cannot_land_after_the_sound_changes() {
+    let mut r = Rig::new(false);
+    let input = r.s.sampler_plan_snapshot(&r.stamp()).unwrap();
+    r.replace(3456).unwrap();
+    let before = r.stamp();
+    let plan = input
+        .plan(Change::Recut {
+            starts: vec![0, 1024],
+            mode: None,
+        })
+        .unwrap();
+    assert!(
+        r.s.apply_sampler_edit(plan, SamplerDecision::Confirm, Instant::now())
+            .is_err()
+    );
+    assert_eq!(r.stamp(), before);
+    assert!(r.s.project().channels[0].recipe().is_none());
+}

@@ -4588,7 +4588,8 @@ pub use media::{MediaIntent, MediaTarget};
 
 mod sampler_edit;
 pub use sampler_edit::{
-    SamplerChange, SamplerDecision, SamplerPlan, SamplerReplacement, SamplerStamp,
+    SamplerChange, SamplerDecision, SamplerPlan, SamplerPlanSnapshot, SamplerReplacement,
+    SamplerStamp,
 };
 pub mod sampler_trim;
 mod sampler_write;
