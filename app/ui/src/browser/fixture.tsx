@@ -25,7 +25,7 @@ const groups: [Category, string, string][] = [
   ["Effects", "Sweep", "Effects"], ["Drums", "Clap", "Claps"],
 ];
 
-function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Promise<void>): BrowserHost {
+function silentHost(waiting: BrowserHost["waiting"], report: BrowserHost["report"], place: (sound: Sound) => Promise<void>): BrowserHost {
   let folders: Folder[] = state === "empty" ? [] : [
     { id: 1, revision: 1, name: "Studio pack", sounds: 40000, status: state === "scanning" ? "scanning" : "ready", scanned: 1824 },
     { id: 2, revision: 1, name: "Field recordings", sounds: 358, status: "ready" },
@@ -45,7 +45,6 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
   }
 
   let sequence = 4;
-  let picked: Sound | null = null;
   let playing: { ticket: number; end: () => void } | undefined;
 
   function change(id: number, patch: Partial<Folder>) {
@@ -53,7 +52,18 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
     update(folders);
   }
 
+  function item(root: number, n: number, count: number): readonly [Category, string, string] {
+    const [group, stem, dir] = groups[Math.floor(n * groups.length / count)];
+    return root === 4 ? pack[n] : [
+      group,
+      (n === 14 ? "Tape" : n % 3 ? "Studio" : "Live room") + " / " + dir,
+      n < names.length && group === "Drums" ? names[n] : stem + " " + String(n + 1).padStart(5, "0"),
+    ];
+  }
+
   return {
+    current: () => ({ generation: 1, replacements: 0 }),
+    report,
     watch(next) {
       update = next;
       next(folders);
@@ -93,12 +103,7 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
       let i = start;
       while (i < count && hits.length < pageSize) {
         const n = i++;
-        const [group, stem, dir] = groups[Math.floor(n * groups.length / count)];
-        const [kind, folder, name] = root === 4 ? pack[n] : [
-          group,
-          (n === 14 ? "Tape" : n % 3 ? "Studio" : "Live room") + " / " + dir,
-          n < names.length && group === "Drums" ? names[n] : stem + " " + String(n + 1).padStart(5, "0"),
-        ];
+        const [kind, folder, name] = item(root, n, count);
         if (category !== "All" && kind !== category) continue;
         const key = (name + " " + folder).toLowerCase();
         if (words.every(word => key.includes(word))) hits.push({ root, revision, id: root + "-" + n, name, folder });
@@ -138,12 +143,16 @@ function silentHost(waiting: BrowserHost["waiting"], place: (sound: Sound) => Pr
       });
     },
     stop(ticket) { if (playing?.ticket === ticket) playing.end(); },
-    waiting(sound) { picked = sound; waiting(sound); },
+    waiting,
     async place(sound) {
       if (sound.id.endsWith("-9")) throw "online";
-      if (sound.id === "4-11") throw "missing";
-      if (!picked || picked.id !== sound.id) throw "gone";
-      await place(picked);
+      if (sound.id === "4-11") throw "unreadable";
+      const root = folders.find(f => f.id === sound.root);
+      if (!root || root.revision !== sound.revision) throw "stale";
+      const n = Number(sound.id.split("-")[1]);
+      if (!Number.isInteger(n) || n < 0 || n >= root.sounds) throw "gone";
+      const [, folder, name] = item(root.id, n, root.sounds);
+      await place({ ...sound, folder, name });
     },
   };
 }
@@ -155,7 +164,7 @@ export function Fixture() {
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [rows, setRows] = useState(["Kick", "Snare", "Closed hat", "Open hat", "Rim", "Sub bass"]);
   const [action, setAction] = useState("Pick a sound");
-  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, async sound => {
+  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, setAction, async sound => {
     setRows(old => [...old, soundName(sound.name)]);
     setAction("Added " + soundName(sound.name));
   })), []);

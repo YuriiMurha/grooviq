@@ -36,6 +36,15 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await page.getByRole("listbox").press("Enter");
     await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Analog_Kick_Tuned_Punch_03_A");
 
+    const last = page.getByRole("status", { name: "Last action" });
+    const previous = await last.innerText();
+    await page.getByRole("textbox").fill("velvet brush 016");
+    await page.getByRole("listbox").getByRole("option").first().click();
+    await expect(page.getByRole("button", { name: "Add to rack" })).toBeDisabled();
+    await page.getByRole("listbox").press("Enter");
+    await expect(last).not.toHaveText(previous);
+    await expect(last).toBeInViewport();
+
     await page.goto("/src/browser/fixture.html?state=empty");
     if (width === 900) await rail.press("Enter");
     await page.getByRole("button", { name: "Add folder" }).press("Enter");

@@ -12,10 +12,10 @@ async function fixture() {
   vi.useFakeTimers();
   const project = { generation: 9, replacements: 2 };
   const folder: LibrarySnapshot["folders"][number] = {
-    id: 8, revision: "9007199254740993", status: "ready", sounds: 2, name: "Pack", limits: [], unreadable: 0, scanned: null,
+    id: 8, revision: "9007199254740993", status: "ready", sounds: 3, name: "Pack", limits: [], unreadable: 0, scanned: null,
   };
-  const hits = ["Kick", "Hat"].map((name, i) => ({ id: String(i).padStart(32, "0"), name, folder: "Kit" }));
-  const invoke = vi.fn(async (cmd: string) => {
+  const hits = ["Kick", "Snare", "Hat"].map((name, i) => ({ id: String(i).padStart(32, "0"), name, folder: "Kit" }));
+  const invoke = vi.fn(async (cmd: string): Promise<unknown> => {
     switch (cmd) {
       case "library_folders": return { folders: [{ ...folder }], ticket: "0", notice: null, restoring: false };
       case "library_search": return { revision: folder.revision, hits, next: null };
@@ -30,11 +30,12 @@ async function fixture() {
   const submit = vi.fn<PlacementPort["submit"]>().mockResolvedValue(undefined);
   const current = vi.fn<PlacementPort["current"]>(() => project);
   const library = nativeLibrary(invoke as typeof invokeCommand);
-  const host = placementHost({ waiting, submit, current }, library);
+  const report = vi.fn();
+  const host = placementHost({ waiting, submit, current, report }, library);
   const model = new BrowserModel(host);
   const close = model.connect();
   await vi.advanceTimersByTimeAsync(0);
-  return { model, host, project, folder, waiting, submit, current, close, invoke };
+  return { model, host, project, folder, waiting, submit, current, close, invoke, report };
 }
 
 test("keyboard placement flushes the latest choice and submits only the original IDs and exact revision", async () => {
@@ -122,7 +123,6 @@ test("a delayed drop never clears a newer pick, and a release after teardown can
   model.move(0);
   const request = { project, sound: model.selected!, destination: { kind: "append" as const } };
   const placing = model.place(request);
-  await model.place(request);
   model.move(1);
   const newer = model.selected!;
   resolve();
@@ -142,4 +142,110 @@ test("a disconnected folder refuses placement while retaining the waiting sound"
   await model.place();
   expect(submit).not.toHaveBeenCalled();
   expect(model.selected).toEqual(sound);
+});
+
+test("rapid drops and a real Enter wait in order and preserve the original target", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const kick = model.row(0)!;
+  const snare = model.row(1)!;
+  const hat = model.row(2)!;
+  const step = { kind: "hit" as const, pattern: { generation: 9, patternId: 7, revision: 3 }, step: 3 };
+  const first = model.place({ project, sound: kick, destination: { kind: "append" } });
+  model.move(1);
+  model.enter();
+  for (let i = 0; i < 20; i++) model.enter(false, true);
+  const last = model.place({ project, sound: hat, destination: step });
+  step.step = 4;
+  step.pattern.revision = 5;
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(model.canPlace).toBe(true);
+  release();
+  await Promise.all([first, last]);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([kick.id, snare.id, hat.id]);
+  expect(submit.mock.lastCall?.[0].destination).toEqual({ ...step, step: 3, pattern: { ...step.pattern, revision: 3 } });
+  expect(report).not.toHaveBeenCalled();
+});
+
+test("eight placements may wait and the next refusal reaches the bottom line", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = () => model.place({ sound: model.row(0)!, project, destination: { kind: "append" } });
+  const accepted = Array.from({ length: 9 }, drop);
+  expect(report).not.toHaveBeenCalled();
+  await drop();
+  expect(report).toHaveBeenCalledExactlyOnceWith(model.error);
+  expect(model.error).toBeTruthy();
+  release();
+  await Promise.all(accepted);
+  expect(submit).toHaveBeenCalledTimes(9);
+});
+
+test("an unreadable drop is reported even when another pick is waiting", async () => {
+  const { model, invoke, project, report, submit } = await fixture();
+  model.move(0);
+  const hat = model.row(2)!;
+  invoke.mockResolvedValueOnce({ kind: "unreadable" });
+  model.details.request(hat);
+  await vi.advanceTimersByTimeAsync(60);
+  await model.place({ sound: hat, project, destination: { kind: "append" } });
+  expect(submit).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith(model.error);
+  expect(model.error).toBeTruthy();
+  expect(model.selected).toEqual(model.row(0));
+});
+
+test("a failed placement reports its reason and lets the next request run", async () => {
+  const { model, project, submit, report } = await fixture();
+  submit.mockRejectedValueOnce("unreadable");
+  const place = (row: number) => model.place({ sound: model.row(row)!, project, destination: { kind: "append" } });
+  await Promise.all([place(0), place(1)]);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(report).toHaveBeenCalledTimes(1);
+});
+
+test("a queued Enter cannot move into the project opened while it waited", async () => {
+  const { model, project, submit, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  model.enter();
+  model.move(1);
+  model.enter();
+  project.replacements++;
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledTimes(1);
+});
+
+test("teardown retires queued drops without sending them into a new session", async () => {
+  const { model, project, submit, close } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = () => model.place({ sound: model.row(0)!, project, destination: { kind: "append" } });
+  const requests = [drop(), drop()];
+  close();
+  model.connect();
+  release();
+  await Promise.all(requests);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("an unreadable answer that arrives while queued prevents submission and reaches the bottom line", async () => {
+  const { model, project, submit, invoke, report } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const drop = (n: number) => model.place({ project, sound: model.row(n)!, destination: { kind: "append" } });
+  const sequence = [drop(0), drop(1), drop(2)];
+  invoke.mockResolvedValueOnce({ kind: "unreadable" });
+  model.details.request(model.row(1)!);
+  await vi.advanceTimersByTimeAsync(60);
+  release();
+  await Promise.all(sequence);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(2)!.id]);
 });

@@ -101,7 +101,7 @@ function Results({ model, list, pitch }: {
     };
     if (event.key in targets) model.move(Math.max(0, Math.min(model.count - 1, targets[event.key])), event.repeat);
     else if (event.key === "Enter") {
-      if (!event.repeat) model.enter();
+      model.enter(false, event.repeat);
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -150,6 +150,7 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
           <span dir="auto" title={sound.folder}>{sound.folder || model.folders.find(f => f.id === sound.root)?.name}</span>
         </div>
         <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
+          onKeyDown={event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
           aria-label="Add to rack" disabled={!model.canPlace} onClick={() => void model.place()}>
           <Glyph name="plus" />
         </button>

@@ -8,6 +8,7 @@ export interface PlacementPort {
   // Null while a project is being replaced or a modal blocks editing.
   current: () => ProjectStamp | null;
   waiting: (sound: Sound | null) => void;
+  report: (message: string) => void;
   // The project queue must recheck the captured stamp when the edit runs.
   submit: (request: {
     project: ProjectStamp;
@@ -21,14 +22,16 @@ export function placementHost(port: PlacementPort, library = nativeLibrary()): B
   return {
     ...library,
     waiting: waiting.waiting,
+    current: () => port.current(),
+    report: message => port.report(message),
     async place(sound, target) {
       const current = port.current();
-      const origin = target?.project ?? current;
-      if (!origin || !current || current.generation !== origin.generation || current.replacements !== origin.replacements) {
+      const origin = target.project;
+      if (!current || current.generation !== origin.generation || current.replacements !== origin.replacements) {
         throw "projectChanged";
       }
       const project = { generation: origin.generation, replacements: origin.replacements };
-      const destination = copyDestination(target?.destination ?? { kind: "append" });
+      const destination = copyDestination(target.destination);
       if (!validDestination(destination, project.generation)) throw "projectChanged";
       await library.submit(sound, source => {
         waiting.flush();
