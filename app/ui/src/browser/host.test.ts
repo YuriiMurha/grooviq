@@ -4,7 +4,7 @@ import type { LibrarySnapshot } from "../api/generated/contract";
 import { registerAdjustment } from "../project/pending";
 import { BrowserModel } from "./browser";
 import { placementHost, type PlacementPort } from "./host";
-import { isSoundUndo } from "./placementUndo";
+import { isSoundUndo, soundForUndo } from "./placementUndo";
 import type { RecoveredPlacement } from "./placementFlow";
 import { soundNotices } from "./notices";
 import { nativeLibrary } from "./native";
@@ -673,4 +673,45 @@ test("a late drop read cannot overwrite an earlier placement's receipt", async (
   await next;
   reply();
   await placed;
+});
+
+test("the middle drop's delayed head cannot replace the newest of three drops", async () => {
+  const { model, reply, placed } = await undoFixture();
+  let resolve!: (token: string) => void;
+  model.host.undoHead = () => new Promise(done => { resolve = done; });
+  model.move(1);
+  const middle = model.place();
+  model.host.undoHead = async () => "9:1:47";
+  model.move(2);
+  const last = model.place();
+  const newest = model.pendingUndo.snapshot()!.id;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(model.pendingUndo.snapshot()?.token).toBe("9:1:47");
+  resolve("9:1:46");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(model.pendingUndo.snapshot()?.id).toBe(newest);
+  reply();
+  await Promise.all([placed, middle, last]);
+});
+
+test.each(["adjusting", "reading", "recording", "unavailable"] as const)(
+  "an unsent sound does not take over a shared line that is %s", async state => {
+    const { model, reply, placed } = await undoFixture();
+    const sound = model.pendingUndo.snapshot()!;
+    expect(soundForUndo(sound, state)).toBeUndefined();
+    reply();
+    await placed;
+  },
+);
+
+test("only the sound awaiting its own receipt remains actionable while adjusting", async () => {
+  const { model, reply, placed } = await undoFixture();
+  const first = model.pendingUndo.snapshot()!.id;
+  model.sentPlacement();
+  expect(soundForUndo(model.pendingUndo.snapshot(), "adjusting")?.id).toBe(first);
+  model.move(1);
+  const next = model.place();
+  expect(soundForUndo(model.pendingUndo.snapshot(), "adjusting")).toBeUndefined();
+  reply();
+  await Promise.all([placed, next]);
 });

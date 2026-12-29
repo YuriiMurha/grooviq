@@ -306,6 +306,27 @@ test.describe("Undo during a slow sound drop", () => {
     expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
   });
 
+  test("the first edit after a drop hides the sound during a held and refused history read", async ({ app, mock }) => {
+    await startBell(app);
+    const undo = app.getByRole("button", { name: /^Undo/ });
+    await expect(undo).toHaveAccessibleName(/Bell/);
+    const reads = async () => (await mock.calls("history_head")).length;
+    const before = await reads();
+    await mock.eval("m => m.holdCommand('history_head')");
+    await clickCell(app, 0, 2);
+    await expect.poll(reads).toBeGreaterThan(before);
+    await expect(undo).not.toHaveAccessibleName(/Bell/);
+    await expect(undo).toBeDisabled();
+    await mock.eval("m => { m.refuseNext('history_head', 'offline'); m.releaseCommand('history_head'); }");
+    await app.clock.runFor(160);
+    await expect(undo).not.toHaveAccessibleName(/Bell/);
+    await expect(undo).toBeDisabled();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).toBeNull();
+    await ready(app);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+  });
+
   test("a newer native edit keeps the sound out of Undo through a slow or failed refresh", async ({ app, mock }) => {
     await startBell(app);
     await clickCell(app, 0, 2);

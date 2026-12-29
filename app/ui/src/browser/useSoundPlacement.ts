@@ -50,7 +50,10 @@ function bind(
       job.expires = performance.now() + 30_000;
       return job.ticket;
     },
-    commit: ticket => invokeCommand("library_commit_placement", { ticket }),
+    commit(ticket) {
+      model.sentPlacement();
+      return invokeCommand("library_commit_placement", { ticket });
+    },
   }, {
     // Only admission needs an open editor. Once accepted, a temporary
     // dialog does not mean the underlying project has been replaced.

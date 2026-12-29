@@ -1,9 +1,9 @@
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 import type { UndoProps } from "../hint/UndoButton";
 import { HintBar } from "../hint/HintBar";
 import { isProjectReplacing } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
-import { soundIsNext } from "./placementUndo";
+import { soundForUndo } from "./placementUndo";
 import { noticeLifetime } from "./notices";
 import type { SoundPlacement } from "./useSoundPlacement";
 
@@ -17,11 +17,7 @@ export function SoundAction({ model, notices, preview: drag, history }: Props) {
   const line = useRef<HTMLSpanElement>(null);
   const pending = useSyncExternalStore(model.pendingUndo.subscribe, model.pendingUndo.snapshot);
   const native = useSyncExternalStore(history.line.subscribe, history.line.snapshot);
-  // The shared line may be adjusting, reading or unavailable between real heads.
-  const [lastHead, setLastHead] = useState<string | null>();
-  const head = typeof native === "string" ? lastHead : native?.token ?? null;
-  if (head !== lastHead) setLastHead(head);
-  const pendingSound = pending && soundIsNext(pending, head) ? pending : undefined;
+  const pendingSound = soundForUndo(pending, native);
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&
     !modalIsOpen() && !isProjectReplacing() && !line.current?.matches(":hover, :focus-within"));
   useEffect(() => {
