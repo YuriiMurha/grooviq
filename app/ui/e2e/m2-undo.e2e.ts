@@ -24,6 +24,26 @@ test.describe("undo and redo", () => {
   // Bass (row 0) and Lead (row 1), two synth channels with no notes yet.
   test.use({ seed: { project: twoChannels([]) } });
 
+  test("opening the roll during a sent Undo removes the note from the newly opened view", async ({ app, mock }) => {
+    await clickCell(app, 0, 4);
+    await expect.poll(() => sessionNotes(mock)).toEqual([[1, 960, 240, 60]]);
+    await hold(mock, "arrangement_history");
+    try {
+      await app.keyboard.press(UNDO);
+      await expect.poll(() => historyCount(mock, true)).toBe(1);
+      await openRoll(app);
+      const drawn = await pixel(app, 1080, 60);
+      await release(mock, "arrangement_history");
+      await expect.poll(() => sessionNotes(mock)).toEqual([]);
+      await expect.poll(async () => colourDistance(await pixel(app, 1080, 60), drawn)).toBeGreaterThan(40);
+      await expect(app.locator(".undo-button")).toBeDisabled();
+      await app.keyboard.press(REDO);
+      await expect.poll(async () => colourDistance(await pixel(app, 1080, 60), drawn)).toBeLessThan(8);
+      expect(await historyCount(mock, true)).toBe(1);
+      expect(await historyCount(mock, false)).toBe(1);
+    } finally { await release(mock, "arrangement_history"); }
+  });
+
   test("undo_and_redo_in_the_roll_and_the_grid", async ({ app, mock }, info) => {
     // The step grid: two steps, each one change.
     await clickCell(app, 0, 0);

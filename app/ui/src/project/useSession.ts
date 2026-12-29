@@ -189,7 +189,8 @@ export function useSession(onError: (message: string) => void) {
     try {
       return await runHistoryLane(captured, command, {
         enqueueMutation,
-        current: () => still() && !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
+        canStart: still,
+        current: () => !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
           latest.current.view?.generation === captured.generation,
         readView: projectView, readPatterns: patternList, invalidate, publishArrangement,
         adopt: view => adopt(view),

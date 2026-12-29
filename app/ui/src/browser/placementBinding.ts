@@ -33,8 +33,7 @@ export async function publishInOrder(
     });
     return queued;
   }, valid);
-  // Detaching the roll releases its barrier immediately. A project command
-  // already sent still owns this placement until its answer arrives.
+  // Replacement can release a barrier before the project command answers.
   await queued;
   if (refusal) throw refusal.reason;
   if (delivered) return;

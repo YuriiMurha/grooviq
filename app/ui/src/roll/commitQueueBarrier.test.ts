@@ -35,7 +35,7 @@ it.each(["drag", "generation", "pattern"] as const)("refuses a queued barrier af
   if (change === "pattern") queue.setPatternId(9);
   prior.resolve(null); await turn();
   expect(await barrier).toMatchObject({ status: "cancelled" }); expect(command).not.toHaveBeenCalled();
-  await queue.idle(); expect(await queue.flush()).toBe(false);
+  await queue.idle(); expect(await queue.flush()).toBe(change === "drag");
 });
 it("rejects invocation during an active drag without calling the callback", async () => {
   const queue = setup(); const command = vi.fn(async () => 1);
@@ -68,6 +68,7 @@ it("detach cancels only barriers and retains an ordinary queued edit command", a
   const barrier = queue.barrier(async () => 1, () => false); queue.run(later);
   queue.detachBarriers(); expect(await barrier).toEqual({ status: "cancelled", reason: "detached" });
   prior.resolve(null); await queue.idle(); expect(later).toHaveBeenCalledTimes(1);
+  expect(await queue.flush()).toBe(true);
 });
 it("replacement cancels inflight promise immediately and a late answer cannot free a new epoch", async () => {
   const queue = setup(); const old = deferred<number>(); const next = deferred<NotesAck | null>();
@@ -136,4 +137,31 @@ it("later optimistic edit keeps its old stamp and is honestly refused after nati
   queue.commit({ add: [], update: [], delete: [] });
   held.resolve(); await barrier; await queue.idle();
   expect(sent).toEqual([1]); expect(await queue.flush()).toBe(false); expect(store.revision).toBe(2);
+});
+
+it.each(["refused", "failed"] as const)("detaching still counts a real %s operation once", async outcome => {
+  const queue = setup();
+  const gate = deferred<boolean>();
+  const result = queue.barrier(() => gate.promise, () => false, accepted => accepted);
+  queue.detachBarriers();
+  if (outcome === "failed") gate.reject(new Error("not saved"));
+  else gate.resolve(false);
+  await result;
+  expect(await queue.flush()).toBe(false);
+  expect(await queue.flush()).toBe(true);
+});
+
+it("a replacement retires an already detached callback before its late answer", async () => {
+  const queue = setup();
+  const gate = deferred<boolean>();
+  const result = queue.barrier(() => gate.promise, () => false, value => value);
+  queue.detachBarriers();
+  queue.replacing();
+  expect(await result).toEqual({ status: "cancelled", reason: "stale" });
+  queue.setGeneration(2);
+  queue.reopened();
+  expect(await queue.flush()).toBe(false);
+  gate.resolve(false);
+  await turn();
+  expect(await queue.flush()).toBe(true);
 });

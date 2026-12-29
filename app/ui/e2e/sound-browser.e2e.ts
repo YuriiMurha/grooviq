@@ -912,3 +912,48 @@ test.describe("swap preflight with the empty library mock", () => {
     expect(reasons).toEqual([{ kind: "samplerChanged" }, { kind: "library", reason: "unknownFolder" }]);
   });
 });
+
+for (const action of ["Undo", "Save"]) {
+  test(action + " works on the first press after closing the roll during a sent placement", async ({ app, mock }) => {
+    await openLibrary(app);
+    await openRoll(app);
+    await mock.eval("m => m.holdCommand('channel_add')");
+    try {
+      await startBell(app);
+      await expect.poll(() => mock.calls("channel_add")).toHaveLength(1);
+      await app.keyboard.press("F7");
+      await expect(app.getByLabel("Piano roll notes")).toHaveCount(0);
+    } finally { await mock.eval("m => m.releaseCommand('channel_add')"); }
+    await expect(app.locator(".sound-message")).toContainText("Added Bell");
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+    if (action === "Undo") {
+      await app.keyboard.press("ControlOrMeta+z");
+      await expect.poll(async () => (await mock.view()).channels.length).toBe(1);
+      expect(await mock.calls("arrangement_history")).toHaveLength(1);
+    } else {
+      await mock.eval("m => m.queueDialog('/qa/accepted.grooviq')");
+      await app.keyboard.press("ControlOrMeta+s");
+      await expect.poll(async () => (await mock.view()).path).toBe("/qa/accepted.grooviq");
+      expect(await mock.eval("m => m.file('/qa/accepted.grooviq').project.channels.length")).toBe(2);
+    }
+    expect(await mock.calls("channel_add")).toHaveLength(1);
+  });
+}
+
+test("closing the roll during a sent Undo publishes the result and leaves Redo ready", async ({ app, mock }) => {
+  await openRoll(app);
+  const mute = app.getByRole("button", { name: "Mute Kick", exact: true });
+  await mute.click();
+  await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(true);
+  await mock.eval("m => m.holdCommand('arrangement_history')");
+  try {
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => mock.calls("arrangement_history")).toHaveLength(1);
+    await app.keyboard.press("F7");
+    await expect(app.getByLabel("Piano roll notes")).toHaveCount(0);
+  } finally { await mock.eval("m => m.releaseCommand('arrangement_history')"); }
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await app.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  expect((await mock.calls("arrangement_history")).map(c => c.args.undo)).toEqual([true, false]);
+});

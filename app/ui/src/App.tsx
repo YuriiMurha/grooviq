@@ -292,7 +292,7 @@ export function App() {
         ordered: async (command) => {
           const result = await withRollHistoryBarrier(
             (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
-            (reply) => reply.status === "applied",
+            (reply) => reply.status === "applied" || reply.status === "blocked",
           );
           if (result.status === "completed") return result.value;
           if (result.error) throw result.error;

@@ -5,7 +5,7 @@ import { ProjectCommandQueue } from "./pending";
 import { expect, it, vi } from "vitest";
 import { CommitQueue } from "../roll/commitQueue";
 import { NoteStore } from "../roll/noteStore";
-import { setRollHistory, trackDrags, withRollHistoryBarrier } from "./noteHistory";
+import { invalidateRollHistory, setRollHistory, trackDrags, withRollHistoryBarrier } from "./noteHistory";
 
 it("uses the registered barrier with original typed target and leaves legacy registration intact", async () => {
   const store = new NoteStore(); store.load(1, []);
@@ -38,6 +38,26 @@ function historyLane() {
     current: () => true, readView: async () => view, readPatterns, adopt, invalidate };
   return { queue, view, adapter, adopt, invalidate, readPatterns };
 }
+it.each(["before", "after"] as const)("roll admission ends %s a history send", async when => {
+  const { adapter, adopt, invalidate, view } = historyLane();
+  let open = when === "after";
+  const send = vi.fn(async (): Promise<HistoryResult> => {
+    open = false;
+    return { status: "applied", generation: 7, revision: 12, effect: { kind: "notes", pattern: 1 } };
+  });
+  const result = await runHistoryLane({ generation: 7, replacements: 0 }, send, { ...adapter, canStart: () => open });
+  if (when === "before") {
+    expect(result.status).toBe("stale");
+    expect(send).not.toHaveBeenCalled();
+    expect(adopt).not.toHaveBeenCalled();
+  } else {
+    expect(result.status).toBe("applied");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(adopt).toHaveBeenCalledWith(view);
+    expect(invalidate).toHaveBeenCalledWith({ generation: 7, patternId: 1, revision: 8 });
+  }
+});
+
 it("publishes native view then invalidates only the exact selected native notes revision", async () => {
   const { adapter, adopt, invalidate, view, readPatterns } = historyLane();
   const command = vi.fn(async (): Promise<HistoryResult> => ({ status: "applied", generation: 7, revision: 12, effect: { kind: "notes", pattern: 1 } }));
@@ -135,4 +155,27 @@ it.each([false, true])("publishes an applied history step during a later press (
     expect(await withRollHistoryBarrier(next, () => true)).toEqual({ status: "cancelled", reason: "blocked" });
     expect(next).not.toHaveBeenCalled();
   } finally { close?.(); off(); await roll.flush(); }
+});
+
+it("opening a roll during a sent Undo publishes the new notes and returns the applied result", async () => {
+  const { adapter, adopt, view } = historyLane();
+  const invalidateHistory = vi.fn();
+  let close: (() => void) | undefined;
+  try {
+    const result = await withRollHistoryBarrier(still => runHistoryLane({ generation: 7, replacements: 0 }, async () => {
+      close = setRollHistory({ run: vi.fn(), invalidateHistory });
+      return { status: "applied", generation: 7, revision: 12, effect: { kind: "notes", pattern: 1 } };
+    }, { ...adapter, canStart: still, invalidate: invalidateRollHistory }), () => true);
+    expect(adopt).toHaveBeenCalledWith(view);
+    expect(invalidateHistory).toHaveBeenCalledWith({ generation: 7, patternId: 1, revision: 8 });
+    expect(result).toMatchObject({ status: "completed", value: { status: "applied" } });
+  } finally { close?.(); }
+});
+
+it("a blocked send does not poison the next project settlement", async () => {
+  const { adapter, queue, adopt } = historyLane();
+  const result = await runHistoryLane({ generation: 7, replacements: 0 }, async () => ({ status: "blocked" }), adapter);
+  expect(result.status).toBe("blocked");
+  expect(adopt).not.toHaveBeenCalled();
+  expect(await queue.flush()).toBe(true);
 });

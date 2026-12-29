@@ -77,6 +77,8 @@ class HistoryOutcome extends Error {
 }
 export type HistoryLaneAdapter = Readonly<{
   enqueueMutation: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
+  /** A closed roll can prevent a new send. Only project identity fences its reply. */
+  canStart?: () => boolean;
   current: () => boolean;
   publishArrangement?: (origin: ProjectStamp, request: ArrangementStamp,
     reply: Extract<ProjectHistoryReply, { status: "applied" }>, current: () => boolean) => Promise<boolean>;
@@ -93,8 +95,11 @@ export async function runHistoryLane(origin: ProjectStamp, command: () => Promis
   try {
     return await adapter.enqueueMutation(async () => {
       requireCurrent();
+      if (adapter.canStart && !adapter.canStart()) throw new HistoryOutcome({ status: "stale" });
       const reply = await command();
       requireCurrent();
+      // A blocked shortcut sent no edit for the next Save to acknowledge.
+      if (reply.status === "blocked") return reply;
       if (reply.status !== "applied" && reply.status !== "refused") throw new HistoryOutcome(reply);
       if (reply.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });
       if (reply.status === "applied" && reply.effect.kind === "arrangement" && reply.requested && adapter.publishArrangement) {

@@ -164,6 +164,8 @@ export class CommitQueue {
     const stamp = this.stamp(); const epoch = this.epoch;
     return new Promise((resolve) => {
       let settled = false;
+      let running = false;
+      let detached = false;
       const finish = (result: BarrierResult<Result>) => {
         if (settled) return;
         settled = true; this.barriers.delete(entry); resolve(result);
@@ -171,12 +173,22 @@ export class CommitQueue {
       const valid = () => !settled && !this.closed && this.epoch === epoch &&
         this.generation === stamp.generation && this.patternId === stamp.patternId;
       const entry: BarrierEntry = { epoch, valid,
-        cancel: (reason) => { if (!settled) { this.failures++; finish({ status: "cancelled", reason }); } },
+        cancel: (reason) => {
+          if (settled) return;
+          if (reason === "detached") {
+            detached = true;
+            // A running callback may already have sent an edit. Its answer
+            // determines settlement, even if the roll has since closed.
+            if (running) return;
+          } else if (reason !== "blocked") this.failures++;
+          finish({ status: "cancelled", reason });
+        },
         execute: async () => {
           if (activeDrag()) { entry.cancel("blocked"); return; }
           if (!valid()) { entry.cancel("stale"); return; }
           try {
-            const value = await command(valid);
+            running = true;
+            const value = await command(() => !detached && valid());
             if (!valid()) { entry.cancel("stale"); return; }
             if (!accepted(value)) this.failures++;
             finish({ status: "completed", value });
@@ -189,7 +201,7 @@ export class CommitQueue {
     });
   }
 
-  /** Detaching the view cancels only barriers; ordinary unmounted note edits still settle. */
+  /** Cancel queued barriers and close admission on running ones. Sent edits still settle. */
   detachBarriers() {
     for (const barrier of [...this.barriers]) barrier.cancel("detached");
   }
