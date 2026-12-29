@@ -156,6 +156,7 @@ beforeEach(() => {
   reply("project_save_as", (args: Args) => ({ ...UNTITLED, dirty: false, path: args?.path }));
   reply("project_edit", (args: Args) => ({ ...VIEW, bpm: (args?.edit as { bpm: number }).bpm }));
   reply("transport_stop", null);
+  reply("app_pending_input", null);
   reply("app_exit", null);
   reply("pattern_notes", () => encodeNotes(1, []));
   reply("channel_select", null);

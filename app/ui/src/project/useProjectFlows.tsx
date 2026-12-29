@@ -90,13 +90,13 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
 
   /** Waits for the piano roll's queued edits; `false`, with a warning, if any was refused: what
    * the person drew is not all in the project, so nothing is saved (and nothing replaces it). */
-  const settled = useCallback(async (replacing = false): Promise<boolean> => {
+  const settled = useCallback(async (replacing = false): Promise<ProjectView | false> => {
     const { settle, settleReplacement } = settleRef.current;
     if (await (replacing ? settleReplacement() : settle())) {
       const reply = await settlePattern();
       if (reply.status === "refused") { toast(reply.message, true); return false; }
       adopt(reply.state.view);
-      return true;
+      return reply.state.view;
     }
     toast("Your latest note edits could not be applied, so the project was not saved. Check the notes, then save again.", true);
     return false;
@@ -234,22 +234,34 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
     go().catch(fail);
   };
 
-  // The window was closed, or the app asked to quit, with unsaved changes.
   useEffect(() => {
-    const unlisten = onCloseRequested(() => {
-      finishAdjustments();
-      setPending({
-        why: "close",
-        name: viewRef.current?.name ?? "this project",
-        proceed: async () => {
-          await appExit();
-        },
-      });
-    });
-    return () => {
-      unlisten.then((stop) => stop());
+    const close = async () => {
+      if (busy.current) return;
+      busy.current = true;
+      const finish = beginProjectTransition();
+      try {
+        // Native may already be dirty while the first edit's reply is still in flight.
+        // Keep the existing prompt available in that case, even if settlement would fail.
+        let current = viewRef.current;
+        if (!current?.dirty && unsettledRef.current()) current = await projectView();
+        if (!current?.dirty) {
+          const result = await settled();
+          if (!result) return;
+          if (!result.dirty) {
+            await appExit();
+            return;
+          }
+          current = result;
+        }
+        setPending({ why: "close", name: current.name, proceed: async () => { await appExit(); } });
+      } finally {
+        finish();
+        busy.current = false;
+      }
     };
-  }, []);
+    const unlisten = onCloseRequested(() => { void close().catch(fail); });
+    return () => { void unlisten.then(stop => stop()); };
+  }, [fail, settled]);
 
   useEffect(() => {
     const unlisten = onAutosaved(setAutosavedAt);

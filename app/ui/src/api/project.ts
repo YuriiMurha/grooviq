@@ -60,6 +60,8 @@ export const projectExportCancel = () => invokeCommand("project_export_cancel");
 export const recoveryStatus = () => invokeCommand("recovery_status");
 export const recoveryRestore = () => invokeCommand("recovery_restore");
 export const recoveryDiscard = () => invokeCommand("recovery_discard");
+export const appPendingInput = (generation: number, pending: boolean) =>
+  invoke<null>("app_pending_input", { generation, pending });
 /** Quits cleanly. The UI never closes the window itself. */
 export const appExit = () => invoke<null>("app_exit");
 
@@ -81,7 +83,7 @@ export function onAutosaveFailed(handler: (message: string) => void): Promise<Un
   return listenEvent("autosave-failed", (e) => handler(e.payload));
 }
 
-/** The window was closed, or the app was asked to quit, with unsaved changes. */
+/** The window was closed, or the app was asked to quit, with unsaved changes or pending input. */
 export function onCloseRequested(handler: () => void): Promise<UnlistenFn> {
   return listenEvent("close-requested", () => handler());
 }
