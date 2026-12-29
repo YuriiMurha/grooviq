@@ -1,5 +1,5 @@
 // Shared by the piano roll's specs that read the roll's own counters and pixels.
-import type { Page, TestInfo } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, project, test, workspaceReady } from "./fixture";
 import { pickerButton } from "./listPickerHelpers";
 import type { MockNote, MockProject } from "./mockTauri";
@@ -28,6 +28,18 @@ export const canvas = (page: Page) => page.getByLabel("Piano roll notes");
 export const lane = (page: Page) => page.getByLabel("Velocity lane");
 export const tool = (page: Page, name: string) => page.getByRole("toolbar", { name: "Piano roll tools" }).getByRole("button", { name, exact: true });
 export const nextFrame = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+/** Match cancellation to the browser's real press, including before the first move. */
+export async function watchRollPress(surface: Locator) {
+  await surface.evaluate(el => el.addEventListener("pointerdown", event => {
+    el.setAttribute("data-qa-pointer", String((event as PointerEvent).pointerId));
+  }, { once: true }));
+  return () => surface.evaluate(el => {
+    const pointerId = Number(el.getAttribute("data-qa-pointer"));
+    if (!el.hasPointerCapture(pointerId)) throw new Error("Missing roll pointer capture");
+    return pointerId;
+  });
+}
 
 export async function moreTool(page: Page, name: string) {
   const toolbar = page.getByRole("toolbar", { name: "Piano roll tools" });

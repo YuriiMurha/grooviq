@@ -1,4 +1,4 @@
-import { registerRollCancellation } from "./cancelGesture";
+import { captureRollPointer, registerRollCancellation } from "./cancelGesture";
 import { isProjectReplacing } from "../project/replacement";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useRef, type PointerEvent, type RefObject } from "react";
@@ -34,7 +34,9 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
   const live = useRef({ channel, ink });
   /** A drag under way: the velocities it shows, and the project it started in (its edit is that
    * project's, and is dropped if another replaced it). */
-  const drag = useRef<{ values: Map<number, number>; origin: PatternStamp } | null>(null);
+  const drag = useRef<{
+    values: Map<number, number>; origin: PatternStamp; surface: HTMLCanvasElement; pointerId: number;
+  } | null>(null);
   const drawFrame = useRef<(() => void) | null>(null);
   const clearDrag = useCallback(() => {
     if (!drag.current) return false;
@@ -42,7 +44,7 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
     drawFrame.current?.();
     return true;
   }, []);
-  useEffect(() => registerRollCancellation(clearDrag), [clearDrag]);
+  useEffect(() => registerRollCancellation(clearDrag, drag), [clearDrag]);
   useEffect(() => {
     live.current = { channel, ink };
     drawFrame.current?.();
@@ -152,24 +154,20 @@ export function VelocityLane({ store, queue, channel, view, viewChangedRef, ink 
           onPointerDown={(e) => {
             if (e.button !== 0 || drag.current || isProjectReplacing()) return;
             e.preventDefault();
-            try {
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } catch {
-              /* no pointer capture here */
-            }
-            drag.current = { values: new Map(), origin: queue.stamp() };
+            if (!captureRollPointer(e.currentTarget, e.pointerId)) return;
+            drag.current = { values: new Map(), origin: queue.stamp(), surface: e.currentTarget, pointerId: e.pointerId };
             apply(e);
           }}
-          onPointerMove={(e) => drag.current && apply(e)}
+          onPointerMove={(e) => drag.current?.pointerId === e.pointerId && apply(e)}
           onPointerUp={(e) => {
             const d = drag.current;
-            if (!d || !queue.accepts(d.origin)) { clearDrag(); return; }
+            if (!d || d.pointerId !== e.pointerId) return;
+            if (!queue.accepts(d.origin)) { clearDrag(); return; }
             apply(e);
             clearDrag();
             const edit = laneEdit(store, d.values);
             if (edit) queue.commit(edit, d.origin);
           }}
-          onPointerCancel={clearDrag}
         />
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { registerRollCancellation } from "./cancelGesture";
+import { captureRollPointer, registerRollCancellation } from "./cancelGesture";
 import type { PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -167,7 +167,9 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
   /** The key the view was centred on, kept in the middle as the roll is resized until the person scrolls or zooms. */
   const centreKey = useRef<number | null>(null);
   const gesture = useRef<Gesture | null>(null);
-  const gestureOrigin = useRef<{ stamp: PatternStamp; selection?: number[] } | null>(null);
+  const gestureOrigin = useRef<{
+    stamp: PatternStamp; selection?: number[]; surface: HTMLCanvasElement; pointerId: number;
+  } | null>(null);
   useEffect(() => {
     abandon(store, gesture.current); gesture.current = null; gestureOrigin.current = null;
     store.setSelection([]);
@@ -648,15 +650,12 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     // gesture begun now would end in the project that replaces it.
     if (!ctx || gesture.current || isProjectReplacing()) return;
     e.preventDefault();
+    if (!captureRollPointer(e.currentTarget, e.pointerId)) return;
     editSelection();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* no pointer capture here */
-    }
     const start = startGesture(ctx, pointer(e));
     // Only a press that replaces the selection needs a snapshot for Escape.
     gestureOrigin.current = {
+      surface: e.currentTarget, pointerId: e.pointerId,
       stamp: queue.stamp(),
       selection: start.select && start.gesture.kind !== "none" ? store.selectedIds() : undefined,
     };
@@ -664,6 +663,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     refreshFocus("never");
   };
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (gestureOrigin.current && gestureOrigin.current.pointerId !== e.pointerId) return;
     const ctx = context();
     if (!ctx) return;
     const p = pointer(e);
@@ -676,10 +676,11 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     e.currentTarget.style.cursor = cursorFor(ctx, p);
   };
   const onPointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (gestureOrigin.current?.pointerId !== e.pointerId) return;
     const ctx = context();
     const held = gesture.current;
     gesture.current = null;
-    if (ctx && held && gestureOrigin.current) {
+    if (ctx && held) {
       if (queue.accepts(gestureOrigin.current.stamp)) take(endGesture(ctx, held, pointer(e)));
       else queue.rejectHeld();
     }
@@ -703,7 +704,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     refreshFocus("never");
     return true;
   }, [invalidate, queue, refreshFocus, store]);
-  useEffect(() => registerRollCancellation(cancelGesture), [cancelGesture]);
+  useEffect(() => registerRollCancellation(cancelGesture, gestureOrigin), [cancelGesture]);
 
   // What the toolbar buttons and the shortcuts do to the notes. Each works on the selected notes
   // of this channel; quantize, strum and humanize take all of its notes when none is selected.
@@ -952,7 +953,6 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
-            onPointerCancel={cancelGesture}
             onContextMenu={(e) => e.preventDefault()}
           />
           {empty && channel !== null && <p className="roll-empty">{EMPTY_HINT}</p>}

@@ -1,5 +1,5 @@
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
-import { at, canvas, lane, local, nextFrame, openRoll, settled, stats, tool, twoChannels } from "./rollHelpers";
+import { at, canvas, lane, local, nextFrame, openRoll, settled, stats, tool, twoChannels, watchRollPress } from "./rollHelpers";
 
 type Surface = "roll" | "lane";
 type Counts = { callbacks: number; ms: number; nonzero: number };
@@ -400,10 +400,11 @@ for (const fallback of [false, true]) {
       await expect.poll(async () => (await mock.calls("notes_edit")).length).toBe(1);
       await expect.poll(async () => (await bars())[0]?.y).toBeCloseTo(12, 0);
 
+      const pointer = await watchRollPress(lane(app));
       await app.mouse.move(box.x + original[0].x + 1, box.y + 35);
       await app.mouse.down();
       await expect.poll(async () => (await bars())[0]?.y).toBeCloseTo(35, 0);
-      await lane(app).dispatchEvent("pointercancel");
+      await lane(app).dispatchEvent("pointercancel", { pointerId: await pointer() });
       await app.mouse.up();
       await expect.poll(async () => (await bars())[0]?.y).toBeCloseTo(12, 0);
       expect(await mock.calls("notes_edit")).toHaveLength(1);
