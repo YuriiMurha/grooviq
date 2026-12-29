@@ -45,6 +45,15 @@ pub fn detect_hits(
     rate: u32,
     amount: u8,
 ) -> Result<HitSuggestions, AnalysisError> {
+    Ok(rank(onsets(left, right, rate, amount)?))
+}
+
+pub(crate) fn onsets(
+    left: &[f32],
+    right: &[f32],
+    rate: u32,
+    amount: u8,
+) -> Result<Vec<Hit>, AnalysisError> {
     if left.is_empty() || left.len() != right.len() {
         return Err(AnalysisError::ChannelLength);
     }
@@ -116,6 +125,10 @@ pub fn detect_hits(
         smooth = 0.94 * smooth + 0.06 * energy;
         start = end;
     }
+    Ok(hits)
+}
+
+pub(crate) fn rank(mut hits: Vec<Hit>) -> HitSuggestions {
     hits.sort_unstable_by(|a, b| {
         b.strength
             .total_cmp(&a.strength)
@@ -124,5 +137,5 @@ pub fn detect_hits(
     let omitted = hits.len().saturating_sub(MAX_CUTS);
     hits.truncate(MAX_CUTS);
     hits.sort_unstable_by_key(|hit| hit.frame);
-    Ok(HitSuggestions { hits, omitted })
+    HitSuggestions { hits, omitted }
 }
