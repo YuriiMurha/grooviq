@@ -72,6 +72,7 @@ export type BlockGesture =
   | ({ type: "move"; pointer: number; delta: number } & Snap)
   | { type: "end" | "cancel"; pointer: number }
   | ({ type: "cut"; frame: number } & Snap)
+  | { type: "timing"; frame: number }
   | { type: "whole" }
   | { type: "join"; replacement?: string }
   | { type: "grid"; division: 4 | 8 | 16; replacement?: string }
@@ -279,6 +280,8 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
       return result({ ...state, drag: { pointer: gesture.pointer, field: gesture.field, preview: null } });
     case "key":
       return keyboard(state, index, gesture);
+    case "timing":
+      return result(state, move(state, index, "trigger", gesture.frame - slices[index].trigger, {}));
     case "cut": {
       const at = snapFrame(sound, gesture.frame, gesture);
       if (!Number.isSafeInteger(at) || at <= 0 || at >= sound.frames || slices.some(s => s.start === at)) return result(state);

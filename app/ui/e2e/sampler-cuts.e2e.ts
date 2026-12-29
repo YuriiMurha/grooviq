@@ -324,3 +324,18 @@ test.describe("One assignment", () => {
     expect(await starts(mock)).toEqual([0, 6000, 12000]);
   });
 });
+
+test("two hit presses while the first call waits apply both cuts in order", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  const mark = (time: string) => dialog.getByRole("button", { name: "Cut at " + time + " s" });
+  await expect(mark("0.250")).toBeVisible();
+  await mock.eval("m => m.holdCommand('sampler_command')");
+  await mark("0.250").click();
+  await mark("0.125").click();
+  await mock.eval("m => m.releaseCommand('sampler_command')");
+  await expect.poll(() => starts(mock)).toEqual([0, 6000, 12000]);
+  expect(await edits(mock)).toEqual([editor.cut.action, { kind: "recut", starts: [0, 6000, 12000] }]);
+  await expect(app.getByRole("status", { name: "Messages" }).getByRole("button")).toHaveCount(0);
+  await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+  await expect.poll(() => starts(mock)).toEqual([0, 12000]);
+});

@@ -4,6 +4,12 @@ import type { BlockSound, SliceBlock } from "./blocks";
 export type FrameRange = { start: number; end: number };
 export type Face = "blocks" | "sound";
 
+// TrimIdentity and SamplerStamp::same_source compare generation, channel
+// instance and sample. Keep the opaque decimal IDs out of JS numbers.
+export function sourceIdentity(stamp: string) {
+  return /^(\d+:\d+:\d+):\d+$/.exec(stamp)?.[1] ?? "unknown:" + stamp;
+}
+
 export function blockSound(view: SamplerView): BlockSound | null {
   const { trim, rate, recipe, bpm } = view;
   const { frames, stamp } = trim;

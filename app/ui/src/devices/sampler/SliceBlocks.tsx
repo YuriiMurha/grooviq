@@ -135,7 +135,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const selected = slices.find(s => s.id === id) ?? slices[0];
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
-  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.send);
+  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.act);
   const { picture } = flags;
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
