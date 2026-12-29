@@ -303,8 +303,10 @@ test.describe("a free track outside the viewport", () => {
       await scroller.evaluate((el, y) => { el.scrollTop = y; }, top);
       await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     };
-    // The ninth track is empty and has a custom name.
-    await go(8 * 64);
+    // Align the bottom of the ninth track's clip with the viewport. The
+    // remaining space below the rack can now include an extra empty track.
+    const height = await scroller.evaluate(el => el.clientHeight);
+    await go(8 * 64 + 60 - height);
     const bottom = await scrollTop();
     expect(bottom).toBeGreaterThan(0);
     const samples = samplePoints.map(p => ({ ...p, y: p.y + 8 * 64 - bottom }));

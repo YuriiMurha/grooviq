@@ -59,6 +59,27 @@ test.describe("opening Notes by key", () => {
     { id: 2, channel: 1, tick: 480, key: 60, length: 240, velocity: 0.8 },
   ]) } });
 
+  test("F7 from a focused Playlist clip sends Select All and Delete to Notes together", async ({ app, mock }) => {
+    const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+    const canvas = playlist.getByRole("application", { name: "Playlist clips" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await canvas.click({ position: { x: 48, y: 32 } });
+    await expect(playlist.getByRole("button", { name: /^Duplicate clip/ })).toBeEnabled();
+    await expect(canvas).toBeFocused();
+    const clips = () => mock.eval<unknown[]>("m => m.state.project.arrangement.clips");
+    const before = await clips();
+    expect(before).toHaveLength(1);
+    expect(await sessionNotes(mock)).toHaveLength(2);
+    await app.keyboard.press("F7");
+    await expect(app.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+    await settled(app);
+    await app.keyboard.press("ControlOrMeta+KeyA");
+    await app.keyboard.press("Delete");
+    await expect.poll(() => sessionNotes(mock)).toEqual([]);
+    expect(await clips()).toEqual(before);
+    expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  });
+
   test("F7 focuses without arming Delete on the first note", async ({ app, mock }) => {
     const grid = app.getByRole("group", { name: "Piano roll note grid" });
     await app.keyboard.press("F7");

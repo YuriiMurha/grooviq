@@ -1,6 +1,6 @@
 import { registerGestureCancellation } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { subscribePixelRatioChange, subscribePlaybackStart, subscribeThemeChange } from "../ui/signals";
 import { onNotesChanged, notesEdit, patternNotes, type WireNote } from "../api/notes";
 import type { ProjectKey } from "../api/project";
@@ -98,7 +98,7 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const ownsEdits = useRef(true);
+  const ownsEdits = useRef(false);
   const pointerFocus = useRef(false);
   const opening = useRef(false);
   useImperativeHandle(focusRef, () => () => {
@@ -735,7 +735,10 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
   };
 
   // WebKit can leave the keyboard on the previous control after a click.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Sample focus before the workspace hands the keyboard to Notes on F7.
+    const active = document.activeElement;
+    ownsEdits.current = !active || !inOtherEditor(active);
     const rememberEditor = (event: Event) => {
       if (event.target instanceof Element) ownsEdits.current = ownsNoteEdits(ownsEdits.current, event.target);
     };
@@ -867,7 +870,7 @@ export function PianoRoll({ channel, focusRef, latest, songReader, sampleRate = 
         <div className="roll-wrap" ref={wrap} tabIndex={0} role="group" aria-label="Piano roll note grid"
           aria-describedby={keyboardHelp} onKeyDown={onGridKeyDown}
           onFocus={() => {
-            if (pointerFocus.current) { drawInput.current = "pointer"; return; }
+            if (pointerFocus.current) { drawInput.current = "dismissed"; return; }
             if (!gesture.current) drawInput.current = opening.current ? "dismissed" : "cursor";
             refreshFocus("always");
           }}
