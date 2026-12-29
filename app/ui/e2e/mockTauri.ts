@@ -102,6 +102,7 @@ interface NoteChange {
 }
 
 export interface MockSeed {
+  liveMixer?: boolean;
   /** Native platform whose file-drop coordinates the fixture emits. */
   platform?: "macos" | "windows" | "linux";
   audioLog?: LogEntry[];
@@ -868,6 +869,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
 
   // Key by this channel instance. A replacement can reuse its numeric ID.
+  const faderHolds = new Map<string, number>();
   const heldMix = new WeakMap<MockChannel, { volume?: number; pan?: number }>();
   const applyMix = (channel: MockChannel, next: Pick<MockChannel, "volume" | "pan" | "mute" | "solo">) => {
     const held = heldMix.get(channel);
@@ -1103,6 +1105,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     midiDiscardKeys();
     s.generation += 1;
     s.pendingInput = false;
+    faderHolds.clear();
     trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; playlistChangedAt = 0; historySteppedAt = 0; workspaceRefusal = null;
     editUndo = []; editRedo = []; s.liveTempo = null; s.liveParams.clear();
     s.project = normalise(clone(p));
@@ -2631,6 +2634,38 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const nativeArrangementOnly = () => { throw "Arrangement/media commands are not simulated by this browser fixture; use native offline acceptance."; };
   const unknownSoundFolder = () => { throw "unknownFolder"; };
   const nativeMixerOnly = () => { throw "Mixer commands require a generated mixer fixture or native offline acceptance."; };
+  const liveMixer = () => {
+    if (!seed.liveMixer || !s.project.mixer) return nativeMixerOnly();
+    return s.project.mixer;
+  };
+  const mixerSnapshot = (): MixerSnapshot => ({
+    generation: s.generation, revision: arrangementRevision, mixer: liveMixer(),
+    sources: [], effects: [], unsupported: {}, routeInputs: null,
+  });
+  const faderValue = (track: number, field: string) => {
+    const row = liveMixer().tracks.find(t => t.id === track);
+    if (!row) throw "Missing mixer track";
+    return field === "pan" ? row.pan : row.level === "silence" ? -60 : row.level.db;
+  };
+  const releaseFader = ({ generation, track, field, value }: RawArgs) => {
+    if (generation !== s.generation || typeof track !== "number" || typeof value !== "number"
+      || (field !== "level" && field !== "pan")) throw "Invalid release";
+    const before = faderValue(track, field);
+    const apply = (amount: number) => {
+      const mixer = liveMixer();
+      s.project.mixer = { ...mixer, mode: "routed", tracks: mixer.tracks.map(t =>
+        t.id !== track ? t : field === "pan" ? { ...t, pan: amount }
+          : { ...t, level: amount === -60 ? "silence" : { db: amount } }) };
+    };
+    const key = track + ":" + field;
+    if (faderHolds.get(key) === value) faderHolds.delete(key);
+    if (before !== value) {
+      apply(value);
+      remember({ label: "Mixer", apply: undo => apply(undo ? before : value) });
+      changedWithoutPlaylistPages();
+    }
+    return { status: "applied", changed: before !== value, createdIds: [], message: null, state: mixerSnapshot() };
+  };
   type RawArgs = Record<string, unknown>;
   type RawHandler = (args: RawArgs) => unknown;
   type MockCommands = {
@@ -2659,11 +2694,20 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_mode: workspaceMode,
     arrangement_loop: nativeArrangementOnly,
     arrangement_seek: seekArrangementTransport,
-    mixer_view: nativeMixerOnly,
+    mixer_view: mixerSnapshot,
     mixer_edit: nativeMixerOnly,
+    mixer_fader_live: ({ generation, track, field, value }) => {
+      if (s.generation !== generation) throw "Project replaced";
+      faderValue(track, field);
+      const key = track + ":" + field;
+      if (value == null) faderHolds.delete(key);
+      else faderHolds.set(key, value);
+      return null;
+    },
+    mixer_fader_release: releaseFader,
     mixer_insert_detail: nativeMixerOnly,
     mixer_insert_meter: nativeMixerOnly,
-    mixer_meter: nativeMixerOnly,
+    mixer_meter: () => seed.liveMixer ? null : nativeMixerOnly(),
     // Native menu state has no platform menu in this headless fixture.
     edit_history_enabled: () => null,
     // commands.rs
@@ -3330,6 +3374,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_loop: { generation: u64, revision: u64, region: optional(loopRegion) },
     arrangement_seek: { generation: u64, revision: u64, tick: wireU64 },
     mixer_edit: { requestJson: str },
+    mixer_fader_live: { generation: u64, track: u32, field: str, value: optional(f32) },
+    mixer_fader_release: { generation: u64, track: u32, field: str, value: f32 },
     mixer_insert_detail: { generation: u64, revision: u64, track: u32, insert: u32 },
     mixer_insert_meter: {
       generation: u64,
@@ -3436,6 +3482,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     unregisterListener: (_event: string, id: number) => callbacks.delete(id),
   };
   w.__grooviqMock = {
+    heardFader: (track: number, field: string) => faderHolds.get(track + ":" + field) ?? faderValue(track, field),
     heardMix: (id: number) => {
       const row = s.project.channels[channelIndex(id)];
       const { volume, pan, mute, solo } = row;

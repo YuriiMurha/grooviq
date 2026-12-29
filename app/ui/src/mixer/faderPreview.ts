@@ -19,13 +19,20 @@ export class FaderPreview {
 
   move(t: FaderTarget, value: number) { this.frames.move(key(t), t, value); }
 
+  drop(t: FaderTarget) { this.frames.end(key(t)); }
+
   cancel(t: FaderTarget) {
     if (!this.frames.end(key(t))) return;
     return this.order(t, async before => { await before; await this.send(t, null); });
   }
 
-  release(t: FaderTarget, enqueue: (before?: Promise<void>) => Promise<boolean>) {
+  release(t: FaderTarget, value: number, enqueue: (before?: Promise<void>) => Promise<boolean>) {
+    const sent = this.frames.lastSent(key(t));
     this.frames.end(key(t));
+    // The session ends only a matching hold. Pointer-up may beat the last frame.
+    if (sent !== undefined && sent !== value) {
+      void this.order(t, async before => { await before; await this.send(t, value); });
+    }
     // Reserve the project queue now. The queued edit waits for the strip, never the reverse.
     return this.order(t, enqueue);
   }

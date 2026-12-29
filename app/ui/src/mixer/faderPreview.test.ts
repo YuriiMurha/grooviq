@@ -40,7 +40,7 @@ it("reserves release before Save and Mute while the last move is still in flight
   preview.move(level, -3);
   tick();
   preview.move(level, -9);
-  void preview.release(level, before => queue.enqueue(async () => {
+  void preview.release(level, -9, before => queue.enqueue(async () => {
     await before;
     calls.push("release");
     return true;
@@ -53,5 +53,5 @@ it("reserves release before Save and Mute while the last move is still in flight
   expect(calls).toEqual(["0 level -3"]);
   unblock();
   await queue.flush();
-  expect(calls).toEqual(["0 level -3", "release", "save", "mute"]);
+  expect(calls).toEqual(["0 level -3", "0 level -9", "release", "save", "mute"]);
 });

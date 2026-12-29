@@ -2974,6 +2974,7 @@ impl Session {
 
     /// The page that owned these gestures is gone. Keep retries on the ordinary poll.
     pub fn cancel_live_previews(&mut self) {
+        self.cancel_fader_previews();
         for preview in self.previews.values_mut() {
             preview.restoring = true;
         }

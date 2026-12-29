@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArrangementStamp } from "../api/arrangement";
 import type { MixerEdit, MixerEditReply, MixerInsertReply, MixerInsertTarget, MixerSnapshot } from "../api/mixer";
 import type { ProjectView } from "../api/project";
@@ -46,6 +46,12 @@ const detail = (target: MixerInsertTarget): MixerInsertReply => ({
   status: "applied", detail: { ...target, effectId: "eq", active: true, params: [1], preset: null, factoryPresets: ["Init"] },
 });
 
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 16));
+  vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
 function setup(openingChannel?: number) {
   const reads: ReturnType<typeof deferred<MixerSnapshot>>[] = [];
   const details: { target: MixerInsertTarget; reply: ReturnType<typeof deferred<MixerInsertReply>> }[] = [];
@@ -69,6 +75,16 @@ function setup(openingChannel?: number) {
     readInsert: (target) => {
       const reply = deferred<MixerInsertReply>();
       details.push({ target, reply });
+      return reply.promise;
+    },
+    live: async () => {},
+    release: ({ generation, track, field }, value) => {
+      const reply = deferred<MixerEditReply>();
+      const stamp = { generation, revision: host.current().binding!.stamp.revision };
+      const edit: MixerEdit = field === "pan"
+        ? { kind: "setFader", track, pan: value }
+        : { kind: "setFader", track, level: { db: value } };
+      edits.push({ stamp, edit, reply });
       return reply.promise;
     },
     edit: (stamp, edit) => {
@@ -431,11 +447,11 @@ describe("mixer host ordering", () => {
   });
 
   it("drops an intent at the front of the shared lane when a rival revision landed", async () => {
-    const { host, reads, edits, queue, seed, commit } = setup();
+    const { host, reads, edits, queue, seed } = setup();
     await seed();
     const holdLane = deferred<void>();
     void queue.enqueue(() => holdLane.promise, false);
-    const settled = commit();
+    const settled = host.addTrack(host.current().binding!);
     const refresh = host.refresh();
     reads[1].resolve(mixer(2));
     await refresh;
@@ -477,23 +493,45 @@ describe("mixer host ordering", () => {
     expect(reads).toHaveLength(2);
   });
 
-  it("invalidates held gestures when history publishes a view, before the read returns", async () => {
-    const { host, seed, commit, edits } = setup();
+  it("keeps Mute behind a delayed release and uses the resulting mixer revision", async () => {
+    const { host, seed, edits, commit, strip } = setup();
+    await seed({ ...mixer(), unsupported: {} });
+    const released = commit();
+    const muted = host.command({ type: "mute", nodeId: strip()!.id, on: true });
+    await tick();
+    expect(edits).toHaveLength(1);
+    edits[0].reply.resolve(applied({ ...mixer(2), unsupported: {} }));
+    expect(await released).toBe(true);
+    await tick();
+    expect(edits[1]).toMatchObject({
+      stamp: { generation: 1, revision: 2 },
+      edit: { kind: "setTrackMute", track: 1, mute: true },
+    });
+    edits[1].reply.resolve(applied(mixer(3)));
+    expect(await muted).toBe(true);
+  });
+
+  it("releases a held field at the current revision while a history read is pending", async () => {
+    const { host, seed, commit, edits, reads } = setup();
     await seed();
     void commit("live");
     host.observe({ ...project(), projectCanRedo: true });
-    const stale = commit();
+    const released = commit();
     await tick();
-    expect(edits).toHaveLength(0);
-    await stale;
+    expect(edits[0].edit).toEqual({ kind: "setFader", track: 1, pan: 0.5 });
+    edits[0].reply.resolve(applied(mixer(4)));
+    expect(await released).toBe(true);
+    reads[1].resolve(mixer(3));
+    await tick();
+    expect(host.current().binding?.stamp.revision).toBe(4);
   });
 
-  it("surfaces a scoped refusal with its authoritative snapshot and clears pending", async () => {
+  it("surfaces a scoped release refusal without locking other strips", async () => {
     const { host, seed, edits, commit, strip, projectReads } = setup();
     await seed();
     const settled = commit();
     await tick();
-    expect(host.current().pending).toBe(true);
+    expect(host.current().pending).toBe(false);
     edits[0].reply.resolve({ status: "refused", state: mixer(4), changed: false, createdIds: [], message: "Route refused" });
     expect(await settled).toBe(false);
     expect(host.current()).toMatchObject({
@@ -573,7 +611,7 @@ describe("mixer host ordering", () => {
     expect(host.current().insert?.detail?.insert).toBe(2);
   });
 
-  it("does no native work for live/cancel and drops a held gesture across a revision", async () => {
+  it("drops unsent previews on cancel and keeps a held field across a refresh", async () => {
     const { host, seed, edits, reads, commit } = setup();
     await seed();
     void commit("live");
@@ -583,16 +621,12 @@ describe("mixer host ordering", () => {
     const refresh = host.refresh();
     reads[1].resolve(mixer(2));
     await refresh;
-    void commit("live"); // A continuation of the retired gesture cannot rebase onto revision 2.
-    const stale = commit();
-    await tick();
-    expect(edits).toHaveLength(0);
-    await stale;
-    const oneShot = commit();
+    void commit("live");
+    const released = commit();
     await tick();
     expect(edits[0].stamp.revision).toBe(2);
     edits[0].reply.resolve(applied(mixer(3)));
-    expect(await oneShot).toBe(true);
+    expect(await released).toBe(true);
   });
 
   it("binds editor actions to the checked owner and stamp before entering the lane", async () => {

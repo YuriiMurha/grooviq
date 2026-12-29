@@ -11,6 +11,7 @@ use std::{
 use ts_rs::{Config, TS, TypeVisitor};
 
 const MIGRATED: &[&str] = &[
+    "mixer_cmds::mixer_fader_live",
     "arrangement_cmds::arrangement_curve",
     "arrangement_cmds::arrangement_edit",
     "arrangement_cmds::arrangement_history",
@@ -88,6 +89,7 @@ const DEFERRED: &[(&str, &str)] = &[
     ("arrangement_cmds::arrangement_waveform", "binary"),
     ("mixer_cmds::mixer_view", "mixer"),
     ("mixer_cmds::mixer_edit", "mixer"),
+    ("mixer_cmds::mixer_fader_release", "mixer"),
     ("mixer_cmds::mixer_insert_detail", "mixer"),
     ("mixer_meter_cmd::mixer_meter", "mixer"),
     ("mixer_meter_cmd::mixer_insert_meter", "mixer"),

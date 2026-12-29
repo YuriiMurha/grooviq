@@ -554,12 +554,12 @@ fn page_load_restores_holds_and_retries_under_pressure() {
     s.fader_live(generation, strip, db(-9.)).unwrap();
     s.fader_live(generation, MASTER, pan(1.)).unwrap();
     while c.lock().unwrap().send(Command::Stop).is_ok() {}
-    s.cancel_fader_previews();
+    s.cancel_live_previews();
     p.process(&mut [0.; 1024], 2);
     s.collect_recorded(&[], now);
     assert_eq!(c.lock().unwrap().state().mix, stored);
     s.fader_live(generation, strip, pan(-1.)).unwrap();
-    s.cancel_fader_previews();
+    s.cancel_live_previews();
     assert_eq!(c.lock().unwrap().state().mix, stored);
 }
 

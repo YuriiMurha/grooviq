@@ -1,6 +1,6 @@
 import { LiveCoalescer } from "../devices/controls/paramDrag";
 
-type Hold<T> = { target: T; value: number; queued: boolean; sent: boolean };
+type Hold<T> = { target: T; value: number; queued: boolean; sent?: number };
 
 /** A frame may wait behind earlier work. Read the newest value only at dispatch. */
 export class PreviewFrames<T> {
@@ -19,15 +19,17 @@ export class PreviewFrames<T> {
     if (!Number.isFinite(value)) return;
     const hold = this.holds.get(key);
     if (hold) hold.value = value;
-    else this.holds.set(key, { target, value, queued: false, sent: false });
+    else this.holds.set(key, { target, value, queued: false });
     if (!hold?.queued) this.live.push(key, value);
   }
+
+  lastSent(key: string) { return this.holds.get(key)?.sent; }
 
   end(key: string): T | undefined {
     this.live.settle(key);
     const hold = this.holds.get(key);
     this.holds.delete(key);
-    return hold?.sent ? hold.target : undefined;
+    return hold?.sent !== undefined ? hold.target : undefined;
   }
 
   private flush(key: string) {
@@ -37,7 +39,7 @@ export class PreviewFrames<T> {
     this.enqueue(hold.target, async () => {
       if (this.holds.get(key) !== hold) return;
       hold.queued = false;
-      hold.sent = true;
+      hold.sent = hold.value;
       await this.send(hold.target, hold.value);
     });
   }

@@ -3,6 +3,7 @@ import type { MixerEdit, MixerEditReply, MixerInsertDetail, MixerInsertReply, Mi
 import { errorText, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "../project/context";
 import { bindMixerSnapshot, type MixerBinding } from "./mixerBinding";
+import { FaderPreview, type FaderTarget } from "./faderPreview";
 import { targetKey, type MixerCommand, type MixerError, type MixerTrack, type ParamTarget } from "./mixerModel";
 
 /** One explicit rack click. Track is the stable ID, absent for Master. */
@@ -31,6 +32,8 @@ type MixerHostAdapter = Readonly<{
   readProject: () => Promise<ProjectView>;
   readMixer: () => Promise<MixerSnapshot>;
   readInsert: (target: MixerInsertTarget) => Promise<MixerInsertReply>;
+  live: (target: FaderTarget, value: number | null) => Promise<void>;
+  release: (target: FaderTarget, value: number) => Promise<MixerEditReply>;
   edit: (stamp: ArrangementStamp, edit: MixerEdit) => Promise<MixerEditReply>;
   clearClip?: (nodeId: string) => void;
 }>;
@@ -65,6 +68,18 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   const subscribers = new Set<() => void>();
   const gestures = new Map<string, { target: ParamTarget; stamp: ArrangementStamp | null }>();
 
+  async function sendLive(target: FaderTarget, value: number | null) {
+    try { await adapter.live(target, value); }
+    catch (error) {
+      // A missed move can leave the preceding frame held past release.
+      if (value !== null) await sendLive(target, null);
+      if (active && state.binding?.stamp.generation === target.generation) {
+        update({ error: { nodeId: null, message: errorText(error) } });
+      }
+    }
+  }
+  const faders = new FaderPreview(sendLive);
+
   function update(fields: Partial<MixerHostState>) {
     state = { ...state, ...fields };
     for (const notify of subscribers) notify();
@@ -77,7 +92,17 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   }
 
   function invalidateGestures() {
-    for (const gesture of gestures.values()) gesture.stamp = null;
+    for (const gesture of gestures.values()) if (gesture.target.kind === "send") gesture.stamp = null;
+  }
+
+  function cancelHolds() {
+    for (const { target, stamp } of gestures.values()) {
+      const track = state.binding?.resolveTrack(target.nodeId);
+      if (stamp && track !== undefined && target.kind !== "send") {
+        void faders.cancel({ generation: stamp.generation, track, field: target.kind });
+      }
+    }
+    gestures.clear();
   }
 
   function reset() {
@@ -89,8 +114,8 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   }
 
   function retire() {
+    cancelHolds();
     reset();
-    invalidateGestures();
     if (active && state !== EMPTY) {
       state = EMPTY;
       for (const notify of subscribers) notify();
@@ -125,7 +150,13 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const binding = bindMixerSnapshot(snapshot);
     invalidateGestures();
     for (const [key, gesture] of gestures) {
-      if (!binding.ownsParamTarget(gesture.target)) gestures.delete(key);
+      if (!binding.ownsParamTarget(gesture.target)) {
+        const track = before?.resolveTrack(gesture.target.nodeId);
+        if (gesture.stamp && track !== undefined && gesture.target.kind !== "send") {
+          faders.drop({ generation, track, field: gesture.target.kind });
+        }
+        gestures.delete(key);
+      }
     }
     const previousInsert = state.insert;
     const reopened = previousInsert && binding.translate({
@@ -215,20 +246,31 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     }
   }
 
-  async function submit(nodeId: string, base: ArrangementStamp, action: MixerEdit, owner?: OpenInsert): Promise<boolean> {
-    if (state.pending || adapter.blocked() || !sameStamp(state.binding?.stamp, base)) return false;
+  type Release = { kind: "release"; target: FaderTarget; value: number; before?: Promise<void> };
+  async function submit(nodeId: string, base: ArrangementStamp, action: MixerEdit | Release, owner?: OpenInsert): Promise<boolean> {
+    const release = action.kind === "release";
+    if ((!release && state.pending) || adapter.blocked() || !sameStamp(state.binding?.stamp, base)) return false;
     const origin = adapter.stamp();
     const atEpoch = epoch;
     const current = () => still(origin, atEpoch);
     if (!current() || origin.generation !== base.generation) return false;
     let accepted = false;
-    update({ pending: true, error: null });
+    let answered = false;
+    update(release ? { error: null } : { pending: true, error: null });
     try {
       const ran = await adapter.runFor(origin, async (generation) => {
         let reconciled = false;
-        if (current() && generation === base.generation && sameStamp(state.binding?.stamp, base) && (!owner || state.insert === owner)) {
+        if (release && action.before) await action.before;
+        const binding = state.binding;
+        const present = binding?.resolveTrack(nodeId) !== undefined;
+        const toggle = action.kind === "setTrackMute" || action.kind === "setTrackSolo";
+        const valid = release || toggle ? present : sameStamp(binding?.stamp, base);
+        if (current() && binding && generation === base.generation && valid && (!owner || state.insert === owner)) {
           try {
-            const reply = await adapter.edit(base, action);
+            const reply = release
+              ? await adapter.release(action.target, action.value)
+              : await adapter.edit(binding.stamp, action);
+            answered = true;
             const error = reply.status === "refused" ? { nodeId, message: reply.message } : null;
             reconciled = current() && publish(reply.state, base.generation, error);
             accepted = reconciled && reply.status === "applied";
@@ -252,7 +294,13 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       if (current()) update({ error: { nodeId, message: errorText(error) } });
       return false;
     } finally {
-      if (active && epoch === atEpoch) update({ pending: false });
+      // Native replies include refusal and restore. A skipped command or IPC
+      // failure has no such guarantee. Finish restoring before the next move.
+      if (release && !answered) {
+        await action.before;
+        await sendLive(action.target, null);
+      }
+      if (!release && active && epoch === atEpoch) update({ pending: false });
     }
   }
 
@@ -261,6 +309,25 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const blocked = !active || !binding || adapter.blocked() || adapter.stamp().generation !== binding.stamp.generation;
     if (command.type === "param") {
       const key = targetKey(command.target);
+      if (command.target.kind !== "send") {
+        const track = binding?.resolveTrack(command.target.nodeId);
+        if (!binding || track === undefined) return;
+        const target = { generation: binding.stamp.generation, track, field: command.target.kind };
+        const gesture = gestures.get(key);
+        if (command.phase === "live") {
+          if (!gesture) gestures.set(key, { target: command.target, stamp: blocked ? null : binding.stamp });
+          if (!blocked && gesture?.stamp !== null) faders.move(target, command.value);
+          return;
+        }
+        gestures.delete(key);
+        if (command.phase === "cancel" || blocked || gesture?.stamp === null) {
+          void faders.cancel(target);
+          return;
+        }
+        if (!Number.isFinite(command.value)) { void faders.cancel(target); return; }
+        return faders.release(target, command.value, before => submit(command.target.nodeId, binding.stamp,
+          { kind: "release", target, value: command.value, before }));
+      }
       if (command.phase === "live") {
         if (binding?.ownsParamTarget(command.target) && !gestures.has(key)) {
           gestures.set(key, { target: command.target, stamp: blocked || state.pending ? null : binding.stamp });
@@ -318,7 +385,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   return {
     connect(next: Pick<MixerHostAdapter, "stamp" | "runFor" | "clearClip" | "revealSelected">) { adapter = { ...adapter, ...next }; },
     start() { active = true; },
-    stop() { active = false; reset(); gestures.clear(); state = EMPTY; },
+    stop() { active = false; cancelHolds(); reset(); state = EMPTY; },
     current: () => state,
     subscribe(notify: () => void) { subscribers.add(notify); return () => { subscribers.delete(notify); }; },
     observe, refresh, requestTrack, retire, invalidateGestures, command, applyInsert, assignSource, addTrack,
