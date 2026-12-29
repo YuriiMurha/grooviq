@@ -542,7 +542,20 @@ impl AudioProcessor {
             self.mixer_meter.clear(&self.live.mixer_meter);
         }
         // At most one fixed-size capture per 1024 rendered frames; no work when unleased.
-        if self.clock.is_multiple_of(1024) {
+        if self.clock.is_multiple_of(crate::automation_meter::INTERVAL) {
+            let target = self.live.automation.selected(self.clock);
+            if target != 0
+                && !self.faulted
+                && self.transport.playing()
+                && self.graph.playback_mode == crate::PlaybackMode::Song
+            {
+                self.graph.capture_automation(
+                    target,
+                    &self.live.automation,
+                    self.clock,
+                    self.applied_seek_id,
+                );
+            }
             let instance = self.live.synth.selected(self.clock);
             let meter = if instance != 0 && !self.faulted {
                 self.graph.synth_meter(instance).map(|mut meter| {
@@ -941,6 +954,7 @@ impl AudioProcessor {
                         self.with_graph(|g| g.set_choke(channel, group));
                     }
                     Command::Seek { tick } => {
+                        self.live.automation.clear();
                         self.with_graph(Graph::transport_stopped);
                         self.transport.seek(start, tick);
                         if let Some(id) = seek_id {
@@ -959,6 +973,7 @@ impl AudioProcessor {
                         self.with_graph(|g| g.playback_mode = mode);
                     }
                     Command::SetSongLoop { region } => {
+                        self.live.automation.clear();
                         let tick = self.graph.position(self.transport.position_ticks(start));
                         let tick =
                             region.map_or(tick, |r| tick.clamp(r.start_tick, r.end_tick - 1));
@@ -1024,6 +1039,7 @@ impl AudioProcessor {
         // A finish can leave a block-boundary release pending: force it before re-anchoring.
         self.with_graph(Graph::transport_stopped);
         let cursor = self.transport.position_ticks(at);
+        self.live.automation.clear();
         self.transport.start(at, loops);
         if self.graph.playback_mode == crate::PlaybackMode::Song {
             let cursor = self.graph.song_loop.map_or_else(
@@ -1046,6 +1062,7 @@ impl AudioProcessor {
     fn stop(&mut self, at: u64) {
         self.recorder.end(&self.transport, at, &self.live);
         self.metronome.release();
+        self.live.automation.clear();
         self.transport.stop();
         self.with_graph(Graph::transport_stopped);
     }
@@ -1299,6 +1316,7 @@ impl AudioProcessor {
         self.graph.stop_mix_transition();
         self.mixer_meter.clear(&self.live.mixer_meter);
         self.live.insert_meter.clear();
+        self.live.automation.clear();
         self.successful_blocks = 0;
         self.held_worker_frames = 0;
         self.faulted = true;
@@ -1314,6 +1332,7 @@ impl AudioProcessor {
             if graph.generation() == self.generation && self.graph.hand_workers_to(&mut graph) {
                 self.mixer_meter.clear(&self.live.mixer_meter);
                 self.live.insert_meter.clear();
+                self.live.automation.clear();
                 self.successful_blocks = 0;
                 self.held_worker_frames = 0;
                 let new_len = graph.pattern_length();

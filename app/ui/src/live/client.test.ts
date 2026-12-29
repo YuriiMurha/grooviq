@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { connectLive, type LiveFrame } from "./client";
+import { connectLive, subscribeInstrumentTransport, type LiveFrame } from "./client";
 
 /** A stand-in for the browser WebSocket: records every instance; tests drive its events. */
 class FakeSocket {
@@ -130,4 +130,26 @@ test("connection resets and ignores old or stopped socket deliveries", () => {
   stop(); fresh.onmessage?.({ data: v3(1) });
   expect(frames).toHaveLength(1);
   expect(lifecycle).toHaveBeenCalledTimes(4);
+});
+
+test("instrument readers lose the transport on a drop, resume on a fresh frame and stop on teardown", () => {
+  const events: (bigint | null)[] = [];
+  const off = subscribeInstrumentTransport(frame => events.push(frame?.appliedSeekId ?? null));
+  const stop = connectLive(endpoint, () => {}, { WebSocketImpl });
+  try {
+    const old = FakeSocket.all[0];
+    old.onmessage?.({ data: v3(1, 1n) });
+    old.drop();
+    expect(events).toEqual([1n, null]);
+    vi.advanceTimersByTime(250);
+    const fresh = FakeSocket.all[1];
+    fresh.onmessage?.({ data: v3(1, 2n) });
+    old.drop();
+    old.onmessage?.({ data: v3(1, 3n) });
+    expect(events).toEqual([1n, null, 2n]);
+  } finally {
+    stop();
+    off();
+  }
+  expect(events).toEqual([1n, null, 2n, null]);
 });

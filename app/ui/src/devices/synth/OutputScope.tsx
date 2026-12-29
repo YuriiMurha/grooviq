@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { decodeSynthMeter, readSynthMeter } from "../../api/synthMeter";
 import { isProjectReplacing, onProjectReplacing } from "../../project/replacement";
 import { subscribePixelRatioChange, subscribeThemeChange } from "../../ui/signals";
+import { subscribeInstrumentPoll } from "../instrumentClock";
 
 import { envelopeMeter, lfoMeter } from "./meterGeometry";
 import { useDeviceScale } from "../deviceScale";
@@ -9,10 +10,7 @@ import { drawScope, fitScope, readScopeLook } from "./scopeDrawing";
 import { SILENT_SCOPE_DISPLAY, scopeDisplayChanged, scopeStatus } from "./scopeWake";
 import "./meterMotion.css";
 
-const POLL_MS = 33;
 const STALE_MS = 250;
-// The IPC gate is shared by the editors, so keep the polling cadence across selection changes.
-let lastMeterRead = -Infinity;
 
 function setMeterAttribute(element: SVGElement, name: string, value: string) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
@@ -53,7 +51,7 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
     let look = readScopeLook(scopeCanvas);
     let disposed = false;
     let frame: number | undefined;
-    let pollTimer: number | undefined;
+    let unsubscribePoll: (() => void) | undefined;
     let expiry: number | undefined;
     let epoch = 0;
     let instance: number | null = null;
@@ -112,24 +110,14 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
     };
 
     const canPoll = () => !disposed && active && !document.hidden;
-    const untilNextRead = () => lastMeterRead + POLL_MS - performance.now();
-    const queuePoll = (delay = untilNextRead()) => {
-      if (canPoll() && pollTimer === undefined) {
-        pollTimer = window.setTimeout(poll, Math.max(0, Math.ceil(delay)));
-      }
-    };
     function poll() {
-      pollTimer = undefined;
       if (!canPoll()) return;
-      const remaining = untilNextRead();
-      if (remaining > 0) { queuePoll(remaining); return; }
-      if (isProjectReplacing()) { clear(); queuePoll(POLL_MS); return; }
+      if (isProjectReplacing()) { clear(); return; }
       const request = readSynthMeter(channel, generation, instance);
-      if (!request) { queuePoll(POLL_MS); return; }
-      lastMeterRead = performance.now();
+      if (!request) return;
       const requestEpoch = epoch;
       const acceptsReply = () => canPoll() && epoch === requestEpoch && !isProjectReplacing();
-      void request.then((raw) => {
+      return request.then((raw) => {
         if (!acceptsReply()) return;
         const meter = decodeSynthMeter(raw, instance);
         if (!meter) { clear(); return; }
@@ -142,7 +130,7 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
         if (display !== SILENT_SCOPE_DISPLAY) expiry = window.setTimeout(clear, STALE_MS);
       }, () => {
         if (acceptsReply()) clear();
-      }).finally(() => queuePoll());
+      });
     }
 
     const reset = () => {
@@ -152,10 +140,9 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
       wake();
     };
     const onVisibility = () => {
-      window.clearTimeout(pollTimer);
-      pollTimer = undefined;
+      unsubscribePoll?.();
       reset();
-      queuePoll();
+      if (canPoll()) unsubscribePoll = subscribeInstrumentPoll(poll);
     };
     document.addEventListener("visibilitychange", onVisibility);
     const unsubscribeReplacement = onProjectReplacing(reset);
@@ -173,11 +160,11 @@ export function OutputScope({ channel, active, generation }: { channel: number; 
       ],
     });
     wake();
-    queuePoll();
+    if (canPoll()) unsubscribePoll = subscribeInstrumentPoll(poll);
     return () => {
       disposed = true;
       if (frame !== undefined) cancelAnimationFrame(frame);
-      window.clearTimeout(pollTimer);
+      unsubscribePoll?.();
       cancelExpiry();
       document.removeEventListener("visibilitychange", onVisibility);
       unsubscribeReplacement();
