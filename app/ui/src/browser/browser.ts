@@ -596,7 +596,9 @@ export class BrowserModel {
 
   acceptedPlacement(token?: string) {
     const id = this.placements[0]?.undo?.id;
-    this.receipt = id && token ? { id, token } : undefined;
+    // A read-back proves the new sound landed but cannot replace an earlier
+    // press's exact receipt. The native head still checks that token.
+    if (id && token) this.receipt = { id, token };
     // Even an intervening step is now below this placement in native history (#1520).
     for (const item of this.placements.slice(1)) this.updateUndo(item, { token });
   }

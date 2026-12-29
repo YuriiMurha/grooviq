@@ -1410,6 +1410,7 @@ impl Session {
         use history_head::Target;
         let mut clip_change = None;
         let mut location = (None, None);
+        let mut applied_token = None;
         let result = (|| -> Result<HistoryEffect, String> {
             self.arrangement_stamp(generation, revision)?;
             let chosen = self.next_entry(undo);
@@ -1425,6 +1426,7 @@ impl Session {
                 .describe_entry(undo, entry)
                 .ok_or("Missing history entry")?;
             location = (head.pattern, head.channel);
+            applied_token = Some(head.token);
             if let Target::Trim(channel) = entry.target {
                 self.step_trim_history(channel, entry.order, undo, now)
                     .map_err(|e| e.to_string())?;
@@ -1660,6 +1662,7 @@ impl Session {
         }
         result
             .map(|effect| HistoryAck {
+                applied_token,
                 pattern: location
                     .0
                     .filter(|id| self.project.patterns.iter().any(|p| p.id == *id)),
