@@ -177,14 +177,19 @@ test("pointer and keyboard choices run once and return Space to playback", async
   await title.press("Enter");
   await expect(app.getByRole("menuitem").first()).toBeFocused();
   await app.keyboard.press("End");
+  await expect(app.getByRole("menuitem", { name: "Settings" })).toBeFocused();
   await app.keyboard.press("ArrowUp");
+  const exportWav = app.getByRole("menuitem", { name: /^Export WAV/ });
+  await expect(exportWav).toBeFocused();
+  await app.keyboard.press("ArrowUp");
+  await expect(app.getByRole("menuitem", { name: /^Save as/ })).toBeFocused();
   await app.keyboard.press("Space");
   await expect.poll(dialogs).toEqual(["open", "save", "save"]);
   await spacePlays(app);
 
   await title.click();
-  await app.getByRole("menuitem").last().click();
-  const dialog = app.getByRole("dialog");
+  await exportWav.click();
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
   await expect(dialog).toBeVisible();
   const mod = await app.evaluate(() => /^mac/i.test(navigator.platform) ? "Meta" : "Control");
   await app.keyboard.press(mod + "+o");
