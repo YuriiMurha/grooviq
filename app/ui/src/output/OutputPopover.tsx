@@ -51,7 +51,9 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
     const el = box.current;
     // The project menu and the output button both open Settings.
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (el) focusInto(el);
+    const selected = el?.querySelector<HTMLInputElement>('input[name="output"]:checked');
+    if (selected) selected.focus({ preventScroll: true });
+    else if (el) focusInto(el);
     return () => {
       const active = document.activeElement;
       // On unmount the dialog is already gone, so focus has fallen back to the page body unless

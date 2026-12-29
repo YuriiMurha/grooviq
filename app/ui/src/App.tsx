@@ -42,6 +42,7 @@ import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
 import type { LiveFrame } from "./live/decode";
 import { Meter } from "./meter/Meter";
+import { toneSwitch } from "./output/toneSwitch";
 import { OutputChip } from "./output/OutputChip";
 import { OutputPopover } from "./output/OutputPopover";
 import { ProjectContext } from "./project/context";
@@ -132,6 +133,11 @@ export function App() {
     setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), TOAST_MS);
   }, []);
 
+  const [testSignal] = useState(() => toneSwitch(testTone, setTone));
+  const toneFailed = useCallback((error: unknown, on: boolean) => {
+    toast(String(error), true);
+    if (!on) setOpen(true);
+  }, [toast]);
   const session = useSession(useCallback((message: string) => toast(message, true), [toast]));
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
@@ -386,7 +392,7 @@ export function App() {
           if (!isProjectReplacementPending()) {
             rulerLive.observe(Number(frame.positionTicks), frame.appliedSeekId);
           }
-          if (before?.tone !== frame.tone) setTone(frame.tone);
+          if (before?.tone !== frame.tone) testSignal.observe(frame.tone);
           const believed = playGuard.current.believe(frame.playing);
           if (frame.playing) {
             // A Play the UI did not send (another window): followed on the edge.
@@ -416,18 +422,21 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive, testSignal]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
     current && latencyFrames !== null ? Math.round((latencyFrames / current.sampleRate) * 1000) : null;
 
   const toggleKeyboard = () => setKeyboard(on => !on);
+  const close = useCallback(() => {
+    void testSignal.stop(toneFailed);
+    setOpen(false);
+  }, [testSignal, toneFailed]);
   const toggleOpen = () => {
-    if (!open) refresh();
-    setOpen(!open);
+    if (open) close();
+    else { refresh(); setOpen(true); }
   };
-  const close = useCallback(() => setOpen(false), []);
   // A failed change shows why and puts the saved settings back.
   const fail = (e: unknown) => {
     toast(String(e), true);
@@ -442,13 +451,6 @@ export function App() {
     setGuard(on);
     audioSetGuard(on).then(refresh, fail);
   };
-  // Live frames confirm the tone (and turn it off after a guard stop); set it here too, so the
-  // button still works while the stream reconnects.
-  const toggleTone = () => {
-    const on = !tone;
-    testTone(on).then(() => setTone(on), (e: unknown) => toast(String(e), true));
-  };
-
   const sampleRate = current?.sampleRate ?? FALLBACK_RATE;
   const rackError = useCallback((message: string) => toast(message, true), [toast]);
 
@@ -507,12 +509,12 @@ export function App() {
           </>}
           <div className="toolbar-audio">
             <div className="chip-anchor">
-              <OutputChip output={current} latencyMs={latencyMs} open={open} tone={tone} onToggle={toggleOpen} />
+              <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />
               {open && (
                 <OutputPopover
                   outputs={outputs}
                   tone={tone}
-                  onTone={toggleTone}
+                  onTone={() => void testSignal.toggle(toneFailed)}
                   chosen={chosen}
                   guard={guard}
                   log={log}

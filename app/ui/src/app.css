@@ -106,7 +106,6 @@ input {
   font-weight: 600;
 }
 
-.chip-icon,
 .device-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -343,6 +342,22 @@ input[type="checkbox"] {
 
 .workspace:has(.panel-roll) .rack-foot {
   padding-block: 3px;
+}
+
+.pattern-workspace {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pattern-workspace-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
 .workspace-playlist:not([hidden]) {
@@ -1045,7 +1060,6 @@ input[type="checkbox"] {
 }
 
 .autosave-warning.btn {
-  grid-area: 1 / 2 / span 2;
   color: var(--warn);
   border-color: var(--warn);
   font-size: 12px;

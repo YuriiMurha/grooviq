@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { cpus } from "node:os";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { patternChip } from "../e2e/patternHelpers";
 import { expect, test, type Mock } from "../e2e/fixture";
 import type { ArrangementOperation } from "../src/api/arrangement";
 import { projectClipRect } from "../src/playlist/geometry";
@@ -383,7 +384,7 @@ const canonical = (mock: Mock) => mock.eval<{ revision: number; clips: typeof se
 );
 
 test("measures real Playlist input with a dense silent arrangement", async ({ app, mock, browser }, testInfo) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });

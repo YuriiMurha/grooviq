@@ -27,6 +27,8 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
             {items.map((item, index) => (
               <Base.Item key={item.action} className="menu-item" label={item.label}
                 ref={index === initialIndex ? focusFirst : undefined} disabled={item.disabled}
+                role={item.checked ? (item.checked.kind === "radio" ? "menuitemradio" : "menuitemcheckbox") : "menuitem"}
+                aria-checked={item.checked?.value}
                 data-hint={item.hint}
                 onKeyDown={(event) => {
                   // The opening key may still be down when the first item takes focus.
@@ -39,7 +41,7 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
                   button.focus({ preventScroll: true });
                   item.pick();
                 }}>
-                <Icon name={item.icon} />
+                <Icon name={item.checked?.value ? "check" : item.icon} />
                 <span>{item.label}</span>
                 {item.shortcut && <kbd aria-hidden>{item.shortcut}</kbd>}
               </Base.Item>

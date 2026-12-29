@@ -32,8 +32,7 @@ type Props = {
 
 const compact = "(max-width: 889px)";
 
-/** Remove the menu as well as its trigger on resize. Keep the keyboard in the
- * transport when the control that had focus has moved into or out of More. */
+/** Move focus to Play if resizing the window hides the current control. */
 export function TransportMenu({ picker, metronome, keyboard, onMetronome, onKeyboard, onError }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [small, setSmall] = useState(() => window.matchMedia?.(compact).matches ?? false);
@@ -51,18 +50,21 @@ export function TransportMenu({ picker, metronome, keyboard, onMetronome, onKeyb
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
   }, []);
-  const next = picker.mode === "song" ? "pattern" : "song";
   return <div ref={box} className="transport-options" hidden={!small}>
     {small && <Menu label="Transport options" triggerClass="btn transport-more" title="Transport options"
       hint="Change playback mode, metronome or typing keyboard." onError={onError}
       items={[
-        { action: "mode", icon: "music-2", label: next === "song" ? "Play song" : "Play pattern", disabled: !!modeDisabled(picker) },
-        { action: "metronome", icon: "metronome", label: metronome ? "Turn metronome off" : "Turn metronome on" },
-        { action: "keyboard", icon: "keyboard", label: keyboard ? "Turn typing keyboard off" : "Turn typing keyboard on" },
+        { action: "pattern", icon: "music-2", label: "Pattern", disabled: !!modeDisabled(picker),
+          checked: { kind: "radio", value: picker.mode === "pattern" } },
+        { action: "song", icon: "list-music", label: "Song", disabled: !!modeDisabled(picker),
+          checked: { kind: "radio", value: picker.mode === "song" } },
+        { action: "metronome", icon: "metronome", label: "Metronome", checked: { kind: "checkbox", value: metronome } },
+        { action: "keyboard", icon: "keyboard", label: "Typing keyboard", checked: { kind: "checkbox", value: keyboard } },
       ]}
       onAction={action => {
-        if (action === "mode") void picker.changeMode(next);
-        else if (action === "metronome") onMetronome();
+        if (action === "pattern" || action === "song") {
+          if (action !== picker.mode) void picker.changeMode(action);
+        } else if (action === "metronome") onMetronome();
         else onKeyboard();
       }}>
       <Icon name="ellipsis" /><span className="visually-hidden">Transport options</span>

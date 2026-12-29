@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "../kit/icons";
 import { isProjectReplacing } from "../project/replacement";
 import type { PickerAction } from "./lifecycle";
@@ -24,6 +24,10 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const drag = useRef<ReturnType<typeof startPatternDrag> | null>(null);
+  const endedOutside = useRef(false);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const [dismissedLoad, setDismissedLoad] = useState(false);
+  if (!loadError && dismissedLoad) setDismissedLoad(false);
   const id = useId();
   const focusRow = (pattern?: number) => {
     const row = list.current?.querySelector<HTMLButtonElement>(pattern === undefined ? '[aria-current="true"]' : `button[data-pattern="${pattern}"]`);
@@ -44,7 +48,10 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     // A disconnected source invalidates the Playlist's live drag. Hide the
     // popover while dragging outside, then unmount it at the end of the drag.
     const leave = (e: globalThis.DragEvent) => {
-      if (drag.current && !popup.current?.contains(e.target as Node)) setOpen("drag");
+      if (drag.current && !popup.current?.contains(e.target as Node)) {
+        endedOutside.current = true;
+        setOpen("drag");
+      }
     };
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("focusin", outside, true);
@@ -55,24 +62,34 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       window.removeEventListener("dragover", leave, true);
     };
   }, [open]);
+  const finishDrag = useEffectEvent(() => {
+    const held = drag.current;
+    if (!held) return;
+    drag.current = null;
+    const active = document.activeElement;
+    const keepFocus = active !== document.body && !anchor.current?.contains(active);
+    if (open === "list" && !endedOutside.current && held.element !== trigger.current) {
+      if (!keepFocus) focusRow(held.payload.pattern);
+    } else dismiss(!keepFocus);
+  });
   useLayoutEffect(() => {
-    const off = onPatternDragEnd(() => {
-      if (!drag.current) return;
-      drag.current = null;
-      dismiss(false);
-    });
+    const off = onPatternDragEnd(finishDrag);
     return () => { off(); endPatternDrag(drag.current); };
   }, []);
   useLayoutEffect(() => {
     const held = drag.current;
     if (held && (busy || !held.element.isConnected || held.payload.generation !== bank?.generation)) endPatternDrag(held);
-  }, [bank, busy]);
+    // Undo or a new bank can remove the focused row without a blur event.
+    if (open === "list" && !held && lastFocus.current && !lastFocus.current.isConnected &&
+        document.activeElement === document.body) focusRow();
+  }, [bank, busy, open]);
 
   const start = (event: DragEvent<HTMLButtonElement>, pattern: number | undefined) => {
     if (busy || !bank || pattern === undefined || isProjectReplacing()) { event.preventDefault(); return; }
     const payload = { generation: bank.generation, pattern };
     event.dataTransfer.effectAllowed = "copy";
     event.dataTransfer.setData(PATTERN_DRAG_TYPE, JSON.stringify(payload));
+    endedOutside.current = false;
     drag.current = startPatternDrag(event.currentTarget, payload);
   };
   const end = (event: DragEvent<HTMLButtonElement>) => {
@@ -84,7 +101,12 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const source = popup.current;
     const accepted = await act(action);
     if (!source || source !== popup.current) return;
-    if (!accepted) { focusRow(); return; }
+    if (!accepted) {
+      const field = action.kind === "rename" && source.querySelector<HTMLInputElement>("input");
+      if (field) field.focus();
+      else focusRow();
+      return;
+    }
     if (action.kind === "select") dismiss(true);
     else {
       setDraft(null);
@@ -100,15 +122,16 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const title = current ? `Pattern ${selected + 1} of ${patterns.length} · ${current.name}` : "Patterns";
   const alert = failure && <div role="alert" className="pattern-alert">
     <span>{failure}</span>
-    {loadError ? <button type="button" className="btn" disabled={busy}
-      onClick={() => { trigger.current?.focus(); void picker.reload(); }}>Reload patterns</button> :
-      <button type="button" className="btn" onClick={() => {
-        if (open) focusRow(); else trigger.current?.focus();
-        picker.dismissMessage();
-      }}>Dismiss</button>}
+    {loadError && <button type="button" className="btn" disabled={busy}
+      onClick={() => { trigger.current?.focus(); void picker.reload(); }}>Reload patterns</button>}
+    {(!loadError || !open) && <button type="button" className="btn" onClick={() => {
+      if (open) focusRow(); else trigger.current?.focus();
+      if (loadError) setDismissedLoad(true);
+      else picker.dismissMessage();
+    }}>Dismiss</button>}
   </div>;
   return <div ref={anchor} className="pattern-anchor" onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.key !== "Escape" || !open) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.key !== "Escape" || !open || drag.current) return;
     event.preventDefault();
     event.stopPropagation();
     if (draft) cancelName();
@@ -122,7 +145,8 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       onKeyDown={event => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
-          setOpen("list");
+          if (open === "list") focusRow();
+          else setOpen("list");
         }
       }}>
       {failure ? <Icon name="triangle-alert" /> : <i aria-hidden="true" />}
@@ -130,9 +154,11 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       {current && <span className="pattern-number">{selected + 1}/{patterns.length}</span>}
       <Icon name="chevron-down" size={10} />
     </button>
+    {state.pending && <span className="visually-hidden" role="status">Updating patterns…</span>}
     {picker.modePending && <span className="visually-hidden" role="status">Changing mode…</span>}
-    {!open && alert}
+    {!open && (!loadError || !dismissedLoad) && alert}
     {open && <div id={id} ref={popup} className="pattern-popup" role="dialog" aria-label="Patterns"
+      onFocusCapture={e => { lastFocus.current = e.target; }}
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>
         <button type="button" className="btn" disabled={busy || !bank} title="New pattern"
@@ -144,9 +170,14 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       {alert}
       <ul ref={list} onKeyDown={event => {
         if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-        const buttons = Array.from(list.current!.querySelectorAll<HTMLButtonElement>("button[data-pattern]"));
-        const next = patternRow(event.key, buttons.length, buttons.indexOf(event.target));
-        if (next !== null) { event.preventDefault(); buttons[next]?.focus(); }
+        const rows = Array.from(event.currentTarget.children);
+        const row = event.target.closest("li");
+        if (!row) return;
+        const next = patternRow(event.key, rows.length, rows.indexOf(row));
+        if (next !== null) {
+          event.preventDefault();
+          rows[next]?.querySelector<HTMLButtonElement>("button[data-pattern]")?.focus();
+        }
       }}>
         {patterns.map((pattern, index) => <li key={pattern.id}>
           <button type="button" data-pattern={pattern.id} aria-current={index === selected || undefined}

@@ -9,7 +9,7 @@
 .toolbar .toolbar-project {
   --mark: 36px;
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr);
   grid-template-rows: auto auto;
   align-items: center;
   align-content: center;
@@ -23,6 +23,7 @@
 .toolbar .project-anchor {
   position: static;
   grid-column: 1 / -1;
+  contain: inline-size;
 }
 
 .toolbar .project-mark {
@@ -36,7 +37,20 @@
 
 .toolbar .project-name { font-size: 13px; line-height: 18px; max-width: 100%; }
 .toolbar .save-state { grid-column: 1 / -1; line-height: 16px; }
-.toolbar-project:has(.autosave-warning) .save-state { grid-column: 1; }
+.toolbar-project:has(.autosave-warning) .save-state { grid-column: 1; min-width: 0; }
+.toolbar .autosave-warning.btn, .toolbar .signature-trigger { position: relative; }
+.toolbar .autosave-warning.btn::after, .toolbar .signature-trigger::after {
+  content: "";
+  position: absolute;
+  height: 24px;
+  inset: 0 0 auto;
+}
+.toolbar .signature-trigger::after {
+  width: 24px;
+  left: auto;
+  right: -2px;
+}
+.toolbar .signature-choice:last-child .signature-trigger::after { left: -2px; right: auto; }
 .toolbar .autosave-warning.btn {
   grid-area: 2 / 2;
   justify-self: start;
@@ -125,7 +139,6 @@
 .toolbar .chip-anchor { min-width: var(--control-height); }
 .toolbar .toolbar-audio .chip { height: var(--control-height); gap: 6px; padding: 0 8px; }
 .toolbar .chip-name { max-width: 112px; font-size: 12px; }
-.toolbar .chip[data-tone] { border-color: var(--warn); color: var(--warn); }
 .toolbar .meter { width: clamp(60px, 6vw, 96px); height: var(--control-height); }
 
 .toolbar .popover {
@@ -150,7 +163,7 @@
   color: var(--muted);
   font-size: 11px;
 }
-.settings-title h2 { color: var(--text); }
+.settings-title h2 { color: var(--text); font-size: 14px; margin: 0 auto 0 0; }
 .settings-title .btn { display: grid; place-items: center; padding: 0; width: 26px; height: 26px; }
 .popover .tone { height: 28px; margin: 8px 0 0 4px; font-size: 12px; }
 
@@ -196,6 +209,9 @@
   & .project-name { line-height: 14px; display: flex; }
   & .save-state { line-height: 14px; }
   & .autosave-warning.btn { height: 14px; }
+  /* Extend the warning icon only. The pattern length sits below the text. */
+  & .autosave-warning.btn::after { width: 24px; z-index: 2; }
+  & .signature-trigger::after { top: 50%; transform: translateY(-50%); }
   & .tempo { flex-direction: row; align-items: center; gap: 2px; }
   & .tempo-caption { font-size: 11px; }
   & .tempo-caption .signature-trigger { min-width: 13px; }
@@ -205,8 +221,10 @@
   & :focus-visible { outline-offset: -2px; }
 }
 
+/* Let the media-query listener hand focus to Play before hiding its source.
+   Otherwise Chromium can blur it to body before the change event runs. */
 @media (min-width: 890px) {
-  .toolbar .transport-options { display: none; }
+  .toolbar .transport-options:not(:focus-within) { display: none; }
 }
 
 @media (max-width: 889px) {
@@ -215,14 +233,16 @@
   .toolbar .toolbar-project { --mark: 24px; min-width: 164px; column-gap: 3px; }
   .toolbar .transport-btn.play { width: var(--control-height); }
   .toolbar .transport-btn.record { margin-right: 0; }
-  .toolbar .pattern-mode-controls, .toolbar .toggle-btn, .toolbar .chip-latency { display: none; }
+  .toolbar .pattern-mode-controls:not(:focus-within),
+  .toolbar .toggle-btn:not(:focus),
+  .toolbar .chip-latency { display: none; }
   .toolbar .position-value, .toolbar .bpm-field { font-size: 12px; }
   .toolbar .tempo-caption { gap: 1px; }
   .toolbar .tempo-caption .signature-trigger { min-width: 13px; }
   .toolbar .position .field-caption { display: none; }
-  .toolbar .position-value { min-width: 8.5ch; }
+  .toolbar .position-value { min-width: 8ch; }
   .toolbar .transport .bpm-field { width: 6.25ch; }
-  .toolbar .pattern-anchor { min-width: 87px; }
+  .toolbar .pattern-anchor { min-width: 85px; }
   .toolbar .pattern-chip { gap: 3px; padding-inline: 4px; }
   .toolbar .pattern-chip i { display: none; }
   .toolbar .mx-workspace-toggle { padding-inline: 3px; }

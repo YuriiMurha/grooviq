@@ -274,3 +274,25 @@ test("true New removes the unique source and cannot revive its previous clip sel
   expect((await list(app)).patterns.map(pattern => pattern.id)).toEqual([0]); expect((await view(app)).pattern.id).toBe(0);
   expect(await mock.calls("arrangement_edit")).toHaveLength(1); expect(await mock.calls("transport_play")).toHaveLength(0);
 });
+
+test("Undo removing a focused unique pattern returns focus to the selected pattern", async ({ app, mock }) => {
+  const { panel } = await selected(app);
+  await unique(panel).click();
+  await currentClone(app, panel);
+  await mock.eval("m => m.holdReply('arrangement_history')");
+  try {
+    await patternChip(app).press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(1);
+    const bank = await openPatterns(app);
+    await expect(bank.locator('button[data-pattern="6"]')).toBeFocused();
+  } finally { await mock.eval("m => m.releaseReply('arrangement_history')"); }
+  const bank = app.getByRole("dialog", { name: "Patterns" });
+  await expect(bank.locator('button[data-pattern="6"]')).toHaveCount(0);
+  const selectedId = (await view(app)).pattern.id;
+  const restored = bank.locator(`button[data-pattern="${selectedId}"]`);
+  await expect(restored).toHaveAttribute("aria-current", "true");
+  await expect(restored).toBeFocused();
+  await app.keyboard.press("Escape");
+  await expect(patternChip(app)).toBeFocused();
+  await expect(bank).toBeHidden();
+});
