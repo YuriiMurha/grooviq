@@ -135,7 +135,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
                 keys.input(press.name, press.repeat, next.value, () => ({
                   alive: () => draft.current?.field === field,
                   input: value => {
-                    draft.current = { field, stamp: from, value };
+                    draft.current = { field, stamp: draft.current?.field === field ? draft.current.stamp : from, value };
                     setPreview(draft.current);
                     return true;
                   },

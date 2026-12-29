@@ -1628,7 +1628,9 @@ describe("audio inspector follow-up", () => {
     r.update(11, [{ ...accepted, content }]);
     r.second.resolve(reply(11));
     expect((await r.result).status).toBe("applied");
-    expect((await next).status).toBe("applied");
+    const follow = await next;
+    expect(follow.status).toBe("applied");
+    if (follow.status === "applied") expect(follow.afterRefusal).toBeUndefined();
     expect(await saving).toBe(true);
     expect(r.sent).toHaveLength(2);
     expect(r.controller.unsettled()).toBe(false);

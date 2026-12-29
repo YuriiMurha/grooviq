@@ -572,6 +572,36 @@ test("a held arrow continues to adjust after the shared pause", async ({ app, mo
   expect(await mock.calls("arrangement_edit")).toHaveLength(2);
 });
 
+test("a held arrow keeps its repeats when a save replies in the middle of the next press", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.focus();
+  await mock.eval('m => m.holdReply("arrangement_edit")');
+  try {
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("ArrowRight");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.77) });
+    await app.keyboard.down("ArrowRight");
+    await expect(gain).toHaveValue("0.78");
+    await mock.eval('m => m.releaseReply("arrangement_edit")');
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.79) });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+  } finally {
+    await app.keyboard.up("ArrowRight");
+    await mock.eval('m => m.releaseReply("arrangement_edit")');
+  }
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.8) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(3);
+  for (const value of ["0.79", "0.77", "0.75"]) {
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await canvas.press("ControlOrMeta+z");
+    await expect(gain).toHaveValue(value);
+  }
+});
+
 for (const refused of [false, true]) {
   test(`a queued fade follows a ${refused ? "refused" : "saved"} gain on the same clip`, async ({ app, mock }) => {
     const { inspector, canvas, playlist } = await openInspector(app);
