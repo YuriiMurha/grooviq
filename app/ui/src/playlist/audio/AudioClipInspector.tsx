@@ -74,7 +74,8 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
           <span>{label}</span><span className="playlist-audio-value" aria-hidden="true">{display}</span>
           <input type="range" aria-label={label} aria-valuetext={display} min={0} max={gain ? MAX_GAIN : clipFrames(clip.content)}
             step={gain ? 0.01 : 1} value={value}
-            onChange={event => {
+            // A trailing change after pointerup would recreate the draft just committed.
+            onInput={event => {
               const held = drag.current;
               const from = held?.stamp ?? sliderDraftAt(draft.current, field, stamp)?.stamp ?? origin();
               if (held?.cancelled || !current(from)) { cancel(); return; }

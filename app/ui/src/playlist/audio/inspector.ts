@@ -32,6 +32,7 @@ export function audioInspectorEdit(clip: InspectorClip, edit: InspectorEdit): In
       : clamp(Math.round(edit.value), clipFrames(content));
     next = { ...content, [edit.field]: value };
   }
+  if (edit.field === "gain" && Math.fround(next.gain) === Math.fround(content.gain)) return null;
   if (next[edit.field] === content[edit.field]) return null;
   return { kind: "resize", clip: clip.id, startTick: clip.startTick, content: next };
 }

@@ -360,6 +360,27 @@ for (const [label, field, outside] of [
   });
 }
 
+test("releasing fractional Gain leaves the next fade drag free to edit", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  const { right, y } = await dragTowardsEnd(app, gain);
+  await app.mouse.move(right - 14, y);
+  const preview = Number(await gain.inputValue());
+  await app.mouse.up();
+  expect(preview).toBeGreaterThan(1.5);
+  expect(preview).toBeLessThan(2);
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(preview) });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+
+  const fade = slider(inspector, "Fade in");
+  await dragTowardsEnd(app, fade);
+  const frames = Number(await fade.inputValue());
+  await app.mouse.up();
+  expect(frames).toBeGreaterThan(audio.fadeIn);
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ fadeIn: frames });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+});
+
 test("dragging the same slider takes over an unsent arrow edit in one Undo step", async ({ app, mock }) => {
   const { inspector, canvas } = await openInspector(app);
   const gain = slider(inspector, "Gain");
