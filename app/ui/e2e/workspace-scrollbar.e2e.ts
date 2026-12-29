@@ -7,8 +7,7 @@ test.use({
   launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
 });
 
-test("one complete track fits beside Notes at the exact limit with a classic scrollbar", async ({ app, browserName }) => {
-  test.skip(browserName !== "chromium", "The Chromium launch option enables classic scrollbars in headless mode.");
+test("one complete track fits beside Notes at the exact limit with a classic scrollbar", async ({ app }) => {
   await app.setViewportSize({ width: 1280, height: 1200 });
   await app.addStyleTag({ content: `
     .playlist-scroll { overflow-x: scroll; scrollbar-color: auto; }
