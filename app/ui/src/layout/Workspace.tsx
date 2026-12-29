@@ -28,7 +28,7 @@ type PanelMeasurement = Readonly<{
 }>;
 
 /** Watch intrinsic content and the outer viewport, never the panels being sized. */
-function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: boolean) {
+function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: boolean, resizeRack: RefObject<(() => void) | null>) {
   const [size, setSize] = useState<PanelMeasurement | null>(null);
   useLayoutEffect(() => {
     const area = root.current;
@@ -60,7 +60,9 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
     };
-    const observer = new ResizeObserver(() => measure(true));
+    // A rack resize can also resize the shallower Playlist scroller. Never
+    // force that second layout inside a ResizeObserver delivery.
+    const observer = new ResizeObserver(() => measure(false));
     observer.observe(area);
     let observed = new Set<Element>();
     const bind = () => {
@@ -73,12 +75,17 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, editing: bo
     };
     bind();
     measure(false);
-    const resize = () => measure(true);
+    const resize = () => {
+      // The window breakpoint changes row height. Fit the rows first, then
+      // measure the panels in the same event, regardless of mount order.
+      if (resizeRack.current) flushSync(resizeRack.current);
+      measure(true);
+    };
     window.addEventListener("resize", resize);
     const structure = new MutationObserver(() => { bind(); measure(true); });
     for (const node of area.querySelectorAll(".roll, .rack, .rack-rows, .playlist")) structure.observe(node, { childList: true });
     return () => { window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
-  }, [root, editing]);
+  }, [root, editing, resizeRack]);
   return size;
 }
 
@@ -166,6 +173,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const mixerFocus = useRef<HTMLElement>(null);
   const mixerOpener = useRef<HTMLElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
+  const resizeRack = useRef<() => void>(null);
   const focus = useRef<"rack" | "notes" | "mixer" | "playlist" | "opener" | null>(null);
 
   const ids = useMemo(() => (view?.channels ?? []).map((c) => c.id), [view?.channels]);
@@ -174,7 +182,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   if (panels.open && panels.open.channel !== channel) setPanels(changePanels(panels, { type: "select", channel }));
   const editing = panels.open !== null;
   const mixerVisible = panels.lower === "mixer";
-  const size = usePanelMeasurement(area, editing);
+  const size = usePanelMeasurement(area, editing, resizeRack);
   const budget = size && workspaceBudget(panels, size.width, size.height);
   const layout = budget && fitEditors(budget, size.rack, editing ? size.minimum : null);
   const collapsed = layout?.collapsed ?? false;
@@ -296,7 +304,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>
               <div className="workspace">
                 <div className="panel panel-rack" style={layout ? { flexBasis: layout.channels } : undefined}>
-                  <Rack songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
+                  <Rack resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
                     onError={onError} onOpenRoll={openRoll} />
                 </div>
                 {editing && (
