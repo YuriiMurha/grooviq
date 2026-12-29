@@ -182,6 +182,31 @@ test.describe("native cut with two written keys", () => {
     await expect(marker).toHaveAttribute("aria-valuenow", "0.875");
   });
 
+  test("a refused or failed Apply clears the trim preview and reports exactly once", async ({ app, mock }) => {
+    const dialog = await open(app);
+    const marker = dialog.getByRole("slider", { name: /region end/i });
+    const messages = app.getByRole("status", { name: "Messages" });
+    const dismiss = messages.getByRole("button", { name: "Dismiss" });
+    for (const failure of ["notes changed", "queue full"]) {
+      await trim(app, 12000);
+      const apply = app.getByRole("button", { name: "Apply trim" });
+      await expect(apply).toBeVisible();
+      await expect(marker).toHaveAttribute("aria-valuenow", "0.5");
+      if (failure === "notes changed") {
+        await mock.eval("m => m.addNote({ channel: 1, key: 61, tick: 1440, length: 60, velocity: 1 })");
+      } else {
+        await mock.eval("m => m.refuseNext('sampler_command', 'queue full')");
+      }
+      await apply.click();
+      await expect(marker).toHaveAttribute("aria-valuenow", "1");
+      await expect(messages).toContainText(failure);
+      await expect(dismiss).toHaveCount(1);
+      expect(await end(mock)).toBe(editor.frames);
+      await dismiss.click();
+    }
+    expect(await decisions(mock)).toEqual(["confirm", "confirm"]);
+  });
+
   test("closing a sampler while its plan is pending cannot submit the edit", async ({ app, mock }) => {
     const dialog = await open(app);
     await mock.eval("m => m.holdCommand('sampler_command')");
