@@ -16,6 +16,21 @@ test("a completed batch on the previous main tip can authorize the first landing
   assert.equal(await f.approve(), true);
 });
 
+test("the guard needs a real RTSan pass on both the batch and same-tree full verification", async () => {
+  const f = fixture();
+  f.routes[full] = list([f.canary]);
+  // The fixture starts with a shared step list. Change only one job at a time.
+  f.fullJob.steps = structuredClone(f.fullJob.steps);
+  f.publish(await f.produce());
+  assert.equal(await f.approve(), true);
+  for (const job of [f.job, f.fullJob]) {
+    const steps = job.steps;
+    job.steps = steps.filter(s => s.name !== "RealtimeSanitizer no_alloc");
+    assert.equal(await f.approve(), false, job.name);
+    job.steps = steps;
+  }
+});
+
 async function mainRetry(attempt = 2, recordedAttempt = attempt - 1, options) {
   const f = fixture(options);
   const prior = [];

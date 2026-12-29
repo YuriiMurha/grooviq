@@ -32,11 +32,14 @@ test("UI, Rust, and inert paths skip only unrelated checks", async () => {
   await check(uiOnly, "app/ui/src/App.tsx", "app/ui/public/icon.svg", "README.md");
   await check(rustOnly, "engine/tests/data/blip.mp3", "docs/images/banner.png");
   await check(inertOnly, "README.md", "docs/design.md", "LICENSE");
-  await check({ ...all, mac: "false" }, "engine/src/lib.rs", "app/ui/src/App.tsx");
+  await check(all, "engine/src/lib.rs", "app/ui/src/App.tsx");
 });
 
 test("portable edits in every workspace crate keep native coverage without browsers", async () => {
-  for (const member of workspaceMembers) await check(rustOnly, `${member}/src/portable.rs`);
+  for (const member of workspaceMembers) {
+    const mac = String(member === "engine" || member === "dsp");
+    await check({ ...rustOnly, mac }, `${member}/src/portable.rs`);
+  }
   for (const path of ["offline/src/hits.rs", "sound-index/src/cache.rs", "tools/starter-sounds/src/main.rs"]) {
     await check(rustOnly, path);
   }
@@ -80,7 +83,7 @@ test("both sides of a rename inform coverage", async () => {
   }
   for (const entry of [renamed("app/ui/example.ts", "dsp/src/example.rs"),
     renamed("dsp/src/example.rs", "app/ui/example.ts")]) {
-    assert.deepEqual(await selectJobs(request([entry])), { ...all, mac: "false" });
+    assert.deepEqual(await selectJobs(request([entry])), all);
   }
   assert.deepEqual(await selectJobs(request([renamed("docs/new.md", "docs/old.md")])), inertOnly);
 });
@@ -133,7 +136,7 @@ test("only edits to named UI-tested tools skip native PR jobs", async () => {
   await check(inertOnly, "scripts/grid-budget.mjs");
   await check(inertOnly, script, "scripts/merge_train.py", "docs/note.md");
   await check(uiOnly, script, "app/ui/src/App.tsx");
-  await check(rustOnly, script, "engine/src/lib.rs");
+  await check(rustOnly, script, "engine/tests/portable.rs");
   for (const other of ["scripts/test_qa_roll_future.py", "scripts/sub/merge_train.py", "scripts/merge_train.py.bak",
     "scripts/verify_nextest_replays.py", "scripts/ci-paths.cjs", "scripts/ci-mac-guard.cjs",
     "scripts/export-budget.mjs", "scripts/is-main.mjs", "scripts/e2e-browser-results.mjs", "Makefile", ".github/workflows/ci.yml"]) {
@@ -148,8 +151,17 @@ test("only edits to named UI-tested tools skip native PR jobs", async () => {
   assert.deepEqual(await selectJobs({ ...request([file(script)]), eventName: "push" }), all);
 });
 
+test("portable callback sources and their real-time tests always require Mac Rust", async () => {
+  for (const path of ["engine/src/nested/mod.rs", "dsp/src/fx.rs", "engine/tests/no_alloc.rs", "engine/tests/realtime/rt.rs"]) {
+    await check({ ...rustOnly, mac: "true" }, path);
+    const moved = { filename: "engine/tests/portable.rs", status: "renamed", previous_filename: path };
+    assert.deepEqual(await selectJobs(request([moved])), { ...rustOnly, mac: "true" }, path);
+  }
+  await check(rustOnly, "engine/tests/no_alloc_helper.rs", "engine/tests/realtime_other/test.rs");
+});
+
 test("Mac checks inspect complete old and new files independently of Windows selection", async () => {
-  const change = file("engine/src/lib.rs");
+  const change = file("engine/tests/portable.rs");
   assert.deepEqual(await selectJobs({ ...request([change]), read: () => "times.windows(2) // Unix seconds" }), rustOnly);
   for (const source of ["// 1 ms windows", "/// Onset windows.", "let windows = frames.windows(2);",
     "cfg(" + "x".repeat(256) + "]"]) {
@@ -387,12 +399,12 @@ test("UI and docs never need a native content read, but uncertain Rust inputs ru
     assert.deepEqual(await selectJobs({ ...request([file(filename)]), read }), expected);
   }
   assert.equal(reads, 0);
-  const files = Array.from({ length: 129 }, (_, i) => file(`engine/src/a${i}.rs`));
+  const files = Array.from({ length: 129 }, (_, i) => file(`engine/tests/a${i}.rs`));
   assert.equal((await selectJobs(request(files.slice(0, 128)))).mac, "false");
   assert.equal((await selectJobs(request(files))).mac, "true");
   let time = 0;
   t.mock.method(Date, "now", () => time);
-  const slow = request([file("engine/src/lib.rs")]);
+  const slow = request([file("engine/tests/portable.rs")]);
   slow.read = () => { time += 16000; return "portable"; };
   assert.equal((await selectJobs(slow)).mac, "true");
 });
@@ -461,7 +473,7 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
     git("add", name);
   };
   const commit = (parent, message) => git("commit-tree", git("write-tree"), ...(parent ? ["-p", parent] : []), "-m", message);
-  const native = "engine/src/lib.rs", ui = "app/ui/src/App.tsx";
+  const native = "engine/tests/portable.rs", ui = "app/ui/src/App.tsx";
   write("NOTICE", "original credits");
   write(native, "portable");
   write(ui, "base");
@@ -475,6 +487,12 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
       forced: ref === batch, created: false, deleted: false, ...override },
   });
   const skip = { ...all, mac: "false" };
+  for (const path of ["engine/src/lib.rs", "dsp/src/fx.rs", "engine/tests/no_alloc.rs", "engine/tests/realtime/rt.rs"]) {
+    write(path, "portable");
+    const audio = commit(base, message([1]));
+    for (const ref of [batch, main]) assert.deepEqual(await select(audio, ref), all, path);
+    git("read-tree", base);
+  }
   write("NOTICE", "updated credits");
   const credits = commit(base, message([1]));
   git("update-index", "--force-remove", "NOTICE");

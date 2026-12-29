@@ -1,0 +1,42 @@
+name: RealtimeSanitizer no_alloc
+description: Run the engine callback tests with the unsuppressed macOS sanitizer.
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: rtsan-v20.1.1.1
+        workspaces: . -> target-rtsan
+        cache-directories: .rtsan-runtime
+        cache-bin: false
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    - id: runtime
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Keep the original file. The crate rewrites the install name in its build copy.
+        lib=libclang_rt.rtsan_osx_dynamic.dylib
+        runtime="$PWD/.rtsan-runtime/$lib"
+        sha=3597f2a70f5ad612e29a146f562526ad7fcfe609159a5486786c036a5e1e9b30
+        if [[ ! -f "$runtime" ]]; then
+          mkdir -p .rtsan-runtime
+          curl --fail --location --silent --show-error --retry 2 --retry-all-errors \
+            --connect-timeout 5 --max-time 25 --output "$runtime" \
+            "https://github.com/realtime-sanitizer/rtsan-libs/releases/download/v20.1.1.1/$lib"
+        fi
+        echo "$sha  $runtime" | shasum -a 256 --check
+        echo "path=$runtime" >> "$GITHUB_OUTPUT"
+    - shell: bash
+      env:
+        CARGO_TARGET_DIR: target-rtsan
+        RTSAN_LIB_PATH: ${{ steps.runtime.outputs.path }}
+        RUST_TEST_NOCAPTURE: '1'
+      run: |
+        set -euo pipefail
+        log=$(mktemp)
+        trap 'rm -f "$log"' EXIT
+        make rtsan CARGO=cargo 2>&1 | tee "$log"
+        grep -Fq 'RTSan controls passed: clean, malloc, open, pthread_mutex_lock' "$log" || {
+          echo '::error::Missing proof that RealtimeSanitizer caught all three deliberate violations.'
+          exit 1
+        }
