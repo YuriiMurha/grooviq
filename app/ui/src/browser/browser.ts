@@ -533,7 +533,7 @@ export class BrowserModel {
       entry.undo = undo;
       entry.reading = this.host.undoHead().then(token => {
         // An earlier placement may already have supplied a fresher head.
-        if (entry.undo === undo) this.setUndoHead(entry, token);
+        if (entry.undo === undo) this.updateUndo(entry, { token });
       }, () => undefined);
       this.pendingUndo.show(undo);
     }
@@ -553,19 +553,24 @@ export class BrowserModel {
     return true;
   }
 
-  private setUndoHead(item: PendingPlacement, token?: string | null) {
+  private updateUndo(item: PendingPlacement, change: Pick<PendingSound, "token" | "sent">) {
     if (!item.undo) return;
     const previous = item.undo;
-    item.undo = { ...previous, token };
+    item.undo = { ...previous, ...change };
     item.reading = undefined;
     if (this.pendingUndo.snapshot() === previous) this.pendingUndo.show(item.undo);
+  }
+
+  sentPlacement() {
+    const item = this.placements[0];
+    if (item) this.updateUndo(item, { sent: true });
   }
 
   acceptedPlacement(token?: string) {
     const id = this.placements[0]?.undo?.id;
     this.receipt = id && token ? { id, token } : undefined;
     // Even an intervening step is now below this placement in native history (#1520).
-    for (const item of this.placements.slice(1)) this.setUndoHead(item, token);
+    for (const item of this.placements.slice(1)) this.updateUndo(item, { token });
   }
 
   // null consumes the press. Otherwise continue through normal history,
