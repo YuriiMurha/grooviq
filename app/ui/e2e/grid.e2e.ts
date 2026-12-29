@@ -2,6 +2,7 @@
 import type { Page } from "@playwright/test";
 import { brightness, gridCells, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import type { MockProject } from "./mockTauri";
+import { openPatterns, patternChip } from "./patternHelpers";
 
 const KIT = ["Kick", "Snare", "Hat", "Clap"];
 
@@ -462,11 +463,20 @@ test.describe("keyboard velocity", () => {
         await expect.poll(async () => (await mock.view()).path).toBe("/qa/step.grooviq");
         expect(await mock.eval("m => m.file('/qa/step.grooviq').project.pattern.notes[0].velocity")).toBe(0.6);
       } else {
-        const rail = app.getByRole("complementary", { name: "Patterns" });
-        await rail.getByRole("button", { name: "Other", exact: true }).click();
+        // Opening with ArrowDown would release the velocity key still held by this test.
+        const openList = async () => {
+          const chip = patternChip(app);
+          await chip.click();
+          await expect(chip).toHaveAttribute("aria-expanded", "true");
+          return openPatterns(app);
+        };
+        const list = await openList();
+        await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+        expect(await mock.calls("project_edit")).toHaveLength(1);
+        await list.getByRole("button", { name: "Other", exact: true }).click();
         await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(2);
         expect((await mock.view()).pattern.cells["1"][0]).toBeNull();
-        await rail.getByRole("button", { name: song.pattern.name, exact: true }).click();
+        await (await openList()).getByRole("button", { name: song.pattern.name, exact: true }).click();
       }
       await app.keyboard.up("ArrowDown");
       await app.clock.runFor(500);
