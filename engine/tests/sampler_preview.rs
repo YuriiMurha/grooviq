@@ -984,14 +984,15 @@ fn stops_and_repeat_edits_fade_real_noise_without_a_low_thump() {
                 let step = std::f64::consts::TAU * f64::from(hz) / 48000.;
                 let (mut re, mut im) = (0., 0.);
                 for (i, &v) in samples.iter().enumerate() {
-                    let (sin, cos) = (step * i as f64).sin_cos();
+                    let (sin, cos) = libm::sincos(step * i as f64);
                     re += f64::from(v) * cos;
                     im += f64::from(v) * sin;
                 }
                 re * re + im * im
             })
             .sum();
-        10. * (power / 150. / (samples.len() as f64).powi(2)).log10()
+        let n = samples.len() as f64;
+        10. * libm::log10(power / (150. * n * n))
     };
     for edit in [true, false] {
         let r = Rig::new(state(source.clone()));
