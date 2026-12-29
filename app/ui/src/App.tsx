@@ -261,40 +261,54 @@ export function App() {
     };
   }, [runCommand, toast]);
   // Text/menu routing stays outside this shared project-history command.
-  const stepHistory = useCallback(async (redo: boolean, token?: string) => {
+  const soundHistory = useRef<Promise<void> | null>(null);
+  const stepHistory = useCallback((redo: boolean, token?: string) => {
     if (isProjectReplacing() || historyDragActive()) return;
     const origin = session.context.stamp();
     const current = () => !isProjectReplacementPending() && projectGeneration() === origin.replacements &&
       session.latest.current.view?.generation === origin.generation;
-    if (!redo && (sounds.model.pendingUndo.snapshot() || isSoundUndo(token))) {
-      finishAdjustments();
-      const resolved = await sounds.model.undoPending(token);
-      if (resolved === null || !current() || isProjectReplacing() || historyDragActive()) return;
-      token = resolved;
-    }
-    const notice = sounds.notices.snapshot();
-    void dispatchGlobalHistory(origin, redo, {
-      isCurrent: current,
-      blocked: historyDragActive,
-      settle: settleProjectEdits,
-      ordered: async (command) => {
-        const result = await withRollHistoryBarrier(
-          (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
-          (reply) => reply.status === "applied",
-        );
-        if (result.status === "completed") return result.value;
-        if (result.error) throw result.error;
-        return { status: result.reason === "blocked" ? "blocked" : "stale" };
-      },
-      stamp: historyStamp,
-      invoke: arrangementHistory, invokeHead: stepHistoryHead,
-      recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
-    }, token).then((reply) => {
-      if (!current()) return;
-      if (!redo && reply.status === "applied" && notice?.kind === "added") sounds.notices.hide(notice);
-      if (reply.status === "refused") toast(reply.message, true);
-      else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
-    }, (error: unknown) => { if (current()) toast(errorText(error), true); });
+    const available = () => current() && !isProjectReplacing() && !modalIsOpen() && !historyDragActive();
+    const run = async () => {
+      if (!available()) return;
+      if (!redo && (sounds.model.pendingUndo.snapshot() || isSoundUndo(token))) {
+        finishAdjustments();
+        const resolved = await sounds.model.undoPending(token);
+        if (resolved === null || !available()) return;
+        token = resolved;
+      }
+      const notice = sounds.notices.snapshot();
+      await dispatchGlobalHistory(origin, redo, {
+        isCurrent: current,
+        blocked: () => historyDragActive() || modalIsOpen(),
+        settle: settleProjectEdits,
+        ordered: async (command) => {
+          const result = await withRollHistoryBarrier(
+            (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
+            (reply) => reply.status === "applied",
+          );
+          if (result.status === "completed") return result.value;
+          if (result.error) throw result.error;
+          return { status: result.reason === "blocked" ? "blocked" : "stale" };
+        },
+        stamp: historyStamp,
+        invoke: arrangementHistory, invokeHead: stepHistoryHead,
+        recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
+      }, token).then((reply) => {
+        if (!current()) return;
+        if (!redo && reply.status === "applied" && notice?.kind === "added") sounds.notices.hide(notice);
+        if (reply.status === "refused") toast(reply.message, true);
+        else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
+      }, (error: unknown) => { if (current()) toast(errorText(error), true); });
+    };
+    // A second press must see both the remaining sounds and the native
+    // head left by the first press. Keep ordinary history on its usual path.
+    const previous = soundHistory.current;
+    if (!previous && !sounds.model.pendingUndo.snapshot() && !isSoundUndo(token)) return run();
+    const turn = previous ? previous.then(run) : run();
+    soundHistory.current = turn;
+    return turn.finally(() => {
+      if (soundHistory.current === turn) soundHistory.current = null;
+    });
   }, [session, toast, historyStamp, publishHistory, sounds.model, sounds.notices]);
   useEffect(() => trackDrags(window), []);
   const menuHistoryAction = useRef(stepHistory);

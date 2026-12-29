@@ -39,7 +39,7 @@ export function UndoButton({ line, undo, patterns, view, pendingSound }: UndoPro
   const [previous, setPrevious] = useState("");
   const waiting = !sound && (state === "adjusting" || state === "reading" || input !== null);
   const adjusting = input === "adjusting" || state === "adjusting";
-  const ready = sound ? action : state === "recording" ? "Recording…" : state === "unavailable" ? "History unavailable" : action;
+  const ready = sound ? "" : state === "recording" ? "Recording…" : state === "unavailable" ? "History unavailable" : action;
   if ((!waiting || state === null) && previous !== ready) setPrevious(ready);
   const label = !waiting ? ready : input === "transition" || state === "recording" ? previous
     : <PendingLabel previous={previous} adjusting={adjusting} />;

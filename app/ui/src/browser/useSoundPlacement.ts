@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { PlacementReply, PlacementRequest } from "../api/generated/contract";
 import { invokeCommand } from "../api/ipc";
-import { arrangementView, type ArrangementStamp } from "../api/arrangement";
+import { arrangementView } from "../api/arrangement";
 import { projectView } from "../api/project";
 import { readArrangement } from "../playlist/store";
 import type { PlaylistModel } from "../playlist/usePlaylist";
-import { invalidateRollHistory } from "../project/noteHistory";
+import { rollEditsUnsettled } from "../roll/commitQueue";
+import { invalidateRollHistory, withRollHistoryBarrier } from "../project/noteHistory";
 import { registerSettlement, settleProjectEdits, TransitionWork } from "../project/pending";
 import { isProjectReplacing, onProjectReplacing, onProjectReplaced, onProjectReplaceFailed } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
@@ -35,7 +36,7 @@ function bind(
   const stamp = () => latest.session.context.stamp();
   const current = () => latest.session.latest.current.view && !isProjectReplacing() && !modalIsOpen() ? stamp() : null;
   const work = new TransitionWork();
-  type Job = { destination: PlacementRequest["destination"]; ticket?: number; expires: number; before?: ArrangementStamp; clips?: number[] | null };
+  type Job = { destination: PlacementRequest["destination"]; ticket?: number; expires: number; clips?: number[] | null };
   let pending: Job | undefined;
   const flow = placementFlow<PlacementReply>({
     clear(ticket) {
@@ -67,17 +68,15 @@ function bind(
       if (!job) throw "cancelled";
       const origin = stamp();
       const valid = () => pending === job && sameProject(stamp(), origin);
-      const capture = async () => {
+      const readClipIds = async () => {
         // Certify accepted pages inside the project queue, before the final
         // pointer and dialog check. React may still show the previous edit.
         const version = await Promise.resolve(latest.playlist.historyStamp()).catch(() => null);
-        job.before = version ?? undefined;
-        if (job.destination.kind !== "clip") return;
         const { snapshot, requiresRefresh } = latest.playlist.automationContext().state;
         job.clips = version && !requiresRefresh ? acceptedClipIds(snapshot, version, origin.generation) : null;
       };
       return publishInOrder(latest.session.enqueueMutation, work, valid, () => !!current(), edit, job.expires,
-        job.destination.kind === "clip" || model.hasQueuedSound ? capture : undefined);
+        job.destination.kind === "clip" ? readClipIds : undefined);
     },
     ids(clip) {
       if (clip) {
@@ -110,11 +109,7 @@ function bind(
         // The clip receipt already proves success. Do not invite a second drop.
         void latest.playlist.reload();
       }
-      const before = pending?.before;
-      const after = before && model.hasQueuedSound ? reply.kind === "clip" ? reply.arrangement :
-        await arrangementView(0, 1).catch(() => undefined) : undefined;
-      if (!sameProject(stamp(), origin)) return;
-      model.acceptedPlacement(reply.undo?.token, before, after);
+      model.acceptedPlacement(reply.undo?.token);
       const destination = pending?.destination;
       let message: string;
       if (reply.kind === "sampler") {
@@ -145,10 +140,15 @@ function bind(
   });
   const model: BrowserModel = new BrowserModel({
     ...host, current, cancelUnsent: flow.cancelUnsent,
-    revision: () => latest.session.enqueue(async () => {
-      const { generation, revision } = await latest.playlist.historyStamp();
-      return { generation, revision };
-    }),
+    async undoHead() {
+      const origin = stamp();
+      const read = () => latest.session.enqueue(async () => (await invokeCommand("history_head", { undo: true }))?.token ?? null);
+      // A note sent before the drop can still be in the roll's separate queue.
+      if (!rollEditsUnsettled()) return read();
+      const result = await withRollHistoryBarrier(read, () => sameProject(stamp(), origin));
+      if (result.status !== "completed") throw "unsettled";
+      return result.value;
+    },
   });
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {

@@ -1,5 +1,4 @@
 import { isSoundUndo, pendingSound, type PendingSound } from "./placementUndo";
-import type { ArrangementStamp } from "../api/arrangement";
 import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
 import { Details } from "./details";
 import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
@@ -62,7 +61,7 @@ export interface BrowserHost {
   active?: () => boolean;
   cancelPlacement?: (teardown?: boolean) => boolean;
   cancelUnsent?: () => boolean;
-  revision?: () => Promise<ArrangementStamp>;
+  undoHead?: () => Promise<string | null>;
   place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
@@ -73,6 +72,7 @@ type PendingPlacement = {
   started: number;
   pick?: number;
   done: () => void;
+  finished: Promise<void>;
 };
 const maxWaiting = 8;
 export const pageSize = 128;
@@ -161,7 +161,6 @@ export class BrowserModel {
   readonly pendingUndo = soundSlot<PendingSound>();
   private receipt?: { id: string; token: string };
   get placingSound() { return this.placements[0]?.source; }
-  get hasQueuedSound() { return this.placements.length > 1; }
   private finishProgress?: () => void;
   notice = "";
   private message = "";
@@ -521,13 +520,14 @@ export class BrowserModel {
       this.message = "";
       this.changed();
     }
-    return new Promise<void>(done => {
-      // Capture at the gesture, even if another sound still owns preparation.
-      const undo = this.host.revision && pendingSound(name, item.destination.kind === "clip", this.host.revision());
-      this.placements.push({ request: item, source, undo, started: performance.now(), pick: picked ? this.pick : undefined, done });
-      if (undo) this.pendingUndo.show(undo);
-      if (this.placements.length === 1) void this.drain(this.placements);
-    });
+    // Capture at the gesture, even if another sound still owns preparation.
+    const undo = this.host.undoHead && pendingSound(name, this.host.undoHead());
+    let done!: () => void;
+    const finished = new Promise<void>(resolve => { done = resolve; });
+    this.placements.push({ request: item, source, undo, started: performance.now(), pick: picked ? this.pick : undefined, done, finished });
+    if (undo) this.pendingUndo.show(undo);
+    if (this.placements.length === 1) void this.drain(this.placements);
+    return finished;
   }
 
   addClick(detail: number) {
@@ -542,24 +542,14 @@ export class BrowserModel {
     return true;
   }
 
-  acceptedPlacement(token?: string, before?: ArrangementStamp, after?: ArrangementStamp) {
+  acceptedPlacement(token?: string) {
     const id = this.placements[0]?.undo?.id;
     this.receipt = id && token ? { id, token } : undefined;
-    // An earlier sound may finish behind a newer drop. Only bridge the
-    // single revision it owns, never a step or knob edit in between.
-    if (!before || !after || before.generation !== after.generation || after.revision !== before.revision + 1) return;
+    // The earlier drop is now the native step underneath every waiting sound.
+    if (!token) return;
     for (const { undo } of this.placements.slice(1)) {
-      if (!undo) continue;
-      undo.revision = undo.revision.then(stamp => stamp?.generation === before.generation &&
-        stamp.revision === before.revision ? after : stamp);
+      if (undo) undo.head = Promise.resolve(token);
     }
-  }
-
-  async pendingIsCurrent(sound: PendingSound) {
-    if (!this.host.revision || sound !== this.pendingUndo.snapshot()) return false;
-    const [before, now] = await Promise.all([sound.revision, this.host.revision().catch(() => null)]);
-    return !!before && now?.generation === before.generation && now.revision === before.revision &&
-      sound === this.pendingUndo.snapshot();
   }
 
   // null consumes the press. Otherwise continue through normal history,
@@ -568,23 +558,26 @@ export class BrowserModel {
     const item = this.placements.at(-1);
     const target = item?.undo;
     const fromButton = isSoundUndo(token);
-    const receipt = () => this.receipt?.id === token ? this.receipt?.token ?? null : null;
-    if (fromButton && token !== target?.id) return receipt();
-    if (!item || !target || !this.host.revision) return token;
+    if (fromButton && token !== target?.id) return this.receipt?.id === token ? this.receipt?.token ?? null : null;
+    if (!item || !target || !this.host.undoHead) return token;
     const origin = item.request.project;
-    const now = await this.host.revision().catch(() => null);
-    const before = await target.revision;
+    const now = await this.host.undoHead().catch(() => undefined);
+    // An earlier placement can publish a new baseline during the queued read.
+    const before = await target.head;
     if (!sameProject(this.host.current(), origin)) return null;
     if (this.receipt?.id === target.id) return this.receipt.token;
-    if (!before || !now || before.generation !== origin.generation || now.generation !== origin.generation) {
+    if (this.pendingUndo.snapshot() !== target) return null;
+    if (before === undefined || now === undefined) {
       this.host.report({ kind: "refused", text: "Couldn’t check the last edit. Try Undo again." });
       return null;
     }
-    if (before.revision !== now.revision) return fromButton ? null : token;
-    const at = this.placements.indexOf(item);
-    if (at < 0 || !item.undo) return null;
+    if (before !== now) return fromButton ? null : token;
+    const at = this.placements.length - 1;
     if (at === 0) {
-      if (!this.host.cancelUnsent?.()) return fromButton ? receipt() : token;
+      if (!this.host.cancelUnsent?.()) {
+        await item.finished;
+        return sameProject(this.host.current(), origin) && this.receipt?.id === target.id ? this.receipt.token : null;
+      }
       this.finishProgress?.();
       item.undo = undefined;
     } else {

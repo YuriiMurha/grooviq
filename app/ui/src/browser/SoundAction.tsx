@@ -13,19 +13,19 @@ type Props = Pick<SoundPlacement, "notices" | "preview" | "model"> & {
 export function SoundAction({ model, notices, preview: drag, history }: Props) {
   const preview = useSyncExternalStore(drag.subscribe, drag.snapshot)?.text;
   const notice = useSyncExternalStore(notices.subscribe, notices.snapshot);
-  const line = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLSpanElement>(null);
   const pending = useSyncExternalStore(model.pendingUndo.subscribe, model.pendingUndo.snapshot);
-  const [checked, setChecked] = useState<{ sound: typeof pending; view: UndoProps["view"] }>();
-  const { view } = history;
+  const native = useSyncExternalStore(history.line.subscribe, history.line.snapshot);
+  const [newer, setNewer] = useState<{ sound: typeof pending; native: typeof native }>();
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || typeof native === "string") return;
     let live = true;
-    void model.pendingIsCurrent(pending).then(current => {
-      if (live) setChecked(current ? { sound: pending, view } : undefined);
+    void pending.head.then(token => {
+      if (live) setNewer(token !== undefined && token !== (native?.token ?? null) ? { sound: pending, native } : undefined);
     });
     return () => { live = false; };
-  }, [model, pending, view]);
-  const pendingSound = pending && checked?.sound === pending && checked.view === view ? pending : undefined;
+  }, [pending, native]);
+  const pendingSound = pending && !(newer?.sound === pending && newer.native === native) ? pending : undefined;
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&
     !modalIsOpen() && !isProjectReplacing() && !line.current?.matches(":hover, :focus-within"));
   useEffect(() => {
@@ -33,9 +33,9 @@ export function SoundAction({ model, notices, preview: drag, history }: Props) {
     return noticeLifetime(() => visible(), () => notices.hide(notice));
   }, [notice, notices]);
   const message = preview ?? notice?.text;
-  return <div ref={line} className={message ? "hintbar sound-action" : "sound-idle"}>
+  return <div className={message ? "hintbar sound-action" : "sound-idle"}>
     <span role="status" aria-atomic="true" className="visually-hidden">{notice?.text}</span>
-    {message && <span className="sound-message">{message}</span>}
+    {message && <span ref={line} className="sound-message">{message}</span>}
     <HintBar history={{ ...history, pendingSound }} />
   </div>;
 }
