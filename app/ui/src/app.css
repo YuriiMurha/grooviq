@@ -701,12 +701,6 @@ input[type="checkbox"] {
   margin: 0;
 }
 
-.pattern-length input:focus {
-  border-bottom-color: var(--select);
-  outline: none;
-  user-select: text;
-}
-
 /* Row heights from rackLayout already include the space between channels. */
 .rack-body {
   display: flex;
@@ -1230,6 +1224,10 @@ input[type="checkbox"] {
 
 .bpm-field:focus {
   cursor: text;
+}
+
+.pattern-length input:focus,
+.bpm-field:focus {
   user-select: text;
   /* A half-pixel origin can split a thin underline across two dim rows in WebKit. */
   background: linear-gradient(var(--select) 0 0) bottom / 100% 2px no-repeat border-box;
