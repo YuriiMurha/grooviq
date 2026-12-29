@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { onProjectReplaced } from "../project/replacement";
-import { clampPlacement, deviceViewport, openingPlacement, resizePlacements, type DeviceViewport, type Placement } from "./windowPlacement";
+import { DESIGN_W, clampPlacement, deviceViewport, openingPlacement, resizePlacements, type DeviceViewport, type Placement } from "./windowPlacement";
 
 // The open device windows, one per channel, in the order they opened. Anything can open one (the
 // rack's instrument button); `DeviceWindows` draws them. Raising a window changes only its
@@ -53,7 +53,13 @@ export function openDevice(channel: number, opener: HTMLElement | null) {
   const row = stack.length ? undefined : opener?.closest(".channel-row")?.getBoundingClientRect();
   // DOM bounds include the toolbar. Device positions start just below it.
   const bounds = row?.height ? { top: row.top - view.top, bottom: row.bottom - view.top } : undefined;
-  const place = openingPlacement(stack.map(({ place }) => place), view, bounds);
+  // When the rack is wide enough, cascade the whole stack beside Sounds.
+  // Moving only the first editor there can bury the next one's title bar.
+  const rack = opener?.closest(".panel-rack")?.getBoundingClientRect();
+  const left = rack && rack.width >= DESIGN_W * view.scale + 20 ? Math.round(rack.left) : 0;
+  const place = openingPlacement(stack.map(({ place }) => ({ x: place.x - left, y: place.y })),
+    { ...view, w: view.w - left }, bounds);
+  place.x += left;
   locations.set(channel, { view, place });
   open = [...open, { channel, opener, z: ++top }];
   publish();

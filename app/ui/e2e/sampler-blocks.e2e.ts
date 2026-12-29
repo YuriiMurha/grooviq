@@ -6,6 +6,7 @@ import { nextFrame } from "./rollHelpers";
 const beat = project(["Loop", "Short"]);
 const frames = 192000;
 beat.channels[0].frames = frames;
+beat.channels[0].sample = "/qa/sounds/" + "Long percussion recording ".repeat(8) + "Loop.wav";
 beat.channels[0].sampler = { start: 0.375, end: 0.75 };
 beat.channels[1].recipe = {
   start: 0, end: 48000, fadeIn: 0, fadeOut: 0, tempo: null, key: null, level: 1,
@@ -26,6 +27,20 @@ async function open(app: Page, name = "Loop") {
 
 const peaks = async (mock: Mock) => (await mock.calls("sampler_command"))
   .map(c => c.args.request as SamplerRequest).filter(r => r.kind === "peaks");
+
+test("the first sampler leaves Sounds usable and a long filename cannot push zoom out of reach", async ({ app }) => {
+  const editor = await open(app);
+  const panel = await app.getByRole("complementary", { name: "Sound browser" }).boundingBox();
+  expect((await editor.boundingBox())!.x).toBeGreaterThanOrEqual(panel!.x + panel!.width);
+  for (const [width, height] of [[900, 560], [640, 400]]) {
+    await app.setViewportSize({ width, height });
+    const zoom = editor.getByRole("button", { name: "Zoom in" });
+    await expect(zoom).toBeInViewport({ ratio: 1 });
+    await zoom.click();
+    await expect(editor.getByRole("slider", { name: "Scroll waveform" })).toBeVisible();
+    await editor.getByRole("button", { name: "Fit whole sample" }).click();
+  }
+});
 
 test("a short cut sample opens on its assigned key and navigation leaves One alone", async ({ app, mock }) => {
   const editor = await open(app, "Short");
