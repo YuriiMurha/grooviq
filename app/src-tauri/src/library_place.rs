@@ -31,7 +31,7 @@ pub enum Target {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ticket(u32);
+pub struct Ticket(pub(crate) u32);
 
 pub enum Prepared {
     Sampler {
@@ -240,7 +240,8 @@ impl Drop for Job<'_> {
 }
 
 impl Job<'_> {
-    pub fn ticket(&self) -> Ticket {
+    #[cfg(test)]
+    fn ticket(&self) -> Ticket {
         self.ticket
     }
 
