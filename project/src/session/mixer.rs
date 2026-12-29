@@ -1,7 +1,9 @@
 use super::*;
 use crate::compile::channel_setups;
-use crate::mixer_compile::compile_with_gates;
-use crate::mixer_edit::{MixerAck, MixerEdit, MixerView};
+use crate::mixer::{Level, Mode, Track};
+use crate::mixer_compile::{compile_live, track_gain};
+use crate::mixer_edit::{FaderMove, IdRef, MixerAck, MixerEdit, MixerView, valid_fader};
+use grooviq_engine::mixer::MixSetup;
 use grooviq_engine::{SongData, SourceEdit};
 
 impl Session {
@@ -11,7 +13,21 @@ impl Session {
         song: SongData,
         decoded: Option<&HashMap<u32, Arc<SampleBuf>>>,
     ) -> Result<(), SessionError> {
-        let (mix, gates) = compile_with_gates(candidate).map_err(mixer_error)?;
+        // Preserve the return ramp even when the next edit removes a channel
+        // before the neutral Master install reaches the audio thread.
+        let routed = candidate.mixer.mode == Mode::LegacyDirect
+            && (!self.live_faders.is_empty() || lock(&self.controller).master_ramp_pending());
+        let (mut mix, gates) = compile_live(candidate, routed).map_err(mixer_error)?;
+        if !self.live_faders.is_empty()
+            && let MixSetup::Controlled { mix, .. } = &mut mix
+        {
+            for (track, gain) in candidate.mixer.tracks.iter().zip(&mut mix.gains) {
+                if let Some(held) = self.live_faders.get(&track.id) {
+                    let (level, pan) = held.target(track);
+                    *gain = track_gain(track.id, level, pan);
+                }
+            }
+        }
         let before: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
         let after: HashSet<_> = candidate.channels.iter().map(|c| c.id).collect();
         let remove = self
@@ -50,6 +66,10 @@ impl Session {
             }
         }
         self.previews.retain(|(id, _), _| after.contains(id));
+        self.live_faders.retain(|id, hold| {
+            hold.retry = false;
+            hold.active() && candidate.mixer.tracks.iter().any(|t| t.id == *id)
+        });
         self.channel_gates = gates;
         self.compiled_song = song;
         self.song_error = None;
@@ -126,5 +146,156 @@ impl Session {
             created_ids,
             changed: true,
         })
+    }
+}
+
+/// Only the moving axes override the stored strip. A retry without either
+/// axis restores today's project, even if Undo ran while the queue was full.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LiveFader {
+    level: Option<Level>,
+    pan: Option<f32>,
+    retry: bool,
+}
+
+impl LiveFader {
+    fn active(self) -> bool {
+        self.level.is_some() || self.pan.is_some()
+    }
+
+    fn target(self, track: &Track) -> (Level, f32) {
+        (
+            self.level.unwrap_or(track.level),
+            self.pan.unwrap_or(track.pan),
+        )
+    }
+
+    fn change(&mut self, movement: FaderMove) {
+        match movement {
+            FaderMove::Level(value) => self.level = value,
+            FaderMove::Pan(value) => self.pan = value,
+        }
+    }
+}
+
+impl Session {
+    fn fader_track(&self, id: u32) -> Result<&Track, SessionError> {
+        self.project
+            .mixer
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| SessionError::InvalidValue(format!("Unknown mixer track {id}")))
+    }
+
+    /// Move one field, or restore its stored value on cancellation.
+    pub fn fader_live(
+        &mut self,
+        generation: u64,
+        id: u32,
+        movement: FaderMove,
+    ) -> Result<(), SessionError> {
+        self.same_project(generation)?;
+        let track = self.fader_track(id)?;
+        let mut held = self.live_faders.get(&id).copied().unwrap_or_default();
+        held.change(movement);
+        let (level, pan) = held.target(track);
+        if !valid_fader(level, pan) {
+            return Err(SessionError::InvalidValue(
+                "Invalid mixer level or pan".into(),
+            ));
+        }
+        self.send_fader(id, held)
+    }
+
+    fn send_fader(&mut self, id: u32, mut held: LiveFader) -> Result<(), SessionError> {
+        let (level, pan) = held.target(self.fader_track(id)?);
+        let direct = self.project.mixer.mode == Mode::LegacyDirect;
+        let mut controller = lock(&self.controller);
+        let promote = matches!(controller.state().mix, MixSetup::LegacyDirect);
+        let restore = direct && !held.active();
+        // Direct projects need a neutral routing graph on the first move and
+        // an acknowledged neutral install on cancellation. Moves between
+        // them are ordinary ramp commands.
+        let result = if promote && restore {
+            Ok(())
+        } else {
+            let ready = if promote || restore {
+                let (mix, _) = compile_live(&self.project, true).map_err(mixer_error)?;
+                controller.set_mix(mix).map(|_| ())
+            } else {
+                Ok(())
+            };
+            ready.and_then(|()| {
+                if restore {
+                    Ok(())
+                } else {
+                    controller.send_at(0, Command::SetTrackGain(track_gain(id, level, pan)))
+                }
+            })
+        };
+        match result {
+            Ok(()) => held.retry = false,
+            Err(ControlError::Busy | ControlError::Full | ControlError::MixerMemoryBusy { .. }) => {
+                held.retry = true
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if held.active() || held.retry {
+            self.live_faders.insert(id, held);
+        } else {
+            self.live_faders.remove(&id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retry_faders(&mut self) {
+        let retry: Vec<_> = self
+            .live_faders
+            .iter()
+            .filter(|(_, h)| h.retry)
+            .map(|(&id, &h)| (id, h))
+            .collect();
+        for (id, held) in retry {
+            let _ = self.send_fader(id, held);
+        }
+    }
+
+    /// The release is the latest edit, independent of the revision at pointer-down.
+    /// Use the stored sibling for history and keep any sibling preview live.
+    pub fn release_fader(
+        &mut self,
+        generation: u64,
+        id: u32,
+        movement: FaderMove,
+        now: Instant,
+    ) -> Result<MixerAck, SessionError> {
+        self.same_project(generation)?;
+        let track = self.fader_track(id)?;
+        let (level, pan, cancel) = match movement {
+            FaderMove::Level(Some(level)) => (level, track.pan, FaderMove::Level(None)),
+            FaderMove::Pan(Some(pan)) => (track.level, pan, FaderMove::Pan(None)),
+            _ => return Err(SessionError::InvalidValue("Missing fader value".into())),
+        };
+        if let Some(held) = self.live_faders.get_mut(&id) {
+            held.change(cancel);
+        }
+        let result = self.edit_mixer(
+            generation,
+            self.arrangement_revision,
+            vec![MixerEdit::SetFader {
+                track: IdRef::Id(id),
+                level,
+                pan,
+            }],
+            now,
+        );
+        // No publication on a refusal or a no-op. Retire this field explicitly.
+        if !matches!(&result, Ok(ack) if ack.changed)
+            && let Some(&held) = self.live_faders.get(&id)
+        {
+            self.send_fader(id, held)?;
+        }
+        result
     }
 }

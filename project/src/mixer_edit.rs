@@ -23,6 +23,18 @@ pub enum CreatedId {
     Send(u32),
 }
 
+/// One strip field. An absent value ends its live preview without an edit.
+#[derive(Clone, Copy, Debug)]
+pub enum FaderMove {
+    Level(Option<Level>),
+    Pan(Option<f32>),
+}
+
+pub(crate) fn valid_fader(level: Level, pan: f32) -> bool {
+    let (min, max) = crate::mixer::LEVEL_DB;
+    !matches!(level, Level::Db(db) if !(db > min && db <= max)) && (-1.0..=1.0).contains(&pan)
+}
+
 #[derive(Clone, Debug)]
 pub enum MixerEdit {
     CreateTrack {
@@ -344,10 +356,7 @@ pub fn apply(
                 pan,
             } => {
                 let at = track(m, track_id(reference)?)?;
-                let (min, max) = crate::mixer::LEVEL_DB;
-                if matches!(level, Level::Db(db) if !(db > min && db <= max))
-                    || !(-1.0..=1.0).contains(&pan)
-                {
+                if !valid_fader(level, pan) {
                     return Err("Invalid mixer level or pan".into());
                 }
                 m.tracks[at].level = level;

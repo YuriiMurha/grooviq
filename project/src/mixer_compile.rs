@@ -14,7 +14,7 @@ fn tap(tap: Tap) -> engine::Tap {
 
 /// Validate the complete stored mixer and expand it over the project's effective sources.
 pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
-    let mix = setup(project)?;
+    let mix = setup(project, false)?;
     mix.validate_for_channels(
         project
             .channels
@@ -28,7 +28,14 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
 pub(crate) fn compile_with_gates(
     project: &Project,
 ) -> Result<(engine::MixSetup, engine::ChannelGates), MixerError> {
-    let mix = setup(project)?;
+    compile_live(project, false)
+}
+
+pub(crate) fn compile_live(
+    project: &Project,
+    route_direct: bool,
+) -> Result<(engine::MixSetup, engine::ChannelGates), MixerError> {
+    let mix = setup(project, route_direct)?;
     let gates = mix
         .validated_channel_gates(
             project
@@ -40,10 +47,10 @@ pub(crate) fn compile_with_gates(
     Ok((mix, gates))
 }
 
-fn setup(project: &Project) -> Result<engine::MixSetup, MixerError> {
+fn setup(project: &Project, route_direct: bool) -> Result<engine::MixSetup, MixerError> {
     project.validate_mixer()?;
     let mixer = &project.mixer;
-    if mixer.mode == Mode::LegacyDirect {
+    if mixer.mode == Mode::LegacyDirect && !route_direct {
         return Ok(engine::MixSetup::LegacyDirect);
     }
     let assigned_detectors: HashSet<_> = mixer.sidechains.iter().map(|s| s.to).collect();
@@ -96,21 +103,7 @@ fn setup(project: &Project) -> Result<engine::MixSetup, MixerError> {
             output: track.output.map(|id| engine::MixerTrackId(id.into())),
             inserts,
         });
-        let volume = match track.level {
-            Level::Db(db) => grooviq_dsp::db_to_gain(db),
-            Level::Silence => 0.0,
-        };
-        let [left, right] = grooviq_engine::ChannelMix {
-            volume,
-            pan: track.pan,
-            ..Default::default()
-        }
-        .gains(true);
-        gains.push(engine::TrackGain {
-            track: id,
-            left,
-            right,
-        });
+        gains.push(track_gain(track.id, track.level, track.pan));
     }
     let sends = mixer
         .sends
@@ -180,4 +173,22 @@ fn setup(project: &Project) -> Result<engine::MixSetup, MixerError> {
         },
         controls,
     })
+}
+
+pub(crate) fn track_gain(track: u32, level: Level, pan: f32) -> engine::TrackGain {
+    let volume = match level {
+        Level::Db(db) => grooviq_dsp::db_to_gain(db),
+        Level::Silence => 0.0,
+    };
+    let [left, right] = grooviq_engine::ChannelMix {
+        volume,
+        pan,
+        ..Default::default()
+    }
+    .gains(true);
+    engine::TrackGain {
+        track: engine::MixerTrackId(track.into()),
+        left,
+        right,
+    }
 }

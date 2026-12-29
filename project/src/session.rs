@@ -826,6 +826,7 @@ pub struct Session {
     history_stepped_at: u64,
     pattern_note_floors: HashMap<u32, (u32, u32)>,
     channel_gates: grooviq_engine::mixer::ChannelGates,
+    live_faders: BTreeMap<u32, mixer::LiveFader>,
     compiled_song: grooviq_engine::SongData,
     song_error: Option<String>,
     song_note_limit: usize,
@@ -1017,6 +1018,7 @@ impl Session {
             history_stepped_at: 0,
             pattern_note_floors: HashMap::new(),
             channel_gates: Default::default(),
+            live_faders: BTreeMap::new(),
             compiled_song: Default::default(),
             song_error: None,
             song_note_limit: grooviq_engine::MAX_SONG_NOTES,
@@ -3146,6 +3148,7 @@ impl Session {
     /// recording is switched off, and [`Recorded::stopped`] says what was lost.
     pub fn collect_recorded(&mut self, events: &[RecordEvent], now: Instant) -> Recorded {
         self.retry_live_releases();
+        self.retry_faders();
         let mut recovery_stopped = false;
         {
             let controller = lock(&self.controller);
@@ -3517,6 +3520,7 @@ impl Session {
         self.trim_history = Default::default();
         self.record_settle = None;
         self.project = project;
+        self.live_faders.clear();
         self.channel_gates = gates;
         self.compiled_song = song;
         self.song_error = error;

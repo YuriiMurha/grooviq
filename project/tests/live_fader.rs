@@ -1,0 +1,290 @@
+#[path = "common/history.rs"]
+mod history;
+use grooviq_engine::{
+    AudioProcessor, Command, Controller, EngineConfig, engine,
+    mixer::{MixSetup, TrackGain},
+};
+use grooviq_project::{
+    mixer::{Level, MASTER},
+    mixer_edit::{FaderMove, IdRef, MixerEdit},
+    session::{Session, SessionError},
+};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+fn rig() -> (Session, Arc<Mutex<Controller>>, AudioProcessor) {
+    let (c, p) = engine(EngineConfig {
+        sample_rate: 48_000.,
+    });
+    let c = Arc::new(Mutex::new(c));
+    (Session::new(c.clone()), c, p)
+}
+
+fn gain(mix: &MixSetup, id: u32) -> TrackGain {
+    let (MixSetup::Controlled { mix, .. } | MixSetup::Routed(mix)) = mix else {
+        panic!("expected routed setup")
+    };
+    *mix.gains
+        .iter()
+        .find(|g| g.track.0 == u64::from(id))
+        .unwrap()
+}
+
+fn pan(value: f32) -> FaderMove {
+    FaderMove::Pan(Some(value))
+}
+fn db(value: f32) -> FaderMove {
+    FaderMove::Level(Some(Level::Db(value)))
+}
+
+#[test]
+fn live_axes_survive_another_edit_commit_from_the_latest_value_and_stay_out_of_save_and_export() {
+    let (mut s, c, mut p) = rig();
+    let now = Instant::now();
+    s.add_synth_channel("Init", now).unwrap();
+    let id = s
+        .project()
+        .mixer
+        .tracks
+        .iter()
+        .find(|track| track.id != MASTER)
+        .unwrap()
+        .id;
+    let generation = s.generation();
+    let heard = || gain(&c.lock().unwrap().state().mix, id);
+    let initial = heard();
+    let revision = c.lock().unwrap().mix_revision();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.grooviq");
+    let backups = dir.path().join("backups");
+    s.save(Some(&path), &backups).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let steps = s.history_usage().0;
+    for movement in [db(-3.), db(-6.), pan(-1.)] {
+        s.fader_live(generation, id, movement).unwrap();
+    }
+    let held = heard();
+    assert_eq!(held.right, 0.);
+    assert!(held.left > 0. && held.left < initial.left);
+    assert_eq!(c.lock().unwrap().mix_revision(), revision);
+    assert_eq!(s.history_usage().0, steps);
+    assert_eq!(gain(&s.checked_export_state().unwrap().mix, id), initial);
+    s.save(None, &backups).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    s.edit_mixer(
+        generation,
+        s.mixer_stamp().1,
+        vec![MixerEdit::SetFader {
+            track: IdRef::Id(id),
+            level: Level::Db(-10.),
+            pan: 0.2,
+        }],
+        now,
+    )
+    .unwrap();
+    assert_eq!(heard(), held);
+    s.release_fader(generation, id, db(-6.), now).unwrap();
+    assert_eq!(s.history_usage().0, steps + 2);
+    assert_eq!(heard(), held);
+    let exported = gain(&s.checked_export_state().unwrap().mix, id);
+    assert!(exported.right > exported.left);
+    s.fader_live(generation, id, FaderMove::Pan(None)).unwrap();
+    assert_eq!(heard(), exported);
+    history::step(&mut s, true, now).unwrap();
+    assert!(heard().right < exported.right);
+    history::step(&mut s, true, now).unwrap();
+    assert_eq!(heard(), initial);
+    p.process(&mut [0.; 1024], 2);
+    assert!(c.lock().unwrap().check_health().is_empty());
+}
+
+#[test]
+fn a_direct_master_promotes_once_and_cancellation_finishes_its_ramp() {
+    let (mut s, c, mut p) = rig();
+    let generation = s.generation();
+    assert_eq!(c.lock().unwrap().state().mix, MixSetup::LegacyDirect);
+    c.lock()
+        .unwrap()
+        .send(Command::TestTone {
+            on: true,
+            hz: 355.,
+            gain_db: -12.,
+        })
+        .unwrap();
+    let mut block = [0.; 128];
+    p.process(&mut block, 2);
+    let original = c.lock().unwrap().mix_revision();
+    s.fader_live(generation, MASTER, pan(0.5)).unwrap();
+    s.fader_live(generation, MASTER, pan(1.)).unwrap();
+    assert_eq!(c.lock().unwrap().mix_revision(), original + 1);
+    assert_eq!(
+        s.checked_export_state().unwrap().mix,
+        MixSetup::LegacyDirect
+    );
+    for _ in 0..5 {
+        p.process(&mut block, 2);
+    }
+    assert!(block.as_chunks::<2>().0.iter().all(|pair| pair[0] == 0.));
+    assert!(block.iter().any(|s| s.abs() > 0.01));
+    s.fader_live(generation, MASTER, FaderMove::Pan(None))
+        .unwrap();
+    assert_eq!(c.lock().unwrap().mix_revision(), original + 2);
+    assert!(c.lock().unwrap().master_ramp_pending());
+    for _ in 0..3 {
+        p.process(&mut block, 2);
+    }
+    assert!(c.lock().unwrap().master_ramp_pending());
+    p.process(&mut block, 2);
+    assert!(!c.lock().unwrap().master_ramp_pending());
+    assert!(
+        block
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .skip(48)
+            .all(|pair| pair[0] == pair[1])
+    );
+    assert_eq!(s.history_usage().0, 0);
+}
+
+#[test]
+fn queue_pressure_retries_only_the_latest_move_and_restores_a_refused_release() {
+    let (mut s, c, mut p) = rig();
+    let now = Instant::now();
+    s.add_synth_channel("Init", now).unwrap();
+    let generation = s.generation();
+    let heard = || gain(&c.lock().unwrap().state().mix, MASTER);
+    let initial = heard();
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    for value in [0.5, 0., -1.] {
+        s.fader_live(generation, MASTER, pan(value)).unwrap();
+        s.collect_recorded(&[], now);
+    }
+    assert_eq!(heard(), initial);
+    p.process(&mut [0.; 128], 2);
+    s.collect_recorded(&[], now);
+    assert_eq!(heard().right, 0.);
+    let steps = s.history_usage().0;
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    assert!(s.release_fader(generation, MASTER, pan(-1.), now).is_err());
+    p.process(&mut [0.; 128], 2);
+    s.collect_recorded(&[], now);
+    assert_eq!(s.history_usage().0, steps);
+    assert_eq!(heard(), initial);
+    assert!(s.fader_live(generation, MASTER, pan(f32::NAN)).is_err());
+    assert!(s.fader_live(generation, MASTER, db(-60.)).is_err());
+    assert!(matches!(
+        s.fader_live(generation + 1, MASTER, pan(1.)),
+        Err(SessionError::ProjectReplaced)
+    ));
+}
+
+#[test]
+fn cancel_then_remove_in_the_same_block_carries_the_return_to_unity() {
+    use grooviq_project::{Loaded, Project, decode_samples, session::Edit};
+    let (mut s, c, mut p) = rig();
+    let mut project = Project::new();
+    project.channels.push(
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "Loaded", "instrument": "synth"
+        }))
+        .unwrap(),
+    );
+    project.next_id = 2;
+    let loaded = Loaded {
+        project,
+        samples: Default::default(),
+        warnings: vec![],
+    };
+    let decoded = decode_samples(&loaded);
+    s.open("legacy.grooviq".as_ref(), loaded, decoded).unwrap();
+    let generation = s.generation();
+    c.lock()
+        .unwrap()
+        .send(Command::TestTone {
+            on: true,
+            hz: 355.,
+            gain_db: -12.,
+        })
+        .unwrap();
+    s.fader_live(generation, MASTER, pan(1.)).unwrap();
+    p.process(&mut [0.; 1024], 2);
+    s.fader_live(generation, MASTER, pan(0.)).unwrap();
+    s.fader_live(generation, MASTER, FaderMove::Pan(None))
+        .unwrap();
+    s.apply(Edit::RemoveChannel { channel: 1 }, Instant::now())
+        .unwrap();
+    assert_eq!(
+        s.checked_export_state().unwrap().mix,
+        MixSetup::LegacyDirect
+    );
+    assert_ne!(c.lock().unwrap().state().mix, MixSetup::LegacyDirect);
+    let mut audio = [0.; 1024];
+    p.process(&mut audio, 2);
+    for (i, pair) in audio.as_chunks::<2>().0.iter().enumerate() {
+        // Hard right starts at [0, sqrt(2)]. Both channels ramp back to unity.
+        let t = (i + 1).min(240) as f32 / 240.;
+        let expected = pair[1] * t / (std::f32::consts::SQRT_2 * (1. - t) + t);
+        assert!(
+            (pair[0] - expected).abs() < 1e-6,
+            "frame {i}: {pair:?} expected {expected}"
+        );
+    }
+    assert!(audio.iter().any(|v| v.abs() > 0.01));
+    assert!(c.lock().unwrap().check_health().is_empty());
+    history::step(&mut s, true, Instant::now()).unwrap();
+    assert_eq!(c.lock().unwrap().state().mix, MixSetup::LegacyDirect);
+}
+
+#[test]
+fn removing_a_held_strip_ends_the_preview_even_if_undo_restores_the_id() {
+    use grooviq_project::session::Edit;
+    let (mut s, c, mut p) = rig();
+    let now = Instant::now();
+    let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    let strip = s.view().channels[0].mixer_track.unwrap();
+    let generation = s.generation();
+    let unity = gain(&c.lock().unwrap().state().mix, strip);
+    s.fader_live(generation, strip, db(-9.)).unwrap();
+    s.live_note_on(id, 60, 0.8).unwrap();
+    p.process(&mut [0.; 1024], 2);
+    s.apply(Edit::RemoveChannel { channel: id }, now).unwrap();
+    assert!(s.release_fader(generation, strip, db(-3.), now).is_err());
+    p.process(&mut [0.; 1024], 2);
+    c.lock().unwrap().check_health();
+    history::step(&mut s, true, now).unwrap();
+    assert_eq!(gain(&c.lock().unwrap().state().mix, strip), unity);
+}
+
+#[test]
+fn undo_during_a_hold_changes_its_cancel_target_and_an_unchanged_release_retires_it() {
+    let (mut s, c, _p) = rig();
+    let now = Instant::now();
+    s.add_synth_channel("Init", now).unwrap();
+    let generation = s.generation();
+    let heard = || gain(&c.lock().unwrap().state().mix, MASTER);
+    let initial = heard();
+    s.release_fader(generation, MASTER, db(-4.), now).unwrap();
+    let stored = heard();
+    s.fader_live(generation, MASTER, db(-10.)).unwrap();
+    let held = heard();
+    assert_ne!(held, stored);
+    history::step(&mut s, true, now).unwrap();
+    assert_eq!(heard(), held);
+    s.fader_live(generation, MASTER, FaderMove::Level(None))
+        .unwrap();
+    assert_eq!(heard(), initial);
+    history::step(&mut s, false, now).unwrap();
+    assert_eq!(heard(), stored);
+    let usage = s.history_usage();
+    s.fader_live(generation, MASTER, FaderMove::Level(Some(Level::Silence)))
+        .unwrap();
+    assert_eq!(heard().left, 0.);
+    assert!(
+        !s.release_fader(generation, MASTER, db(-4.), now)
+            .unwrap()
+            .changed
+    );
+    assert_eq!(heard(), stored);
+    assert_eq!(s.history_usage(), usage);
+}
