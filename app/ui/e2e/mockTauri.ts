@@ -2651,6 +2651,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     library_clear_placement: () => null,
     library_commit_placement: () => { throw { kind: "invalidTicket" } satisfies PlacementFailure; },
     library_prepare_placement: ({ request }) => {
+      if (!/^(0|[1-9][0-9]{0,19})$/.test(request.revision) || BigInt(request.revision) > 0xffff_ffff_ffff_ffffn) {
+        throw { kind: "library", reason: "stale" } satisfies PlacementFailure;
+      }
+      if (!/^[0-9a-f]{32}$/.test(request.id)) throw { kind: "library", reason: "invalidId" } satisfies PlacementFailure;
       if (request.generation !== s.generation) throw { kind: "projectChanged" } satisfies PlacementFailure;
       const target = request.destination;
       if (target.kind !== "clip" && s.project.channels.length >= MAX_CHANNELS) {

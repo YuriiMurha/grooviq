@@ -685,7 +685,9 @@ fn returning_drive_waits_for_a_permit_and_reports_queued() {
 #[test]
 fn library_folders_round_trip_restores_generated_grants_without_exposing_paths() {
     use crate::library_cmds::{self, LibraryState};
+    use crate::library_place_cmds::{PlacementReply, PlacementState};
     use serde_json::{Value, json};
+    use tauri::Manager;
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     let f = Fixture::new();
     drop(f.populated());
@@ -693,6 +695,7 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     let output = Arc::new(FakeOutput::default());
     let budget = grooviq_engine::media_budget::MediaBudget::default();
     let media = Media::new(budget.clone(), output.clone());
+    let pack = f.root.clone();
     let chosen = f.root.with_file_name("other");
     fs::create_dir(&chosen).unwrap();
     fs::write(chosen.join("kick.wav"), generated_wav()).unwrap();
@@ -710,7 +713,7 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         .manage(picker::TestPicker(Box::new(move || {
             arrive.try_send(()).unwrap();
             lock(&gate).recv_timeout(Duration::from_secs(8)).unwrap();
-            Some(vec![chosen.clone()])
+            Some(vec![pack.clone(), chosen.clone()])
         })))
         .manage(LibraryState::new(Some(f.storage.clone()), media))
         .invoke_handler(tauri::generate_handler![
@@ -891,6 +894,7 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         Err(json!("unknownFolder"))
     );
     assert_eq!(snapshot()["folders"], json!([]));
+    fs::write(f.root.join("kick.wav"), generated_wav()).unwrap();
     std::thread::scope(|scope| {
         let first = scope.spawn(|| invoke("library_choose", json!({})));
         entered.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -899,15 +903,33 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         resume.send(()).unwrap();
         first.join().unwrap().unwrap();
     });
-    assert_eq!(snapshot()["folders"][0]["name"], "other");
-    assert_ne!(snapshot()["folders"][0]["id"], *root);
-    until(|| snapshot()["folders"][0]["status"] == "ready");
-    let other = &snapshot()["folders"][0];
+    until(|| {
+        let list = snapshot();
+        let folders = list["folders"].as_array().unwrap();
+        folders.len() == 2 && folders.iter().all(|f| f["status"] == "ready")
+    });
+    let list = snapshot();
+    let folders = list["folders"].as_array().unwrap();
+    let pack = folders.iter().find(|f| f["name"] == "pack").unwrap();
+    assert_ne!(pack["id"], *root);
+    assert_eq!(pack["sounds"], 1);
+    let other = folders.iter().find(|f| f["name"] == "other").unwrap();
     request["root"] = other["id"].clone();
     request["revision"] = other["revision"].clone();
     let page = invoke("library_search", json!({"root":other["id"], "revision":other["revision"], "text":"kick", "category":"All", "start":0})).unwrap();
     request["id"] = page["hits"][0]["id"].clone();
-    invoke("library_prepare_placement", json!({"request":request})).unwrap();
+    let ticket = invoke("library_prepare_placement", json!({"request":request})).unwrap();
+    invoke("library_remove", json!({"root":pack["id"]})).unwrap();
+    let state = app.state::<PlacementState>();
+    let library = app.state::<Arc<LibraryState>>();
+    let reply = state
+        .commit(
+            library.loaded().unwrap(),
+            serde_json::from_value(ticket).unwrap(),
+            |_, _| panic!("adding a sampler without a hit changed notes"),
+        )
+        .unwrap();
+    assert!(matches!(reply, PlacementReply::Sampler { .. }));
 }
 
 fn generated_wav() -> Vec<u8> {
