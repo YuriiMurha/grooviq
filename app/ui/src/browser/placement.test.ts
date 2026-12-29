@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { MAX_SONG_TICKS } from "../playlist/geometry";
-import { PlacementDrag, placementEscape, type DropHit } from "./placement";
+import { PlacementDrag, placementEscape, settledWaiting, type DropHit } from "./placement";
 
 function fixture() {
   const pointer = { pointerId: 7, x: 10, y: 20 };
@@ -174,4 +174,23 @@ test("bad geometry cannot produce a click or preview", () => {
   drag.move(away, source, { ...append, layout: Infinity });
   expect(drag.preview).toBeNull();
   expect(drag.release(away, source, append)).toEqual({ kind: "cancelled" });
+});
+
+test("only the settled choice reaches the rack and a clear revokes pending work", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const publish = vi.fn();
+  const host = settledWaiting<number>(publish);
+  for (let i = 0; i < 30; i++) {
+    host.waiting(i);
+    vi.advanceTimersByTime(20);
+  }
+  vi.advanceTimersByTime(120);
+  expect(publish.mock.calls).toEqual([[29]]);
+  host.waiting(30);
+  host.flush();
+  host.waiting(31);
+  host.waiting(null);
+  vi.advanceTimersByTime(120);
+  expect(publish.mock.calls).toEqual([[29], [30], [null]]);
 });

@@ -127,3 +127,24 @@ export function placementEscape(state: Readonly<Record<Layer | "preview", boolea
   const dismiss = layers.find(layer => state[layer] && !(layer === "waiting" && state.preview));
   return { stopPreview: state.preview, dismiss };
 }
+
+// A rack host can flush the latest choice before placing it. Clearing a pick
+// cancels any unpublished notification, including on teardown.
+export function settledWaiting<T>(publish: (sound: T | null) => void) {
+  let pending: T | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function flush() {
+    clearTimeout(timer);
+    if (pending !== null) publish(pending);
+    pending = null;
+  }
+  return {
+    waiting(sound: T | null) {
+      clearTimeout(timer);
+      pending = sound;
+      if (sound === null) publish(null);
+      else timer = setTimeout(flush, 120);
+    },
+    flush,
+  };
+}
