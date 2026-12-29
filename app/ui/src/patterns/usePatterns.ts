@@ -119,7 +119,8 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       const finish = beginProjectTransition();
       try {
         if (!await work.settleOthers()) throw new Error("Pending edits were refused. The playback mode was not changed.");
-        const applied = await run(async () => {
+        // The session reports the specific reason if this command fails.
+        return await run(async () => {
           if (!currentMode()) throw new Error("The project changed before the mode change.");
           const base = await arrangementView();
           if (!currentMode() || base.generation !== generation) throw new Error("The project changed before the mode change.");
@@ -135,8 +136,6 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
           setMode(canonical.playMode);
           return fresh;
         });
-        if (!applied && currentMode()) setMessage("The playback mode could not be changed. Try again.");
-        return applied;
       } catch (error) { if (currentMode()) setMessage(errorText(error)); return false; }
       finally {
         finish();
