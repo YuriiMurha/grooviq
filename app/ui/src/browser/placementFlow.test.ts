@@ -451,3 +451,16 @@ test("Undo cannot cancel a sent sound or mark it as a late Escape", async () => 
   await sent;
   expect(session.publish).toHaveBeenCalledExactlyOnceWith(receipt, project, false);
 });
+
+test("a second Undo cannot claim a preparation already stopped by Escape", async () => {
+  const { commands, flow, input } = fixture();
+  const gate = deferred<number>();
+  commands.prepare.mockReturnValueOnce(gate.promise);
+  const placed = flow.submit(input);
+  await vi.waitFor(() => expect(commands.prepare).toHaveBeenCalledTimes(1));
+  expect(flow.cancelPlacement()).toBe(true);
+  expect(flow.cancelUnsent()).toBe(false);
+  gate.resolve(11);
+  await expect(placed).rejects.toBe("cancelled");
+  expect(commands.commit).not.toHaveBeenCalled();
+});

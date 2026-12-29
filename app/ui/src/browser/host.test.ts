@@ -430,10 +430,10 @@ test("a recovered retry clears the previous refusal without inventing Undo", asy
   expect(line.snapshot()?.token).toBeUndefined();
 });
 
-async function undoFixture() {
+async function undoFixture(initial: string | null = "9:1:45") {
   const f = await fixture();
-  const stamp = { generation: f.project.generation, revision: 1 };
-  f.model.host.revision = async () => ({ ...stamp });
+  const head = { token: initial };
+  f.model.host.undoHead = async () => head.token;
   let reply!: () => void;
   let stop!: () => void;
   f.submit.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
@@ -444,7 +444,7 @@ async function undoFixture() {
   f.model.host.cancelUnsent = cancel;
   f.model.move(0);
   const placed = f.model.place();
-  return { ...f, stamp, cancel, reply, placed };
+  return { ...f, head, cancel, reply, placed };
 }
 
 test("immediate Undo cancels only the unsent sound and reports its name", async () => {
@@ -461,15 +461,16 @@ test("immediate Undo cancels only the unsent sound and reports its name", async 
 });
 
 test("a step or knob after the drop leaves placement alone and keeps native Undo targeted", async () => {
-  const { model, stamp, cancel, reply, placed } = await undoFixture();
+  const { model, head, cancel, reply, placed } = await undoFixture();
   const sound = model.pendingUndo.snapshot()!;
-  stamp.revision++;
-  expect(await model.pendingIsCurrent(sound)).toBe(false);
+  head.token = "9:1:46";
+  expect(await model.undoPending(sound.id)).toBeNull();
   expect(await model.undoPending("9:1:46")).toBe("9:1:46");
   expect(await model.undoPending()).toBeUndefined();
   expect(cancel).not.toHaveBeenCalled();
   reply();
   await placed;
+  expect(model.pendingUndo.snapshot()).toBeNull();
   expect(model.selected).toBeUndefined();
 });
 
@@ -505,19 +506,80 @@ test("several waiting sounds undo newest first without sending the retired sound
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
-test.each([false, true])("a previous placement advances the waiting revision only without an intervening edit (%s)", async edited => {
-  const { model, stamp, submit, reply, placed } = await undoFixture();
-  let complete!: () => void;
-  submit.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
+test("the receipt of an earlier sound becomes the baseline of a waiting drop", async () => {
+  const { model, head, cancel, reply, placed } = await undoFixture();
   model.move(1);
   const next = model.place();
-  if (edited) stamp.revision++;
-  const before = { ...stamp };
-  stamp.revision++;
-  model.acceptedPlacement("9:1:47", before, { ...stamp });
+  head.token = "9:1:47";
+  model.acceptedPlacement(head.token);
+  expect(await model.undoPending()).toBeNull();
+  await next;
+  expect(cancel).not.toHaveBeenCalled();
   reply();
   await placed;
-  expect(await model.pendingIsCurrent(model.pendingUndo.snapshot()!)).toBe(!edited);
-  complete();
-  await next;
+});
+
+test.each(["dialog", "generation", "replacement", "retired", "newer drop"])(
+  "Undo rechecks the project and pending sound after its read (%s)", async reason => {
+    const { model, current, project, cancel, reply, placed, report } = await undoFixture();
+    let resume!: (head: string) => void;
+    model.host.undoHead = () => new Promise(resolve => { resume = resolve; });
+    const undo = model.undoPending();
+    const previous = model.pendingUndo.snapshot();
+    if (reason === "dialog") current.mockReturnValue(null);
+    if (reason === "generation") current.mockReturnValue({ ...project, generation: 10 });
+    if (reason === "replacement") current.mockReturnValue({ ...project, replacements: 3 });
+    if (reason === "retired") {
+      model.retirePlacements();
+      expect(model.pendingUndo.snapshot()).toBeNull();
+    }
+    if (reason === "newer drop") {
+      model.host.undoHead = async () => "9:1:45";
+      model.move(1);
+      void model.place();
+      expect(model.pendingUndo.snapshot()).not.toBe(previous);
+    }
+    resume("9:1:45");
+    expect(await undo).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    reply();
+    await placed;
+  },
+);
+
+test("a failed head read cannot masquerade as an empty Undo history", async () => {
+  const { model, cancel, report, placed } = await undoFixture(null);
+  model.host.undoHead = vi.fn().mockRejectedValueOnce("offline").mockResolvedValue(null);
+  expect(await model.undoPending()).toBeNull();
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: "refused" }));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(await model.undoPending()).toBeNull();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  await placed;
+});
+
+test.each(["button", "shortcut"])("a sent sound waits for its own receipt (%s)", async action => {
+  const { model, cancel, reply, placed } = await undoFixture();
+  const id = model.pendingUndo.snapshot()!.id;
+  cancel.mockReturnValue(false);
+  const undo = model.undoPending(action === "button" ? id : undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  model.acceptedPlacement("9:1:47");
+  reply();
+  expect(await undo).toBe("9:1:47");
+  await placed;
+});
+
+test("cancel dismisses progress even while the worker is still clearing the sound", async () => {
+  const { model, cancel, reply, hidden, progress, placed } = await undoFixture();
+  cancel.mockReturnValue(true);
+  await vi.advanceTimersByTimeAsync(301);
+  expect(progress).toHaveBeenCalledTimes(1);
+  await model.undoPending();
+  expect(hidden).toHaveBeenCalledTimes(1);
+  expect(model.pendingUndo.snapshot()).toBeNull();
+  reply();
+  await placed;
 });
