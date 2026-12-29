@@ -28,6 +28,6 @@ export function useAutomatedValues(generation: number, channel: number, kind: In
 /** Presentation only. Edits and gesture cancellation continue to use the accepted project value. */
 export function useDisplayedParam(reader: AutomationReader, id: string, moving: number | undefined, stored: number) {
   const subscribe = useCallback((notify: () => void) => reader.subscribe(id, notify), [reader, id]);
-  const automated = useSyncExternalStore(subscribe, () => moving === undefined ? reader.value(id) : undefined);
+  const automated = useSyncExternalStore(subscribe, () => reader.value(id));
   return displayedParam(moving, automated, stored);
 }

@@ -30,8 +30,8 @@ it("wakes only the changed knob in each surface, and returns to the accepted val
     expect(a).toHaveBeenCalledOnce();
     expect(b).toHaveBeenCalledOnce();
     expect(host.reader.value("tune")).toBe(4);
-    expect(displayedParam(0, 4, 8)).toBe(0);
-    expect(displayedParam(undefined, 0, 8)).toBe(0);
+    expect(displayedParam(0, 4, 8)).toEqual({ value: 0, automated: true });
+    expect(displayedParam(undefined, 0, 8)).toEqual({ value: 0, automated: true });
     result = capture({ tune: 4 }, { frames: "3072" });
     await tick();
     expect(a).toHaveBeenCalledOnce();
@@ -42,7 +42,7 @@ it("wakes only the changed knob in each surface, and returns to the accepted val
     expect(a).toHaveBeenCalledOnce();
     expect(b).toHaveBeenCalledTimes(2);
     expect(other).not.toHaveBeenCalled();
-    expect(displayedParam(undefined, host.reader.value("tune"), 8)).toBe(8);
+    expect(displayedParam(undefined, host.reader.value("tune"), 8)).toEqual({ value: 8, automated: false });
   } finally { host.reset(); }
 });
 
@@ -66,8 +66,8 @@ it.each(["seek", "stop", "retire"] as const)("drops a held reply after %s", asyn
 
 it.each([
   { generation: 2 }, { channel: 8 }, { kind: "synth" }, { instance: "14" },
-  { appliedSeekId: "7" }, { values: { root: 60.5 } }, { values: { tune: Infinity } },
-  { values: { tune: 25 } }, { values: { invalid: 0 } },
+  { appliedSeekId: "7" }, { values: { root: 60.5 } }, { values: { fine: Infinity } },
+  { values: { fine: 101 } }, { values: { invalid: 0 } },
 ] as Partial<AutomationCapture>[])("rejects a mismatched or invalid capture %o", async invalid => {
   const host = createAutomationReader(target, createInstrumentClock());
   let result = capture({ tune: 3 });
@@ -75,7 +75,8 @@ it.each([
     host.observe(frame, async () => result);
     await tick();
     expect(host.reader.value("tune")).toBe(3);
-    result = capture({ tune: 9 }, { frames: "3072", ...invalid });
+    const { values, ...fields } = invalid;
+    result = capture({ tune: 9, ...values }, { frames: "3072", ...fields });
     await tick();
     expect(host.reader.value("tune")).toBeUndefined();
   } finally { host.reset(); }
@@ -92,10 +93,11 @@ it("does not extend the expiry of a frozen clock or restore a pre-seek value", a
     await vi.advanceTimersByTimeAsync(300);
     expect(host.reader.value("tune")).toBeUndefined();
     host.observe({ ...frame, frames: 4096n, appliedSeekId: 2n }, read);
-    result = capture({ tune: 10 }, { appliedSeekId: "2" });
+    result = capture({ tune: 10 }, { appliedSeekId: "0" });
     await tick();
     expect(host.reader.value("tune")).toBeUndefined();
-    result = capture({ tune: 11 }, { frames: "5120", appliedSeekId: "2" });
+    // A valid post-seek capture can precede the first matching live packet.
+    result = capture({ tune: 11 }, { frames: "3072", appliedSeekId: "2" });
     await tick();
     expect(host.reader.value("tune")).toBe(11);
     host.observe(null, read);
@@ -159,15 +161,90 @@ it("hands a held sampler read to the synth without masking ownership at the stor
     await tick();
     expect(sampler.reader.value("tune")).toBeUndefined();
     expect(synth.reader.value("master")).toBe(0);
-    expect(displayedParam(-2, synth.reader.value("master"), 0)).toBe(-2);
-    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toBe(0);
+    expect(displayedParam(-2, synth.reader.value("master"), 0)).toEqual({ value: -2, automated: true });
+    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toEqual({ value: 0, automated: true });
     next = { ...next, values: {}, frames: "3072" };
     await tick();
     expect(read).toHaveBeenLastCalledWith(synthTarget, "14");
     expect(synth.reader.value("master")).toBeUndefined();
-    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toBe(0);
+    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toEqual({ value: 0, automated: false });
   } finally {
     sampler.reset();
     synth.reset();
   }
+});
+
+it("keeps a value through a missing capture, expires it and acquires the replacement instance", async () => {
+  const host = createAutomationReader(target, createInstrumentClock());
+  let result: AutomationCapture | null = capture({ tune: 4 });
+  const read = vi.fn<ReadAutomation>(async () => result);
+  try {
+    host.observe(frame, read);
+    await tick();
+    result = null;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(host.reader.value("tune")).toBe(4);
+    expect(read).toHaveBeenLastCalledWith(target, "13");
+    await vi.advanceTimersByTimeAsync(40);
+    expect(host.reader.value("tune")).toBeUndefined();
+    result = capture({ tune: 8 }, { instance: "14", frames: "3072" });
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(target, null);
+    expect(host.reader.value("tune")).toBe(8);
+    read.mockRejectedValueOnce(new Error("command failed"));
+    await tick();
+    expect(host.reader.value("tune")).toBeUndefined();
+  } finally { host.reset(); }
+});
+
+it("ignores a torn zero seek receipt after a real one, including during a read", async () => {
+  const host = createAutomationReader(target, createInstrumentClock());
+  const held = pending();
+  const read = vi.fn<ReadAutomation>().mockResolvedValue(capture({ tune: 9 }, { appliedSeekId: "3" }))
+    .mockImplementationOnce(() => held.promise);
+  try {
+    host.observe({ ...frame, appliedSeekId: 3n }, read);
+    await tick();
+    host.observe({ ...frame, frames: 1100n }, read);
+    held.resolve(capture({ tune: 4 }, { appliedSeekId: "3" }));
+    await held.promise;
+    expect(host.reader.value("tune")).toBe(4);
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(target, "13");
+    expect(host.reader.value("tune")).toBe(4);
+    host.observe({ ...frame, frames: 1200n, appliedSeekId: 4n }, read);
+    expect(host.reader.value("tune")).toBeUndefined();
+  } finally { host.reset(); }
+});
+
+it("continues the same tick and future ticks after a poll throws or rejects", async () => {
+  const subscribe = createInstrumentClock();
+  const other = vi.fn();
+  const stop = subscribe(() => { throw new Error("scope unavailable"); });
+  const reject = subscribe(async () => { throw new Error("meter unavailable"); });
+  const off = subscribe(other);
+  try {
+    await vi.advanceTimersByTimeAsync(67);
+    expect(other).toHaveBeenCalledTimes(3);
+  } finally { stop(); reject(); off(); }
+});
+
+it("drops a pinned reply that arrives after expiry and requests a fresh instance", async () => {
+  const host = createAutomationReader(target, createInstrumentClock());
+  const held = pending();
+  const read = vi.fn<ReadAutomation>().mockResolvedValue(capture({ tune: 4 }));
+  try {
+    host.observe(frame, read);
+    await vi.advanceTimersByTimeAsync(210);
+    read.mockImplementationOnce(() => held.promise);
+    await vi.advanceTimersByTimeAsync(45);
+    expect(host.reader.value("tune")).toBeUndefined();
+    held.resolve(capture({ tune: 8 }, { frames: "3072" }));
+    await held.promise;
+    expect(host.reader.value("tune")).toBeUndefined();
+    read.mockResolvedValue(capture({ tune: 9 }, { instance: "14", frames: "4096" }));
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(target, null);
+    expect(host.reader.value("tune")).toBe(9);
+  } finally { host.reset(); }
 });

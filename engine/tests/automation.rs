@@ -496,3 +496,83 @@ fn one_live_lease_switches_between_instruments_in_a_full_rack() {
         assert_eq!(capture.values.iter().flatten().count(), kind.spec().len());
     }
 }
+
+fn playing_meter(mode: PlaybackMode, end_tick: u64) -> (Controller, AudioProcessor, u64) {
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        EngineState {
+            bpm: 120.,
+            playback_mode: mode,
+            channels: vec![channel()],
+            song: SongData {
+                end_tick,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let instance = controller.channel_instance(ChannelId(1)).unwrap();
+    controller.send(Command::Play).unwrap();
+    assert!(
+        controller
+            .live_shared()
+            .automation_meter(instance)
+            .is_none()
+    );
+    processor.process(&mut [0.; 2048], 2);
+    (controller, processor, instance)
+}
+
+#[test]
+fn automation_does_not_survive_the_song_end_or_appear_in_pattern_playback() {
+    // At 120 BPM the song finishes just after the first capture, before the next one.
+    let (controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 42);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    processor.process(&mut [0.; 128], 2);
+    assert!(!controller.live().playing);
+    assert!(live.automation_meter(instance).is_none());
+
+    let (controller, _processor, instance) = playing_meter(PlaybackMode::Pattern, 960);
+    assert!(controller.live().playing);
+    assert!(
+        controller
+            .live_shared()
+            .automation_meter(instance)
+            .is_none()
+    );
+}
+
+#[test]
+fn renewing_after_a_lapse_waits_for_a_new_automation_capture() {
+    let (controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 3840);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    // Let two capture boundaries pass after the 24,000-frame lease ends.
+    for _ in 0..400 {
+        processor.process(&mut [0.; 128], 2);
+    }
+    assert!(controller.live().playing);
+    assert!(live.automation_meter(instance).is_none());
+    assert!(live.automation_meter(instance).is_none());
+    for _ in 0..16 {
+        processor.process(&mut [0.; 128], 2);
+    }
+    assert_eq!(live.automation_meter(instance).unwrap().frames, 27 * 1024);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_fault_retires_the_capture_even_during_an_active_lease() {
+    let (mut controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 960);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    controller.send(Command::InjectPanic).unwrap();
+    processor.process(&mut [0.; 128], 2);
+    assert_eq!(controller.live().faults, 1);
+    assert!(live.automation_meter(instance).is_none());
+    processor.process(&mut [0.; 2048], 2);
+    assert!(live.automation_meter(instance).is_none());
+}
