@@ -1,7 +1,7 @@
 import { modifiedKey, useKeyAdjustment } from "../../project/keyAdjustment";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { subscribeThemeChange } from "../../theme/changes";
-import { drawnScale, useBoxSize, useLatest } from "../controls/gesture";
+import { useBoxSize, useLatest } from "../controls/gesture";
 import { waveformInk } from "./waveformInk";
 import { useDeviceScale } from "../deviceScale";
 import type { Gesture } from "../paramGestures";
@@ -168,7 +168,7 @@ interface MarkerProps extends MarkerControls {
 
 export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onTrimIntent, host, w, zoom }: MarkerProps) {
   const [dragging, setDragging] = useState<Marker | null>(null);
-  const drag = useRef<{ id: Marker; offset: number; scale: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
+  const drag = useRef<{ id: Marker; offset: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
   const latest = useLatest(region);
 
   const positionOf = (id: Marker) => {
@@ -177,8 +177,8 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
   };
   const local = (e: PointerEvent<HTMLElement>) => {
     const r = host.current!.getBoundingClientRect();
-    const s = drawnScale(host.current!);
-    return { x: (e.clientX - r.left) / s, s };
+    // Fractional row heights would shift exact frame picks on the horizontal axis.
+    return (e.clientX - r.left) * w / r.width;
   };
   const stop = () => {
     const d = drag.current;
@@ -197,17 +197,17 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
     } catch {
       /* no pointer capture here */
     }
-    const { x, s } = local(e);
+    const x = local(e);
     drag.current?.gesture.cancel();
     const value = regionValue(region, id);
     // Where the pointer grabbed the marker, from its line, so a grab never moves it.
-    drag.current = { id, offset: x - positionOf(id) * w, scale: s, moved: false, last: value, gesture: begin(id) };
+    drag.current = { id, offset: x - positionOf(id) * w, moved: false, last: value, gesture: begin(id) };
     setDragging(id);
   };
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    const { x } = local(e);
+    const x = local(e);
     const point = markerAt(x - d.offset, w);
     const v = dragMarker(d.id, zoom ? zoom.source(point) : point, latest.current);
     if (v === d.last) return;
