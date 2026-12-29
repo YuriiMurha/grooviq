@@ -227,10 +227,15 @@ test.describe("CSS corner roles", () => {
   test.use({ seed: { project: withMissing, files: soundsFor(["Kick"]) } });
 
   test("mounted synth, sampler, mixer and transport controls inherit their theme radii", async ({ app, mock }, info) => {
-    const check = async (controls: Array<[Locator, number, number[]?]>) => {
+    const deviceButton: Record<ThemeId, number> = {
+      riso: 3, "slate-system": 4, industrial: 0, taste: 999, luminous: 999, console: 999,
+    };
+    const preset = { ...deviceButton, riso: 2 };
+    const check = async (controls: Array<[Locator, number | Record<ThemeId, number>, number[]?]>) => {
       for (const { id } of [...roundedThemes, { id: "industrial" as const }, roundedThemes[0]]) {
         await setTheme(app, id);
-        for (const [control, radius, roundedCorners = [0, 1, 2, 3]] of controls) {
+        for (const [control, expected, roundedCorners = [0, 1, 2, 3]] of controls) {
+          const radius = typeof expected === "number" ? expected : expected[id];
           await expect(control).toBeVisible();
           const radii = await control.evaluate((node) => {
             const style = getComputedStyle(node);
@@ -244,13 +249,13 @@ test.describe("CSS corner roles", () => {
     };
     await app.getByRole("button", { name: "Edit the Bass synth" }).click();
     const synth = app.getByRole("dialog", { name: "Bass synth" });
-    await check([[synth.locator(".preset").first(), 999]]);
+    await check([[synth.locator(".preset").first(), preset]]);
     await synth.getByRole("button", { name: "Close the Bass synth" }).click();
 
     await app.getByRole("button", { name: "Edit the Kick sampler" }).click();
     const sampler = app.getByRole("dialog", { name: "Kick sampler" });
     await check([
-      [sampler.locator(".dtoggle").first(), 999],
+      [sampler.locator(".dtoggle").first(), deviceButton],
       [sampler.locator('[data-param="start"] .wmark-tab'), 4, [2]],
       [sampler.locator('[data-param="end"] .wmark-tab'), 4, [3]],
       [sampler.locator('[data-param="loop_start"] .wmark-tab'), 4, [0, 1]],
@@ -262,7 +267,7 @@ test.describe("CSS corner roles", () => {
 
     await app.getByRole("button", { name: "Edit the Missing sampler" }).click();
     const missing = app.getByRole("dialog", { name: "Missing sampler" });
-    await check([[missing.locator(".dbutton"), 999]]);
+    await check([[missing.locator(".dbutton"), deviceButton]]);
     await missing.getByRole("button", { name: "Close the Missing sampler" }).click();
 
     const snapshot: MixerSnapshot = {

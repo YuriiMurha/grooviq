@@ -146,7 +146,7 @@ function opaqueRgb(value: string) {
   return [red, green, blue] as const;
 }
 
-test("Bitcrusher output labels meet Slate System AA and retain Play colors in other themes", async ({ app }, info) => {
+test("Bitcrusher output labels meet AA in Riso and Slate and keep the Play ink outside Slate", async ({ app }, info) => {
   const labels = ["Stepped output", "Mixed output", "Reduction"];
   await app.setViewportSize({ width: 1440, height: 900 });
   await app.emulateMedia({ reducedMotion: "reduce" });
@@ -178,10 +178,14 @@ test("Bitcrusher output labels meet Slate System AA and retain Play colors in ot
       }));
       await info.attach(`${id}-labels`, { body: JSON.stringify(paint), contentType: "application/json" });
       for (const { name, foreground, background, play } of paint) {
-        if (id === "slate-system") {
+        if (id === "slate-system" || id === "riso") {
           const ratio = contrastRatio(opaqueRgb(foreground), opaqueRgb(background));
-          expect.soft(ratio, `${name}: ${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
-        } else {
+          expect.soft(ratio, `${id} ${name}: ${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // Riso prints section titles in dark ink on a Play-coloured plate.
+        if (id === "riso" && name !== "Mixed output") {
+          expect.soft(opaqueRgb(background), `${id} ${name} plate follows Play`).toEqual(opaqueRgb(play));
+        } else if (id !== "slate-system") {
           expect.soft(opaqueRgb(foreground), `${id} ${name} follows Play`).toEqual(opaqueRgb(play));
         }
       }
