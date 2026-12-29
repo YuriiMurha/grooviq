@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { brightness, colourDistance, expect, pixelsAt, test } from "./fixture";
 import { choosePickerOption, confirmPickerWithArrows, pickerButton } from "./listPickerHelpers";
 import type { MockNote } from "./mockTauri";
-import { at, boxSelect, canvas, drag, finishTool, keyTools, lane, local, moreTool, nextFrame, openRoll, sessionNotes, settled, shot, stats, token, tool, twoChannels } from "./rollHelpers";
+import { at, boxSelect, canvas, drag, finishTool, keyTools, lane, local, moreTool, nextFrame, openRoll, sessionNotes, settled, shot, stats, token, tool, twoChannels, watchRollPress } from "./rollHelpers";
 
 async function toggleScaleLock(page: Page) {
   const scope = await keyTools(page);
@@ -631,6 +631,7 @@ test.describe("held gestures", () => {
     await openRoll(app);
     await tool(app, "Paint").click();
     const stroke = async (release: "up" | "cancel", row: number) => {
+      const pointer = await watchRollPress(canvas(app));
       const from = await at(app, 10, row);
       await app.mouse.move(from.x, from.y);
       await app.mouse.down();
@@ -644,7 +645,7 @@ test.describe("held gestures", () => {
       else {
         // The browser cancels the pointer (a system gesture): the roll gets pointercancel, and the
         // button is let go afterwards.
-        await canvas(app).dispatchEvent("pointercancel");
+        await canvas(app).dispatchEvent("pointercancel", { pointerId: await pointer() });
         await app.mouse.up();
       }
       await nextFrame(app);
