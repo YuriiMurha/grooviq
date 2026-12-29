@@ -387,6 +387,21 @@ fn budget() -> Budget {
     }
 }
 
+/// The project budget includes one instance route per named channel. Only
+/// additional, engine-owned routes for departing voices get temporary nodes.
+/// Admission still charges every route for its edge, buffers and memory.
+fn live_budget(mixer: &Mixer, aliases: u64) -> Budget {
+    let mut limits = budget();
+    let channels = mixer
+        .sources
+        .iter()
+        .filter(|s| matches!(s.id, SourceId::Channel(_)))
+        .take(aliases as usize)
+        .count() as u64;
+    limits.nodes += (aliases - channels).min(crate::graph::MAX_LEAVING as u64);
+    limits
+}
+
 fn construct(device: &InsertDevice, rate: f32) -> Result<Box<dyn Device>, ControlError> {
     grooviq_dsp::create_insert(&device.kind, rate, device.seed, &device.params)
         .map_err(|_| ControlError::Rejected)
@@ -923,8 +938,8 @@ fn prepare_reroute(
     rate: f32,
     memory: &MixerMemory,
 ) -> Result<Option<(RouteFade, Reservation)>, ControlError> {
-    let budget = budget();
     let aliases = (live.kernel.source_order().len() - new.sources.len()) as u64;
+    let budget = live_budget(new, aliases);
     // Include the extra edge and live aliases in the union limits. Aliases have no
     // dependencies, so the scheduling compile below only needs the logical sources.
     let Ok(bound) = admit(
@@ -1023,13 +1038,9 @@ pub(crate) fn prepare_with_workers(
         MixSetup::Routed(mix) => (mix, &empty),
         MixSetup::Controlled { mix, controls } => (mix, controls),
     };
-    let (mut charge, device_bytes) = reserve_preparation(
-        mix,
-        rate,
-        aliases.clone().count() as u64,
-        &controls.bypass,
-        memory,
-    )?;
+    let alias_count = aliases.clone().count() as u64;
+    let (mut charge, device_bytes) =
+        reserve_preparation(mix, rate, alias_count, &controls.bypass, memory)?;
     let (devices, kinds) = mix.checked()?;
     let mut mixer = mix.mixer.clone();
     mixer
@@ -1038,7 +1049,8 @@ pub(crate) fn prepare_with_workers(
             id: SourceId::Instance(instance),
             destination,
         }));
-    let compiled = compile(&mixer, budget()).map_err(|_| ControlError::Rejected)?;
+    let compiled = compile(&mixer, live_budget(&mix.mixer, alias_count))
+        .map_err(|_| ControlError::Rejected)?;
     let mut bindings = Vec::with_capacity(devices.len());
     for (d, kind) in devices.iter().zip(kinds) {
         let device = construct(d, rate)?;
@@ -1173,14 +1185,19 @@ fn preparation_bound(
             largest_bytes = bytes;
         }
     }
-    let topology =
-        admit(&mix.mixer, budget(), aliases, device_bytes).map_err(|error| match error {
-            super::CompileError::Budget {
-                resource: super::Limit::Memory,
-                ..
-            } => mixer_budget_error(rate, largest),
-            _ => ControlError::Rejected,
-        })?;
+    let topology = admit(
+        &mix.mixer,
+        live_budget(&mix.mixer, aliases),
+        aliases,
+        device_bytes,
+    )
+    .map_err(|error| match error {
+        super::CompileError::Budget {
+            resource: super::Limit::Memory,
+            ..
+        } => mixer_budget_error(rate, largest),
+        _ => ControlError::Rejected,
+    })?;
     let routing_tables = product(
         sum([topology.nodes, topology.edges])?,
         ROUTING_BYTES_PER_ITEM,
@@ -1354,6 +1371,28 @@ mod tests {
 
     const FADER_RATE: f32 = 48_000.0;
     const FADER_SOURCE: SourceId = SourceId::System(SystemSource::Tone);
+
+    #[test]
+    fn only_excess_instance_routes_get_bounded_node_headroom() {
+        let mixer = Mixer {
+            sources: [FADER_SOURCE, SourceId::Channel(7), SourceId::Channel(9)]
+                .map(|id| Source {
+                    id,
+                    destination: MASTER,
+                })
+                .to_vec(),
+            ..Mixer::default()
+        };
+        let base = budget();
+        let cap = crate::graph::MAX_LEAVING as u64;
+        for (aliases, extra) in [(0, 0), (1, 0), (2, 0), (3, 1), (4, 2), (3 + cap, cap)] {
+            let limits = live_budget(&mixer, aliases);
+            assert_eq!(limits.nodes, base.nodes + extra);
+            assert_eq!(limits.edges, base.edges);
+            assert_eq!(limits.buffers, base.buffers);
+            assert_eq!(limits.memory_bytes, base.memory_bytes);
+        }
+    }
 
     fn master_fader(memory: &MixerMemory, target: f32) -> Box<LiveMix> {
         let mix = MixSetup::Routed(RoutedMix {
