@@ -1,3 +1,4 @@
+import { useSubmittedValue } from "./useSubmittedValue";
 import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
 import { isProjectReplacing, onProjectReplacing } from "../project/replacement";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
@@ -30,19 +31,15 @@ interface Props {
  * a double-click for the default. */
 export function Knob({ label, value, min, max, step, defaultValue, format, hint, onCommit }: Props) {
   const [dragged, setDragged] = useState<number | null>(null);
-  const [submitted, setSubmitted] = useState<{ value: number } | null>(null);
+  const [submitted, submit] = useSubmittedValue(value, onCommit);
   const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
   const clamp = (n: number) => round2(Math.min(max, Math.max(min, n)));
-  const shown = dragged ?? submitted?.value ?? value;
+  const shown = dragged ?? submitted;
 
   const commit = (next: number, start: number) => {
     setDragged(null);
     const v = clamp(next);
-    if (v === start) return;
-    // A reply can arrive during a newer gesture, even one at the same value.
-    const request = { value: v };
-    setSubmitted(request);
-    void onCommit(v).finally(() => setSubmitted(current => current === request ? null : current));
+    if (v !== start) submit(v);
   };
 
   const keys = useKeyAdjustment();
@@ -51,7 +48,6 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     keys.cancel();
     drag.current = null;
     setDragged(null);
-    setSubmitted(null);
   }), [keys]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape" && drag.current) {

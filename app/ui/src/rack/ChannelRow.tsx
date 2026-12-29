@@ -6,6 +6,7 @@ import { Press } from "../keyboard/press";
 import { openDevice } from "../devices/windows";
 import { isTypingTarget } from "../project/shortcuts";
 import { Knob } from "./Knob";
+import { useSubmittedValue } from "./useSubmittedValue";
 import { RackMenu } from "./RackMenu";
 import { formatPan, formatVolume } from "./mixFormat";
 
@@ -48,6 +49,8 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
+  const [mute, submitMute] = useSubmittedValue(channel.mute, mute => onMix({ mute }));
+  const [solo, submitSolo] = useSubmittedValue(channel.solo, solo => onMix({ solo }));
 
   // A preview plays only while the person holds the name down: the sample, or the synth's C4.
   const preview = (on: boolean) => {
@@ -173,7 +176,7 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
 
   return (
     <div
-      className={`channel-row${channel.mute ? " muted" : ""}${selected ? " selected" : ""}`}
+      className={`channel-row${mute ? " muted" : ""}${selected ? " selected" : ""}`}
       role="group"
       aria-label={name}
       data-short={height <= 17 ? (height === 10 ? "hair" : "thin") : undefined}
@@ -194,9 +197,9 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         type="button"
         className="mute-led"
         aria-label={`Mute ${name}`}
-        aria-pressed={channel.mute}
+        aria-pressed={mute}
         data-hint={`Mutes ${name}. The light is on while it plays.`}
-        onClick={() => void onMix({ mute: !channel.mute })}
+        onClick={() => submitMute(!mute)}
       />
       <button
         type="button"
@@ -272,9 +275,9 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         type="button"
         className="solo"
         aria-label={`Solo ${name}`}
-        aria-pressed={channel.solo}
+        aria-pressed={solo}
         data-hint={`Solo: hear ${name} and the other soloed channels only.`}
-        onClick={() => void onMix({ solo: !channel.solo })}
+        onClick={() => submitSolo(!solo)}
       >
         S
       </button>
