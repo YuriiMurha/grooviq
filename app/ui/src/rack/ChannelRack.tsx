@@ -1,6 +1,6 @@
 import { Icon } from "../kit/icons";
 import type { PatternStamp } from "../api/patterns";
-import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type Ref, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
 import { isCompactWindow } from "../layout/compactWindow";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
@@ -184,7 +184,12 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
     ...(editor?.vertical ?? rackRows({ rowCount, rowSize: "full", compact: size.compact, openRow: null, openHeight: 0 })),
     ...columns,
   }), [columns, editor, rowCount, size.compact]);
-  const axis = useMemo(() => ({ columns, scroller: grid, left: gridLeft, toolbar }), [columns, toolbar]);
+  const claimEdits = useRef<(pressed?: HTMLElement) => void>(null);
+  const axis = useMemo(() => ({ columns, scroller: grid, left: gridLeft, toolbar, claimEdits }), [columns, toolbar]);
+  const noteCapture = {
+    onFocusCapture: () => claimEdits.current?.(),
+    onPointerDownCapture: (e: PointerEvent<HTMLElement>) => claimEdits.current?.(e.currentTarget),
+  };
 
   if (!view) return null;
   const { channels, pattern } = view;
@@ -259,7 +264,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
         <div className="rack-note-tools" hidden={!editor} ref={setToolbar} />
         {editor && instrument && <>
-          <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range}
+          <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range} {...noteCapture}
             aria-label="Maximize notes" aria-controls={editorId}
             data-hint={editor.range ? "Give the notes all available space." : "Restore the previous height and Playlist."}
             onClick={() => onExpand?.(instrument.id)}>
@@ -306,7 +311,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
             />
           </div>
           {open && instrument && editor && (
-            <section className="panel-roll inline-notes" id={editorId} aria-label="Piano roll"
+            <section className="panel-roll inline-notes" id={editorId} aria-label="Piano roll" {...noteCapture}
               data-hint={`Notes for ${instrument.name}. F6 returns to the rack.`}
               style={{ top: editor.inset + open.top, height: open.height }}>
               <InlineInstrument key={`${view.generation}:${instrument.id}`} channel={instrument} onError={onError} />

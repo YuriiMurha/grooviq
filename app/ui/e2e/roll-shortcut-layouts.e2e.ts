@@ -103,7 +103,7 @@ test("clicking a Playlist tool or an empty spot protects notes even if the click
   await expect.poll(async () => (await sessionNotes(mock)).length).toBe(before.length);
 });
 
-for (const target of ["note tool", "note grid"]) test(`a click back on the ${target} leaves the focused Playlist clip intact`, async ({ app, mock }) => {
+for (const target of ["note tool", "note grid", "instrument strip", "resize grip", "maximize button"]) test(`returning to the ${target} leaves the focused Playlist clip intact`, async ({ app, mock }) => {
   const playlist = await selectWithPlaylist(app);
   const before = await sessionNotes(mock);
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -112,6 +112,9 @@ for (const target of ["note tool", "note grid"]) test(`a click back on the ${tar
   await expect(canvas).toBeFocused();
   const edits = await mock.calls("arrangement_edit");
   if (target === "note tool") await tool(app, "Select").click();
+  else if (target === "instrument strip") await app.getByRole("group", { name: "Bass controls" }).getByText("Bass", { exact: true }).click();
+  else if (target === "resize grip") await app.getByRole("separator", { name: "Notes height" }).focus();
+  else if (target === "maximize button") await app.getByRole("button", { name: "Maximize notes" }).focus();
   else await drag(app, await at(app, 0, 61), await at(app, 460, 59));
   await app.keyboard.press("Delete");
   await expect.poll(() => sessionNotes(mock)).toEqual(before.slice(1));

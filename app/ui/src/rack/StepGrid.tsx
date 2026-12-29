@@ -1,4 +1,5 @@
 import { registerGestureCancellation } from "../project/pending";
+import { historyDragActive } from "../project/noteHistory";
 import { isProjectReplacing } from "../project/replacement";
 import type { PatternStamp } from "../api/patterns";
 import {
@@ -274,6 +275,19 @@ export function StepGrid({
       },
       onset: (step: number) => scene.current && hitOnset(scene.current, step, earliest),
       still: () => motion?.matches ?? false,
+      follow: (step: number) => {
+        const layout = scene.current?.layout;
+        if (!element || !layout?.steps[step]) return true;
+        // The linked roll and velocity lane use this same time axis.
+        if (press.current || historyDragActive()) return false;
+        const page = pageForStep(layout, step, left);
+        if (page === left) following = true;
+        else if (following) {
+          left = page;
+          element.scrollLeft = page;
+        }
+        return true;
+      },
     };
     // Scroll events keep the position current without a layout read in the playhead loop.
     const element = scroller?.current;
@@ -287,7 +301,6 @@ export function StepGrid({
       left = actual;
     };
     element?.addEventListener("scroll", scrolled);
-    let followed: number | null = null;
     let instances: Float32Array = new Float32Array(0);
     const draw = (step: number | null, flash: number, changed: boolean) => {
       const s = scene.current;
@@ -307,15 +320,6 @@ export function StepGrid({
         instances = buildInstances(s.layout, shownCells, s.inks, s.focus, s.roll, s.silent);
       }
       if (step !== null && !s.layout.steps[step]) step = null;
-      if (element && step !== null && !press.current && (step !== followed || changed)) {
-        const page = pageForStep(s.layout, step, left);
-        if (page === left) following = true;
-        else if (following) {
-          left = page;
-          element.scrollLeft = page;
-        }
-      }
-      followed = step;
       r.draw(instances, s.layout, p, step, flash);
       return true;
     };
@@ -323,7 +327,6 @@ export function StepGrid({
     wake.current = scheduler;
     const unsubscribe = subscribePlaybackStart(() => {
       following = true;
-      followed = null;
       scheduler.startPlayback();
     });
     scheduler.markDirty();

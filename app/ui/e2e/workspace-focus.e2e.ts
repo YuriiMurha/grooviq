@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { contrastRatio } from "../src/theme/contrast";
 import { expect, test, workspaceReady } from "./fixture";
-import { sessionNotes, settled, twoChannels } from "./rollHelpers";
+import { nextFrame, sessionNotes, settled, twoChannels } from "./rollHelpers";
 
 async function tabToGrid(page: Page, grid: Locator) {
   for (let step = 0; step < 100; step++) {
@@ -113,6 +113,7 @@ for (const [width, height] of [[1280, 800], [900, 560]]) {
     await settled(app);
     await expectVisibleFocus(grid);
     await app.keyboard.press("F6");
+    await nextFrame(app);
     await expect(app.getByRole("button", { name: /^Bass Init/ })).toBeFocused();
   });
 }

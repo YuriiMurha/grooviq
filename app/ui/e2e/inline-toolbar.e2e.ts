@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { colourDistance, expect, pixelsAt, presetValues, project, soundsFor, test } from "./fixture";
-import { nextFrame, settled, stats } from "./rollHelpers";
+import { at, lane, nextFrame, settled, stats } from "./rollHelpers";
 
 const names = ["Kick", "Snare", "Closed hat", "Open hat", "Clap", "Percussion", "Bass"];
 const beat = project(names, { 1: [0, 6, 8, 11], 2: [4, 12], 3: [0, 2, 4, 6, 8, 10, 12, 14], 4: [2, 10], 5: [12], 6: [3, 7, 10, 15] },
@@ -216,6 +216,31 @@ test.describe("long patterns", () => {
   const long = structuredClone(beat);
   long.pattern.steps = 64;
   test.use({ seed: { project: long, files: soundsFor(names) } });
+
+  for (const target of ["note", "velocity"]) test(`playback waits for a held ${target} before paging both grids`, async ({ app, mock }) => {
+    await openNotes(app, 1280, 800);
+    const rack = app.locator(".rack-grid");
+    const left = () => rack.evaluate(el => el.scrollLeft);
+    const offset = async () => { const { view } = await stats(app); return view.scrollTick * view.tickPx; };
+    const note = await at(app, 120, 48);
+    const bar = (await lane(app).boundingBox())!;
+    const x = target === "note" ? note.x : bar.x + 2;
+    const y = target === "note" ? note.y : bar.y + bar.height * 0.35;
+    await app.mouse.move(x, y);
+    await app.mouse.down();
+    try {
+      await app.mouse.move(x, y + 14);
+      await mock.eval("m => { m.pauseLive(true); m.state.transport.playing = true; m.hold(63 * 240); m.injectLive(true); }");
+      await nextFrame(app);
+      expect(await left()).toBe(0);
+      expect(await offset()).toBe(0);
+    } finally { await app.mouse.up(); }
+    // The transport stays on the same step. A second hit must not be needed.
+    await expect.poll(left).toBeGreaterThan(0);
+    await expect.poll(offset).toBeCloseTo(await left(), 1);
+    await expect.poll(() => mock.calls("notes_edit")).toHaveLength(1);
+    await mock.eval("m => { m.state.transport.playing = false; m.injectLive(false); }");
+  });
 
   test("resizing with the focused note on page one keeps the rack and Notes on page two", async ({ app }) => {
     await openNotes(app, 1280, 800);

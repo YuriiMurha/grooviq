@@ -102,6 +102,6 @@ export function workspaceBudget(state: WorkspacePanels, width: number, height: n
 export function fitWorkspace(budget: ReturnType<typeof workspaceBudget>, contentHeight: number) {
   if (!Number.isFinite(contentHeight) || contentHeight < 0) throw new RangeError("Invalid rack height");
   const content = Math.ceil(contentHeight);
-  const rack = Math.min(budget.maxRack, content);
+  const rack = budget.collapsed ? budget.maxRack : Math.min(budget.maxRack, content);
   return { rack, lower: budget.area - rack, scroll: content > rack };
 }

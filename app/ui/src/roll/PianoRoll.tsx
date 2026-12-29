@@ -48,7 +48,13 @@ const EMPTY_HINT = "Click to draw a note, right-click to delete it. F6 goes back
 let clipboard: Clip | null = null;
 interface Props {
   /** Omitted by the standalone editor and renderer benchmarks. */
-  rack?: { columns: ReturnType<typeof rackColumns>; scroller: RefObject<HTMLDivElement | null>; left: RefObject<number>; toolbar: HTMLElement | null };
+  rack?: {
+    columns: ReturnType<typeof rackColumns>;
+    scroller: RefObject<HTMLDivElement | null>;
+    left: RefObject<number>;
+    toolbar: HTMLElement | null;
+    claimEdits: Ref<(pressed?: HTMLElement) => void>;
+  };
   /** Opening Notes gives the grid focus without choosing a Draw cell. */
   focusRef?: Ref<() => void>;
   /** The channel being edited. */
@@ -750,17 +756,19 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     run.current = actions;
   });
 
-  const claimEdits = () => { ownsEdits.current = ownsNoteEdits(ownsEdits.current, "notes"); };
-  const pressInNotes = (event: PointerEvent<HTMLDivElement>) => {
-    claimEdits();
+  const claimEdits = useCallback((pressed?: HTMLElement) => {
+    ownsEdits.current = ownsNoteEdits(ownsEdits.current, "notes");
+    if (!pressed) return;
     // Canvas gestures cancel native focus. An old Playlist canvas would
     // otherwise handle Delete before the window can route it to Notes.
     const active = document.activeElement;
-    if (!active || event.currentTarget.contains(active) || !(inOtherEditor(active) || isTypingTarget(active))) return;
+    if (!active || pressed.contains(active) || !(inOtherEditor(active) || isTypingTarget(active))) return;
     pointerFocus.current = true;
     try { wrap.current?.focus({ preventScroll: true }); }
     finally { pointerFocus.current = false; }
-  };
+  }, []);
+  // The inline editor also owns its instrument strip, resize edge and Maximize.
+  useImperativeHandle(rack?.claimEdits, () => claimEdits, [claimEdits]);
 
   // WebKit can leave the keyboard on the previous control after a click.
   useLayoutEffect(() => {
@@ -897,7 +905,8 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
       />
   );
   return (
-    <div className="roll" onPointerDownCapture={pressInNotes} onFocusCapture={claimEdits}>
+    <div className="roll" onPointerDownCapture={rack ? undefined : e => claimEdits(e.currentTarget)}
+      onFocusCapture={rack ? undefined : () => claimEdits()}>
       {rack ? rack.toolbar && createPortal(tools, rack.toolbar) : tools}
       <div className="roll-body">
         <KeyColumn projectKey={project?.key ?? null} channel={channel} keyAt={keyAt} strip={strip} onError={reportKey} releaseKeys={releaseKeys} />

@@ -29,8 +29,9 @@ type PanelMeasurement = Readonly<{
 }>;
 
 /** Watch intrinsic content and the outer viewport, never the panels being sized. */
-function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, resizeRack: RefObject<(() => void) | null>) {
+function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows: number | null, resizeRack: RefObject<(() => void) | null>) {
   const [size, setSize] = useState<PanelMeasurement | null>(null);
+  const refit = useRef<() => void>(null);
   useLayoutEffect(() => {
     const area = root.current;
     if (!area) return;
@@ -77,7 +78,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, resizeRack:
       observed = next;
     };
     bind();
-    measure(false);
+    refit.current = () => measure(false);
     const resize = () => {
       // The window breakpoint changes row height. Fit the rows first, then
       // measure the panels in the same event, regardless of mount order.
@@ -87,8 +88,13 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, resizeRack:
     window.addEventListener("resize", resize);
     const structure = new MutationObserver(() => { bind(); measure(true); });
     for (const node of area.querySelectorAll(".playlist")) structure.observe(node, { childList: true });
-    return () => { window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
+    return () => { refit.current = null; window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
   }, [root, resizeRack]);
+  // Fit the intrinsic rack after closing Notes or adding/removing a channel,
+  // before ResizeObserver delivers the Playlist's size for the same frame.
+  useLayoutEffect(() => {
+    if (closedRows !== null) refit.current?.();
+  }, [closedRows]);
   return size;
 }
 
@@ -186,7 +192,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   if (panels.open && panels.open.channel !== channel) setPanels(changePanels(panels, { type: "select", channel }));
   const editing = panels.open !== null;
   const mixerVisible = panels.lower === "mixer";
-  const size = usePanelMeasurement(area, resizeRack);
+  const size = usePanelMeasurement(area, editing ? null : ids.length, resizeRack);
   const budget = useMemo(() => size && workspaceBudget(panels, size.width, editing ? size.editorHeight : size.height, size.playlist),
     [editing, panels, size]);
   const inline = useMemo(() => budget && fitRowEditor(panels, budget, ids, size?.gridBar, previewHeight),

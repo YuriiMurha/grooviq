@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownsNoteEdits, rollShortcutFor } from "./shortcuts";
+import { inOtherEditor, ownsNoteEdits, rollShortcutFor } from "./shortcuts";
 import type { ShortcutEvent } from "../project/shortcuts";
 
 const event = (key: string, code?: string, rest: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
@@ -14,6 +14,8 @@ describe("roll edit shortcuts", () => {
     ["status bar", [".status"], null],
     ["empty page", [], null],
     ["menu in a panel", [".panel", "[role=menu]"], null],
+    ["listbox in a panel", [".panel", "[role=listbox]"], null],
+    ["alert dialog in a panel", [".panel", "[role=alertdialog]"], null],
     ["dialog", [".panel", "[role=dialog]:not([data-device-window])"], null],
     ["Playlist ruler", [".playlist", ".playlist-ruler"], false],
     ["empty Playlist space", [".playlist"], false],
@@ -28,6 +30,11 @@ describe("roll edit shortcuts", () => {
       const next = ancestors.some(a => a === ".panel-roll" || a === ".roll-tools") ? ownsNoteEdits(captured, "notes") : captured;
       expect(next).toBe(expected ?? previous);
     }
+  });
+
+  it("recognizes focus already inside the inline roll before a new focus event", () => {
+    const ancestors = new Set([".panel", ".panel-rack", ".roll"]);
+    expect(inOtherEditor({ closest: selector => selector.split(",").some(s => ancestors.has(s.trim())) })).toBe(false);
   });
 
   it("ignores handled keys and composition while Notes owns edits", () => {
