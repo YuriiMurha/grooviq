@@ -5,7 +5,8 @@ import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
 import { loadDetail } from "./blockPeaks";
 import { paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
-import { moveView, peakRange, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { WaveMarkers, type MarkerControls } from "./WaveformView";
 import { sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
 import "./blocks.css";
@@ -14,6 +15,7 @@ interface Props {
   channel: number;
   name: string;
   sound: BlockSound;
+  controls: MarkerControls;
   beats: number;
   unit: number;
   peaks: Float32Array;
@@ -42,7 +44,8 @@ function useDetail(channel: number, sound: BlockSound, view: FrameRange, width: 
     ? detail : { start: 0, end: frames, data: overview };
 }
 
-function KeyStrip({ slices, selected, pick }: {
+function KeyStrip({ slices, selected, pick, navigate }: {
+  navigate: (event: KeyboardEvent) => void;
   slices: readonly SliceBlock[]; selected: SliceBlock; pick: (slice: SliceBlock) => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
@@ -56,6 +59,7 @@ function KeyStrip({ slices, selected, pick }: {
     if (!key || !row) return;
     if (key.offsetLeft < row.scrollLeft) row.scrollLeft = key.offsetLeft;
     if (key.offsetLeft + key.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = key.offsetLeft + key.offsetWidth - row.clientWidth;
+    if (row.contains(document.activeElement)) key.focus({ preventScroll: true });
   }, [selected]);
   let n = 0;
   const keys = [];
@@ -65,19 +69,19 @@ function KeyStrip({ slices, selected, pick }: {
     const held = selected.key === key;
     keys.push(<button type="button" className={dark ? "black" : "white"} key={key}
       style={{ left: (n - (dark ? 0.32 : 0)) * 100 / count + "%", width: (dark ? 64 : 100) / count + "%" }}
-      disabled={!slice} tabIndex={-1} aria-pressed={held} aria-label={slice ? describe(slice) : noteName(key)}
+      disabled={!slice} tabIndex={held ? 0 : -1} aria-pressed={held} aria-label={slice ? describe(slice) : noteName(key)}
       data-hint={slice ? `Select slice ${sliceNumber(slice)} on ${noteName(key)}.` : undefined}
       onClick={() => slice && pick(slice)}>
       {slice && <b>{sliceNumber(slice)}</b>}{key % 12 === 0 && <span>{noteName(key)}</span>}
     </button>);
     if (!dark) n++;
   }
-  return <div ref={strip} className="block-keys" role="group" aria-label="Slice keys">
+  return <div ref={strip} className="block-keys" role="group" aria-label="Slice keys" onKeyDown={navigate}>
     <div style={{ minWidth: count * 30 }}>{keys}</div>
   </div>;
 }
 
-export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props) {
+export function SliceBlocks({ channel, name, sound, controls, beats, unit, peaks }: Props) {
   const { frames, rate, slices } = sound;
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -93,8 +97,9 @@ export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props)
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
   const blocks = visibleBlocks(sound, view, w).map(b => ({ ...b, top: center(b.slice.cents) - size / 2, height: size }));
   const detail = useDetail(channel, sound, view, w * scale, peaks);
-  const x = (frame: number) => (timeFrame(sound, frame) - view.start) / span * w;
-  const start = x(sound.trim.start), end = x(sound.trim.end);
+  const position = (source: number) => (timeFrame(sound, source * frames) - view.start) / span;
+  const source = (x: number) => sourceFrame(sound, view.start + x * span) / frames;
+  const start = position(controls.region.start) * w, end = position(controls.region.end) * w;
   useLayoutEffect(() => {
     const draw = () => paintBlocks(canvas.current!, w, h, scale, ticks, blocks, detail, { start, end });
     draw();
@@ -105,6 +110,7 @@ export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props)
     const el = surface.current!;
     function wheel(event: WheelEvent) {
       event.preventDefault();
+      if (el.querySelector(".wmark.dragging")) return;
       const bounds = el.getBoundingClientRect();
       const factor = event.deltaMode === 1 ? 16 : 1;
       const zoom = event.ctrlKey || event.metaKey;
@@ -125,6 +131,8 @@ export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props)
     }
   };
   const key = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+        (event.target as Element).closest('[role="slider"]')) return;
     const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: slices.length - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
@@ -155,15 +163,16 @@ export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props)
         {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
       <div className="block-surface" ref={surface} tabIndex={0} role="group"
-        style={{ "--trim-height": Math.max(0, h - 15) + "px" } as React.CSSProperties}
         aria-label={name + " slices"} data-hint="Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
-        {start >= 0 && <span className="block-trim" style={{ left: start }}>S</span>}
-        {end <= w && <span className="block-trim end" style={{ left: end }}>E</span>}
+        <WaveMarkers host={surface} w={w} zoom={{ position, source, span: span / frames }} {...controls} />
         {blocks.map(({ slice, left, right, top, height }) =>
           <button type="button" key={slice.id} tabIndex={-1} aria-pressed={selected.id === slice.id}
-            aria-label={describe(slice)} className="slice-hit" onClick={() => choose(slice)}
+            aria-label={describe(slice)} className="slice-hit" onClick={() => {
+              surface.current?.focus({ preventScroll: true });
+              choose(slice);
+            }}
             style={{ left, top, width: right - left, height }}>
             {right - left >= 20 && size > 28 && <b>{sliceNumber(slice)}</b>}
             {right - left >= 70 && slice.cents !== 0 && size > 36 && <span>{pitch(slice.cents)}</span>}
@@ -178,6 +187,6 @@ export function SliceBlocks({ channel, name, sound, beats, unit, peaks }: Props)
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
     </div>
-    <KeyStrip slices={slices} selected={selected} pick={choose} />
+    <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} />
   </section>;
 }
