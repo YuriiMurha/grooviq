@@ -618,6 +618,50 @@ path: string,
  */
 file: string | null, };
 
+export type SamplerAction = { "kind": "recut", starts: Array<number>, } | { "kind": "recutAs", starts: Array<number>, mode: SamplerMode, } | { "kind": "moveCut", slice: string, frame: number, } | { "kind": "triggers", frames: Array<number>, } | { "kind": "settings", values: Array<SamplerSettings>, } | { "kind": "trim", start: number, end: number, } | { "kind": "playback", mode: SamplerMode, } | { "kind": "fades", fadeIn: number, fadeOut: number, } | { "kind": "level", gain: number, } | { "kind": "tempo", bpm: number, } | { "kind": "clearTempo" } | { "kind": "key", root: number, scale: string, } | { "kind": "clearKey" } | { "kind": "original" } | { "kind": "accept", ticket: string, proposal: SamplerProposal, };
+
+export type SamplerAudition = { "kind": "edited" } | { "kind": "original" } | { "kind": "originalKey", key: number, };
+
+export type SamplerChoice = "apply" | "confirm" | "discard";
+
+export type SamplerConfidence = "high" | "medium" | "low";
+
+export type SamplerHit = { frame: number, strength: number, };
+
+export type SamplerKey = { root: number, scale: string | null, origin: SamplerOrigin, confidence: SamplerConfidence | null, };
+
+export type SamplerMode = { "kind": "whole" } | { "kind": "slices" } | { "kind": "one", slice: string, };
+
+export type SamplerOrigin = "loopTag" | "filename" | "wholeBars" | "signal" | "manual";
+
+export type SamplerProposal = "cuts" | "tempo" | "key";
+
+export type SamplerRecipe = { mode: SamplerMode, start: number, end: number, fadeIn: number, fadeOut: number, level: number, tempo: SamplerTempo | null, key: SamplerKey | null, slices: Array<SamplerSlice>, };
+
+export type SamplerReply = { state: SamplerView | null, result: SamplerResult, };
+
+export type SamplerRequest = { "kind": "view", channel: number,
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+generation: number, } | { "kind": "peaks", target: SamplerTarget, start: number, end: number, bins: number, } | { "kind": "analyse", target: SamplerTarget, ticket: string, } | { "kind": "prepareAnalysis", target: SamplerTarget, oneShot: boolean, } | { "kind": "cancelAnalysis", target: SamplerTarget, ticket: string, } | { "kind": "plan", target: SamplerTarget, action: SamplerAction, } | { "kind": "planWrite", target: SamplerTarget, revision: string, mode: SamplerWriteMode, } | { "kind": "apply", target: SamplerTarget, ticket: string, decision: SamplerChoice, } | { "kind": "write", target: SamplerTarget, ticket: string, decision: SamplerChoice, } | { "kind": "preview", target: SamplerTarget, sound: SamplerAudition, repeat: boolean, } | { "kind": "stop", token: string, } | { "kind": "progress", token: string, };
+
+export type SamplerResult = { "kind": "current" } | { "kind": "refused", message: string, } | { "kind": "analysisReady", ticket: string, } | { "kind": "analysed", ticket: string, suggestions: SamplerSuggestions, } | { "kind": "peaks", pairs: Array<[number, number]>, } | { "kind": "planned", ticket: string, affectedNotes: number, recipe: SamplerRecipe | null, } | { "kind": "writePlanned", ticket: string, replacedNotes: number, addedNotes: number, newChannels: number, existingChannels: number, confirmation: string | null, } | { "kind": "applied" } | { "kind": "preview", token: string, position: number | null, };
+
+export type SamplerSettings = { slice: string, gain: number, cents: number, muted: boolean, reverse: boolean, fadeOut: number, };
+
+export type SamplerSlice = { start: number, trigger: number, key: number, settings: SamplerSettings, };
+
+export type SamplerSuggestions = { hits: Array<SamplerHit>, omitted: number, tempo: SamplerTempo | null, key: SamplerKey | null, shift: number | null, };
+
+export type SamplerTarget = { channel: number, stamp: string, };
+
+export type SamplerTempo = { bpm: number, origin: SamplerOrigin, confidence: SamplerConfidence | null, };
+
+export type SamplerView = { channel: number, bpm: number, beats: number, unit: number, name: string, trim: TrimView, rate: number | null, quarantined: boolean, recipe: SamplerRecipe | null, pattern: number, revision: string, };
+
+export type SamplerWriteMode = "notes" | "steps";
+
 export type SegmentMode = "linear" | "hold";
 
 export type TimeSignature = {
@@ -698,6 +742,7 @@ export type CommandMap = {
   recovery_discard: { args: undefined; reply: null };
   recovery_restore: { args: undefined; reply: OpenReport };
   recovery_status: { args: undefined; reply: RecoveryView | null };
+  sampler_command: { args: { request: SamplerRequest }; reply: SamplerReply };
   sampler_trim_reset: { args: { channel: number; stamp: string }; reply: TrimReply };
   sampler_trim_undo: { args: { channel: number; stamp: string; token: string }; reply: TrimReply };
   sampler_trim_view: { args: { channel: number }; reply: TrimView };

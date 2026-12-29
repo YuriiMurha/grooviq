@@ -77,6 +77,7 @@ const MIGRATED: &[&str] = &[
     "project_cmds::recovery_status",
     "project_cmds::transport_play",
     "project_cmds::transport_stop",
+    "sampler_cmds::sampler_command",
     "sampler_trim_cmds::sampler_trim_reset",
     "sampler_trim_cmds::sampler_trim_undo",
     "sampler_trim_cmds::sampler_trim_view",

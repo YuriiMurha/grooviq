@@ -549,6 +549,12 @@ fn ts_type(
         ("crate::project_cmds::ExportResult", []) => {
             Ok(declarations.reference::<crate::project_cmds::ExportResult>())
         }
+        ("crate::sampler_cmds::SamplerRequest", []) => {
+            Ok(declarations.reference::<crate::sampler_cmds::SamplerRequest>())
+        }
+        ("crate::sampler_cmds::SamplerReply", []) => {
+            Ok(declarations.reference::<crate::sampler_cmds::SamplerReply>())
+        }
         ("crate::sampler_trim_cmds::Reply", []) => {
             Ok(declarations.reference::<crate::sampler_trim_cmds::Reply>())
         }
