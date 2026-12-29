@@ -74,6 +74,7 @@ pub struct AudioSlot {
     preview: preview::Preview,
     live: Arc<LiveShared>,
     /// The open stream reported a failure that the next look must handle.
+    installed: AtomicBool,
     failed: AtomicBool,
     /// The poll thread, woken when a stream fails.
     poller: OnceLock<Thread>,
@@ -144,6 +145,7 @@ impl AudioSlot {
             preview,
             busy: ClaimFlag::new(false),
             live,
+            installed: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             poller: OnceLock::new(),
         }
@@ -198,6 +200,7 @@ impl AudioSlot {
     /// the devices are checked now instead of at the next poll. Never blocks. Do not call it for
     /// an xrun: that is a glitch, not a failure.
     pub fn stream_failed(&self) {
+        self.installed.store(false, Ordering::Release);
         self.failed.store(true, Ordering::Release);
         self.preview.stop();
         self.wake();
@@ -218,12 +221,14 @@ impl AudioSlot {
         let mut claim = self.claim_control();
         let old = claim.processor().replace(processor);
         claim.reset_preview(rate);
+        self.installed.store(true, Ordering::Release);
         drop(claim);
         // Replacement destruction belongs to this control caller, outside the claim.
         drop(old);
     }
 
     fn take(&self) -> Option<AudioProcessor> {
+        self.installed.store(false, Ordering::Release);
         let mut claim = self.claim_control();
         claim.reset_preview(0);
         claim.processor().take()
@@ -234,6 +239,7 @@ impl AudioSlot {
 /// chosen device), applies the speaker guard, and survives devices coming and going. Dropping
 /// it stops its poll thread and closes the stream.
 pub struct AudioOutput {
+    controller: Arc<Mutex<Controller>>,
     shared: Arc<Shared>,
     poller: Option<JoinHandle<()>>,
 }
@@ -380,7 +386,7 @@ impl AudioOutput {
         let slot = Arc::new(AudioSlot::new(lock(&controller).live_shared()));
         let state = State {
             backend,
-            controller,
+            controller: controller.clone(),
             monitor: OutputMonitor::new(choice, guard),
             processor: Some(processor),
             open: None,
@@ -409,6 +415,7 @@ impl AudioOutput {
             })
             .expect("the output poll thread starts");
         Self {
+            controller,
             shared,
             poller: Some(poller),
         }
@@ -443,11 +450,19 @@ impl AudioOutput {
         mode: crate::SamplerPreview,
         repeat: bool,
     ) -> Result<std::num::NonZeroU64, ControlError> {
-        let state = lock(&self.shared.state);
-        if state.open.is_none() || self.shared.slot.failed.load(Ordering::Acquire) {
+        // The poller holds state throughout a potentially slow device open.
+        // Check again under the controller lock that serializes loss and admission.
+        let slot = &self.shared.slot;
+        let ready =
+            || slot.installed.load(Ordering::Acquire) && !slot.failed.load(Ordering::Acquire);
+        if !ready() {
             return Err(ControlError::NoOutput);
         }
-        lock(&state.controller).begin_sampler_preview(channel, instance, mode, repeat)
+        let mut controller = lock(&self.controller);
+        if !ready() {
+            return Err(ControlError::NoOutput);
+        }
+        controller.begin_sampler_preview(channel, instance, mode, repeat)
     }
 
     /// Reserve a live audition before starting decode. Replacing a request
@@ -689,6 +704,7 @@ impl State {
             // and no device available for another rebuild attempt.
             let mut controller = lock(&self.controller);
             controller.end_sampler_preview();
+            processor.clear_detached_preview();
             controller.settle_recovery_stop(processor);
         }
         let mut seen = lock(&shared.seen);
@@ -1096,6 +1112,7 @@ impl State {
 
     /// Closes the open stream, if any, and takes the processor back.
     fn close(&mut self, slot: &AudioSlot) {
+        slot.installed.store(false, Ordering::Release);
         self.backend.close();
         if let Some(processor) = slot.take() {
             self.processor = Some(processor);

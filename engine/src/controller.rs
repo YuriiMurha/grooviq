@@ -371,7 +371,7 @@ impl Controller {
             .and_then(NonZeroU64::new)
             .ok_or(ControlError::Rejected)?;
         let ticket = Ticket::new(id, channel, instance, mode, repeat);
-        let player = Player::new(ticket.clone(), instrument, self.sample_rate)?;
+        let player = Player::new(ticket.clone(), instrument, self.sample_rate, &self.state)?;
         self.push(Msg::SamplerPreview(player))?;
         self.end_sampler_preview();
         self.preview = Some(ticket);
@@ -701,6 +701,7 @@ impl Controller {
                 bank.clone(),
                 &params,
                 self.sample_rate,
+                &self.state,
             ))
         } else {
             None
@@ -1749,7 +1750,7 @@ impl Controller {
             if player.ticket.position().is_some()
                 && let Some(row) = self.state.channel(player.ticket.channel)
             {
-                player.rebuild(rate, &row.instrument);
+                player.rebuild(rate, &row.instrument, &self.state);
             }
         };
         if let Some(player) = processor.sampler_preview_mut() {

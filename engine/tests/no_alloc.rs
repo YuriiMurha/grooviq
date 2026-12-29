@@ -1924,7 +1924,9 @@ fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
     realtime(|| slot.process(&mut buf, 2));
     assert!(buf.iter().any(|&v| v != 0.));
     c.lock().unwrap().stop_sampler_preview(second);
-    realtime(|| slot.process(&mut buf, 2));
+    for _ in 0..5 {
+        realtime(|| slot.process(&mut buf, 2));
+    }
     assert_eq!(buf, [0.; BLOCK * 2]);
     c.lock().unwrap().check_health();
 }

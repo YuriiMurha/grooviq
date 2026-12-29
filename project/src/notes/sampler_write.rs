@@ -144,16 +144,15 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
         .ok_or(WriteError::MissingPattern)?;
     let pattern = &project.patterns[index];
     let last = hits.last_mut().ok_or(WriteError::NoPlayableSlices)?;
-    // A small overrun shouldn't add a whole bar. Never extend a shorter
-    // note through silence, or cut off a new hit on or beyond the line.
-    if mode == WriteMode::Notes && bar != 0 && last.tick + last.length > pattern.steps * STEP_TICKS
-    {
-        let end = last.tick + last.length;
-        let over = end % bar;
-        let line = end - over;
-        if over < STEP_TICKS / 2 && last.tick < line {
-            last.length = last.length.min(line - last.tick);
-        }
+    if mode == WriteMode::Notes {
+        let start = u64::from(last.tick);
+        let end = grooviq_engine::SliceGrid::last_end(
+            start,
+            start + u64::from(last.length),
+            bar,
+            pattern.steps * STEP_TICKS,
+        );
+        last.length = (end - start) as u32;
     }
     let replaced_notes = pattern.notes.iter().filter(|n| n.channel == source).count();
     if pattern.notes.len() - replaced_notes + hits.len() > MAX_NOTES_PER_PATTERN {

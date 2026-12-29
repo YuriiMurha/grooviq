@@ -391,7 +391,7 @@ impl ChannelNode {
 
     #[cfg(test)]
     fn render(&mut self, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK], chokes: &[u32]) -> bool {
-        self.render_with_preview(l, r, chokes, None)
+        self.render_with_preview(l, r, chokes, None, None)
     }
 
     /// Renders one block into `l`/`r` (overwritten) and clears the events. `chokes` are the
@@ -405,16 +405,20 @@ impl ChannelNode {
         r: &mut [f32; BLOCK],
         chokes: &[u32],
         preview: Option<&mut crate::sampler_preview::Player>,
+        outgoing: Option<&mut crate::sampler_preview::Player>,
     ) -> bool {
-        let preview =
-            preview.filter(|p| p.ticket.instance == self.instance && p.ticket.position().is_some());
+        let here = |p: &&mut crate::sampler_preview::Player| {
+            p.ticket.instance == self.instance && !p.silent()
+        };
+        let preview = preview.filter(here);
+        let outgoing = outgoing.filter(here);
         let count = std::mem::take(&mut self.count);
         #[cfg(test)]
         let skip = !self.never_skip;
         #[cfg(not(test))]
         let skip = true;
         // A choke of a silent instrument does nothing.
-        if skip && self.idle && count == 0 && preview.is_none() {
+        if skip && self.idle && count == 0 && preview.is_none() && outgoing.is_none() {
             if let Source::Synth(synth) = &mut self.source {
                 // Keep the original span boundaries: each span decays the peak meters once.
                 let mut start = 0;
@@ -485,6 +489,9 @@ impl ChannelNode {
         }
         self.last_sample = [l[BLOCK - 1], r[BLOCK - 1]];
         // Share the channel's route and gain ramps, never its choke or swap tail.
+        if let Some(player) = outgoing {
+            player.render(l, r);
+        }
         if let Some(player) = preview {
             player.render(l, r);
         }
@@ -517,6 +524,19 @@ impl ChannelNode {
             Source::Recording(_) => false,
         };
         true
+    }
+
+    pub(crate) fn reset_guarded(
+        &mut self,
+        preview: Option<&mut crate::sampler_preview::Player>,
+        outgoing: Option<&mut crate::sampler_preview::Player>,
+    ) {
+        for player in [preview, outgoing].into_iter().flatten() {
+            if player.ticket.instance == self.instance {
+                player.abort();
+            }
+        }
+        self.reset();
     }
 
     /// Silences every voice, keeping the sample, the parameters and the mix.

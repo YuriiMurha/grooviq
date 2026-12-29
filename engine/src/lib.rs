@@ -53,7 +53,7 @@ mod profiling;
 mod record;
 mod sample_file;
 mod sampler_preview;
-pub use sampler_preview::SamplerPreview;
+pub use sampler_preview::{SamplerPreview, SliceGrid};
 mod sequencer;
 mod song;
 mod state;

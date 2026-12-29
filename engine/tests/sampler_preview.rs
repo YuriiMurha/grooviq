@@ -128,7 +128,7 @@ fn no_output_refuses_and_permanent_loss_finishes_even_a_queued_start() {
         let r = Rig::new(state(level(0.25)));
         let token = r.play(Edited, true);
         if render {
-            assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
+            assert_eq!(r.left(BLOCK - 1), vec![0.25; BLOCK - 1]);
         }
         r.fake.outputs.lock().unwrap().clear();
         r.output.poll_now();
@@ -157,6 +157,7 @@ fn rate_switch_restarts_the_same_token_and_carries_queued_edits() {
         *r.fake.outputs.lock().unwrap() = vec![device(96000)];
         r.output.poll_now();
         assert_eq!(r.output.current().unwrap().sample_rate, 96000);
+        assert_eq!(r.position(token), Some(0.));
         // The 2x conversion interpolates against silence at the source edges.
         let reference = |value| {
             render_offline_with(
@@ -182,9 +183,10 @@ fn rate_switch_restarts_the_same_token_and_carries_queued_edits() {
         assert_eq!(r.render(1024), first[..2048]);
         assert_eq!(r.position(token), Some(0.5));
         assert_eq!(r.render(1024), first[2048..]);
-        assert_eq!(r.render(128), reference(-0.5)[..256]);
+        let swapped = r.render(512);
+        assert_eq!(swapped[960..], reference(-0.5)[960..1024]);
         r.c.lock().unwrap().stop_sampler_preview(token);
-        assert_eq!(r.left(BLOCK), vec![0.; BLOCK]);
+        smooth(-0.5, &r.left(512), 0.);
     }
 }
 
@@ -201,7 +203,7 @@ fn latest_edit_waits_for_the_boundary_and_the_old_bank_is_reclaimed() {
     assert_eq!(r.left(512), vec![0.25; 512]);
     assert!(weak.upgrade().is_some());
     r.edit(revision(0.375));
-    assert_eq!(r.left(512), vec![0.375; 512]);
+    smooth(0.25, &r.left(512), 0.375);
     assert_eq!(r.position(id), Some(0.5));
     r.c.lock().unwrap().check_health();
     assert!(weak.upgrade().is_none());
@@ -230,7 +232,7 @@ fn late_release_and_queue_pressure_cannot_steal_another_preview() {
     );
     assert!(r.position(second).is_some());
     r.c.lock().unwrap().stop_sampler_preview(second);
-    assert_eq!(r.left(2 * BLOCK), vec![0.; 2 * BLOCK]);
+    smooth(0.25, &r.left(256), 0.);
     assert_eq!(r.position(second), None);
 }
 
@@ -306,8 +308,8 @@ fn original_keys_ignore_edits_and_follow_pitch() {
     r.c.lock().unwrap().stop_sampler_preview(a);
     // The octave uses the same anti-aliasing filter as a fresh sampler.
     assert_eq!(
-        r.render(512),
-        render_offline_with(CFG, state(audio), &[(0, press(72))], 512, 64)
+        r.render(512)[480..],
+        render_offline_with(CFG, state(audio), &[(0, press(72))], 512, 64)[480..]
     );
     assert_eq!(r.left(128), vec![0.; 128]);
     assert_eq!(r.position(b), None);
@@ -431,7 +433,13 @@ fn explicit_stop_removal_replacement_and_load_finish_queued_or_running_tokens() 
             }
             drop(c);
             assert_eq!(r.position(id), None);
-            assert!(r.render(2 * BLOCK).iter().all(|&x| x == 0.));
+            let released = r.left(256);
+            if active {
+                smooth(0.25, &released, 0.);
+            } else {
+                assert!(released.iter().all(|&x| x == 0.));
+            }
+            assert!(r.render(BLOCK).iter().all(|&x| x == 0.));
         }
     }
 }
@@ -659,5 +667,261 @@ fn stop_waits_for_neither_a_future_command_nor_a_drained_queue() {
     r.c.lock().unwrap().send_at(100000, press(60)).unwrap();
     r.c.lock().unwrap().stop_sampler_preview(id);
     assert_eq!(r.position(id), None);
-    assert_eq!(r.left(256), vec![0.; 256]);
+    smooth(0.25, &r.left(256), 0.);
+}
+
+fn smooth(previous: f32, samples: &[f32], target: f32) {
+    let mut last = previous;
+    for &v in samples {
+        assert!((v - last).abs() <= 0.006, "step from {last} to {v}");
+        last = v;
+    }
+    assert_eq!(last, target);
+}
+
+#[test]
+fn reused_number_cannot_send_synth_params_to_a_removed_sampler() {
+    let r = Rig::new(state(level(0.25)));
+    let id = r.play(Edited, true);
+    r.render(BLOCK);
+    {
+        let mut c = r.c.lock().unwrap();
+        c.remove_channel(ID).unwrap();
+        c.add_channel(ChannelSetup::synth(ID, vec![], Default::default()))
+            .unwrap();
+        c.send(Command::SetChannelParam {
+            channel: ID,
+            index: SPEC.len() as u32,
+            value: 0.5,
+        })
+        .unwrap();
+    }
+    r.render(512);
+    assert_eq!(r.position(id), None);
+    assert_eq!(r.c.lock().unwrap().live().faults, 0);
+}
+
+#[test]
+fn stops_and_replacing_auditions_fade_without_reactivating_old_tokens() {
+    for replace in [false, true] {
+        let r = Rig::new(state(level(0.25)));
+        r.edit(revision(-0.25));
+        let id = r.play(Original, true);
+        assert_eq!(r.left(BLOCK)[BLOCK - 1], 0.25);
+        if replace {
+            r.play(Edited, true);
+        } else {
+            r.c.lock().unwrap().stop_sampler_preview(id);
+        }
+        assert_eq!(r.position(id), None);
+        smooth(0.25, &r.left(256), if replace { -0.25 } else { 0. });
+        assert_eq!(r.position(id), None);
+    }
+}
+
+#[test]
+fn repeat_crossfades_at_the_exact_non_block_aligned_boundary() {
+    let r = Rig::new(state(pcm(vec![0.25; 777])));
+    let id = r.play(Edited, true);
+    r.render(512);
+    r.edit(revision(-0.25));
+    let out = r.left(512 + 64);
+    assert_eq!(&out[..265], &[0.25; 265]);
+    smooth(0.25, &out[265..], -0.25);
+    assert_eq!(r.position(id), Some(311. / 1024.));
+}
+
+#[test]
+fn sampler_trim_snapshot_updates_the_next_root_trigger() {
+    let r = Rig::new(state(pcm([vec![0.25; 512], vec![-0.25; 512]].concat())));
+    let id = r.play(Edited, true);
+    r.render(512);
+    let mut params = SPEC.map(|(_, _, d)| d);
+    params[14] = 0.;
+    params[3] = 0.5;
+    r.send(Command::SetSamplerTrim {
+        channel: ID,
+        instance: r.instance,
+        params,
+    });
+    assert_eq!(r.left(768), vec![-0.25; 768]);
+    assert_eq!(r.position(id), Some(0.5));
+}
+
+#[test]
+fn source_transaction_reusing_an_id_finishes_the_exact_instance() {
+    let r = Rig::new(state(level(0.25)));
+    let token = r.play(Edited, true);
+    r.render(BLOCK);
+    r.c.lock()
+        .unwrap()
+        .set_sources_and_mix(SourceEdit {
+            remove: vec![ID],
+            add: state(level(0.5)).channels,
+            timeline: None,
+            mix: MixSetup::LegacyDirect,
+        })
+        .unwrap();
+    assert_eq!(r.position(token), None);
+    assert_ne!(r.c.lock().unwrap().channel_instance(ID), Some(r.instance));
+    smooth(0.25, &r.left(256), 0.);
+}
+
+#[test]
+fn scheduled_stop_finishes_only_at_its_block() {
+    let r = Rig::new(state(level(0.25)));
+    let token = r.play(Edited, true);
+    let due = r.c.lock().unwrap().live().frames + 128;
+    r.c.lock().unwrap().send_at(due, Command::Stop).unwrap();
+    assert_eq!(r.left(128), vec![0.25; 128]);
+    assert!(r.position(token).is_some());
+    smooth(0.25, &r.left(256), 0.);
+    assert_eq!(r.position(token), None);
+}
+
+#[test]
+fn one_period_includes_tape_rate_and_pitch() {
+    let audio = level(0.25);
+    let mut slot = Region::new(1, 60, 0..1024);
+    slot.slot_frames = 768;
+    slot.timing = grooviq_dsp::sampler::Timing::Tape;
+    slot.cents = 1200;
+    let r = Rig::new(state(audio.clone()));
+    r.edit(Arc::new(
+        RegionBank::new(audio, &[slot], KeyMode::One(1)).unwrap(),
+    ));
+    let token = r.play(Edited, true);
+    r.render(192);
+    assert_eq!(r.position(token), Some(0.5));
+    r.render(384);
+    assert_eq!(r.position(token), Some(0.5));
+}
+
+#[test]
+fn nonfinite_audio_ends_the_bad_audition_instead_of_faulting_every_block() {
+    let r = Rig::new(state(level(f32::NAN)));
+    let token = r.play(Original, true);
+    assert_eq!(r.left(BLOCK), vec![0.; BLOCK]);
+    assert_eq!(r.position(token), None);
+    let hits = r.c.lock().unwrap().live().guard_hits;
+    assert!(hits > 0);
+    assert_eq!(r.left(4 * BLOCK), vec![0.; 4 * BLOCK]);
+    assert_eq!(r.c.lock().unwrap().live().guard_hits, hits);
+}
+
+fn with_tempo(audio: Arc<SampleBuf>, bpm: f32) -> Arc<RegionBank> {
+    Arc::new(
+        RegionBank::new(
+            audio,
+            &[Region::new(0, 60, 0..2400), Region::new(1, 63, 2400..4800)],
+            KeyMode::Slices,
+        )
+        .unwrap()
+        .with_preview_bpm(bpm)
+        .unwrap(),
+    )
+}
+
+#[test]
+fn accepted_tempo_changes_the_next_repeat_and_preserves_its_token() {
+    let audio = levelled_break();
+    let r = Rig::new(state(audio.clone()));
+    r.edit(with_tempo(audio.clone(), 120.));
+    let token = r.play(Edited, true);
+    r.render(1600);
+    r.edit(with_tempo(audio, 60.));
+    r.render(1600);
+    assert_eq!(r.position(token), Some(3200. / 4800.));
+    r.render(1600 + 1216);
+    assert_eq!(r.position(token), Some(1216. / 2400.));
+}
+
+fn levelled_break() -> Arc<SampleBuf> {
+    pcm((0..4800).map(|i| (i as f32 - 2400.) / 8192.).collect())
+}
+
+#[test]
+fn accepted_tempo_neither_cuts_nor_restarts_a_held_rack_note() {
+    let audio = levelled_break();
+    let r = Rig::new(state(audio.clone()));
+    r.edit(with_tempo(audio.clone(), 120.));
+    r.send(press(60));
+    assert_eq!(r.left(512), audio.l[..512]);
+    r.edit(with_tempo(audio.clone(), 160.));
+    assert_eq!(r.left(1024), audio.l[512..1536]);
+}
+
+#[test]
+fn preview_refuses_instead_of_waiting_for_a_device_to_open() {
+    use std::{sync::mpsc, time::Duration};
+    struct Waiting {
+        entered: mpsc::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+    impl OutputBackend for Waiting {
+        fn outputs(&self) -> Vec<OutputInfo> {
+            let mut other = device(96000);
+            other.is_default = false;
+            vec![device(48000), other]
+        }
+        fn open(&mut self, info: &OutputInfo, _: Arc<AudioSlot>) -> Result<u32, String> {
+            if info.sample_rate == 96000 {
+                self.entered.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(info.sample_rate)
+        }
+        fn close(&mut self) {}
+    }
+    let (entered, opening) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let (c, p) = engine_with(CFG, state(level(0.25)));
+    let instance = c.channel_instance(ID).unwrap();
+    let output = AudioOutput::start(
+        Box::new(Waiting {
+            entered,
+            resume: paused,
+        }),
+        Arc::new(Mutex::new(c)),
+        p,
+        OutputChoice::SystemDefault,
+        false,
+        Box::new(|_| {}),
+    );
+    output.select(OutputChoice::Device("96000".into()));
+    opening.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::thread::scope(|scope| {
+        let (send, recv) = mpsc::channel();
+        let out = &output;
+        scope.spawn(move || {
+            send.send(out.begin_sampler_preview(ID, instance, Edited, true))
+                .unwrap()
+        });
+        let reply = recv.recv_timeout(Duration::from_secs(2));
+        resume.send(()).unwrap();
+        assert_eq!(reply, Ok(Err(ControlError::NoOutput)));
+    });
+}
+
+#[test]
+fn rapid_replacements_keep_the_outgoing_bank_until_its_fade_finishes() {
+    let r = Rig::new(state(level(0.25)));
+    let bank = revision(-0.25);
+    let weak = Arc::downgrade(&bank);
+    r.edit(bank);
+    let a = r.play(Edited, true);
+    assert_eq!(r.left(BLOCK), vec![-0.25; BLOCK]);
+    r.edit(revision(0.125));
+    let b = r.play(Original, true);
+    let mut samples = r.left(BLOCK);
+    r.c.lock().unwrap().check_health();
+    assert!(weak.upgrade().is_some());
+    let c = r.play(Edited, true);
+    samples.extend(r.left(768));
+    smooth(-0.25, &samples, 0.125);
+    assert_eq!(r.position(a), None);
+    assert_eq!(r.position(b), None);
+    assert!(r.position(c).is_some());
+    r.c.lock().unwrap().check_health();
+    assert!(weak.upgrade().is_none());
 }
