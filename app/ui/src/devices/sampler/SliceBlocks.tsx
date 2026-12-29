@@ -15,7 +15,7 @@ import { loadDetail } from "./blockPeaks";
 import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
 import { audibleStart, moveView, peakRange, sourceFrame, sourceIdentity, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
-import { hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
+import { gridPlan, hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
 import "./blocks.css";
 
@@ -96,10 +96,21 @@ const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navi
   </div>;
 });
 
-const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, handlers }: {
+function returnFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (document.activeElement !== button) return;
+    const left = button.previousElementSibling;
+    const flag = button.classList.contains("block-flag") && left instanceof HTMLButtonElement ? left : null;
+    (flag ?? button.closest(".block-chart")?.querySelector<HTMLElement>(".block-surface"))?.focus({ preventScroll: true });
+  };
+}
+
+const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, dim, handlers }: {
+  dim: boolean;
   slice: SliceBlock; rate: number; left: number; width: number; busy: boolean; handlers: ReturnType<typeof useFlags>["handlers"];
 }) {
-  return <button type="button" className="block-flag" style={{ left, width }}
+  return <button ref={returnFocus} type="button" className="block-flag" style={{ left, width, opacity: dim ? 0.35 : 1 }}
     aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
     aria-disabled={busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
     {...handlers(slice)} />;
@@ -131,7 +142,13 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const sent = cuts.released?.gesture;
   const previewCount = amount.draft?.count ?? (sent?.type === "hits" ? sent.starts.length - 1 : undefined);
   const count = Math.min(total, previewCount ?? (matched ? current : total));
-  const marks = previewCount !== undefined ? hitStarts(hits, count).slice(1) : hits.map(hit => hit.frame);
+  const proposal = useMemo(() => previewCount !== undefined ? hitStarts(hits, count).slice(1) : null, [hits, previewCount, count]);
+  const marks = proposal ?? hits.map(hit => hit.frame);
+  const grids = useMemo(() => ([4, 8, 16] as const).map(n => {
+    const { count, fits } = gridPlan(sound, n);
+    return { action: String(n), label: `1/${n} · ${count} ${count === 1 ? "slice" : "slices"}`, icon: "grid-2x2" as const,
+      disabled: cuts.busy || !fits, hint: fits ? undefined : count === 1 ? "Too short for this grid." : "This grid would exceed 64 slices." };
+  }), [sound, cuts.busy]);
   const applyHits = (n: number) => cuts.act({ type: "hits", starts: hitStarts(hits, n) });
   const release = (pointer: number) => {
     const draft = amount.finish(pointer);
@@ -220,10 +237,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
         const next = picture.slices[i + 2]?.trigger ?? frames;
         const width = Math.min(18, (next - slice.trigger) * w / span);
-        return <TimingFlag key={slice.id} left={x * w} width={width} slice={slice} rate={rate} busy={cuts.busy} handlers={flags.handlers} />;
+        return <TimingFlag key={slice.id} left={x * w} width={width} slice={slice} rate={rate} busy={cuts.busy}
+          dim={!!proposal && !proposal.includes(slice.start)} handlers={flags.handlers} />;
       })}
     </div>
-  ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy]);
+  ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy, proposal]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
@@ -259,10 +277,13 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
           onPointerUp={e => release(e.pointerId)} onPointerCancel={e => amount.finish(e.pointerId)}
           onLostPointerCapture={e => amount.finish(e.pointerId)} />}
         <Menu label="Grid" title="Cut on the grid" triggerClass="dbutton" hint="Cut at equal note intervals."
-          items={([4, 8, 16] as const).map(n => ({ action: String(n), label: "1/" + n, icon: "grid-2x2", disabled: cuts.busy }))}
+          items={grids}
           onAction={n => cuts.act({ type: "grid", division: Number(n) as 4 | 8 | 16 })} onError={onError}>Grid</Menu>
         <button type="button" className="dbutton" data-hint="Remove all cuts and play the whole sound."
-          disabled={slices.length === 1 || cuts.busy} onClick={() => cuts.act({ type: "whole" })}>Whole</button>
+          disabled={slices.length === 1 || cuts.busy} onClick={() => {
+            surface.current?.focus({ preventScroll: true });
+            cuts.act({ type: "whole" });
+          }}>Whole</button>
       </div>
       <div className="block-zoom" role="group" aria-label="Waveform zoom">
         <button type="button" aria-label="Zoom out" disabled={zoom === 1}
@@ -296,7 +317,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
           const time = timeFrame(picture, frame);
           const x = (time - view.start) / span;
           if (x < 0 || x >= 1 || !audibleStart(picture, frame) || slices.some(s => s.start === frame)) return null;
-          return <button key={frame} type="button" className="block-suggestion" style={{ left: x * w }}
+          return <button key={frame} ref={returnFocus} type="button" className="block-suggestion" style={{ left: x * w }}
             aria-label={"Cut at " + seconds(time, rate)} aria-disabled={cuts.busy}
             data-hint="Cut at this hit. The other dashed marks stay suggestions."
             onClick={e => { e.currentTarget.focus(); cuts.act({ type: "cut", frame }); }} />;
@@ -311,7 +332,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
-      {!!suggestions?.omitted && <span>{suggestions.omitted} hits omitted</span>}
+      {!!suggestions?.omitted && <span>Only the 63 strongest hits are marked.</span>}
+      {suggestions === null && <span>Couldn't find hits. Cut by hand or use Grid.</span>}
     </div>
     <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse}
       assigned={sound.playback.mode === "one" ? sound.playback.id : undefined} />

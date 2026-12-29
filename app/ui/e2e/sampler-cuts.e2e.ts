@@ -40,6 +40,7 @@ test("one proposed hit becomes a cut with Mono and one Undo restores the suggest
   await mark.click();
   await expect.poll(() => starts(mock)).toEqual([0, 12000]);
   await expect(mark).toHaveCount(0);
+  await expect(dialog.getByRole("group", { name: /slices$/ })).toBeFocused();
   expect(await voice(mock)).toBe(1);
   expect(await edits(mock)).toEqual([editor.cut.action]);
   await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
@@ -111,7 +112,7 @@ test("grid divisions send the absolute source frames", async ({ app, mock }) => 
   const dialog = await blocks(app);
   for (const [i, division] of [4, 8, 16].entries()) {
     await dialog.getByRole("button", { name: "Grid" }).click();
-    await dialog.getByRole("menuitem", { name: "1/" + division, exact: true }).click();
+    await dialog.getByRole("menuitem", { name: "1/" + division + " · " + [2, 3, 5][i] + " slices", exact: true }).click();
     await expect.poll(async () => (await edits(mock))[i]).toEqual({
       kind: "recut", starts: [[0, 20571], [0, 10286, 20571], [0, 5143, 10286, 15429, 20571]][i],
     });
@@ -133,6 +134,7 @@ test.describe("the last cut", () => {
     await whole.click();
     await question.getByRole("button", { name: "Play whole" }).click();
     await expect.poll(() => starts(mock)).toEqual([0]);
+    await expect(dialog.getByRole("group", { name: /slices$/ })).toBeFocused();
     await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
     await expect.poll(() => starts(mock)).toEqual([0, 12000]);
   });
@@ -159,8 +161,9 @@ test.describe("a full map", () => {
     await expect(messages).toContainText("64");
     await messages.getByRole("button", { name: "Dismiss" }).click();
     await dialog.getByRole("button", { name: "Grid" }).click();
-    await dialog.getByRole("menuitem", { name: "1/4", exact: true }).click();
-    await expect(messages).toContainText("64");
+    const option = dialog.getByRole("menuitem", { name: /^1\/4 · / });
+    await expect(option).toBeDisabled();
+    await app.keyboard.press("Escape");
     expect(await edits(mock)).toEqual([]);
     expect(await starts(mock)).toEqual(before);
     expect((await mock.view()).dirty).toBe(false);
@@ -227,6 +230,7 @@ test("each suggested hit and a click on its flag have separate Undo steps", asyn
   expect(await edits(mock)).toHaveLength(2);
   await flag.click();
   await expect.poll(() => starts(mock)).toEqual([0, 12000]);
+  await expect(dialog.getByRole("group", { name: /slices$/ })).toBeFocused();
   for (const before of [[0, 6000, 12000], [0, 12000], []]) {
     await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
     await expect.poll(() => starts(mock)).toEqual(before);
@@ -247,6 +251,18 @@ test.describe("timing flag", () => {
     await app.mouse.down();
     await app.mouse.move(x + dx, y, { steps: 4 });
   }
+
+  test("the amount preview dims a superseded flag and Escape restores it", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const slider = dialog.getByRole("slider", { name: "Hit amount" });
+    await slider.focus();
+    await app.keyboard.down("Home");
+    await expect.poll(() => second(app).evaluate(el => Number(getComputedStyle(el).opacity))).toBeLessThan(1);
+    await app.keyboard.press("Escape");
+    await app.keyboard.up("Home");
+    await expect(second(app)).toHaveCSS("opacity", "1");
+    expect(await edits(mock)).toEqual([]);
+  });
 
   test("the flag and block follow the snapped time before release and only timing changes", async ({ app, mock }) => {
     const dialog = await blocks(app);
@@ -478,5 +494,20 @@ test.describe("a held arrow", () => {
     await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
     await expect(flag).toHaveAccessibleName(/0.250 s/);
     expect(await mock.view()).toMatchObject({ projectCanUndo: false, projectCanRedo: true });
+  });
+});
+
+test.describe("the last two flags", () => {
+  const seed = loop();
+  seed.project.channels[0].recipe = editor.gestures.recipes.split;
+  test.use({ seed });
+
+  test("joining the rightmost slice puts focus on the surviving left flag", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    await dialog.getByRole("button", { name: /Join slice 2 / }).press("Delete");
+    await expect.poll(() => starts(mock)).toEqual([0, 6000]);
+    await expect(dialog.getByRole("button", { name: /Join slice 3 / })).toBeFocused();
+    await app.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
   });
 });

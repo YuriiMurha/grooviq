@@ -87,7 +87,7 @@ export interface BlockResult {
   commands: { stamp: string; change: BlockChange }[];
   handled: boolean;
   blocked?: "one" | "capacity" | "boundaries";
-  assignment?: { starts: readonly number[]; choices: SliceBlock[] };
+  assignment?: { starts: readonly number[]; choices: SliceBlock[]; preferred: string };
 }
 
 const MAX_GAIN = Math.fround(10 ** Math.fround(6 / 20));
@@ -161,16 +161,18 @@ function adjust(state: BlockState, index: number, field: Control, delta: number)
 
 const sixteenth = (sound: BlockSound) => sound.rate * 15 / sound.bpm;
 
-export function gridStarts(sound: BlockSound, division: 4 | 8 | 16) {
+export function gridPlan(sound: BlockSound, division: 4 | 8 | 16) {
   const spacing = sixteenth(sound) * (16 / division);
   const starts = [0];
-  if (!Number.isFinite(spacing) || spacing < 1) return starts;
-  for (let i = 1; starts.length <= MAX_SLICES; i++) {
+  let count = 1;
+  for (let i = 1; spacing >= 1 && i * spacing < sound.frames; i++) {
     const at = Math.round(i * spacing);
-    if (at >= sound.frames) break;
-    if (audibleStart(sound, at)) starts.push(at);
+    if (!audibleStart(sound, at)) continue;
+    count++;
+    // The first overflowing start is enough for the planner to refuse the map.
+    if (starts.length <= MAX_SLICES) starts.push(at);
   }
-  return starts;
+  return { starts, count, fits: count > 1 && count <= MAX_SLICES };
 }
 
 export function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
@@ -215,7 +217,9 @@ function recut(
     const choices = slices.filter(s => starts.includes(s.start));
     if (!choices.some(s => s.id === playback.id)) {
       if (!replacement || !choices.some(s => s.id === replacement)) {
-        return { ...result(state), blocked: "one", assignment: { starts, choices } };
+        const lost = slices.find(s => s.id === playback.id);
+        const preferred = choices.filter(s => lost && s.start < lost.start).at(-1) ?? choices[0];
+        return { ...result(state), blocked: "one", assignment: { starts, choices, preferred: preferred.id } };
       }
       return result(state, { type: "recut", starts: [...starts], playback: { mode: "one", id: replacement } });
     }
@@ -313,7 +317,7 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
     case "hits":
       return recut(state, gesture.starts.filter(at => audibleStart(sound, at)), gesture);
     case "grid":
-      return recut(state, gridStarts(sound, gesture.division), gesture);
+      return recut(state, gridPlan(sound, gesture.division).starts, gesture);
     default:
       return pass(state);
   }

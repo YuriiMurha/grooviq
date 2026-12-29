@@ -279,7 +279,16 @@ impl SamplerPlanSnapshot {
                         .iter()
                         .enumerate()
                         .fold(0u64, |mask, (i, &count)| mask | (u64::from(count > 0) << i));
-                    edit.map = edit.map.recut(&starts, used).map_err(bounds)?;
+                    edit.map = edit.map.recut(&starts, used).map_err(|error| {
+                        if let crate::sampler_edit::MapError::NoFreeKey { reserved_keys } = error {
+                            let room = reserved_keys.count_zeros();
+                            invalid(&format!(
+                                "Room for at most {room} slices. Notes in your patterns use the other keys."
+                            ))
+                        } else {
+                            bounds(error)
+                        }
+                    })?;
                     if starts.len() == 1 {
                         edit.mode = Playback::Whole;
                     } else if let Some(mode) = mode {

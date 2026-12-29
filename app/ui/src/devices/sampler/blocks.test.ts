@@ -109,6 +109,8 @@ describe("Blocks selection and gestures", () => {
       });
     }
     expect(reduceBlocks(initial(), { type: "grid", division: 4 }).assignment?.choices.map(s => s.id)).toEqual([first]);
+    const assigned = blockState({ ...sound, playback: { mode: "one", id: last } });
+    expect(reduceBlocks(assigned, { type: "join" }).assignment?.preferred).toBe(second);
     const accepted = reduceBlocks(select(second), { type: "join", replacement: last });
     expect(accepted.commands).toEqual([{
       stamp: sound.stamp,

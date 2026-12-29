@@ -72,7 +72,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
 
   let question = null;
   if (pending && "choices" in pending) {
-    question = createPortal(<ReplaceOne choices={pending.choices} cancel={() => setPending(null)}
+    question = createPortal(<ReplaceOne choices={pending.choices} preferred={pending.preferred} cancel={() => setPending(null)}
       pick={slice => void submit(pending.target, { kind: "recutAs", starts: [...pending.starts], mode: { kind: "one", slice } })} />, document.body);
   } else if (pending) {
     const { ticket, target, action, affectedNotes: n } = pending;
