@@ -321,37 +321,232 @@ test("commits each audio setting once, with one undo, and keeps the settings on 
   expect(await calls()).toEqual(expected);
 });
 
-test("a pointer drag on Gain previews locally and commits once on release", async ({ app, mock }) => {
-  const { inspector } = await openInspector(app);
-  const gain = inspector.getByRole("slider", { name: "Gain", exact: true });
-  const edits = async () => (await mock.calls("arrangement_edit")).map(({ args }) => JSON.parse(String(args.editsJson)) as unknown);
-  const { clips: [clip] } = await arrangement(app);
-  const box = await gain.boundingBox();
-  if (!box) throw new Error("Missing gain slider");
+async function dragTowardsEnd(app: Page, control: Locator) {
+  await control.scrollIntoViewIfNeeded();
+  const box = await control.boundingBox();
+  if (!box) throw new Error("Missing clip slider");
+  const fraction = await control.evaluate((input: HTMLInputElement) => input.valueAsNumber / Number(input.max));
   const y = box.y + box.height / 2;
-  if (clip.content.type !== "audio") throw new Error("Expected an audio clip");
-  // Press on the thumb at the clip's current gain (0..2 across the track), then move the value
-  // the way a drag does. WebKit automation does not move a range input from synthesized mouse
-  // moves, so the drag's value changes are dispatched as the input events the browser fires.
-  await app.mouse.move(box.x + box.width * (clip.content.gain / 2), y);
+  // Start inside the thumb even when the value is near the left stop.
+  await app.mouse.move(box.x + 7 + (box.width - 14) * fraction, y);
   await app.mouse.down();
-  for (const value of ["1.5", "2"]) {
-    await gain.evaluate((input: HTMLInputElement, next) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, next);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }, value);
-    // The rendered preview follows the drag, not only the DOM value.
-    await expect(gain).toHaveAttribute("aria-valuetext", value);
-    expect(await edits()).toEqual([]);
-  }
-  // Leaving the slider while the button is held must not commit either.
-  await app.mouse.move(box.x + box.width + 15, y - box.height);
-  expect(await edits()).toEqual([]);
+  await app.mouse.move(box.x + box.width * 0.75, y, { steps: 6 });
+  return { right: box.x + box.width, y };
+}
+
+for (const [label, field, outside] of [
+  ["Gain", "gain", true], ["Fade in", "fadeIn", false], ["Fade out", "fadeOut", true],
+] as const) {
+  test(`${label} previews a mouse drag and commits once on release ${outside ? "outside" : "inside"}`, async ({ app, mock }) => {
+    const { inspector } = await openInspector(app);
+    const control = slider(inspector, label);
+    const { clips: [clip] } = await arrangement(app);
+    if (clip.content.type !== "audio") throw new Error("Expected an audio clip");
+    const edits = async () => (await mock.calls("arrangement_edit")).map(({ args }) => JSON.parse(String(args.editsJson)) as unknown);
+    const { right, y } = await dragTowardsEnd(app, control);
+    try {
+      const preview = Number(await control.inputValue());
+      expect(preview).toBeGreaterThan(clip.content[field]);
+      if (field === "gain") await expect(control).toHaveAttribute("aria-valuetext", String(preview));
+      expect(await edits()).toEqual([]);
+      await app.mouse.move(right + (outside ? 15 : -1), y, { steps: 4 });
+      await expect(control).toHaveValue(field === "gain" ? "2" : "44100");
+      expect(await edits()).toEqual([]);
+    } finally {
+      await app.mouse.up();
+    }
+    await expect.poll(edits).toEqual([[
+      { kind: "resize", clip: 5, startTick: 960, content: { ...clip.content, [field]: field === "gain" ? 2 : 44100 } },
+    ]]);
+  });
+}
+
+test("releasing fractional Gain leaves the next fade drag free to edit", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  const { right, y } = await dragTowardsEnd(app, gain);
+  await app.mouse.move(right - 14, y);
+  const preview = Number(await gain.inputValue());
   await app.mouse.up();
-  await expect.poll(edits).toEqual([[
-    { kind: "resize", clip: 5, startTick: 960, content: { ...clip.content, gain: 2 } },
-  ]]);
+  expect(preview).toBeGreaterThan(1.5);
+  expect(preview).toBeLessThan(2);
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(preview) });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+
+  const fade = slider(inspector, "Fade in");
+  await dragTowardsEnd(app, fade);
+  const frames = Number(await fade.inputValue());
+  await app.mouse.up();
+  expect(frames).toBeGreaterThan(audio.fadeIn);
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ fadeIn: frames });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
 });
+
+test("dragging the same slider takes over an unsent arrow edit in one Undo step", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.press("ArrowRight");
+  await expect(gain).toHaveValue("0.76");
+  const { right, y } = await dragTowardsEnd(app, gain);
+  try {
+    await app.mouse.move(right + 12, y);
+    await expect(gain).toHaveValue("2");
+    expect(await mock.calls("arrangement_edit")).toEqual([]);
+  } finally {
+    await app.mouse.up();
+  }
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: 2 });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  await canvas.press("ControlOrMeta+z");
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: 0.75 });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+for (const target of ["focused slider", "page"] as const) {
+  test(`an arrow sent to the ${target} during a drag still saves the final gain on release`, async ({ app, mock }) => {
+    const { inspector } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const { right, y } = await dragTowardsEnd(app, gain);
+    let shown: number;
+    try {
+      const before = Number(await gain.inputValue());
+      if (target === "focused slider") await gain.press("ArrowRight");
+      else await app.keyboard.press("ArrowRight");
+      await app.mouse.move(right - 14, y, { steps: 4 });
+      shown = Number(await gain.inputValue());
+      expect(shown).toBeGreaterThan(before + 0.01);
+      expect(await mock.calls("arrangement_edit")).toEqual([]);
+    } finally {
+      await app.mouse.up();
+    }
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
+    expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  });
+}
+
+async function releaseUnobserved(app: Page) {
+  // Simulate the OS taking the release.
+  await app.evaluate(() => window.addEventListener("pointerup", event => event.stopImmediatePropagation(),
+    { capture: true, once: true }));
+  await app.mouse.up();
+}
+
+for (const release of ["missed release", "normal release", "second press without an intervening move"] as const) {
+  test(`an arrow takes over the displayed gain after a ${release}`, async ({ app, mock }) => {
+    const { inspector, canvas } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const { right, y } = await dragTowardsEnd(app, gain);
+    if (release === "second press without an intervening move") {
+      await releaseUnobserved(app);
+      // Start again without an intervening move. The previous drag must let go.
+      await app.mouse.down();
+      await app.mouse.move(right - 18, y);
+    }
+    const shown = Number(await gain.inputValue());
+    expect(shown).toBeGreaterThan(audio.gain);
+    if (release === "missed release") {
+      await releaseUnobserved(app);
+    } else {
+      await app.mouse.up();
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    }
+    await gain.press("ArrowRight");
+    const next = Number((shown + 0.01).toFixed(2));
+    await expect(gain).toHaveValue(String(next));
+    if (release !== "missed release") await app.mouse.move(2, 2);
+    await gain.press("Tab");
+    if (release === "missed release") await app.mouse.move(2, 2);
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(next) });
+    await expect(gain).toHaveValue(String(next));
+    expect(await mock.calls("arrangement_edit")).toHaveLength(release === "missed release" ? 1 : 2);
+  });
+}
+
+test("an unobserved release outside the window cannot swallow the next keyboard edit", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await dragTowardsEnd(app, gain);
+  await releaseUnobserved(app);
+  await app.mouse.move(2, 2);
+  await expect(gain).toHaveValue("0.75");
+  await gain.press("ArrowRight");
+  await gain.press("Tab");
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.76) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test("releasing the primary button first during a two-button drag keeps the edit", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await dragTowardsEnd(app, gain);
+  const shown = Number(await gain.inputValue());
+  await app.mouse.down({ button: "right" });
+  await app.mouse.up();
+  await app.mouse.up({ button: "right" });
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test("Control-click does not edit a clip slider", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.click({ modifiers: ["Control"] });
+  await gain.press("Tab");
+  await expect(gain).toHaveValue("0.75");
+  expect(await mock.calls("arrangement_edit")).toEqual([]);
+});
+
+test("changing the arrangement during a drag discards its preview", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  const { right, y } = await dragTowardsEnd(app, gain);
+  try {
+    expect(Number(await gain.inputValue())).toBeGreaterThan(audio.gain);
+    await inspector.getByRole("button", { name: "Reverse" }).press("Enter");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ reverse: true });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.mouse.move(right, y, { steps: 3 });
+  } finally {
+    await app.mouse.up();
+  }
+  await expect(gain).toHaveValue("0.75");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+for (const interruption of ["Escape", "pointer cancel", "window blur", "dialog", "project replacement"] as const) {
+  test(`${interruption} discards a held clip slider`, async ({ app, mock }) => {
+    const { inspector } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const pointer = await gain.evaluateHandle(element => {
+      const press = { id: -1 };
+      element.addEventListener("pointerdown", event => { press.id = (event as PointerEvent).pointerId; }, { once: true });
+      return press;
+    });
+    const { right, y } = await dragTowardsEnd(app, gain);
+    try {
+      expect(Number(await gain.inputValue())).toBeGreaterThan(audio.gain);
+      if (interruption === "Escape") {
+        await app.keyboard.press("Escape");
+      } else if (interruption === "pointer cancel") {
+        await gain.dispatchEvent("pointercancel", { pointerId: await pointer.evaluate(press => press.id) });
+      } else if (interruption === "window blur") {
+        await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+      } else if (interruption === "dialog") {
+        await app.keyboard.press("ControlOrMeta+r");
+        await expect(app.getByRole("dialog", { name: "Export WAV" })).toBeVisible();
+      } else {
+        await app.keyboard.press("ControlOrMeta+n");
+        await expect(inspector).toHaveCount(0);
+      }
+      await app.mouse.move(right, y, { steps: 3 });
+      if (interruption !== "project replacement") await expect(gain).toHaveValue("0.75");
+    } finally {
+      await app.mouse.up();
+    }
+    expect(await mock.calls("arrangement_edit")).toEqual([]);
+  });
+}
 
 test("Escape discards a keyboard draft before Tab can commit it", async ({ app, mock }) => {
   const { inspector } = await openInspector(app);

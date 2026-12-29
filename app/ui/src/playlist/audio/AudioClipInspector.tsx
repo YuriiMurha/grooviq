@@ -17,8 +17,9 @@ type Props = {
   onEdit: (stamp: ArrangementStamp, operation: InspectorResize) => void;
 };
 
-type Drag = { stamp: ArrangementStamp; id: number; cancelled: boolean };
+type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; keyed: boolean; listeners: AbortController };
 
+const adjustmentKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 const sliders = [["gain", "Gain"], ["fadeIn", "Fade in"], ["fadeOut", "Fade out"]] as const;
 
 export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, unit, onEdit }: Props) {
@@ -31,7 +32,8 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     setPreview(null);
   }, []);
   const cancel = useCallback(() => {
-    if (drag.current) drag.current.cancelled = true;
+    // A native range can still emit input while the cancelled press is held.
+    drag.current?.listeners.abort();
     clear();
   }, [clear]);
   useEffect(() => {
@@ -40,6 +42,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "aria-modal"] });
     window.addEventListener("blur", cancel);
     return () => {
+      drag.current?.listeners.abort();
       unregister();
       window.removeEventListener("blur", cancel);
       observer.disconnect();
@@ -63,6 +66,28 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     submit(pending, pending.stamp);
   };
 
+  const beginDrag = (field: SliderField, id: number) => {
+    drag.current?.listeners.abort();
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    // WebKit can move focus to the body while its native thumb is dragging.
+    window.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || modalIsOpen()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    }, options);
+    // A release outside the window need not deliver pointerup or pointercancel.
+    window.addEventListener("pointermove", event => {
+      if (event.pointerId === id && event.buttons === 0) {
+        listeners.abort();
+        if (!drag.current?.keyed) clear();
+        drag.current = null;
+      }
+    }, options);
+    drag.current = { stamp: origin(), id, field, keyed: false, listeners };
+  };
+
   const info = audioInspectorInfo(clip.content, asset, bpm, beats, unit);
   return <fieldset className="playlist-audio-inspector" aria-disabled={disabled} aria-label="Audio clip inspector">
     <div className="playlist-audio-controls">
@@ -74,33 +99,48 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
           <span>{label}</span><span className="playlist-audio-value" aria-hidden="true">{display}</span>
           <input type="range" aria-label={label} aria-valuetext={display} min={0} max={gain ? MAX_GAIN : clipFrames(clip.content)}
             step={gain ? 0.01 : 1} value={value}
-            onChange={event => {
+            onInput={event => {
               const held = drag.current;
               const from = held?.stamp ?? sliderDraftAt(draft.current, field, stamp)?.stamp ?? origin();
-              if (held?.cancelled || !current(from)) { cancel(); return; }
+              if (held?.listeners.signal.aborted || !current(from)) { cancel(); return; }
               const next: SliderDraft = { field, value: event.currentTarget.valueAsNumber, stamp: from };
               draft.current = next;
               setPreview(next);
             }}
             onPointerDown={event => {
-              if (event.button !== 0 || !event.isPrimary || blocked()) return;
-              drag.current = { stamp: origin(), id: event.pointerId, cancelled: false };
-              event.currentTarget.setPointerCapture(event.pointerId);
+              if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.metaKey || blocked()) {
+                event.preventDefault();
+                return;
+              }
+              // Capturing here prevents WebKit's native range thumb from dragging.
+              beginDrag(field, event.pointerId);
             }}
             onPointerUp={event => {
               const held = drag.current;
               if (held?.id !== event.pointerId) return;
+              held.listeners.abort();
               drag.current = null;
-              if (!held.cancelled && current(held.stamp)) take(field);
-              else clear();
+              take(field);
             }}
-            onLostPointerCapture={event => {
-              if (drag.current?.id !== event.pointerId) return;
-              drag.current = null;
-              clear();
+            onPointerCancel={event => {
+              if (drag.current?.id === event.pointerId) cancel();
             }}
-            onBlur={() => take(field)}
+            onBlur={() => {
+              // WebKit blurs a focused range on press. Keep its keyboard draft
+              // in the drag so committing it here cannot invalidate the drag.
+              if (drag.current?.field === field) {
+                if (!drag.current.keyed) return;
+                drag.current.listeners.abort();
+                drag.current = null;
+              }
+              take(field);
+            }}
             onKeyDown={event => {
+              // A key can follow a missed release or adjust a thumb that is still held.
+              if (drag.current && adjustmentKeys.has(event.key)) {
+                if (drag.current.listeners.signal.aborted) drag.current = null;
+                else drag.current.keyed = true;
+              }
               if (event.key === "Escape") cancel();
               if (event.key === "Enter") { event.preventDefault(); take(field); }
             }} />

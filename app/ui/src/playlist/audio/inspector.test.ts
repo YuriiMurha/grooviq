@@ -41,6 +41,12 @@ describe("audio inspector edits", () => {
     }
   });
 
+  it("skips a displayed gain that already matches the stored single-precision value", () => {
+    const saved = { ...clip, content: { ...content, gain: Math.fround(1.96) } };
+    expect(audioInspectorEdit(saved, { field: "gain", value: 1.96 })).toBeNull();
+    expect(audioInspectorEdit(saved, { field: "gain", value: 1.95 })).toMatchObject({ content: { gain: 1.95 } });
+  });
+
   it("skips unchanged and non-finite values", () => {
     expect(audioInspectorEdit(clip, { field: "reverse", value: false })).toBeNull();
     expect(audioInspectorEdit(clip, { field: "gain", value: 0.75 })).toBeNull();
