@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
+const { githubReads, readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
 
@@ -628,6 +628,106 @@ function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
     ...run, id: 100 + i, created_at: created, updated_at: created,
   }));
 }
+
+test("the archive redirect shares the 120-request limit even with concurrent reads", async t => {
+  let requests = 0, downloads = 0;
+  const archive = "https://fixture.invalid/archive";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url) === archive) {
+      downloads++;
+      assert.equal(options.headers, undefined);
+      return new Response("zip");
+    }
+    requests++;
+    return url.endsWith("/artifacts/70/zip") ? Response.redirect(archive, 302) : Response.json({});
+  });
+  const api = githubReads("fixture-token");
+  const results = await Promise.allSettled([
+    ...Array.from({ length: 119 }, () => api.get("actions/runs/12")),
+    api.download(70), api.get("actions/runs/13"),
+  ]);
+  assert.equal(requests, 120);
+  assert.equal(downloads, 1);
+  assert.equal(api.metrics().guardReads, 120);
+  assert.equal(results.filter(r => r.status === "rejected").length, 1);
+  assert.equal(results.at(-1).status, "rejected");
+});
+
+test("a later unrelated batch does not displace proof for an unfinished main tree", async () => {
+  const f = fixture();
+  const newer = { ...f.run, id: 81, head_sha: base, head_commit: { id: base, tree_id: base },
+    created_at: at("12:01:00"), updated_at: at("12:22:02"), conclusion: "failure" };
+  Object.assign(f.mainRun, { created_at: at("12:22:01"), updated_at: at("12:22:01") });
+  f.context.upstream = newer;
+  f.routes[ci] = list([f.mainRun, newer, f.run]);
+  f.routes["actions/runs/81/attempts/2/jobs?per_page=30"] = { total_count: 0, jobs: [] };
+  for (const status of ["pending", "queued", "waiting", "requested", "in_progress"]) {
+    f.mainRun.status = status;
+    const audit = await f.produce();
+    assert.deepEqual(audit.records.map(r => r.id), [81, f.run.id], status);
+    f.publish(audit);
+    f.routes[ci] = list([f.mainRun, newer, f.run]);
+    if (status !== "in_progress") assert.equal(await f.approve(), false, status);
+    f.mainRun.status = "in_progress";
+    assert.equal(await f.approve(), true, status);
+  }
+});
+
+test("a scheduled audit recovers a missed rerun by update time, not creation time", async () => {
+  const f = fixture();
+  f.guard.event = f.context.event = "schedule";
+  delete f.context.upstream;
+  const newer = { ...f.run, id: 81, run_attempt: 1, head_sha: base, head_commit: { id: base, tree_id: base },
+    created_at: at("12:01:00"), updated_at: at("12:21:00") };
+  f.routes[ci] = list([newer, f.run]);
+  f.routes["actions/runs/81/attempts/1/jobs?per_page=30"] = { total_count: 1,
+    jobs: [{ ...f.job, id: 82, run_id: 81, run_attempt: 1, head_sha: base }] };
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => [r.id, r.attempt, r.result]), [[f.run.id, 2, "full"]]);
+  f.publish(audit);
+  f.routes[ci] = list([f.mainRun, newer, f.run]);
+  assert.equal(await f.approve(), true);
+});
+
+test("six busy hours audit only relevant trees and still detect older conflicts", async () => {
+  const f = fixture();
+  // Three batches of eight per hour, with one retry for each batch.
+  const batches = 6 * 3;
+  const prior = olderRuns(f.run, batches * 9, at("11:59:00")).map((run, i) => {
+    const sha = run.id.toString(16).padStart(40, "0");
+    const isBatch = i % 9 === 8;
+    return { ...run, head_branch: isBatch ? "merge-train/batch" : "main",
+      run_attempt: isBatch ? 2 : 1, head_sha: sha, head_commit: { id: sha, tree_id: sha } };
+  });
+  const older = olderRuns(f.guard, batches * 10);
+  f.routes[guards] = list([f.guard, ...older]);
+  f.routes[ci] = list([f.run, ...prior]);
+  f.routes[`actions/runs/${prior[0].id}/attempts/1/jobs?per_page=30`] = { total_count: 0, jobs: [] };
+  const get = f.api.get;
+  let reads = 0;
+  f.api.get = path => { reads++; return get(path); };
+  const audit = await f.produce();
+  assert.deepEqual(audit.records.map(r => r.id), [f.run.id, prior[0].id]);
+  assert.equal(reads, 7);
+  f.publish(audit);
+  f.routes[ci] = list([f.mainRun, f.run, ...prior]);
+  reads = 0;
+  assert.equal(await f.approve(), true);
+  assert.ok(reads + 1 <= 120); // include the archive redirect
+  const oldest = older.at(-1);
+  oldest.run_attempt++;
+  oldest.updated_at = at("12:31:30");
+  assert.equal(await f.approve(), false, "an old producer rerun can overlap the newest guard");
+  oldest.updated_at = oldest.created_at;
+  const failure = prior.at(-1);
+  failure.head_commit.tree_id = tree;
+  failure.conclusion = "failure";
+  assert.equal(await f.approve(), false, "a missed same-tree source blocks live reuse");
+  f.routes[ci] = list([f.run, ...prior]);
+  f.routes[`actions/runs/${failure.id}/attempts/${failure.run_attempt}/jobs?per_page=30`] =
+    { total_count: 0, jobs: [] };
+  assert.equal((await f.produce()).records.find(r => r.id === failure.id).result, "fail");
+});
 
 for (const count of [999, 1000, 1001]) {
   test(`unfiltered guard history covers ${count} rows and checks the oldest producer`, async () => {

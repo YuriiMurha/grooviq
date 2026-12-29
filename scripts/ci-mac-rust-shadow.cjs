@@ -305,6 +305,7 @@ async function observe() {
   const started = performance.now();
   let receiptReads = 0, receiptMs;
   let approved = false;
+  let guard;
   let guardResult = "not-checked";
   let archive = "not-read";
   try {
@@ -328,7 +329,7 @@ async function observe() {
     // ten seconds of the one-minute step for process startup and reporting.
     const remaining = Math.floor(deadline - performance.now());
     if (evidence && remaining > 0) {
-      const guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
+      guard = githubReads(env.GITHUB_TOKEN, AbortSignal.timeout(remaining));
       if (policy === WINDOWS) guard.onArchive = state => { archive = state; };
       approved = await authorize(guard, evidence, Date.now, policy);
       guardResult = approved ? "pass" : "unproven";
@@ -336,7 +337,10 @@ async function observe() {
   } catch {
     result = wouldRun("evidence-unavailable");
   }
-  result = { ...result, receiptReads, receiptMs: receiptMs ?? Math.round(performance.now() - started) };
+  result = {
+    ...result, receiptReads, receiptMs: receiptMs ?? Math.round(performance.now() - started),
+    ...(guard?.metrics() ?? { guardReads: 0, guardMs: 0 }),
+  };
   if (policy === WINDOWS) {
     // Shadow only. A matching receipt alone is not guard approval. Never emit a step output.
     const eligible = approved && result.decision === "would-skip" && env.RECEIPT_REUSE_READY === "true";

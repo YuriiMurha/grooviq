@@ -599,11 +599,13 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
   const prefix = windows ? "Windows Rust shadow: " : "Mac Rust shadow: ";
   const decision = result.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(decision, result.stderr);
-  const { receiptReads, receiptMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  const { receiptReads, receiptMs, guardReads, guardMs, ...report } = JSON.parse(decision.slice(prefix.length));
+  assert.ok(Number.isInteger(guardReads) && guardReads >= 0 && guardReads <= 120);
+  assert.ok(Number.isInteger(guardMs) && guardMs >= 0);
   assert.ok(Number.isInteger(receiptReads) && receiptReads >= 0);
   assert.ok(Number.isInteger(receiptMs) && receiptMs >= 0);
   return {
-    status: result.status, decision: report, receiptReads,
+    status: result.status, decision: report, receiptReads, guardReads,
     summary: summary === "file" ? readFileSync(summaryPath, "utf8") : "",
     output: output === "file" ? readFileSync(outputPath, "utf8") : "",
   };
@@ -614,6 +616,7 @@ test("CLI publishes approval and the linked effective receipt when the runtime s
   assert.equal(result.status, 0);
   assert.deepEqual(result.decision, receipt(2, 32, 1));
   assert.equal(result.receiptReads, 15);
+  assert.ok(result.guardReads > 0);
   assert.equal(result.output, "reuse=1\n");
   assert.match(result.summary, new RegExp(tree));
   assert.match(result.summary, /\/actions\/runs\/12\/attempts\/2\)/);
