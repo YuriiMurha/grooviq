@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { patternAction, patternList, type PatternsView } from "../api/patterns";
-import { arrangementMode, arrangementView, type ArrangementPage } from "../api/arrangement";
-import { errorText, projectView, type ProjectView } from "../api/project";
+import { arrangementView } from "../api/arrangement";
+import { errorText, type ProjectView } from "../api/project";
+import { applyPlaybackMode, playbackSelection, type ModeRead } from "./playbackMode";
 import type { ProjectStamp } from "../project/context";
 import { beginProjectTransition, registerSettlement, TransitionWork } from "../project/pending";
 import { isProjectReplacing, isProjectReplacementPending, onProjectReplacing, onProjectReplaceFailed, projectGeneration } from "../project/replacement";
@@ -23,7 +24,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [mode, setMode] = useState<ArrangementPage["playMode"] | null>(null);
+  const [mode, setMode] = useState<ModeRead | null>(null);
   const [modePending, setModePending] = useState(false);
   const [failedReplacements, setFailedReplacements] = useState(0);
   const request = useRef<object | null>(null);
@@ -120,22 +121,12 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       try {
         if (!await work.settleOthers()) throw new Error("Pending edits were refused. The playback mode was not changed.");
         // The session reports the specific reason if this command fails.
-        return await run(async () => {
-          if (!currentMode()) throw new Error("The project changed before the mode change.");
-          const base = await arrangementView();
-          if (!currentMode() || base.generation !== generation) throw new Error("The project changed before the mode change.");
-          const reply = await arrangementMode(base, next);
-          if (!currentMode() || reply.generation !== generation) throw new Error("The project changed during the mode change.");
-          if (reply.status === "refused") throw new Error(reply.message ?? "The playback mode was refused.");
-          const canonical = await arrangementView();
-          if (!currentMode() || canonical.generation !== generation) throw new Error("The project changed during the mode change.");
-          const fresh = await projectView();
-          if (!currentMode() || fresh.generation !== generation) throw new Error("The project changed during the mode change.");
+        return await run(() => applyPlaybackMode(generation, next, currentMode, (confirmed, message) => {
           // Project view observers must be able to refresh after the mode change is published.
           finish();
-          setMode(canonical.playMode);
-          return fresh;
-        });
+          setMode(confirmed);
+          if (message) setMessage(message);
+        }));
       } catch (error) { if (currentMode()) setMessage(errorText(error)); return false; }
       finally {
         finish();
@@ -144,6 +135,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
     }, (accepted) => accepted);
   }, [generation, run, work]);
 
-  return { state, loading, loadError, message, dismissMessage: () => setMessage(null), mode, modePending, act, reload, changeMode, unsettled: work.unsettled };
+  return { state, loading, loadError, message, dismissMessage: () => setMessage(null),
+    ...playbackSelection(mode), modePending, act, reload, changeMode, unsettled: work.unsettled };
 }
 export type PatternPicker = ReturnType<typeof usePatterns>;
