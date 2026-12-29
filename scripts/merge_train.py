@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime
 import fcntl
 import json
 import math
@@ -19,6 +20,8 @@ REPO = "YuriiMurha/grooviq"
 LABEL = "merge-train"
 AUTO_MERGE = "BYPASS risk: GitHub auto-merge is enabled"
 ACTIONS_APP = 15368
+REPO_ID = 1459356589
+CI_ID = 419584594
 ACTIONS_RUN_URL = f"https://github.com/{REPO}/actions/runs/"
 ACTIONS_JOB_LINK = re.compile(rf"{re.escape(ACTIONS_RUN_URL)}([1-9][0-9]*)(?:/job/([1-9][0-9]*))?")
 RUST = ("rust (macos-latest)", "rust (windows-latest)")
@@ -142,6 +145,10 @@ def hold_reason(pr, head, approved):
     return None
 
 
+def api_time(value):
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+
+
 def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
     if checks is None:
         checks = repo.checks(head)
@@ -214,7 +221,7 @@ def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
     if reason:
         print(f"Held #{number}: {reason}.")
         return False
-    failures, cancelled, pending = check_status(repo, head, scope="pr")
+    failures, cancelled, pending = check_status(repo, head, scope="pr", checks=repo.pr_checks(number, head))
     if failures:
         main_hold = main_check_hold(repo, git, base, failures)
         if main_hold:
@@ -333,7 +340,7 @@ def report_landed(repo, members, *, confirmed=(), show_merges=True):
 def squash(repo, git, active, number, head, expected_main, *, batch_base, agent_deadline=None):
     for attempt in range(4):
         # A retry can supersede the Mac decision between members or on a 405.
-        if "e2e" in repo.required and any(check_status(repo, head, scope="pr")):
+        if any(check_status(repo, head, scope="pr", checks=repo.pr_checks(number, head))):
             raise RuntimeError(f"Held pr {head}: required checks changed before squash")
         failures, cancelled, pending = check_status(repo, active, scope="batch", git=git, batch_base=batch_base)
         if cancelled:
@@ -654,10 +661,113 @@ class GitHub:
         for page in pages:
             yield from page["check_runs"]
 
-    def checks(self, sha):
+    def complete_rows(self, path, key):
+        pages = self.api(path, paginate=True)
+        rows = [row for page in pages for row in page[key]]
+        if (not pages or any(page["total_count"] != len(rows) for page in pages)
+                or len({row["id"] for row in rows}) != len(rows)):
+            raise ValueError("Incomplete or overlapping GitHub pages")
+        return rows
+
+    def pr_checks(self, number, sha):
+        # Reopening creates another suite on the same head. A rerun of an
+        # older suite must not take precedence over a later PR event.
+        try:
+            path = f"actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100"
+            runs = self.complete_rows(path, "workflow_runs")
+            suites = {}
+            created = {}
+            for run in runs:
+                pr, = run["pull_requests"]
+                suite = run["check_suite_id"]
+                when = api_time(run["created_at"])
+                if (run["event"] != "pull_request" or run["path"] != ".github/workflows/ci.yml"
+                        or run["workflow_id"] != CI_ID or run["head_sha"] != sha
+                        or pr["number"] != number or pr["head"]["sha"] != sha or pr["base"]["ref"] != "main"
+                        or run["head_branch"] != pr["head"]["ref"]
+                        or any(source["id"] != REPO_ID for source in
+                               (run["repository"], run["head_repository"], pr["head"]["repo"], pr["base"]["repo"]))
+                        or not all(type(n) is int and n > 0 for n in (run["id"], suite, run["run_attempt"]))
+                        or suite in suites or when in created):
+                    return {}
+                suites[suite] = run["id"]
+                created[when] = run
+            latest = created[max(created)]
+            if latest["status"] != "completed" or latest["conclusion"] not in ("success", "failure", "cancelled"):
+                return {}
+            rid = latest["id"]
+            expected = {*self.required, SELECTOR}
+            selected = []
+            for check in self.complete_rows(f"commits/{sha}/check-runs?filter=latest&per_page=100", "check_runs"):
+                if check["name"] not in expected:
+                    continue
+                link = ACTIONS_JOB_LINK.fullmatch(check["details_url"])
+                if (check["app"]["id"] != ACTIONS_APP or check["head_sha"] != sha or not link
+                        or link[2] != str(check["id"]) or suites.get(check["check_suite"]["id"]) != int(link[1])):
+                    return {}
+                if int(link[1]) == rid:
+                    selected.append(check)
+            if len(selected) != len(expected) or {c["name"] for c in selected} != expected:
+                return {}
+            jobs = self.pr_jobs(latest, expected)
+            if not jobs or any(c["status"] != "completed" or c["id"] != jobs[c["name"]]["id"]
+                               or c["conclusion"] != jobs[c["name"]]["conclusion"] for c in selected):
+                return {}
+            # A reopen or rerun can race the check and attempt reads.
+            if self.complete_rows(path, "workflow_runs") != runs:
+                return {}
+            if latest["conclusion"] == "cancelled":
+                return {name: ("cancelled", f"{ACTIONS_RUN_URL}{rid}") for name in expected}
+            return self.checks(sha, rows=selected)
+        except (KeyError, TypeError, ValueError):
+            return {}
+
+    def pr_jobs(self, run, expected):
+        # A failed-only retry can reissue a green job under a new ID.
+        # Trace carried executions through this run's own attempts only.
+        rid, attempt = run["id"], run["run_attempt"]
+        if attempt > 30:
+            return {}
+
+        def read(n):
+            page = self.api(f"actions/runs/{rid}/attempts/{n}/jobs?per_page=100")
+            jobs = [j for j in page["jobs"] if j["name"] in expected]
+            if (page["total_count"] != len(page["jobs"]) or len(jobs) != len(expected)
+                    or {j["name"] for j in jobs} != expected or any(
+                        j["run_id"] != rid or j["head_sha"] != run["head_sha"] or j["run_attempt"] != n
+                        or j["status"] != "completed" for j in jobs)):
+                return {}
+            return {j["name"]: j for j in jobs}
+
+        jobs = read(attempt)
+        if not jobs or attempt == 1:
+            return jobs
+        started = api_time(run["run_started_at"])
+        carried = {name for name, j in jobs.items() if api_time(j["started_at"]) < started}
+        for n in range(attempt - 1, 0, -1):
+            if not carried:
+                break
+            prior = read(n)
+            if not prior or any(prior[name][k] != jobs[name][k] for name in carried
+                                for k in ("runner_id", "started_at", "completed_at", "conclusion", "steps")):
+                return {}
+            first = api_time(run["created_at"])
+            if n > 1:
+                attempt_run = self.api(f"actions/runs/{rid}/attempts/{n}")
+                if (attempt_run["id"] != rid or attempt_run["run_attempt"] != n
+                        or attempt_run["head_sha"] != run["head_sha"]):
+                    return {}
+                first = api_time(attempt_run["run_started_at"])
+            if first > started:
+                return {}
+            started = first
+            carried = {name for name in carried if api_time(jobs[name]["started_at"]) < first}
+        return {} if carried else jobs
+
+    def checks(self, sha, *, rows=None):
         checks = Checks()
         sources = checks.sources
-        for check in self.check_runs(sha):
+        for check in self.check_runs(sha) if rows is None else rows:
             name = check["name"]
             if ((name in self.required or name == SELECTOR) and check["head_sha"] == sha
                     and (check.get("app") or {}).get("id") == ACTIONS_APP):
