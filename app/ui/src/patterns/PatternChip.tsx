@@ -10,11 +10,6 @@ import "./patternChip.css";
 type Draft = { id: number; name: string };
 type Open = "list" | "drag" | null;
 
-function focusStayedOn(control: Element | null) {
-  const active = document.activeElement;
-  return !active || active === document.body || active === control;
-}
-
 export function PatternChip({ picker }: { picker: PatternPicker }) {
   const { state, loading, message, loadError, act } = picker;
   const bank = state.canonical;
@@ -76,7 +71,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     const active = document.activeElement;
     const keepFocus = active !== document.body && !anchor.current?.contains(active);
     if (open === "list" && !endedOutside.current && held.element !== trigger.current) {
-      if (!nameField.current && focusStayedOn(held.element)) focusRow(held.payload.pattern);
+      if (!keepFocus && !nameField.current) focusRow(held.payload.pattern);
     } else dismiss(!keepFocus);
   });
   useLayoutEffect(() => {
@@ -103,23 +98,29 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     if (drag.current?.element === event.currentTarget) endPatternDrag(drag.current);
   };
 
-  const commit = async (action: PickerAction, control: Element | null) => {
+  const commit = async (action: PickerAction) => {
     if (busy) return;
     const source = popup.current;
+    // macOS WebKit can leave focus on the popup when a button is clicked.
+    const before = document.activeElement;
+    const canRestore = () => {
+      const active = document.activeElement;
+      return popup.current === source && !drag.current && (!active || active === document.body || active === before);
+    };
     const accepted = await act(action);
     if (!source || source !== popup.current) return;
     if (!accepted) {
-      if (drag.current || !focusStayedOn(control)) return;
+      if (!canRestore()) return;
       if (!nameField.current) focusRow();
       else if (action.kind === "rename") nameField.current.focus();
       return;
     }
-    if (action.kind === "select") dismiss(focusStayedOn(control));
+    if (action.kind === "select") dismiss(true);
     else {
       setDraft(current => current === draft ? null : current);
       // Rename can open in the same popup between the edit and this frame.
       requestAnimationFrame(() => {
-        if (popup.current === source && !drag.current && !nameField.current && focusStayedOn(control)) focusRow();
+        if (canRestore() && !nameField.current) focusRow();
       });
     }
   };
@@ -172,7 +173,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>
         <button type="button" className="btn" disabled={busy || !bank} title="New pattern"
-          onClick={event => void commit({ kind: "create", name: "New pattern" }, event.currentTarget)}>
+          onClick={() => void commit({ kind: "create", name: "New pattern" })}>
           <Icon name="plus" /> New
         </button>
       </div>
@@ -194,20 +195,20 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
             aria-label={pattern.name} aria-disabled={busy} title={pattern.name}
             data-hint="Select this pattern or drag it to the Playlist."
             draggable={!busy} onDragStart={e => start(e, pattern.id)} onDragEnd={end}
-            onClick={event => void commit({ kind: "select", pattern: pattern.id }, event.currentTarget)}>
+            onClick={() => void commit({ kind: "select", pattern: pattern.id })}>
             <Icon name="grip-vertical" /><span className="pattern-number">{index + 1}</span>
             <span className="pattern-name">{pattern.name}</span>
             {index === selected && <Icon name="check" />}
           </button>
           <button type="button" aria-label={`Duplicate ${pattern.name}`} title="Duplicate pattern" disabled={busy}
-            onClick={event => void commit({ kind: "duplicate", pattern: pattern.id }, event.currentTarget)}><Icon name="copy" /></button>
+            onClick={() => void commit({ kind: "duplicate", pattern: pattern.id })}><Icon name="copy" /></button>
           <button type="button" aria-label={`Rename ${pattern.name}`} title="Rename pattern" disabled={busy}
             onClick={() => setDraft({ id: pattern.id, name: pattern.name })}><Icon name="pen-line" /></button>
         </li>)}
       </ul>
       {draft && <form key={draft.id} onSubmit={event => {
         event.preventDefault();
-        if (draft.name.trim()) void commit({ kind: "rename", pattern: draft.id, name: draft.name.trim() }, document.activeElement);
+        if (draft.name.trim()) void commit({ kind: "rename", pattern: draft.id, name: draft.name.trim() });
       }}>
         <label>Pattern name<input ref={nameField} autoFocus value={draft.name} readOnly={busy}
           onFocus={event => event.currentTarget.select()} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
