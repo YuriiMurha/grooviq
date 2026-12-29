@@ -636,3 +636,61 @@ fn only_the_previewed_slice_note_count_can_authorize_a_swap() {
     assert!(s.project().channels[0].sampler_edit.is_some());
     assert_eq!(s.project().patterns[0].notes.len(), 2);
 }
+
+#[test]
+fn starter_hits_swaps_and_clips_travel_in_the_saved_project_without_the_pack() {
+    let r = Rig::new();
+    let pack = r.f.root.join("starter-sounds");
+    fs::create_dir(&pack).unwrap();
+    let original = wav(-8192);
+    fs::write(pack.join("Kick.wav"), &original).unwrap();
+    fs::write(
+        pack.join("manifest.txt"),
+        "Grooviq starter sounds v1\n7\nKick.wav\n",
+    )
+    .unwrap();
+    r.f.library.install_starter(&r.f.root).unwrap();
+    let library = &r.f.library;
+    let id = library.search(0, 7, "kick", None, 0).unwrap().hits[0].id;
+    let prepare = |mut args: Value| {
+        args["root"] = json!(0);
+        args["revision"] = json!("7");
+        args["id"] = json!(format!("{:032x}", u128::from_be_bytes(id.0)));
+        r.prepare(args).unwrap()
+    };
+    let other = append_bell(&r);
+    let added = r
+        .state
+        .commit(
+            library,
+            prepare(r.args(json!({"kind":"hit","pattern":0,"step":4}))),
+            |_, _| {},
+        )
+        .unwrap();
+    let PlacementReply::Sampler { view, .. } = added else {
+        panic!()
+    };
+    let kick = view.channels.last().unwrap().id;
+    r.commit(prepare(swap_request(&r, other))).unwrap();
+    let track = r.track();
+    r.commit(prepare(
+        r.args(json!({"kind":"clip","track":track,"startTick":0})),
+    ))
+    .unwrap();
+    let path = r.f.root.parent().unwrap().join("song.grooviq");
+    lock(&r.session)
+        .save(Some(&path), path.parent().unwrap())
+        .unwrap();
+    fs::remove_dir_all(&pack).unwrap();
+    let loaded = grooviq_project::load(&path).unwrap();
+    let asset = loaded.project.arrangement.audio_assets[0].id;
+    for id in [other, kick, asset] {
+        assert_eq!(*loaded.samples[&id].bytes, original);
+    }
+    assert_eq!(loaded.project.patterns[0].notes[0].channel, kick);
+    let decoded = grooviq_project::decode_samples(&loaded);
+    let mut s = lock(&r.session);
+    s.open(&path, loaded, decoded).unwrap();
+    assert_eq!(s.sample(kick).unwrap().l[0], -0.25);
+    assert_eq!(s.sample(other).unwrap().l[0], -0.25);
+}
