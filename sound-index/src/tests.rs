@@ -640,3 +640,36 @@ fn filter_compressed_sound_opens_as_original_bytes() {
         assert!(actual == bytes);
     }
 }
+
+#[test]
+fn startup_comparison_includes_native_names_and_scan_warnings() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("a.wav"), []).unwrap();
+    let mut previous = f.scan();
+    let next = previous.scan(&Cancel::default(), |_| {}).unwrap();
+    assert!(next.matches(&previous));
+    previous.progress.unreadable += 1;
+    assert!(!next.matches(&previous));
+    previous.progress.unreadable -= 1;
+    previous.progress.limits.insert(Limit::Visits);
+    assert!(!next.matches(&previous));
+    previous.progress.limits = Limits::default();
+    fs::rename(f.folder.join("a.wav"), f.folder.join("b.wav")).unwrap();
+    assert!(
+        !previous
+            .scan(&Cancel::default(), |_| {})
+            .unwrap()
+            .matches(&previous)
+    );
+}
+
+#[test]
+fn only_absent_roots_count_as_missing() {
+    use io::ErrorKind::{InvalidData, NotADirectory, NotFound, PermissionDenied};
+    for kind in [NotFound, NotADirectory] {
+        assert!(matches!(root_error(kind.into()), OpenError::MissingRoot));
+    }
+    for kind in [PermissionDenied, InvalidData] {
+        assert!(matches!(root_error(kind.into()), OpenError::Io(e) if e.kind()==kind));
+    }
+}

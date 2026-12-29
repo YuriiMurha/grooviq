@@ -43,6 +43,13 @@ pub enum OpenError {
     Io(io::Error),
 }
 
+fn root_error(error: io::Error) -> OpenError {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => OpenError::MissingRoot,
+        _ => OpenError::Io(error),
+    }
+}
+
 impl From<io::Error> for OpenError {
     fn from(error: io::Error) -> Self {
         #[cfg(windows)]
@@ -155,6 +162,23 @@ pub struct Index {
 
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
+}
+
+impl Pending {
+    /// Compare the ordered, searchable rows, independent of how many other
+    /// directory entries the scanner visited or how the text was packed.
+    pub fn matches(&self, old: &Index) -> bool {
+        let new = &self.index;
+        new.progress.limits == old.progress.limits
+            && new.progress.unreadable == old.progress.unreadable
+            && new.entries.len() == old.entries.len()
+            && new.entries.iter().zip(&old.entries).all(|(a, b)| {
+                a.id == b.id
+                    && a.categories == b.categories
+                    && a.path(&new.text).as_os_str() == b.path(&old.text).as_os_str()
+                    && new.text[a.key.clone()] == old.text[b.key.clone()]
+            })
+    }
 }
 
 impl Index {
@@ -299,12 +323,12 @@ impl Index {
     /// result back into a path and reopen it in a decoder.
     pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
         let relative = self.resolve(id)?;
-        let parent = platform::root(&self.root).map_err(|_| OpenError::MissingRoot)?;
+        let parent = platform::root(&self.root).map_err(root_error)?;
         let result = Self::open_relative(parent, relative);
         if matches!(&result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound)
-            && platform::root(&self.root).is_err()
+            && let Err(error) = platform::root(&self.root)
         {
-            return Err(OpenError::MissingRoot);
+            return Err(root_error(error));
         }
         result
     }

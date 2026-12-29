@@ -9,9 +9,17 @@ pub(crate) struct FakeOutput {
     pub offline: AtomicBool,
     pub blocked: AtomicBool,
     pub offers: AtomicU64,
+    pub checks: AtomicU64,
+    pub on_check: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl FakeOutput {
+    pub fn observing(on_check: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            on_check: Some(Box::new(on_check)),
+            ..Self::default()
+        }
+    }
     pub fn played(&self) -> u64 {
         self.count.load(SeqCst)
     }
@@ -33,6 +41,10 @@ impl Output for FakeOutput {
         Some(id)
     }
     fn current(&self, id: u64) -> bool {
+        self.checks.fetch_add(1, SeqCst);
+        if let Some(hook) = &self.on_check {
+            hook();
+        }
         lock(&self.active).is_some_and(|(active, start)| {
             active == id && start.elapsed() < Duration::from_secs(10)
         })
@@ -61,36 +73,106 @@ fn three_expired_reads_hold_their_slots_until_the_disk_answers() {
         let mut senders = vec![];
         for _ in 0..3 {
             let (send, receive) = std::sync::mpsc::channel::<()>();
+            let (started, gate) = std::sync::mpsc::channel();
             senders.push(send);
-            let result = media
-                .detail_task(Duration::from_millis(100), move || {
+            let job = media
+                .start_detail(1, move || {
+                    started.send(()).unwrap();
                     let _ = receive.recv_timeout(Duration::from_secs(8));
                     Ok(LibraryDetail::Online)
                 })
-                .await;
-            assert!(matches!(result, Err(Error::Timeout)));
+                .unwrap();
+            gate.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert!(matches!(
+                await_detail(job, Instant::now()).await,
+                Err(Error::Timeout)
+            ));
         }
-        let result = media
-            .detail_task(DETAIL_LIMIT, || {
-                panic!("blocked workers must retain capacity")
-            })
-            .await;
-        assert!(matches!(result, Err(Error::Busy)));
+        assert!(matches!(
+            media.start_detail(1, || panic!()),
+            Err(Error::Busy)
+        ));
+        let second = (0..3)
+            .map(|_| media.details.take(2).unwrap())
+            .collect::<Vec<_>>();
+        assert!(matches!(media.details.take(3), Err(Error::Busy)));
+        drop(second);
+        let other = media
+            .start_detail(2, || Ok(LibraryDetail::Unreadable))
+            .unwrap();
+        assert!(matches!(
+            await_detail(other, Instant::now() + DETAIL_LIMIT).await,
+            Ok(LibraryDetail::Unreadable)
+        ));
         drop(senders);
-        timeout(Duration::from_secs(2), async {
-            while *lock(&media.details.0) != 0 {
+        timeout(Duration::from_secs(8), async {
+            while !lock(&media.details.0).is_empty() {
                 sleep(POLL).await;
             }
         })
         .await
         .unwrap();
-        assert!(matches!(
-            media
-                .detail_task(DETAIL_LIMIT, || Ok(LibraryDetail::Unreadable))
-                .await,
-            Ok(LibraryDetail::Unreadable)
-        ));
+        assert!(media.details.take(1).is_ok());
     });
+}
+
+#[test]
+fn preview_capacity_is_per_folder_and_global() {
+    let media = Media::new(MediaBudget::default(), Arc::new(FakeOutput::default()));
+    let first = media.previews.take(1).unwrap();
+    let _second = media.previews.take(1).unwrap();
+    assert!(matches!(media.previews.take(1), Err(Error::Busy)));
+    let _third = media.previews.take(2).unwrap();
+    let _fourth = media.previews.take(2).unwrap();
+    assert!(matches!(media.previews.take(3), Err(Error::Busy)));
+    drop(first);
+    assert!(media.previews.take(3).is_ok());
+}
+
+#[test]
+fn read_checks_cancellation_between_chunks_and_at_eof() {
+    let budget = MediaBudget::default();
+    let mut bytes = io::repeat(0).take(2 * 65536);
+    let cancel = std::cell::Cell::new(false);
+    let result = read_sample(&mut bytes, &budget, || {
+        if cancel.replace(true) {
+            Err(Error::Superseded)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(result, Err(Error::Superseded)));
+    assert_eq!(bytes.limit(), 65536);
+    assert_eq!(budget.used(), 0);
+
+    let eof = std::cell::Cell::new(false);
+    let result = read_sample(io::empty(), &budget, || {
+        if eof.replace(true) {
+            Err(Error::Timeout)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(result, Err(Error::Timeout)));
+}
+
+#[test]
+fn pictures_have_a_separate_512_mib_pool() {
+    let project = MediaBudget::with_limit(10);
+    let media = Media::new(project.clone(), Arc::new(FakeOutput::default()));
+    let _full = media.detail_budget.reserve(512 * 1024 * 1024).unwrap();
+    assert!(media.detail_budget.reserve(1).is_err());
+    assert_eq!(project.used(), 0);
+    assert!(project.reserve(10).is_ok());
+    assert!(matches!(
+        read_sample(&b"data"[..], &media.detail_budget, || Ok(())),
+        Err(Error::MemoryFull)
+    ));
+    assert!(matches!(
+        read_sample(&b"data"[..], &project, || Ok(())),
+        Err(Error::Unreadable)
+    ));
+    assert_eq!(project.used(), 0);
 }
 
 #[test]

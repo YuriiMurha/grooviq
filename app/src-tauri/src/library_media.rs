@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
+const DETAIL_BYTES: usize = 512 * 1024 * 1024;
 const DETAIL_LIMIT: Duration = Duration::from_secs(2);
 const PREVIEW_LIMIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
@@ -53,18 +54,33 @@ fn summarize(sample: &SampleBuf) -> LibraryDetail {
     }
 }
 
-fn decode(index: &Index, id: SoundId, budget: &MediaBudget) -> Result<Arc<SampleBuf>, Error> {
-    let mut file = index.open(id).map_err(|error| match error {
+fn decode(
+    index: &Index,
+    id: SoundId,
+    budget: &MediaBudget,
+    wanted: impl Fn() -> Result<(), Error>,
+) -> Result<Arc<SampleBuf>, Error> {
+    wanted()?;
+    let file = index.open(id).map_err(|error| match error {
         OpenError::OnlineOnly => Error::Online,
         OpenError::MissingRoot => Error::Missing,
         OpenError::Io(error) if error.kind() == io::ErrorKind::NotFound => Error::Gone,
         OpenError::Io(_) => Error::Unreadable,
     })?;
+    read_sample(file, budget, wanted)
+}
+
+fn read_sample(
+    mut file: impl Read,
+    budget: &MediaBudget,
+    wanted: impl Fn() -> Result<(), Error>,
+) -> Result<Arc<SampleBuf>, Error> {
     // Check growth while reading the same verified handle. No second open by name.
-    let mut hold = budget.reserve(0).map_err(|_| Error::Busy)?;
+    let mut hold = budget.reserve(0).map_err(|_| Error::MemoryFull)?;
     let mut bytes = Vec::new();
     let mut chunk = [0; 65536];
     loop {
+        wanted()?;
         let n = file.read(&mut chunk).map_err(|_| Error::Unreadable)?;
         if n == 0 {
             break;
@@ -75,38 +91,66 @@ fn decode(index: &Index, id: SoundId, budget: &MediaBudget) -> Result<Arc<Sample
         }
         if needed > bytes.capacity() {
             let capacity = needed.next_power_of_two();
-            hold.resize(capacity).map_err(|_| Error::Busy)?;
+            hold.resize(capacity).map_err(|_| Error::MemoryFull)?;
             bytes
                 .try_reserve_exact(capacity - bytes.len())
-                .map_err(|_| Error::Busy)?;
+                .map_err(|_| Error::MemoryFull)?;
         }
         bytes.extend_from_slice(&chunk[..n]);
     }
+    wanted()?;
     decode_sample_budgeted(&bytes, None, MAX_SAMPLE_SECONDS, budget).map_err(|error| match error {
-        grooviq_engine::SampleError::Unreadable(_) => Error::Busy,
+        grooviq_engine::SampleError::Unreadable(_) => Error::MemoryFull,
         _ => Error::Unreadable,
     })
 }
 
+// The list is tiny (at most six workers). Each entry belongs to a worker,
+// not its caller, so timeout and cancellation cannot manufacture capacity.
 #[derive(Default)]
-struct Slots(Arc<Mutex<usize>>);
-struct Permit(Arc<Mutex<usize>>);
+struct Slots<const PER_FOLDER: usize, const TOTAL: usize>(Arc<Mutex<Vec<u32>>>);
+struct Permit {
+    slots: Arc<Mutex<Vec<u32>>>,
+    root: u32,
+}
 
-impl Slots {
-    fn take(&self, limit: usize) -> Result<Permit, Error> {
+impl<const PER_FOLDER: usize, const TOTAL: usize> Slots<PER_FOLDER, TOTAL> {
+    fn take(&self, root: u32) -> Result<Permit, Error> {
         let mut used = lock(&self.0);
-        if *used >= limit {
+        if used.len() >= TOTAL || used.iter().filter(|&&id| id == root).count() >= PER_FOLDER {
             return Err(Error::Busy);
         }
-        *used += 1;
-        Ok(Permit(Arc::clone(&self.0)))
+        used.push(root);
+        Ok(Permit {
+            slots: Arc::clone(&self.0),
+            root,
+        })
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        *lock(&self.0) -= 1;
+        let mut slots = lock(&self.slots);
+        let at = slots.iter().position(|&id| id == self.root).unwrap();
+        slots.swap_remove(at);
     }
+}
+
+fn before(deadline: Instant) -> Result<(), Error> {
+    if Instant::now() >= deadline {
+        Err(Error::Timeout)
+    } else {
+        Ok(())
+    }
+}
+
+type DetailJob = tauri::async_runtime::JoinHandle<Result<LibraryDetail, Error>>;
+
+async fn await_detail(job: DetailJob, deadline: Instant) -> Result<LibraryDetail, Error> {
+    timeout_at(deadline, job)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::WorkerFailed)?
 }
 
 pub trait Output: Send + Sync {
@@ -135,8 +179,9 @@ pub struct Media {
     budget: MediaBudget,
     output: Arc<dyn Output>,
     latest: Mutex<u64>,
-    details: Slots,
-    previews: Slots,
+    detail_budget: MediaBudget,
+    details: Slots<3, 6>,
+    previews: Slots<2, 4>,
 }
 
 impl Media {
@@ -145,6 +190,7 @@ impl Media {
             budget,
             output,
             latest: Mutex::new(0),
+            detail_budget: MediaBudget::with_limit(DETAIL_BYTES),
             details: Slots::default(),
             previews: Slots::default(),
         }
@@ -160,39 +206,34 @@ impl Media {
         source: Source,
     ) -> Result<LibraryDetail, Error> {
         let index = library.snapshot(source.root, source.revision)?;
-        let budget = self.budget.clone();
-        let result = self
-            .detail_task(DETAIL_LIMIT, move || {
-                match decode(&index, source.id, &budget) {
-                    Ok(sample) => Ok(summarize(&sample)),
-                    Err(Error::Online) => Ok(LibraryDetail::Online),
-                    Err(Error::Unreadable) => Ok(LibraryDetail::Unreadable),
-                    Err(error) => Err(error),
+        let budget = self.detail_budget.clone();
+        let deadline = Instant::now() + DETAIL_LIMIT;
+        let job = self.start_detail(source.root, move || {
+            match decode(&index, source.id, &budget, || before(deadline)) {
+                Ok(sample) => {
+                    before(deadline)?;
+                    Ok(summarize(&sample))
                 }
-            })
-            .await;
+                Err(Error::Online) => Ok(LibraryDetail::Online),
+                Err(Error::Unreadable) => Ok(LibraryDetail::Unreadable),
+                Err(error) => Err(error),
+            }
+        })?;
+        let result = await_detail(job, deadline).await;
         library.snapshot(source.root, source.revision)?;
         result
     }
 
-    async fn detail_task(
+    fn start_detail(
         &self,
-        limit: Duration,
+        root: u32,
         task: impl FnOnce() -> Result<LibraryDetail, Error> + Send + 'static,
-    ) -> Result<LibraryDetail, Error> {
-        let deadline = Instant::now() + limit;
-        let permit = self.details.take(3)?;
-        let job = tauri::async_runtime::spawn_blocking(move || {
+    ) -> Result<DetailJob, Error> {
+        let permit = self.details.take(root)?;
+        Ok(tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            if Instant::now() >= deadline {
-                return Err(Error::Timeout);
-            }
             task()
-        });
-        timeout_at(deadline, job)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::WorkerFailed)?
+        }))
     }
 
     // A stop can arrive before its start. Serializing the comparison with the
@@ -235,15 +276,20 @@ impl Media {
         index: Arc<Index>,
     ) -> Result<(), Error> {
         // Keep separate capacity for the new selection while an old drive stalls.
-        let permit = self.previews.take(2)?;
+        let permit = self.previews.take(source.root)?;
+        let output = Arc::downgrade(&self.output);
         let budget = self.budget.clone();
         let deadline = Instant::now() + PREVIEW_LIMIT;
         let mut job = tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            if Instant::now() >= deadline {
-                return Err(Error::Timeout);
-            }
-            decode(&index, source.id, &budget)
+            decode(&index, source.id, &budget, || {
+                before(deadline)?;
+                if output.upgrade().is_some_and(|out| out.current(voice)) {
+                    Ok(())
+                } else {
+                    Err(Error::Superseded)
+                }
+            })
         });
         let sample = loop {
             if !self.output.current(voice) {
@@ -278,8 +324,10 @@ impl Media {
             }
         }
         drop(sample);
+        // The output now owns the decoded bytes. Rescans and disconnected
+        // drives do not cut them short. Removing the grant still does.
         while self.output.current(voice) {
-            library.snapshot(source.root, source.revision)?;
+            library.granted(source.root)?;
             sleep(POLL).await;
         }
         Ok(())

@@ -38,6 +38,7 @@ pub enum Error {
     Online,
     Unreadable,
     Busy,
+    MemoryFull,
     Timeout,
     NoDevice,
     Superseded,
@@ -110,6 +111,8 @@ fn label(root: &Path) -> String {
 }
 
 struct List {
+    // Explicit refresh also invalidates pictures for audio replaced in place.
+    manual: bool,
     index: Arc<Index>,
     revision: u64,
     status: Status,
@@ -153,6 +156,7 @@ impl State {
         for (id, root) in folders.entries() {
             if let std::collections::btree_map::Entry::Vacant(slot) = self.lists.entry(id) {
                 slot.insert(List {
+                    manual: false,
                     index: Arc::new(Index::new(root).map_err(|_| Error::InvalidFolder)?),
                     revision: 0,
                     status: Status::Queued,
@@ -335,6 +339,7 @@ impl Library {
     pub fn refresh(&self, id: u32) -> Result<(), Error> {
         let mut state = lock(&self.0.state);
         let list = state.lists.get_mut(&id).ok_or(Error::UnknownFolder)?;
+        list.manual = true;
         if list.token.is_some() || list.status == Status::Queued {
             return Ok(());
         }
@@ -387,6 +392,11 @@ impl Library {
             })
             .collect();
         (folders, state.restoring, state.notice)
+    }
+
+    pub fn granted(&self, id: u32) -> Result<(), Error> {
+        lock(&self.0.state).folders.root(id)?;
+        Ok(())
     }
 
     pub fn snapshot(&self, id: u32, revision: u64) -> Result<Arc<Index>, Error> {
@@ -623,6 +633,14 @@ impl Job {
         let Some(shared) = self.owner.upgrade() else {
             return;
         };
+        // Compare outside the grant lock, then verify the same cached list
+        // is still installed and no explicit refresh arrived in the meantime.
+        let cached = lock(&shared.state)
+            .lists
+            .get(&id)
+            .filter(|list| !list.manual && list.revision != 0)
+            .map(|list| Arc::clone(&list.index));
+        let unchanged = cached.filter(|old| result.as_ref().is_ok_and(|new| new.matches(old)));
         let mut state = shared.admit(worker);
         if !state.workers.report(worker, Instant::now()) {
             return;
@@ -643,6 +661,11 @@ impl Job {
                 return;
             }
         };
+        if !list.manual && unchanged.is_some_and(|old| Arc::ptr_eq(&old, &list.index)) {
+            list.status = Status::Ready;
+            drop(state);
+            return;
+        }
         let previous = std::mem::replace(&mut list.index, Arc::clone(&index));
         list.revision += 1;
         list.status = Status::Ready;

@@ -170,9 +170,7 @@ pub async fn library_contains(
     let id = sound_id(&id)?;
     let revision = decimal(&revision).ok_or(Error::StalePage)?;
     worker(state, move |library| {
-        let found = library.snapshot(root, revision)?.contains(id);
-        library.snapshot(root, revision)?;
-        Ok(found)
+        Ok(library.snapshot(root, revision)?.contains(id))
     })
     .await
 }

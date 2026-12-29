@@ -1,13 +1,13 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { invokeCommand } from "../api/ipc";
 import type { LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
-import { nativeLibrary, settledWaiting } from "./native";
+import { nativeLibrary } from "./native";
 
 afterEach(() => { vi.useRealTimers(); });
 
 function snapshot(status: LibraryFolder["status"] = "ready", revision = "9007199254740993"): LibrarySnapshot {
   return {
-    restoring: false, ticket: "9007199254741000", notice: null,
+    restoring: false, ticket: "0", notice: null,
     folders: [{ id: 8, name: "Kit", revision, status, sounds: 15, scanned: null, unreadable: 0, limits: [] }],
   };
 }
@@ -40,15 +40,17 @@ test("only an open active folder polls, including cache restore and stalled read
   invoke.mockResolvedValueOnce(snapshot("notAnswering"));
   await vi.advanceTimersByTimeAsync(1);
   expect(update.mock.lastCall?.[0][0].status).toBe("stalled");
-  host.setOpen(false);
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(invoke).toHaveBeenCalledTimes(3);
-  host.setOpen(true);
   await vi.advanceTimersByTimeAsync(250);
   expect(invoke).toHaveBeenCalledTimes(4);
+  host.setOpen(false);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(invoke).toHaveBeenCalledTimes(4);
+  host.setOpen(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(invoke).toHaveBeenCalledTimes(5);
   close();
   await vi.advanceTimersByTimeAsync(500);
-  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(invoke).toHaveBeenCalledTimes(5);
 });
 
 test("publish the live list after a cache save failure, with an independent warning", async () => {
@@ -101,7 +103,7 @@ test("a late start or stop cannot retire the new voice, including after reload",
   host.stop(1);
   expect(invoke.mock.calls.map(args => args[0])).toEqual(["library_folders", "library_preview", "library_preview"]);
   close();
-  expect(invoke.mock.lastCall).toEqual(["library_stop", { ticket: "9007199254741002" }]);
+  expect(invoke.mock.lastCall).toEqual(["library_stop", { ticket: "2" }]);
   current.resolve();
   await next;
 });
@@ -110,31 +112,13 @@ test("preview busy and timeout notices are distinct and never include raw errors
   const { host, invoke, sound, update } = fixture();
   await vi.advanceTimersByTimeAsync(0);
   const notices = new Set<string>();
-  for (const reason of ["busy", "timeout"]) {
+  for (const reason of ["busy", "memoryFull", "timeout", "noDevice", "missing"]) {
     invoke.mockRejectedValueOnce(reason);
     await host.preview(sound, 1);
     expect(update.mock.lastCall?.[1]).toBeTruthy();
     notices.add(update.mock.lastCall?.[1]);
   }
-  expect(notices.size).toBe(2);
-});
-
-test("only the settled choice reaches the rack and a clear revokes pending work", () => {
-  vi.useFakeTimers();
-  const publish = vi.fn();
-  const host = settledWaiting<number>(publish);
-  for (let i = 0; i < 30; i++) {
-    host.waiting(i);
-    vi.advanceTimersByTime(20);
-  }
-  vi.advanceTimersByTime(120);
-  expect(publish.mock.calls).toEqual([[29]]);
-  host.waiting(30);
-  host.flush();
-  host.waiting(31);
-  host.waiting(null);
-  vi.advanceTimersByTime(120);
-  expect(publish.mock.calls).toEqual([[29], [30], [null]]);
+  expect(notices.size).toBe(5);
 });
 
 test("teardown and a later folder operation fence old snapshots", async () => {
@@ -148,11 +132,11 @@ test("teardown and a later folder operation fence old snapshots", async () => {
   await host.remove(8);
   expect(update.mock.lastCall?.[0]).toEqual([]);
   expect(update.mock.lastCall?.[1]).toBeTruthy();
-  close();
   deliver(snapshot("scanning"));
   await refresh;
   expect(update).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(0);
+  close();
 });
 
 test("filter pages keep the native cursor and a scan starts polling after choose", async () => {
@@ -165,4 +149,131 @@ test("filter pages keep the native cursor and a scan starts polling after choose
   invoke.mockResolvedValueOnce({ revision: "9007199254740993", next: null, hits: [] });
   await host.search({ ...sound, category: "Bass", text: "sub", start: 307 });
   expect(invoke.mock.lastCall?.[1]).toEqual({ root: 8, revision: "9007199254740993", category: "Bass", text: "sub", start: 307 });
+});
+
+test("failed first load publishes a notice and retries with capped backoff that resets on success", async () => {
+  vi.useFakeTimers();
+  const invoke = vi.fn().mockRejectedValue("failure");
+  const host = nativeLibrary(invoke as typeof invokeCommand);
+  const update = vi.fn();
+  host.watch(update);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(update.mock.lastCall?.[0]).toEqual([]);
+  expect(update.mock.lastCall?.[1]).toBeTruthy();
+  let requests = 1;
+  for (const delay of [500, 1000, 2000, 5000, 5000]) {
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(invoke).toHaveBeenCalledTimes(requests);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(++requests);
+  }
+  invoke.mockResolvedValueOnce(snapshot("scanning"));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(update.mock.lastCall?.[1]).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(update.mock.lastCall?.[0][0].id).toBe(8);
+  expect(update.mock.lastCall?.[1]).toBeTruthy();
+  invoke.mockResolvedValueOnce(snapshot());
+  await vi.advanceTimersByTimeAsync(500);
+  expect(update.mock.lastCall?.[1]).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("closing the panel cancels a pending retry and reopening fetches immediately", async () => {
+  const { host, invoke } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  invoke.mockResolvedValueOnce(null).mockRejectedValueOnce("failed");
+  await host.refresh(8);
+  host.setOpen(false);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(invoke).toHaveBeenCalledTimes(3);
+  host.setOpen(true);
+  expect(invoke).toHaveBeenCalledTimes(4);
+});
+
+test("command and preview notices outlast polls until the next action restores the list notice", async () => {
+  const { host, invoke, update, sound } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  invoke.mockResolvedValue({ ...snapshot("scanning"), notice: "cacheCleanup" });
+  invoke.mockRejectedValueOnce("tooManyFolders");
+  await host.choose();
+  const failed = update.mock.lastCall?.[1];
+  expect(failed).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(update.mock.lastCall?.[1]).toBe(failed);
+  invoke.mockRejectedValueOnce("busy");
+  await host.preview(sound, 1);
+  const busy = update.mock.lastCall?.[1];
+  expect(busy).toBeTruthy();
+  expect(busy).not.toBe(failed);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(update.mock.lastCall?.[1]).toBe(busy);
+  const play = pending();
+  invoke.mockReturnValueOnce(play.promise);
+  const result = host.preview(sound, 2);
+  const list = update.mock.lastCall?.[1];
+  expect(list).toBeTruthy();
+  expect(list).not.toBe(busy);
+  expect(list).not.toBe(failed);
+  play.resolve();
+  await result;
+  await host.cancel(8);
+  expect(update.mock.lastCall?.[1]).toBe(list);
+});
+
+test("a superseded preview is silent and a late failure cannot replace a newer notice", async () => {
+  const { host, invoke, sound, update } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  invoke.mockRejectedValueOnce("superseded");
+  await expect(host.preview(sound, 1)).resolves.toBeUndefined();
+  expect(update.mock.lastCall?.[1]).toBeUndefined();
+  let fail!: (reason: string) => void;
+  invoke.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  const old = host.preview(sound, 2);
+  invoke.mockRejectedValueOnce("tooManyFolders");
+  await host.choose();
+  const notice = update.mock.lastCall?.[1];
+  fail("busy");
+  await old;
+  expect(update.mock.lastCall?.[1]).toBe(notice);
+});
+
+test("reject a search page for a different revision even when the local token did not change", async () => {
+  const { host, invoke } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  invoke.mockResolvedValueOnce({ revision: "9007199254740992", hits: [], next: null });
+  await expect(host.search({ root: 8, revision: 1, category: "All", text: "", start: 0 })).rejects.toBe("stale");
+});
+
+test("a worker failure is a failed scan and unreadable entries carry their own warning", async () => {
+  const { host, invoke, update } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  const list = snapshot("workerFailed");
+  invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(list);
+  await host.refresh(8);
+  expect(update.mock.lastCall?.[0][0].status).toBe("failed");
+  const partial = snapshot();
+  partial.folders[0].unreadable = 2;
+  invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(partial);
+  await host.refresh(8);
+  expect(update.mock.lastCall?.[0][0].warning).toBeTruthy();
+});
+
+test("a reload stops the previous ticket once and later snapshots raise the floor without stopping", async () => {
+  vi.useFakeTimers();
+  const first = { ...snapshot("queued"), ticket: "9007199254741000" };
+  const later = { ...snapshot(), ticket: "9007199254741010" };
+  const invoke = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(null).mockResolvedValueOnce(later);
+  const host = nativeLibrary(invoke as typeof invokeCommand);
+  host.watch(vi.fn());
+  await vi.advanceTimersByTimeAsync(250);
+  expect(invoke.mock.calls).toEqual([["library_folders"], ["library_stop", { ticket: first.ticket }], ["library_folders"]]);
+  const play = pending();
+  invoke.mockReturnValueOnce(play.promise).mockResolvedValueOnce(null);
+  const result = host.preview({ root: 8, id: "sound", revision: 1 }, 7);
+  expect(invoke.mock.lastCall?.[1].ticket).toBe("9007199254741011");
+  host.setOpen(false);
+  expect(invoke.mock.lastCall).toEqual(["library_stop", { ticket: "9007199254741011" }]);
+  play.resolve();
+  await result;
 });

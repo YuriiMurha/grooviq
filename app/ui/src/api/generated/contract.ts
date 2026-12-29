@@ -317,7 +317,7 @@ export type Level = "info" | "warn" | "error";
 
 export type LibraryDetail = { "kind": "online" } | { "kind": "unreadable" } | { "kind": "audio", seconds: number, peaks: Array<number>, };
 
-export type LibraryError = "invalidFolder" | "tooManyFolders" | "unknownFolder" | "storage" | "damagedSettings" | "otherInstance" | "cacheCleanup" | "stale" | "invalidId" | "missing" | "gone" | "online" | "unreadable" | "busy" | "timeout" | "noDevice" | "superseded" | "workerFailed" | "invalidQuery";
+export type LibraryError = "invalidFolder" | "tooManyFolders" | "unknownFolder" | "storage" | "damagedSettings" | "otherInstance" | "cacheCleanup" | "stale" | "invalidId" | "missing" | "gone" | "online" | "unreadable" | "busy" | "memoryFull" | "timeout" | "noDevice" | "superseded" | "workerFailed" | "invalidQuery";
 
 export type LibraryFolder = { id: number, name: string, revision: string, status: LibraryStatus, sounds: number, scanned: number | null, unreadable: number, limits: Array<string>, };
 

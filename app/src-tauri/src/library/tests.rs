@@ -404,7 +404,7 @@ fn every_cache_is_visible_before_the_first_four_drives_answer() {
             .all(|f| f.status == Status::NotAnswering)
             && folders[4..]
                 .iter()
-                .all(|f| f.status == Status::Ready && f.revision == 2)
+                .all(|f| f.status == Status::Ready && f.revision == 1)
     });
     *lock(&gate.0) = true;
     gate.1.notify_all();
@@ -799,9 +799,11 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     fs::rename(&f.root, &away).unwrap();
     assert_eq!(describe(), Err(json!("missing")));
     assert_eq!(preview("1"), Err(json!("missing")));
+    assert!(!output.active());
     fs::rename(&away, &f.root).unwrap();
     fs::write(f.root.join("kick.wav"), generated_wav()).unwrap();
     let detail = describe().unwrap();
+    assert_eq!(budget.high_water(), 0);
     assert_eq!(detail["kind"], "audio");
     assert_eq!(detail["peaks"].as_array().unwrap().len(), 128);
     assert_eq!(detail["peaks"][0], 0.5);
@@ -833,11 +835,12 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     std::thread::scope(|scope| {
         let pending = scope.spawn(|| preview("7"));
         until(|| output.offers.load(SeqCst) > offered);
+        output.blocked.store(false, SeqCst);
+        until(|| output.played() == 4);
         invoke("library_stop", json!({"ticket":"7"})).unwrap();
         pending.join().unwrap().unwrap();
     });
-    output.blocked.store(false, SeqCst);
-    assert_eq!(output.played(), 3);
+    assert_eq!(output.played(), 4);
     assert!(budget.high_water() > 0);
     assert_eq!(budget.used(), 0);
     fs::remove_file(f.root.join("kick.wav")).unwrap();
@@ -938,4 +941,129 @@ fn a_failed_cache_save_keeps_the_live_revision_and_ends_polling() {
             .len(),
         1
     );
+}
+
+#[test]
+fn unchanged_startup_reuses_the_cache_but_manual_refresh_replaces_it() {
+    let f = Fixture::new();
+    drop(f.populated());
+    fs::write(f.root.join("readme.txt"), b"ignored").unwrap();
+    let (hook, waiting, resume) = pause(Event::Scanning);
+    let library = Library::init(Some(&f.storage), Box::new(hook));
+    waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+    let cached = library.snapshot(1, 1).unwrap();
+    resume.send(()).unwrap();
+    idle(&library);
+    assert!(Arc::ptr_eq(&cached, &library.snapshot(1, 1).unwrap()));
+    fs::write(f.root.join("kick.wav"), b"replacement").unwrap();
+    library.refresh(1).unwrap();
+    idle(&library);
+    assert!(!Arc::ptr_eq(&cached, &library.snapshot(1, 2).unwrap()));
+}
+
+fn media_source(library: &Library) -> crate::library_media::Source {
+    let folder = &library.folders()[0];
+    let page = library
+        .search(folder.id, folder.revision, "", None, 0)
+        .unwrap();
+    crate::library_media::Source {
+        root: folder.id,
+        revision: folder.revision,
+        id: page.hits[0].id,
+    }
+}
+
+#[test]
+fn preview_requires_revision_until_accepted_then_only_the_grant() {
+    use crate::library_media::{Media, tests::FakeOutput};
+    use std::sync::atomic::Ordering::SeqCst;
+    let f = Fixture::new();
+    fs::write(f.root.join("kick.wav"), generated_wav()).unwrap();
+    let library = f.populated();
+    let output = Arc::new(FakeOutput::default());
+    let media = Media::new(Default::default(), output.clone());
+
+    // A full queue is still before acceptance. The old bytes cannot be
+    // offered again after a new revision takes their place.
+    output.blocked.store(true, SeqCst);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            tauri::async_runtime::block_on(media.preview(&library, media_source(&library), 1))
+        });
+        until(|| output.offers.load(SeqCst) != 0);
+        library.refresh(1).unwrap();
+        idle(&library);
+        assert_eq!(pending.join().unwrap(), Err(Error::StalePage));
+    });
+    assert_eq!(output.played(), 0);
+    assert!(!output.active());
+
+    output.blocked.store(false, SeqCst);
+    std::thread::scope(|scope| {
+        let playing = scope.spawn(|| {
+            tauri::async_runtime::block_on(media.preview(&library, media_source(&library), 2))
+        });
+        until(|| output.played() == 1);
+        fs::remove_file(f.root.join("kick.wav")).unwrap();
+        library.refresh(1).unwrap();
+        idle(&library);
+        assert_eq!(library.folders()[0].indexed.sounds, 0);
+        let polls = output.checks.load(SeqCst);
+        until(|| output.checks.load(SeqCst) >= polls + 2 || playing.is_finished());
+        assert!(output.active() && !playing.is_finished());
+        library.remove(1).unwrap();
+        assert_eq!(playing.join().unwrap(), Err(Error::UnknownFolder));
+        assert!(!output.active());
+    });
+}
+
+#[test]
+fn stale_decode_error_is_discarded_and_stop_abandons_a_blocked_read() {
+    use crate::library_media::{Media, tests::FakeOutput};
+    use grooviq_engine::media_budget::MediaBudget;
+    for stop in [false, true] {
+        let f = Fixture::new();
+        // An invalid stream would return Unreadable if decoded.
+        let library = f.populated();
+        let source = media_source(&library);
+        let (entered, waiting) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(Some(gate));
+        let caller = std::thread::current().id();
+        let output = Arc::new(FakeOutput::observing(move || {
+            // block_on polls on the caller. Pause only the blocking reader.
+            if std::thread::current().id() != caller
+                && let Some(gate) = lock(&gate).take()
+            {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(8)).unwrap();
+            }
+        }));
+        let budget = MediaBudget::default();
+        let media = Media::new(budget.clone(), output.clone());
+        std::thread::scope(|scope| {
+            let media = &media;
+            let library = &library;
+            let action = scope.spawn(move || {
+                waiting.recv_timeout(Duration::from_secs(8)).unwrap();
+                if stop {
+                    media.stop(1);
+                } else {
+                    library.refresh(1).unwrap();
+                    idle(library);
+                }
+                release.send(()).unwrap();
+            });
+            let result = tauri::async_runtime::block_on(media.preview(library, source, 1));
+            action.join().unwrap();
+            if stop {
+                assert!(result.is_ok());
+                assert_eq!(budget.high_water(), 0);
+            } else {
+                assert_eq!(result, Err(Error::StalePage));
+            }
+            assert!(!output.active());
+            assert_eq!(output.played(), 0);
+        });
+    }
 }

@@ -238,15 +238,20 @@ fn replaced<T>(
     audio: &Audio,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (result, before, after) = {
-        let mut session = session(audio);
-        let before = session.notes_revision();
-        let result = replace(&mut session)?;
-        audio.output.stop_preview();
-        (result, before, session.notes_revision())
-    };
+    let (result, before, after) = replace_session(&mut session(audio), &audio.output, replace)?;
     notes_changed(app, before, after);
     Ok(result)
+}
+
+fn replace_session<T>(
+    session: &mut Session,
+    output: &grooviq_engine::AudioOutput,
+    replace: impl FnOnce(&mut Session) -> Result<T, String>,
+) -> Result<(T, u32, u32), String> {
+    let before = session.notes_revision();
+    let result = replace(session)?;
+    output.stop_preview();
+    Ok((result, before, session.notes_revision()))
 }
 
 /// Adds a channel playing the sample file at `path`, for the project of `generation`: one
@@ -337,9 +342,13 @@ pub async fn channel_preview(
         .map_err(|e| e.to_string())
 }
 
-fn transport(audio: &Audio, cmd: Command) -> Result<(), String> {
-    lock(&audio.controller)
-        .send(cmd)
+fn stop_transport(
+    controller: &std::sync::Mutex<grooviq_engine::Controller>,
+    output: &grooviq_engine::AudioOutput,
+) -> Result<(), String> {
+    output.stop_preview();
+    lock(controller)
+        .send(Command::Stop)
         .map_err(|_| "The engine is busy; try again.".to_owned())
 }
 
@@ -352,8 +361,7 @@ pub async fn transport_play(audio: State<'_, Audio>) -> Result<(), String> {
 /// Stops and rewinds.
 #[tauri::command]
 pub async fn transport_stop(audio: State<'_, Audio>) -> Result<(), String> {
-    audio.output.stop_preview();
-    transport(&audio, Command::Stop)
+    stop_transport(&audio.controller, &audio.output)
 }
 
 /// Starts an empty, untitled project. The UI asks about unsaved changes first.
@@ -586,6 +594,37 @@ pub async fn app_exit(app: AppHandle, audio: State<'_, Audio>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_stops_on_transport_stop_and_only_successful_replacement() {
+        use grooviq_engine::{AudioOutput, EngineConfig, OutputChoice, engine, null_backend};
+        let (controller, processor) = engine(EngineConfig {
+            sample_rate: 48000.0,
+        });
+        let controller = Arc::new(std::sync::Mutex::new(controller));
+        let mut session = Session::new(Arc::clone(&controller));
+        let output = AudioOutput::start(
+            null_backend(),
+            Arc::clone(&controller),
+            processor,
+            OutputChoice::SystemDefault,
+            false,
+            Box::new(|_| {}),
+        );
+        let first = output.begin_preview().unwrap();
+        stop_transport(&controller, &output).unwrap();
+        assert!(!output.preview_current(first));
+        let next = output.begin_preview().unwrap();
+        assert!(
+            replace_session(&mut session, &output, |_| Err::<(), _>("refused".into())).is_err()
+        );
+        assert!(output.preview_current(next));
+        replace_session(&mut session, &output, |s| {
+            s.new_project().map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(!output.preview_current(next));
+    }
 
     #[test]
     fn recovery_wire_preserves_a_missing_original_path_as_null() {

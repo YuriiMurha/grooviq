@@ -27,6 +27,7 @@ const notices: Record<LibraryError, string> = {
   online: "Only in the cloud. Download it first.",
   unreadable: "Can’t read this sound. Try another file.",
   busy: "Preview is busy. Try again.",
+  memoryFull: "Not enough memory. Let exports finish or remove unused sounds, then try again.",
   timeout: "That took too long. Try again.",
   noDevice: "Choose an audio output to hear sounds.",
   superseded: "",
@@ -56,13 +57,41 @@ export function nativeLibrary(invoke = invokeCommand) {
   let revision = 0;
   let versions = new Map<number, { native: string; local: number }>();
   let snapshot: Folder[] | undefined;
-  let notice: string | undefined;
+  let listNotice: string | undefined;
+  let actionNotice: string | undefined;
+  let actionId = 0;
+  let failures = 0;
+  let first = true;
   let nextTicket = 0n;
   let playing: { local: number; native: string } | undefined;
+
+  function publish() {
+    if (snapshot) update?.(snapshot, actionNotice ?? listNotice);
+  }
+
+  function beginAction() {
+    const id = ++actionId;
+    if (actionNotice) {
+      actionNotice = undefined;
+      publish();
+    }
+    return id;
+  }
+
+  function report(id: number, error: LibraryError) {
+    if (id !== actionId || !update || !open) return;
+    actionNotice = notices[error];
+    publish();
+  }
 
   function accept(result: LibrarySnapshot) {
     const floor = BigInt(result.ticket);
     if (floor > nextTicket) nextTicket = floor;
+    // A reloaded webview has no local ticket for the previous page's voice.
+    if (first) {
+      first = false;
+      if (floor > 0n) void stopNative(result.ticket);
+    }
     const next = new Map<number, { native: string; local: number }>();
     const folders = result.folders.map(folder => {
       const old = versions.get(folder.id);
@@ -73,8 +102,8 @@ export function nativeLibrary(invoke = invokeCommand) {
     if (!result.restoring || folders.length) {
       versions = next;
       snapshot = folders;
-      notice = result.notice ? notices[result.notice] : undefined;
-      update?.(folders, notice);
+      listNotice = result.notice ? notices[result.notice] : undefined;
+      publish();
     }
     return result.restoring || folders.some(f => f.status === "queued" || f.status === "scanning" || f.status === "stalled");
   }
@@ -86,10 +115,16 @@ export function nativeLibrary(invoke = invokeCommand) {
     try {
       const result = await invoke("library_folders");
       if (request !== serial) return;
+      failures = 0;
       const active = accept(result);
       if (active && request === serial) timer = setTimeout(sync, 250);
     } catch {
-      if (request === serial && snapshot) update?.(snapshot, notices.workerFailed);
+      if (request !== serial) return;
+      const delay = [500, 1000, 2000][failures++] ?? 5000;
+      snapshot ??= [];
+      listNotice = notices.workerFailed;
+      publish();
+      if (request === serial) timer = setTimeout(sync, delay);
     }
   }
 
@@ -113,24 +148,26 @@ export function nativeLibrary(invoke = invokeCommand) {
   }
 
   async function change(action: () => Promise<unknown>) {
+    const id = beginAction();
     try { await action(); }
     catch (error) {
-      await sync();
-      if (!snapshot) throw error;
       const reason = typeof error === "string" && Object.hasOwn(notices, error) ? error as LibraryError : "workerFailed";
-      update?.(snapshot, notices[reason]);
-      return;
+      if (reason !== "superseded") report(id, reason);
     }
     await sync();
+  }
+
+  async function stopNative(ticket: string) {
+    const id = actionId;
+    try { await invoke("library_stop", { ticket }); }
+    catch { report(id, "workerFailed"); }
   }
 
   function stop(ticket: number) {
     if (playing?.local !== ticket) return;
     const active = playing;
     playing = undefined;
-    void invoke("library_stop", { ticket: active.native }).catch(() => {
-      if (!playing && snapshot) update?.(snapshot, notices.workerFailed);
-    });
+    void stopNative(active.native);
   }
 
   return {
@@ -141,6 +178,7 @@ export function nativeLibrary(invoke = invokeCommand) {
         if (next !== update) return;
         update = undefined;
         ++serial;
+        ++actionId;
         clearTimeout(timer);
         if (playing) stop(playing.local);
       };
@@ -168,15 +206,15 @@ export function nativeLibrary(invoke = invokeCommand) {
       return detail.kind === "audio" ? detail : detail.kind;
     },
     async preview(sound: Ref, ticket: number) {
+      const id = beginAction();
       const request = { local: ticket, native: String(++nextTicket) };
       playing = request;
-      if (snapshot) update?.(snapshot, notice);
       try {
         await checked(() => invoke("library_preview", { ...ref(sound), ticket: request.native }));
       } catch (error) {
         if (playing !== request || error === "superseded") return;
-        if (error === "busy" || error === "timeout" || error === "noDevice" || error === "missing" || error === "stale") {
-          if (snapshot) update?.(snapshot, notices[error]);
+        if (error === "busy" || error === "memoryFull" || error === "timeout" || error === "noDevice" || error === "missing" || error === "stale") {
+          report(id, error);
           return;
         }
         throw error;
@@ -185,26 +223,5 @@ export function nativeLibrary(invoke = invokeCommand) {
       }
     },
     stop,
-  };
-}
-
-// A rack host can flush the latest choice before placing it. Clearing a pick
-// cancels any unpublished notification, including on teardown.
-export function settledWaiting<T>(publish: (sound: T | null) => void) {
-  let pending: T | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  function flush() {
-    clearTimeout(timer);
-    if (pending !== null) publish(pending);
-    pending = null;
-  }
-  return {
-    waiting(sound: T | null) {
-      clearTimeout(timer);
-      pending = sound;
-      if (sound === null) publish(null);
-      else timer = setTimeout(flush, 120);
-    },
-    flush,
   };
 }
