@@ -117,3 +117,19 @@ test("Tab from an open note picker continues after it", async ({ app }) => {
   await tab(app, dialog.getByRole("button", { name: /^Inversion:/ }));
   await tab(app, chord, true);
 });
+
+test("the Export hint leaves both answers visible in a 450 × 280 window", async ({ app }) => {
+  await app.setViewportSize({ width: 450, height: 280 });
+  await app.keyboard.press("ControlOrMeta+r");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  const start = button(dialog, "Export…");
+  await expect(start).toBeEnabled();
+  await expect(start).toBeFocused();
+  const hint = dialog.locator(".dialog-hint");
+  await expect(hint).toBeVisible();
+  for (const control of [start, button(dialog, "Close")]) {
+    const bounds = (await control.boundingBox())!;
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual((await hint.boundingBox())!.y);
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
+});
