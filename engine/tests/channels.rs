@@ -195,7 +195,7 @@ fn adding_or_removing_a_soloed_channel_silences_or_restores_the_others() {
 }
 
 #[test]
-fn channels_sum_in_insertion_order() {
+fn channels_sum_in_id_order() {
     // Values where f32 addition is not associative: the order shows in the result.
     let (a, b, c) = (dc(1.0), dc(4e-8), dc(-1.0));
     let in_order = (1.0f32 + 4e-8) + -1.0;
@@ -203,10 +203,13 @@ fn channels_sum_in_insertion_order() {
     assert_ne!(in_order, reversed);
     let st = state(vec![
         channel(1, &a, ChannelMix::default()),
-        channel(2, &b, ChannelMix::default()),
-        channel(3, &c, ChannelMix::default()),
+        channel(3, &b, ChannelMix::default()),
+        channel(4, &c, ChannelMix::default()),
     ]);
-    let ev: Vec<_> = (1..=3).map(|id| (0, note(id, true))).collect();
+    let ev: Vec<_> = [1, 3, 4]
+        .into_iter()
+        .map(|id| (0, note(id, true)))
+        .collect();
     let out = render(st, &ev, 128);
     assert!(
         out.iter().all(|x| *x == in_order),
@@ -219,16 +222,16 @@ fn channels_sum_in_insertion_order() {
     let gone = dc(0.5);
     let st = state(vec![
         channel(1, &a, ChannelMix::default()),
-        channel(9, &gone, ChannelMix::default()),
-        channel(2, &b, ChannelMix::default()),
-        channel(3, &c, ChannelMix::default()),
+        channel(2, &gone, ChannelMix::default()),
+        channel(3, &b, ChannelMix::default()),
+        channel(4, &c, ChannelMix::default()),
     ]);
     let (mut ctl, mut p) = engine_with(cfg(), st);
-    ctl.remove_channel(ChannelId(9)).unwrap();
-    for id in 1..=3 {
+    ctl.remove_channel(ChannelId(2)).unwrap();
+    for id in [1, 3, 4] {
         ctl.send(note(id, true)).unwrap();
     }
-    let mut out = vec![0f32; 128 * 2];
+    let mut out = vec![0f32; 512 * 2];
     p.process(&mut out, 2);
     let swapped = (1.0f32 + -1.0) + 4e-8;
     assert_ne!(in_order, swapped);
@@ -237,6 +240,58 @@ fn channels_sum_in_insertion_order() {
         "after a removal: {}",
         out[0]
     );
+}
+
+#[test]
+fn unordered_snapshot_mixes_by_id_live_rebuilt_and_offline() {
+    let st = state(vec![
+        channel(3, &dc(1.), ChannelMix::default()),
+        channel(2, &dc(4e-8), ChannelMix::default()),
+        channel(1, &dc(-1.), ChannelMix::default()),
+    ]);
+    let events = [1, 2, 3].map(|id| (0, note(id, true)));
+    let expected = (-1.0f32 + 4e-8) + 1.;
+    assert_ne!(expected, 0.);
+    for callback in [64, 512] {
+        let offline = render_offline_with(cfg(), st.clone(), &events, 512, callback);
+        assert!(offline.iter().all(|&sample| sample == expected));
+        let (mut c, mut p) = engine_with(cfg(), st.clone());
+        for rebuild in [false, true] {
+            if rebuild {
+                assert!(c.reconfigure(&mut p, cfg()));
+            }
+            for &(_, cmd) in &events {
+                c.send(cmd).unwrap();
+            }
+            let mut out = [0.; 1024];
+            for chunk in out.chunks_mut(2 * callback) {
+                p.process(chunk, 2);
+            }
+            assert_eq!(out.as_slice(), offline);
+        }
+    }
+}
+
+#[test]
+fn a_fading_instance_is_summed_before_its_replacement() {
+    // At the first frame of the fade, channel 1 cancels the old channel 2
+    // exactly. Adding the new, quiet hit before the old one would lose it.
+    let first = 1. - 1. / RAMP as f32;
+    let st = state(vec![
+        channel(1, &dc(-first), ChannelMix::default()),
+        channel(2, &dc(1.), ChannelMix::default()),
+    ]);
+    let (mut c, mut p) = engine_with(cfg(), st);
+    c.send(note(2, true)).unwrap();
+    p.process(&mut [0.; BLOCK * 2], 2);
+    c.remove_channel(ChannelId(2)).unwrap();
+    c.add_channel(channel(2, &dc(1e-8), ChannelMix::default()))
+        .unwrap();
+    c.send(note(1, true)).unwrap();
+    c.send(note(2, true)).unwrap();
+    let mut out = [0.; BLOCK * 2];
+    p.process(&mut out, 2);
+    assert_eq!(out[0], 1e-8);
 }
 
 #[test]

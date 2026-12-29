@@ -1,4 +1,4 @@
-//! The audio graph: a sine test tone, the synth and the channels (in insertion order), mixed
+//! The audio graph: a sine test tone, the synth and the channels (in ID order), mixed
 //! into the master bus. A channel holds a sampler or a synth of its own. A removed channel
 //! fades out over 5 ms first: it stays in place, "leaving" (no id lookup finds it and it takes
 //! no new notes), until the processor collects it for the trash queue. After each node, a NaN
@@ -467,15 +467,16 @@ impl Graph {
         }
     }
 
-    /// Appends a channel (mixed after the others). Gives it back if the graph is full or
-    /// already has its id (a leaving channel's id is free again).
+    /// Mix in ID order so restoring a channel sums the same way as rebuilding the graph.
+    /// Refuse a full graph or a duplicate live ID. A fading instance stays before its successor.
     pub(crate) fn add_channel(&mut self, node: Box<ChannelNode>) -> Option<Box<ChannelNode>> {
         if self.present().count() >= MAX_CHANNELS || self.present().any(|c| c.id() == node.id()) {
             return Some(node);
         }
         // Within the capacity reserved in `new` (at most MAX_CHANNELS present and MAX_LEAVING
         // leaving): no allocation.
-        self.channels.push(node);
+        let at = self.channels.partition_point(|c| c.id() <= node.id());
+        self.channels.insert(at, node);
         // A soloed newcomer silences the others (it starts at its own gains already).
         self.retarget();
         None

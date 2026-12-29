@@ -2,8 +2,8 @@
 //! fader controls, sends, sidechains and sparse source assignments.
 //!
 //! * [`Mode::LegacyDirect`] is the identity mixer every project before version 4 had: the
-//!   master alone, neutral, nothing assigned. Sources keep the old reduction order
-//!   (tone → legacy synth → channel vector order → song audio), which a flat graph summed
+//!   master alone, neutral, nothing assigned. The direct sum follows a fixed order
+//!   (tone → legacy synth → channels by ID → song audio), which a flat graph summed
 //!   into the master does not reproduce, so it is a mode, never an inferred graph.
 //! * [`Mode::Routed`] is any other valid graph. [`require_runtime_support`] checks whether
 //!   the live engine can render all of its settings.
