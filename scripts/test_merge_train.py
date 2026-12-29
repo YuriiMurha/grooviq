@@ -305,6 +305,44 @@ class MacRebuildTests(unittest.TestCase):
                     self.assertEqual(train.Batch.parse(self.git.commits[head][2]), train.Batch(BASE, [(20, sha(20))], []))
                 self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": ACTIVE, "count": count})
 
+    def test_switch_after_300_seconds_skips_cancelled_pr_even_with_all_macs_busy(self):
+        self.repo.batch_native_jobs.return_value = self.jobs(windows=300)
+        self.repo.mac_capacity.return_value = False
+        self.repo.states[sha(20)] = {**GREEN, "ui": ("cancelled", E2E_RUN)}
+        self.git.classify({10})
+        with redirect_stdout(io.StringIO()):
+            train.tick(self.repo, self.git, {n: sha(n) for n in (10, 20, 30)}, agent_deadline=self.mac.deadline)
+        self.assertEqual(len(self.git.writes), 1)
+        [(head, lease)] = self.git.writes
+        self.assertEqual(lease, ACTIVE)
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]), train.Batch(BASE, [(30, sha(30))], []))
+        self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": ACTIVE, "count": 0})
+
+    def test_switch_rechecks_native_pin_and_preserves_a_quiet_wait_after_candidate_conflicts(self):
+        from merge_train_agent import ordinary_batch_hold
+
+        self.mac.save(ACTIVE, self.mac.LIMIT)
+        self.git.classify({10})
+        self.git.ref_moved.add(20)
+        self.git.conflicts.add((sha(500), sha(40)))  # #40 conflicts with the first free squash, #30.
+        fetch = self.git.fetch_pull
+
+        def move_native(number, head):
+            if number == 50:
+                self.repo.prs[10]["head"]["sha"] = sha(99)
+            return fetch(number, head)
+
+        self.git.fetch_pull = move_native
+        with redirect_stdout(io.StringIO()) as output:
+            train.tick(self.repo, self.git, {n: sha(n) for n in self.repo.prs}, agent_deadline=self.mac.deadline)
+        self.assertFalse(self.git.writes or self.repo.rejected or self.repo.merged)
+        self.repo.cancel_replaced_batch.assert_not_called()
+        waiting = f"Waiting for batch {ACTIVE} (#10)."
+        self.assertEqual(output.getvalue(), waiting + "\n")
+        tips = {"main": BASE, "batch": ACTIVE}
+        self.assertEqual(ordinary_batch_hold(dict(status="completed", before=tips, after=tips,
+                                                  stdout=output.getvalue().splitlines())), waiting)
+
     def test_switch_ignores_held_refused_and_conflicting_heads_without_rejecting(self):
         self.mac.save(ACTIVE, self.mac.LIMIT)
         self.git.classify({10})
@@ -751,14 +789,15 @@ class MergeTrainTests(unittest.TestCase):
         self.assertFalse(self.repo.merged)
 
     def test_unattended_lookahead_cannot_latch_on_late_conflicts_or_failures(self):
-        self.git.classify({10, 50})
+        self.git.classify({10, 50, 60})
         self.repo.reject = GitHub(hold_rejections=True).reject
         self.git.conflicts.add((BASE, sha(30)))
         self.repo.states[sha(40)] = {**GREEN, "ui": ("failure", "")}
+        self.repo.states[sha(50)] = {**GREEN, "ui": ("cancelled", E2E_RUN)}
         out = self.run_tick((10, 20, 30, 40, 50, 60), limit=2, agent_deadline=float("inf"))
         self.assertNotIn("Held", out)
         [(head, _)] = self.git.writes
-        self.assertEqual(train.Batch.parse(self.git.commits[head][2]).members, [(10, sha(10)), (50, sha(50))])
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]).members, [(10, sha(10)), (60, sha(60))])
         with self.assertRaisesRegex(RuntimeError, "conflicts with main"):
             self.run_tick((10, 30), limit=2, agent_deadline=float("inf"))
 
