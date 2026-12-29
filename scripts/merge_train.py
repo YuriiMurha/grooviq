@@ -248,9 +248,8 @@ def eligible(repo, git, candidate, order, base, *, wait_for_checks=False):
 
 
 class MacRebuilds:
-    """Optional acquisition window inside the supervisor's existing writer lock."""
+    """One optional replacement at the end of a locked supervisor tick."""
     LIMIT = 5
-    WAIT = 70
 
     def __init__(self, state, deadline, order_digest):
         self.state = state
@@ -264,99 +263,65 @@ class MacRebuilds:
                 and not os.path.lexists(self.state / "disabled")
                 and hashlib.sha256((self.state / "order").read_bytes()).hexdigest() == self.order_digest)
 
-    def save(self, data):
+    def save(self, sha, count):
         tmp = self.path.with_suffix("." + uuid4().hex)
         with tmp.open("x") as f:
-            json.dump(data, f)
+            json.dump({"sha": sha, "count": count}, f)
             f.flush()
             os.fsync(f.fileno())
         tmp.replace(self.path)
 
-    def start(self, git, head, batch):
-        self.save(dict(message=batch.message(), tree=git.tree(head), parent=git.parent(head),
-                       publications=[dict(sha=head, at=time.time())]))
+    @staticmethod
+    def waiting(pair):
+        if not pair:
+            return False
+        mac, windows = pair
+        now = time.time()
+        return (now - api_time(mac["created_at"]).replace(tzinfo=timezone.utc).timestamp() >= 70
+                and 0 <= now - api_time(windows["started_at"]).replace(tzinfo=timezone.utc).timestamp() < 300)
 
-    def watch(self, repo, git, head, batch, *, resume=False):
-        if not batch.mac_required or not self.enabled() or not self.path.exists():
-            return
-        data = json.loads(self.path.read_text())
-        history = data["publications"]
-        # A lost push response is reconciled by the existing stop/ledger path.
-        # Only the recorded destination may continue, never reset on a stale tip.
-        if (not history or history[-1]["sha"] != head or data["message"] != batch.message()
-                or data["tree"] != git.tree(head) or data["parent"] != git.parent(head)):
-            return
-        if len(history) > self.LIMIT:
-            return
-        while len(history) <= self.LIMIT and self.enabled():
-            if git.refs() != (batch.base, head):
-                return
-            try:
-                pair = repo.batch_native_jobs(head)
-                if pair is None:
-                    return
-                if not pair:
-                    # The selector may still be starting just after publication.
-                    if time.time() - history[-1]["at"] >= 90:
-                        return
-                    time.sleep(10)
-                    continue
-                mac, windows = pair
-                if resume:
-                    git.verify_chain(head, batch)
-                    resume = False
-                age = time.time() - api_time(mac["created_at"]).replace(tzinfo=timezone.utc).timestamp()
-                if age < 0:
-                    return
-                if age < self.WAIT:
-                    time.sleep(self.WAIT - age)
-                if not self.enabled() or not repo.batch_native_jobs(head):
-                    return
-                if not repo.mac_capacity(self.enabled):
-                    return
-                for number, approved in batch.members:
-                    if not self.enabled() or hold_reason(repo.pull(number), approved, approved):
-                        return
-                if not self.enabled() or git.refs() != (batch.base, head):
-                    return
-                fresh = repo.batch_native_jobs(head)
-                if not fresh or [j["id"] for j in fresh] != [mac["id"], windows["id"]]:
-                    return
-                mac, windows = fresh
-                now = time.time()
-                if (now - api_time(mac["created_at"]).replace(tzinfo=timezone.utc).timestamp() < self.WAIT
-                        or not 0 <= now - api_time(windows["started_at"]).replace(tzinfo=timezone.utc).timestamp() < 300):
-                    return
-            except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Mac rebuild deferred for {head}: {type(error).__name__}.")
-                return
+    def replace(self, repo, git, head, batch):
+        try:
+            if not batch.mac_required or not self.enabled():
+                return False
+            saved = json.loads(self.path.read_text())
+            count = saved["count"]
+            if saved["sha"] != head or type(count) is not int or not 0 <= count < self.LIMIT:
+                return False
+            pair = repo.batch_native_jobs(head)
+            if not self.waiting(pair) or not repo.mac_capacity(self.enabled):
+                return False
+            replacement = git.commit(git.tree(head), git.parent(head), git.message(head))
+            for number, approved in batch.members:
+                if not self.enabled() or hold_reason(repo.pull(number), approved, approved):
+                    return False
+            fresh = repo.batch_native_jobs(head)
+            if not self.waiting(fresh) or [j["id"] for j in fresh] != [j["id"] for j in pair]:
+                return False
+            if replacement == head or git.refs() != (batch.base, head) or not self.enabled():
+                return False
+            # Reserve the attempt before the leased push. On a lost response,
+            # only the proposed tip may continue under this budget.
+            self.save(replacement, count + 1)
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return False
 
-            replacement = git.commit(data["tree"], data["parent"], data["message"])
-            if replacement == head or not self.enabled() or git.refs() != (batch.base, head):
-                return
-            history[-1].update(run=mac["run_id"], mac=mac["id"], created=mac["created_at"],
-                               windows=windows["id"], windows_started=windows["started_at"])
-            history.append(dict(sha=replacement, at=time.time()))
-            self.save(data)
-            if not self.enabled():
-                return
-            git.publish(replacement, head)
-            print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
-                  f"for unassigned Mac {mac['id']} in run {mac['run_id']} ({len(history)-1}/{self.LIMIT}).",
-                  flush=True)
-            head = replacement
-        if len(history) > self.LIMIT:
-            print(f"Mac rebuild limit reached for {head} after {self.LIMIT} replacements. Leaving it waiting.")
+        git.publish(replacement, head)
+        print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
+              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).")
+        if count + 1 == self.LIMIT:
+            print(f"Mac rebuild limit reached for {replacement}. Leaving it waiting.")
+        return True
 
 
 def publish_batch(repo, git, head, active, batch, suffix=""):
-    rebuilds = repo.mac_rebuilds if batch.mac_required else None
-    if rebuilds:
-        rebuilds.start(git, head, batch)
     git.publish(head, active)
     print(f"Pushed batch {head} ({numbers(batch.members)}){suffix}.", flush=True)
-    if rebuilds:
-        rebuilds.watch(repo, git, head, batch)
+    if repo.mac_rebuilds and batch.mac_required:
+        try:
+            repo.mac_rebuilds.save(head, 0)
+        except OSError:
+            print("Mac rebuild budget unavailable. Leaving this batch waiting.")
 
 
 def build_batch(repo, git, base, active, order, limit, members=(), suspects=()):
@@ -718,9 +683,9 @@ def tick(repo, git, order, limit=4, *, mismatch_file=None, ack_mismatch=None, ag
                     print(batch_hold(active, cancelled))
                 return
             elif pending:
+                if repo.mac_rebuilds and repo.mac_rebuilds.replace(repo, git, active, batch):
+                    return
                 print(f"Waiting for batch {active} ({numbers(batch.members)}).")
-                if repo.mac_rebuilds and batch.mac_required:
-                    repo.mac_rebuilds.watch(repo, git, active, batch, resume=True)
                 return
             else:
                 base = merge_batch(repo, git, active, batch, order, mismatch_file,
@@ -927,13 +892,10 @@ class GitHub:
     def batch_native_jobs(self, sha):
         query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 1})
         page = self.api(f"actions/workflows/ci.yml/runs?{query}")
-        if page["total_count"] == 0 and not page["workflow_runs"]:
-            return ()
         if page["total_count"] != 1 or len(page["workflow_runs"]) != 1:
             return None
         run, = page["workflow_runs"]
         if (run["head_sha"] != sha or run["head_branch"] != BATCH_BRANCH or run["event"] != "push"
-                or run["workflow_id"] != CI_ID or run["path"] != ".github/workflows/ci.yml"
                 or run["run_attempt"] != 1 or run["status"] not in ("queued", "in_progress")
                 or type(run["id"]) is not int or run["id"] <= 0):
             return None
@@ -944,6 +906,8 @@ class GitHub:
         seen = {}
         for job in jobs:
             name = job["name"]
+            if not isinstance(name, str):
+                return None
             if name not in (*self.required, SELECTOR) and not name.startswith("e2e-browser ("):
                 continue
             if (name in seen or job["run_id"] != run["id"] or job["head_sha"] != sha
@@ -954,7 +918,7 @@ class GitHub:
                 return None
             seen[name] = job
         if not {*REQUIRED, SELECTOR} <= seen.keys() or seen[SELECTOR]["conclusion"] != "success":
-            return ()
+            return None
         mac, windows = (seen[name] for name in RUST)
         if (mac["status"] != "queued" or mac["runner_id"] not in (0, None) or mac["steps"] != []
                 or windows["status"] not in ("queued", "in_progress")):
@@ -964,7 +928,7 @@ class GitHub:
     def mac_capacity(self, enabled):
         # A run can still be queued while some of its jobs already have runners.
         busy, seen = set(), set()
-        for status in ("in_progress", "queued"):
+        for status in ("queued", "in_progress"):
             if not enabled():
                 return False
             page = self.api(f"actions/runs?status={status}&per_page=100")
@@ -979,6 +943,8 @@ class GitHub:
                 if jobs["total_count"] != len(jobs["jobs"]):
                     return False
                 for job in jobs["jobs"]:
+                    if not isinstance(job["labels"], list) or not all(isinstance(v, str) for v in job["labels"]):
+                        return False
                     if job["status"] != "completed" and any(v.lower().startswith("macos") for v in job["labels"]):
                         if job["runner_id"] or job["status"] == "in_progress":
                             busy.add(job["id"])

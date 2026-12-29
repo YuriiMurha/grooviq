@@ -356,9 +356,12 @@ class Agent:
         args = [self.python, "-I", "-u", "-S", "-B", str(script), "--order", *entries, "--batch", str(batch),
                 "--agent-deadline", str(deadline)]
         if json.loads(read_text(self.registration) or "{}").get("mac_rebuilds") is True:
-            raw = read_text(self.order) or ""
-            if parse_order(raw) == (entries, batch):
-                args.extend(["--mac-rebuild-order", hashlib.sha256(raw.encode()).hexdigest()])
+            try:
+                raw = read_text(self.order) or ""
+                if parse_order(raw) == (entries, batch):
+                    args.extend(["--mac-rebuild-order", hashlib.sha256(raw.encode()).hexdigest()])
+            except (OSError, RuntimeError, ValueError):
+                pass  # The optional replacement needs a fresh order. Normal checks can proceed.
         root = script.parent
         timed_out = False
         # The train can keep writing even if the supervisor exits between squashes.
@@ -1004,8 +1007,7 @@ def main():
                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("enable").add_argument("--mac-rebuilds", choices=("on", "off"),
-                                             default=os.environ.get("MAC_REBUILDS"))
+    commands.add_parser("enable").add_argument("--mac-rebuilds", choices=("on", "off"))
     for command in ("disable", "status", "resume", "ledger"):
         commands.add_parser(command)
     commands.add_parser("tick").add_argument("--quiet", action="store_true")
@@ -1030,7 +1032,10 @@ def main():
                 raw += "".join(entry + "\n" for entry in args.make_order.split())
             value = agent.set_order(raw)
         elif args.command == "enable":
-            value = agent.enable(None if args.mac_rebuilds is None else args.mac_rebuilds == "on")
+            option = args.mac_rebuilds if args.mac_rebuilds is not None else os.environ.get("MAC_REBUILDS")
+            if option not in (None, "on", "off"):
+                parser.error("MAC_REBUILDS must be on or off")
+            value = agent.enable(None if option is None else option == "on")
         elif args.command == "tick":
             value = agent.tick(show_output=not args.quiet)
         else:

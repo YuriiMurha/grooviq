@@ -71,6 +71,23 @@ class AgentTests(unittest.TestCase):
         self.agent.set_order(raw)
         self.assertEqual(self.agent.status()["order"], raw)
 
+    def test_mac_rebuild_option_requires_explicit_on_or_off(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(agent_module, "Agent") as make:
+            agent = make.return_value
+            agent.enable.return_value = {}
+            for value, expected in ((None, None), ("on", True), ("off", False)):
+                env = {} if value is None else {"MAC_REBUILDS": value}
+                with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["agent", "enable"]),
+                      redirect_stdout(io.StringIO())):
+                    self.assertEqual(agent_module.main(), 0)
+                    agent.enable.assert_called_once_with(expected)
+                    agent.enable.reset_mock()
+            for value in ("", "yes", "ON"):
+                with (patch.dict(os.environ, {"MAC_REBUILDS": value}), patch.object(sys, "argv", ["agent", "enable"]),
+                      redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                    agent_module.main()
+                agent.enable.assert_not_called()
+
     def test_bad_order_leaves_current_order_untouched(self):
         self.agent.set_order(ORDER)
         for invalid in (
