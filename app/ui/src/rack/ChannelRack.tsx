@@ -188,7 +188,12 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
   const axis = useMemo(() => ({ columns, scroller: grid, left: gridLeft, toolbar, claimEdits }), [columns, toolbar]);
   const noteCapture = {
     onFocusCapture: () => claimEdits.current?.(),
-    onPointerDownCapture: (e: PointerEvent<HTMLElement>) => claimEdits.current?.(e.currentTarget),
+    onPointerDownCapture: (e: PointerEvent<HTMLElement>) => {
+      // React sends toolbar presses through the panel across the portal. Keep
+      // the listbox focused until its option receives the click.
+      const boundary = toolbar?.contains(e.target as Node) ? toolbar : e.currentTarget;
+      claimEdits.current?.(boundary);
+    },
   };
 
   if (!view) return null;
