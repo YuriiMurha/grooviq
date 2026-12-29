@@ -95,7 +95,7 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
   });
   function pick(item: Result, reveal: boolean) {
     const binding = bindingFor(item.id);
-    if (!binding || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
+    if (!binding || item.target !== binding.target || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
     if (reveal ? !item.canReveal || !binding.anchor() : item.disabled) return false;
     const back = close(false);
     if (blocked()) { restoreFocus(back); return false; }

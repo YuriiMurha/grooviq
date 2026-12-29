@@ -890,6 +890,9 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
   const tools = (
       <RollToolbar
         icons={!!rack}
+        channelName={project?.channels.find(c => c.id === channel)?.name}
+        noteSelection={() => ({ notes: worked(), selected: store.selectedNotes(channel ?? undefined).length,
+          ready: queue.notesReady, keyboard, grid, duplicate: actions.duplicate })}
         onAlign={rack ? () => setDetached(false) : undefined}
         aligned={!detached}
         amounts={amounts}

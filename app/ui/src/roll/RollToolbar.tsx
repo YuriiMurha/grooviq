@@ -1,3 +1,5 @@
+import { useFindGroup } from "../find/bindings";
+import { noteCommands, type NoteSelection } from "../find/notes";
 import { Icon, type IconName } from "../kit/icons";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { Dialog } from "../kit/Dialog";
@@ -32,6 +34,8 @@ type Group = { id: string; controls: ReactNode; commands: Command[]; changesDraw
 
 interface Props {
   icons?: boolean;
+  channelName?: string;
+  noteSelection: () => NoteSelection;
   onAlign?: () => void;
   aligned?: boolean;
   amounts: ReturnType<typeof useTransformAmounts>;
@@ -170,6 +174,9 @@ export function RollToolbar(p: Props) {
       () => setDetail("Feel"))] },
   ];
 
+  useFindGroup("roll", () => noteCommands(p.channelName, {
+    ...p.noteSelection(), commands: [...groups.flatMap(group => group.commands), scaleLock], amounts: p.amounts.values,
+  }));
   const root = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(p.icons ? 0 : Infinity);
   useLayoutEffect(() => {
