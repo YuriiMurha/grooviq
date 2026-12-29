@@ -9,6 +9,7 @@ import { openDevice } from "../devices/windows";
 import { isTypingTarget } from "../project/shortcuts";
 import { Knob } from "./Knob";
 import { channelNameParts } from "./channelName";
+import type { RackField } from "./mixPreview";
 import { useSubmittedValue } from "./useSubmittedValue";
 import { RackMenu } from "./RackMenu";
 import { formatPan, formatVolume } from "./mixFormat";
@@ -27,6 +28,7 @@ interface Props {
   emptySynth: boolean;
   /** Sends the channel's whole mix with these changes. */
   onMix: (change: Partial<Mix>) => Promise<unknown>;
+  onLiveMix: (field: RackField, value: number | null) => void;
   onError: (message: string) => void;
   selected: boolean;
   onSelect: () => void;
@@ -44,7 +46,7 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, emptySynth, onMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
+export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
@@ -286,6 +288,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
         defaultValue={1}
         format={formatVolume}
         hint={`The volume of ${name}. Drag up or down, or use the arrow keys; double-click for 0 dB.`}
+        onLive={value => onLiveMix("volume", value)}
         onCommit={(volume) => onMix({ volume })}
       />
       <Knob
@@ -297,6 +300,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
         defaultValue={0}
         format={formatPan}
         hint={`Where ${name} sits between left and right. Drag up or down, or use the arrow keys; double-click to centre it.`}
+        onLive={value => onLiveMix("pan", value)}
         onCommit={(pan) => onMix({ pan })}
       />
       <button

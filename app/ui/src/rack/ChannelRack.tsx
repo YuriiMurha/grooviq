@@ -14,6 +14,7 @@ import { useProject, type ProjectStamp } from "../project/context";
 import { AddChannelMenu } from "./AddChannelMenu";
 import { pickSounds } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
+import { rackMixPreview } from "./mixPreview";
 import { useFileDrop } from "./fileDrop";
 import { EDGE, rackColumns, rackRows } from "./rackLayout";
 import { emptySynth } from "./rollPreview";
@@ -101,7 +102,8 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
   onExpand, onAdded, onOpenMixer, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
   const project = useProject();
-  const { view, apply, runFor, stamp } = project;
+  const { view, apply, runFor, stamp, enqueueMixPreview } = project;
+  const previews = useMemo(() => enqueueMixPreview ? rackMixPreview(enqueueMixPreview) : null, [enqueueMixPreview]);
   const { channel: selected, select } = useSelection();
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
@@ -280,6 +282,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 channel={ch}
                 emptySynth={emptySynth(ch, pattern.cells)}
                 onMix={(change) => apply({ kind: "changeChannelMix", channel: ch.id, change })}
+                onLiveMix={(field, value) => previews?.update({ ...stamp(), generation: view.generation }, ch.id, field, value)}
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
