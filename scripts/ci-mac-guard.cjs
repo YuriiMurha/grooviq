@@ -147,14 +147,23 @@ async function history(get, workflow, now) {
     if (previous < since) return runs;
     // GitHub may report a larger total but serves only 1,000 filtered rows.
     // At the cap we need an older row to prove the whole window was visible.
-    if (pushes) requireProof(count > 0 && runs.length < MAX_PUSH_PAGES * 100);
+    if (pushes && runs.length >= MAX_PUSH_PAGES * 100) throw new AuditFailure("unproven audit: source history limit");
+    if (pushes) requireProof(count > 0);
     if (page > totalPages) return runs;
   }
-  throw Error("history read limit");
+  throw new AuditFailure("unproven audit: source history limit");
 }
 
 async function sources(get, now) {
-  const [ci, full] = await Promise.all([history(get, WORKFLOW_ID, now), history(get, FULL, now)]);
+  // Keep the original API exception out of diagnostics, even if it looks like an audit error.
+  const read = path => stage("source history read", () => get(path));
+  let ci, full;
+  try {
+    [ci, full] = await Promise.all([history(read, WORKFLOW_ID, now), history(read, FULL, now)]);
+  } catch (error) {
+    if (error instanceof AuditFailure) throw error;
+    throw new AuditFailure("unproven audit: source history pages");
+  }
   // Only ignore known unrelated events. Missing or malformed source
   // identities must still reach source() and withhold approval.
   const runs = [
@@ -162,10 +171,19 @@ async function sources(get, now) {
     ...full.filter(r => !(r.event === "workflow_dispatch" && typeof r.head_branch === "string" &&
       r.head_branch.length > 0 && r.head_branch !== "main")),
   ];
-  requireProof(new Set(runs.map(r => r.id)).size === runs.length);
+  // history() rejects duplicates within each workflow. Check across workflows too.
+  if (new Set(runs.map(r => r.id)).size !== runs.length) {
+    throw new AuditFailure("unproven audit: source history pages");
+  }
   for (const run of runs) {
-    source(run);
-    requireProof(run.head_commit?.id === run.head_sha && isSha(run.head_commit.tree_id));
+    try {
+      source(run);
+    } catch {
+      throw new AuditFailure("unproven audit: source history identity");
+    }
+    if (run.head_commit?.id !== run.head_sha || !isSha(run.head_commit.tree_id)) {
+      throw new AuditFailure("unproven audit: source history commit/tree");
+    }
   }
   return runs;
 }
@@ -279,7 +297,7 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   const [workflow, self, runs] = await Promise.all([
     stage("guard workflow", () => guardId(get)),
     stage("guard run", () => get(`actions/runs/${id}`)),
-    stage("source history", () => sources(get, now)),
+    sources(get, now),
   ]);
   const owner = await stage("producer identity", () => {
     const live = producer(self, workflow);

@@ -389,7 +389,7 @@ test("a higher attempt cannot supersede a different or noncanonical source", asy
 test("reconciliation identifies the failing stage without disclosing API errors", async () => {
   for (const [path, reason] of [
     [workflow, "guard workflow"], ["actions/runs/50", "guard run"],
-    [ci, "source history"], [full, "source history"], ["actions/runs/12/attempts/2/jobs", "job evidence"],
+    [ci, "source history read"], [full, "source history read"], ["actions/runs/12/attempts/2/jobs", "job evidence"],
   ]) {
     const f = fixture();
     const get = f.api.get;
@@ -408,6 +408,48 @@ test("reconciliation identifies the failing stage without disclosing API errors"
   await assert.rejects(f.produce(), { message: "unproven audit: completion missing" });
   f.context.sha = tree;
   await assert.rejects(f.produce(), { message: "unproven audit: producer identity" });
+});
+
+test("source history diagnostics distinguish read, page, identity and tree failures without exposing payloads", async () => {
+  for (const [label, change] of [
+    ["read", () => { throw new AuditFailure("private response"); }],
+    ["pages", page => { page.total_count++; }],
+    ["pages", (page, rows) => { page.workflow_runs[0] = rows[99]; }],
+    ["pages", page => { page.workflow_runs.length = 0; }],
+    ["identity", page => { page.workflow_runs[0].head_repository.id = 1; }],
+    ["identity", page => { page.workflow_runs[0].path = "private workflow path"; }],
+    ["commit/tree", page => { delete page.workflow_runs[0].head_commit; }],
+    ["commit/tree", page => { page.workflow_runs[0].head_commit.tree_id = "private response"; }],
+  ]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    const unrelated = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+    const rows = [f.mainRun, f.run, ...olderRuns(unrelated, 99)];
+    f.routes[ci] = list(rows);
+    assert.equal(await f.approve(), true);
+    const get = f.api.get;
+    f.api.get = async path => {
+      const page = await get(path);
+      if (path.startsWith(ci + "?") && path.endsWith("&page=2")) change(page, rows);
+      return page;
+    };
+    await assert.rejects(f.produce(), error => {
+      assert.equal(failureReason(error), `unproven audit: source history ${label}`);
+      return true;
+    });
+    assert.equal(await f.approve(), false);
+  }
+});
+
+test("source history limit identifies the filtered row cap and the full history page bound", async () => {
+  for (const [key, count] of [[ci, 1000], [full, 2401]]) {
+    const f = fixture();
+    f.publish(await f.produce());
+    f.routes[key] = key === ci ? list([f.mainRun, f.run, ...olderRuns(f.run, count - 2)])
+      : list(olderRuns(f.canary, count));
+    await assert.rejects(f.produce(), { message: "unproven audit: source history limit" });
+    assert.equal(await f.approve(), false);
+  }
 });
 
 test("unexpected errors cannot expose event paths in the guard log", () => {
