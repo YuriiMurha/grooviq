@@ -22,7 +22,11 @@ test("the empty hint leaves the track name and the first click clear", async ({ 
     const box = (await grid.boundingBox())!;
     expect.soft(area.x >= name.x + name.width + 8 || area.y >= name.y + name.height + 8).toBe(true);
     expect.soft(area.y + area.height).toBeLessThanOrEqual(box.y + box.height + 1);
-    await app.screenshot({ path: info.outputPath(`empty-${width}.png`) });
+    await app.screenshot({ path: info.outputPath(`empty-${width}.png`), scale: "css" });
+    await find(app, "tool");
+    await expect(result(app)).toBeVisible();
+    await app.screenshot({ path: info.outputPath(`tools-${width}.png`), scale: "css" });
+    await app.keyboard.press("Escape");
   }
   const area = (await hint.boundingBox())!;
   await app.mouse.click(area.x + 10, area.y + area.height / 2);
@@ -158,7 +162,10 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
   await find(app, "reverb");
   await expect(result(app)).toHaveAttribute("aria-disabled", "true");
   await app.keyboard.press("Escape");
-  await app.keyboard.press("F9");
+  await run(app, "add an effect");
+  await expect(app.getByRole("listbox", { name: "Insert chain" })).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(app.getByRole("listbox", { name: "Insert chain" })).toBeHidden();
   const mixer = app.getByRole("region", { name: "Mixer", exact: true });
   await mixer.getByRole("button", { name: "Drums", exact: true }).click();
   await run(app, "reverb");

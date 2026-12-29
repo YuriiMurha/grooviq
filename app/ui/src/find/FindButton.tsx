@@ -98,7 +98,8 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
     if (reveal ? !item.canReveal || !binding.anchor() : item.disabled) return false;
     const back = close(false);
     if (blocked()) { restoreFocus(back); return false; }
-    if (reveal) {
+    if (reveal && binding.revealWhenReady) binding.revealWhenReady(pointAt);
+    else if (reveal) {
       flushSync(() => binding.reveal?.());
       pointAt((bindingFor(item.id) ?? binding).anchor());
     } else {
