@@ -31,6 +31,11 @@ pub(crate) fn stretch(
     mut write: impl FnMut(usize, [f32; 2]),
 ) -> Result<(), RenderError> {
     check(cancel)?;
+    let period = if isolated {
+        crate::drums::tail_period(input, &section.source, cancel)?
+    } else {
+        None
+    };
     let tempo = section.tempo;
     let lead = 4096usize;
     let length = section.dest.len() + overlap;
@@ -77,11 +82,26 @@ pub(crate) fn stretch(
                     .iter_mut()
                     .enumerate()
                 {
-                    let pos =
-                        (section.source.start + request.start_frame as usize + j).checked_sub(lead);
-                    if let Some(i) = pos.filter(|&i| {
-                        i < input.left.len() && (!isolated || section.source.contains(&i))
-                    }) {
+                    let pos = request.start_frame as usize + j;
+                    let index = if isolated {
+                        let n = section.source.len();
+                        if (lead..lead + n).contains(&pos) {
+                            Some(section.source.start + pos - lead)
+                        } else if pos >= lead + n
+                            && let Some(lag) = period
+                        {
+                            Some(section.source.end - lag + (pos - lead - n) % lag)
+                        } else {
+                            let k =
+                                (pos as isize - lead as isize).rem_euclid(2 * n as isize) as usize;
+                            Some(section.source.start + k.min(2 * n - 1 - k))
+                        }
+                    } else {
+                        (section.source.start + pos)
+                            .checked_sub(lead)
+                            .filter(|&i| i < input.left.len())
+                    };
+                    if let Some(i) = index {
                         pair.copy_from_slice(&[input.left[i], input.right[i]]);
                     } else {
                         pair.fill(0.);

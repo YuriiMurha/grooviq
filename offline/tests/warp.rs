@@ -258,12 +258,15 @@ fn anchored_attacks_and_linked_level() {
             let expected = src * frames as usize / n;
             worst = worst.max(actual.abs_diff(expected));
             assert_eq!(a.left()[actual].abs() > a.right()[actual].abs(), j % 2 == 0);
-            assert!(
-                rms(
-                    &a.left()[expected - 24..expected],
-                    &a.right()[expected - 24..expected]
-                ) < 0.015
-            );
+            // The previous hit is still decaying for the 35 ms pairs.
+            if j == 0 || src - hits[j - 1] > 4800 {
+                assert!(
+                    rms(
+                        &a.left()[expected - 24..expected],
+                        &a.right()[expected - 24..expected]
+                    ) < 0.015
+                );
+            }
         }
         let change = 20. * libm::log10(rms(a.left(), a.right()) / rms(&l, &r));
         eprintln!(
@@ -376,4 +379,46 @@ fn converted_hits_cannot_merge_with_a_distinct_cut() {
         render(&[0.; 320], &[0.; 320], 384000, &p),
         Err(RenderError::InvalidPlan)
     ));
+}
+
+#[test]
+fn drums_keep_the_bass_under_and_between_hits() {
+    let n = 96000;
+    let mut l = tone(n, 48000, 55.);
+    let r: Vec<_> = (0..n)
+        .map(|i| (0.25 * libm::cos(std::f64::consts::TAU * 55. * i as f64 / 48000.)) as f32)
+        .collect();
+    for i in (0..n).step_by(12000) {
+        l[i] += 0.4;
+    }
+    for frames in [48000, 192000] {
+        let mut p = plan(n as u64, frames, WarpMode::Drums);
+        p.hits = (12000..n as u64).step_by(12000).collect();
+        let a = render(&l, &r, 48000, &p).unwrap();
+        assert!(
+            a.left()
+                .iter()
+                .zip(a.right())
+                .all(|(&x, &y)| x != 0. || y != 0.)
+        );
+        let slot = frames as usize / 8;
+        let mut worst = 0f64;
+        let mut step = 0f32;
+        for start in (0..a.frames()).step_by(slot) {
+            for j in (2160..4320).step_by(240).chain([slot - 240]) {
+                let w = start + j..start + j + 240;
+                let level = rms(&a.left()[w.clone()], &a.right()[w.clone()]);
+                // Quadrature makes the reference independent of the window's phase.
+                let db = 20. * libm::log10(level * std::f64::consts::SQRT_2 / 0.25);
+                worst = worst.max(db.abs());
+                for channel in [a.left(), a.right()] {
+                    for pair in channel[w.clone()].windows(2) {
+                        step = step.max((pair[1] - pair[0]).abs());
+                    }
+                }
+            }
+        }
+        eprintln!("{frames} frames: bass {worst:.3} dB, max step {step:.5}");
+        assert!(worst <= 1. && step < 0.008);
+    }
 }

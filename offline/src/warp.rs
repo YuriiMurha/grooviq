@@ -356,7 +356,12 @@ pub fn prepare_warp(
         converted = buf;
         converted.view(geo.rate)
     };
-    let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize);
+    let extra = if plan.mode == WarpMode::Drums {
+        geo.rate as usize / 200
+    } else {
+        0
+    };
+    let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize + extra);
     match plan.mode {
         WarpMode::Drums => crate::drums::drums(input, geo.sections(plan), &mut pcm, cancel)?,
         WarpMode::Music => crate::music::music(input, geo.sections(plan), &mut pcm, cancel)?,

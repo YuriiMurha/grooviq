@@ -3,6 +3,35 @@ use crate::warp::{Resampler, Stereo, check, pitch};
 use crate::{RenderError, StereoView};
 use std::sync::atomic::AtomicBool;
 
+// Continue the last few milliseconds from the closest matching waveform.
+// Mirroring alone reverses phase and can cancel a sustained bass at the cut.
+pub(crate) fn tail_period(
+    input: StereoView<'_>,
+    range: &std::ops::Range<usize>,
+    cancel: &AtomicBool,
+) -> Result<Option<usize>, RenderError> {
+    let len = input.rate as usize / 200;
+    let mut best = None;
+    let mut min = f64::INFINITY;
+    for lag in len..=(6 * len).min(range.len().saturating_sub(2 * len)) {
+        if lag % 32 == 0 {
+            check(cancel)?;
+        }
+        let mut diff = 0.;
+        for ch in [input.left, input.right] {
+            for i in (range.end - len..range.end).step_by((len / 32).max(1)) {
+                let v = f64::from(ch[i]) - f64::from(ch[i - lag]);
+                diff += v * v;
+            }
+        }
+        if diff < min {
+            min = diff;
+            best = Some(lag);
+        }
+    }
+    Ok(best)
+}
+
 fn offset(
     attack: &[[f32; 2]],
     tail: StereoView<'_>,
@@ -36,24 +65,6 @@ fn offset(
     Ok(best)
 }
 
-fn align(channel: &mut [f32], shift: isize, cancel: &AtomicBool) -> Result<(), RenderError> {
-    if shift == 0 {
-        return Ok(());
-    }
-    let n = channel.len();
-    for j in 0..n {
-        if j % 1024 == 0 {
-            check(cancel)?;
-        }
-        let i = if shift > 0 { j } else { n - 1 - j };
-        channel[i] = channel
-            .get(i.wrapping_add_signed(shift))
-            .copied()
-            .unwrap_or(0.);
-    }
-    Ok(())
-}
-
 fn anchor(
     input: StereoView<'_>,
     section: &Section,
@@ -63,9 +74,7 @@ fn anchor(
     let rate = input.rate as usize;
     let n = section.dest.len();
     let speed = pitch(section.cents);
-    let available = n.min((section.source.len() as f64 / speed).ceil() as usize);
-    let release = (rate / 500).min(n / 8);
-    let room = available.min(n - release);
+    let room = n.min((section.source.len() as f64 / speed).ceil() as usize);
     let join = (rate / 200).min(room / 5);
     let dry = (rate / 25).min(room - join);
     let filter = (speed != 1.).then(|| Resampler::new(speed));
@@ -85,8 +94,8 @@ fn anchor(
             [source.left[i], source.right[i]]
         });
     }
-    let left = &mut out.left[section.dest.clone()];
-    let right = &mut out.right[section.dest.clone()];
+    let left = &mut out.left[section.dest.start..];
+    let right = &mut out.right[section.dest.start..];
     let shift = offset(
         &attack,
         StereoView {
@@ -99,13 +108,18 @@ fn anchor(
         cancel,
     )?;
     for (ch, samples) in [left, right].into_iter().enumerate() {
-        align(samples, shift, cancel)?;
+        if shift != 0 {
+            for k in 0..n - dry {
+                if k % 1024 == 0 {
+                    check(cancel)?;
+                }
+                let i = if shift > 0 { dry + k } else { n - 1 - k };
+                samples[i] = samples[i.checked_add_signed(shift).unwrap()];
+            }
+        }
         for (i, pair) in attack.iter().enumerate() {
             let mix = if i < dry { 0. } else { fade(i - dry, join) };
             samples[i] = pair[ch] * (1. - mix) + samples[i] * mix;
-        }
-        for i in 0..release {
-            samples[n - 1 - i] *= i as f32 / release as f32;
         }
     }
     Ok(())
@@ -134,11 +148,20 @@ pub(crate) fn drums(
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
     for section in sections {
-        stretch(input, &section, 0, true, cancel, |_, [l, r]| {
-            out.left.push(l);
-            out.right.push(r);
-        })?;
+        stretch(
+            input,
+            &section,
+            input.rate as usize / 200,
+            true,
+            cancel,
+            |_, [l, r]| {
+                out.left.push(l);
+                out.right.push(r);
+            },
+        )?;
         anchor(input, &section, out, cancel)?;
+        out.left.truncate(section.dest.end);
+        out.right.truncate(section.dest.end);
     }
     let (before, _) = energy(input, cancel)?;
     let (after, peak) = energy(out.view(input.rate), cancel)?;
