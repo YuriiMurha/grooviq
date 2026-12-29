@@ -1,7 +1,7 @@
 import '@fontsource-variable/manrope';
 import '../src/theme/styles';
 import '../src/app.css';
-import '../src/devices/devices.css';
+import '../src/devices/styles';
 import './gallery.css';
 import { createRoot } from 'react-dom/client';
 import { DEFAULT_THEME } from '../src/theme/preference';

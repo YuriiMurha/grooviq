@@ -4,6 +4,17 @@ The dependency-policy workflow publishes the current npm licence inventory and
 Rust package metadata as artifacts. Preserve upstream copyright and licence files
 when distributing dependencies; this inventory does not replace their terms.
 
+Bundled display fonts (SIL Open Font License 1.1)
+
+The app includes Latin and Cyrillic subsets where available. The copyright and
+licence texts ship in the licences folder:
+- Fira Sans Condensed: firacond-OFL.txt
+- JetBrains Mono: jetbrains-OFL.txt
+- Onest: onest-OFL.txt
+- Saira: saira-OFL.txt
+- Shantell Sans: shantell-OFL.txt
+- Unbounded: unbounded-OFL.txt
+
 Root approved these three explicit licence expressions for the allowlist under
 issue #464 (not just these current packages). The inventory reports every
 dependency on each CI run; the following identifies current attribution:

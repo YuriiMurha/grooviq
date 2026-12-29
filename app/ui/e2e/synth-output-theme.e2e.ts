@@ -85,9 +85,34 @@ const strokePixel = (scope: Locator) => scope.evaluate((canvas: HTMLCanvasElemen
   return Array.from(pixels[3] >= pixels[7] ? pixels.slice(0, 4) : pixels.slice(4));
 });
 
-test("the existing synth output canvas repaints and restores its stroke on live theme changes", async ({ app }) => {
+test("the synth scope repaints at display resolution across theme and window changes", async ({ app, browserName }) => {
   const scope = await openScope(app);
   const originalNode = await scope.elementHandle();
+  const size = () => scope.evaluate((canvas: HTMLCanvasElement) => {
+    const rect = canvas.getBoundingClientRect();
+    return { width: canvas.width, height: canvas.height, drawnWidth: rect.width, drawnHeight: rect.height };
+  });
+  const initial = await size();
+  const density = await app.evaluate(() => devicePixelRatio);
+  await app.setViewportSize({ width: 780, height: 470 });
+  await expect.poll(async () => (await size()).drawnHeight).toBeLessThan(initial.drawnHeight);
+  const scaled = await size();
+  const matchesDisplay = async (ratio: number) => {
+    const { width, height, drawnWidth, drawnHeight } = await size();
+    return width === Math.round(drawnWidth * ratio) && height === Math.round(drawnHeight * ratio);
+  };
+  await expect.poll(() => matchesDisplay(density)).toBe(true);
+  await expect.poll(async () => (await strokePixel(scope))[3]).toBeGreaterThan(100);
+  await app.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(async () => (await size()).drawnWidth).toBeGreaterThan(scaled.drawnWidth);
+  await expect.poll(() => matchesDisplay(density)).toBe(true);
+  if (browserName === "chromium") {
+    // A monitor change can leave both the viewport and canvas CSS boxes unchanged.
+    const cdp = await app.context().newCDPSession(app);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+    await expect.poll(() => matchesDisplay(2)).toBe(true);
+  }
+
   const originalTheme = await app.locator("html").getAttribute("data-theme");
   await app.addStyleTag({ content: `
     :root[data-theme="scope-probe"] canvas[aria-label="Synth output waveform"] {
