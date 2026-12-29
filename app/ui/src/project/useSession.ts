@@ -1,5 +1,6 @@
 import { historyHead } from "../api/arrangement";
 import { echoesView, UndoLine } from "../hint/undoLine";
+import { runPreview, type PreviewQueue } from "./previewQueue";
 import { sampleReplaced } from "../rack/sampleRevision";
 import { runHistoryLane, type HistoryLaneAdapter, type HistoryResult } from "./globalHistory";
 import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/patterns";
@@ -56,6 +57,12 @@ export function useSession(onError: (message: string) => void) {
   const enqueue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     return queue.current.enqueue(fn, false);
   }, []);
+
+  const enqueueMixPreview = useCallback<PreviewQueue>(
+    (origin, channel, work) => enqueue(() => runPreview(origin, channel, work,
+      () => latest.current.view, projectGeneration, error => onError(errorText(error)))),
+    [enqueue, onError],
+  );
 
   const enqueueMutation = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     const finish = undoLine.begin();
@@ -180,6 +187,6 @@ export function useSession(onError: (message: string) => void) {
 
   const acceptedView = useCallback(() => latest.current.view, []);
   const acceptNotes = useCallback((view: ProjectView) => adopt(view, true), [adopt]);
-  const context: ProjectContextValue = { view: state.view, acceptedView, apply, run, setView: acceptNotes, stamp, runFor, trim, publishPatterns };
+  const context: ProjectContextValue = { view: state.view, acceptedView, enqueueMixPreview, apply, run, setView: acceptNotes, stamp, runFor, trim, publishPatterns };
   return { undoLine, view: state.view, initialLoad, cleanSince: state.cleanSince, latest, adopt, enqueue, enqueueMutation, resolvePatternStamp: (origin: PatternStamp) => revisions.current.resolve(origin), acceptPatternStamp: (origin: PatternStamp, revision: number) => revisions.current.accepted(origin, revision), apply, unsettled, publishPatterns, history, context };
 }

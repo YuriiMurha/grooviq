@@ -22,41 +22,51 @@ interface Props {
   /** The value as words, for the slider's `aria-valuetext`. */
   format: (value: number) => string;
   hint: string;
-  /** Called with a new value (clamped, two decimals) when it differs; a drag's value stays shown
+  onLive?: (value: number | null) => void;
+  /** Called after movement, even back to the start; a drag's value stays shown
    * until the promise settles. */
   onCommit: (value: number) => Promise<unknown>;
 }
 
 /** A small rotary control: drag up or down (one edit, on release), arrow keys, Home and End, and
  * a double-click for the default. */
-export function Knob({ label, value, min, max, step, defaultValue, format, hint, onCommit }: Props) {
+export function Knob({ label, value, min, max, step, defaultValue, format, hint, onLive, onCommit }: Props) {
   const [dragged, setDragged] = useState<number | null>(null);
   const [submitted, submit] = useSubmittedValue(value, onCommit);
-  const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
+  const drag = useRef<{
+    pointer: number; y: number; start: number; value: number | null;
+    cancel: () => void; detach: () => void;
+  } | null>(null);
   const clamp = (n: number) => round2(Math.min(max, Math.max(min, n)));
   const shown = dragged ?? submitted;
 
-  const commit = (next: number, start: number) => {
+  const preview = (value: number) => {
+    setDragged(value);
+    onLive?.(value);
+    return true;
+  };
+  const cancel = () => {
     setDragged(null);
-    const v = clamp(next);
-    if (v !== start) submit(v);
+    onLive?.(null);
+  };
+  const commit = (next: number) => {
+    // Undo or a delayed edit may have changed the stored value during the drag.
+    submit(clamp(next));
+    // End the preview after the edit, including a refusal or a return to the start.
+    cancel();
   };
 
   const keys = useKeyAdjustment();
-  useEffect(() => onProjectReplacing(() => {
-    // The next project can reuse this row and its channel id.
-    keys.cancel();
-    drag.current = null;
-    setDragged(null);
-  }), [keys]);
+  useEffect(() => {
+    const stop = () => {
+      keys.cancel();
+      drag.current?.cancel();
+    };
+    const off = onProjectReplacing(stop);
+    return () => { off(); stop(); };
+  }, [keys]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape" && drag.current) {
-      e.preventDefault();
-      e.stopPropagation();
-      drag.current = null;
-      setDragged(null);
-      return;
-    }
+    if (drag.current) return;
     if (modifiedKey(e) || isProjectReplacing()) return;
     const current = keys.current(e.key, shown);
     const moves: Record<string, number> = {
@@ -75,16 +85,38 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     if (clamp(next) === current) return;
     keys.input(e.key, e.repeat, clamp(next), () => ({
       alive: () => true,
-      input: (v) => { setDragged(v); return true; },
-      commit: (v) => commit(v, current),
-      cancel: () => setDragged(null),
+      input: preview,
+      commit,
+      cancel,
     }));
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || isProjectReplacing()) return;
     keys.finish();
-    drag.current = { y: e.clientY, start: shown, moved: false };
+    drag.current?.cancel();
+    const abort = () => {
+      const current = drag.current;
+      if (!current) return;
+      current.detach();
+      if (current.value !== null) cancel();
+    };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      abort();
+    };
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", abort);
+    drag.current = {
+      pointer: e.pointerId, y: e.clientY, start: shown, value: null, cancel: abort,
+      detach: () => {
+        drag.current = null;
+        window.removeEventListener("keydown", escape, true);
+        window.removeEventListener("blur", abort);
+      },
+    };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -93,16 +125,22 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   };
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    if (!d) return;
+    if (d?.pointer !== e.pointerId) return;
     const dy = d.y - e.clientY;
-    if (!d.moved && Math.abs(dy) < DRAG_START_PX) return;
-    d.moved = true;
-    setDragged(clamp(d.start + (dy / DRAG_RANGE_PX) * (max - min)));
+    if (d.value === null && Math.abs(dy) < DRAG_START_PX) return;
+    const value = clamp(d.start + (dy / DRAG_RANGE_PX) * (max - min));
+    if (value === (d.value ?? d.start)) return;
+    d.value = value;
+    preview(value);
   };
-  const onPointerUp = () => {
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    drag.current = null;
-    if (d?.moved && dragged !== null) commit(dragged, d.start);
+    if (d?.pointer !== e.pointerId) return;
+    d.detach();
+    if (d.value !== null) commit(d.value);
+  };
+  const onPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.pointer === e.pointerId) drag.current.cancel();
   };
 
   const fraction = (shown - min) / (max - min);
@@ -123,11 +161,9 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => {
-        drag.current = null;
-        setDragged(null);
-      }}
-      onDoubleClick={() => commit(defaultValue, shown)}
+      onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onPointerCancel}
+      onDoubleClick={() => { if (shown !== defaultValue) commit(defaultValue); }}
     />
   );
 }

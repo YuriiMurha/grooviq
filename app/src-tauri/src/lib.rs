@@ -540,6 +540,15 @@ pub fn run() {
         }
     });
     let app = builder
+        .on_page_load(|webview, _| {
+            // Finish also catches a move from the outgoing page that was
+            // still waiting for the session lock when navigation began.
+            if webview.label() == "main"
+                && let Some(audio) = webview.try_state::<Audio>()
+            {
+                lock(&audio.session).cancel_live_previews();
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
@@ -664,6 +673,7 @@ pub fn run() {
             notes_cmds::pattern_notes,
             notes_cmds::notes_edit,
             notes_cmds::channel_add_synth,
+            notes_cmds::channel_mix_live,
             notes_cmds::channel_note,
             notes_cmds::channel_param_live,
             notes_cmds::tempo_live,
