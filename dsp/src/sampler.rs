@@ -27,7 +27,7 @@
 mod regions;
 mod resample;
 
-pub use regions::{KeyMode, Region, RegionBank, RegionError, RegionSampler, Timing};
+pub use regions::{KeyMode, Region, RegionBank, RegionError, Timing};
 
 use crate::api::{Device, NoteEvent};
 use crate::util::clamp_param;
@@ -233,6 +233,8 @@ struct Voice {
     end: f64,
     bounded: bool,
     start_fade: f64,
+    /// Voice and fade slots borrow this immutable revision until they finish.
+    revision: Option<u8>,
     end_fade: f64,
     env: f32,
     vel: f32,
@@ -286,6 +288,7 @@ impl Voice {
         end: 0.0,
         bounded: false,
         start_fade: 0.0,
+        revision: None,
         end_fade: 0.0,
         env: 0.0,
         vel: 0.0,
@@ -510,6 +513,11 @@ struct Coefs {
 
 /// The voice pool: separate from the buffer so `process` can borrow both at once.
 struct Voices {
+    // At most SLOTS distinct revisions are pinned. One extra slot always fits
+    // the next publication, even while every playing or fading slot is busy.
+    banks: [Option<Arc<RegionBank>>; SLOTS + 1],
+    occupied: u128,
+    current: Option<u8>,
     /// Notes start in `v[..VOICES]`; `v[VOICES..]` hold fading voices and owed note-offs.
     v: [Voice; SLOTS],
     /// Note-ons so far, for stealing the oldest voice.
@@ -594,6 +602,9 @@ impl Trigger {
 impl Voices {
     fn new(fade: u32) -> Self {
         Self {
+            banks: [const { None }; SLOTS + 1],
+            occupied: 0,
+            current: None,
             v: [Voice::OFF; SLOTS],
             counter: 0,
             stack: [(0, 0); STACK],
@@ -655,6 +666,7 @@ impl Voices {
             base,
             bounded,
             start_fade,
+            revision: self.current,
             end_fade,
             root: p[ROOT],
             tune: p[TUNE],
@@ -775,7 +787,9 @@ impl Voices {
         let glide = p[GLIDE];
         let v = self.v[0];
         let sounding = self.mono && v.stage != Stage::Off;
-        let held = sounding && v.gate_open() && had_keys;
+        // A slide bends the sounding hit on its own bank. Only an ordinary
+        // new key needs to start an attack on the edited bank.
+        let held = sounding && v.gate_open() && had_keys && (slide || v.revision == self.current);
         let ms = if slide { slide_ms(p) } else { glide };
         if held && (legato || slide) {
             let order = self.counter;
@@ -837,21 +851,18 @@ impl Voices {
 
     #[cfg(test)]
     fn event(&mut self, p: &[f32; PARAMS], sr: f32, buf: &SampleBuf, e: &NoteEvent) {
-        self.event_in(p, sr, buf, None, e);
+        self.event_in(p, sr, Some(buf), e);
     }
 
-    fn event_in(
-        &mut self,
-        p: &[f32; PARAMS],
-        sr: f32,
-        buf: &SampleBuf,
-        bank: Option<&RegionBank>,
-        e: &NoteEvent,
-    ) {
+    fn event_in(&mut self, p: &[f32; PARAMS], sr: f32, buf: Option<&SampleBuf>, e: &NoteEvent) {
         if !e.on {
             self.note_off(p, sr, e.key, e.id);
             return;
         }
+        let bank = self.current.and_then(|i| self.banks[i as usize].as_deref());
+        let Some(buf) = bank.map(|b| b.audio().as_ref()).or(buf) else {
+            return;
+        };
         if buf.is_empty() || !(buf.rate.is_finite() && buf.rate > 0.0) {
             return;
         }
@@ -959,7 +970,19 @@ impl Voices {
     }
 
     fn silence(&mut self) {
-        *self = Self::new(self.fade);
+        // Resetting transport must neither forget the map nor free any audio.
+        self.quiet();
+        self.stack_len = 0;
+        self.last_pitch = None;
+        self.counter = 0;
+    }
+
+    fn pinned(&self) -> u128 {
+        self.v
+            .iter()
+            .filter(|v| v.stage != Stage::Off)
+            .filter_map(|v| v.revision)
+            .fold(0, |mask, i| mask | (1u128 << i))
     }
 
     /// Silences every voice, as a voice that ends by itself does. Held notes stay held: their
@@ -1035,8 +1058,40 @@ impl Sampler {
     /// decides where it is freed (never on the audio thread).
     pub fn set_sample(&mut self, sample: Option<Arc<SampleBuf>>) -> Option<Arc<SampleBuf>> {
         self.voices.silence();
+        self.voices.current = None;
         self.rest();
         std::mem::replace(&mut self.sample, sample)
+    }
+
+    /// Install the map and its audio together. Return any displaced owner for
+    /// control-side disposal. Old hits, including parked fades, keep their index.
+    pub fn set_revision(&mut self, bank: Arc<RegionBank>) -> Option<Arc<RegionBank>> {
+        const { assert!(SLOTS < 128) };
+        let pool = &mut self.voices;
+        let slot = pool.pinned().trailing_ones() as usize;
+        pool.current = Some(slot as u8);
+        pool.occupied |= 1u128 << slot;
+        // Only Slices has no last-key fallback.
+        if bank.mode == KeyMode::Slices {
+            pool.stack_len = 0;
+        }
+        pool.banks[slot].replace(bank)
+    }
+
+    /// Take one retired bank only when the caller can move it off the callback.
+    pub fn take_retired_revision(&mut self) -> Option<Arc<RegionBank>> {
+        let pool = &mut self.voices;
+        let stale = pool.occupied & !pool.current.map_or(0, |i| 1u128 << i);
+        if stale == 0 {
+            return None;
+        }
+        let ready = stale & !pool.pinned();
+        if ready == 0 {
+            return None;
+        }
+        let slot = ready.trailing_zeros() as usize;
+        pool.occupied &= !(1u128 << slot);
+        pool.banks[slot].take()
     }
 
     /// Comes to rest once nothing sounds: every voice is silent and the output smoothing sits
@@ -1162,7 +1217,14 @@ impl Device for Sampler {
 impl Sampler {
     // Tests use eager filter coefficient updates as an oracle.
     fn render<const EAGER: bool>(&mut self, l: &mut [f32], r: &mut [f32], events: &[NoteEvent]) {
-        self.render_bank::<EAGER, false>(l, r, events, None);
+        // Old voices and parked fades keep their own banks. Skip the slot
+        // scan entirely for ordinary samplers that have never held a bank.
+        if self.voices.current.is_some() || (self.voices.occupied != 0 && self.voices.pinned() != 0)
+        {
+            self.render_bank::<EAGER, true>(l, r, events);
+        } else {
+            self.render_bank::<EAGER, false>(l, r, events);
+        }
     }
 
     // Specialize once per block so ordinary voices pay no per-frame slice checks.
@@ -1171,14 +1233,10 @@ impl Sampler {
         l: &mut [f32],
         r: &mut [f32],
         events: &[NoteEvent],
-        bank: Option<&RegionBank>,
     ) {
-        let mut span = if self.sample.is_some() {
-            self.voices.span()
-        } else {
-            VOICES
-        };
-        if !EAGER && events.is_empty() && span == VOICES && self.sample.is_some() {
+        let loaded = REGIONS || self.sample.is_some();
+        let mut span = if loaded { self.voices.span() } else { VOICES };
+        if !EAGER && events.is_empty() && span == VOICES && loaded {
             let notes = &self.voices.v[..VOICES];
             span = notes
                 .iter()
@@ -1194,11 +1252,11 @@ impl Sampler {
                     .nth(2)
                     .is_some()
             {
-                self.render_block::<EAGER, true, REGIONS>(l, r, events, span, bank);
+                self.render_block::<EAGER, true, REGIONS>(l, r, events, span);
                 return;
             }
         }
-        self.render_block::<EAGER, false, REGIONS>(l, r, events, span, bank);
+        self.render_block::<EAGER, false, REGIONS>(l, r, events, span);
     }
 
     fn render_block<const EAGER: bool, const NOTES_ONLY: bool, const REGIONS: bool>(
@@ -1207,7 +1265,6 @@ impl Sampler {
         r: &mut [f32],
         events: &[NoteEvent],
         mut span: usize,
-        bank: Option<&RegionBank>,
     ) {
         l.fill(0.0);
         r.fill(0.0);
@@ -1228,9 +1285,10 @@ impl Sampler {
             fade_out,
         } = self;
         // Borrowed for the block, never cloned: no refcount traffic, nothing to drop here.
-        let Some(buf) = sample.as_deref() else {
+        let buf = sample.as_deref();
+        if !REGIONS && buf.is_none() {
             return;
-        };
+        }
         let declick = p[DECLICK] >= 0.5;
         let kind = p[FILTER_TYPE] as u8;
         let filter_on = kind != 0;
@@ -1253,7 +1311,7 @@ impl Sampler {
             if !NOTES_ONLY {
                 let mut evented = false;
                 while let Some(e) = ev.next_if(|e| e.offset as usize <= f) {
-                    voices.event_in(p, *sr, buf, bank, e);
+                    voices.event_in(p, *sr, buf, e);
                     evented = true;
                 }
                 if evented {
@@ -1379,7 +1437,20 @@ impl Sampler {
                         }
                     }
                 }
-                let (mut xl, mut xr) = resample::read_voice::<REGIONS>(buf, v);
+                let audio = if REGIONS {
+                    match v.revision {
+                        Some(i) => voices.banks[i as usize]
+                            .as_ref()
+                            .map(|b| b.audio().as_ref()),
+                        None => buf,
+                    }
+                } else {
+                    buf
+                };
+                let Some(audio) = audio else {
+                    continue;
+                };
+                let (mut xl, mut xr) = resample::read_voice::<REGIONS>(audio, v);
                 if filter_on {
                     xl = v.filter(0, kind, xl);
                     xr = v.filter(1, kind, xr);
@@ -1423,7 +1494,7 @@ impl Sampler {
         // Events past the block's end still apply (at its end).
         if !NOTES_ONLY {
             for e in ev {
-                voices.event_in(p, *sr, buf, bank, e);
+                voices.event_in(p, *sr, buf, e);
             }
         }
     }

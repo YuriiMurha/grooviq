@@ -688,6 +688,16 @@ impl AudioProcessor {
                         self.graph.remove_channel(id);
                     }
                 }
+                Msg::SetSamplerRevision { channel, bank } => {
+                    let leaving = if self.faulted {
+                        Some(bank)
+                    } else {
+                        self.graph.set_sampler_revision(channel, bank)
+                    };
+                    if let Some(old) = leaving {
+                        self.discard(Trash::SamplerRevision(old));
+                    }
+                }
                 Msg::SetSample { channel, sample } => {
                     let leaving = if self.faulted {
                         sample
@@ -1010,6 +1020,12 @@ impl AudioProcessor {
                 break;
             };
             self.discard(Trash::Channel(node));
+        }
+        // One deferred release per block bounds scanning even after many swaps.
+        if self.unsent.is_none()
+            && let Some(old) = self.graph.take_retired_revision()
+        {
+            self.discard(Trash::SamplerRevision(old));
         }
     }
 
