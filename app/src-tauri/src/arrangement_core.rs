@@ -247,6 +247,12 @@ pub enum ProjectHistoryReply {
         /// JSON range: 0 through 2^53 - 1 arrangement changes.
         #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        pattern: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        channel: Option<u32>,
         effect: HistoryEffect,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ipc-contract", ts(optional))]
@@ -259,10 +265,23 @@ pub enum ProjectHistoryReply {
         /// JSON range: 0 through 2^53 - 1 arrangement changes.
         #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        reason: Option<HistoryRefusalReason>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        token: Option<String>,
         message: String,
         #[cfg_attr(feature = "ipc-contract", ts(type = "true"))]
         reload: bool,
     },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub enum HistoryRefusalReason {
+    RecordingSettling,
 }
 
 #[derive(Serialize)]
@@ -461,21 +480,57 @@ pub fn arrangement_history(
     undo: bool,
 ) -> ProjectHistoryReply {
     let mut s = lock(session);
-    match s.step_project_history(generation, revision, undo, Instant::now()) {
+    let result = s.step_project_history(generation, revision, undo, Instant::now());
+    history_reply(&s, undo, result)
+}
+
+pub fn step_history_head(
+    session: &Mutex<Session>,
+    generation: u64,
+    undo: bool,
+    token: &str,
+) -> ProjectHistoryReply {
+    let mut s = lock(session);
+    let result = s.step_history_head(generation, undo, token, Instant::now());
+    history_reply(&s, undo, result)
+}
+
+fn history_reply(
+    s: &Session,
+    undo: bool,
+    result: Result<arrangement_edit::HistoryAck, arrangement_edit::ArrangementRefusal>,
+) -> ProjectHistoryReply {
+    match result {
         Ok(ack) => ProjectHistoryReply::Applied {
-            patch: clip_patch(&s, ack.clip_change),
+            patch: clip_patch(s, ack.clip_change),
             generation: ack.state.generation,
             revision: ack.state.revision,
             effect: ack.effect,
+            pattern: ack.pattern,
+            channel: ack.channel,
         },
-        Err(e) => ProjectHistoryReply::Refused {
-            generation: e.state.generation,
-            revision: e.state.revision,
-            message: e.message,
-            reload: true,
-        },
+        Err(e) => {
+            // The session has already disarmed recording, but its final poll cannot
+            // run until we release this lock. Pin the action before that poll.
+            let token = (e.message
+                == grooviq_project::session::SessionError::RecordingSettling.to_string())
+            .then(|| s.history_head(undo))
+            .flatten()
+            .map(|head| head.token);
+            ProjectHistoryReply::Refused {
+                generation: e.state.generation,
+                revision: e.state.revision,
+                reason: token
+                    .as_ref()
+                    .map(|_| HistoryRefusalReason::RecordingSettling),
+                token,
+                message: e.message,
+                reload: true,
+            }
+        }
     }
 }
+
 pub(crate) fn submit_media(
     session: &std::sync::Mutex<Session>,
     assets: &grooviq_project::audio_assets::AudioAssets,

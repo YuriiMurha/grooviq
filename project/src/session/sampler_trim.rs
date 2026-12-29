@@ -71,10 +71,8 @@ impl Session {
             entry.0 = self.trim_epoch;
         }
         entry.1 = self.trim_epoch;
-        self.trim_history.undo.retain(|c| c.channel != channel);
-        self.trim_history.redo.retain(|c| c.channel != channel);
-        self.trim_history.undo.shrink_to_fit();
-        self.trim_history.redo.shrink_to_fit();
+        // A stale local reset button loses its capability. The global inverse
+        // remains ordered behind the marker or sample edit that invalidated it.
     }
     fn trim_identity(&self, channel: u32) -> Result<TrimIdentity, SessionError> {
         let i = self.channel_index(channel)?;
@@ -98,15 +96,10 @@ impl Session {
     }
     pub(super) fn suspend_channel_trim(&self, channel: u32, history: &mut TrimHistory) {
         let identity = self.trim_identity(channel).ok();
-        for stack in [&mut history.undo, &mut history.redo] {
-            stack.retain_mut(|step| {
-                if step.channel != channel {
-                    return true;
-                }
-                let valid = identity.is_some() && step.stamp == identity;
+        for step in history.undo.iter_mut().chain(&mut history.redo) {
+            if step.channel == channel && identity.is_some() && step.stamp == identity {
                 step.stamp = None;
-                valid
-            });
+            }
         }
     }
 
@@ -138,7 +131,7 @@ impl Session {
                 .undo
                 .iter_mut()
                 .chain(&mut history.redo)
-                .filter(|c| c.channel == channel)
+                .filter(|c| c.channel == channel && c.stamp.is_none())
             {
                 step.stamp = Some(stamp);
             }
@@ -197,7 +190,6 @@ impl Session {
         let epoch = self.next_trim_epoch()?;
         let mut h = self.staged_histories();
         h.clear_redo();
-        h.trim.undo.retain(|c| c.channel != channel);
         let order = crate::undo::next_order();
         h.protected.insert(order);
         h.trim.undo.push(TrimChange {
@@ -261,9 +253,20 @@ impl Session {
         let mut change = source.remove(at);
         let identity = self.trim_identity(channel)?;
         if Some(identity) != change.stamp {
-            return Err(SessionError::InvalidValue(
-                "Sample or trim changed; reload trim".into(),
-            ));
+            // A direct reset undo must pass its exact stamp above. Only the
+            // chronological head can replay after a newer edit was undone.
+            let map = &self.project.channels[self.channel_index(channel)?].sampler;
+            let current = [map.get("start").copied(), map.get("end").copied()];
+            let expected = if undo { change.after } else { change.before };
+            if self
+                .next_entry(undo)
+                .is_none_or(|entry| entry.order != order)
+                || current != expected
+            {
+                return Err(SessionError::InvalidValue(
+                    "Sample or trim changed; reload trim".into(),
+                ));
+            }
         }
         let values = if undo { change.before } else { change.after };
         let epoch = self.next_trim_epoch()?;
