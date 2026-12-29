@@ -19,6 +19,7 @@ type Props = {
 
 type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; listeners: AbortController };
 
+const adjustmentKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 const sliders = [["gain", "Gain"], ["fadeIn", "Fade in"], ["fadeOut", "Fade out"]] as const;
 
 export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, unit, onEdit }: Props) {
@@ -78,7 +79,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     }, options);
     // A release outside the window need not deliver pointerup or pointercancel.
     window.addEventListener("pointermove", event => {
-      if (event.pointerId === id && !(event.buttons & 1)) {
+      if (event.pointerId === id && event.buttons === 0) {
         cancel();
         drag.current = null;
       }
@@ -97,7 +98,6 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
           <span>{label}</span><span className="playlist-audio-value" aria-hidden="true">{display}</span>
           <input type="range" aria-label={label} aria-valuetext={display} min={0} max={gain ? MAX_GAIN : clipFrames(clip.content)}
             step={gain ? 0.01 : 1} value={value}
-            // A trailing change after pointerup would recreate the draft just committed.
             onInput={event => {
               const held = drag.current;
               const from = held?.stamp ?? sliderDraftAt(draft.current, field, stamp)?.stamp ?? origin();
@@ -130,7 +130,11 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
               if (drag.current?.field !== field) take(field);
             }}
             onKeyDown={event => {
-              if (drag.current?.listeners.signal.aborted) drag.current = null;
+              // After a missed release, the next key continues from the visible draft.
+              if (drag.current && adjustmentKeys.has(event.key)) {
+                drag.current.listeners.abort();
+                drag.current = null;
+              }
               if (event.key === "Escape") cancel();
               if (event.key === "Enter") { event.preventDefault(); take(field); }
             }} />

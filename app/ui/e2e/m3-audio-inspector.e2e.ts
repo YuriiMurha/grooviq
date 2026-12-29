@@ -401,19 +401,67 @@ test("dragging the same slider takes over an unsent arrow edit in one Undo step"
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
 
+async function releaseUnobserved(app: Page) {
+  // Simulate the OS taking the release.
+  await app.evaluate(() => window.addEventListener("pointerup", event => event.stopImmediatePropagation(),
+    { capture: true, once: true }));
+  await app.mouse.up();
+}
+
+for (const release of ["missed release", "normal release", "second press without an intervening move"] as const) {
+  test(`an arrow takes over the displayed gain after a ${release}`, async ({ app, mock }) => {
+    const { inspector, canvas } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const { right, y } = await dragTowardsEnd(app, gain);
+    if (release === "second press without an intervening move") {
+      await releaseUnobserved(app);
+      // Start again without an intervening move. The previous drag must let go.
+      await app.mouse.down();
+      await app.mouse.move(right - 18, y);
+    }
+    const shown = Number(await gain.inputValue());
+    expect(shown).toBeGreaterThan(audio.gain);
+    if (release === "missed release") {
+      await releaseUnobserved(app);
+    } else {
+      await app.mouse.up();
+      await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
+      await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    }
+    await gain.press("ArrowRight");
+    const next = Number((shown + 0.01).toFixed(2));
+    await expect(gain).toHaveValue(String(next));
+    if (release !== "missed release") await app.mouse.move(2, 2);
+    await gain.press("Tab");
+    if (release === "missed release") await app.mouse.move(2, 2);
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(next) });
+    await expect(gain).toHaveValue(String(next));
+    expect(await mock.calls("arrangement_edit")).toHaveLength(release === "missed release" ? 1 : 2);
+  });
+}
+
 test("an unobserved release outside the window cannot swallow the next keyboard edit", async ({ app, mock }) => {
   const { inspector } = await openInspector(app);
   const gain = slider(inspector, "Gain");
   await dragTowardsEnd(app, gain);
-  // Simulate the OS taking the release. The next move has no pressed buttons.
-  await app.evaluate(() => window.addEventListener("pointerup", event => event.stopImmediatePropagation(),
-    { capture: true, once: true }));
-  await app.mouse.up();
+  await releaseUnobserved(app);
   await app.mouse.move(2, 2);
   await expect(gain).toHaveValue("0.75");
   await gain.press("ArrowRight");
   await gain.press("Tab");
   await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.76) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test("releasing the primary button first during a two-button drag keeps the edit", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await dragTowardsEnd(app, gain);
+  const shown = Number(await gain.inputValue());
+  await app.mouse.down({ button: "right" });
+  await app.mouse.up();
+  await app.mouse.up({ button: "right" });
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
 
