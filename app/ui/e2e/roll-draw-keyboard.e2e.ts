@@ -14,14 +14,14 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
   const keys = app.keyboard;
   const grid = app.getByRole("group", { name: "Piano roll note grid" });
   const status = app.getByRole("status", { name: "Focused piano roll note" });
-  const humanize = tool(app, "Humanize");
+  const beforeGrid = app.getByRole("group", { name: "Bass controls" }).getByRole("slider").last();
   const before = await sessionNotes(mock);
 
   // F7 now focuses the grid. Going all the way around with Tab selects the
-  // other rack channel before reaching this toolbar again.
+  // other rack channel before reaching the instrument strip again.
   await expect(grid).toBeFocused();
   await keys.press("Shift+Tab");
-  await expect(humanize).toBeFocused();
+  await expect(beforeGrid).toBeFocused();
   await keys.press("Tab");
   await expect(grid).toBeFocused();
   await keys.press("ArrowRight");
@@ -112,7 +112,7 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
   await expect(status).toContainText(/empty/i);
 
   await keys.press("Shift+Tab");
-  await expect(humanize).toBeFocused();
+  await expect(beforeGrid).toBeFocused();
   await keys.press("Tab");
   await expect(grid).toBeFocused();
   await keys.press("Tab");
@@ -133,7 +133,7 @@ test("Draw edits the cursor cell and leaves Tab and Space to the workspace", asy
   await keys.press("ControlOrMeta+z");
   await expect.poll(() => sessionNotes(mock)).toEqual(before);
 
-  await humanize.focus();
+  await tool(app, "Draw").focus();
   const c4FromToolbar = await at(app, 540, 60);
   await app.mouse.click(c4FromToolbar.x, c4FromToolbar.y);
   await keys.press("Delete");

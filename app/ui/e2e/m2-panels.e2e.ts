@@ -42,7 +42,8 @@ const noteCalls = async (mock: Mock) =>
   (await mock.calls("channel_note")).map((c) => [c.args.channel, c.args.key, c.args.on]);
 const nameButton = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name} `) });
 const rows = (page: Page) =>
-  page.getByRole("region", { name: "Channel rack" }).getByRole("group").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+  page.getByRole("region", { name: "Channel rack" }).getByRole("group").filter({ has: page.locator(".channel-name") })
+    .evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
 const status = (page: Page) => page.getByTestId("step-grid-status");
 
 /** An accessibility snapshot, then the screenshot. */
@@ -239,13 +240,15 @@ test.describe("menu focus", () => {
     await expect(project).toBeFocused();
   });
 
-  test("the rack retains focus after adding a channel and backing out of removal", async ({ app }) => {
+  test("a new synth opens Notes and backing out of removal restores the rack control", async ({ app }) => {
     const add = app.getByRole("button", { name: "+ Add channel" });
     await add.press("Enter");
     await app.keyboard.press("ArrowDown");
     await app.keyboard.press("Enter");
     await expect(nameButton(app, "Init")).toBeVisible();
-    await expect(add).toBeFocused();
+    await expect(app.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+    await app.keyboard.press("F6");
+    await expect(nameButton(app, "Init")).toBeFocused();
     const kick = nameButton(app, "Kick");
     await kick.click({ button: "right" });
     await app.keyboard.press("Escape");
@@ -337,6 +340,8 @@ test.describe("synth channels", () => {
     await add.click();
     await menu.getByRole("menuitem", { name: "Sample…" }).click();
     await expect.poll(() => rows(app)).toEqual([...KIT, "808 Glide", "Hat"]);
+    await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeHidden();
+    await expect(nameButton(app, "Hat").last()).toBeFocused();
     await shot(app, info, "synth-added");
   });
 });

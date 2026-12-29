@@ -1,18 +1,19 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect } from "./fixture";
 
-export const pickerButton = (page: Page, label: string) =>
+export const pickerButton = (page: Page | Locator, label: string) =>
   page.getByRole("button", { name: new RegExp(`^${label}: `) });
 
-export async function choosePickerOption(page: Page, label: string, name: string) {
-  await pickerButton(page, label).click();
+export async function choosePickerOption(page: Page, label: string, name: string, scope: Page | Locator = page) {
+  await pickerButton(scope, label).click();
   await page.getByRole("listbox", { name: label, exact: true }).getByRole("option", { name, exact: true }).click();
 }
 
 export async function confirmPickerWithArrows(
   page: Page, label: string, current: string, next: string, downSteps: number, expectNoWrite: () => Promise<void>,
+  scope: Page | Locator = page,
 ) {
-  const trigger = pickerButton(page, label);
+  const trigger = pickerButton(scope, label);
   const list = page.getByRole("listbox", { name: label, exact: true });
   await expect(trigger).toHaveAccessibleName(`${label}: ${current}`);
   for (const action of ["Escape", "Tab", "Enter"]) {

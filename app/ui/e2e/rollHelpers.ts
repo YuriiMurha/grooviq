@@ -1,6 +1,7 @@
 // Shared by the piano roll's specs that read the roll's own counters and pixels.
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, project, test, workspaceReady } from "./fixture";
+import { pickerButton } from "./listPickerHelpers";
 import type { MockNote, MockProject } from "./mockTauri";
 
 export interface RollStats {
@@ -27,6 +28,21 @@ export const canvas = (page: Page) => page.getByLabel("Piano roll notes");
 export const lane = (page: Page) => page.getByLabel("Velocity lane");
 export const tool = (page: Page, name: string) => page.getByRole("toolbar", { name: "Piano roll tools" }).getByRole("button", { name, exact: true });
 export const nextFrame = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+
+export async function moreTool(page: Page, name: string) {
+  const toolbar = page.getByRole("toolbar", { name: "Piano roll tools" });
+  await toolbar.getByRole("button", { name: /^More/ }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+export const finishTool = (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+
+export async function keyTools(page: Page) {
+  // Changing None to D can make the toolbar controls fit again behind the dialog.
+  if (await pickerButton(page, "Key").isVisible()) return page;
+  await moreTool(page, "Key and scale");
+  return page.getByRole("dialog", { name: "Key and scale", exact: true });
+}
 
 /** Every note the session holds, as [channel, tick, length, key], sorted. */
 export const sessionNotes = (mock: { eval: <T>(fn: string) => Promise<T> }) =>

@@ -221,21 +221,29 @@ export { expect };
 /** The step grid canvas. */
 export const grid = (page: Page): Locator => page.getByLabel("Step grid");
 
-/** Sample the rendered width and pattern length together. Re-read after resizing. */
+/** With Notes open the rows can shrink and the editor separates adjacent rows.
+ * Sample their rendered positions alongside the column width and pattern length. */
 export async function gridCells(page: Page) {
-  const { width, steps, windowWidth } = await grid(page).evaluate(canvas => {
+  const { width, steps, windowWidth, rows } = await grid(page).evaluate(canvas => {
     const length = document.querySelector<HTMLInputElement>('.pattern-length input');
     if (!length) throw new Error("Missing pattern length");
-    return { width: canvas.clientWidth - 8, steps: length.valueAsNumber, windowWidth: innerWidth };
+    const rack = canvas.closest(".rack[data-density]");
+    const origin = canvas.getBoundingClientRect().top;
+    const rows = rack ? Array.from(rack.querySelectorAll(".channel-row"), row => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top - origin, height: box.height };
+    }) : [];
+    return { width: canvas.clientWidth - 8, steps: length.valueAsNumber, windowWidth: innerWidth, rows };
   });
   const pitch = isCompactWindow(windowWidth) ? 31 : 40;
   const gap = steps > 1 ? 5 : 0;
   const edge = (step: number) => 4 + Math.round(step * (width + gap) / steps);
   return (row: number, step: number) => {
     const left = edge(step), right = edge(step + 1) - gap;
-    const top = 4 + row * pitch + (pitch === 40 ? 4 : 3);
-    return { x: Math.floor((left + right) / 2), y: 4 + row * pitch + Math.floor(pitch / 2),
-      left, right, top, bottom: top + (pitch === 40 ? 32 : 25) };
+    const { top, height } = rows[row] ?? { top: 4 + row * pitch, height: pitch };
+    const inset = height === 40 ? 4 : height === 10 ? 2 : 3;
+    return { x: Math.floor((left + right) / 2), y: Math.floor(top + height / 2),
+      left, right, top: top + inset, bottom: top + height - inset };
   };
 }
 

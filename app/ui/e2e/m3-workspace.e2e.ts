@@ -477,6 +477,7 @@ test("T9 bringing back a folded Playlist preserves the rack and selected channel
     await app.keyboard.press("F7");
     await expect(roll).toBeVisible();
     await expect(channel).toHaveAttribute("aria-current", "true");
+    await app.getByRole("button", { name: "Maximize notes" }).click();
     const strip = app.locator(".playlist-restore");
     await expect(strip).toBeInViewport({ ratio: 1 });
     if (restore === "F5") await app.keyboard.press("F5");

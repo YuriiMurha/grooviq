@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
-import { boxSelect, canvas, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
+import { boxSelect, canvas, finishTool, keyTools, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
 import { parseColor } from "../src/rack/palette";
 import { contrastRatio, oklabDeltaE } from "../src/theme/contrast";
 import { REQUIRED_THEME_TOKENS, THEME_COLOR_TOKENS, themeTokenProblems } from "../src/theme/contract";
@@ -407,8 +407,10 @@ for (const { id } of themes) {
       expect(colourDistance(selectedBar, bytes("--roll-select")), "selected velocity bar").toBeLessThan(8);
       if (renderer === "webgl2") {
         await app.screenshot({ path: info.outputPath("roll.png"), scale: "css", animations: "disabled" });
-        await choosePickerOption(app, "Key", "C");
-        await expect(pickerButton(app, "Scale")).toHaveAccessibleName("Scale: Major");
+        const scope = await keyTools(app);
+        await choosePickerOption(app, "Key", "C", scope);
+        await expect(pickerButton(scope, "Scale")).toHaveAccessibleName("Scale: Major");
+        if (scope !== app) await finishTool(app);
         const warning = app.getByText("Unsaved changes", { exact: true });
         await expect(warning).toHaveCSS("color", `rgb(${bytes("--warn").map(Math.round).join(", ")})`);
         await expect.poll(async () => (await stats(app)).scaleMask).toBe(0b101010110101);

@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 import { pickerButton } from "./listPickerHelpers";
-import { at, sessionNotes, settled, stats, twoChannels } from "./rollHelpers";
+import { at, sessionNotes, settled, stats, tool, twoChannels } from "./rollHelpers";
 
 async function bothPanes(page: Page) {
   await workspaceReady(page);
@@ -10,7 +10,7 @@ async function bothPanes(page: Page) {
   await expect(page.getByRole("region", { name: "Piano roll", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
   // A finite local guard: no polling an empty/hidden canvas into acceptance.
-  const frames = await page.locator(".rack-head").evaluateAll(async (headers) => {
+  const frames = await page.locator(".rack-head, .inline-instrument").evaluateAll(async (headers) => {
     const samples: number[][] = [];
     for (let frame = 0; frame < 3; frame++) {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -163,26 +163,22 @@ test.describe("compact project identity", () => {
 });
 
 async function geometry(page: Page) {
-  const headers = page.locator(".rack-head");
-  await expect(headers).toHaveCount(2);
-  await expect(page.getByRole("region", { name: "Channel rack" }).locator(".rack-head").locator(":scope > span, :scope > label")).toHaveCount(2);
-  await expect(page.getByRole("region", { name: "Piano roll", exact: true }).locator(".rack-head").locator(":scope > span, :scope > label")).toHaveCount(1);
-  await expect(page.locator(".rack-head > span, .rack-head > label")).toHaveCount(3);
-  for (const header of await headers.all()) {
-    expect((await header.boundingBox())?.height).toBe(40);
-    expect(await header.locator("h2").evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
-    // Structural selectors intentionally still find metadata if its class regresses to .chip.
-    for (const metadata of await header.locator(":scope > span, :scope > label").all()) {
-      expect((await metadata.boundingBox())?.height).toBe(24);
-      await contained(metadata, header);
-    }
-  }
+  const compact = page.viewportSize()!.width === 900;
+  const header = page.locator(".rack-head");
+  expect((await header.boundingBox())?.height).toBe(compact ? 32 : 38);
+  expect(await header.locator("h2").evaluate(el => getComputedStyle(el).fontSize)).toBe(compact ? "12px" : "14px");
+  const metadata = header.locator(".pattern-length");
+  expect((await metadata.boundingBox())?.height).toBe(24);
+  await contained(metadata, header);
+  await contained(page.getByRole("toolbar", { name: "Piano roll tools" }), header);
+  await contained(page.getByRole("button", { name: "Maximize notes" }), header);
+  await contained(page.locator(".inline-instrument"), page.getByRole("region", { name: "Piano roll", exact: true }));
   const output = page.locator("button.chip[aria-haspopup='dialog']");
-  expect((await output.boundingBox())?.height).toBe(32);
+  expect((await output.boundingBox())?.height).toBe(compact ? 26 : 32);
   expect(await output.evaluate((el) => {
     const s = getComputedStyle(el);
     return [s.gap, s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.borderRadius];
-  })).toEqual(["4px", "3px", "8px", "3px", "8px", "4px"]);
+  })).toEqual(compact ? ["4px", "3px", "6px", "3px", "6px", "4px"] : ["4px", "3px", "8px", "3px", "8px", "4px"]);
   await contained(output, page.locator(".toolbar"));
   await contained(page.getByRole("spinbutton", { name: "Pattern length" }), page.locator(".pattern-length"));
 }
@@ -190,7 +186,7 @@ async function geometry(page: Page) {
 test.describe("compact workspace metadata", () => {
   test.use({ seed: { project: twoChannels([]) } });
   for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [900, 560]]) {
-    test(`${width}x${height} geometry24/40/output32 and containment`, async ({ app }) => {
+    test(`${width}x${height} rack title, note tools and output fit together`, async ({ app }) => {
       await app.setViewportSize({ width, height });
       expect(await app.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([width, height]);
       await bothPanes(app);
@@ -248,16 +244,18 @@ test.describe("long generated metadata", () => {
 
   test("Long generated metadata remains contained", async ({ app }) => {
     expect(await app.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([900, 560]);
-    await bothPanes(app);
-    await geometry(app);
-    await expect(app.locator(".rack-head > span b")).toHaveCount(2);
-    for (const label of await app.locator(".rack-head > span b").all()) {
+    const checkLabel = async (label: Locator) => {
+      await expect(label).toBeVisible();
       expect(await label.evaluate((el) => {
         const s = getComputedStyle(el);
         return el.scrollWidth > el.clientWidth && s.textOverflow === "ellipsis" && s.whiteSpace === "nowrap";
       })).toBe(true);
       await contained(label, label.locator(".."));
-    }
+    };
+    await checkLabel(app.locator(".rack-head > span b"));
+    await bothPanes(app);
+    await geometry(app);
+    await checkLabel(app.locator(".inline-instrument > b"));
     const input = app.getByRole("spinbutton", { name: "Pattern length" });
     await input.click();
     await expect(input).toBeFocused();
@@ -304,7 +302,7 @@ async function fitFromLarge(page: Page) {
   await minimumNoteArea(page);
   const height = await noteHeight(page);
   await page.setViewportSize({ width: 900, height: 560 });
-  await expect(page.locator(".playlist-restore")).toBeInViewport();
+  await expect(page.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
   await minimumNoteArea(page);
   return height;
 }
@@ -326,7 +324,7 @@ async function measuredPanelChrome(page: Page) {
     const rackBody = measure(document.querySelector(".rack-body"));
     const rackHeader = measure(document.querySelector(".panel-rack .rack-head"));
     const firstRackRow = measure(document.querySelector(".rack-rows .channel-row"));
-    const rollHeader = measure(document.querySelector(".panel-roll > .rack-head"));
+    const instrument = measure(document.querySelector(".inline-instrument"));
     const tools = measure(document.querySelector(".roll-tools"));
     const velocity = measure(document.querySelector(".roll-lane"));
     return {
@@ -343,7 +341,7 @@ async function measuredPanelChrome(page: Page) {
       intrinsicChrome: {
         rackHeader, firstRackRow, rackBody,
         rackPadding: rackBody ? rackBody.paddingTop + rackBody.paddingBottom : null,
-        rollHeader, tools, velocity,
+        instrument, tools, velocity,
       },
       lower: measure(document.querySelector(".workspace-playlist")),
       folded: measure(document.querySelector(".playlist-restore")),
@@ -384,7 +382,7 @@ test.describe("actual note-area minimum with both panes", () => {
       await app.setViewportSize({ width: 900, height: 560 });
       expect(await app.evaluate(() => [innerWidth, innerHeight])).toEqual([900, 560]);
       await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
-      await expect(app.locator(".playlist-restore")).toBeInViewport();
+      await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
       await minimumNoteArea(app);
     });
   }
@@ -459,18 +457,21 @@ test.describe("actual note-area minimum with both panes", () => {
   test("velocity-lane fitting preserves its size and the usable area after growing back", async ({ app }) => {
     const original = await fitFromLarge(app);
     const roll = app.getByRole("region", { name: "Piano roll", exact: true });
-    const velocity = roll.getByRole("button", { name: "Velocity", exact: true });
+    const toggleVelocity = async () => {
+      await app.getByRole("button", { name: /^More/ }).click();
+      await app.getByRole("menuitem", { name: "Velocity", exact: true }).click();
+    };
     const before = await noteHeight(app);
-    expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(72);
-    await velocity.click();
+    expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(36);
+    await toggleVelocity();
     await expect(roll.locator(".roll-lane")).toHaveCount(0);
     await minimumNoteArea(app);
     expect(await noteHeight(app)).toBeGreaterThan(before);
-    await velocity.click();
+    await toggleVelocity();
     await expect(roll.locator(".roll-lane")).toHaveCount(1);
     await minimumNoteArea(app);
     expect(await noteHeight(app)).toBe(before);
-    expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(72);
+    expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(36);
     await app.setViewportSize({ width: 1920, height: 1080 });
     await expect.poll(() => noteHeight(app)).toBe(original);
   });
@@ -479,7 +480,9 @@ test.describe("actual note-area minimum with both panes", () => {
     await app.setViewportSize({ width: 900, height: 360 });
     await bothPanes(app);
     await minimumNoteArea(app);
-    const viewport = app.locator(".workspace-viewport");
+    await app.setViewportSize({ width: 900, height: 320 });
+    await minimumNoteArea(app);
+    const viewport = app.locator(".panel-rack");
     await expect(viewport).toHaveCount(1);
     const pageScroll = await app.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
     expect(await viewport.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
@@ -515,11 +518,11 @@ test.describe("actual note-area minimum with both panes", () => {
     await minimumNoteArea(app);
     await settled(app);
     const key = Math.max(0, Math.min(127, Math.floor((await stats(app)).view.topKey) - 3));
-    const draw = await at(app, 240, key);
+    const draw = await at(app, 360, key);
     await app.mouse.click(draw.x, draw.y);
     await expect.poll(() => sessionNotes(mock)).toEqual([[1, 240, 240, key]]);
     await settled(app);
-    await app.getByRole("region", { name: "Piano roll", exact: true }).getByRole("button", { name: "Select", exact: true }).click();
+    await tool(app, "Select").click();
     await settled(app);
     const from = await at(app, 360, key);
     const to = await at(app, 600, key);

@@ -22,12 +22,12 @@ test("one complete track fits beside Notes at the exact limit with a classic scr
   await expect.poll(barHeight).toBe(17);
   const threshold = await tracks.evaluate((el: HTMLElement) => {
     const area = el.closest(".pattern-workspace-content")!;
-    const rack = area.querySelector(".rack")!.getBoundingClientRect();
     const panel = el.closest(".playlist")!.getBoundingClientRect();
     const controls = el.getBoundingClientRect().top - panel.top;
-    // The rack and one track share one half. Notes keep the other half.
+    // At desktop width the inline editor needs its title, insets, one full row and 215 px of Notes.
+    const minimumRack = 38 + 2 * 6 + 40 + 215;
     const lower = Math.ceil(controls + 64 + (el.offsetHeight - el.clientHeight) + 1);
-    return innerHeight - area.clientHeight + 2 * (Math.ceil(rack.height) + lower);
+    return innerHeight - area.clientHeight + minimumRack + lower;
   });
   await app.setViewportSize({ width: 1280, height: threshold });
   await expect(playlist).toBeVisible();

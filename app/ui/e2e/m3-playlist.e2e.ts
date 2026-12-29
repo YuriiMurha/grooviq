@@ -210,6 +210,7 @@ test("F5 brings the Playlist back without losing the inner workspace or its note
   await workspace.evaluate(element => { element.setAttribute("data-qa-playlist-stable", "original"); });
   const selected = app.locator('.channel-name[aria-current="true"]');
   const source = await selected.elementHandle();
+  await app.getByRole("button", { name: "Maximize notes" }).click();
   await expect(app.locator(".playlist-restore")).toBeInViewport();
   const viewport = app.locator(".workspace-viewport");
   const body = app.locator(".panel-roll .roll-body"), notes = app.locator(".panel-roll .roll-canvas");

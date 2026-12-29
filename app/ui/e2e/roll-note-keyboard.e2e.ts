@@ -13,7 +13,7 @@ test.use({ seed: { project: seed }, reducedMotion: "reduce" });
 
 const grid = (page: Page) => page.getByRole("group", { name: "Piano roll note grid" });
 const status = (page: Page) => page.getByRole("status", { name: "Focused piano roll note" });
-const feel = (page: Page) => page.getByText("Feel", { exact: true });
+const beforeGrid = (page: Page) => page.getByRole("group", { name: "Bass controls" }).getByRole("slider").last();
 const readFocusPixel = async (page: Page, tick: number, pitch: number) => {
   const center = await local(page, tick, pitch);
   const { keyPx } = (await stats(page)).view;
@@ -56,7 +56,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     const typing = app.getByRole("button", { name: "Typing keyboard", exact: true });
     if ((await typing.getAttribute("aria-pressed")) === "false") await typing.click();
 
-    await tool(app, "Humanize").focus();
+    await beforeGrid(app).focus();
     await keys.press("Tab");
     await expect(grid(app)).toBeFocused();
     await expect(status(app)).toContainText(/C4.*bar 1.*beat 1.*480 ticks.*240 ticks.*80%.*unselected/i);
@@ -69,7 +69,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     await app.screenshot({ path: info.outputPath(`${renderer}-focused-and-selected.png`) });
 
     await keys.press("Shift+Tab");
-    await expect(tool(app, "Humanize")).toBeFocused();
+    await expect(beforeGrid(app)).toBeFocused();
     await expectFocusPixel(app, 1000, 64, false);
     await keys.press("ArrowLeft");
     const previews = (await mock.calls("channel_note")).length;
@@ -92,13 +92,15 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     await expect(status(app)).toContainText(/unselected/i);
     await keys.press("ArrowLeft");
     await expect(status(app)).toContainText(/C4.*, selected/i);
-    await feel(app).click();
-    const panel = app.getByRole("group", { name: "Transform amounts" });
+    const more = app.getByRole("button", { name: /^More/ });
+    await more.click();
+    await app.getByRole("menuitem", { name: "Feel", exact: true }).click();
+    const panel = app.getByRole("dialog", { name: "Feel", exact: true });
     await expect(panel).toBeVisible();
     await grid(app).focus();
     await keys.press("Escape");
     await expect(panel).toBeHidden();
-    await expect(feel(app)).toBeFocused();
+    await expect(more).toBeFocused();
     await grid(app).focus();
     await expect(status(app)).toContainText(/C4.*, selected/i);
     await keys.press("Escape");
@@ -140,7 +142,9 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     await expect.poll(async () => (await mock.calls("transport_stop")).length).toBe(1);
 
     await tool(app, "Select").click();
-    const note = await at(app, 490, 60);
+    // At the minimum step width, 10 ticks can fall less than one pixel
+    // inside a note. Aim at its middle after Home reveals a fractional tick.
+    const note = await at(app, 600, 60);
     await app.mouse.click(note.x, note.y);
     await keys.press("Delete");
     await expect.poll(() => sessionNotes(mock)).toEqual(before.filter((n) => n[3] !== 60));
@@ -149,7 +153,7 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
     await keys.press("Home");
     await expect(status(app)).toContainText(/E4/i);
     const pointerView = (await stats(app)).view.scrollTick;
-    const second = await at(app, 1010, 64);
+    const second = await at(app, 1120, 64);
     await app.mouse.move(second.x, second.y);
     await app.mouse.down({ button: "right" });
     await expect.poll(() => sessionNotes(mock)).toEqual(before.filter((n) => n[3] !== 60 && n[3] !== 64));
@@ -168,7 +172,7 @@ test("a lost WebGL context keeps the focused grid and its cursor through the 2D 
   await openRoll(app);
   await tool(app, "Select").click();
   expect((await stats(app)).renderer).toBe("webgl2");
-  await tool(app, "Humanize").focus();
+  await beforeGrid(app).focus();
   await app.keyboard.press("Tab");
   await app.keyboard.press("Enter");
   await app.keyboard.press("ArrowRight");

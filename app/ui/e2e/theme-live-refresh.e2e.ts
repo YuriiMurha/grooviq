@@ -119,7 +119,8 @@ for (const renderer of ["webgl2", "canvas2d"] as const) {
         const rollPoints = await Promise.all([local(app, 360, 60), local(app, 1080, 62), local(app, 600, 65)]);
         const selectedBar = await local(app, 240, 60);
         const unselectedBar = await local(app, 960, 62);
-        const lanePoints = [{ x: selectedBar.x + 1, y: 50 }, { x: unselectedBar.x + 1, y: 50 }, { x: rollPoints[2].x, y: 50 }];
+        const y = await velocity.evaluate(el => el.clientHeight * 0.7);
+        const lanePoints = [{ x: selectedBar.x + 1, y }, { x: unselectedBar.x + 1, y }, { x: rollPoints[2].x, y }];
         const rollPixels = () => pixelsAt(app, roll, rollPoints);
         const lanePixels = () => pixelsAt(app, velocity, lanePoints);
         const maxDistance = (actual: number[][], expected: number[][]) => Math.max(...actual.map((pixel, i) => colourDistance(pixel, expected[i])));
