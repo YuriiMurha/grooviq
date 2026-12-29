@@ -80,7 +80,7 @@ test("a new layout, a different column or a stale pattern cannot redirect a rele
   for (const target of changes) {
     const { drag, away, source } = fixture();
     drag.move(away, source, hit);
-    expect(drag.release(away, source, target)).toEqual({ kind: "cancelled" });
+    expect(drag.release(away, source, target)).toEqual({ kind: "moved" });
   }
 });
 
@@ -89,7 +89,7 @@ test("track, snap and arrangement changes retire the clip preview", () => {
   for (const patch of [{ track: 13 }, { startTick: 1200 }, { stamp: { generation: 2, revision: 12 } }]) {
     const { drag, away, source } = fixture();
     drag.move(away, source, clip);
-    expect(drag.release(away, source, { ...clip, destination: { ...clip.destination, ...patch } })).toEqual({ kind: "cancelled" });
+    expect(drag.release(away, source, { ...clip, destination: { ...clip.destination, ...patch } })).toEqual({ kind: "moved" });
   }
 });
 
@@ -116,7 +116,7 @@ test("mutating the original stamp, source or shared hit after preview cannot reb
     else if (change === "step") hit.destination.step++;
     else if (change === "pattern") hit.destination.pattern.revision++;
     else source.project[change]++;
-    expect(drag.release(away, source, hit)?.kind).toBe(change === "pattern" ? "place" : "cancelled");
+    expect(drag.release(away, source, hit)?.kind).toBe(change === "pattern" ? "place" : change === "step" ? "moved" : "cancelled");
   }
 });
 
@@ -163,7 +163,7 @@ test("a layout change alone cancels any destination even at the same pointer coo
     const f = fixture();
     f.drag.move(f.away, f.source, f[kind]);
     const changed = { ...f[kind], layout: f[kind].layout + 1 };
-    expect(f.drag.release(f.away, f.source, changed)).toEqual({ kind: "cancelled" });
+    expect(f.drag.release(f.away, f.source, changed)).toEqual({ kind: "moved" });
     expect(f.drag.release(f.away, f.source, f[kind])).toBeNull();
   }
 });

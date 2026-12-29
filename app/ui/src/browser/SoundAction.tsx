@@ -3,15 +3,15 @@ import type { UndoProps } from "../hint/UndoButton";
 import { HintBar } from "../hint/HintBar";
 import { isProjectReplacing } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
-import { noticeLifetime, type soundNotices } from "./notices";
+import { noticeLifetime } from "./notices";
+import type { SoundPlacement } from "./useSoundPlacement";
 
-type Props = {
-  notices: ReturnType<typeof soundNotices>;
-  preview?: string;
+type Props = Pick<SoundPlacement, "notices" | "preview"> & {
   history: UndoProps;
 };
 
-export function SoundAction({ notices, preview, history }: Props) {
+export function SoundAction({ notices, preview: drag, history }: Props) {
+  const preview = useSyncExternalStore(drag.subscribe, drag.snapshot)?.text;
   const notice = useSyncExternalStore(notices.subscribe, notices.snapshot);
   const line = useRef<HTMLElement>(null);
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&

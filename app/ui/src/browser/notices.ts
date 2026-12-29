@@ -1,19 +1,42 @@
-export type Notice = { text: string; token?: string; pending?: boolean };
+export type Notice = { text: string; token?: string; pending?: boolean; refusal?: string };
 
-export function soundNotices() {
-  let current: Notice | null = null;
+export function soundSlot<T>() {
+  let current: T | null = null;
   const listeners = new Set<() => void>();
-  function show(notice: Notice | null) {
+  function show(notice: T | null) {
     current = notice;
     for (const listener of listeners) listener();
   }
   return {
     show,
-    hide: (notice: Notice) => { if (notice === current) show(null); },
+    hide: (notice: T) => { if (notice === current) show(null); },
     snapshot: () => current,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+export function soundNotices() {
+  const slot = soundSlot<Notice>();
+  let pending: Notice | null = null;
+  return {
+    ...slot,
+    show(next: Notice | null) {
+      const current = slot.snapshot();
+      pending = next?.pending ? next : null;
+      if (pending && current && !current.pending) return;
+      // Only a success can inherit the last visible refusal. Never carry the
+      // previous Undo token across an edit.
+      const refusal = current?.refusal;
+      if (next && !next.pending && !next.refusal && refusal) {
+        slot.show({ ...next, text: next.text + " " + refusal, refusal });
+      } else slot.show(next);
+    },
+    hide(notice: Notice) {
+      if (pending === notice) pending = null;
+      if (notice === slot.snapshot()) slot.show(pending);
     },
   };
 }

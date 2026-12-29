@@ -53,7 +53,7 @@ export interface BrowserHost {
   stop: (ticket: number) => void;
   waiting: (sound: Sound | null) => void;
   current: () => Placement["project"] | null;
-  report: (message: string) => void;
+  report: (message: string, recovered?: true) => void;
   // Release only this hint. The host may have displayed another action since.
   progress?: (message: string) => () => void;
   active?: () => boolean;
@@ -261,7 +261,7 @@ export class BrowserModel {
     this.host.cancelPlacement?.(true);
     this.finishProgress?.();
     for (const item of retired) item.done();
-    return retired[0]?.name;
+    return retired.length > 1 ? retired.length + " sounds" : retired[0]?.name;
   }
 
   private refreshSelection(sound: Sound, revision: number) {
@@ -557,7 +557,7 @@ export class BrowserModel {
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
         if (queue !== this.placements) return;
-        if (result) this.host.report(completionNotice("Added " + (queue[0].name || "sound"), result.escapeAfterSend));
+        if (result) this.host.report(completionNotice("Added " + (queue[0].name || "sound"), result.escapeAfterSend), true);
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;

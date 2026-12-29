@@ -423,3 +423,19 @@ test("a previous refusal and a second drag delay the first sound without losing 
     expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
   } finally { untrack(); close(); await roll.flush(); }
 });
+
+test("each deferred turn waits before reacquiring the queues with the same ticket", async () => {
+  vi.useFakeTimers();
+  const { flow, commands, session, input } = fixture();
+  session.ordered.mockResolvedValueOnce("deferred").mockResolvedValueOnce("deferred");
+  const pending = flow.submit(input);
+  await vi.advanceTimersByTimeAsync(39);
+  expect(session.ordered).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(40);
+  expect(session.ordered).toHaveBeenCalledTimes(2);
+  expect(commands.commit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(commands.prepare).toHaveBeenCalledTimes(1);
+  expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
+});

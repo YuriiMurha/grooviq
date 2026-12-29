@@ -37,3 +37,55 @@ test("finishing an old progress hint cannot hide the answer or notify a retired 
   expect(listener).toHaveBeenCalledTimes(2);
   expect(line.snapshot()).toBeNull();
 });
+
+test("progress cannot remove a result or replace its Undo", () => {
+  const line = soundNotices();
+  const added = { text: "first", token: "1" };
+  const hint = { text: "loading", pending: true };
+  line.show(added);
+  line.show(hint);
+  line.hide(hint);
+  expect(line.snapshot()).toBe(added);
+  line.show({ text: "next", token: "2" });
+  expect(line.snapshot()).toEqual({ text: "next", token: "2" });
+});
+
+test("only the newest visible refusal follows a subsequent success", () => {
+  const line = soundNotices();
+  line.show({ text: "one", refusal: "one" });
+  line.show({ text: "two", refusal: "two" });
+  line.show({ text: "new", token: "3" });
+  expect(line.snapshot()).toEqual({ text: "new two", refusal: "two", token: "3" });
+  line.hide(line.snapshot()!);
+  line.show({ text: "later" });
+  expect(line.snapshot()).toEqual({ text: "later" });
+});
+
+test("a suspended timer charges at most one tick on resume", () => {
+  vi.useFakeTimers();
+  let time = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+  const expire = vi.fn();
+  const stop = noticeLifetime(() => true, expire);
+  try {
+    time = 20_000;
+    vi.advanceTimersByTime(100);
+    for (let i = 0; i < 48; i++) { time += 100; vi.advanceTimersByTime(100); }
+    expect(expire).not.toHaveBeenCalled();
+    time += 100;
+    vi.advanceTimersByTime(100);
+    expect(expire).toHaveBeenCalledTimes(1);
+  } finally { stop(); clock.mockRestore(); }
+});
+
+test("a slow hint appears when the previous result expires only if still pending", () => {
+  const line = soundNotices();
+  const added = { text: "first", token: "1" };
+  const hint = { text: "loading", pending: true };
+  line.show(added);
+  line.show(hint);
+  line.hide(added);
+  expect(line.snapshot()).toBe(hint);
+  line.hide(hint);
+  expect(line.snapshot()).toBeNull();
+});

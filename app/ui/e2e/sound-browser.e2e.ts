@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { PlacementRequest, ProjectView } from "../src/api/generated/contract";
-import { expect, generatedWav, grid, gridCells, project, soundsFor, test, workspaceReady } from "./fixture";
+import { expect, generatedWav, grid, gridCells, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 
 const nextProject = "/qa/next.grooviq";
 const bell = "/qa/sounds/Bell.wav";
@@ -88,13 +88,17 @@ async function dragToStep(app: Page) {
 test("a second drag keeps the first prepared sound and the captured step", async ({ app, mock }) => {
   await openLibrary(app, true);
   await startBell(app);
+  await app.setViewportSize({ width: 640, height: 650 });
+  await app.getByRole("button", { name: "Sounds", exact: true }).click();
   await dragToStep(app);
+  await app.locator(".rack-grid").evaluate(grid => { grid.scrollLeft = 46; });
+  await expect(app.locator(".sound-action")).toContainText("step 6");
   await ready(app);
   expect(await mock.calls("channel_add")).toHaveLength(0);
   await app.mouse.up();
   await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Bell", "Rim"]);
   await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toContainEqual({
-    kind: "toggleStep", channel: (await mock.view()).channels[2].id, step: 3,
+    kind: "toggleStep", channel: (await mock.view()).channels[2].id, step: 5,
   });
 });
 
@@ -107,22 +111,31 @@ test("drop a named sound on a Playlist track without adding a channel", async ({
   await app.mouse.down();
   await app.mouse.move(box.x + 60, box.y + 32, { steps: 8 });
   await app.mouse.up();
-  await expect(app.locator(".sound-action")).toContainText("Bell");
+  await expect(app.locator(".sound-action")).toContainText("Added Bell");
   expect((await mock.calls("audio_import"))[0].args).toMatchObject({ name: "Bell", track: 7, startTick: 960 });
   expect(await mock.calls("channel_add")).toHaveLength(0);
+  const playlist = app.getByRole("region", { name: "Playlist", exact: true });
+  await expect(playlist.getByRole("status")).toHaveText("1 clips");
+  await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
+  await expect(playlist.getByRole("status")).toHaveText("0 clips");
 });
 
 test("Escape cancels the drag and preserves the earlier choice and Playlist position", async ({ app, mock }) => {
   await openLibrary(app);
   const canvas = app.getByRole("application", { name: "Playlist clips" });
-  const before = await canvas.boundingBox();
+  const before = (await canvas.boundingBox())!;
+  const pixels = () => pixelsAt(app, canvas, [{ x: 56, y: 42 }]);
+  const background = await pixels();
   await app.getByRole("option", { name: /Bell/ }).click();
   const waiting = app.getByRole("button", { name: "Add Bell at step 4", exact: true });
   await expect(waiting).toBeVisible();
   expect(await canvas.boundingBox()).toEqual(before);
   await dragToStep(app);
   expect(await canvas.boundingBox()).toEqual(before);
+  await app.mouse.move(before.x + 60, before.y + 32, { steps: 5 });
+  await expect.poll(pixels).not.toEqual(background);
   await app.keyboard.press("Escape");
+  await expect.poll(pixels).toEqual(background);
   await app.mouse.up();
   await expect(waiting).toBeVisible();
   await app.keyboard.press("Escape");
@@ -131,13 +144,27 @@ test("Escape cancels the drag and preserves the earlier choice and Playlist posi
   expect(await mock.calls("channel_add")).toHaveLength(0);
 });
 
-test("Enter keeps the list focused and Undo removes the new channel", async ({ app, mock }) => {
-  await openLibrary(app);
-  await startBell(app);
-  await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
-  await expect(app.getByRole("listbox")).toBeFocused();
-  await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
-  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick"]);
+test.describe("a scrolling rack", () => {
+  const names = Array.from({ length: 20 }, (_, i) => "Kick " + (i + 1));
+  test.use({ seed: { project: project(names), files: soundsFor([...names, "Bell"]) } });
+
+  test("Enter reveals the new channel and Undo remains available across a dialog", async ({ app, mock }) => {
+    await app.clock.install();
+    await openLibrary(app);
+    await startBell(app);
+    const line = app.locator(".sound-action");
+    await expect(line).toContainText("Added Bell");
+    await expect(app.getByRole("group", { name: "Bell", exact: true })).toBeInViewport();
+    await expect(app.getByRole("listbox")).toBeFocused();
+    await expect(app.getByRole("option", { selected: true })).toHaveCount(0);
+    await expect(app.getByRole("group", { name: "Waiting sound" })).toHaveCount(0);
+    await app.keyboard.press("ControlOrMeta+o");
+    await expect(app.getByRole("dialog")).toBeVisible();
+    await app.clock.runFor(5500);
+    await app.getByRole("button", { name: "Cancel", exact: true }).click();
+    await line.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(names);
+  });
 });
 
 test("the Open picker holds a ready sound until Cancel or a different project", async ({ app, mock }) => {

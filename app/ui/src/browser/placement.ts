@@ -25,6 +25,7 @@ export type Placement = Source & { readonly destination: Destination };
 export type Release =
   | { kind: "click" }
   | { kind: "cancelled" }
+  | { kind: "moved" }
   | { kind: "place"; request: Placement };
 
 export function copyDestination(target: Destination): Destination {
@@ -110,8 +111,9 @@ export class PlacementDrag {
     this.cancel();
     if (!this.current(pointer, now)) return { kind: "cancelled" };
     if (!this.moved && !crossedThreshold(this.origin, pointer)) return { kind: "click" };
-    if (!shown || !hit || shown.layout !== hit.layout || !sameTarget(shown.destination, hit.destination)) {
-      return { kind: "cancelled" };
+    if (!shown) return { kind: "cancelled" };
+    if (!hit || shown.layout !== hit.layout || !sameTarget(shown.destination, hit.destination)) {
+      return { kind: "moved" };
     }
     return { kind: "place", request: { ...this.source, destination: shown.destination } };
   }

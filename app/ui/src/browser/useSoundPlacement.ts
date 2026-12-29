@@ -13,7 +13,7 @@ import type { useSession } from "../project/useSession";
 import { BrowserModel, soundName, type Sound } from "./browser";
 import { soundDrag, type DragPreview } from "./soundDrag";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
-import { soundNotices } from "./notices";
+import { soundNotices, soundSlot } from "./notices";
 import { placementHost } from "./host";
 import { completionNotice, placementFlow, placementProblem, sameProject } from "./placementFlow";
 
@@ -29,7 +29,6 @@ function describeClip(destination: { track: number; startTick: number }, { sessi
 
 function bind(
   latest: Binding, waiting: (sound: Sound | null) => void,
-  preview: (preview: DragPreview | null) => void,
   reveal: (id: number) => void,
 ) {
   const notices = soundNotices();
@@ -133,7 +132,7 @@ function bind(
   });
   const host = placementHost({
     ...flow, current: stamp, waiting,
-    report: text => show({ text }),
+    report: (text, recovered) => show(recovered ? { text } : { text, refusal: text }),
     progress: text => {
       const notice = { text, pending: true };
       show(notice);
@@ -141,15 +140,21 @@ function bind(
     },
   });
   const model = new BrowserModel({ ...host, current });
-  const drag = soundDrag(model, () => latest.session.latest.current.view, preview);
-  return { model, work, flow, latest, drag, notices };
+  const preview = soundSlot<DragPreview & { text: string }>();
+  const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
+    if (!target) return preview.show(null);
+    const text = target.offTrack ? "Drop on a Playlist track." :
+      "Add " + soundName(target.sound.name) + (target.clip ? describeClip(target.clip, latest) :
+        target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel");
+    preview.show({ ...target, text });
+  });
+  return { model, work, flow, latest, drag, notices, preview };
 }
 
 export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
   const [waiting, setWaiting] = useState<Sound | null>(null);
-  const [preview, setPreview] = useState<DragPreview | null>(null);
   const [reveal, setReveal] = useState<number>();
-  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setPreview, setReveal));
+  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal));
   useLayoutEffect(() => { Object.assign(binding.latest, { session, playlist }); }, [binding, session, playlist]);
   useEffect(() => {
     void binding.flow.start();
@@ -157,7 +162,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     let interrupted: string | undefined;
     const retiring = onProjectReplacing(() => { interrupted = binding.model.retirePlacements(); });
     const reportInterrupted = () => {
-      if (interrupted) binding.notices.show({ text: placementProblem("notAdded", interrupted).message });
+      if (interrupted) binding.model.host.report(placementProblem("notAdded", interrupted).message);
       interrupted = undefined;
     };
     const failed = onProjectReplaceFailed(reportInterrupted);
@@ -170,13 +175,10 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     });
     return () => { binding.drag.cancel(); unregister(); retiring(); replaced(); failed(); };
   }, [binding]);
-  const previewText = preview ? preview.offTrack ? "Drop on a Playlist track." :
-    "Add " + soundName(preview.sound.name) + (preview.clip ? describeClip(preview.clip, { session, playlist }) :
-      preview.step !== undefined ? " at step " + (preview.step + 1) : " as a new channel") : undefined;
   return useMemo(() => ({
-    model: binding.model, waiting, reveal, preview: preview?.clip || preview?.offTrack ? null : preview,
-    startDrag: binding.drag.start, cancelDrag: binding.drag.cancel, notices: binding.notices, previewText, unsettled: binding.work.unsettled,
-  }), [binding, waiting, reveal, preview, previewText]);
+    model: binding.model, waiting, reveal, preview: binding.preview,
+    startDrag: binding.drag.start, cancelDrag: binding.drag.cancel, notices: binding.notices, unsettled: binding.work.unsettled,
+  }), [binding, waiting, reveal]);
 }
 
 export type SoundPlacement = ReturnType<typeof useSoundPlacement>;

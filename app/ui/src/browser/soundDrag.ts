@@ -109,6 +109,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       const result = drag.release(point(e), source(), drag.dragging ? hit(e) : null);
       stop();
       if (result?.kind === "place") void model.place(result.request);
+      else if (result?.kind === "moved") model.host.report("The target moved. Drop the sound again.");
     }, options);
     const lost = (e: PointerEvent) => { if (e.pointerId === id) stop(); };
     host.addEventListener("lostpointercapture", e => { if (e.target === host) lost(e); }, options);

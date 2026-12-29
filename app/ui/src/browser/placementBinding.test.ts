@@ -163,3 +163,27 @@ test("a ticket expiring in the queue cannot send or block the next project edit"
   expect(send).not.toHaveBeenCalled();
   expect(await queue.flush()).toBe(true);
 });
+
+for (const reason of ["priorFailure", "detached", "stale"] as const) {
+  test("a roll barrier reporting " + reason + " before send defers the same valid ticket", async () => {
+    const { run } = fixture();
+    const close = setRollHistory({ run: vi.fn(), barrier: async () => ({ status: "cancelled", reason }) });
+    const send = vi.fn(async () => {});
+    try {
+      await expect(run(send)).resolves.toBe("deferred");
+      expect(send).not.toHaveBeenCalled();
+    } finally { close(); }
+  });
+}
+
+test("a pointer held on entry to the roll barrier defers without sending", async () => {
+  const { run } = fixture();
+  const win = new EventTarget();
+  const untrack = trackDrags(win);
+  const send = vi.fn(async () => {});
+  try {
+    win.dispatchEvent(new Event("pointerdown"));
+    await expect(run(send)).resolves.toBe("deferred");
+    expect(send).not.toHaveBeenCalled();
+  } finally { untrack(); }
+});

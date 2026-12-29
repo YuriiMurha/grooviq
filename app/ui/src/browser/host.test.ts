@@ -336,7 +336,7 @@ test("the native adapter and host report the recovered pick and distinguish a la
     submit.mockResolvedValueOnce({ escapeAfterSend });
     model.audition(0);
     await model.place();
-    expect(report).toHaveBeenLastCalledWith(expect.stringContaining(model.row(0)!.name));
+    expect(report).toHaveBeenLastCalledWith(expect.stringContaining(model.row(0)!.name), true);
     expect(waiting).toHaveBeenLastCalledWith(null);
     expect(model.selected).toBeUndefined();
   }
@@ -399,4 +399,13 @@ test("two separate single clicks on the same waiting pick both add it", async ()
   release();
   await vi.advanceTimersByTimeAsync(0);
   expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(0)!.id]);
+});
+
+test("a replacement accounts for the active sound and all queued choices", async () => {
+  const { model, submit } = await fixture();
+  submit.mockReturnValueOnce(new Promise<void>(() => {}));
+  const pending = [0, 1, 2].map(index => { model.move(index); return model.place(); });
+  expect(model.retirePlacements()).toContain("3");
+  await Promise.all(pending);
+  expect(submit).toHaveBeenCalledTimes(1);
 });

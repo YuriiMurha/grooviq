@@ -177,6 +177,9 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
         }));
         check();
         if (turn !== "deferred" || result) break;
+        // A closed roll can defer immediately even when no pointer is held.
+        await wait(new Promise<void>(resolve => setTimeout(resolve, 40)));
+        check();
       }
       if (!result) throw "unsettled";
       if (result === "recovered") return { escapeAfterSend: job.escapeAfterSend };

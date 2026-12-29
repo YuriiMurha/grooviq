@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { ProjectView } from "../api/project";
 import { EDGE, rackColumns } from "../rack/rackLayout";
-import { soundName } from "./browser";
+import { soundName, type Sound } from "./browser";
 import type { SoundPlacement } from "./useSoundPlacement";
 import "./waiting.css";
 
@@ -12,9 +12,18 @@ type Props = {
   grid: RefObject<HTMLDivElement | null>;
 };
 
-export function WaitingRow({ sounds, view, rows, grid }: Props) {
-  const { model, preview } = sounds;
-  const waiting = preview?.sound ?? sounds.waiting;
+export function WaitingRow(props: Props) {
+  const { preview, waiting } = props.sounds;
+  const target = useSyncExternalStore(preview.subscribe, preview.snapshot);
+  const rack = target?.clip || target?.offTrack ? null : target;
+  const sound = rack?.sound ?? waiting;
+  return sound && <Strip {...props} waiting={sound} preview={rack} />;
+}
+
+function Strip({ sounds, view, rows, grid, waiting, preview }: Props & {
+  waiting: Sound; preview: { step?: number } | null;
+}) {
+  const { model } = sounds;
   const [step, setStep] = useState(0);
   const viewport = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -49,7 +58,6 @@ export function WaitingRow({ sounds, view, rows, grid }: Props) {
       strip.removeEventListener("scroll", back);
     };
   }, [grid, rows, hasRows]);
-  if (!waiting) return null;
   const name = soundName(waiting.name);
   const hit = (index: number) => {
     const project = model.host.current();

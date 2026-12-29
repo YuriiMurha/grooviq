@@ -9,7 +9,7 @@ export interface PlacementPort {
   // Null while a project is being replaced or a modal blocks editing.
   current: () => ProjectStamp | null;
   waiting: (sound: Sound | null) => void;
-  report: (message: string) => void;
+  report: BrowserHost["report"];
   progress?: BrowserHost["progress"];
   start?: () => Promise<boolean>;
   active?: BrowserHost["active"];
@@ -35,7 +35,7 @@ export function placementHost(port: PlacementPort, library = nativeLibrary()): B
     cancelPlacement: port.cancelPlacement,
     waiting: waiting.waiting,
     current: () => port.current(),
-    report: message => port.report(message),
+    report: port.report,
     async place(sound, target) {
       const current = port.current();
       const origin = target.project;

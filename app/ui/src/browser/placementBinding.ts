@@ -13,7 +13,6 @@ export async function publishInOrder(
   expires: number,
   beforeSend?: () => Promise<void>,
 ): Promise<void | "deferred"> {
-  let deferred = false;
   let delivered = false;
   let refusal: { reason: unknown } | undefined;
   let queued: Promise<void> | undefined;
@@ -26,10 +25,7 @@ export async function publishInOrder(
         return;
       }
       // The roll barrier's still() checks the pointer again at this turn.
-      if (!still() || !allowed()) {
-        deferred = true;
-        return;
-      }
+      if (!still() || !allowed()) return;
       await work.run(async () => {
         try { await edit(); }
         catch (reason) { refusal = { reason }; }
@@ -43,8 +39,9 @@ export async function publishInOrder(
   await queued;
   if (refusal) throw refusal.reason;
   if (delivered) return;
-  if (deferred || (result.status === "cancelled" && result.reason === "blocked")) return "deferred";
-  throw result.status === "cancelled" ? result.error ?? "unsettled" : "unsettled";
+  if (result.status === "cancelled" && result.reason === "failed") throw result.error ?? "unsettled";
+  if (!valid()) throw "cancelled";
+  return "deferred";
 }
 
 export function clipPosition(
