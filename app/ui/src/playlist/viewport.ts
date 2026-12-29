@@ -16,10 +16,13 @@ export function splitTick(tick: number): [number, number] {
   const high = Math.floor(tick / 4096);
   return [high, tick - high * 4096];
 }
-export function projectClips(page: ArrangementPage, bpm: number): RenderClip[] {
+export function projectClips(page: ArrangementPage, bpm: number) {
+  // Share each projected clip with its lane in paint order. Hit tests and drops
+  // can then skip unrelated tracks without a second pass over the project.
+  const lanes = Array.from({ length: page.tracks.length }, () => [] as RenderClip[]);
   const tracks = new Map(page.tracks.map((track, index) => [track.id, { index, ink: track.color, mute: track.mute }]));
   const assets = new Map(page.audioAssets.map(asset => [asset.id, asset]));
-  return page.clips.map(clip => {
+  const clips = page.clips.map(clip => {
     const track = tracks.get(clip.track);
     if (!track) throw new Error("A clip refers to an unavailable track. Refresh the playlist.");
     let length: number;
@@ -29,8 +32,11 @@ export function projectClips(page: ArrangementPage, bpm: number): RenderClip[] {
       length = audioDurationTicks(clip.content.sourceEnd - clip.content.sourceStart, asset.sourceRate, bpm);
     } else length = clip.content.lengthTicks;
     integer(length, "visible clip length", 1); integer(clip.startTick, "visible clip onset");
-    return { id: clip.id, name: clip.name, kind: clip.content.type, trackIndex: track.index, startTick: clip.startTick, lengthTicks: Math.min(length, MAX_SONG_TICKS - clip.startTick), ink: track.ink, muted: clip.muted || track.mute };
+    const projected: RenderClip = { id: clip.id, name: clip.name, kind: clip.content.type, trackIndex: track.index, startTick: clip.startTick, lengthTicks: Math.min(length, MAX_SONG_TICKS - clip.startTick), ink: track.ink, muted: clip.muted || track.mute };
+    lanes[track.index].push(projected);
+    return projected;
   });
+  return { clips, lanes };
 }
 export function extent(clips: readonly RenderClip[], tracks: number, view: PlaylistView, barTicks: number, cursorTick = 0): { width: number; height: number } {
   const end = clips.reduce((max, clip) => Math.max(max, clip.startTick + clip.lengthTicks), cursorTick);

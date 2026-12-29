@@ -10,7 +10,7 @@ const arrangement: ArrangementPage = { generation: 3, revision: 9, offset: 0, to
   clips: [{ id: 7, track: 2, name: "Loop", startTick: 0, muted: false, content },
     { id: 8, track: 5, name: "Loop", startTick: 960, muted: false, content }],
   warnings: [], playMode: "pattern", songError: null, pendingRequests: [], loopRegion: null };
-const clips = projectClips(arrangement, 120);
+const { clips } = projectClips(arrangement, 120);
 const view = viewport(100, 64, 0, 0, 192, 3840);
 const packet = { generation: 3n, request: 1n, asset: 4, rate: 8000, channels: 2, frames: 800,
   start: 0, end: 800, bins: 1, peaks: new Float32Array([-1, 0, 0, 1]) };
