@@ -284,7 +284,7 @@ impl SamplerEdit {
         }
     }
 
-    fn validate(&self) -> Result<(), EditError> {
+    pub(crate) fn validate(&self) -> Result<(), EditError> {
         if self.version != RECIPE_VERSION {
             return Err(EditError::Version);
         }
@@ -471,6 +471,9 @@ impl ChannelEdit {
 /// changes, except that a missing sound may have kept its exact original text.
 #[derive(Debug)]
 pub(crate) enum SampleEdit {
+    // Removing a recipe is an explicit action. Plain relinks never authorize it.
+    Clear,
+    Snapshot(Box<ChannelEdit>),
     Plain,
     Kept(Arc<RawValue>),
     Verified(Original),
@@ -491,8 +494,16 @@ impl SampleEdit {
         Ok([before, Self::Verified(Original::inspect(file)?)])
     }
 
-    pub(crate) fn text_bytes(&self) -> usize {
+    pub(crate) fn snapshot(channel: &crate::Channel) -> Self {
+        channel
+            .sampler_edit
+            .clone()
+            .map_or(Self::Clear, Self::Snapshot)
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
         match self {
+            Self::Snapshot(entry) => entry.retained_bytes(),
             Self::Kept(raw) => raw.get().len(),
             _ => 0,
         }
@@ -505,6 +516,8 @@ impl SampleEdit {
         pcm: Option<&SampleBuf>,
     ) -> Result<(), EditError> {
         match self {
+            Self::Clear => channel.sampler_edit = None,
+            Self::Snapshot(entry) => channel.sampler_edit = Some(entry.clone()),
             Self::Plain if channel.sampler_edit.is_some() => return Err(EditError::Settings),
             Self::Plain => {}
             Self::Kept(raw) => {
