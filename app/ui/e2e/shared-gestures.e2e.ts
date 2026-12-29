@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, presetValues, project, soundsFor, test } from "./fixture";
+import { openPatterns } from "./patternHelpers";
 
 const beat = project(["Kick"]);
 beat.channels.push({
@@ -194,18 +195,22 @@ for (const target of ["volume", "filter", "marker"] as const) {
 }
 
 test("renaming an inactive pattern refreshes its row through Undo and Redo and leaves the roll alone", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
-  const row = (name: string) => rail.getByRole("button", { name, exact: true });
+  const list = await openPatterns(app);
+  const row = (name: string) => list.getByRole("button", { name, exact: true });
   await row("New").click();
   await row("New pattern").click();
-  await row("Rename").click();
-  await rail.getByRole("textbox", { name: "Pattern name" }).fill("Bridge");
+  await openPatterns(app);
+  await row("Rename New pattern").click();
+  await list.getByRole("textbox", { name: "Pattern name" }).fill("Bridge");
   await row("Save name").click();
   await expect(row("Bridge")).toHaveAttribute("aria-current", "true");
   await row("Pattern 1").click();
+  await openPatterns(app);
   await expect(row("Pattern 1")).toHaveAttribute("aria-current", "true");
+  await app.keyboard.press("Escape");
   await app.keyboard.press("F7");
   await expect(app.getByLabel("Piano roll notes")).toBeVisible();
+  await openPatterns(app);
   const active = await mock.view();
   const reads = (await mock.calls("pattern_notes")).length;
   for (const [shortcut, expected] of [["ControlOrMeta+z", "New pattern"], ["ControlOrMeta+Shift+z", "Bridge"]] as const) {
@@ -218,19 +223,22 @@ test("renaming an inactive pattern refreshes its row through Undo and Redo and l
 });
 
 test("Undo of the selected new pattern waits for recording to stop and retries its token", async ({ app, mock }) => {
-  const rail = app.getByRole("complementary", { name: "Patterns" });
-  await rail.getByRole("button", { name: "New", exact: true }).click();
-  const added = rail.getByRole("button", { name: "New pattern", exact: true });
+  const list = await openPatterns(app);
+  await list.getByRole("button", { name: "New", exact: true }).click();
+  const added = list.getByRole("button", { name: "New pattern", exact: true });
   await added.click();
+  await openPatterns(app);
   await expect(added).toHaveAttribute("aria-current", "true");
   await app.getByRole("button", { name: "Record", exact: true }).click();
   await expect.poll(async () => (await mock.view()).recording).toBe(true);
+  await openPatterns(app);
   const token = await app.evaluate(async () => {
     const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke(name: string, args: object): Promise<{ token: string }> } }).__TAURI_INTERNALS__;
     return (await ipc.invoke("history_head", { undo: true })).token;
   });
   await app.keyboard.press("ControlOrMeta+z");
   await expect(added).toHaveCount(0);
+  await expect(list.getByRole("button", { name: "Pattern 1", exact: true })).toHaveAttribute("aria-current", "true");
   expect((await mock.view()).recording).toBe(false);
   expect((await mock.calls("step_history_head")).map(call => call.args.token)).toEqual([token]);
   await app.keyboard.press("ControlOrMeta+Shift+z");
@@ -282,7 +290,7 @@ test.describe("finishing input before a project command", () => {
           await expect.poll(async () => (await mock.view()).path).toBe("/qa/adjust.grooviq");
           expect(await mock.eval<number>(`m => m.file('/qa/adjust.grooviq').project.${amount}`)).toBeCloseTo(shown, 3);
         } else {
-          await app.getByRole("complementary", { name: "Patterns" }).getByRole("button", { name: "Other", exact: true }).click();
+          await (await openPatterns(app)).getByRole("button", { name: "Other", exact: true }).click();
           await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(3);
           expect(await read()).toBeCloseTo(shown, 3);
         }

@@ -198,7 +198,7 @@ test("playlist seek uses the current arrangement revision after a playback mode 
     await expect.poll(async () => (await mock.calls("project_view")).length).toBeGreaterThan(views);
     // Let project-view effects run in the input event that releases the held native readback.
     await mock.eval("m => window.addEventListener('click', () => m.releaseCommand('project_view'), { once: true })");
-    await app.getByRole("heading", { name: "Patterns", exact: true }).click();
+    await app.getByRole("heading", { name: "Playlist", exact: true }).click();
   } finally {
     await mock.eval("m => m.releaseCommand('project_view')");
   }
