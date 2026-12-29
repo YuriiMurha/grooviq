@@ -19,7 +19,9 @@ function fixture() {
   const placements: string[] = [];
   const place = deferred<void>();
   const waiting: (Sound | null)[] = [];
+  const report = vi.fn();
   const host: BrowserHost = {
+    current: () => ({ generation: 1, replacements: 0 }), report,
     watch(next) { update = next; update([folder]); return () => {}; },
     choose: async () => {}, refresh: async () => {}, cancel: async () => {}, remove: async () => {},
     search(query) {
@@ -42,7 +44,7 @@ function fixture() {
   const first = Array.from({ length: pageSize }, (_, i) => row(i));
   const model = new BrowserModel(host);
   const close = model.connect();
-  return { folder, update, row, first, model, searches, plays, stops, placements, waiting, place, close };
+  return { folder, update, row, first, model, searches, plays, stops, placements, waiting, place, close, report };
 }
 
 test("late pages and late preview errors cannot replace a newer search or sound", async () => {
@@ -170,17 +172,18 @@ test("placing clears the waiting sound but leaves the playing ticket available t
   expect(f.model.card).toBeUndefined();
 });
 
-test("one Enter at a time and an older placement cannot clear a later pick", async () => {
+test("two deliberate placements of the same pick survive a later selection", async () => {
   const f = fixture();
   f.searches[0].reply.resolve({ hits: f.first, next: 128 });
   await Promise.resolve();
   f.model.move(0);
   const placed = f.model.place();
-  void f.model.place();
+  const second = f.model.place();
+  expect(f.placements).toEqual(["0"]);
   f.model.move(1);
   f.place.resolve();
-  await placed;
-  expect(f.placements).toEqual(["0"]);
+  await Promise.all([placed, second]);
+  expect(f.placements).toEqual(["0", "0"]);
   expect(f.model.selected?.id).toBe("1");
 });
 
@@ -547,7 +550,8 @@ test.each(["online", "unreadable"] as const)("Enter and Add both refuse %s witho
   expect(f.model.enterAdds).toBe(false);
   f.model.enter();
   expect(f.placements).toEqual([]);
-  if (detail === "online") expect(f.model.error).toBeTruthy();
+  expect(f.model.error).toBeTruthy();
+  expect(f.report).toHaveBeenCalledWith(expect.objectContaining({ kind: "refused", text: f.model.error }));
 });
 
 test("the filtered result size is unknown until the final cursor, even for full pages", async () => {

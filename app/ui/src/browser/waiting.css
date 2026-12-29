@@ -1,0 +1,48 @@
+.waiting-row {
+  --name-width: clamp(150px, 30%, 340px);
+  display: grid;
+  grid-template-columns: var(--name-width) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 4px 16px 6px;
+  position: sticky;
+  bottom: 0;
+  background: var(--bg);
+}
+.waiting-name {
+  height: 28px;
+  padding-inline: 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px dashed var(--muted);
+  border-radius: var(--radius-m);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.waiting-grid { overflow-x: auto; scrollbar-width: thin; }
+.waiting-grid > div { height: 28px; position: relative; }
+.waiting-grid button {
+  position: absolute;
+  height: 100%;
+  background: var(--step-a);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-step);
+  cursor: pointer;
+}
+.waiting-grid button:nth-child(8n+5), .waiting-grid button:nth-child(8n+6),
+.waiting-grid button:nth-child(8n+7), .waiting-grid button:nth-child(8n+8) { background: var(--step-b); }
+.waiting-row button:is(:hover, :focus-visible, [data-preview]) { border-color: var(--select); outline: 2px solid var(--select); outline-offset: -2px; }
+.sound-action { display: flex; align-items: center; gap: 10px; }
+.sound-action span { overflow: hidden; text-overflow: ellipsis; }
+.sound-action button { color: var(--text); cursor: pointer; border: 1px solid var(--line); background: var(--raised); border-radius: var(--radius-s); }
+.sb-row, .sb-preview { user-select: none; -webkit-user-select: none; }
+.sb-row, .sb-caption, .sb-detail { cursor: grab; }
+.waiting-grid button[data-preview] { background: var(--select); }
+.sb-dismiss { position: absolute; z-index: 14; inset: 0 auto 0 100%; width: calc(100vw - 44px); }
+/* Keep the Playlist still as a drag passes over the rack. */
+.rack-foot:has(> .waiting-row) { position: sticky; bottom: 0; }
+.rack-foot:has(> .waiting-row) > :not(.waiting-row) { visibility: hidden; }
+.rack-foot > .waiting-row { position: absolute; inset: 0; padding-block: 0; }

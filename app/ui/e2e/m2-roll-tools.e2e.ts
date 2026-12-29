@@ -45,7 +45,8 @@ test.describe("the grid picker", () => {
     await choosePickerOption(app, "Key", "D", dialog);
     await expect.poll(async () => (await stats(app)).scaleMask).toBe(D_MAJOR);
     await finishTool(app);
-    await app.setViewportSize({ width: 1280, height: 800 });
+    // Sounds takes 240 px of the window, the rest must hold the Key picker inline.
+    await app.setViewportSize({ width: 1520, height: 800 });
     await settled(app);
     const toolbar = app.getByRole("toolbar", { name: "Piano roll tools" });
     await choosePickerOption(app, "Key", next, toolbar);

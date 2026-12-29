@@ -1,9 +1,13 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent, RefObject } from "react";
+import { historyDragActive } from "../project/noteHistory";
+import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
+import { placementEscape } from "./placement";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
-import type { BrowserHost, Detail, Folder, Sound } from "./browser";
+import type { Detail, Folder, Sound } from "./browser";
+import type { StartDrag } from "./soundDrag";
 import "./browser.css";
 
 export type Density = "compact" | "roomy";
@@ -49,7 +53,7 @@ function Row({ model, sound, index, id, pitch, inView }: {
   return (
     <div className="sb-row" role="option" aria-selected={selected}
       id={id} aria-posinset={index + 1} aria-setsize={model.resultSize}
-      data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
+      data-index={index} data-active={model.active === index} data-playing={playing} style={{ top: index * pitch }}
       aria-label={[name, sound.folder, duration(detail), playing && "Playing"].filter(Boolean).join(", ")}
       title={sound.folder ? sound.folder + " / " + name : name}
       onClick={() => model.audition(index, true)}>
@@ -101,14 +105,14 @@ function Results({ model, list, pitch }: {
     };
     if (event.key in targets) model.move(Math.max(0, Math.min(model.count - 1, targets[event.key])), event.repeat);
     else if (event.key === "Enter") {
-      if (!event.repeat) model.enter();
+      model.enter(false, event.repeat);
     } else return;
     event.preventDefault();
     event.stopPropagation();
   }
 
   return (
-    <div ref={list} role="listbox" aria-label="Sounds" aria-busy={model.loading}
+    <div ref={list} role="listbox" data-project-keys="" aria-label="Sounds" aria-busy={model.loading}
       aria-activedescendant={visible ? id + active : undefined} tabIndex={0} className="sb-results"
       onKeyDown={key}
       onKeyUp={e => { if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key)) model.release(); }}
@@ -131,7 +135,7 @@ function Results({ model, list, pitch }: {
   );
 }
 
-function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
+function Preview({ model, sound, list }: { model: BrowserModel; sound: Sound; list: RefObject<HTMLDivElement | null> }) {
   const missing = model.unavailable;
   const name = soundName(sound.name);
   useDetailRequest(model, sound, missing);
@@ -150,7 +154,11 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
           <span dir="auto" title={sound.folder}>{sound.folder || model.folders.find(f => f.id === sound.root)?.name}</span>
         </div>
         <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
-          aria-label="Add to rack" disabled={!model.canPlace} onClick={() => void model.place()}>
+          onKeyDown={event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
+          aria-label="Add to rack" disabled={!model.canPlace} onClick={event => {
+            list.current?.focus({ preventScroll: true });
+            model.addClick(event.detail);
+          }}>
           <Glyph name="plus" />
         </button>
       </div>
@@ -202,10 +210,11 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
   );
 }
 
-export function SoundBrowser({ host, narrow, density = "compact" }: {
-  host: BrowserHost; narrow: boolean; density?: Density;
+// The workspace and the panel share one model so a drop and Enter go
+// through the same placement guard, even when the overlay is hidden.
+export function SoundBrowser({ model, narrow, density = "compact", closeRow, startDrag, cancelDrag }: {
+  model: BrowserModel; narrow: boolean; density?: Density; startDrag?: StartDrag; cancelDrag?: () => boolean; closeRow?: () => void;
 }) {
-  const model = useMemo(() => new BrowserModel(host), [host]);
   useSyncExternalStore(model.subscribe, model.snapshot);
   useEffect(() => model.connect(), [model]);
   const [expanded, setExpanded] = useState(false);
@@ -227,11 +236,15 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
     if (hadFolder.current && !folder && (focus === document.body || panel.current?.contains(focus))) {
       addFolder.current?.focus();
     }
+    if (!hadFolder.current && folder && narrow && expanded && focus === document.body) {
+      search.current?.focus();
+    }
     hadFolder.current = !!folder;
-  }, [folder]);
+  }, [folder, narrow, expanded]);
 
   useLayoutEffect(() => {
     if (!open) model.stop();
+    model.host.setOpen?.(open);
   }, [model, open]);
 
   const close = useCallback(() => {
@@ -257,35 +270,67 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
     };
   }, [expanded, narrow, model]);
 
+  const escape = useEffectEvent((event: globalThis.KeyboardEvent, silenced: boolean) => {
+    if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || modalIsOpen()) return;
+    if (isTypingTarget(event.target, "project") &&
+        !(event.target instanceof Element && event.target.closest(".sb-host"))) return;
+    const { dismiss } = placementEscape({
+      drag: historyDragActive(),
+      menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not(.sb-results):not([hidden]), .roll-feel[open]'),
+      find: false, overlay: narrow && expanded, placement: model.host.active?.(), row: !!closeRow,
+      waiting: !!model.selected, preview: silenced,
+    });
+    if (dismiss === "overlay") close();
+    else if (dismiss === "placement") model.cancelPlacement();
+    else if (dismiss === "row") closeRow?.();
+    else if (dismiss === "waiting") model.clearSelection();
+    else if (dismiss || !silenced) return;
+    event.preventDefault();
+  });
   useEffect(() => {
-    function escape(event: globalThis.KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || event.repeat || event.defaultPrevented) return;
-      if (narrow && expanded) close();
-      else if (model.auditionPending) model.stop();
-      else if (model.selected) model.clearSelection();
-      else return;
-      event.stopPropagation();
-      event.preventDefault();
+    // Menus may consume Escape during capture. A press that silenced the
+    // preview must never also discard the waiting choice.
+    let silenced: globalThis.KeyboardEvent | undefined;
+    function capture(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing || event.repeat) return;
+      if (model.auditionPending) {
+        model.stop();
+        silenced = event;
+      }
+      if (cancelDrag?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
-    // Kit menus consume Escape during capture. Let the menu close first.
-    function silenceMenu(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing && !event.repeat &&
-          panel.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) model.stop();
-    }
-    window.addEventListener("keydown", silenceMenu, true);
-    window.addEventListener("keydown", escape);
+    const key = (event: globalThis.KeyboardEvent) => escape(event, silenced === event);
+    window.addEventListener("keydown", capture, true);
+    window.addEventListener("keydown", key);
     return () => {
-      window.removeEventListener("keydown", silenceMenu, true);
-      window.removeEventListener("keydown", escape);
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("keydown", key);
     };
-  }, [expanded, narrow, model, close]);
+  }, [model, cancelDrag]);
 
   return (
-    <div className="sb-host" data-narrow={narrow}>
+    <div className="sb-host" data-narrow={narrow}
+      onMouseDown={event => {
+        if (startDrag && event.button === 0 && event.target instanceof Element &&
+            !event.target.closest("button") && event.target.closest(".sb-row, .sb-preview")) event.preventDefault();
+      }}
+      onKeyDown={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
+      onKeyUp={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
+      onPointerDown={event => {
+      if (!startDrag || !(event.target instanceof Element) || event.target.closest("button")) return;
+      const row = event.target.closest<HTMLElement>(".sb-row");
+      const sound = row ? model.row(Number(row.dataset.index)) : event.target.closest(".sb-preview") ? model.card : undefined;
+      if (sound) startDrag(event.nativeEvent, event.currentTarget, sound, narrow ? close : undefined);
+    }}>
       {narrow && <button type="button" className="sb-icon sb-trigger" aria-controls={open ? panelId : undefined}
         aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
+      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
@@ -337,7 +382,7 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
               </> : <span>{folder.status === "missing" ? "Waiting for drive" : "No audio files here"}</span>}
             </div>}
           </div>
-          {model.card && <Preview model={model} sound={model.card} />}
+          {model.card && <Preview model={model} sound={model.card} list={list} />}
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
           <p>Browse your own sounds</p>

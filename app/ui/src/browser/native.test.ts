@@ -356,3 +356,21 @@ test.each(["late poll", "stale preview", "closed", "disposed", "unknown folder",
     }
   },
 );
+
+test("a failed preview stop is distinct from a failed load", async () => {
+  const { host, invoke, update, sound } = fixture();
+  await vi.advanceTimersByTimeAsync(0);
+  const voice = pending();
+  invoke.mockReturnValueOnce(voice.promise).mockRejectedValueOnce("workerFailed");
+  const playing = host.preview(sound, 1);
+  host.stop(1);
+  await vi.advanceTimersByTimeAsync(0);
+  const stop = update.mock.lastCall?.[1];
+  voice.resolve();
+  await playing;
+  invoke.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...snapshot(), notice: "workerFailed" });
+  await host.refresh(8);
+  expect(stop).toBeTruthy();
+  expect(update.mock.lastCall?.[1]).toBeTruthy();
+  expect(stop).not.toBe(update.mock.lastCall?.[1]);
+});

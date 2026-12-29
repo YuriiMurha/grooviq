@@ -1,0 +1,45 @@
+import type { ArrangementStamp } from "../api/arrangement";
+import type { PatternStamp } from "../api/patterns";
+import type { Point } from "../playlist/geometry";
+
+type Step = { kind: "hit"; pattern: PatternStamp; step: number } | { kind: "append" };
+type Clip = { kind: "clip"; stamp: ArrangementStamp; track: number; startTick: number };
+type Hit<T> = Readonly<{ layout: number; destination: T }> | null;
+type Reader<T> = (client: Point) => Hit<T>;
+type PlaylistTarget = { hit: Reader<Clip>; preview: (hit: Hit<Clip>, name: string) => void };
+
+// Each mounted canvas owns a fresh sequence. Compare geometry at pointer time,
+// including scroll that moved the canvas without any React render.
+let nextLayout = 0;
+export function createDropLayout() {
+  let previous: readonly unknown[] | undefined;
+  let version = 0;
+  return (...geometry: readonly unknown[]) => {
+    const last = previous;
+    if (!last || last.length !== geometry.length || geometry.some((value, i) => value !== last[i])) {
+      previous = geometry;
+      version = ++nextLayout;
+    }
+    return version;
+  };
+}
+
+let step: Reader<Step> | undefined;
+let playlist: PlaylistTarget | undefined;
+
+export function registerStepDrop(read: Reader<Step>) {
+  step = read;
+  return () => { if (step === read) step = undefined; };
+}
+
+export function registerPlaylistDrop(target: PlaylistTarget) {
+  playlist = target;
+  return () => { if (playlist === target) playlist = undefined; };
+}
+
+export const hitStepGridDrop = (client: Point) => step?.(client) ?? null;
+export const hitPlaylistSoundDrop = (client: Point) => playlist?.hit(client) ?? null;
+
+export function previewPlaylistSoundDrop(hit: Hit<Step | Clip>, name = "") {
+  playlist?.preview(hit?.destination.kind === "clip" ? { layout: hit.layout, destination: hit.destination } : null, name);
+}
