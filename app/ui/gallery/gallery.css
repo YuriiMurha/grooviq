@@ -22,3 +22,12 @@
 .gallery-catalog dl > div { padding: 16px 0; border-top: 1px solid var(--line-soft); }
 .gallery-catalog dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 920px) { .gallery { padding: 20px; } }
+.gallery-sliders { display: grid; gap: 10px; }
+.gallery-sliders label {
+  display: grid;
+  grid-template-columns: 50px 150px 4ch;
+  align-items: center;
+  gap: 12px;
+}
+.gallery-sliders span { text-align: right; color: var(--muted); }
+.gallery-sliders label:has(:disabled) { color: var(--faint); }

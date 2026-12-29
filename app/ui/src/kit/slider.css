@@ -1,0 +1,84 @@
+.kit-slider {
+  height: 22px;
+  min-width: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.kit-slider:disabled { cursor: default; }
+
+/* Leave the system range and focus indicator available in forced colours. */
+@media (forced-colors: none) {
+  .kit-slider {
+    --rail: var(--faint);
+    --fill: var(--ink-3);
+    --thumb: 12px;
+    --thumb-height: var(--thumb);
+    --face: var(--text);
+    --edge: var(--well);
+    --radius: 50%;
+    --shadow: none;
+    --track-height: 4px;
+    --end: clamp(0%, var(--progress) * 100%, 100%);
+    --track: linear-gradient(to right, var(--fill) var(--end), var(--rail) var(--end));
+    --marks: none;
+    --texture: none;
+    --travel: calc(100% - var(--thumb));
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background:
+      var(--track) center / var(--travel) var(--track-height) no-repeat,
+      var(--texture) center / var(--travel) 2px no-repeat,
+      var(--marks) center bottom 1px / var(--travel) 3px no-repeat;
+  }
+
+  :root[data-theme="riso"] .kit-slider {
+    --track-height: 6px;
+    --rail: transparent;
+    --texture: repeating-linear-gradient(to right, var(--ink-2) 0 2px, transparent 2px 4px);
+    --face: radial-gradient(circle, var(--well) 0 2px, var(--paper) 2.5px);
+    --shadow: 2px 2px 0 var(--accent);
+  }
+
+  :root[data-theme="slate-system"] .kit-slider {
+    --fill: var(--select);
+    --track-height: 3px;
+    --thumb-height: 15px;
+    --radius: 2px;
+    --face: linear-gradient(to right, var(--text) 40%, var(--panel) 40% 60%, var(--text) 60%);
+    --marks: repeating-linear-gradient(to right, var(--faint) 0 1px, transparent 1px calc(10% - 0.1px));
+  }
+
+  .kit-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: var(--thumb);
+    height: var(--thumb-height);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    background: var(--face);
+    box-shadow: var(--shadow);
+  }
+
+  .kit-slider::-moz-range-thumb {
+    box-sizing: border-box;
+    width: var(--thumb);
+    height: var(--thumb-height);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    background: var(--face);
+    box-shadow: var(--shadow);
+  }
+
+  .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: 3px; }
+
+  :root[data-theme] .kit-slider:disabled {
+    --face: var(--panel);
+    --edge: var(--faint);
+    --shadow: none;
+    --track: repeating-linear-gradient(to right, var(--faint) 0 4px, transparent 4px 7px);
+    --track-height: 2px;
+    --texture: none;
+    --marks: none;
+  }
+}
