@@ -91,6 +91,7 @@ const DEFERRED: &[(&str, &str)] = &[
     ("mixer_meter_cmd::mixer_meter", "mixer"),
     ("mixer_meter_cmd::mixer_insert_meter", "mixer"),
     ("menu::edit_history_enabled", "shell"),
+    ("project_cmds::app_pending_input", "shell"),
     ("project_cmds::app_exit", "shell"),
     ("notes_cmds::pattern_notes", "binary"),
     ("notes_cmds::channel_waveform", "binary"),
