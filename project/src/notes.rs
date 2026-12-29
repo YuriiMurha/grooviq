@@ -10,6 +10,8 @@ use grooviq_engine::STEP_TICKS;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod sampler_write;
+
 /// "GQN1", the first four bytes of a notes buffer (little-endian).
 pub const NOTES_MAGIC: u32 = 0x314E_5147;
 /// Bytes before the first note.
@@ -201,9 +203,13 @@ pub(crate) fn apply(
 
 /// Lengthen only when the end falls beyond the current pattern, using the bar at commit time.
 pub(crate) fn grown_steps(steps: u32, end: u32, bar_ticks: u32) -> u32 {
+    steps.max(required_steps(steps, end, bar_ticks).min(MAX_STEPS))
+}
+
+fn required_steps(steps: u32, end: u32, bar_ticks: u32) -> u32 {
     if end <= steps * STEP_TICKS || bar_ticks == 0 {
         return steps;
     }
     let bars = end.div_ceil(bar_ticks);
-    steps.max((bars * bar_ticks / STEP_TICKS).min(MAX_STEPS))
+    bars * bar_ticks / STEP_TICKS
 }
