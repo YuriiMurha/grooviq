@@ -12,6 +12,7 @@ export const modifiedKey = (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "
 export class KeyAdjustment {
   // A pause stores the edit, but the same physical key may repeat more slowly.
   private held?: string;
+  private committing = false;
   private press?: { gesture: Gesture; value: number };
   private timer?: ReturnType<typeof setTimeout>;
   private unregister?: () => void;
@@ -52,7 +53,14 @@ export class KeyAdjustment {
     this.press = undefined;
     if (!press) return;
     if (!press.gesture.alive()) return this.end();
-    press.gesture.commit(press.value);
+    // A clip slider starts a project transition synchronously inside commit.
+    // Its own finish/cancel callbacks must leave the physical key held.
+    this.committing = true;
+    try {
+      press.gesture.commit(press.value);
+    } finally {
+      this.committing = false;
+    }
   }
 
   private end() {
@@ -65,11 +73,13 @@ export class KeyAdjustment {
   }
 
   finish = () => {
+    if (this.committing) return;
     this.end();
     this.store();
   };
 
   cancel = () => {
+    if (this.committing) return false;
     this.end();
     const press = this.press;
     this.press = undefined;

@@ -1635,20 +1635,56 @@ describe("audio inspector follow-up", () => {
     expect(r.controller.state.snapshot?.clips[0].content).toEqual(content);
   });
 
+  it("closes the follow-up slot when a single slider edit settles", async () => {
+    const r = await held();
+    r.update(10, [{ ...row, content: { ...initial, gain: 1.5 } }]);
+    r.first.resolve(reply(10));
+    expect((await r.result).status).toBe("applied");
+    expect(r.controller.canFollowAudio(at, 12)).toBe(false);
+  });
+
+  it("reports a refused follow-up exactly once after a successful first edit", async () => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, fade);
+    r.update(10, [{ ...row, content: { ...initial, gain: 1.5 } }]);
+    r.first.resolve(reply(10));
+    r.second.resolve({ ...reply(10, "Fade refused"), reload: false });
+    expect((await r.result).status).toBe("applied");
+    expect((await next).status).toBe("refused");
+    expect(await r.controller.settle()).toBe(false);
+    expect(await r.controller.settle()).toBe(true);
+  });
+
+  it("drops the follow-up if the queue returns a stale first result even with the same project open", async () => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, fade);
+    // The edit loses its origin check at acknowledgement, before the queue returns to the caller.
+    const current = r.adapter.current;
+    r.adapter.current = () => { r.adapter.current = current; return false; };
+    r.first.resolve(reply(10));
+    r.second.resolve(reply(11));
+    expect((await r.result).status).toBe("stale");
+    expect((await next).status).toBe("stale");
+    expect(r.sent).toHaveLength(1);
+  });
+
   it("keeps a refusal visible and applies the next field to the refreshed clip", async () => {
     const r = await held();
     const next = r.controller.adjustAudio(at, 12, fade);
     const accepted = { ...row, content: { ...initial, sourceEnd: 70, gain: 0.75 } };
     r.update(10, [accepted]);
+    const before = r.views.length;
     r.first.resolve(reply(10, "First refused"));
     await r.following.promise;
+    expect(r.controller.state.busy).toBe(true);
+    expect(r.views.slice(before).every(state => state.busy)).toBe(true);
     const content = { ...accepted.content, fadeIn: 60 };
     expect(r.sent[1]).toEqual({ stamp: { generation: 2, revision: 10 },
       batch: [{ kind: "resize", clip: 12, startTick: row.startTick, content }] });
     r.update(11, [{ ...accepted, content }]);
     r.second.resolve(reply(11));
     expect((await r.result).status).toBe("refused");
-    expect((await next).status).toBe("applied");
+    expect(await next).toMatchObject({ status: "applied", afterRefusal: true });
     expect(r.controller.state).toMatchObject({ busy: false, message: "First refused", requiresRefresh: false });
     expect(await settleProjectEdits()).toBe(false);
     expect(await settleProjectEdits()).toBe(true);

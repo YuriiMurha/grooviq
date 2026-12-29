@@ -67,7 +67,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
 
   const send = async (edit: SliderDraft) => {
     const result = await onAdjust(edit.stamp, { field: edit.field, value: edit.value });
-    if (result.status !== "applied") return;
+    if (result.status !== "applied" || result.afterRefusal) return;
     const held = drag.current;
     if (held) held.stamp = advanceSliderStamp(held.stamp, edit.stamp, result.reply);
     const pending = draft.current;

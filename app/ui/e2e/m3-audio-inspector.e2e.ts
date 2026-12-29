@@ -547,7 +547,7 @@ for (const interruption of ["Escape", "pointer cancel", "window blur", "dialog",
   });
 }
 
-test("a held arrow previews repeats and saves once after the shared pause", async ({ app, mock }) => {
+test("a held arrow continues to adjust after the shared pause", async ({ app, mock }) => {
   const { inspector, canvas } = await openInspector(app);
   const gain = slider(inspector, "Gain");
   await gain.focus();
@@ -558,13 +558,18 @@ test("a held arrow previews repeats and saves once after the shared pause", asyn
     expect(await gain.inputValue()).toBe("0.78");
     expect(await mock.calls("arrangement_edit")).toHaveLength(0);
     await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.78) });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.keyboard.down("ArrowRight");
+    await expect(gain).toHaveValue("0.79");
   } finally {
     await app.keyboard.up("ArrowRight");
   }
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await canvas.press("ControlOrMeta+z");
+  await expect(gain).toHaveValue("0.78");
+  await canvas.press("ControlOrMeta+z");
   await expect(gain).toHaveValue("0.75");
-  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  expect(await mock.calls("arrangement_edit")).toHaveLength(2);
 });
 
 for (const refused of [false, true]) {

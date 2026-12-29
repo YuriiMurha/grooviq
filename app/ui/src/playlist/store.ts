@@ -22,7 +22,7 @@ export type PlaylistState = Readonly<{
   waveformVersions: ReadonlyMap<number, number>;
 }>;
 export type PlaylistResult =
-  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply }>
+  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply; afterRefusal?: true }>
   | Readonly<{ status: "cancelled"; reply?: ArrangementReply }>
   | Readonly<{ status: "stale" | "blocked" | "unsettled" }>
   | Readonly<{ status: "unpublished"; native: "applied" | "unknown"; message: string }>;
@@ -63,7 +63,6 @@ function sliderResize(snapshot: PlaylistSnapshot, id: number, changes: Map<Slide
   if (!clip || clip.content.type !== "audio") return null;
   let content = clip.content;
   for (const [field, value] of changes) {
-    if (field === "gain" && Math.fround(value) === Math.fround(content.gain)) continue;
     const next = audioInspectorEdit({ ...clip, content }, { field, value });
     if (next?.content.type === "audio") content = next.content;
   }
@@ -542,7 +541,6 @@ export class PlaylistController {
   };
 
   adjustAudio = (expected: ArrangementStamp, clip: number, edit: SliderChange): Promise<PlaylistResult> => {
-    if (!Number.isFinite(edit.value)) return Promise.resolve({ status: "blocked" });
     const active = this.slider;
     if (active && this.canFollowAudio(expected, clip)) {
       active.changes.set(edit.field, edit.value);
@@ -668,10 +666,12 @@ export class PlaylistController {
           if (!await this.refresh("afterRefusal") || !slider.current()) return first;
         } else if (first.status !== "applied") return first;
         const base = this.value.snapshot;
-        if (!base || base.generation !== origin.generation || this.value.requiresRefresh) return first;
+        if (!base) return first;
         const next = sliderResize(base, slider.clip, slider.changes);
-        if (next) follow = await send(base, [next]);
-        else if (next === undefined) follow = { status: "blocked" };
+        if (next) {
+          follow = await send(base, [next]);
+          if (first.status === "refused" && follow.status === "applied") follow = { ...follow, afterRefusal: true };
+        } else if (next === undefined) follow = { status: "blocked" };
         return first;
       } catch (error) {
         if (!this.current(origin, epoch)) return { status: "stale" };

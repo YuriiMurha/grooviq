@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getEventListeners } from "node:events";
-import { finishAdjustments } from "./pending";
+import { beginProjectTransition, finishAdjustments, registerGestureCancellation } from "./pending";
 import { KeyAdjustment } from "./keyAdjustment";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -39,6 +39,27 @@ it("a pause settles repeats, with no second commit on release", () => {
   expect(commit.mock.calls).toEqual([[12]]);
   keys.release("ArrowUp");
   expect(commit.mock.calls).toEqual([[12]]);
+});
+
+it("a pause can start its own transition without losing the held key, but another transition ends it", () => {
+  vi.useFakeTimers();
+  const { keys, up, commit } = press();
+  const unregister = registerGestureCancellation(keys.cancel);
+  commit.mockImplementation(() => beginProjectTransition()());
+  try {
+    up(false);
+    up(true);
+    vi.advanceTimersByTime(400);
+    up(true, 12);
+    vi.advanceTimersByTime(400);
+    beginProjectTransition()();
+    up(true, 13);
+    keys.release("ArrowUp");
+    expect(commit.mock.calls).toEqual([[12], [13]]);
+  } finally {
+    unregister();
+    keys.cancel();
+  }
 });
 
 it("late repeats cannot reopen a cancelled adjustment, and separate taps stay separate", () => {
