@@ -41,7 +41,7 @@ function wave(g: CanvasRenderingContext2D, block: BlockRect, peaks: Peaks, left:
   const bins = data.length / 2;
   const start = (block.start - peaks.start) * bins / (peaks.end - peaks.start);
   const step = (block.end - block.start) * bins / (peaks.end - peaks.start) / columns;
-  const pad = block.height > 55 ? 21 : block.height > 28 ? 14 : 4;
+  const pad = block.height > 55 ? 21 : block.height >= 28 ? 15 : 4;
   const half = Math.max(1, (block.height - pad - 5) / 2);
   const mid = block.top + pad + half;
   g.beginPath();
@@ -59,27 +59,33 @@ function wave(g: CanvasRenderingContext2D, block: BlockRect, peaks: Peaks, left:
   g.fill();
 }
 
+export function blockColors(canvas: HTMLCanvasElement) {
+  const style = getComputedStyle(canvas);
+  const color = (key: string) => style.getPropertyValue(key).trim();
+  return { ink: style.color, stock: color("--well"), bg: color("--bg"), text: color("--text"),
+    cap: color("--slice-cap") || style.color, radius: Number(color("--slice-radius") || 3),
+    bar: color("--roll-bar"), beat: color("--roll-beat"), line: color("--roll-line") };
+}
+
 export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: number, scale: number,
-  ticks: Tick[], blocks: BlockRect[], peaks: Peaks, trim: FrameRange) {
+  ticks: Tick[], blocks: BlockRect[], peaks: Peaks, trim: FrameRange, colors: ReturnType<typeof blockColors>) {
   if (!width || !height) return;
   const w = Math.round(width * scale), h = Math.round(height * scale);
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const g = canvas.getContext("2d");
   if (!g) return;
-  const style = getComputedStyle(canvas);
-  const color = (key: string) => style.getPropertyValue(key).trim();
-  const ink = style.color, stock = color("--well");
+  const { ink, stock, bg, text, bar, beat, line, cap, radius } = colors;
   const { center } = pitchLayout(height);
   g.setTransform(scale, 0, 0, scale, 0, 0);
   g.clearRect(0, 0, width, height);
   for (let i = -12; i <= 12; i++) {
     if (height < 124 && i % 4) continue;
-    g.fillStyle = i === 0 ? color("--roll-bar") : i % 12 === 0 ? color("--roll-beat") : color("--roll-line");
+    g.fillStyle = i === 0 ? bar : i % 12 === 0 ? beat : line;
     g.fillRect(0, Math.round(center(i * 100)), width, 1);
   }
   for (const tick of ticks) {
-    g.fillStyle = color(tick.major ? "--roll-bar" : tick.label ? "--roll-beat" : "--roll-line");
+    g.fillStyle = tick.major ? bar : tick.label ? beat : line;
     g.fillRect(Math.round(tick.x), 0, 1, height);
   }
   for (const block of blocks) {
@@ -89,28 +95,50 @@ export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: nu
     const x = left + gap / 2;
     g.save();
     g.beginPath();
-    g.roundRect(x, top, width, size, 3);
+    g.roundRect(x, top, width, size, radius);
     g.clip();
+    const header = size > 55 ? 20 : size >= 28 ? 14 : 0;
+    const gain = slice.muted ? 0 : Math.min(1, slice.gain);
+    const boundary = top + size - gain * (size - header);
     g.fillStyle = ink;
-    g.globalAlpha = slice.muted ? 0.16 : 0.38;
-    g.fillRect(x, top, width, size);
-    g.globalAlpha = 1;
-    if (!slice.muted) {
-      const fill = Math.min(1, slice.gain) * (size - (size > 55 ? 20 : 14));
-      g.fillRect(x, top + size - fill, width, fill);
+    if (gain < 1) {
+      g.globalAlpha = slice.muted ? 0.1 : 0.23;
+      g.fillRect(x, top, width, size);
+      g.globalAlpha = 1;
     }
-    g.fillStyle = ink;
-    if (size > 28) g.fillRect(x, top, width, size > 55 ? 20 : 14);
-    g.fillStyle = slice.muted || slice.gain < 0.5 ? color("--text") : stock;
+    if (slice.muted) {
+      g.strokeStyle = text;
+      g.globalAlpha = 0.32;
+      g.beginPath();
+      for (let dx = -size; dx < width; dx += 6) {
+        g.moveTo(x + dx, top + size);
+        g.lineTo(x + dx + size, top);
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+    } else g.fillRect(x, boundary, width, top + size - boundary);
+    if (header) {
+      g.fillStyle = cap;
+      g.fillRect(x, top, width, header);
+      g.fillStyle = stock;
+      g.fillRect(x, top + header, width, 1);
+    }
+    // The waveform crosses the gain edge. Keep its silhouette on both surfaces.
+    if (gain > 0 && gain < 1) {
+      const split = g.createLinearGradient(0, top + header, 0, top + size);
+      split.addColorStop(1 - gain, text);
+      split.addColorStop(1 - gain, stock);
+      g.fillStyle = split;
+    } else g.fillStyle = gain ? stock : text;
     wave(g, block, peaks, x, width, scale);
     g.restore();
   }
-  g.fillStyle = color("--bg");
+  g.fillStyle = bg;
   g.globalAlpha = 0.76;
   g.fillRect(0, 0, Math.max(0, trim.start), height);
   g.fillRect(trim.end, 0, Math.max(0, width - trim.end), height);
   g.globalAlpha = 1;
-  g.fillStyle = color("--text");
+  g.fillStyle = text;
   for (const x of [trim.start, trim.end]) {
     if (x >= 0 && x <= width) g.fillRect(Math.min(width - 1, Math.round(x)), 0, 1, height);
   }

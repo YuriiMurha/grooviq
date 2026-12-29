@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Slider } from "../../kit/Slider";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
 import { loadDetail } from "./blockPeaks";
-import { paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
+import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
 import { moveView, peakRange, sourceFrame, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
 import { sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
@@ -47,7 +47,7 @@ function useDetail(command: Props["command"], channel: number, sound: BlockSound
     ? detail : whole;
 }
 
-function KeyStrip({ slices, selected, pick, navigate, reverse }: {
+const KeyStrip = memo(function KeyStrip({ slices, selected, pick, navigate, reverse }: {
   reverse: boolean;
   navigate: (event: KeyboardEvent) => void;
   slices: readonly SliceBlock[]; selected: SliceBlock; pick: (slice: SliceBlock) => void;
@@ -83,13 +83,26 @@ function KeyStrip({ slices, selected, pick, navigate, reverse }: {
   return <div ref={strip} className="block-keys" role="group" aria-label="Slice keys" onKeyDown={navigate}>
     <div style={{ minWidth: count * 30 }}>{keys}</div>
   </div>;
-}
+});
+
+const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selected, reverse, pick }: {
+  slice: SliceBlock; left: number; top: number; width: number; height: number; selected: boolean;
+  reverse: boolean; pick: (slice: SliceBlock) => void;
+}) {
+  return <button type="button" tabIndex={-1} aria-pressed={selected} aria-label={describe(slice, reverse)}
+    data-backward={(slice.reverse !== reverse && width < 44) || undefined} data-tall={height > 55 || undefined}
+    className="slice-hit" onClick={() => pick(slice)} style={{ left, top, width, height }}>
+    {width >= 20 && height >= 28 && <b>{sliceNumber(slice)}{slice.reverse !== reverse && width >= 44 && " ←"}</b>}
+    {width >= 70 && slice.cents !== 0 && height > 36 && <span>{pitch(slice.cents)}</span>}
+  </button>;
+});
 
 export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks }: Props) {
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const colors = useRef<ReturnType<typeof blockColors> | null>(null);
   const { w, h } = useBoxSize(surface);
   const scale = useDeviceScale() * (window.devicePixelRatio || 1);
   const [view, setView] = useState({ start: 0, end: frames });
@@ -112,9 +125,14 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const a = position(controls.region.start) * w, b = position(controls.region.end) * w;
   const start = Math.min(a, b), end = Math.max(a, b);
   useLayoutEffect(() => {
-    const draw = () => paintBlocks(canvas.current!, w, h, scale, ticks, blocks, detail, { start, end });
-    draw();
-    return subscribeThemeChange(draw);
+    const node = canvas.current!;
+    const draw = (refresh: boolean) => {
+      // Reading computed colours after moving a grip forces synchronous layout.
+      if (refresh || !colors.current) colors.current = blockColors(node);
+      paintBlocks(node, w, h, scale, ticks, blocks, detail, { start, end }, colors.current);
+    };
+    draw(false);
+    return subscribeThemeChange(() => draw(true));
   }, [w, h, scale, ticks, blocks, detail, start, end]);
 
   useEffect(() => {
@@ -134,14 +152,18 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     return () => el.removeEventListener("wheel", wheel);
   }, [frames]);
 
-  const choose = (slice: SliceBlock) => {
+  const choose = useCallback((slice: SliceBlock) => {
     setId(slice.id);
     const end = slices[slices.indexOf(slice) + 1]?.trigger ?? frames;
     if (slice.trigger >= view.end || end <= view.start) {
       setView(moveView(view, frames, (slice.trigger - view.start) / span));
     }
-  };
-  const key = (event: KeyboardEvent) => {
+  }, [slices, frames, view, span, setView]);
+  const pick = useCallback((slice: SliceBlock) => {
+    surface.current?.focus({ preventScroll: true });
+    choose(slice);
+  }, [choose]);
+  const key = useCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
         (event.target as Element).closest('[role="slider"]')) return;
     const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: slices.length - 1 }[event.key];
@@ -149,7 +171,18 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     event.preventDefault();
     event.stopPropagation();
     if (slices[next]) choose(slices[next]);
-  };
+  }, [index, slices, choose]);
+  // Moving a trim grip does not move the flags, keys or slice buttons.
+  const timeline = useMemo(() => (
+    <div className="block-ruler" aria-hidden="true">
+      {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} style={{ left: t.x }}>{t.label}</span>)}
+      {blocks.map(b => b.slice.trigger > 0 && b.slice.trigger >= view.start &&
+        <i className="block-flag" key={b.slice.id} style={{ left: b.left }} />)}
+    </div>
+  ), [ticks, w, blocks, view.start]);
+  const hits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
+    <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
+      selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
   return <section className="slice-blocks" aria-label="Blocks">
     <div className="block-bar">
       <strong title={name}>{name}</strong>
@@ -164,12 +197,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
           onClick={() => setView(moveView(view, frames, 0, 2))}>+</button>
       </div>
     </div>
-    <div className="block-chart">
-      <div className="block-ruler" aria-hidden="true">
-        {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} style={{ left: t.x }}>{t.label}</span>)}
-        {blocks.map(b => b.slice.trigger > 0 && b.slice.trigger >= view.start &&
-          <i className="block-flag" key={b.slice.id} style={{ left: b.left }} />)}
-      </div>
+    <div className="block-chart" data-tight={h < 74 || undefined}>
+      {timeline}
       <div className="block-axis" aria-hidden="true">
         {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
@@ -178,16 +207,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} />
-        {blocks.map(({ slice, left, right, top, height }) =>
-          <button type="button" key={slice.id} tabIndex={-1} aria-pressed={selected.id === slice.id}
-            aria-label={describe(slice, reverse)} className="slice-hit" onClick={() => {
-              surface.current?.focus({ preventScroll: true });
-              choose(slice);
-            }}
-            style={{ left, top, width: right - left, height }}>
-            {right - left >= 20 && size >= 28 && <b>{sliceNumber(slice)}{slice.reverse !== reverse && right - left >= 44 && " ←"}</b>}
-            {right - left >= 70 && slice.cents !== 0 && size > 36 && <span>{pitch(slice.cents)}</span>}
-          </button>)}
+        {hits}
       </div>
       <Slider className="block-scroll" min={0} max={frames - span} value={view.start}
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
