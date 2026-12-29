@@ -486,6 +486,18 @@ arrangementRevision: number,
  */
 playlistChangedAt?: number | null, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
 
+export type PlacementDestination = { "kind": "append", } | { "kind": "hit", pattern: number, step: number, } | { "kind": "clip", track: number, startTick: number, };
+
+export type PlacementFailure = { "kind": "library", reason: LibraryError, } | { "kind": "projectChanged" } | { "kind": "patternChanged" } | { "kind": "trackChanged" } | { "kind": "rackFull" } | { "kind": "patternFull" } | { "kind": "tooLarge" } | { "kind": "tooLong", message: string, } | { "kind": "driveUnresponsive" } | { "kind": "cancelled" } | { "kind": "expired" } | { "kind": "invalidTicket" } | { "kind": "refused", message: string, };
+
+export type PlacementReply = { "kind": "sampler", view: ProjectView, pattern: PatternSummary | null, undo: HistoryHead | null, } | { "kind": "clip", arrangement: ArrangementReply, undo: HistoryHead | null, };
+
+export type PlacementRequest = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+generation: number, root: number, revision: string, id: string, destination: PlacementDestination, };
+
 export type PlayMode = "pattern" | "song";
 
 export type PlaylistTrack = { id: number, name: string, color: number, mute: boolean, };
@@ -655,9 +667,12 @@ export type CommandMap = {
   history_head: { args: { undo: boolean }; reply: HistoryHead | null };
   library_cancel: { args: { root: number }; reply: boolean };
   library_choose: { args: undefined; reply: null };
+  library_clear_placement: { args: { ticket?: number | null }; reply: null };
+  library_commit_placement: { args: { ticket: number }; reply: PlacementReply };
   library_contains: { args: { root: number; revision: string; id: string }; reply: boolean };
   library_describe: { args: { root: number; revision: string; id: string }; reply: LibraryDetail };
   library_folders: { args: undefined; reply: LibrarySnapshot };
+  library_prepare_placement: { args: { request: PlacementRequest }; reply: number };
   library_preview: { args: { root: number; revision: string; id: string; ticket: string }; reply: null };
   library_refresh: { args: { root: number }; reply: null };
   library_remove: { args: { root: number }; reply: null };

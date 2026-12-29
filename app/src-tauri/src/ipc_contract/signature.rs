@@ -382,6 +382,11 @@ fn signature(
                         && error.params.is_empty()
                     {
                         declarations.reference::<crate::library::Error>();
+                    } else if module == "library_place_cmds"
+                        && error.name == "crate::library_place_cmds::PlacementFailure"
+                        && error.params.is_empty()
+                    {
+                        declarations.reference::<crate::library_place_cmds::PlacementFailure>();
                     } else if error.name != "String" || !error.params.is_empty() {
                         return Err("expected Result<T, String> for an IPC reply".into());
                     }
@@ -559,6 +564,12 @@ fn ts_type(
         }
         ("crate::events::OutputDto", []) => {
             Ok(declarations.reference::<crate::events::OutputDto>())
+        }
+        ("crate::library_place_cmds::PlacementRequest", []) => {
+            Ok(declarations.reference::<crate::library_place_cmds::PlacementRequest>())
+        }
+        ("crate::library_place_cmds::PlacementReply", []) => {
+            Ok(declarations.reference::<crate::library_place_cmds::PlacementReply>())
         }
         ("crate::library_media::LibraryDetail", []) => {
             Ok(declarations.reference::<crate::library_media::LibraryDetail>())

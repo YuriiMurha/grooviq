@@ -24,6 +24,7 @@ pub mod ipc_contract;
 mod library;
 mod library_cmds;
 mod library_media;
+mod library_place_cmds;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 mod menu;
@@ -564,6 +565,9 @@ pub fn run() {
                 lock(&audio.session).media_budget(),
                 audio.output.clone(),
             );
+            app.manage(library_place_cmds::PlacementState::new(Arc::clone(
+                &audio.session,
+            )));
             app.manage(audio);
             let private = app
                 .path()
@@ -604,6 +608,9 @@ pub fn run() {
             library_cmds::library_remove,
             library_cmds::library_search,
             library_cmds::library_stop,
+            library_place_cmds::library_clear_placement,
+            library_place_cmds::library_commit_placement,
+            library_place_cmds::library_prepare_placement,
             sampler_trim_cmds::sampler_trim_view,
             sampler_trim_cmds::sampler_trim_reset,
             sampler_trim_cmds::sampler_trim_undo,

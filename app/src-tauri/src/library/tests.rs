@@ -693,11 +693,20 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     let output = Arc::new(FakeOutput::default());
     let budget = grooviq_engine::media_budget::MediaBudget::default();
     let media = Media::new(budget.clone(), output.clone());
-    let chosen = f.root.clone();
+    let chosen = f.root.with_file_name("other");
+    fs::create_dir(&chosen).unwrap();
+    fs::write(chosen.join("kick.wav"), generated_wav()).unwrap();
     let (arrive, entered) = mpsc::sync_channel(1);
     let (resume, wait) = mpsc::channel();
     let gate = Mutex::new(wait);
+    let (controller, _processor) = grooviq_engine::engine(grooviq_engine::EngineConfig {
+        sample_rate: 48000.0,
+    });
+    let session = grooviq_project::session::Session::new(Arc::new(Mutex::new(controller)));
     let app = mock_builder()
+        .manage(crate::library_place_cmds::PlacementState::new(Arc::new(
+            Mutex::new(session),
+        )))
         .manage(picker::TestPicker(Box::new(move || {
             arrive.try_send(()).unwrap();
             lock(&gate).recv_timeout(Duration::from_secs(8)).unwrap();
@@ -715,6 +724,8 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
             library_cmds::library_refresh,
             library_cmds::library_cancel,
             library_cmds::library_remove,
+            crate::library_place_cmds::library_prepare_placement,
+            crate::library_place_cmds::library_clear_placement,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -798,6 +809,16 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     assert!(!output.active());
     fs::rename(&away, &f.root).unwrap();
     fs::write(f.root.join("kick.wav"), generated_wav()).unwrap();
+    let mut request = sound.clone();
+    request["generation"] = json!(0);
+    request["destination"] = json!({"kind":"append"});
+    let prepare = || invoke("library_prepare_placement", json!({"request":request}));
+    let ticket = prepare().unwrap();
+    assert!(ticket.as_u64().unwrap() > 0);
+    assert_eq!(prepare(), Err(json!({"kind":"library","reason":"busy"})));
+    invoke("library_clear_placement", json!({"ticket":ticket})).unwrap();
+    prepare().unwrap();
+    invoke("library_clear_placement", json!({})).unwrap();
     let detail = describe().unwrap();
     assert_eq!(budget.high_water(), 0);
     assert_eq!(detail["kind"], "audio");
@@ -839,6 +860,17 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
     assert_eq!(output.played(), 4);
     assert!(budget.high_water() > 0);
     assert_eq!(budget.used(), 0);
+    // A failed removal still retires this folder's outstanding preparation.
+    prepare().unwrap();
+    let settings = f.storage.join(storage::NAME);
+    fs::remove_file(&settings).unwrap();
+    fs::create_dir(&settings).unwrap();
+    assert_eq!(
+        invoke("library_remove", json!({"root":root})),
+        Err(json!("storage"))
+    );
+    fs::remove_dir(&settings).unwrap();
+    prepare().unwrap();
     fs::remove_file(f.root.join("kick.wav")).unwrap();
     assert_eq!(describe(), Err(json!("gone")));
     assert_eq!(preview("8"), Err(json!("gone")));
@@ -867,9 +899,15 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
         resume.send(()).unwrap();
         first.join().unwrap().unwrap();
     });
-    assert_eq!(snapshot()["folders"][0]["name"], "pack");
+    assert_eq!(snapshot()["folders"][0]["name"], "other");
     assert_ne!(snapshot()["folders"][0]["id"], *root);
     until(|| snapshot()["folders"][0]["status"] == "ready");
+    let other = &snapshot()["folders"][0];
+    request["root"] = other["id"].clone();
+    request["revision"] = other["revision"].clone();
+    let page = invoke("library_search", json!({"root":other["id"], "revision":other["revision"], "text":"kick", "category":"All", "start":0})).unwrap();
+    request["id"] = page["hits"][0]["id"].clone();
+    invoke("library_prepare_placement", json!({"request":request})).unwrap();
 }
 
 fn generated_wav() -> Vec<u8> {

@@ -3,6 +3,8 @@
 
 mod folders;
 mod picker;
+#[path = "library_place.rs"]
+pub(crate) mod place;
 mod storage;
 mod workers;
 

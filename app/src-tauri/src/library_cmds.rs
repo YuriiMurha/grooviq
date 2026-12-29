@@ -150,8 +150,14 @@ pub async fn library_choose<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub async fn library_remove(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), Error> {
-    worker(state, move |library| library.remove(root)).await
+pub async fn library_remove(
+    state: State<'_, Arc<LibraryState>>,
+    placements: State<'_, crate::library_place_cmds::PlacementState>,
+    root: u32,
+) -> Result<(), Error> {
+    let result = worker(state, move |library| library.remove(root)).await;
+    placements.forget_folder(root);
+    result
 }
 
 #[tauri::command]
