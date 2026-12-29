@@ -25,6 +25,7 @@ class SessionPlaylistBinding {
     const current = (at: ProjectStamp) => this.mounted && !isProjectReplacementPending() && projectGeneration() === at.replacements && this.session.latest.current.view?.generation === at.generation;
     this.controller = new PlaylistController({
       origin: () => ({ generation: this.session.latest.current.view?.generation ?? 0, replacements: projectGeneration() }),
+      latestView: () => this.session.latest.current.view,
       current, blocked: isProjectReplacing, seekBlocked: modalIsOpen, beginTransition: beginProjectTransition,
       enqueueRead: command => this.session.enqueue(command),
       enqueueMutation: command => this.session.enqueueMutation(command),

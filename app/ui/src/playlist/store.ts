@@ -27,6 +27,7 @@ export type PlaylistResult =
   | Readonly<{ status: "unpublished"; native: "applied" | "unknown"; message: string }>;
 export type PlaylistAdapter = Readonly<{
   origin: () => ProjectStamp;
+  latestView: () => ProjectView | null;
   /** A Save waiting for an admitted ticket is current; New/Open/Restore are not. */
   current: (origin: ProjectStamp) => boolean;
   /** Admission only: includes the existing Save/gesture transition fence. */
@@ -138,6 +139,8 @@ export class PlaylistController {
   private readonly work = new TransitionWork();
   private value: PlaylistState = EMPTY_PLAYLIST;
   private publishedView: ProjectView | null = null;
+  // Session adopts synchronously. Its React effect can arrive after input takes busy.
+  private observedView: ProjectView | null = null;
   private stampedView: ProjectView | null = null;
   private epoch = 0;
   private waveformVersions: ReadonlyMap<number, number> = new Map();
@@ -149,7 +152,10 @@ export class PlaylistController {
     const settled = await this.work.settle();
     return settled && !this.value.requiresRefresh;
   };
-  private set(next: PlaylistState): void {
+  private set(next: PlaylistState, observed = this.adapter.latestView()): void {
+    if (next.snapshot !== this.value.snapshot) {
+      this.observedView = next.snapshot ? observed : null;
+    }
     if (next.snapshot !== this.value.snapshot || next.requiresRefresh) this.stampedView = null;
     this.value = next;
     this.adapter.changed(next);
@@ -366,21 +372,23 @@ export class PlaylistController {
     this.publishedView = null;
     if (view === null || (view === published && !this.value.requiresRefresh && this.value.snapshot)) return;
     const base = this.reusable();
-    await this.refresh(base !== null && base.generation === view.generation);
+    await this.refresh(base !== null && base.generation === view.generation ? "check" : "full");
   };
 
-  reload = () => this.refresh(false);
+  reload = () => this.refresh("full");
 
-  private async refresh(checkMarker: boolean): Promise<boolean> {
+  private async refresh(mode: "full" | "check" | "beforeEdit"): Promise<boolean> {
     this.publishedView = null;
-    if (this.value.busy || this.adapter.blocked()) return false;
+    const checkMarker = mode !== "full";
+    if (mode !== "beforeEdit" && (this.value.busy || this.adapter.blocked())) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
     const recoverPublication = this.value.requiresRefresh;
     let ownsBusy = !checkMarker;
     if (ownsBusy) this.set({ ...this.value, busy: true });
     try {
-      return await this.adapter.enqueueRead(async () => {
+      const read = async () => {
         const current = () => this.current(origin, epoch);
+        let observed = this.adapter.latestView();
         let bank: PatternsView | undefined;
         if (checkMarker) {
           if (!current() || this.value.requiresRefresh) return false;
@@ -390,7 +398,7 @@ export class PlaylistController {
             const result = await this.probePages(cached);
             if (!current() || this.value.snapshot !== cached || this.value.requiresRefresh) return false;
             if (result?.reused) {
-              this.set({ ...this.value, snapshot: result.reused.snapshot });
+              this.set({ ...this.value, snapshot: result.reused.snapshot }, observed);
               return true;
             }
             bank = result?.bank;
@@ -404,11 +412,14 @@ export class PlaylistController {
           const view = await this.adapter.readProject();
           requireProject(current);
           if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) throw new Error("The playlist view could not be published");
+          observed = view;
         }
         this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, cancelledMedia: null,
-          media: this.mediaFlight?.kind ?? null, cancelRequested: this.mediaFlight?.cancelRequested ?? false, waveformVersions: this.waveformVersions });
+          media: this.mediaFlight?.kind ?? null, cancelRequested: this.mediaFlight?.cancelRequested ?? false, waveformVersions: this.waveformVersions }, observed);
         return true;
-      });
+      };
+      // The edit already owns the Session queue. Enqueuing behind it would wait on itself.
+      return await (mode === "beforeEdit" ? read() : this.adapter.enqueueRead(read));
     } catch (error) {
       // A failed observation invalidates editing, but does not invent unsaved native work.
       // An existing unpublished-edit obligation remains latched in requiresRefresh.
@@ -521,6 +532,11 @@ export class PlaylistController {
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
           if (!current()) throw new PlaylistOutcome({ status: "stale" });
+          if (this.value.requiresRefresh || !this.value.snapshot) return { status: "blocked" };
+          if (this.adapter.latestView() !== this.observedView) {
+            const refreshed = await this.refresh("beforeEdit");
+            if (!refreshed || !current() || this.adapter.latestView() !== this.observedView) return { status: "blocked" };
+          }
           const captured = stampForPages(admitted, this.value.snapshot);
           if (!captured) return { status: "blocked" };
           if (still && !still()) {

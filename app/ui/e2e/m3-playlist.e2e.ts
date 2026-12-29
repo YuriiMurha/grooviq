@@ -126,6 +126,50 @@ for (const cancellation of ["Escape", "capture loss", "F9"] as const) test(`a re
   if (cancellation === "F9") await expect(canvas).toHaveCount(0);
 });
 
+for (const change of ["rack volume", "pattern length"] as const) {
+  test(`a clip edit queued behind a ${change} change leaves Save and Undo usable`, async ({ app, mock }) => {
+    const { playlist, canvas, value } = await place(app);
+    const duplicate = playlist.getByRole("button", { name: "Duplicate clip", exact: true });
+    await expect(duplicate).toBeEnabled();
+    const initial = await mock.view();
+    const before = (await mock.calls("arrangement_edit")).length;
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      if (change === "rack volume") {
+        await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+      } else {
+        const input = app.getByRole("spinbutton", { name: "Pattern length" });
+        await input.fill("32");
+        await input.press("Enter");
+      }
+      await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+      await duplicate.click();
+      await expect(canvas).toHaveAttribute("aria-disabled", "true");
+      expect(await mock.calls("arrangement_edit")).toHaveLength(before);
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    const writes = (await mock.calls("arrangement_edit")).slice(before);
+    const after = await mock.view();
+    if (change === "rack volume") {
+      expect(writes).toHaveLength(1);
+      expect(writes[0].args.revision).toBe(value.revision + 1);
+      expect((await state(app)).clips).toHaveLength(2);
+      expect(after.channels[0].volume).toBeLessThan(initial.channels[0].volume);
+    } else {
+      expect(writes).toHaveLength(0);
+      expect((await state(app)).clips).toEqual(value.clips);
+      expect(after.pattern.steps).toBe(32);
+    }
+    await mock.eval(`m => m.queueDialog('${file}')`);
+    await app.keyboard.press("ControlOrMeta+s");
+    await expect.poll(async () => (await mock.view()).path).toBe(file);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.steps).toBe(initial.pattern.steps);
+    await expect.poll(async () => (await state(app)).clips).toEqual(value.clips);
+    expect((await mock.view()).channels[0].volume).toBe(after.channels[0].volume);
+  });
+}
+
 test("Save waits for a held accepted clip edit and snapshots the accepted arrangement", async ({ app, mock }) => {
   const { box, canvas } = await openPlaylist(app);
   await mock.eval("(m) => m.holdCommand('arrangement_edit')");
