@@ -704,8 +704,8 @@ struct SavedState {
 pub struct Session {
     controller: Arc<Mutex<Controller>>,
     media_budget: grooviq_engine::media_budget::MediaBudget,
-    media_requests: HashMap<media::RequestKey, MediaIntent>,
-    latest_media_requests: HashMap<media::RequestKey, u64>,
+    media_requests: HashMap<u32, MediaIntent>,
+    latest_media_requests: HashMap<u32, u64>,
     media_tickets: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     cancelled_media_tickets: VecDeque<u64>,
     media_peaks: HashMap<u32, Arc<grooviq_engine::waveform::PeakPyramid>>,

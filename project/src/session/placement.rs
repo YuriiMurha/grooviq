@@ -110,7 +110,7 @@ impl Session {
         Ok(SamplerPlacement { view, pattern })
     }
 
-    /// The browser owns a prepared clip, so it only needs a request while publishing.
+    /// Browser preparation has finished. The session only publishes the verified audio.
     pub fn place_clip(
         &mut self,
         generation: u64,
@@ -119,24 +119,23 @@ impl Session {
         prepared: Arc<PreparedAudio>,
         now: Instant,
     ) -> Result<crate::arrangement_edit::ArrangementAck, String> {
-        let name = sample_name(Path::new(&prepared.original.name));
-        let intent = self
-            .media_intent(
-                generation,
-                self.arrangement_revision,
-                MediaTarget::Import {
-                    track,
-                    start_tick,
-                    name,
-                },
-            )?
-            .for_browser();
-        self.accept_media_request(&intent)?;
-        let result = self.publish_media(&intent, prepared, now);
-        if result.is_err() {
-            self.cancel_media_request(intent.request());
+        self.arrangement_stamp(generation, self.arrangement_revision)?;
+        if start_tick >= crate::MAX_SONG_TICKS
+            || !self
+                .project
+                .arrangement
+                .tracks
+                .iter()
+                .any(|t| t.id == track)
+        {
+            return Err("Invalid import destination".into());
         }
-        result
+        let target = MediaTarget::Import {
+            track,
+            start_tick,
+            name: sample_name(Path::new(&prepared.original.name)),
+        };
+        self.publish_prepared_media(&target, prepared, now)
     }
 }
 

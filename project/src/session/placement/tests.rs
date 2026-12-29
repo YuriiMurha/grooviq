@@ -79,8 +79,11 @@ fn enter_and_ordinary_add_use_the_same_defaults_and_one_undo() {
     let ordinary = direct
         .add_channel(&path, file, sample, Instant::now())
         .unwrap();
+    let revision = browser.patterns().revision;
     let added = place(&mut browser, None).unwrap();
     assert!(added.pattern.is_none());
+    assert_eq!(browser.patterns().revision, revision);
+    assert_eq!(added.view.pattern_revision, revision);
     assert_eq!(
         direct.project.channels[1].sample.as_ref().unwrap().path,
         path
@@ -203,6 +206,7 @@ fn captured_pattern_can_be_renamed_and_left_without_retargeting_the_hit() {
     assert_eq!((hit.id, hit.name.as_str()), (target, "New A"));
     assert_eq!(placed.view.pattern_revision, revision + 1);
     assert_eq!(hit.revision, s.project.patterns[0].revision);
+    assert_eq!(hit.steps, s.project.patterns[0].steps);
     assert_eq!(s.project.patterns[0].notes.len(), 1);
     for (undo, count) in [(true, 0), (false, 1)] {
         history(&mut s, undo);
@@ -302,7 +306,7 @@ fn refused_sampler_keeps_redo_routing_and_the_live_project() {
 }
 
 #[test]
-fn a_browser_clip_has_its_own_request_and_one_history_item() {
+fn a_browser_clip_preserves_the_pending_import_and_has_one_history_item() {
     let mut s = session();
     let id = track(&mut s);
     let before = s.history_head(true).unwrap();
@@ -331,9 +335,10 @@ fn a_browser_clip_has_its_own_request_and_one_history_item() {
     );
     assert_eq!(s.pending_media_requests(), vec![pending.request()]);
     assert!(!pending.cancellation().load(Ordering::Acquire));
-    assert!(
+    assert_eq!(
         s.publish_media(&pending, prepared.clone(), Instant::now())
-            .is_err()
+            .unwrap_err(),
+        "Stale arrangement revision; reload arrangement"
     );
     assert!(s.cancel_media_request(pending.request()));
     assert_eq!(s.history_usage().0, 2);

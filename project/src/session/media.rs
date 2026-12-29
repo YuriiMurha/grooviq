@@ -42,27 +42,8 @@ pub enum MediaTarget {
         asset: u32,
     },
 }
-
-impl MediaTarget {
-    fn worker_key(&self) -> u32 {
-        match self {
-            Self::Relink { asset } => *asset,
-            Self::Import { .. } => u32::MAX,
-        }
-    }
-}
-
-// Every value below u32::MAX may be a relink target. Keep the extra
-// session key out of the Playlist worker's numeric key space.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum RequestKey {
-    Playlist(u32),
-    Browser,
-}
-
 #[derive(Clone)]
 pub struct MediaIntent {
-    session_key: RequestKey,
     generation: u64,
     revision: u64,
     request: u64,
@@ -74,11 +55,10 @@ impl MediaIntent {
         self.request
     }
     pub fn key(&self) -> u32 {
-        self.target.worker_key()
-    }
-    pub(super) fn for_browser(mut self) -> Self {
-        self.session_key = RequestKey::Browser;
-        self
+        match self.target {
+            MediaTarget::Relink { asset } => asset,
+            _ => u32::MAX,
+        }
     }
     pub fn cancellation(&self) -> Arc<AtomicBool> {
         self.cancelled.clone()
@@ -148,7 +128,6 @@ impl Session {
             })
             .map_err(|_| "Request identities exhausted")?;
         Ok(MediaIntent {
-            session_key: RequestKey::Playlist(target.worker_key()),
             generation,
             revision,
             request,
@@ -161,7 +140,7 @@ impl Session {
         if intent.cancelled.load(Ordering::SeqCst)
             || self
                 .latest_media_requests
-                .get(&intent.session_key)
+                .get(&intent.key())
                 .is_some_and(|request| *request > intent.request)
         {
             return Err("Older or cancelled media request".into());
@@ -172,11 +151,8 @@ impl Session {
     pub fn accept_media_request(&mut self, intent: &MediaIntent) -> Result<(), String> {
         self.check_media_intent(intent)?;
         self.latest_media_requests
-            .insert(intent.session_key, intent.request);
-        if let Some(old) = self
-            .media_requests
-            .insert(intent.session_key, intent.clone())
-        {
+            .insert(intent.key(), intent.request);
+        if let Some(old) = self.media_requests.insert(intent.key(), intent.clone()) {
             old.cancelled.store(true, Ordering::SeqCst);
         }
         Ok(())
@@ -278,11 +254,23 @@ impl Session {
         if intent.cancelled.load(Ordering::SeqCst)
             || !self
                 .media_requests
-                .get(&intent.session_key)
+                .get(&intent.key())
                 .is_some_and(|t| t.request == intent.request)
         {
             return Err("Media request cancelled or superseded".into());
         }
+        let ack = self.publish_prepared_media(&intent.target, prepared, now)?;
+        self.media_requests.remove(&intent.key());
+        Ok(ack)
+    }
+
+    // Only the asynchronous Playlist worker has a pending request to retire.
+    pub(super) fn publish_prepared_media(
+        &mut self,
+        target: &MediaTarget,
+        prepared: Arc<PreparedAudio>,
+        now: Instant,
+    ) -> Result<crate::arrangement_edit::ArrangementAck, String> {
         self.media_budget
             .original(&prepared.original.bytes)
             .map_err(|e| e.to_string())?;
@@ -291,7 +279,7 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let mut candidate = self.project.clone();
         let mut ids = vec![];
-        let asset = match &intent.target {
+        let asset = match target {
             MediaTarget::Import {
                 track,
                 start_tick,
@@ -374,7 +362,6 @@ impl Session {
         self.decoded = decoded;
         self.media_peaks.insert(asset, prepared.peaks.clone());
         self.install_histories(histories);
-        self.media_requests.remove(&intent.session_key);
         self.changed(true, now);
         Ok(crate::arrangement_edit::ArrangementAck {
             state: self.arrangement_version(),
@@ -500,7 +487,7 @@ mod tests {
                     }
                 }
             }
-            s.media_requests.insert(intent.session_key, intent.clone());
+            s.media_requests.insert(intent.key(), intent.clone());
             let before = s.project.clone();
             assert!(s.publish_media(&intent, prepared, Instant::now()).is_err());
             assert_eq!(s.project, before);
