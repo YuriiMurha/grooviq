@@ -39,6 +39,7 @@ mod patterns_cmds;
 mod project_cmds;
 #[cfg(all(feature = "qa-driver", target_os = "macos"))]
 mod qa_driver;
+mod sampler_cmds;
 mod sampler_trim_cmds;
 mod settings;
 
@@ -540,23 +541,24 @@ pub fn run() {
         }
     });
     let app = builder
-        .on_page_load(|webview, _| {
-            // Finish also catches a move from the outgoing page that was
-            // still waiting for the session lock when navigation began.
-            if webview.label() == "main"
-                && let Some(audio) = webview.try_state::<Audio>()
-            {
-                lock(&audio.session).cancel_live_previews();
+        // Tauri keeps only the last hook set here, so every page-load step belongs in this one.
+        .on_page_load(|webview, load| {
+            let main = webview.label() == "main";
+            if let Some(audio) = webview.try_state::<Audio>() {
+                if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                    audio.exit.page_started(webview.label());
+                }
+                // Finish also catches a move from the outgoing page that was
+                // still waiting for the session lock when navigation began.
+                if main {
+                    lock(&audio.session).cancel_live_previews();
+                }
+            }
+            if main && let Some(sampler) = webview.try_state::<sampler_cmds::SamplerState>() {
+                sampler.close();
             }
         })
         .plugin(tauri_plugin_dialog::init())
-        .on_page_load(|view, load| {
-            if matches!(load.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(audio) = view.try_state::<Audio>()
-            {
-                audio.exit.page_started(view.label());
-            }
-        })
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
             if qa_endpoint.is_some() {
@@ -584,6 +586,7 @@ pub fn run() {
             app.manage(library_place_cmds::PlacementState::new(Arc::clone(
                 &audio.session,
             )));
+            app.manage(sampler_cmds::SamplerState::new(audio.session.clone()));
             app.manage(audio);
             let private = app
                 .path()
@@ -627,6 +630,7 @@ pub fn run() {
             library_place_cmds::library_clear_placement,
             library_place_cmds::library_commit_placement,
             library_place_cmds::library_prepare_placement,
+            sampler_cmds::sampler_command,
             sampler_trim_cmds::sampler_trim_view,
             sampler_trim_cmds::sampler_trim_reset,
             sampler_trim_cmds::sampler_trim_undo,
@@ -702,8 +706,20 @@ pub fn run() {
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } => {
+            if let Some(sampler) = app.try_state::<sampler_cmds::SamplerState>() {
+                sampler.close();
+            }
             if hold_close(app).unwrap_or(true) {
                 api.prevent_close();
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == "main" => {
+            if let Some(sampler) = app.try_state::<sampler_cmds::SamplerState>() {
+                sampler.close();
             }
         }
         RunEvent::ExitRequested { api, .. } => {
