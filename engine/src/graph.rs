@@ -576,7 +576,7 @@ impl Graph {
         // The retiring player keeps its own channel route. A second swap
         // waits for this slot, except for starts cancelled before rendering.
         if self.preview.as_ref().is_some_and(|p| !p.silent()) {
-            player.blend_from_last();
+            player.fade_in();
             let old = self.preview.replace(player).unwrap();
             old.ticket.finish();
             return self.outgoing.replace(old);

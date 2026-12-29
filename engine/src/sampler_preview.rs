@@ -389,6 +389,23 @@ impl Pass {
         }
     }
 
+    // A block can span many periods, even while the pass is fading out.
+    fn render_span(&mut self, repeat: bool, l: &mut [f32], r: &mut [f32]) {
+        let mut at = 0;
+        while at < l.len() {
+            if (repeat && self.frame == self.schedule.length) || (self.frame == 0 && self.refresh) {
+                self.retrigger();
+            }
+            let n = if repeat {
+                (self.schedule.length - self.frame).min((l.len() - at) as u64) as usize
+            } else {
+                l.len() - at
+            };
+            self.render(&mut l[at..at + n], &mut r[at..at + n]);
+            at += n;
+        }
+    }
+
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
         let end = self.frame + l.len() as u64;
         // Slices mirrors Write Notes. A standalone audition plays at unity.
@@ -429,10 +446,10 @@ pub(crate) struct Player {
     pub ticket: Ticket,
     current: Box<Pass>,
     next: Option<Box<Pass>>,
-    waiting: bool,
-    last: Option<[f32; 2]>,
-    blend: Option<([f32; 2], Ramp)>,
-    releasing: bool,
+    fading: Option<Box<Pass>>,
+    blend: Ramp,
+    gain: Ramp,
+    sounding: bool,
 }
 
 impl Player {
@@ -462,18 +479,16 @@ impl Player {
             ticket,
             current,
             next: None,
-            waiting: false,
-            last: None,
-            blend: None,
-            releasing: false,
+            fading: None,
+            blend: Ramp::at(0.),
+            gain: Ramp::at(1.),
+            sounding: false,
         }))
     }
 
     pub fn param(&mut self, index: u32, value: f32) {
         self.current.param(index, value);
-        if self.waiting
-            && let Some(next) = &mut self.next
-        {
+        if let Some(next) = &mut self.next {
             next.param(index, value);
         }
     }
@@ -481,7 +496,6 @@ impl Player {
     pub fn stage(&mut self, next: &mut Option<Box<Pass>>) {
         if next.is_some() {
             std::mem::swap(&mut self.next, next);
-            self.waiting = true;
         }
     }
 
@@ -512,99 +526,83 @@ impl Player {
                         state,
                     )
                 });
-                self.waiting = self.next.is_some();
             }
         }
         if rate != self.current.rate {
             self.current = Pass::prepare(self.current.sound.clone(), rate, self.ticket.mode, state);
+            self.fading = None;
+            self.blend = Ramp::at(0.);
+            self.gain = Ramp::at(1.);
+            self.sounding = false;
             self.ticket.advance(0.);
         }
     }
 
     pub fn retired(&mut self) -> Option<Box<Pass>> {
-        if self.waiting || self.blend.is_some() {
-            None
+        if self.blend.done() {
+            self.fading.take()
         } else {
-            self.next.take()
+            None
         }
     }
 
     pub fn silent(&self) -> bool {
-        self.ticket.position().is_none() && self.last.is_none()
+        self.ticket.position().is_none() && !self.sounding
     }
 
     pub fn abort(&mut self) {
         self.ticket.finish();
-        self.last = None;
-        self.blend = None;
+        self.sounding = false;
     }
 
-    // Bridge from the last audible sample. A swap need not keep triggering
-    // the old bank or render its full release tail.
-    pub fn blend_from_last(&mut self) {
-        let mut ramp = Ramp::at(1.);
-        ramp.start(0., ramp_len(self.current.rate));
-        self.blend = Some((self.last.unwrap_or_default(), ramp));
-    }
-
-    fn mix(&mut self, l: &mut [f32], r: &mut [f32], left: &[f32], right: &[f32]) {
-        for ((a, b), (&x, &y)) in l.iter_mut().zip(r).zip(left.iter().zip(right)) {
-            let mut sample = [x, y];
-            if let Some((from, ramp)) = &mut self.blend {
-                let old = ramp.tick();
-                for (v, start) in sample.iter_mut().zip(*from) {
-                    *v = *v * (1. - old) + start * old;
-                }
-                if ramp.done() {
-                    self.blend = None;
-                }
-            }
-            self.last = Some(sample);
-            *a += sample[0];
-            *b += sample[1];
-        }
+    pub fn fade_in(&mut self) {
+        self.gain = Ramp::at(0.);
+        self.gain.start(1., ramp_len(self.current.rate));
     }
 
     pub fn render(&mut self, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]) {
-        if self.ticket.position().is_none() {
-            if !self.releasing {
-                self.blend_from_last();
-                self.releasing = true;
+        let releasing = self.ticket.position().is_none();
+        if releasing {
+            if !self.sounding {
+                return;
             }
-            self.mix(l, r, &[0.; BLOCK], &[0.; BLOCK]);
-            if self.blend.is_none() {
-                self.last = None;
+            if self.gain.target() != 0. {
+                self.gain.start(0., ramp_len(self.current.rate));
             }
-            return;
         }
         let mut left = [0.; BLOCK];
         let mut right = [0.; BLOCK];
+        let repeat = self.ticket.repeat;
+        if self.current.frame == 0 && self.current.refresh {
+            self.current.retrigger();
+        }
+        // Only one old pass may be sounding or awaiting off-thread disposal.
+        // For very short loops keep the latest edit queued until that slot frees.
         let mut at = 0;
-        while at < BLOCK {
-            if self.ticket.repeat && self.current.frame == self.current.schedule.length {
-                if self.waiting {
-                    self.blend_from_last();
-                    std::mem::swap(&mut self.current, self.next.as_mut().unwrap());
-                    self.waiting = false;
-                }
-                self.current.retrigger();
-            } else if self.current.frame == 0 && self.current.refresh {
-                self.current.retrigger();
-            }
-            let pass = &mut self.current;
-            let n = if self.ticket.repeat {
-                (pass.schedule.length - pass.frame).min((BLOCK - at) as u64) as usize
-            } else {
-                BLOCK - at
-            };
-            pass.render(&mut left[at..at + n], &mut right[at..at + n]);
-            self.mix(
-                &mut l[at..at + n],
-                &mut r[at..at + n],
-                &left[at..at + n],
-                &right[at..at + n],
-            );
-            at += n;
+        if repeat
+            && !releasing
+            && self.fading.is_none()
+            && self.current.schedule.length - self.current.frame < BLOCK as u64
+            && let Some(next) = self.next.take()
+        {
+            at = (self.current.schedule.length - self.current.frame) as usize;
+            self.current
+                .render_span(true, &mut left[..at], &mut right[..at]);
+            self.fading = Some(std::mem::replace(&mut self.current, next));
+            self.blend = Ramp::at(1.);
+            self.blend.start(0., ramp_len(self.current.rate));
+        }
+        self.current
+            .render_span(repeat, &mut left[at..], &mut right[at..]);
+        self.crossfade(&mut left[at..], &mut right[at..]);
+        for i in 0..BLOCK {
+            let gain = self.gain.tick();
+            l[i] += left[i] * gain;
+            r[i] += right[i] * gain;
+        }
+        self.sounding = !releasing || !self.gain.done();
+        if releasing {
+            return;
         }
         let pass = &self.current;
         if !self.ticket.repeat
@@ -616,6 +614,24 @@ impl Player {
         } else {
             self.ticket
                 .advance((pass.frame as f64 / pass.schedule.length as f64).min(1.) as f32);
+        }
+    }
+
+    fn crossfade(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len().min(self.blend.remaining() as usize);
+        if n == 0 {
+            return;
+        }
+        let mut old_l = [0.; BLOCK];
+        let mut old_r = [0.; BLOCK];
+        self.fading
+            .as_mut()
+            .unwrap()
+            .render_span(true, &mut old_l[..n], &mut old_r[..n]);
+        for i in 0..n {
+            let old = self.blend.tick();
+            left[i] = left[i] * (1. - old) + old_l[i] * old;
+            right[i] = right[i] * (1. - old) + old_r[i] * old;
         }
     }
 }
