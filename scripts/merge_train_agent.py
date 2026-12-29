@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from merge_train import Batch, GITHUB_READ_TIMEOUT_EXIT, INITIAL_REF_TIMEOUT_EXIT
+from merge_train import Batch, GITHUB_READ_TIMEOUT_EXIT, INITIAL_REF_TIMEOUT_EXIT, MacRebuilds
 from refresh_install import LockBusy, atomic_json, atomic_text, locked, safe_path
 
 LABEL = "io.github.yuriimurha.grooviq.merge-train"
@@ -200,6 +200,23 @@ def read_text(path):
         return None
 
 
+def optional_record(path):
+    # Re-enabling can repair a broken registration. Source verification remains strict.
+    try:
+        record = json.loads(read_text(path) or "{}")
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def mac_budget(state):
+    record = optional_record(state / "mac-rebuild.json")
+    sha, count = record.get("sha"), record.get("count")
+    if isinstance(sha, str) and SHA.fullmatch(sha) and type(count) is int and 0 <= count <= MacRebuilds.LIMIT:
+        return {"sha": sha, "count": count}
+    return None
+
+
 def last_observation(lines):
     for distance, line in enumerate(reversed(lines), 1):
         row = json.loads(line)
@@ -355,6 +372,13 @@ class Agent:
         deadline = time.monotonic() + TICK_TIMEOUT
         args = [self.python, "-I", "-u", "-S", "-B", str(script), "--order", *entries, "--batch", str(batch),
                 "--agent-deadline", str(deadline)]
+        if json.loads(read_text(self.registration) or "{}").get("mac_rebuilds") is True:
+            try:
+                raw = read_text(self.order) or ""
+                if parse_order(raw) == (entries, batch):
+                    args.extend(["--mac-rebuild-order", hashlib.sha256(raw.encode()).hexdigest()])
+            except (OSError, RuntimeError, ValueError):
+                pass  # The optional replacement needs a fresh order. Normal checks can proceed.
         root = script.parent
         timed_out = False
         # The train can keep writing even if the supervisor exits between squashes.
@@ -393,7 +417,7 @@ class Agent:
         disabled_match = re.search(rf'"{re.escape(LABEL)}"\s*=>\s*(disabled|enabled|true|false)\b',
                                    os.fsdecode(disabled.stdout or b""))
         plist = safe_path(self.plist)
-        registration = json.loads(read_text(self.registration) or "{}")
+        registration = optional_record(self.registration)
         python = registration.get("python")
         ticks = (read_text(self.ticks) or "").splitlines()
         _, last_tick = last_observation(ticks)
@@ -409,6 +433,8 @@ class Agent:
                             "print": os.fsdecode(service.stdout or service.stderr or b""),
                             "print_disabled_exit": disabled.returncode},
                 "source_sha": registration.get("source_sha"),
+                "mac_rebuilds": registration.get("mac_rebuilds") is True,
+                "mac_rebuild_budget": mac_budget(self.state),
                 "pinned_python": python, "pinned_python_exists": bool(python and Path(python).is_file() and os.access(python, os.X_OK)),
                 "last_tick": last_tick, "last_tick_age_seconds": age,
                 "last_tick_stale": age is not None and age > 2 * INTERVAL,
@@ -901,7 +927,7 @@ class Agent:
             if Path(__file__).with_name(name).read_bytes() != raw:
                 raise RuntimeError(f"Tick requires exact reviewed merged source: {name}")
 
-    def enable(self):
+    def enable(self, mac_rebuilds=None):
         require_runtime()
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
@@ -912,7 +938,11 @@ class Agent:
             stop = read_text(self.stopped)
             entries, _ = parse_order(read_text(self.order) or "")
             revision = self.refresh_main()
+            # Opt in for the supervised evening and retain that choice across re-pins.
+            if mac_rebuilds is None:
+                mac_rebuilds = optional_record(self.registration).get("mac_rebuilds") is True
             outcome = {"status": "enabled", "interval_seconds": INTERVAL, "source_sha": revision,
+                       "mac_rebuilds": mac_rebuilds,
                        "order_entries": entries}
             if stop is not None:
                 if json.loads(stop).get("pending"):
@@ -962,7 +992,8 @@ class Agent:
                 self.unload()
             atomic_text(safe_path(self.plist), plist)
             atomic_json(safe_path(self.registration),
-                        {"python": self.python, "source_sha": revision, "script_blobs": blobs})
+                        {"python": self.python, "source_sha": revision, "script_blobs": blobs,
+                         "mac_rebuilds": mac_rebuilds})
             self.launch("enable", f"{self.domain}/{LABEL}")
             self.launch("bootstrap", self.domain, str(self.plist))
             self.disabled.unlink()
@@ -994,7 +1025,8 @@ def main():
                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("enable", "disable", "status", "resume", "ledger"):
+    commands.add_parser("enable").add_argument("--mac-rebuilds", choices=("on", "off"))
+    for command in ("disable", "status", "resume", "ledger"):
         commands.add_parser(command)
     commands.add_parser("tick").add_argument("--quiet", action="store_true")
     order = commands.add_parser("set-order", help="read approved PR heads from stdin, one per line")
@@ -1017,6 +1049,11 @@ def main():
                 raw = f"batch={args.batch}\n" if args.batch is not None else ""
                 raw += "".join(entry + "\n" for entry in args.make_order.split())
             value = agent.set_order(raw)
+        elif args.command == "enable":
+            option = args.mac_rebuilds if args.mac_rebuilds is not None else os.environ.get("MAC_REBUILDS")
+            if option not in (None, "on", "off"):
+                parser.error("MAC_REBUILDS must be on or off")
+            value = agent.enable(None if option is None else option == "on")
         elif args.command == "tick":
             value = agent.tick(show_output=not args.quiet)
         else:

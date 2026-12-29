@@ -47,6 +47,7 @@ E2E_JOBS_PATH = "actions/runs/45872387560/jobs?filter=latest&per_page=100"
 
 
 class Repo:
+    mac_rebuilds = None
     required = REQUIRED
 
     def __init__(self):
@@ -176,6 +177,304 @@ class FakeGit:
             *(f"Train-PR: {n} {sha(n)}" for n in members),
             *(f"Train-Suspect: {n} {sha(n)}" for n in suspects),
         ])
+
+
+class MacRebuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.now = 1800000000
+        self.repo = Repo()
+        self.git = FakeGit(self.repo)
+        self.git.batch([10])
+        self.batch = train.Batch(BASE, [(10, sha(10))], [], True)
+        self.git.description = self.batch.message()
+        (self.root / "order").write_text("order")
+        self.mac = self.controller()
+        self.mac.save(ACTIVE, 0)
+        self.repo.mac_rebuilds = self.mac
+        self.repo.states[ACTIVE] = {**GREEN, REQUIRED[0]: ("queued", "")}
+        self.repo.batch_native_jobs = Mock(return_value=self.jobs())
+        self.repo.mac_capacity = Mock(return_value=True)
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.enterContext(patch.object(train.time, "time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(train.time, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(train.time, "sleep", side_effect=AssertionError("unexpected wait")))
+
+    def controller(self):
+        return train.MacRebuilds(self.root, self.now + 600, train.hashlib.sha256(b"order").hexdigest())
+
+    def jobs(self, mac=70, windows=90):
+        def stamp(age):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now-age))
+        return dict(id=11, run_id=44, created_at=stamp(mac)), dict(id=12, started_at=stamp(windows))
+
+    def tick(self):
+        with redirect_stdout(io.StringIO()) as out:
+            train.tick(self.repo, self.git, {10: sha(10)}, agent_deadline=self.mac.deadline)
+        return out.getvalue()
+
+    def test_one_replacement_per_tick_preserves_batch_and_budget_across_restart(self):
+        for count in range(1, 6):
+            old = self.git.active
+            output = self.tick()
+            self.assertEqual(len(self.git.writes), count)
+            new, lease = self.git.writes[-1]
+            self.assertEqual(lease, old)
+            self.assertEqual(self.git.commits[new], (self.git.tested_tree, BASE, self.batch.message()))
+            self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": new, "count": count})
+            self.assertEqual("limit reached" in output, count == 5)
+            self.git.active = new
+            self.repo.states[new] = self.repo.states[ACTIVE]
+            self.repo.mac_rebuilds = self.controller()
+        self.assertIn("Waiting for batch", self.tick())
+        self.assertEqual(len(self.git.writes), 5)
+        self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_missing_damaged_or_stale_state_defers_without_reset(self):
+        self.mac.path.unlink()
+        self.assertIn("Waiting for batch", self.tick())
+        for data in ("{", "null", "[]", "{}", json.dumps(dict(sha=BASE, count=0)),
+                     json.dumps(dict(sha=ACTIVE, count=-1)), json.dumps(dict(sha=ACTIVE, count=True))):
+            self.mac.path.write_text(data)
+            self.assertIn("Waiting for batch", self.tick())
+            self.assertEqual(self.mac.path.read_text(), data)
+        self.assertFalse(self.git.writes)
+
+    def test_deferred_read_keeps_the_ordinary_batch_streak(self):
+        from merge_train_agent import ordinary_batch_hold
+
+        tips = {"main": BASE, "batch": ACTIVE}
+        for error in (OSError("no evidence"), subprocess.CalledProcessError(1, "gh"),
+                      train.GitHubReadTimeout("gh", 45), RuntimeError("unavailable")):
+            with self.subTest(error=error):
+                self.repo.batch_native_jobs.side_effect = error
+                record = dict(before=tips, after=tips, status="completed", stdout=self.tick().splitlines())
+                self.assertIn("Waiting for batch", ordinary_batch_hold(record))
+        self.repo.batch_native_jobs.side_effect = None
+        with patch.object(self.mac, "save", side_effect=OSError("read only")):
+            self.assertIn("Waiting for batch", self.tick())
+        self.assertFalse(self.git.writes)
+
+    def test_budget_failure_after_publication_leaves_the_new_batch_waiting(self):
+        self.git.active = ""
+        self.git.mac_decision = Mock(return_value="run-mac")
+        argv = ["train", "--order", f"10={sha(10)}", "--agent-deadline", str(self.mac.deadline)]
+        with (patch.object(self.mac, "save", side_effect=OSError("read only")),
+              patch.object(sys, "argv", argv), patch.object(train.subprocess, "check_output", return_value=str(self.root)),
+              patch.object(train, "Git", return_value=self.git), patch.object(train, "GitHub", return_value=self.repo),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(train.main(), 0)
+        self.assertIn("budget unavailable", out.getvalue())
+        self.assertEqual(len(self.git.writes), 1)
+        self.repo.batch_native_jobs.assert_not_called()
+
+    def test_final_enable_check_after_members_and_job_refresh(self):
+        for where in ("refs", "jobs"):
+            for action in ("stop", "disabled", "order", "deadline"):
+                with self.subTest(where=where, action=action), TemporaryDirectory(dir=self.root) as tmp:
+                    state = Path(tmp)
+                    (state / "order").write_text("order")
+                    budget = train.MacRebuilds(state, self.now + 600, self.mac.order_digest)
+                    budget.save(ACTIVE, 0)
+                    def interrupt():
+                        if action == "stop":
+                            (state / ".grooviq-train").mkdir()
+                            (state / ".grooviq-train/STOP").touch()
+                        elif action == "deadline":
+                            budget.deadline = self.now - 1
+                        else:
+                            (state / action).write_text("changed")
+
+                    def jobs(head):
+                        if where == "jobs" and self.repo.batch_native_jobs.call_count == 2:
+                            interrupt()
+                        return self.jobs()
+
+                    def refs():
+                        if where == "refs":
+                            interrupt()
+                        return BASE, ACTIVE
+
+                    with (patch.object(Path, "home", return_value=state),
+                          patch.object(self.git, "refs", side_effect=refs) as read_refs,
+                          patch.object(self.repo, "batch_native_jobs", side_effect=jobs)):
+                        self.assertFalse(budget.replace(self.repo, self.git, ACTIVE, self.batch))
+                        read_refs.assert_called_once()
+                        self.assertFalse(self.git.writes)
+
+    # Capture sleep before setUp patches it. subprocess.wait may use it while Git exits.
+    @patch.object(train.time, "sleep", time.sleep)
+    def test_three_real_replacements_keep_the_original_commit_message(self):
+        git = train.Git(self.root)
+        git.run("init", "--quiet", "--template=")
+        git.run("config", "user.name", "CI fixture")
+        git.run("config", "user.email", "ci@example.invalid")
+        tree = git.run("write-tree").stdout.strip()
+        base = git.run("commit-tree", tree, "-m", "base").stdout.strip()
+        batch = train.Batch(base, [(10, sha(10))], [], True)
+        head = git.commit(tree, base, batch.message())
+        original = git.message(head)
+        self.mac.save(head, 0)
+        git.publish = Mock()
+        for i in range(3):
+            git.refs = Mock(return_value=(base, head))
+            with patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"@{self.now+i} +0000"}), redirect_stdout(io.StringIO()):
+                self.assertTrue(self.mac.replace(self.repo, git, head, train.Batch.parse(git.message(head))))
+            head, lease = git.publish.call_args.args
+            self.assertNotEqual(head, lease)
+            self.assertEqual(git.message(head), original)
+            self.assertEqual((git.tree(head), git.parent(head)), (tree, base))
+
+    def test_utc_job_age_is_independent_of_supervisor_time_zone(self):
+        try:
+            for zone in ("UTC", "UTC-2"):
+                with self.subTest(zone=zone), patch.dict(os.environ, {"TZ": zone}):
+                    time.tzset()
+                    self.assertTrue(self.mac.waiting(self.jobs()))
+                    self.assertFalse(self.mac.waiting(self.jobs(mac=69)))
+                    self.assertFalse(self.mac.waiting(self.jobs(windows=300)))
+        finally:
+            time.tzset()
+
+    def test_fresh_age_capacity_and_deadline_limits(self):
+        for pair in (None, self.jobs(mac=69), self.jobs(windows=-1), self.jobs(windows=300)):
+            self.repo.batch_native_jobs.return_value = pair
+            self.tick()
+        self.repo.batch_native_jobs.return_value = self.jobs()
+        self.repo.mac_capacity.return_value = False
+        self.tick()
+        self.repo.mac_capacity.return_value = True
+        self.mac.deadline = self.now + 99
+        self.tick()
+        self.assertFalse(self.git.writes)
+
+    def test_last_checks_stop_a_push_after_eligibility(self):
+        def touch_stop():
+            marker = self.root / ".grooviq-train/STOP"
+            marker.parent.mkdir(exist_ok=True)
+            marker.touch()
+
+        for change in (touch_stop, lambda: (self.root / "disabled").touch(),
+                       lambda: (self.root / "order").write_text("changed"),
+                       lambda: (self.root / "order").unlink(),
+                       lambda: self.repo.prs[10].update(labels=[]),
+                       lambda: self.repo.prs[10]["head"].update(sha=sha(11)),
+                       lambda: setattr(self.git, "base", sha(12)),
+                       lambda: setattr(self.git, "active", sha(13)),
+                       lambda: setattr(self.git, "refs", Mock(side_effect=OSError("lost ref"))),
+                       lambda: setattr(self.repo.batch_native_jobs, "return_value", None),
+                       lambda: self.repo.batch_native_jobs.return_value[0].update(id=42),
+                       lambda: setattr(self.repo.batch_native_jobs, "return_value", self.jobs(mac=1)),
+                       lambda: setattr(self.git, "commit", Mock(return_value=ACTIVE)),
+                       lambda: setattr(self.repo.batch_native_jobs, "return_value", self.jobs(windows=301))):
+            with self.subTest(change=change):
+                def lose_capacity(enabled):
+                    change()
+                    return True
+
+                self.repo.mac_capacity.side_effect = lose_capacity
+                self.repo.batch_native_jobs.side_effect = lambda _: deepcopy(self.repo.batch_native_jobs.return_value)
+                self.assertIn("Waiting for batch", self.tick())
+                self.repo.mac_capacity.assert_called_once()
+                self.assertFalse(self.git.writes)
+                self.doCleanups()
+                self.setUp()
+
+    def test_ambiguous_push_reserves_the_new_head_before_the_write(self):
+        self.git.publish = Mock(side_effect=OSError("lost response"))
+        with self.assertRaises(OSError):
+            self.tick()
+        new, old = self.git.publish.call_args.args
+        self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": new, "count": 1})
+        self.assertEqual(old, ACTIVE)
+        self.repo.mac_rebuilds = self.controller()
+        self.tick()
+        self.git.publish.assert_called_once()
+
+    def test_only_a_required_batch_arms_the_budget(self):
+        self.repo.mac_rebuilds = Mock()
+        self.git.active = ""
+        self.tick()
+        self.repo.mac_rebuilds.save.assert_not_called()
+        self.git.mac_decision = Mock(return_value="run-mac")
+        self.tick()
+        self.repo.mac_rebuilds.save.assert_called_once_with(self.git.writes[-1][0], 0)
+        self.repo.mac_rebuilds.replace.assert_not_called()
+
+
+class MacAcquisitionApiTests(unittest.TestCase):
+    def test_only_the_current_unassigned_batch_with_healthy_peers_qualifies(self):
+        repo = GitHub()
+        repo.required = train.PILOT_REQUIRED
+        run = {**E2E_WORKFLOW, "status": "in_progress", "workflow_id": 419584594}
+        jobs = [{**E2E_JOB, "id": i, "name": name, "status": "queued", "conclusion": None,
+                 "runner_id": None, "steps": []} for i, name in enumerate((*train.PILOT_REQUIRED, "changes"), 1)]
+        jobs[-1].update(status="completed", conclusion="success")
+
+        def pair(rows, count=1, **changes):
+            repo.api = Mock(side_effect=[{"total_count": count, "workflow_runs": [{**run, **changes}]},
+                                         {"total_count": len(rows), "jobs": rows}])
+            result = repo.batch_native_jobs(E2E_BATCH)
+            self.assertEqual(repo.api.call_args_list[0].args[0], E2E_WORKFLOW_PATH)
+            return result
+
+        self.assertEqual(pair(jobs), tuple(jobs[:2]))
+        self.assertFalse(pair(jobs, count=2))
+        for changes in (dict(head_sha=BASE), dict(event="pull_request"), dict(head_branch="main"),
+                        dict(run_attempt=2), dict(status="completed")):
+            self.assertFalse(pair(jobs, **changes))
+        for index, change in [(0, dict(status="in_progress")), (0, dict(runner_id=81)),
+                              (0, dict(run_id=77)), (2, dict(conclusion="failure")),
+                              (-1, dict(status="queued", conclusion=None)),
+                              (1, dict(status="completed", conclusion="success")), (1, dict(id=0)),
+                              (0, dict(steps=[{}])), (0, dict(head_sha=BASE)), (1, dict(run_attempt=2)),
+                              (2, dict(status="completed", conclusion="failure")),
+                              (3, dict(status="completed", conclusion="failure"))]:
+            rows = deepcopy(jobs)
+            rows[index].update(change)
+            with self.subTest(index=index, change=change):
+                self.assertFalse(pair(rows))
+        self.assertFalse(pair([*jobs, {**jobs[1], "name": "e2e-browser (webkit, 1, 3)",
+                                      "status": "completed", "conclusion": "failure"}]))
+        self.assertFalse(pair([*jobs, jobs[0]]))
+        self.assertFalse(pair(jobs[1:]))
+
+    def test_capacity_checks_both_lists_and_all_macos_labels(self):
+        repo = GitHub()
+        def capacity(queued, running, *, truncated=None, duplicate=False, labels=None):
+            calls = []
+            def api(path):
+                for status, rid in (("queued", 10), ("in_progress", 10 if duplicate else 20)):
+                    if path == f"actions/runs?status={status}&per_page=100":
+                        calls.append(status)
+                        return {"total_count": 2 if truncated == status else 1, "workflow_runs": [{"id": rid}]}
+                for rid, count in ((10, queued), (20, running)):
+                    if path == f"actions/runs/{rid}/jobs?filter=latest&per_page=100":
+                        jobs = [dict(id=rid+i, status="in_progress", runner_id=9+i,
+                                     labels=["self-hosted", "macos-15"]) for i in range(count)]
+                        jobs.append(dict(id=rid+6, status="queued", labels=["macos-latest"], runner_id=None))
+                        jobs.append(dict(id=rid+7, status="completed", labels=["macos-latest"], runner_id=41))
+                        jobs.append(dict(id=rid+8, status="in_progress", labels=["ubuntu-latest"], runner_id=42))
+                        if labels is not None:
+                            jobs[0]["labels"] = labels
+                        return {"total_count": len(jobs) + (truncated == "jobs"), "jobs": jobs}
+                raise AssertionError(path)
+            repo.api = api
+            ok = repo.mac_capacity(lambda: True)
+            self.assertEqual(calls[0], "queued")
+            return ok
+
+        self.assertTrue(capacity(2, 2))
+        self.assertFalse(capacity(2, 3))
+        self.assertFalse(capacity(5, 0))
+        self.assertFalse(capacity(0, 5))
+        self.assertTrue(capacity(2, 2, duplicate=True))
+        for labels in ("macos-latest", [None]):
+            self.assertFalse(capacity(1, 1, labels=labels))
+        for page in ("queued", "in_progress", "jobs"):
+            self.assertFalse(capacity(0, 0, truncated=page))
 
 
 class MergeTrainTests(unittest.TestCase):
@@ -1839,6 +2138,21 @@ class CliTests(unittest.TestCase):
             self.assertGreaterEqual(len(git_calls), 3)
             for argv in git_calls:
                 self.assertEqual(argv[:3], ["git", "-c", "core.hooksPath=/dev/null"])
+
+    def test_only_the_supervised_child_can_use_the_local_mac_budget(self):
+        with TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)), \
+                patch.object(train.subprocess, "check_output", return_value=tmp):
+            for args, armed in (([], False), (["--mac-rebuild-order", sha(11)], False),
+                                (["--agent-deadline", "999999999"], False),
+                                (["--agent-deadline", "999999999", "--mac-rebuild-order", sha(11)], True)):
+                argv = ["train", "--order", f"10={sha(10)}", *args]
+                with patch.object(sys, "argv", argv), patch.object(train, "tick") as tick:
+                    self.assertEqual(train.main(), 0)
+                    budget = tick.call_args.args[0].mac_rebuilds
+                    self.assertEqual(bool(budget), armed)
+                    if armed:
+                        self.assertEqual(budget.deadline, 999999999)
+                        self.assertEqual(budget.path, Path(tmp) / "Library/Application Support/Grooviq Ops/merge-train/mac-rebuild.json")
 
     def test_busy_flock_returns_tempfail_before_creating_clients(self):
         with TemporaryDirectory() as tmp:
