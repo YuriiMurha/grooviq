@@ -1,0 +1,10 @@
+[package]
+name = "timestretch-core"
+version = "0.17.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+libm = { version = "=0.2.16", default-features = false }
+rustfft = { path = "../rustfft" }

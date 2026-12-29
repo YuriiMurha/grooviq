@@ -1,0 +1,11 @@
+[package]
+name = "rustfft"
+version = "6.4.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+libm = { version = "=0.2.16", default-features = false }
+num-complex = "=0.4.6"
+num-traits = "=0.2.19"
