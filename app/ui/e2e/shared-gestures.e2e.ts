@@ -220,8 +220,9 @@ test.describe("finishing input before a project command", () => {
           await control.dispatchEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true });
         }
         await app.clock.runFor(32);
-        const shown = source === "tempo" ? Number(await control.inputValue()) : Number(await control.getAttribute("aria-valuenow"));
-        expect(shown).toBeGreaterThan(initial);
+        const preview = async () => source === "tempo" ? Number(await control.inputValue()) : Number(await control.getAttribute("aria-valuenow"));
+        await expect.poll(preview).toBeGreaterThan(initial);
+        const shown = await preview();
         expect(await read()).toBe(initial);
         if (action === "Undo") {
           await app.keyboard.press("ControlOrMeta+z");
