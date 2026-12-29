@@ -6,6 +6,7 @@ import { Segmented } from "../controls/Segmented";
 import type { SamplerSuggestions } from "../../api/generated/contract";
 import { useCuts } from "./useCuts";
 import { useBlockDrag } from "./useBlockDrag";
+import { useFlags } from "./useFlags";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
@@ -132,13 +133,16 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const selected = slices.find(s => s.id === id) ?? slices[0];
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
+  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.send);
+  const { picture } = flags;
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
-  const blocks = useMemo(() => visibleBlocks(sound, view, w).map(b =>
-    ({ ...b, top: center(b.slice.cents) - size / 2, height: size })), [sound, view, w, center, size]);
-  const detail = useDetail(command, channel, sound, view, w * scale, peaks);
-  const position = (source: number) => (timeFrame(sound, source * frames) - view.start) / span;
+  const blocks = useMemo(() => visibleBlocks(picture, view, w).map(b =>
+    ({ ...b, top: center(b.slice.cents) - size / 2, height: size })), [picture, view, w, center, size]);
+  const loaded = useDetail(command, channel, sound, view, w * scale, peaks);
+  const moving = picture !== sound;
+  const position = (source: number) => (timeFrame(picture, source * frames) - view.start) / span;
   const source = (x: number) => sourceFrame(sound, view.start + x * span) / frames;
   const reveal = (value: number) => {
     const x = position(value);
@@ -147,6 +151,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const a = position(controls.region.start) * w, b = position(controls.region.end) * w;
   const start = Math.min(a, b), end = Math.max(a, b);
   useLayoutEffect(() => {
+    const detail = moving ? { start: 0, end: frames, data: peaks } : loaded;
     const node = canvas.current!;
     const draw = (refresh: boolean) => {
       // Reading computed colours after moving a grip forces synchronous layout.
@@ -155,13 +160,13 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     };
     draw(false);
     return subscribeThemeChange(() => draw(true));
-  }, [w, h, scale, ticks, blocks, detail, start, end]);
+  }, [w, h, scale, ticks, blocks, moving, frames, peaks, loaded, start, end]);
 
   useEffect(() => {
     const el = surface.current!;
     function wheel(event: WheelEvent) {
       event.preventDefault();
-      if (el.querySelector(".wmark.dragging")) return;
+      if (flags.held || el.querySelector(".wmark.dragging")) return;
       const bounds = el.getBoundingClientRect();
       const factor = event.deltaMode === 1 ? 16 : 1;
       const zoom = event.ctrlKey || event.metaKey;
@@ -172,7 +177,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     }
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [frames]);
+  }, [frames, flags.held]);
 
   const choose = useCallback((slice: SliceBlock) => {
     setId(slice.id);
@@ -194,14 +199,6 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     event.stopPropagation();
     if (slices[next]) choose(slices[next]);
   }, [index, slices, choose]);
-  // Moving a trim grip does not move the flags, keys or slice buttons.
-  const timeline = useMemo(() => (
-    <div className="block-ruler" aria-hidden="true">
-      {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} style={{ left: t.x }}>{t.label}</span>)}
-      {blocks.map(b => b.slice.trigger > 0 && b.slice.trigger >= view.start &&
-        <i className="block-flag" key={b.slice.id} style={{ left: b.left }} />)}
-    </div>
-  ), [ticks, w, blocks, view.start]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
@@ -252,7 +249,17 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       </div>
     </div>
     <div className="block-chart" data-tight={h < 74 || undefined}>
-      {timeline}
+      <div className="block-ruler" role="group" aria-label="Timing flags">
+        {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} aria-hidden="true" style={{ left: t.x }}>{t.label}</span>)}
+        {picture.slices.slice(1).map(slice => {
+          const x = (slice.trigger - view.start) / span;
+          if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
+          return <button type="button" className="block-flag" key={slice.id} style={{ left: x * w }}
+            aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
+            aria-disabled={cuts.busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
+            {...flags.handlers(slice)} />;
+        })}
+      </div>
       <div className="block-axis" aria-hidden="true">
         {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
@@ -268,7 +275,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         }}
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
-        <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} busy={cuts.busy} />
+        <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls}
+          busy={cuts.busy || !!flags.held || !!amount.draft} />
         {marks.map(frame => {
           const x = position(frame / frames);
           if (x < 0 || x >= 1 || slices.some(s => s.start === frame)) return null;

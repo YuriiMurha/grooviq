@@ -191,3 +191,97 @@ test("Hits submits one complete map in time order", async ({ app, mock }) => {
   await dialog.getByRole("button", { name: /^Hits/ }).click();
   await expect.poll(() => edits(mock)).toEqual([{ kind: "recut", starts: [0, 1800, 6000, 7800, 12000, 13800, 18000, 19800] }]);
 });
+
+test("each suggested hit and a click on its flag have separate Undo steps", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  await dialog.getByRole("button", { name: /Cut at 0.250 s/ }).click();
+  await expect.poll(() => starts(mock)).toEqual([0, 12000]);
+  await dialog.getByRole("button", { name: /Cut at 0.125 s/ }).click();
+  await expect.poll(() => starts(mock)).toEqual([0, 6000, 12000]);
+  const flag = dialog.getByRole("button", { name: /Join slice 3 .*drag/i });
+  const box = (await flag.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await app.mouse.move(x - 30, y);
+  await app.mouse.down();
+  await app.mouse.move(x, y);
+  await app.mouse.up();
+  await app.mouse.down();
+  await app.mouse.move(x + 24, y);
+  await app.mouse.move(x, y);
+  await app.mouse.up();
+  await nextFrame(app);
+  expect(await edits(mock)).toHaveLength(2);
+  await flag.click();
+  await expect.poll(() => starts(mock)).toEqual([0, 12000]);
+  for (const before of [[0, 6000, 12000], [0, 12000], []]) {
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => starts(mock)).toEqual(before);
+  }
+  expect((await commands(mock)).filter(r => r.kind === "analyse")).toHaveLength(1);
+});
+
+test.describe("timing flag", () => {
+  const seed = loop();
+  seed.project.channels[0].recipe = editor.cut.recipe;
+  test.use({ seed, viewport: { width: 890, height: 640 } });
+  const trigger = (mock: Mock) => mock.eval<number>("m => m.state.project.channels[0].recipe.slices[1].trigger");
+  const second = (app: Page) => app.getByRole("button", { name: /Join slice 2 .*drag/i });
+  async function drag(app: Page, dx = -54) {
+    const box = (await second(app).boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await app.mouse.move(x, y);
+    await app.mouse.down();
+    await app.mouse.move(x + dx, y, { steps: 4 });
+  }
+
+  test("the flag and block follow the snapped time before release and only timing changes", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const first = dialog.getByRole("group", { name: /slices$/ }).getByRole("button", { name: /Slice 1,/ });
+    const width = async () => (await first.boundingBox())!.width;
+    const original = await width();
+    const x = (await second(app).boundingBox())!.x;
+    await drag(app);
+    await expect.poll(width).toBeCloseTo(original * 10286 / 12000, 0);
+    expect((await second(app).boundingBox())!.x - x).toBeCloseTo(original * (10286 / 12000 - 1), 0);
+    expect(await edits(mock)).toEqual([]);
+    await app.mouse.up();
+    await expect.poll(() => trigger(mock)).toBe(10286);
+    expect(await edits(mock)).toEqual([{ kind: "triggers", frames: [0, 10286] }]);
+    expect(await starts(mock)).toEqual([0, 12000]);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(width).toBeCloseTo(original, 0);
+    expect(await trigger(mock)).toBe(12000);
+  });
+
+  test("Alt releases at the unsnapped frame and arrow keys use a sixteenth or one ms", async ({ app, mock }) => {
+    await blocks(app);
+    await app.keyboard.down("Alt");
+    await drag(app);
+    await app.mouse.up();
+    await app.keyboard.up("Alt");
+    await expect.poll(async () => (await edits(mock))[0]).toEqual({ kind: "triggers", frames: [0, 10380] });
+    await second(app).press("ArrowLeft");
+    await expect.poll(async () => (await edits(mock))[1]).toEqual({ kind: "triggers", frames: [0, 6857] });
+    await second(app).press("Shift+ArrowRight");
+    await expect.poll(async () => (await edits(mock))[2]).toEqual({ kind: "triggers", frames: [0, 12048] });
+    await second(app).press("Delete");
+    await expect.poll(() => starts(mock)).toEqual([0]);
+  });
+
+  test("Escape, lost capture, blur and resize each retire a held flag before a late release", async ({ app, mock }) => {
+    await blocks(app);
+    for (const cancel of [
+      () => app.keyboard.press("Escape"),
+      () => second(app).evaluate(el => el.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }))),
+      () => app.evaluate(() => window.dispatchEvent(new Event("blur"))),
+      () => app.setViewportSize({ width: 760, height: 580 }),
+    ]) {
+      await drag(app);
+      await cancel();
+      await nextFrame(app);
+      await app.mouse.up();
+      await expect(second(app)).toBeVisible();
+      expect(await edits(mock)).toEqual([]);
+    }
+  });
+});
