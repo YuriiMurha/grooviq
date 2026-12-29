@@ -529,6 +529,7 @@ export function App() {
     stop: { anchor: at('.transport-btn[aria-label="Stop"]'), run: stop },
     record: { anchor: at(".transport-btn.record"), shortcut: keyboard ? undefined : recordKey, run: () => toggleRecord(recordPresses.get() ?? recording) },
     undo: { anchor: undo, run: () => undo()?.click(),
+      get label() { return undo()?.getAttribute("aria-label") ?? "Undo"; },
       get disabled() { return undo()?.getAttribute("aria-disabled") === "false" ? undefined : recording ? "Recording…" : "Nothing to undo."; } },
     redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
     tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),

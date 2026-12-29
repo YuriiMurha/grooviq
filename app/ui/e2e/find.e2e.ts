@@ -270,3 +270,14 @@ test("holding Enter on Add a synth cannot choose a preset", async ({ app, mock }
   await app.keyboard.press("Enter");
   await expect.poll(async () => (await mock.view()).channels.length).toBe(names.length + 1);
 });
+
+test("Undo finds the tempo edit saved as Find takes focus", async ({ app, mock }) => {
+  const tempo = app.getByLabel("BPM", { exact: true });
+  await tempo.fill("135");
+  await find(app);
+  await expect.poll(async () => (await mock.view()).bpm).toBe(135);
+  await expect(app.locator(".undo-button")).toHaveAttribute("aria-disabled", "false");
+  await field(app).fill("undo");
+  await field(app).press("Enter");
+  await expect.poll(async () => (await mock.view()).bpm).toBe(120);
+});

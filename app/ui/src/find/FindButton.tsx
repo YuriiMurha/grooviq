@@ -95,14 +95,16 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
   });
   function pick(item: Result, reveal: boolean) {
     const binding = bindingFor(item.id);
-    if (!binding || (binding.label && binding.label !== item.label) || (reveal ? !item.canReveal : item.disabled || binding.disabled)) return;
+    if (!binding || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
+    if (reveal ? !item.canReveal || !binding.anchor() : item.disabled) return false;
     const back = close(false);
-    if (blocked()) return;
+    if (blocked()) return false;
     if (reveal) {
       flushSync(() => binding.reveal?.());
       pointAt(item.id);
     } else binding.run();
     queueMicrotask(() => restoreFocus(back, bindingFor(item.id)?.anchor()));
+    return true;
   }
   const shortcut = shortcutLabel("find", navigator.platform);
   return <>
