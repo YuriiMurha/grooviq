@@ -50,9 +50,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSDictionary", "NSGeometry", "NSString", "NSValue"], optional = true }
 libc = "0.2"
 
-[dev-dependencies]
-# Exercise command serialization in memory without a window or audio device.
+[target.'cfg(not(windows))'.dev-dependencies]
+# The mock dialog needs Common Controls v6, unavailable to Windows test binaries.
 tauri = { version = "2.12", features = ["test"] }
+
+[dev-dependencies]
 # The panic-hook test makes the engine panic while rendering. Dev-only: never in the app.
 grooviq-engine = { path = "../../engine", features = ["test-hooks"] }
 

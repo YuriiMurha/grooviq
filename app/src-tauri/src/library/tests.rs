@@ -681,6 +681,7 @@ fn returning_drive_waits_for_a_permit_and_reports_queued() {
     }
 }
 
+#[cfg(not(windows))] // The mock dialog needs Common Controls v6.
 #[test]
 fn library_folders_round_trip_restores_generated_grants_without_exposing_paths() {
     use crate::library_cmds::{self, LibraryState};
@@ -727,13 +728,7 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
                 cmd: cmd.into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: if cfg!(windows) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
+                url: "tauri://localhost".parse().unwrap(),
                 body: tauri::ipc::InvokeBody::Json(body),
                 headers: Default::default(),
                 invoke_key: INVOKE_KEY.into(),
