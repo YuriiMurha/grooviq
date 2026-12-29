@@ -1,4 +1,5 @@
 import { expect, project, test } from "./fixture";
+import { observeNativeChange } from "./patternHelpers";
 
 test.use({ seed: { project: project(["Kick"], { 1: [0] }, { arrangement: {
   tracks: [{ id: 1, name: "Beat", color: 0, mute: false }], audioAssets: [], loopRegion: null,
@@ -29,6 +30,31 @@ test("prompt failure surfaces, cancellation stays quiet, and retry retains optio
   await expect(dialog.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   expect((await mock.calls("project_export"))[0].args).toEqual({ path: "/qa/out/retry.wav", options: { sampleRate: 96000, format: "float32", loops: 3 } });
   expect(await mock.eval("(m) => m.file('/qa/out/retry.wav')")).toMatchObject({ kind: "sample" });
+});
+
+test("cancelling after a failed refresh restores the chosen target and lets the next export finish", async ({ app, mock }) => {
+  await app.keyboard.press("ControlOrMeta+r");
+  const dialog = app.getByRole("dialog", { name: "Export WAV" });
+  const start = dialog.getByRole("button", { name: "Export…" });
+  await dialog.getByRole("spinbutton", { name: "Loops" }).fill("4");
+  await mock.eval("m => { m.queueDialog(null); m.holdCommand('plugin:dialog|save'); }");
+  await start.click();
+  await expect.poll(() => mock.calls("plugin:dialog|save")).toHaveLength(1);
+  await mock.eval("m => m.refuseNext('arrangement_view', 'Cannot read playback mode')");
+  await observeNativeChange(mock);
+  await expect(dialog.getByRole("button", { name: "Try again" })).toBeVisible();
+  await mock.eval("m => m.releaseCommand('plugin:dialog|save')");
+  await expect(start).toBeEnabled();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("spinbutton", { name: "Loops" })).toHaveValue("4");
+  expect(await mock.calls("project_export")).toHaveLength(0);
+
+  await mock.eval("m => m.queueDialog('/qa/out/after-cancel.wav')");
+  await start.click();
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
+  expect((await mock.calls("project_export")).map(call => call.args)).toEqual([
+    { path: "/qa/out/after-cancel.wav", options: { sampleRate: 48000, format: "pcm24", loops: 4 } },
+  ]);
 });
 
 test("closing a held prompt cannot export into the reopened dialog", async ({ app, mock }) => {
