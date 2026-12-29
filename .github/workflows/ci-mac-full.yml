@@ -15,6 +15,8 @@ permissions:
 
 env:
   PYTHONUTF8: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '15'
 
 concurrency:
   group: ci-mac-full-${{ github.event_name }}-${{ github.ref }}
