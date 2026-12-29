@@ -983,23 +983,8 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
-.swing input {
+.swing .kit-slider {
   width: 120px;
-  height: 5px;
-  margin: 0;
-  border-radius: var(--radius-swing);
-  background: linear-gradient(90deg, var(--ink-3) 0 var(--fill), var(--line) var(--fill));
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
-}
-
-.swing input::-webkit-slider-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--paper);
-  -webkit-appearance: none;
 }
 
 .swing-value {

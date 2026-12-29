@@ -38,6 +38,8 @@ export const references: readonly Reference[] = [
     role: "button", name: "No output", behavior: "Real output chip with generated device props. Opener callbacks are recorded; no output/MIDI dialog or hardware is mounted." },
   { id: "project.menu", family: "project.menu", title: "Project menu", source: "src/kit/Menu.tsx",
     role: "button", name: "Gallery project", behavior: "Keyboard and pointer actions update a local result. Save is disabled." },
+  { id: "kit.slider", family: "kit.slider", title: "Rack and Playlist", source: "src/kit/Slider.tsx",
+    role: "slider", name: "Gallery swing", behavior: "Native range with Arrow, Home, End and pointer input. Fade in is disabled." },
 ];
 
 export const stateContract = {

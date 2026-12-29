@@ -15,6 +15,7 @@ import { useLatest, type ParamControl } from '../src/devices/controls/gesture';
 import { DEFAULT_THEME, resolveThemeId, themes as shippedThemes } from '../src/theme/preference';
 import { references, stateContract, themes } from './contract';
 import { catalog, referencePolicy } from './catalog';
+import { SliderExample } from './SliderExample';
 import { MenuExample } from './MenuExample';
 import { gallerySeed } from './seed';
 import type { ReactNode } from 'react';
@@ -167,6 +168,10 @@ export function Gallery() {
     <section aria-labelledby="menu-heading" data-case="project-menu">
       <h2 id="menu-heading">Menus</h2>
       <Reference id="project.menu"><MenuExample /></Reference>
+    </section>
+    <section aria-labelledby="sliders-heading" data-case="sliders">
+      <h2 id="sliders-heading">Sliders</h2>
+      <Reference id="kit.slider"><SliderExample /></Reference>
     </section>
     <footer><h2>Reference coverage</h2><p>{stateContract.disabled}</p><p>{stateContract.error}</p>
       <p>Whole-screen errors, repair, Undo, window lifetime and compact workspace geometry have separate app-fixture coverage.</p>

@@ -290,7 +290,10 @@ test.describe("CSS corner roles", () => {
     }, snapshot);
     await app.getByRole("button", { name: "Mixer", exact: true }).click();
     const mixer = app.getByRole("region", { name: "Mixer", exact: true });
-    await check([[mixer.locator(".mx-fader-cap"), 3], [app.locator(".swing input"), 3]]);
+    const swing = app.getByRole("slider", { name: "Swing", exact: true });
+    await swing.press("Home");
+    await expect(swing).toBeFocused();
+    await check([[mixer.locator(".mx-fader-cap"), 3], [swing, 3]]);
     await app.getByRole("button", { name: "Mixer", exact: true }).click();
 
     await app.keyboard.press("ControlOrMeta+r");
