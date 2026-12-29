@@ -147,19 +147,24 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     return true;
   }
 
+  function selectStrip(nodeId: string) {
+    pendingTrack = null;
+    if (state.selectedId !== nodeId) update({ selectedId: nodeId, insert: null, error: null });
+  }
+
   function selectKnownTrack(target: MixerTarget): boolean {
     const { binding, selectedId } = state;
-    if (!binding || binding.stamp.generation !== target.generation) return false;
+    if (!binding) return false;
     const strip = target.track === undefined ? binding.props.master
       : binding.props.tracks.find(({ id }) => binding.resolveTrack(id) === target.track);
     if (!strip) return false;
     if (strip.id === selectedId) adapter.revealSelected?.();
-    else command({ type: "select", nodeId: strip.id });
+    else selectStrip(strip.id);
     return true;
   }
 
   function requestTrack(target: MixerTarget) {
-    if (!active || adapter.blocked() || target.generation !== adapter.stamp().generation) return;
+    if (!active || adapter.replacing() || target.generation !== adapter.stamp().generation) return;
     pendingTrack = null;
     if (selectKnownTrack(target)) return;
     pendingTrack = target;
@@ -178,8 +183,9 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     try {
       const snapshot = await adapter.readMixer();
       if (read === identity && !readAgain && still(origin, atEpoch)) {
-        const published = publish(snapshot, origin.generation, state.error?.nodeId === null ? null : state.error);
-        if (published && pendingTrack && !readAgain) selectKnownTrack(pendingTrack);
+        publish(snapshot, origin.generation, state.error?.nodeId === null ? null : state.error);
+        // A newer edit may already have published the requested track.
+        if (pendingTrack) selectKnownTrack(pendingTrack);
       }
     } catch (error) {
       if (read === identity && !readAgain && still(origin, atEpoch) && state.binding === before) {
@@ -271,10 +277,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     switch (intent.kind) {
       case "ignore": return;
       case "edit": return submit(nodeId, intent.stamp, intent.edit);
-      case "select":
-        pendingTrack = null;
-        if (state.selectedId !== intent.nodeId) update({ selectedId: intent.nodeId, insert: null, error: null });
-        return;
+      case "select": return selectStrip(intent.nodeId);
       case "clearClip": adapter.clearClip?.(intent.nodeId); return;
       case "refused":
       case "unsupported":

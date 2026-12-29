@@ -55,11 +55,12 @@ function setup(openingChannel?: number) {
   let shown = project();
   let replacements = 0;
   let transitioning = false;
+  let replacing = false;
   const host = createMixerHost({
     openingChannel,
     stamp: () => ({ generation: shown.generation, replacements }),
     blocked: () => transitioning,
-    replacing: () => false,
+    replacing: () => replacing,
     readMixer: () => {
       const request = deferred<MixerSnapshot>();
       reads.push(request);
@@ -95,10 +96,11 @@ function setup(openingChannel?: number) {
   const strip = () => host.current().binding?.props.tracks[0];
   const seed = async (snapshot = mixer()) => { reads[0].resolve(snapshot); await tick(); };
   const replace = () => { host.retire(); replacements++; shown = project(2); host.observe(shown); };
-  const transition = () => {
+  const transition = (replacement = false) => {
     host.invalidateGestures();
     transitioning = true;
-    return () => { transitioning = false; };
+    replacing = replacement;
+    return () => { transitioning = false; replacing = false; };
   };
   const commit = (phase: "live" | "cancel" | "commit" = "commit") => host.command({
     type: "param", phase, value: 0.5, target: { kind: "pan", nodeId: strip()?.id ?? "missing" },
@@ -203,6 +205,74 @@ describe("rack track requests", () => {
       expect(reads).toHaveLength(2);
     });
   }
+
+  it("follows a rack click while Save or a pattern change blocks edits", async () => {
+    const { host, seed, reads, transition, edits, projectReads } = setup();
+    await seed();
+    const finish = transition();
+    host.requestTrack({ generation: 1, track: 1 });
+    expect(selected(host)).toBe(1);
+    host.requestTrack({ generation: 1, track: 7 });
+    reads[1].resolve(afterAdd());
+    await tick();
+    expect(selected(host)).toBe(7);
+    expect(edits).toHaveLength(0);
+    expect(projectReads()).toBe(0);
+    finish();
+  });
+
+  it("ignores requests from a different project or during replacement", async () => {
+    const { host, seed, reads, transition } = setup();
+    await seed();
+    host.requestTrack({ generation: 2, track: 1 });
+    expect(selected(host)).toBe(0);
+    const finish = transition(true);
+    host.requestTrack({ generation: 1, track: 1 });
+    expect(selected(host)).toBe(0);
+    finish();
+    expect(reads).toHaveLength(1);
+  });
+
+  it("cancels the request when the user clicks the already selected strip", async () => {
+    const { host, seed, reads, strip } = setup();
+    await seed();
+    const nodeId = strip()!.id;
+    host.command({ type: "select", nodeId });
+    host.requestTrack({ generation: 1, track: 7 });
+    host.command({ type: "select", nodeId });
+    reads[1].resolve(afterAdd());
+    await tick();
+    expect(selected(host)).toBe(1);
+  });
+
+  it("keeps an insert opened after the request when the destination arrives", async () => {
+    const { host, seed, reads, open, details } = setup();
+    await seed();
+    host.requestTrack({ generation: 1, track: 7 });
+    open(0);
+    details[0].reply.resolve(detail(details[0].target));
+    await tick();
+    reads[1].resolve(afterAdd());
+    await tick();
+    details[1].reply.resolve(detail(details[1].target));
+    await tick();
+    expect(selected(host)).toBe(1);
+    expect(host.current().insert?.detail).toMatchObject({ track: 1, insert: 1, revision: 2 });
+  });
+
+  it("uses the current binding if a newer edit overtakes the requested read", async () => {
+    const { host, seed, reads, edits, commit } = setup();
+    await seed();
+    host.requestTrack({ generation: 1, track: 7 });
+    const writing = commit();
+    await tick();
+    edits[0].reply.resolve(applied(afterAdd(3)));
+    expect(await writing).toBe(true);
+    reads[1].resolve(mixer(2));
+    await tick();
+    expect(host.current().binding?.stamp.revision).toBe(3);
+    expect(selected(host)).toBe(7);
+  });
 
   it("retires the request even if a failed Open returns to the same project", async () => {
     const { host, seed, reads, shown } = setup();

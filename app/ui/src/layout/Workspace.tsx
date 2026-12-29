@@ -363,7 +363,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
           )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
-              reveal={panels.mixerTarget?.generation === view.generation ? panels.mixerTarget : undefined}
+              reveal={panels.mixerTarget}
               renderInsertEditor={(editor, trackName) =>
                 renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />}
           </div>

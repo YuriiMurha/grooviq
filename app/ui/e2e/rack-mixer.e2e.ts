@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import type { MixerEdit, MixerSnapshot } from "../src/api/mixer";
 import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { expect, grid, project, soundsFor, test, workspaceReady } from "./fixture";
+import { openPatterns } from "./patternHelpers";
 
 const names = ["Kick", "Kick copy", "Snare", "Hat", "Clap", "Percussion", "Bass"];
 const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
@@ -147,6 +148,28 @@ test("an open Mixer follows the replacement project when it reuses channel and t
   await expect(selected(app, "Drums")).toBeInViewport({ ratio: 1 });
   expect(await mock.calls("mixer_edit")).toHaveLength(0);
 });
+
+for (const command of ["project_save_as", "pattern_edit"] as const) {
+  test(`the open Mixer follows a route while ${command} is pending`, async ({ app, mock }) => {
+    await install(app, (await mock.view()).generation);
+    await route(app, "Kick").click();
+    await expect(selected(app, "Kick bus")).toBeVisible();
+    await mock.eval(`m => m.holdCommand('${command}')`);
+    try {
+      if (command === "project_save_as") {
+        await mock.eval("m => m.queueDialog('/qa/mixer.grooviq')");
+        await app.keyboard.press("ControlOrMeta+s");
+      } else {
+        await (await openPatterns(app)).getByRole("button", { name: "New", exact: true }).click();
+      }
+      await expect.poll(() => mock.calls(command)).toHaveLength(1);
+      await route(app, "Snare").click();
+      await expect(selected(app, "Drums")).toBeInViewport({ ratio: 1 });
+      await expect(app.getByRole("button", { name: /^Snare Snare/ })).toHaveAttribute("aria-current", "true");
+      expect(await mock.calls("mixer_edit")).toHaveLength(0);
+    } finally { await mock.eval(`m => m.releaseCommand('${command}')`); }
+  });
+}
 
 test("an insert and a pending command do not pin selection or reopen an earlier track", async ({ app, mock }) => {
   await install(app, (await mock.view()).generation);
