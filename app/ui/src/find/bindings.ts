@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "react";
+import type { IconName } from "../kit/icons";
 
 export interface FindBinding {
   run: () => void;
@@ -8,10 +9,26 @@ export interface FindBinding {
   label?: string;
   place?: string;
   shortcut?: string;
+  target?: string;
 }
 
+export type Command = FindBinding & {
+  id: string; label: string; place: string; icon: IconName; aliases?: readonly string[];
+};
+
+const groups = new Map<string, () => Command[]>();
+export function useFindGroup(name: string, read: (() => Command[]) | null) {
+  useLayoutEffect(() => {
+    if (!read) return;
+    groups.set(name, read);
+    return () => { if (groups.get(name) === read) groups.delete(name); };
+  }, [name, read]);
+}
+
+export const commands = () => Array.from(groups.values()).flatMap(read => read());
 const bindings = new Map<string, FindBinding>();
-export const bindingFor = (id: string) => bindings.get(id);
+export const bindingFor = (id: string): FindBinding | undefined =>
+  bindings.get(id) ?? groups.get(id.split("/")[0])?.().find(item => item.id === id);
 export const bindingIds = () => bindings.keys();
 
 /** Read on opening, filtering and activation. Editing a control never rerenders the search host. */
