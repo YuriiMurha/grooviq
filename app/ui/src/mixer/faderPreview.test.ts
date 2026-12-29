@@ -40,9 +40,10 @@ it("reserves release before Save and Mute while the last move is still in flight
   preview.move(level, -3);
   tick();
   preview.move(level, -9);
-  void preview.release(level, -9, before => queue.enqueue(async () => {
-    await before;
+  void preview.release(level, -9, release => queue.enqueue(async () => {
+    await release.before;
     calls.push("release");
+    release.answered = true;
     return true;
   }));
   void queue.enqueue(async () => { calls.push("save"); });

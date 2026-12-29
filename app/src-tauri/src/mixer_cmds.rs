@@ -1501,6 +1501,23 @@ mod tests {
     }
 
     #[test]
+    fn held_and_released_minimum_level_is_silence() {
+        let (mut s, _processor) = setup();
+        let generation = s.generation();
+        s.fader_live(generation, 0, fader_move("level", Some(-60.)).unwrap())
+            .unwrap();
+        assert_ne!(s.project().mixer.tracks[0].level, Level::Silence);
+        let session = Mutex::new(s);
+        let reply = tauri::async_runtime::block_on(release(&session, generation, 0, "level", -60.));
+        assert_eq!(reply.status, Status::Applied);
+        assert!(reply.changed);
+        assert_eq!(
+            lock(&session).project().mixer.tracks[0].level,
+            Level::Silence
+        );
+    }
+
+    #[test]
     fn a_two_second_refusal_restores_audio_without_committing_on_a_later_poll() {
         let (session, c, mut p) = held_session(0.);
         let generation = lock(&session).generation();

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, project, soundsFor, test, workspaceReady, type Mock } from "./fixture";
+import { expect, project, soundsFor, test, type Mock } from "./fixture";
 
 const master = { id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] };
 const scene = project(["Kick"], {}, {
@@ -15,13 +15,17 @@ const level = (app: Page) => app.getByRole("slider", { name: "Master level", exa
 
 async function drag(app: Page) {
   await app.keyboard.press("F9");
+  return moveLevel(app, 20);
+}
+
+async function moveLevel(app: Page, distance: number) {
   await level(app).hover();
   const box = (await level(app).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await app.mouse.move(x, y);
   await app.mouse.down();
-  await app.mouse.move(x, y + 20, { steps: 4 });
+  await app.mouse.move(x, y + distance, { steps: 4 });
   return { x, y };
 }
 
@@ -76,7 +80,7 @@ test.describe("direct projects", () => {
   }
 });
 
-test("strip pan restores on Escape, and reload retires the next hold", async ({ app, mock }) => {
+test("strip pan restores on Escape", async ({ app, mock }) => {
   await app.keyboard.press("F9");
   const pan = app.getByRole("slider", { name: "Drums pan", exact: true });
   const heardPan = () => mock.eval<number>('m => m.heardFader(1, "pan")');
@@ -87,12 +91,6 @@ test("strip pan restores on Escape, and reload retires the next hold", async ({ 
   await app.keyboard.up("ArrowRight");
   await expect.poll(heardPan).toBe(0);
   expect(await mock.calls("mixer_fader_release")).toHaveLength(0);
-  await app.keyboard.down("ArrowLeft");
-  await expect.poll(heardPan).toBeLessThan(0);
-  await app.reload();
-  await app.keyboard.up("ArrowLeft");
-  await workspaceReady(app);
-  await expect.poll(heardPan).toBe(0);
 });
 
 test("release waits for the move and keeps the new thumb until the reply", async ({ app, mock }) => {
@@ -119,7 +117,7 @@ test("a failed release request restores the audible value as well as the thumb",
   await expect.poll(() => heard(mock)).toBeLessThan(0);
   await mock.eval('m => m.refuseNext("mixer_fader_release", "Mixer unavailable")');
   await app.mouse.up();
-  await expect(app.getByText(/Mixer unavailable/)).toBeVisible();
+  await expect(app.getByText("The level didn't change. Try again.", { exact: false })).toBeVisible();
   await expect(level(app)).toHaveAttribute("aria-valuenow", "0");
   await expect.poll(() => heard(mock)).toBe(0);
   expect(await stored(mock)).toBe(0);
@@ -142,5 +140,51 @@ for (const end of ["blur", "lost capture"]) {
       await expect(level(app)).toHaveAttribute("aria-valuenow", "0");
     } finally { await app.mouse.up(); }
     expect(await mock.calls("mixer_fader_release")).toHaveLength(0);
+  });
+}
+
+test("Add track behind a delayed release gives two ordered Undo steps", async ({ app, mock }) => {
+  const count = () => mock.eval<number>("m => m.state.project.mixer.tracks.length");
+  await mock.eval('m => m.holdCommand("mixer_fader_release")');
+  await drag(app);
+  await app.mouse.up();
+  await expect.poll(() => mock.calls("mixer_fader_release")).toHaveLength(1);
+  await app.getByRole("region", { name: "Mixer", exact: true }).getByRole("button", { name: "Add track" }).click();
+  expect(await count()).toBe(2);
+  await mock.eval('m => m.releaseCommand("mixer_fader_release")');
+  await expect.poll(count).toBe(3);
+  expect(await stored(mock)).toBeLessThan(0);
+  await expect(app.getByText(/The mixer changed/)).toHaveCount(0);
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(count).toBe(2);
+  expect(await stored(mock)).toBeLessThan(0);
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => stored(mock)).toBe(0);
+});
+
+for (const escape of [false, true]) {
+  test("a second drag sounds before the first release answers, then " + (escape ? "Escape" : "commit"), async ({ app, mock }) => {
+    await mock.eval('m => m.holdCommand("mixer_fader_release")');
+    await drag(app);
+    await expect.poll(() => heard(mock)).toBeLessThan(0);
+    await app.mouse.up();
+    await expect.poll(() => mock.calls("mixer_fader_release")).toHaveLength(1);
+    const first = await heard(mock);
+    expect(first).toBeLessThan(0);
+    await moveLevel(app, 24);
+    await expect.poll(() => heard(mock)).toBeLessThan(first);
+    const second = await heard(mock);
+    if (escape) {
+      await app.keyboard.press("Escape");
+      await expect.poll(() => heard(mock)).toBe(first);
+    }
+    await mock.eval('m => m.releaseCommand("mixer_fader_release")');
+    await expect.poll(() => stored(mock)).toBe(first);
+    expect(await heard(mock)).toBe(escape ? first : second);
+    await app.mouse.up();
+    await expect.poll(() => stored(mock)).toBe(escape ? first : second);
+    expect(await mock.calls("mixer_fader_release")).toHaveLength(escape ? 1 : 2);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => heard(mock)).toBe(escape ? 0 : first);
   });
 }

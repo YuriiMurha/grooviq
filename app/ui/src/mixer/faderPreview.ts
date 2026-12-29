@@ -1,11 +1,15 @@
 import { PreviewFrames } from "../project/previewFrames";
 
 export type FaderTarget = Readonly<{ generation: number; track: number; field: "level" | "pan" }>;
+export type FaderRelease = {
+  kind: "release"; target: FaderTarget; value: number; before?: Promise<void>; answered: boolean;
+};
 const strip = (t: FaderTarget) => `${t.generation}:${t.track}`;
 const key = (t: FaderTarget) => `${strip(t)}:${t.field}`;
 
 export class FaderPreview {
   private frames: PreviewFrames<FaderTarget>;
+  private releases = new Map<string, { value: number; restored: boolean }>();
   private tails = new Map<string, Promise<void>>();
 
   constructor(
@@ -19,25 +23,56 @@ export class FaderPreview {
 
   move(t: FaderTarget, value: number) { this.frames.move(key(t), t, value); }
 
-  drop(t: FaderTarget) { this.frames.end(key(t)); }
+  drop(t: FaderTarget) {
+    this.frames.end(key(t));
+    this.releases.delete(key(t));
+  }
 
   cancel(t: FaderTarget) {
-    if (!this.frames.end(key(t))) return;
-    return this.order(t, async before => { await before; await this.send(t, null); });
+    const id = key(t);
+    if (!this.frames.end(id)) return;
+    const pending = this.releases.get(id);
+    return this.order(t, async before => {
+      await before;
+      // Escape returns to the preceding release even before it reaches storage.
+      if (pending && this.releases.get(id) === pending) {
+        pending.restored = true;
+        await this.send(t, pending.value);
+      } else await this.send(t, null);
+    });
   }
 
-  release(t: FaderTarget, value: number, enqueue: (before?: Promise<void>) => Promise<boolean>) {
-    const sent = this.frames.lastSent(key(t));
-    this.frames.end(key(t));
+  async release(t: FaderTarget, value: number, enqueue: (release: FaderRelease) => Promise<boolean>) {
+    const id = key(t);
+    const sent = this.frames.lastSent(id);
+    this.frames.end(id);
     // The session ends only a matching hold. Pointer-up may beat the last frame.
-    if (sent !== undefined && sent !== value) {
+    if (sent !== value && (sent !== undefined || this.releases.has(id))) {
       void this.order(t, async before => { await before; await this.send(t, value); });
     }
+    const pending = { value, restored: false };
+    this.releases.set(id, pending);
     // Reserve the project queue now. The queued edit waits for the strip, never the reverse.
-    return this.order(t, enqueue);
+    const release: FaderRelease = { kind: "release", target: t, value, before: this.tails.get(strip(t)), answered: false };
+    try {
+      return await enqueue(release);
+    } finally {
+      if (this.releases.get(id) === pending) {
+        this.releases.delete(id);
+        // Escape can send its restore after the native edit but before its reply.
+        if (pending.restored || !release.answered) await this.restoreUnlessMoved(t);
+      }
+    }
   }
 
-  private order<T>(t: FaderTarget, enqueue: (before?: Promise<void>) => Promise<T>) {
+  private restoreUnlessMoved(t: FaderTarget) {
+    return this.order(t, async before => {
+      await before;
+      if (!this.releases.has(key(t)) && this.frames.lastSent(key(t)) === undefined) await this.send(t, null);
+    });
+  }
+
+  private order(t: FaderTarget, enqueue: (before?: Promise<void>) => Promise<void>) {
     const id = strip(t);
     const result = enqueue(this.tails.get(id));
     const done = () => { if (this.tails.get(id) === tail) this.tails.delete(id); };

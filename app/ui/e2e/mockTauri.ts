@@ -2695,7 +2695,22 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_loop: nativeArrangementOnly,
     arrangement_seek: seekArrangementTransport,
     mixer_view: mixerSnapshot,
-    mixer_edit: nativeMixerOnly,
+    mixer_edit: ({ requestJson }) => {
+      const current = liveMixer();
+      const { generation, revision, edit } = JSON.parse(String(requestJson));
+      if (edit.kind !== "createTrack" || generation !== s.generation || revision !== arrangementRevision) return nativeMixerOnly();
+      const id = current.nextTrackId;
+      const row = { ...current.tracks[0], id, name: edit.name, output: edit.output, level: { db: 0 }, pan: 0, inserts: [] };
+      const apply = (undo: boolean) => {
+        const mixer = liveMixer();
+        s.project.mixer = { ...mixer, nextTrackId: id + 1,
+          tracks: undo ? mixer.tracks.filter(t => t.id !== id) : [...mixer.tracks, row] };
+      };
+      apply(false);
+      remember({ label: "Add track", apply });
+      changed();
+      return { status: "applied", changed: true, createdIds: [{ kind: "track", id }], message: null, state: mixerSnapshot() };
+    },
     mixer_fader_live: ({ generation, track, field, value }) => {
       if (s.generation !== generation) throw "Project replaced";
       faderValue(track, field);

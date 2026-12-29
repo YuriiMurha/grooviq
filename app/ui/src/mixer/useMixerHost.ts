@@ -98,8 +98,7 @@ export function useMixerHost(options: MixerHostOptions = {}) {
   };
 
   const owner = state.insert;
-  const loading = !owner?.detail || owner.detail.generation !== binding?.stamp.generation
-    || owner.detail.revision !== binding.stamp.revision;
+  const loading = !owner?.detail || !host.acceptsStamp(owner.detail);
   const insert = owner && {
     ...owner,
     loading,

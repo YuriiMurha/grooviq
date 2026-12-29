@@ -57,6 +57,7 @@ function setup(openingChannel?: number) {
   const details: { target: MixerInsertTarget; reply: ReturnType<typeof deferred<MixerInsertReply>> }[] = [];
   const edits: { stamp: ArrangementStamp; edit: MixerEdit; reply: ReturnType<typeof deferred<MixerEditReply>> }[] = [];
   const queue = new ProjectCommandQueue();
+  const live = vi.fn<(target: unknown, value: number | null) => Promise<void>>().mockResolvedValue(undefined);
   let projectReads = 0;
   let shown = project();
   let replacements = 0;
@@ -77,7 +78,7 @@ function setup(openingChannel?: number) {
       details.push({ target, reply });
       return reply.promise;
     },
-    live: async () => {},
+    live,
     release: ({ generation, track, field }, value) => {
       const reply = deferred<MixerEditReply>();
       const stamp = { generation, revision: host.current().binding!.stamp.revision };
@@ -126,7 +127,7 @@ function setup(openingChannel?: number) {
     if (!track) throw new Error("Mixer unavailable");
     return host.command({ type: "openInsert", nodeId: track.id, slotId: track.inserts[slot].id });
   };
-  return { host, reads, edits, details, queue, seed, replace, transition, commit, open, strip, projectReads: () => projectReads, shown: () => shown };
+  return { host, reads, edits, details, queue, live, seed, replace, transition, commit, open, strip, projectReads: () => projectReads, shown: () => shown };
 }
 
 async function tick() {
@@ -535,7 +536,7 @@ describe("mixer host ordering", () => {
     edits[0].reply.resolve({ status: "refused", state: mixer(4), changed: false, createdIds: [], message: "Route refused" });
     expect(await settled).toBe(false);
     expect(host.current()).toMatchObject({
-      pending: false, error: { nodeId: strip()?.id, message: "Route refused" },
+      pending: false, error: { nodeId: strip()?.id, message: "The pan didn't change. Try again." },
       binding: { stamp: { generation: 1, revision: 4 } },
     });
     expect(projectReads()).toBe(1);
@@ -682,5 +683,163 @@ describe("mixer host ordering", () => {
     expect(reads).toBe(0);
     expect(pending.tracks[0].outputs).toEqual([{ id: pending.master.id, name: "Master" }]);
     expect(reads).toBe(1);
+  });
+});
+
+describe("edits behind a release", () => {
+  it("uses the last of two own releases for the waiting edit and leaves its pending state alone", async () => {
+    const { host, seed, edits, commit, strip } = setup();
+    await seed();
+    const first = commit();
+    const second = host.command({ type: "param", phase: "commit", value: -0.5, target: { kind: "pan", nodeId: strip()!.id } });
+    const add = host.addTrack(host.current().binding!);
+    await tick();
+    edits[0].reply.resolve(applied(mixer(2)));
+    expect(await first).toBe(true);
+    await tick();
+    expect(host.current().pending).toBe(true);
+    expect(edits[1]).toMatchObject({ edit: { kind: "setFader", pan: -0.5 } });
+    edits[1].reply.resolve(applied(mixer(3)));
+    expect(await second).toBe(true);
+    await tick();
+    expect(host.current().pending).toBe(true);
+    expect(edits[2]).toMatchObject({ stamp: { revision: 3 }, edit: { kind: "createTrack" } });
+    edits[2].reply.resolve(applied(mixer(4)));
+    expect(await add).toBe(true);
+    expect(host.current()).toMatchObject({ pending: false, error: null });
+  });
+
+  it("does not carry a click across an intervening Undo in the project queue", async () => {
+    const { host, seed, edits, commit, queue, reads } = setup();
+    await seed();
+    const release = commit();
+    void queue.enqueue(async () => {
+      host.observe({ ...project(), projectCanRedo: true });
+      reads[1].resolve(mixer(3));
+      await tick();
+    });
+    const add = host.addTrack(host.current().binding!);
+    await tick();
+    edits[0].reply.resolve(applied(mixer(2)));
+    await release;
+    expect(await add).toBe(false);
+    expect(edits).toHaveLength(1);
+    expect(host.current().binding?.stamp.revision).toBe(3);
+    expect(host.current().error?.message).toBe("The mixer changed. Try again.");
+  });
+
+  it("treats a revision jump in a release reply as a competing change", async () => {
+    const { host, seed, edits, commit } = setup();
+    await seed();
+    const release = commit();
+    const add = host.addTrack(host.current().binding!);
+    await tick();
+    edits[0].reply.resolve(applied(mixer(3)));
+    await release;
+    expect(await add).toBe(false);
+    expect(edits).toHaveLength(1);
+    expect(host.current().error?.message).toBe("The mixer changed. Try again.");
+  });
+
+  it("keeps a checked preset valid when only a fader moved", async () => {
+    const { host, seed, edits, commit, open, details } = setup();
+    await seed();
+    void open(0);
+    details[0].reply.resolve(detail(details[0].target));
+    await tick();
+    const release = commit();
+    const apply = host.applyInsert(host.current().insert!, { kind: "applyPreset", preset: "Init" });
+    await tick();
+    edits[0].reply.resolve(applied(mixer(2)));
+    await release;
+    await tick();
+    expect(edits[1]).toMatchObject({ stamp: { revision: 2 }, edit: { kind: "applyPreset", insert: 1 } });
+    edits[1].reply.resolve(applied(mixer(3)));
+    expect(await apply).toBe(true);
+  });
+
+  it("does not attach a refusal to a strip removed in the reply", async () => {
+    const { host, seed, edits, commit, live } = setup();
+    await seed();
+    const release = commit();
+    await tick();
+    edits[0].reply.resolve({ status: "refused", state: onlyMaster(), changed: false, createdIds: [], message: "Missing track" });
+    expect(await release).toBe(false);
+    expect(host.current().error).toBeNull();
+    expect(live).not.toHaveBeenCalled();
+  });
+});
+
+function onlyMaster() {
+  const snapshot = mixer(2);
+  return { ...snapshot, routeInputs: null, mixer: { ...snapshot.mixer, tracks: snapshot.mixer.tracks.slice(0, 1) } };
+}
+
+describe("live move lifetime", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const frame = () => vi.advanceTimersByTimeAsync(17);
+
+  for (const end of ["stop", "retire"] as const) {
+    it(end + " restores a held field", async () => {
+      const { host, seed, commit, live } = setup();
+      await seed();
+      void commit("live");
+      await frame();
+      host[end]();
+      await tick();
+      expect(live.mock.calls.map(call => call[1])).toEqual([0.5, null]);
+    });
+  }
+
+  it("discards the last unsent frame when a strip disappears", async () => {
+    const { host, seed, commit, live, reads } = setup();
+    await seed();
+    void commit("live");
+    const read = host.refresh();
+    reads[1].resolve(onlyMaster());
+    await read;
+    await frame();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("restores after a failed live move", async () => {
+    const { host, seed, commit, live } = setup();
+    await seed();
+    live.mockRejectedValueOnce(new Error("No preview"));
+    void commit("live");
+    await frame();
+    expect(live.mock.calls.map(call => call[1])).toEqual([0.5, null]);
+    expect(host.current().error?.message).toBe("No preview");
+  });
+
+  it("corrects a superseded preview even if the second release beats its first frame", async () => {
+    const { seed, commit, live, edits, strip, host } = setup();
+    await seed();
+    void commit("live");
+    await frame();
+    const first = commit();
+    await tick();
+    const second = host.command({ type: "param", phase: "commit", value: -1, target: { kind: "pan", nodeId: strip()!.id } });
+    edits[0].reply.reject(new Error("Missed reply"));
+    expect(await first).toBe(false);
+    await frame();
+    expect(live.mock.calls.map(call => call[1])).toEqual([0.5, -1]);
+    edits[1].reply.resolve(applied(mixer(2)));
+    expect(await second).toBe(true);
+  });
+
+  it("a failed release leaves a newer move audible", async () => {
+    const { seed, commit, live, edits, strip, host } = setup();
+    await seed();
+    void commit("live");
+    await frame();
+    const release = commit();
+    void host.command({ type: "param", phase: "live", value: -1, target: { kind: "pan", nodeId: strip()!.id } });
+    await frame();
+    expect(live.mock.calls.map(call => call[1])).toEqual([0.5, -1]);
+    edits[0].reply.reject(new Error("Failed"));
+    expect(await release).toBe(false);
+    expect(live.mock.calls.map(call => call[1])).toEqual([0.5, -1]);
   });
 });
