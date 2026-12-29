@@ -93,7 +93,7 @@ const NATIVE_BUILD = /(?:^|\/)(?:Cargo\.(?:toml|lock)|build\.rs|rust-toolchain(?
 const TAURI_BUILD = /(?:^|\/)(?:tauri(?:\.\w+)?\.conf\.json5?|Tauri(?:\.\w+)?\.toml)$|\.(?:plist|entitlements|icns)$/i;
 const MAC_PATH = /(?:^|\/)(?:macos|darwin|unix|apple)(?:[._/]|$)|\.(?:m|mm|swift)$/i;
 // The platform gates for these files live in their parents.
-const MAC_CHILD = /^(?:engine\/src\/rt_workers\/(?:native_)?workgroup\.rs$|app\/src-tauri\/src\/qa_driver\/)/;
+const MAC_CHILD = /^app\/src-tauri\/src\/qa_driver\//;
 const MAC_CODE = /\b(?:target_(?:os|vendor|family|arch|feature|env)|aarch64|objc2\w*|core_?audio\w*|macos|darwin|apple)\b/i;
 const SIMD = /\b(?:wide\s*::|(?:std|core)\s*::\s*arch\b|[fiu](?:8|16|32|64)x\d+\b)/;
 // Match cfg predicates and OS imports, not slice.windows(2) or prose about time windows.
@@ -104,6 +104,8 @@ function needsMac(files, pull, read) {
   // Bound selector work even when a large PR contains many small files.
   const deadline = Date.now() + 15_000;
   function sensitive(sha, path) {
+    // The required Mac job carries RealtimeSanitizer even for portable audio changes.
+    if (/^(?:engine\/src\/|dsp\/src\/|engine\/tests\/(?:no_alloc\.rs$|realtime\/))/.test(path)) return true;
     if (NATIVE_BUILD.test(path) || TAURI_BUILD.test(path) || MAC_PATH.test(path) ||
         MAC_CHILD.test(path) || Date.now() >= deadline) return true;
     const source = read(sha, path);

@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const { dirname, join, relative, resolve, sep } = require("node:path");
 const assert = require("node:assert/strict");
-const { readCargoMetadata, loadPolicy, shouldRun, rtsanPlan } = require("./optional-rust-checks.cjs");
+const { readCargoMetadata, loadPolicy, shouldRun } = require("./optional-rust-checks.cjs");
 
 const root = resolve("fake-workspace");
 const dep = (name, dir, kind = null) => ({ name, path: join(root, dir), kind });
@@ -246,28 +246,6 @@ test("RTSan compares the pushed batch SHA with main and classifies the changed f
     { filename: "docs/new.md", status: "renamed", previous_filename: "engine/src/old.rs" },
   ])), true);
   assert.equal(await shouldRun(batch([file("scripts/optional-rust-checks.cjs")])), true);
-});
-
-test("only selected PR and batch inputs without Mac Rust need a separate sanitizer runner", async () => {
-  for (const [path, source, loom, standalone] of [
-    ["engine/src/lib.rs", "portable", true, true],
-    ["dsp/src/lib.rs", "portable", true, true],
-    ["engine/src/lib.rs", "cfg(unix)", true, false],
-    ["Cargo.toml", "build", true, false],
-    ["project/src/lib.rs", "portable", false, false],
-    ["app/ui/src/App.tsx", "ui", false, false],
-  ]) {
-    const pr = request("rtsan", [file(path)], { read: () => source });
-    assert.deepEqual(await rtsanPlan(pr), { loom, standalone }, path);
-  }
-  const engine = [file("engine/src/lib.rs")];
-  for (const mac of ["true", "false"]) {
-    const select = async () => ({ mac });
-    assert.deepEqual(await rtsanPlan(batch(engine), select), { loom: true, standalone: mac === "false" });
-    assert.deepEqual(await rtsanPlan(batch(docs), select), { loom: false, standalone: false });
-    assert.deepEqual(await rtsanPlan(batch(engine, { ref: "refs/heads/main" }), select),
-      { loom: true, standalone: false });
-  }
 });
 
 test("other pushes and manual events bypass the batch compare", async () => {

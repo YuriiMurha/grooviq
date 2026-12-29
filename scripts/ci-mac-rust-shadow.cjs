@@ -20,8 +20,8 @@ const LOOKBACK_MS = 6 * 60 * 60 * 1000;
 const REQUIRED_STEPS = [
   "Set up job", "Run actions/checkout@v5", "Key the Rust cache on the root manifest",
   "Run rustup toolchain install", "Run Swatinem/rust-cache@v2",
-  "Run ./.github/actions/setup-ui-node", "Run workspace tests", "RealtimeSanitizer no_alloc",
-  "Run workspace doctests", "Complete job",
+  "Run ./.github/actions/setup-ui-node", "Run workspace tests", "Run workspace doctests",
+  "RealtimeSanitizer no_alloc", "Complete job",
 ];
 
 const MAC = { name: MAC_JOB, label: "macos-latest", os: "macOS", steps: REQUIRED_STEPS };

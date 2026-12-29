@@ -101,6 +101,15 @@ jobs:
         id: default_no_alloc
         shell: bash
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
+      - name: Run workspace doctests
+        run: cargo test --workspace --all-features --doc --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
+      - name: Note-edit budget runner tests
+        run: node --test scripts/notes-edit-budget.test.mjs
+      - name: Optimized 10,000-note edit budget
+        run: node scripts/notes-edit-budget.mjs
+
+      - name: Optimized 8-second export budget
+        run: node scripts/export-budget.mjs
       - name: RealtimeSanitizer no_alloc
         uses: ./.github/actions/rtsan
       - name: Upload failed Rust test results
@@ -112,12 +121,3 @@ jobs:
           name: rust-junit-${{ runner.os }}-${{ github.run_attempt }}
           path: target/nextest/ci/junit.xml
           retention-days: 7
-      - name: Run workspace doctests
-        run: cargo test --workspace --all-features --doc --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
-      - name: Note-edit budget runner tests
-        run: node --test scripts/notes-edit-budget.test.mjs
-      - name: Optimized 10,000-note edit budget
-        run: node scripts/notes-edit-budget.mjs
-
-      - name: Optimized 8-second export budget
-        run: node scripts/export-budget.mjs
