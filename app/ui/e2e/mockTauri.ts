@@ -2442,7 +2442,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     let intent: MediaIntent | undefined;
     try {
       workspaceStamp(args);
-      const recheck = () => workspaceStamp(target.kind === "import" &&
+      const recheck = () => workspaceStamp(
         Math.max(playlistChangedAt, historySteppedAt) <= args.revision && args.revision <= arrangementRevision
         ? { generation: args.generation, revision: arrangementRevision } : args);
       const original = s.project.arrangement ?? emptyArrangement();
