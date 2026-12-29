@@ -161,6 +161,41 @@ describe("outside edits with a native Playlist page marker", () => {
     expect((await r.controller.mutate(before, operations)).status).toBe("stale");
   });
 
+  it.each(["same", "revision", "generation"] as const)(
+    "matches the marker read to the full pages when the stamp is %s", async change => {
+      const r = await ready();
+      let reads = 0;
+      const probe = bank(10, 10);
+      probe.patterns[0].steps = 32;
+      const revision = change === "revision" ? 11 : 10;
+      if (change === "generation") probe.generation++;
+      r.sources(async () => {
+        if (++reads === 1) return probe;
+        const latest = bank(revision, revision);
+        latest.patterns[0].steps = 24;
+        return latest;
+      });
+      r.read(async () => ({ ...page(0, 1, [13]), revision }));
+      await r.controller.projectViewChanged(view);
+      expect(reads).toBe(change === "same" ? 1 : 2);
+      expect(r.controller.state.snapshot).toMatchObject({
+        generation: 2, revision, clips: [{ id: 13 }],
+        sourcePeriods: { 7: (change === "same" ? 32 : 24) * 240 },
+      });
+    });
+
+  it("uses the matching pattern list once when history needs fresh pages", async () => {
+    const r = await ready();
+    let reads = 0;
+    r.sources(async () => { reads++; return bank(10, 10); });
+    r.replaceSnapshot({ ...page(0, 1, [13]), revision: 10 });
+    expect(await r.controller.publishHistory(origin, page(), {
+      status: "applied", generation: 2, revision: 10, effect: { kind: "arrangement" },
+    }, () => true)).toBe(true);
+    expect(reads).toBe(1);
+    expect(r.controller.state.snapshot?.clips[0].id).toBe(13);
+  });
+
   it.each(["new clip", "missing", "fractional", "regressed", "older guard", "other generation", "unknown source", "bad steps", "failed read"])(
     "reads authoritative pages after %s", async fault => {
       const r = await ready();
