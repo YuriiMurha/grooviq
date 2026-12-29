@@ -3,7 +3,7 @@ use crate::compile::channel_setups;
 use crate::mixer::{Level, Mode, Track};
 use crate::mixer_compile::{compile_live, track_gain};
 use crate::mixer_edit::{
-    FaderMove, FaderRelease, IdRef, MixerAck, MixerEdit, MixerView, valid_fader,
+    FaderMove, FaderRelease, FaderRetry, IdRef, MixerAck, MixerEdit, MixerView, valid_fader,
 };
 use grooviq_engine::mixer::MixSetup;
 use grooviq_engine::{SongData, SourceEdit};
@@ -354,11 +354,50 @@ impl Session {
     ) -> Result<FaderRelease, SessionError> {
         self.same_project(generation)?;
         let track = self.fader_track(id)?;
-        let (level, pan) = match movement {
-            FaderMove::Level(Some(value)) => (value, track.pan),
-            FaderMove::Pan(Some(value)) => (track.level, value),
+        let stored = match movement {
+            FaderMove::Level(Some(_)) => FaderMove::Level(Some(track.level)),
+            FaderMove::Pan(Some(_)) => FaderMove::Pan(Some(track.pan)),
             _ => return Err(SessionError::InvalidValue("Missing fader value".into())),
         };
+        self.retry_fader_release(
+            FaderRetry {
+                generation,
+                id,
+                movement,
+                stored,
+            },
+            now,
+        )
+    }
+
+    pub fn retry_fader_release(
+        &mut self,
+        retry: FaderRetry,
+        now: Instant,
+    ) -> Result<FaderRelease, SessionError> {
+        let FaderRetry {
+            generation,
+            id,
+            movement,
+            stored,
+        } = retry;
+        self.same_project(generation)?;
+        let track = self.fader_track(id)?;
+        let (level, pan, current) = match movement {
+            FaderMove::Level(Some(value)) => {
+                (value, track.pan, FaderMove::Level(Some(track.level)))
+            }
+            FaderMove::Pan(Some(value)) => (track.level, value, FaderMove::Pan(Some(track.pan))),
+            _ => unreachable!("a retry carries a release value"),
+        };
+        if stored != current {
+            self.expire_fader_release(generation, id, movement);
+            return Ok(FaderRelease::Complete(MixerAck {
+                state: self.mixer_view(),
+                created_ids: Vec::new(),
+                changed: false,
+            }));
+        }
         // Build history from stored values. A newer preview, including on
         // this same field, still overlays the candidate during publication.
         let previous = self.live_faders.get(&id).copied();
@@ -382,7 +421,7 @@ impl Session {
                 if let Some(old) = previous {
                     self.live_faders.insert(id, old);
                 }
-                Ok(FaderRelease::NotYet(error))
+                Ok(FaderRelease::NotYet(error, retry))
             }
             result => {
                 if ending && !matches!(&result, Ok(ack) if ack.changed) {

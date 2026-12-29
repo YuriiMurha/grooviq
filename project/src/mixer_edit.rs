@@ -24,7 +24,7 @@ pub enum CreatedId {
 }
 
 /// One strip field. An absent value ends its live preview without an edit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FaderMove {
     Level(Option<Level>),
     Pan(Option<f32>),
@@ -35,7 +35,16 @@ pub enum FaderMove {
 #[derive(Debug)]
 pub enum FaderRelease {
     Complete(MixerAck),
-    NotYet(grooviq_engine::ControlError),
+    NotYet(grooviq_engine::ControlError, FaderRetry),
+}
+
+/// The first attempt owns the comparison point, even after repeated pressure.
+#[derive(Debug)]
+pub struct FaderRetry {
+    pub(crate) generation: u64,
+    pub(crate) id: u32,
+    pub(crate) movement: FaderMove,
+    pub(crate) stored: FaderMove,
 }
 
 pub(crate) fn valid_fader(level: Level, pan: f32) -> bool {

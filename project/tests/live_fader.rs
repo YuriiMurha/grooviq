@@ -167,7 +167,7 @@ fn queue_pressure_retries_only_the_latest_move_and_commits_the_release_once() {
     while c.lock().unwrap().send(Command::Stop).is_ok() {}
     assert!(matches!(
         s.release_fader(generation, MASTER, pan(-1.), now).unwrap(),
-        FaderRelease::NotYet(ControlError::Full)
+        FaderRelease::NotYet(ControlError::Full, _)
     ));
     s.collect_recorded(&[], now);
     assert_eq!(s.history_usage().0, steps);
@@ -422,7 +422,7 @@ fn busy_transition_keeps_both_released_axes_until_each_commits_once() {
         let held = heard();
         assert!(matches!(
             s.release_fader(generation, MASTER, movement, now).unwrap(),
-            FaderRelease::NotYet(ControlError::Busy)
+            FaderRelease::NotYet(ControlError::Busy, _)
         ));
         s.collect_recorded(&[], now);
         assert_eq!(heard(), held);
@@ -448,30 +448,23 @@ fn busy_transition_keeps_both_released_axes_until_each_commits_once() {
 }
 
 #[test]
-fn a_failed_restore_preserves_the_invalid_release_error() {
+fn a_matching_release_refused_before_publication_restores_the_stored_gain() {
     let (mut s, c, _p) = rig();
     let now = Instant::now();
     s.add_synth_channel("Init", now).unwrap();
-    let without_strip = c.lock().unwrap().state().clone();
-    s.add_synth_channel("Pluck", now).unwrap();
-    let strip = s.view().channels[1].mixer_track.unwrap();
     let generation = s.generation();
-    s.fader_live(generation, strip, db(-9.)).unwrap();
-    // The engine no longer has the strip, so its restore command is refused too.
-    c.lock().unwrap().load_state(without_strip).unwrap();
+    let heard = || gain(&c.lock().unwrap().state().mix, MASTER);
+    let initial = heard();
+    let steps = s.history_usage();
+    s.fader_live(generation, MASTER, db(-9.)).unwrap();
+    assert_ne!(heard(), initial);
+    s.set_precommit_validator(Some(Arc::new(|_| Err("admission refused".into()))));
     assert!(matches!(
-        s.release_fader(generation, strip, pan(f32::NAN), now),
-        Err(SessionError::InvalidValue(_))
+        s.release_fader(generation, MASTER, db(-9.), now),
+        Err(SessionError::InvalidValue(message)) if message == "admission refused"
     ));
-    assert!(matches!(
-        s.release_fader(generation, strip, db(-60.), now),
-        Err(SessionError::InvalidValue(_))
-    ));
-    s.expire_fader_release(generation, strip, db(-9.));
-    assert!(matches!(
-        s.release_fader(generation, strip, db(0.), now).unwrap(),
-        FaderRelease::Complete(MixerAck { changed: false, .. })
-    ));
+    assert_eq!(heard(), initial);
+    assert_eq!(s.history_usage(), steps);
 }
 
 #[test]
@@ -653,7 +646,7 @@ fn mixer_memory_pressure_leaves_release_held_until_retry_or_timeout() {
     assert_ne!(held, initial);
     assert!(matches!(
         s.release_fader(generation, MASTER, db(-9.), now).unwrap(),
-        FaderRelease::NotYet(ControlError::MixerMemoryBusy { .. })
+        FaderRelease::NotYet(ControlError::MixerMemoryBusy { .. }, _)
     ));
     s.collect_recorded(&[], now);
     assert_eq!(s.history_usage(), steps);
@@ -667,4 +660,105 @@ fn mixer_memory_pressure_leaves_release_held_until_retry_or_timeout() {
     s.collect_recorded(&[], now);
     assert_eq!(s.history_usage(), steps);
     assert_eq!(heard(), initial);
+}
+
+#[test]
+fn retry_after_undo_preserves_the_newer_field_and_redo() {
+    for (first, target) in [(db(-3.), db(-9.)), (pan(0.25), pan(0.75))] {
+        let (mut s, c, mut p) = rig();
+        let now = Instant::now();
+        s.add_synth_channel("Init", now).unwrap();
+        let generation = s.generation();
+        let heard = || gain(&c.lock().unwrap().state().mix, MASTER);
+        let initial = heard();
+        s.release_fader(generation, MASTER, first, now).unwrap();
+        s.fader_live(generation, MASTER, target).unwrap();
+        while c.lock().unwrap().send(Command::Stop).is_ok() {}
+        let FaderRelease::NotYet(ControlError::Full, retry) =
+            s.release_fader(generation, MASTER, target, now).unwrap()
+        else {
+            panic!("release must wait")
+        };
+        p.process(&mut [0.; 1024], 2);
+        history::step(&mut s, true, now).unwrap();
+        let steps = s.history_usage();
+        assert_ne!(heard(), initial);
+        assert!(matches!(
+            s.retry_fader_release(retry, now).unwrap(),
+            FaderRelease::Complete(MixerAck { changed: false, .. })
+        ));
+        assert_eq!(s.history_usage(), steps);
+        assert_eq!(heard(), initial);
+        history::step(&mut s, false, now).unwrap();
+        assert_ne!(heard(), initial);
+    }
+}
+
+#[test]
+fn retry_after_an_unrelated_field_change_uses_the_current_pair() {
+    let (mut s, c, mut p) = rig();
+    let now = Instant::now();
+    s.add_synth_channel("Init", now).unwrap();
+    let generation = s.generation();
+    s.fader_live(generation, MASTER, pan(-0.75)).unwrap();
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    let FaderRelease::NotYet(_, retry) = s
+        .release_fader(generation, MASTER, pan(-0.75), now)
+        .unwrap()
+    else {
+        panic!("release must wait")
+    };
+    p.process(&mut [0.; 1024], 2);
+    s.release_fader(generation, MASTER, db(-3.), now).unwrap();
+    assert!(matches!(
+        s.retry_fader_release(retry, now).unwrap(),
+        FaderRelease::Complete(MixerAck { changed: true, .. })
+    ));
+    let master = &s.project().mixer.tracks[0];
+    assert_eq!((master.level, master.pan), (Level::Db(-3.), -0.75));
+}
+
+#[test]
+fn a_newer_pan_hold_survives_release_and_only_its_own_expiry_ends_it() {
+    let (mut s, c, _p) = rig();
+    let now = Instant::now();
+    s.add_synth_channel("Init", now).unwrap();
+    let generation = s.generation();
+    let heard = || gain(&c.lock().unwrap().state().mix, MASTER);
+    s.fader_live(generation, MASTER, pan(1.)).unwrap();
+    let held = heard();
+    s.release_fader(generation, MASTER, pan(-0.5), now).unwrap();
+    assert_eq!(s.project().mixer.tracks[0].pan, -0.5);
+    assert_eq!(heard(), held);
+    s.expire_fader_release(generation, MASTER, pan(-0.5));
+    assert_eq!(heard(), held);
+    s.expire_fader_release(generation + 1, MASTER, pan(1.));
+    assert_eq!(heard(), held);
+    s.expire_fader_release(generation, MASTER, pan(1.));
+    assert_eq!(
+        heard(),
+        gain(&s.checked_export_state().unwrap().mix, MASTER)
+    );
+}
+
+#[test]
+fn a_direct_restore_stops_retrying_and_missing_release_values_are_refused() {
+    let (mut s, c, mut p) = rig();
+    let now = Instant::now();
+    let generation = s.generation();
+    s.fader_live(generation, MASTER, pan(1.)).unwrap();
+    assert!(matches!(
+        s.release_fader(generation, MASTER, FaderMove::Pan(None), now),
+        Err(SessionError::InvalidValue(_))
+    ));
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    s.fader_live(generation, MASTER, FaderMove::Pan(None))
+        .unwrap();
+    let before = c.lock().unwrap().mix_revision();
+    p.process(&mut [0.; 1024], 2);
+    s.collect_recorded(&[], now);
+    assert_eq!(c.lock().unwrap().mix_revision(), before + 1);
+    p.process(&mut [0.; 1024], 2);
+    s.collect_recorded(&[], now);
+    assert_eq!(c.lock().unwrap().mix_revision(), before + 1);
 }
