@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Slider } from "../../kit/Slider";
+import { Icon } from "../../kit/icons";
+import { Segmented } from "../controls/Segmented";
 import type { SamplerSuggestions } from "../../api/generated/contract";
 import { useCuts } from "./useCuts";
 import type { useSamplerCommands } from "../useDeviceParams";
@@ -105,6 +107,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
+  const [knife, setKnife] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const colors = useRef<ReturnType<typeof blockColors> | null>(null);
@@ -193,6 +196,9 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <strong title={name}>{name}</strong>
       <span>{seconds(frames, rate)}</span>
       <span>{slices.length === 1 ? "Uncut" : slices.length + " slices"}</span>
+      <Segmented name="Slice tool" className="block-tools" options={["Select", "Cut"]} min={0} value={Number(knife)}
+        icons={[<Icon name="mouse-pointer-2" />, <Icon name="scissors" />]} onChange={i => setKnife(!!i)}
+        does="Select a slice or cut the wave. Hold Alt to cut without snapping." />
       <div className="block-zoom" role="group" aria-label="Waveform zoom">
         <button type="button" aria-label="Zoom out" disabled={zoom === 1}
           onClick={() => setView(moveView(view, frames, 0, 0.5))}>−</button>
@@ -207,8 +213,16 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <div className="block-axis" aria-hidden="true">
         {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
-      <div className="block-surface" ref={surface} tabIndex={0} role="group"
-        aria-label={name + " slices"} data-hint="Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."
+      <div className={knife ? "block-surface knife" : "block-surface"} ref={surface} tabIndex={0} role="group"
+        aria-label={name + " slices"} data-hint={knife ? "Click to cut. Hold Alt to skip snapping."
+          : "Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."}
+        onClick={e => {
+          if (!knife || !e.detail || (e.target as Element).closest("button, .wmark")) return;
+          const box = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.focus({ preventScroll: true });
+          cuts.act({ type: "cut", frame: source((e.clientX - box.left) / box.width) * frames,
+            snapFrames: 6 * span / box.width, altKey: e.altKey });
+        }}
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} busy={cuts.busy} />

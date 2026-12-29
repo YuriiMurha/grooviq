@@ -27,7 +27,12 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.block-zoom { margin-left: auto; display: flex; gap: 1px; }
+.block-tools { margin-left: auto; }
+.block-tools button { display: grid; place-items: center; height: 22px; }
+.block-zoom { display: flex; gap: 1px; }
+.block-bar > span { white-space: nowrap; }
+.block-surface.knife { cursor: crosshair; }
+.knife :is(.slice-hit, .block-suggestion) { pointer-events: none; }
 .block-zoom button {
   min-width: 30px;
   height: 26px;
