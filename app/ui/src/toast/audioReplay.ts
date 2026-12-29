@@ -1,4 +1,6 @@
-import { eventWarns, type AudioEvent, type LogEntry } from "../audio";
+import { reportOutput } from "./output";
+import type { Notify } from "./action";
+import type { AudioEvent, LogEntry } from "../audio";
 
 type Stop = () => void;
 
@@ -22,13 +24,13 @@ export class AudioReplay {
   connect(
     listen: (handler: (event: AudioEvent) => void) => Promise<Stop>,
     snapshot: () => Promise<LogEntry[]>,
-    show: (message: string, warn: boolean) => void,
+    show: Notify,
     refresh: () => void,
   ): Stop {
     let active = true;
     const listening = listen((event) => {
       if (!active) return;
-      if (this.claim(event.id)) show(event.message, eventWarns(event.kind));
+      if (this.claim(event.id)) reportOutput(show, event);
       refresh();
     });
     void listening.then(async () => {
@@ -37,7 +39,7 @@ export class AudioReplay {
         const entries = await snapshot();
         if (!active) return;
         for (const entry of entries) {
-          if (entry.level !== "info" && this.claim(entry.id)) show(entry.message, true);
+          if (entry.level !== "info" && this.claim(entry.id)) reportOutput(show, entry);
         }
       } catch { /* A failed history query must leave live warnings connected. */ }
     }, () => {});

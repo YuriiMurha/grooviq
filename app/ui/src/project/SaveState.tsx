@@ -1,3 +1,4 @@
+import { autosaveWarning } from "./saveNotice";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AutosaveStatus } from "../api/project";
 import { formatAgo, formatClock } from "./ago";
@@ -23,7 +24,8 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, on
   const [details, setDetails] = useState(false);
   const line = useRef<HTMLSpanElement>(null);
   const restoreProjectFocus = useRef(false);
-  const problem = autosaveProblem(backup, dirty);
+  const reason = autosaveProblem(backup, dirty);
+  const problem = reason && autosaveWarning(reason);
   const timed = !dirty && !untitled;
 
   useEffect(() => {
