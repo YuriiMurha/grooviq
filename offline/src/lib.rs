@@ -5,3 +5,8 @@ mod hits;
 
 pub use analysis::{Analysis, analyse};
 pub use hits::{AnalysisError, Hit, HitSuggestions, detect_hits};
+
+mod warp;
+pub use warp::{
+    PreparedAudio, RenderError, RenderPlan, StereoView, WARP_VERSION, WarpMode, prepare_warp,
+};
