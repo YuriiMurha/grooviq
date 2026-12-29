@@ -1712,3 +1712,71 @@ fn sampler_revision_swaps_retire_audio_only_on_the_control_thread() {
     c.check_health();
     assert!(owners.iter().all(|w| w.upgrade().is_none()));
 }
+
+#[test]
+fn sampler_publication_returns_both_owners_and_fades_without_callback_drops() {
+    use grooviq_dsp::sampler::{KeyMode, Region, RegionBank};
+    use grooviq_engine::SamplerChange;
+    let id = ChannelId(1);
+    let initial = EngineState {
+        channels: vec![ChannelSetup::sampler(
+            id,
+            None,
+            vec![],
+            ChannelMix::default(),
+        )],
+        ..EngineState::default()
+    };
+    let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, initial);
+    let instance = c.channel_instance(id).unwrap();
+    let mut out = [0.; 128];
+    let mut owners = Vec::new();
+    for i in 0..64 {
+        let original = tone_sample(4096);
+        let bank = Arc::new(
+            RegionBank::new(
+                tone_sample(4096),
+                &[Region::new(i, 60, 0..4096)],
+                KeyMode::Slices,
+            )
+            .unwrap(),
+        );
+        owners.push((Arc::downgrade(&original), Arc::downgrade(&bank)));
+        c.publish_sampler(
+            id,
+            instance,
+            SamplerChange::Replace(Some(original)),
+            Some(bank),
+            &[(3, 0.125), (4, 0.875)],
+        )
+        .unwrap();
+        c.send(Command::ChannelNote {
+            channel: id,
+            key: 60,
+            velocity: 1.,
+            on: true,
+            id: NoteId(i + 1),
+        })
+        .unwrap();
+        realtime(|| p.process(&mut out, 2));
+        if i > 0 {
+            let (source, revision) = &owners[i as usize - 1];
+            assert!(source.upgrade().is_some() && revision.upgrade().is_some());
+            c.check_health();
+            assert!(source.upgrade().is_none() && revision.upgrade().is_none());
+        }
+    }
+    assert!(out.iter().any(|x| x.abs() > 0.001));
+    c.publish_sampler(id, instance, SamplerChange::Replace(None), None, &[])
+        .unwrap();
+    for _ in 0..8 {
+        realtime(|| p.process(&mut out, 2));
+    }
+    c.check_health();
+    assert_eq!(out, [0.; 128]);
+    assert!(
+        owners
+            .iter()
+            .all(|(s, b)| s.upgrade().is_none() && b.upgrade().is_none())
+    );
+}
