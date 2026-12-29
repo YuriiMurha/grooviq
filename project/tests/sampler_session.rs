@@ -288,15 +288,13 @@ fn decode_replies_expire_across_source_instance_and_project_changes() {
         }
         let before = r.snapshot();
         let (file, pcm) = sound(2345);
-        assert!(
-            r.s.set_channel_sample_checked(
-                &stamp,
-                Path::new("loop.wav"),
-                file,
-                pcm,
-                Instant::now()
-            )
-            .is_err()
+        let error = r
+            .s
+            .set_channel_sample_checked(&stamp, Path::new("loop.wav"), file, pcm, Instant::now())
+            .unwrap_err();
+        assert_eq!(
+            matches!(error, SessionError::ProjectReplaced),
+            matches!(case, 1 | 2 | 6)
         );
         assert_eq!(r.snapshot(), before);
     }
@@ -755,5 +753,67 @@ fn first_edit_keeps_the_legacy_region_and_original_recovers_exact_marker_values(
         );
         r.apply(Change::Original);
         assert_eq!(r.s.project(), &original);
+    }
+}
+
+#[test]
+fn notes_added_during_decode_survive_plain_swaps_and_invalidate_edited_swaps() {
+    for edited in [false, true] {
+        let mut r = Rig::new(false);
+        if edited {
+            r.cut();
+        }
+        let stamp = r.stamp();
+        r.s.apply(
+            Edit::ToggleStep {
+                channel: 1,
+                step: 2,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let patterns = r.s.project().patterns.clone();
+        assert_eq!(patterns[0].notes.len(), 2);
+        let before = r.snapshot();
+        let (file, pcm) = sound(-4096);
+        if edited {
+            assert!(
+                r.s.replace_sampler_sound(
+                    &stamp,
+                    Path::new("other.wav"),
+                    file,
+                    pcm,
+                    Instant::now()
+                )
+                .is_err()
+            );
+            let (same, decoded) = sound(8192);
+            assert!(
+                r.s.set_channel_sample_checked(
+                    &stamp,
+                    Path::new("relocated.wav"),
+                    same,
+                    decoded,
+                    Instant::now()
+                )
+                .is_err()
+            );
+            assert_eq!(r.snapshot(), before);
+        } else {
+            r.s.set_channel_sample_checked(
+                &stamp,
+                Path::new("other.wav"),
+                file,
+                pcm.clone(),
+                Instant::now(),
+            )
+            .unwrap();
+            assert!(Arc::ptr_eq(&r.s.sample(1).unwrap(), &pcm));
+            assert_eq!(r.s.project().patterns, patterns);
+            r.compare();
+            r.step(true);
+            assert_eq!(r.s.project().patterns, patterns);
+            assert_eq!(r.s.sample(1).unwrap().l[0], 0.25);
+        }
     }
 }

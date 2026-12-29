@@ -11,7 +11,7 @@ pub(crate) struct TrimChange {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TrimIdentity {
-    generation: u64,
+    pub(super) generation: u64,
     pub(super) instance: u64,
     sample: u64,
     edit: u64,

@@ -96,13 +96,13 @@ impl Session {
         })
     }
 
-    fn check_sampler(
-        &self,
-        stamp: &SamplerStamp,
-        patterns: bool,
-    ) -> Result<&Channel, SessionError> {
+    fn check_sampler(&self, stamp: &SamplerStamp, editing: bool) -> Result<&Channel, SessionError> {
+        self.same_project(stamp.identity.generation)?;
+        let row = &self.project.channels[self.channel_index(stamp.channel)?];
+        // Edits can reinterpret existing notes. A plain sound swap keeps
+        // every note, including ones recorded while the file decoded.
         if self.trim_identity(stamp.channel)? != stamp.identity
-            || (patterns
+            || ((editing || row.sampler_edit.is_some())
                 && !self
                     .project
                     .patterns
@@ -112,7 +112,7 @@ impl Session {
         {
             return Err(stale());
         }
-        Ok(&self.project.channels[self.channel_index(stamp.channel)?])
+        Ok(row)
     }
 
     pub fn plan_sampler_edit(
@@ -359,7 +359,7 @@ impl Session {
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        let row = self.check_sampler(stamp, true)?;
+        let row = self.check_sampler(stamp, false)?;
         let mut before = self.sample_version(row, SampleAction::Replace, SampleEdit::snapshot(row));
         let mut after = SampleVersion::new_source(
             row.id,
