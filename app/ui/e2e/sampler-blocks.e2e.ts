@@ -49,6 +49,10 @@ test("a short cut sample opens on its assigned key and navigation leaves One alo
   const keys = editor.getByRole("group", { name: "Slice keys" });
   const selected = keys.getByRole("button", { pressed: true });
   await expect(selected).toHaveAccessibleName(/Slice 6, F4, .*reversed/);
+  await keys.getByRole("button", { name: /Slice 1,/ }).click();
+  await expect(selected).toBeFocused();
+  await app.keyboard.press("ArrowRight");
+  await expect(selected).toHaveAccessibleName(/Slice 6, F4/);
   const surface = editor.getByRole("group", { name: /slices$/ });
   await surface.press("ArrowRight");
   await expect(selected).toHaveAccessibleName(/Slice 3, D4/);
@@ -60,6 +64,34 @@ test("a short cut sample opens on its assigned key and navigation leaves One alo
   await open(app, "Short");
   await expect(selected).toHaveAccessibleName(/Slice 6, F4/);
   expect((await mock.view()).dirty).toBe(false);
+});
+
+for (const action of ["Home", "pan"]) test(`Start retains focus and Escape after ${action} moves it off screen`, async ({ app }) => {
+  const dialog = await open(app);
+  await dialog.getByRole("button", { name: "Zoom in" }).click();
+  const grip = dialog.getByRole("slider", { name: /region start/i });
+  await grip.focus();
+  if (action === "Home") {
+    await app.keyboard.press("Home");
+    await expect(dialog.getByRole("slider", { name: "Scroll waveform" })).toHaveValue("0");
+  } else {
+    await grip.dispatchEvent("wheel", { shiftKey: true, deltaY: 5000 });
+    await expect(dialog.getByRole("slider", { name: "Scroll waveform" })).toHaveValue("96000");
+  }
+  await expect(grip).toBeFocused();
+  await expect(grip).toBeInViewport();
+  await app.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("global Reverse changes the direction heard on each key, including reversed slices", async ({ app }) => {
+  const dialog = await open(app, "Short");
+  await dialog.getByRole("radio", { name: "Sound" }).click();
+  await dialog.locator('[data-param="reverse"]').click();
+  await dialog.getByRole("radio", { name: "Blocks" }).click();
+  const keys = dialog.getByRole("group", { name: "Slice keys" });
+  await expect(keys.getByRole("button", { pressed: true })).toHaveAccessibleName(/Slice 6, .*forward/);
+  await expect(keys.getByRole("button", { name: /Slice 1, .*reversed/ })).toBeVisible();
 });
 
 test("Sound retains the instrument parameters and the chosen face belongs to one channel", async ({ app, mock }) => {

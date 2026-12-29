@@ -25,9 +25,9 @@ interface Props {
 
 const seconds = (frames: number, rate: number) => (frames / rate).toFixed(3) + " s";
 const pitch = (cents: number) => (cents > 0 ? "+" : "") + cents / 100 + " st";
-function describe(slice: SliceBlock) {
+function describe(slice: SliceBlock, reverse: boolean) {
   return ["Slice " + sliceNumber(slice), noteName(slice.key), slice.cents / 100 + " semitones",
-    slice.reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].join(", ");
+    slice.reverse !== reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].join(", ");
 }
 
 function useDetail(command: Props["command"], channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
@@ -42,11 +42,13 @@ function useDetail(command: Props["command"], channel: number, sound: BlockSound
       return new Float32Array(result.pairs.flat());
     }, data => setDetail(data && { start, end, bins, stamp, data }));
   }, [channel, stamp, start, end, bins, command]);
+  const whole = useMemo(() => ({ start: 0, end: frames, data: overview }), [frames, overview]);
   return detail && detail.stamp === stamp && detail.start === start && detail.end === end && detail.bins === bins
-    ? detail : { start: 0, end: frames, data: overview };
+    ? detail : whole;
 }
 
-function KeyStrip({ slices, selected, pick, navigate }: {
+function KeyStrip({ slices, selected, pick, navigate, reverse }: {
+  reverse: boolean;
   navigate: (event: KeyboardEvent) => void;
   slices: readonly SliceBlock[]; selected: SliceBlock; pick: (slice: SliceBlock) => void;
 }) {
@@ -71,9 +73,9 @@ function KeyStrip({ slices, selected, pick, navigate }: {
     const held = selected.key === key;
     keys.push(<button type="button" className={dark ? "black" : "white"} key={key}
       style={{ left: (n - (dark ? 0.32 : 0)) * 100 / count + "%", width: (dark ? 64 : 100) / count + "%" }}
-      disabled={!slice} tabIndex={held ? 0 : -1} aria-pressed={held} aria-label={slice ? describe(slice) : noteName(key)}
+      disabled={!slice} tabIndex={held ? 0 : -1} aria-pressed={held} aria-label={slice ? describe(slice, reverse) : noteName(key)}
       data-hint={slice ? `Select slice ${sliceNumber(slice)} on ${noteName(key)}.` : undefined}
-      onClick={() => slice && pick(slice)}>
+      onClick={e => { e.currentTarget.focus({ preventScroll: true }); if (slice) pick(slice); }}>
       {slice && <b>{sliceNumber(slice)}</b>}{key % 12 === 0 && <span>{noteName(key)}</span>}
     </button>);
     if (!dark) n++;
@@ -85,6 +87,7 @@ function KeyStrip({ slices, selected, pick, navigate }: {
 
 export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks }: Props) {
   const { frames, rate, slices } = sound;
+  const { reverse } = controls.region;
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const { w, h } = useBoxSize(surface);
@@ -95,13 +98,19 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
   const zoom = frames / span;
-  const { size, center } = pitchLayout(h);
+  const { size, center } = useMemo(() => pitchLayout(h), [h]);
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
-  const blocks = visibleBlocks(sound, view, w).map(b => ({ ...b, top: center(b.slice.cents) - size / 2, height: size }));
+  const blocks = useMemo(() => visibleBlocks(sound, view, w).map(b =>
+    ({ ...b, top: center(b.slice.cents) - size / 2, height: size })), [sound, view, w, center, size]);
   const detail = useDetail(command, channel, sound, view, w * scale, peaks);
   const position = (source: number) => (timeFrame(sound, source * frames) - view.start) / span;
   const source = (x: number) => sourceFrame(sound, view.start + x * span) / frames;
-  const start = position(controls.region.start) * w, end = position(controls.region.end) * w;
+  const reveal = (value: number) => {
+    const x = position(value);
+    if (x < 0 || x > 1) setView(moveView(view, frames, x - 0.5));
+  };
+  const a = position(controls.region.start) * w, b = position(controls.region.end) * w;
+  const start = Math.min(a, b), end = Math.max(a, b);
   useLayoutEffect(() => {
     const draw = () => paintBlocks(canvas.current!, w, h, scale, ticks, blocks, detail, { start, end });
     draw();
@@ -168,15 +177,15 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label={name + " slices"} data-hint="Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
-        <WaveMarkers host={surface} w={w} zoom={{ position, source, span: span / frames }} {...controls} />
+        <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} />
         {blocks.map(({ slice, left, right, top, height }) =>
           <button type="button" key={slice.id} tabIndex={-1} aria-pressed={selected.id === slice.id}
-            aria-label={describe(slice)} className="slice-hit" onClick={() => {
+            aria-label={describe(slice, reverse)} className="slice-hit" onClick={() => {
               surface.current?.focus({ preventScroll: true });
               choose(slice);
             }}
             style={{ left, top, width: right - left, height }}>
-            {right - left >= 20 && size > 28 && <b>{sliceNumber(slice)}</b>}
+            {right - left >= 20 && size >= 28 && <b>{sliceNumber(slice)}{slice.reverse !== reverse && right - left >= 44 && " ←"}</b>}
             {right - left >= 70 && slice.cents !== 0 && size > 36 && <span>{pitch(slice.cents)}</span>}
           </button>)}
       </div>
@@ -184,11 +193,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
         onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
     </div>
-    <div className="block-detail" role="status" aria-label={describe(selected)}>
+    <div className="block-detail" role="status" aria-label={describe(selected, reverse)}>
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
-      <span>{pitch(selected.cents)}</span>{selected.reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
+      <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
     </div>
-    <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} />
+    <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse} />
   </section>;
 }
