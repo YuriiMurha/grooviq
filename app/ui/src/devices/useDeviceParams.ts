@@ -1,11 +1,45 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { channelParamLive } from "../api/notes";
+import { decideSampler, requestSampler, type SamplerRequest } from "../api/sampler";
 import type { Edit } from "../api/project";
 import { registerGestureCancellation } from "../project/pending";
 import { useProject } from "../project/context";
-import { isProjectReplacing, onProjectReplaced, onProjectReplacing } from "../project/replacement";
+import { isProjectReplacing, isProjectReplacementPending, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { DEAD_GESTURE, DEAD_GROUP, ParamGestures, type Gesture, type GestureGroup } from "./paramGestures";
 import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./paramSink";
+
+type SamplerCommand = Extract<SamplerRequest, { kind: "view" | "peaks" | "plan" | "apply" }>;
+
+/** Recheck the editor at queue execution. Once sent, the project still owns the
+ * accepted view even if the person closes the window during the round trip. */
+export function useSamplerCommands(channel: number) {
+  const { stamp, acceptedView, runFor } = useProject();
+  const [origin] = useState(stamp);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return useCallback(async (request: SamplerCommand) => {
+    const current = () => {
+      const now = stamp();
+      return mounted.current && !isProjectReplacementPending() &&
+        now.generation === origin.generation && now.replacements === origin.replacements;
+    };
+    if (!current() || (request.kind === "view" ? request.channel : request.target.channel) !== channel) return null;
+    if ((request.kind === "plan" || request.kind === "apply") && isProjectReplacing()) return null;
+    const reply = request.kind === "apply" ? await decideSampler(request, {
+      stamp: () => origin, acceptedView,
+      runFor: (at, command) => runFor(at, async generation => {
+        if (current()) return command(generation);
+        const view = acceptedView?.();
+        if (!view) throw new Error("The project closed.");
+        return view;
+      }),
+    }) : await requestSampler(request);
+    return current() ? reply : null;
+  }, [channel, origin, stamp, acceptedView, runFor]);
+}
 
 /** An instrument editor's parameter values as it shows them, its one gesture owner
  * (`ParamGestures`): `begin(id)` for a gesture, `group()` for a drag over several parameters,
