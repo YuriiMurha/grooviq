@@ -678,7 +678,9 @@ for (const flow of ["save", "new", "open", "close"] as const) {
     const before = (await mock.view()).generation;
     const path = "/qa/projects/Adjusted clip.grooviq";
     await mock.eval(`m => m.queueDialog(${JSON.stringify(path)}, ${JSON.stringify(path)})`);
-    await mock.eval('m => m.holdCommand("arrangement_edit")');
+    // Close only prompts once the session is dirty. Keep the first reply pending
+    // while the other adjustments and the Save from the prompt are requested.
+    await mock.eval(flow === "close" ? 'm => m.holdReply("arrangement_edit")' : 'm => m.holdCommand("arrangement_edit")');
     try {
       await gain.press("ArrowRight");
       await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(1);
@@ -689,15 +691,17 @@ for (const flow of ["save", "new", "open", "close"] as const) {
       await expect(out).toHaveValue("0");
       if (flow === "save") await app.keyboard.press("ControlOrMeta+s");
       else {
-        if (flow === "close") await mock.eval("m => m.requestClose()");
-        else await app.keyboard.press(flow === "new" ? "ControlOrMeta+n" : "ControlOrMeta+o");
+        if (flow === "close") {
+          await expect.poll(async () => (await mock.view()).dirty).toBe(true);
+          expect(await mock.eval("m => m.requestClose()")).toBe(true);
+        } else await app.keyboard.press(flow === "new" ? "ControlOrMeta+n" : "ControlOrMeta+o");
         await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
       }
       await expect.poll(async () => (await mock.calls("plugin:dialog|save")).length).toBe(1);
       expect(await mock.calls("project_save_as")).toHaveLength(0);
       expect(await mock.calls("arrangement_edit")).toHaveLength(1);
     } finally {
-      await mock.eval('m => m.releaseCommand("arrangement_edit")');
+      await mock.eval(flow === "close" ? 'm => m.releaseReply("arrangement_edit")' : 'm => m.releaseCommand("arrangement_edit")');
     }
     await expect.poll(async () => (await mock.calls("project_save_as")).length).toBe(1);
     const commands = (await mock.calls()).filter(({ cmd }) => ["arrangement_edit", "project_save_as"].includes(cmd));
