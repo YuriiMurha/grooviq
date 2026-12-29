@@ -1,5 +1,4 @@
-import type { SoundPlacement } from "../browser/useSoundPlacement";
-import { WaitingRow } from "../browser/WaitingRow";
+import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
 import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
@@ -32,10 +31,8 @@ const STEPS_MIN = 1;
 const STEPS_MAX = IPC_LIMITS.maxSteps;
 const Roll = memo(PianoRoll);
 
-export const EMPTY_RACK = "Drop a sound here to make a channel";
-
 interface Props {
-  sounds?: SoundPlacement;
+  sounds: RackSounds;
   latest: RefObject<LiveFrame | null>;
   resizeRef?: Ref<() => void>;
   /** The output's rate, for the latency shift of the playhead. */
@@ -111,7 +108,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
-  const reveal = sounds?.reveal;
+  const reveal = sounds.reveal;
   useLayoutEffect(() => {
     if (reveal !== undefined) rowsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [reveal]);
@@ -259,7 +256,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
       style={editor ? {
         "--lane-height": `${editor.velocity}px`, "--grip-height": `${editor.grip}px`,
         "--rack-title": `${editor.title}px`, "--rack-inset": `${editor.inset}px`,
-        "--rack-footer": `${editor.footer}px`, "--rack-grid-width": `${layout.viewportWidth}px`,
+        "--rack-grid-width": `${layout.viewportWidth}px`,
       } as CSSProperties : undefined}
       aria-label="Channel rack"
     >
@@ -267,15 +264,15 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
         <h2>Channel rack</h2>
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
         <div className="rack-note-tools" hidden={!editor} ref={setToolbar} />
-        {editor && instrument && <>
+        {editor && instrument &&
           <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range} {...noteCapture}
             aria-label="Maximize notes" aria-controls={editorId}
             data-hint={editor.range ? "Give the notes all available space." : "Restore the previous height and Playlist."}
             onClick={() => onExpand?.(instrument.id)}>
             <Icon name={editor.range ? "maximize-2" : "minimize-2"} />
           </button>
-          <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
-        </>}
+        }
+        <Swing key={`swing:${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
@@ -335,14 +332,9 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           )}
         </div>
       )}
-      {sounds && editor?.footer === 0
-        ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
-        : editor?.footer !== 0 && <footer className="rack-foot">
-        <AddChannelMenu onSample={addSamples} onSynth={addSynth} />
-        <span className="rack-drop">{EMPTY_RACK}</span>
-        {!editor && <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />}
-        {sounds && <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />}
-      </footer>}
+      <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view}>
+        {editor?.footer !== 0 && <AddChannelMenu onSample={addSamples} onSynth={addSynth} />}
+      </WaitingRow>
       {removing && (
         <ConfirmDialog
           title={`Remove ${removing.name}?`}

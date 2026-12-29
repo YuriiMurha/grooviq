@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent, RefObject } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { KeyboardEvent, Ref, RefObject } from "react";
 import { historyDragActive } from "../project/noteHistory";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
 import { placementEscape } from "./placement";
@@ -212,7 +212,8 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
 
 // The workspace and the panel share one model so a drop and Enter go
 // through the same placement guard, even when the overlay is hidden.
-export function SoundBrowser({ model, narrow, density = "compact", closeRow, startDrag, cancelDrag }: {
+export function SoundBrowser({ model, narrow, density = "compact", closeRow, startDrag, cancelDrag, focusRef }: {
+  focusRef?: Ref<() => void>;
   model: BrowserModel; narrow: boolean; density?: Density; startDrag?: StartDrag; cancelDrag?: () => boolean; closeRow?: () => void;
 }) {
   useSyncExternalStore(model.subscribe, model.snapshot);
@@ -230,6 +231,11 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const showEmpty = folder && !model.count && !model.loading && !model.error && !busy(folder);
   const pitch = density === "compact" ? 34 : 50;
   const panelId = useId();
+
+  useImperativeHandle(focusRef, () => () => {
+    if (open) (search.current ?? addFolder.current)?.focus();
+    else setExpanded(true);
+  }, [open]);
 
   useLayoutEffect(() => {
     const focus = document.activeElement;
@@ -255,7 +261,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
 
   useLayoutEffect(() => {
     if (!expanded || !narrow) return;
-    (search.current ?? panel.current?.querySelector<HTMLButtonElement>(".sb-choose"))?.focus();
+    (search.current ?? addFolder.current)?.focus();
     function outside(event: Event) {
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
         model.stop();
@@ -284,7 +290,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
     if (dismiss === "overlay") close();
     else if (dismiss === "placement") model.cancelPlacement();
     else if (dismiss === "row") closeRow?.();
-    else if (dismiss === "waiting") model.clearSelection();
+    else if (dismiss === "waiting" && model.selected) model.putBack(model.selected);
     else if (dismiss || !silenced) return;
     event.preventDefault();
   });

@@ -9,9 +9,10 @@
   bottom: 0;
   background: var(--bg);
 }
-.waiting-name {
+.waiting-plate { display: flex; gap: 6px; }
+.waiting-row .add-channel, .waiting-name, .waiting-back {
   height: 28px;
-  padding-inline: 12px;
+  padding: 0 12px;
   color: var(--text);
   background: var(--panel);
   border: 1px dashed var(--muted);
@@ -22,27 +23,48 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.waiting-grid { overflow-x: auto; scrollbar-width: thin; }
-.waiting-grid > div { height: 28px; position: relative; }
-.waiting-grid button {
+.waiting-row .add-channel { width: 100%; }
+.waiting-name { flex: 1; min-width: 0; }
+.waiting-back {
+  flex: none;
+  padding-inline: 9px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+.waiting-axis { min-width: 0; position: relative; }
+.waiting-grid { overflow-x: auto; scrollbar-width: none; }
+.waiting-grid > * { display: block; height: 28px; position: relative; }
+.waiting-open { padding: 0; border: 0; background: none; cursor: pointer; }
+.waiting-hint {
   position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  padding: 2px 8px;
+  background: var(--bg);
+  color: var(--text);
+  pointer-events: none;
+}
+.waiting-grid [data-waiting-step] {
+  position: absolute;
+  top: 0;
   height: 100%;
   background: var(--step-a);
-  border: 1px dashed var(--line);
+  border: 1px dashed color-mix(in srgb, var(--muted) 55%, var(--line));
   border-radius: var(--radius-step);
   cursor: pointer;
 }
-.waiting-grid button:nth-child(8n+5), .waiting-grid button:nth-child(8n+6),
-.waiting-grid button:nth-child(8n+7), .waiting-grid button:nth-child(8n+8) { background: var(--step-b); }
-.waiting-row button:is(:hover, :focus-visible, [data-preview]) { border-color: var(--select); outline: 2px solid var(--select); outline-offset: -2px; }
+.waiting-grid [data-waiting-step]:is(:nth-child(8n+5), :nth-child(8n+6), :nth-child(8n+7), :nth-child(8n+8)) { background: var(--step-b); }
+.waiting-row button:not(.menu-item):is(:hover, :focus-visible, [data-preview]) { border-color: var(--select); outline: 2px solid var(--select); outline-offset: -2px; }
 .sound-idle, .sound-action > .hintbar { display: contents; }
 .sound-action .hint-copy { display: none; }
 .sound-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sb-row, .sb-preview { user-select: none; -webkit-user-select: none; }
 .sb-row, .sb-caption, .sb-detail { cursor: grab; }
-.waiting-grid button[data-preview] { background: var(--select); }
+.waiting-grid [data-waiting-step][data-preview] { background: var(--select); }
 .sb-dismiss { position: absolute; z-index: 14; inset: 0 auto 0 100%; width: calc(100vw - 44px); }
-/* Keep the Playlist still as a drag passes over the rack. */
-.rack-foot:has(> .waiting-row) { position: sticky; bottom: 0; }
-.rack-foot:has(> .waiting-row) > :not(.waiting-row) { visibility: hidden; }
-.rack-foot > .waiting-row { position: absolute; inset: 0; padding-block: 0; }
+/* Keep the same drop target in reach when the channel list scrolls. */
+.rack-foot { position: sticky; bottom: 0; background: var(--bg); }
+.rack-foot:has(.add-menu) { z-index: calc(var(--z-overlay) + 2); }
+.rack-foot > .waiting-row { flex: 1; min-width: 0; padding: 0; position: static; }

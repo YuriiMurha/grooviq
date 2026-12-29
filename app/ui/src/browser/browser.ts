@@ -477,6 +477,13 @@ export class BrowserModel {
     }
   }
 
+  putBack(sound: SoundRef) {
+    // The rack can still show the previous pick while rapid auditions settle.
+    if (!this.isSelected(sound)) return;
+    this.stop();
+    this.clearSelection();
+  }
+
   clearSelection() {
     if (this.selected) this.host.waiting(null);
     this.checking = undefined;
