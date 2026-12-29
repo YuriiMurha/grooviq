@@ -1,4 +1,6 @@
 import type { SamplerReply, SamplerRequest, SamplerTarget, SamplerView } from "./generated/contract";
+import type { ProjectContextValue } from "../project/context";
+import { projectView } from "./project";
 import { invokeCommand } from "./ipc";
 
 export type { SamplerAction, SamplerReply, SamplerRequest, SamplerResult, SamplerTarget, SamplerView } from "./generated/contract";
@@ -13,7 +15,26 @@ function checkTarget(target: SamplerTarget) {
   }
 }
 
-export function requestSampler(request: SamplerRequest): Promise<SamplerReply> {
+type Decision = Extract<SamplerRequest, { kind: "apply" | "write" }>;
+
+/** Publish in the same queue as channel additions, before the next edit or save. */
+export async function decideSampler(
+  request: Decision,
+  project: Pick<ProjectContextValue, "stamp" | "runFor" | "acceptedView">,
+): Promise<SamplerReply | null> {
+  checkTarget(request.target);
+  let reply: SamplerReply | null = null;
+  await project.runFor(project.stamp(), async () => {
+    reply = await invokeCommand("sampler_command", { request });
+    if (reply.result.kind === "refused") throw new Error(reply.result.message);
+    if (reply.result.kind === "applied") return reply.result.view;
+    // Discard and unchanged plans have no new project view.
+    return project.acceptedView?.() ?? projectView();
+  });
+  return reply;
+}
+
+export function requestSampler(request: Exclude<SamplerRequest, Decision>): Promise<SamplerReply> {
   if (request.kind === "view") {
     if (!Number.isSafeInteger(request.generation) || request.generation < 0 ||
         !Number.isInteger(request.channel) || request.channel < 0 || request.channel > 0xffffffff) {
