@@ -1164,7 +1164,7 @@ input[type="checkbox"] {
   margin-right: 6px;
 }
 
-.transport-btn.record[data-waiting] {
+.transport-btn.record[aria-busy="true"] {
   opacity: .7;
   transition: none;
 }

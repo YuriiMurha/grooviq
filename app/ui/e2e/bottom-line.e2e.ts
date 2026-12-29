@@ -287,15 +287,24 @@ for (const active of [false, true]) {
 
 test("a Record press waiting for New cannot start in either project", async ({ app, mock }) => {
   const original = (await mock.view()).generation;
+  const record = app.getByRole("button", { name: "Record", exact: true });
+  const messages = app.getByRole("status", { name: "Messages" });
+  const dismiss = messages.getByRole("button", { name: "Dismiss" });
+  if (await dismiss.count()) await dismiss.first().click();
+  await expect(messages).toBeEmpty();
   const lists = (await mock.calls("pattern_list")).length;
   await mock.eval("m => m.holdCommand('pattern_list')");
   try {
     await app.keyboard.press("ControlOrMeta+n");
     await expect.poll(async () => (await mock.calls("pattern_list")).length).toBeGreaterThan(lists);
-    await app.getByRole("button", { name: "Record", exact: true }).click();
+    await record.click();
+    await expect(record).toHaveAttribute("aria-pressed", "true");
   } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
   await expect.poll(async () => (await mock.view()).generation).toBeGreaterThan(original);
   await expect(app.getByRole("slider", { name: "Kick volume", exact: true })).toHaveCount(0);
+  await expect(record).toHaveAttribute("aria-busy", "false");
+  await expect(record).toHaveAttribute("aria-pressed", "false");
+  await expect(messages).toBeEmpty();
   expect(await mock.calls("record_set")).toHaveLength(0);
   expect((await mock.view()).recording).toBe(false);
 });
@@ -421,4 +430,27 @@ test("a refused Record press returns to the actual transport state", async ({ ap
   await expect(record).toHaveAttribute("aria-busy", "false");
   await expect(record).toHaveAttribute("aria-pressed", "false");
   expect((await mock.view()).recording).toBe(false);
+});
+
+test("Record sends its command before the first App render after the press", async ({ app, mock }) => {
+  const record = app.getByRole("button", { name: "Record", exact: true });
+  const trace = await record.evaluateHandle(button => {
+    const host = window as unknown as {
+      __grooviqAppRender?: () => void;
+      __grooviqMock: { calls: { cmd: string }[] };
+    };
+    const seen: boolean[] = [];
+    button.addEventListener("click", () => {
+      host.__grooviqAppRender = () => {
+        seen.push(host.__grooviqMock.calls.some(call => call.cmd === "record_set"));
+        delete host.__grooviqAppRender;
+      };
+    }, { capture: true, once: true });
+    return seen;
+  });
+  await record.click();
+  await expect.poll(async () => (await mock.view()).recording).toBe(true);
+  await expect.poll(() => trace.evaluate(seen => seen.length)).toBe(1);
+  expect(await trace.jsonValue()).toEqual([true]);
+  await trace.dispose();
 });

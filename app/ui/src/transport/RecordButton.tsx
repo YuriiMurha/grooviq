@@ -1,19 +1,24 @@
+import { useSyncExternalStore } from "react";
+import type { RecordPresses } from "../hint/recordingEnd";
+
+const idle = { subscribe: () => () => {}, get: () => undefined };
+
 interface Props {
   recording: boolean;
-  waiting?: boolean;
+  presses?: Pick<RecordPresses, "subscribe" | "get">;
   onToggle: () => void;
 }
 
 /** Record: what is played while the pattern loops is added to it. */
-export function RecordButton({ recording, waiting = false, onToggle }: Props) {
+export function RecordButton({ recording, presses = idle, onToggle }: Props) {
+  const requested = useSyncExternalStore(presses.subscribe, presses.get);
   return (
     <button
       type="button"
       className="transport-btn record"
       aria-label="Record" title="Record (R with typing keyboard off)"
-      aria-pressed={recording}
-      aria-busy={waiting}
-      data-waiting={waiting || undefined}
+      aria-pressed={requested ?? recording}
+      aria-busy={requested !== undefined}
       data-hint="Record what you play into the pattern while it loops (R)."
       onClick={onToggle}
     >

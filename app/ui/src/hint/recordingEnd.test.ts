@@ -21,7 +21,7 @@ it("a refused settle cannot publish its view or leave a restart waiting for the 
 });
 
 it("presses held across nested transitions alternate from the last requested state", async () => {
-  const presses = new RecordPresses(vi.fn());
+  const presses = new RecordPresses();
   const origin = { generation: 1, replacements: projectGeneration() };
   const sent: boolean[] = [];
   const send = async (on: boolean) => { sent.push(on); return true; };
@@ -42,7 +42,8 @@ it("presses held across nested transitions alternate from the last requested sta
 
 it("a late first press cannot clear the second request", async () => {
   const shown: (boolean | undefined)[] = [];
-  const presses = new RecordPresses(value => shown.push(value));
+  const presses = new RecordPresses();
+  const off = presses.subscribe(() => shown.push(presses.get()));
   const origin = { generation: 1, replacements: projectGeneration() };
   let release!: (ok: boolean) => void;
   const first = presses.toggle(origin, false, async () => true);
@@ -52,6 +53,7 @@ it("a late first press cannot clear the second request", async () => {
   release(false);
   await second;
   expect(shown).toEqual([true, false, undefined]);
+  off();
 });
 
 it("an abandoned list read cannot replace the next take's unfinished settle", async () => {

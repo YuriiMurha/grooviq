@@ -75,6 +75,7 @@ const TOAST_MS = 6000;
 const FALLBACK_RATE = 48000;
 
 export function App() {
+  if (import.meta.env.MODE === "e2e") (window as Window & { __grooviqAppRender?: () => void }).__grooviqAppRender?.();
   const [outputs, setOutputs] = useState<Output[]>([]);
   const [chosen, setChosen] = useState(SYSTEM_DEFAULT);
   const [guard, setGuard] = useState(true);
@@ -222,16 +223,15 @@ export function App() {
   const recording = view?.recording ?? false;
   useEffect(() => { keyboardRef.current = keyboard; }, [keyboard]);
   const runCommand = session.context.run;
-  const { latest: accepted, undoLine } = session;
-  const { stamp } = session.context;
+  const { undoLine } = session;
+  const { stamp, acceptedView } = session.context;
   const [recordingEnd] = useState(() => new RecordingEnd());
-  const [requestedRecording, setRequestedRecording] = useState<boolean>();
-  const [recordPresses] = useState(() => new RecordPresses(setRequestedRecording));
+  const [recordPresses] = useState(() => new RecordPresses());
   const toggleRecord = useCallback(() => {
     const origin = stamp();
-    void recordPresses.toggle(origin, recording, on => runCommand(async () => {
+    void recordPresses.toggle(origin, acceptedView?.()?.recording ?? false, on => runCommand(async () => {
       if (on) await recordingEnd.waitForSent();
-      const current = accepted.current.view;
+      const current = acceptedView?.();
       if (isProjectReplacementPending() || projectGeneration() !== origin.replacements ||
           current?.generation !== origin.generation) {
         throw new Error("The project changed. Check recording in the current project.");
@@ -246,7 +246,7 @@ export function App() {
         return undoLine.withoutHead(view);
       }
     }));
-  }, [accepted, recording, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
+  }, [acceptedView, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {
@@ -511,7 +511,7 @@ export function App() {
               onSignature={(beats, unit) => void session.apply({ kind: "setTimeSignature", beats, unit })}
               extra={
                 <>
-                  <RecordButton recording={requestedRecording ?? recording} waiting={requestedRecording !== undefined} onToggle={toggleRecord} />
+                  <RecordButton recording={recording} presses={recordPresses} onToggle={toggleRecord} />
                   <MetronomeButton on={metronome} onToggle={toggleMetronome} />
                   <KeyboardToggle on={keyboard} onToggle={toggleKeyboard} />
                 </>

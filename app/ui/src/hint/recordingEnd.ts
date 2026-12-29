@@ -10,12 +10,18 @@ const pendingNotes = "Recording stopped. The final notes are still pending. Chec
 export class RecordPresses {
   private latest?: { on: boolean };
 
-  constructor(private show: (requested: boolean | undefined) => void) {}
+  private listeners = new Set<() => void>();
+  get = () => this.latest?.on;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  private notify() { for (const listener of this.listeners) listener(); }
 
   async toggle(origin: ProjectStamp, shown: boolean, send: (on: boolean) => Promise<boolean>) {
     const on = !(this.latest?.on ?? shown);
     const press = this.latest = { on };
-    this.show(on);
+    this.notify();
     try {
       while (isProjectTransitioning()) {
         await new Promise<void>(resolve => {
@@ -30,7 +36,7 @@ export class RecordPresses {
     } finally {
       if (this.latest === press) {
         this.latest = undefined;
-        this.show(undefined);
+        this.notify();
       }
     }
   }
