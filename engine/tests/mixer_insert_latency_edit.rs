@@ -1939,45 +1939,40 @@ fn both_lanes_use_one_in_flight_fader_and_one_post_compensation_gate() {
 }
 
 #[cfg(feature = "test-hooks")]
+#[path = "support/mixer_worker_witness.rs"]
+mod witness;
+
+#[cfg(feature = "test-hooks")]
 #[test]
 fn explicit_pool_uses_serial_for_each_edit_and_reclaims_the_worker_schedule() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    static BEFORE: AtomicUsize = AtomicUsize::new(0);
-    static CLAIMS: AtomicUsize = AtomicUsize::new(0);
-    fn job(job: usize, slot: usize) {
-        if slot != 0 {
-            CLAIMS.fetch_add(1, Ordering::Release);
-        } else if job == 0 {
-            let before = BEFORE.load(Ordering::Acquire);
-            let start = Instant::now();
-            while CLAIMS.load(Ordering::Acquire) == before {
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "worker rendezvous"
-                );
-                std::hint::spin_loop();
-            }
-        }
-    }
+    static WITNESS: witness::Witness = witness::Witness::new();
 
     for removing in [false, true] {
         let config = EngineConfig { sample_rate: RATE };
         let initial = state(ramp, setup(removing, Scene::default()));
         let (mut serial, mut a) = engine_with(config, initial.clone());
-        let (mut pool, mut b) =
-            try_engine_with_mixer_pool_for_test(config, initial, None, job).unwrap();
+        let (mut pool, mut b) = try_engine_with_mixer_pool_for_test(
+            config,
+            initial,
+            Some(|poll| WITNESS.poll(poll)),
+            |job, slot| WITNESS.job(job, slot),
+        )
+        .unwrap();
         serial.send(Command::Play).unwrap();
         pool.send(Command::Play).unwrap();
         let mut expected = [0.0; BLOCK * 2];
         let mut actual = [0.0; BLOCK * 2];
         let mut compare = |expect_worker: bool| {
-            let before = CLAIMS.load(Ordering::Acquire);
-            BEFORE.store(before, Ordering::Release);
+            let before = WITNESS.claims();
+            if expect_worker {
+                WITNESS.before_chunk(
+                    format_args!("latency edit, removing={removing}"),
+                    witness::RENDEZVOUS_TIMEOUT,
+                );
+            }
             process_realtime(&mut a, &mut expected);
             b.process(&mut actual, 2);
-            assert_eq!(CLAIMS.load(Ordering::Acquire) > before, expect_worker);
+            assert_eq!(WITNESS.claims() > before, expect_worker);
             assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
         };
         for _ in 0..EDIT / BLOCK {
