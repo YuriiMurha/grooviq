@@ -67,7 +67,7 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
   });
   function pick(item: Result, reveal: boolean) {
     const binding = bindingFor(item.id);
-    if (!binding || (reveal ? !item.canReveal : item.disabled || binding.disabled)) return;
+    if (!binding || (binding.label && binding.label !== item.label) || (reveal ? !item.canReveal : item.disabled || binding.disabled)) return;
     close(false);
     if (blocked()) return;
     if (reveal) {

@@ -1,3 +1,4 @@
+import { recordKey } from "./find/commands";
 import { useFindBindings, type FindBinding } from "./find/bindings";
 import { flushSync } from "react-dom";
 import { isSoundUndo } from "./browser/placementUndo";
@@ -77,6 +78,8 @@ import { publishPlaybackStart } from "./ui/signals";
 const TOAST_MS = 6000;
 /** When no output is known yet, for the latency shift of the position. */
 const FALLBACK_RATE = 48000;
+
+const at = (selector: string) => () => document.querySelector<HTMLElement>(selector);
 
 export function App() {
   if (import.meta.env.MODE === "e2e") (window as Window & { __grooviqAppRender?: () => void }).__grooviqAppRender?.();
@@ -481,9 +484,10 @@ export function App() {
     void testSignal.stop(toneFailed);
     setOpen(false);
   }, [testSignal, toneFailed]);
+  const settings = () => { refresh(); setOpen(true); };
   const toggleOpen = () => {
     if (open) close();
-    else { refresh(); setOpen(true); }
+    else settings();
   };
   // A failed change shows why and puts the saved settings back.
   const fail = (e: unknown) => {
@@ -502,9 +506,14 @@ export function App() {
   const sampleRate = current?.sampleRate ?? FALLBACK_RATE;
   const rackError = useCallback((message: string) => toast(message, true), [toast]);
 
-  const settings = () => { refresh(); setOpen(true); };
-  const at = (selector: string) => () => document.querySelector<HTMLElement>(selector);
-  const control = (selector: string): FindBinding => ({ anchor: at(selector), run: () => at(selector)()?.focus() });
+  const control = (selector: string): FindBinding => ({
+    anchor: at(selector),
+    run: () => {
+      const field = at(selector)();
+      if (field instanceof HTMLButtonElement) field.click();
+      else field?.focus();
+    },
+  });
   const option = (selector: string): FindBinding => ({
     anchor: at(selector), reveal: settings,
     run: () => {
@@ -518,14 +527,15 @@ export function App() {
   useFindBindings({
     play: { anchor: at(".transport-btn.play"), run: play },
     stop: { anchor: at('.transport-btn[aria-label="Stop"]'), run: stop },
-    record: { anchor: at(".transport-btn.record"), run: () => toggleRecord(recordPresses.get() ?? recording) },
+    record: { anchor: at(".transport-btn.record"), shortcut: keyboard ? undefined : recordKey, run: () => toggleRecord(recordPresses.get() ?? recording) },
     undo: { anchor: undo, run: () => undo()?.click(),
       get disabled() { return undo()?.getAttribute("aria-disabled") === "false" ? undefined : recording ? "Recording…" : "Nothing to undo."; } },
     redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
     tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),
     unit: control(".signature-choice:last-of-type button"), length: control(".pattern-length input"), swing: control(".swing input"),
     output: { anchor: at(".toolbar-audio .chip"), run: settings },
-    tone: { ...option(".popover .tone"), run: () => { flushSync(settings); at(".popover .tone")()?.click(); } },
+    tone: { ...option(".popover .tone"), label: tone ? "Stop test tone" : "Test tone",
+      run: () => { flushSync(settings); void testSignal.toggle(toneFailed); } },
     appearance: option(".theme-options input:checked"), midi: option(".popover .midi"), log: option(".popover .log"),
   });
 

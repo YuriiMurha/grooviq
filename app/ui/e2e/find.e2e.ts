@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { PROD_URL } from "./ports";
 import type { Page } from "@playwright/test";
-import { expect, project, soundsFor, test } from "./fixture";
+import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 import { openPatterns } from "./patternHelpers";
 
 const names = ["Kick", "Snare", "Hat", "Clap", "Bass"];
@@ -13,7 +15,16 @@ async function find(page: Page, query = "") {
   if (query) await field(page).fill(query);
 }
 
-test("Escape leaves the narrow browser and its waiting sound in place, even during first load", async ({ app }) => {
+test("Escape leaves the narrow browser and its waiting sound in place, even during first load", async ({ startupPage: app }) => {
+  const { app: { security: { csp } } } = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  const policy = Object.entries(csp).map(([name, value]) => `${name} ${value}`).join("; ");
+  await app.route(PROD_URL + "/", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": policy } });
+  });
+  const response = await app.goto(PROD_URL + "/");
+  expect(response?.headers()["content-security-policy"]).toBe(policy);
+  await workspaceReady(app);
   await app.setViewportSize({ width: 640, height: 400 });
   await app.getByRole("button", { name: "Sounds", exact: true }).click();
   await app.evaluate(() => {
@@ -44,8 +55,14 @@ test("Escape leaves the narrow browser and its waiting sound in place, even duri
   const loaded = app.waitForResponse(chunk);
   release();
   await (await loaded).finished();
+  await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(field(app)).toBeHidden();
   await expect(search).toBeFocused();
   await find(app);
+  await app.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+  await app.getByRole("button", { name: "Find anything" }).click();
+  await expect(field(app)).toBeFocused();
   await app.keyboard.press("Escape");
   await expect(search).toBeFocused();
   await app.keyboard.press("Escape");
@@ -54,11 +71,15 @@ test("Escape leaves the narrow browser and its waiting sound in place, even duri
 });
 
 test("Rename, a held pointer and a modal keep control of the keyboard", async ({ app }) => {
+  // A cold import could finish after the negative assertions below.
+  await find(app);
+  await app.keyboard.press("Escape");
   const list = await openPatterns(app);
   await list.getByRole("button", { name: /^Rename/ }).first().click();
   const draft = list.getByRole("textbox");
   await draft.fill("Keep this");
   await key(app);
+  await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue("Keep this");
   await draft.press("Escape");
@@ -67,6 +88,7 @@ test("Rename, a held pointer and a modal keep control of the keyboard", async ({
   await knob.hover();
   await app.mouse.down();
   await key(app);
+  await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   await app.mouse.up();
   await expect(field(app)).toBeHidden();
   await app.getByRole("button", { name: /^Kick / }).first().press("Delete");
@@ -82,9 +104,22 @@ test("Space types, arrows choose, and Enter calls the current control", async ({
   await expect(box).toBeFocused();
   await box.press("Space");
   await expect(box).toHaveValue(" ");
+  await box.fill("a");
+  for (let i = 0; i < 17; i++) await box.press("ArrowDown");
+  const marked = app.getByRole("dialog").getByRole("option").nth(17);
+  await expect(marked).toBeInViewport();
+  expect(await box.getAttribute("aria-activedescendant")).toBe(await marked.getAttribute("id"));
   await box.fill("bpm");
   await box.press("Enter");
-  await expect(app.getByLabel("BPM", { exact: true })).toBeFocused();
+  const tempo = app.getByLabel("BPM", { exact: true });
+  await expect(tempo).toBeFocused();
+  await tempo.fill("135");
+  await find(app, "rename pattern");
+  await expect.poll(async () => (await mock.view()).bpm).toBe(135);
+  await box.press("Enter");
+  await expect(app.getByRole("textbox", { name: "Pattern name" })).toBeFocused();
+  await app.keyboard.press("Escape");
+  await app.keyboard.press("Escape");
   await find(app, "synth bass");
   await box.press("Enter");
   await expect.poll(async () => (await mock.view()).channels.at(-1)?.preset).toBe("Sub Bass");

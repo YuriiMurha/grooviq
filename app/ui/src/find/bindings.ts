@@ -7,6 +7,7 @@ export interface FindBinding {
   disabled?: string;
   label?: string;
   place?: string;
+  shortcut?: string;
 }
 
 const bindings = new Map<string, FindBinding>();
@@ -22,8 +23,4 @@ export function useFindBindings(group: Record<string, FindBinding>) {
       for (const [id, binding] of entries) if (bindings.get(id) === binding) bindings.delete(id);
     };
   }, [group]);
-}
-
-export function useFindBinding(id: string, binding: FindBinding) {
-  useFindBindings({ [id]: binding });
 }

@@ -2,7 +2,7 @@ import { SYNTH_PRESETS } from "../api/notes";
 import type { IconName } from "../kit/icons";
 import { shortcutLabel } from "../project/shortcuts";
 import { bindingFor, bindingIds } from "./bindings";
-import { projectItems, recordKey, transportItems } from "./commands";
+import { projectItems, transportItems } from "./commands";
 
 export interface Result {
   id: string;
@@ -23,10 +23,13 @@ export function catalogue(platform: string) {
   const add = "Channel rack, Add channel";
   const patterns = "Top bar, Patterns";
   const settings = "Top bar, Sound output";
+  const missingAdd = document.querySelector(".waiting-name")
+    ? "Place the waiting sound or put it back first." : "Close notes to see Add channel.";
   function item(id: string, label: string, icon: IconName, place: string, aliases: readonly string[], shortcut?: string) {
     const binding = bindingFor(id);
-    results.push({ id, label: binding?.label ?? label, icon, place: binding?.place ?? place, aliases, shortcut,
-      disabled: binding ? binding.disabled : "Select a channel first.", canReveal: !!binding });
+    const missing = place === row ? "Select a channel first." : missingAdd;
+    results.push({ id, label: binding?.label ?? label, icon, place: binding?.place ?? place, aliases,
+      shortcut: binding?.shortcut ?? shortcut, disabled: binding ? binding.disabled : missing, canReveal: !!binding });
   }
   for (const { action, label, icon, aliases } of projectItems) {
     item(action, label, icon, "Top bar, Project", aliases, action === "settings" ? undefined : shortcutLabel(action, platform));
@@ -35,7 +38,7 @@ export function catalogue(platform: string) {
   item("redo", "Redo", "redo-2", "Bottom right", ["again"], shortcutLabel("redo", platform));
   item("play", "Play", "play", top, ["start"], "Space");
   item("stop", "Stop", "square", top, ["rewind"], "Space");
-  item("record", "Record", "circle", top, ["rec"], recordKey);
+  item("record", "Record", "circle", top, ["rec"]);
   for (const { action, label, icon, aliases } of transportItems) item(action, label, icon, top, aliases);
   item("tempo", "Tempo", "metronome", top, ["bpm", "speed"]);
   item("beats", "Beats per bar", "music-2", top, ["time signature"]);
