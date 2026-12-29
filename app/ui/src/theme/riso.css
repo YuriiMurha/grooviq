@@ -42,7 +42,7 @@
   --control-shadow: rgba(3, 4, 16, 0.5);
   --step-a: #2a2e56;        /* beats 1 and 3 of the bar */
   --step-b: #22274a;        /* beats 2 and 4 */
-  --step-lit: #2a3566;      /* a lit step above its velocity fill */
+  --step-lit: #3a4680;      /* a lit step above its velocity fill */
   --grid-focus: var(--select);    /* the step grid's keyboard focus ring */
   --rec: #f0504a;           /* Riso Bright Red: the record button while it records */
   --on-rec: var(--paper);

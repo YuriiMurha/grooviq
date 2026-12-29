@@ -8,7 +8,8 @@ import { REQUIRED_THEME_TOKENS, THEME_COLOR_TOKENS, themeTokenProblems } from ".
 import { themes, THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { roundedVelocityFills } from "../src/theme/velocityFills";
 
-const drums = project(["Kick", "Snare", "Hat"], { 1: [0, 4, 8, 12], 2: [4, 12], 3: [2, 6, 10, 14] });
+const drums = project(["Kick", "Snare", "Hat"], { 1: [0, 4, 12], 2: [4, 12], 3: [2, 6, 10, 14] });
+drums.pattern.notes.push({ channel: 1, tick: 8 * 240, velocity: 0 });
 const beat = twoChannels([
   { id: 1, channel: 1, tick: 480, length: 720, key: 60, velocity: 1 },
   { id: 2, channel: 1, tick: 1440, length: 480, key: 64, velocity: 0.5 },
@@ -344,8 +345,13 @@ for (const { id } of themes) {
         await nextFrame(app);
         const resized = await gridCells(app);
         const gutter = { x: resized(2, 0).right + 2, y: resized(2, 0).y };
-        const [emptyA, emptyB, gap] = (await pixelsAt(app, stepGrid,
-          [resized(2, 1), resized(2, 5), gutter])).map(pixelRgb);
+        const [emptyA, emptyB, gap, quiet, filled] = (await pixelsAt(app, stepGrid,
+          [resized(2, 1), resized(2, 5), gutter, resized(2, 8), resized(2, 0)])).map(pixelRgb);
+        // A zero-velocity hit has no fill. Only its face distinguishes it from a gap in the beat.
+        expect.soft(Math.min(contrastRatio(quiet, emptyA), contrastRatio(quiet, emptyB)),
+          `${viewport.width}px zero-velocity Kick versus both empty shades`).toBeGreaterThanOrEqual(1.25);
+        expect.soft(contrastRatio(filled, quiet),
+          `${viewport.width}px Kick fill versus the unfilled face`).toBeGreaterThanOrEqual(2.5);
         const firstBeat = contrastRatio(emptyA, gap);
         const secondBeat = contrastRatio(emptyB, gap);
         if (viewport === compactViewport) {
