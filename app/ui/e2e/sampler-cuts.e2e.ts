@@ -106,3 +106,59 @@ test("the knife cuts the visible interval, snaps near a sixteenth and lets Alt b
   await click(600);
   expect(await edits(mock)).toHaveLength(4);
 });
+
+test("grid divisions send the absolute source frames", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  for (const [i, division] of [4, 8, 16].entries()) {
+    await dialog.getByRole("button", { name: "Grid" }).click();
+    await dialog.getByRole("menuitem", { name: "1/" + division, exact: true }).click();
+    await expect.poll(async () => (await edits(mock))[i]).toEqual({
+      kind: "recut", starts: [[0, 20571], [0, 10286, 20571], [0, 5143, 10286, 15429, 20571]][i],
+    });
+  }
+});
+
+test.describe("the last cut", () => {
+  const seed = loop([1]);
+  seed.project.channels[0].recipe = editor.cut.recipe;
+  test.use({ seed });
+  test("Whole warns about the note, Cancel preserves the map and Undo brings it back", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const whole = dialog.getByRole("button", { name: "Whole", exact: true });
+    await whole.click();
+    const question = app.getByRole("dialog", { name: "Play the whole sound?" });
+    await expect(question).toContainText("1 note");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    expect(await starts(mock)).toEqual([0, 12000]);
+    await whole.click();
+    await question.getByRole("button", { name: "Play whole" }).click();
+    await expect.poll(() => starts(mock)).toEqual([0]);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => starts(mock)).toEqual([0, 12000]);
+  });
+});
+
+test.describe("a full map", () => {
+  const seed = loop();
+  const frames = 28_800_000;
+  seed.project.channels[0].frames = frames;
+  seed.project.channels[0].recipe = { ...editor.cut.recipe, end: frames,
+    slices: Array.from({ length: 64 }, (_, i) => ({ start: frames * i / 64, trigger: frames * i / 64, key: 60 + i,
+      settings: { ...editor.cut.recipe.slices[0].settings, slice: String(i) } })) };
+  test.use({ seed });
+  test("a 65th slice and an oversized grid are refused intact before Plan", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const before = await starts(mock);
+    const messages = app.getByRole("status", { name: "Messages" });
+    await dialog.getByRole("radio", { name: "Cut", exact: true }).click();
+    await dialog.getByRole("group", { name: /slices$/ }).click({ position: { x: 82, y: 62 } });
+    await expect(messages).toContainText("64");
+    await messages.getByRole("button", { name: "Dismiss" }).click();
+    await dialog.getByRole("button", { name: "Grid" }).click();
+    await dialog.getByRole("menuitem", { name: "1/4", exact: true }).click();
+    await expect(messages).toContainText("64");
+    expect(await edits(mock)).toEqual([]);
+    expect(await starts(mock)).toEqual(before);
+    expect((await mock.view()).dirty).toBe(false);
+  });
+});

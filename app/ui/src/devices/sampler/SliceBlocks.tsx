@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Slider } from "../../kit/Slider";
 import { Icon } from "../../kit/icons";
+import { Menu } from "../../kit/Menu";
 import { Segmented } from "../controls/Segmented";
 import type { SamplerSuggestions } from "../../api/generated/contract";
 import { useCuts } from "./useCuts";
@@ -194,11 +195,18 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   return <section className="slice-blocks" aria-label="Blocks">
     <div className="block-bar">
       <strong title={name}>{name}</strong>
-      <span>{seconds(frames, rate)}</span>
+      <span className="block-duration">{seconds(frames, rate)}</span>
       <span>{slices.length === 1 ? "Uncut" : slices.length + " slices"}</span>
       <Segmented name="Slice tool" className="block-tools" options={["Select", "Cut"]} min={0} value={Number(knife)}
         icons={[<Icon name="mouse-pointer-2" />, <Icon name="scissors" />]} onChange={i => setKnife(!!i)}
         does="Select a slice or cut the wave. Hold Alt to cut without snapping." />
+      <div className="block-cuts">
+        <Menu label="Grid" title="Cut on the grid" triggerClass="dbutton" hint="Cut at equal note intervals."
+          items={([4, 8, 16] as const).map(n => ({ action: String(n), label: "1/" + n, icon: "grid-2x2", disabled: cuts.busy }))}
+          onAction={n => cuts.act({ type: "grid", division: Number(n) as 4 | 8 | 16 })} onError={onError}>Grid</Menu>
+        <button type="button" className="dbutton" data-hint="Remove all cuts and play the whole sound."
+          disabled={slices.length === 1 || cuts.busy} onClick={() => cuts.act({ type: "whole" })}>Whole</button>
+      </div>
       <div className="block-zoom" role="group" aria-label="Waveform zoom">
         <button type="button" aria-label="Zoom out" disabled={zoom === 1}
           onClick={() => setView(moveView(view, frames, 0, 0.5))}>−</button>
