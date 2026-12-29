@@ -715,7 +715,7 @@ fn library_folders_round_trip_restores_generated_grants_without_exposing_paths()
             lock(&gate).recv_timeout(Duration::from_secs(8)).unwrap();
             Some(vec![pack.clone(), chosen.clone()])
         })))
-        .manage(LibraryState::new(Some(f.storage.clone()), media))
+        .manage(LibraryState::new(Some(f.storage.clone()), media, None))
         .invoke_handler(tauri::generate_handler![
             library_cmds::library_folders,
             library_cmds::library_choose,
@@ -1209,5 +1209,88 @@ fn a_blocked_folder_leaves_room_for_other_details_and_previews() {
         for job in details {
             assert!(matches!(job.join().unwrap(), Err(Error::StalePage)));
         }
+    });
+}
+
+#[test]
+fn starter_is_read_only_and_keeps_all_eight_personal_slots_across_restarts() {
+    let f = Fixture::new();
+    let pack = f.root.join("starter-sounds");
+    fs::create_dir(&pack).unwrap();
+    fs::write(pack.join("Kick.wav"), generated_wav()).unwrap();
+    let manifest = |n| format!("Grooviq starter sounds v1\n{n}\nKick.wav\n");
+    fs::write(pack.join("manifest.txt"), manifest(1)).unwrap();
+    let library = start(&f.storage);
+    library.install_starter(&f.root).unwrap();
+    let source = media_source(&library);
+    assert_eq!(source.root, 0);
+    assert_eq!(library.folders()[0].name, "Starter sounds");
+    library.granted(0).unwrap();
+    assert_eq!(library.remove(0), Err(Error::UnknownFolder));
+    assert_eq!(library.refresh(0), Err(Error::UnknownFolder));
+    assert_eq!(library.cancel(0), Err(Error::UnknownFolder));
+    let roots = (1..=8)
+        .map(|id| {
+            let path = f.storage.parent().unwrap().join(format!("Kit{id}"));
+            fs::create_dir(&path).unwrap();
+            path
+        })
+        .collect();
+    library.picked(Some(roots)).unwrap();
+    idle(&library);
+    let ids = |library: &Library| {
+        library
+            .folders()
+            .into_iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&library), [1, 2, 3, 4, 5, 6, 7, 8, 0]);
+    drop(library);
+
+    fs::write(pack.join("manifest.txt"), manifest(2)).unwrap();
+    let library = start(&f.storage);
+    library.install_starter(&f.root).unwrap();
+    idle(&library);
+    assert_eq!(ids(&library), [1, 2, 3, 4, 5, 6, 7, 8, 0]);
+    assert!(matches!(library.snapshot(0, 1), Err(Error::StalePage)));
+    assert!(library.snapshot(0, 2).unwrap().contains(source.id));
+    assert_eq!(
+        fs::read_to_string(pack.join("manifest.txt")).unwrap(),
+        manifest(2)
+    );
+    assert_eq!(fs::read_dir(&pack).unwrap().count(), 2);
+    drop(library);
+    fs::remove_dir_all(&pack).unwrap();
+    let library = start(&f.storage);
+    library.install_starter(&f.root).unwrap();
+    idle(&library);
+    assert_eq!(ids(&library), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(library.granted(0), Err(Error::UnknownFolder));
+}
+
+#[test]
+fn starter_preview_uses_the_same_approved_id_and_fake_output() {
+    use crate::library_media::{Media, tests::FakeOutput};
+    let f = Fixture::new();
+    let pack = f.root.join("starter-sounds");
+    fs::create_dir(&pack).unwrap();
+    fs::write(pack.join("Kick.wav"), generated_wav()).unwrap();
+    fs::write(
+        pack.join("manifest.txt"),
+        "Grooviq starter sounds v1\n7\nKick.wav\n",
+    )
+    .unwrap();
+    let library = start(&f.storage);
+    library.install_starter(&f.root).unwrap();
+    let source = media_source(&library);
+    let output = Arc::new(FakeOutput::default());
+    let media = Media::new(Default::default(), output.clone());
+    std::thread::scope(|scope| {
+        let job =
+            scope.spawn(|| tauri::async_runtime::block_on(media.preview(&library, source, 1)));
+        until(|| output.played() == 1);
+        output.complete();
+        job.join().unwrap().unwrap();
     });
 }

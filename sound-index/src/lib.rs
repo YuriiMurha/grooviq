@@ -10,6 +10,7 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 mod scan;
+mod starter;
 
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
