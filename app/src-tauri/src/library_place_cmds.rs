@@ -9,7 +9,7 @@ use crate::{
     lock,
     notes_cmds::notes_changed,
 };
-use grooviq_engine::SampleError;
+use grooviq_engine::{MAX_CHANNELS, SampleError};
 use grooviq_project::{
     arrangement_edit::ArrangementAck,
     pattern_edit::PatternError,
@@ -132,6 +132,11 @@ impl PlacementState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn preparations(&self) -> &Preparations {
+        &self.preparations
+    }
+
     pub fn forget_folder(&self, root: u32) {
         self.preparations.forget_folder(root);
     }
@@ -154,6 +159,11 @@ impl PlacementState {
             let session = lock(&self.session);
             if request.generation != session.generation() {
                 return Err(PlacementFailure::ProjectChanged);
+            }
+            if !matches!(request.destination, PlacementDestination::Clip { .. })
+                && session.project().channels.len() >= MAX_CHANNELS
+            {
+                return Err(PlacementFailure::RackFull);
             }
             let target = match request.destination {
                 PlacementDestination::Append {} => Target::Append,

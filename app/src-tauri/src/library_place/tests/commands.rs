@@ -22,7 +22,11 @@ impl Rig {
         let (controller, _processor) = engine(EngineConfig {
             sample_rate: 48000.0,
         });
-        let session = Arc::new(Mutex::new(Session::new(Arc::new(Mutex::new(controller)))));
+        Self::with_controller(Arc::new(Mutex::new(controller)))
+    }
+
+    fn with_controller(controller: Arc<Mutex<grooviq_engine::Controller>>) -> Self {
+        let session = Arc::new(Mutex::new(Session::new(controller)));
         Self {
             f: Fixture::new(),
             state: PlacementState::new(session.clone()),
@@ -55,10 +59,12 @@ impl Rig {
     }
 
     fn track(&self) -> u32 {
-        lock(&self.session)
+        let mut session = lock(&self.session);
+        let stamp = session.arrangement_version();
+        session
             .edit_arrangement(
-                0,
-                0,
+                stamp.generation,
+                stamp.revision,
                 vec![ArrangementEdit::CreateTrack {
                     name: "Target".into(),
                     color: 0,
@@ -179,7 +185,7 @@ fn an_inactive_target_is_reported_without_selecting_it_or_signalling_current_not
 }
 
 #[test]
-fn changed_destinations_and_projects_cannot_publish() {
+fn shortened_patterns_refuse_at_commit_and_before_a_new_read() {
     let r = Rig::new();
     let args = r.args(json!({"kind":"hit","pattern":0,"step":7}));
     let ticket = r.prepare(args.clone()).unwrap();
@@ -191,14 +197,6 @@ fn changed_destinations_and_projects_cannot_publish() {
         Err(PlacementFailure::PatternChanged)
     ));
     assert_eq!(r.prepare(args), Err(PlacementFailure::PatternChanged));
-    let append = r.args(json!({"kind":"append"}));
-    let ticket = r.prepare(append.clone()).unwrap();
-    lock(&r.session).new_project().unwrap();
-    assert!(matches!(
-        r.commit(ticket),
-        Err(PlacementFailure::ProjectChanged)
-    ));
-    assert_eq!(r.prepare(append), Err(PlacementFailure::ProjectChanged));
     let session = lock(&r.session);
     assert!(session.project().channels.is_empty());
     assert_eq!(session.media_budget().used(), 0);
@@ -308,4 +306,169 @@ fn a_rescan_after_preparation_consumes_the_ticket_but_never_publishes_it() {
     let s = lock(&r.session);
     assert!(s.history_head(true).is_none());
     assert_eq!(s.media_budget().used(), 0);
+}
+
+#[test]
+fn replacing_a_project_releases_the_old_ticket_before_another_prepare() {
+    use grooviq_engine::{AudioOutput, OutputChoice, null_backend};
+    let (controller, processor) = engine(EngineConfig {
+        sample_rate: 48000.0,
+    });
+    let controller = Arc::new(Mutex::new(controller));
+    let r = Rig::with_controller(controller.clone());
+    let output = AudioOutput::start(
+        null_backend(),
+        controller,
+        processor,
+        OutputChoice::SystemDefault,
+        false,
+        Box::new(|_| {}),
+    );
+    let mut args = r.args(json!({"kind":"append"}));
+    let old = r.prepare(args.clone()).unwrap();
+    let refused =
+        crate::project_cmds::replace_session(&mut lock(&r.session), &output, &r.state, |_| {
+            Err::<(), _>("refused".into())
+        });
+    assert!(refused.is_err());
+    assert_eq!(
+        r.prepare(args.clone()),
+        Err(PlacementFailure::Library {
+            reason: Error::Busy
+        })
+    );
+    let (view, _, _) =
+        crate::project_cmds::replace_session(&mut lock(&r.session), &output, &r.state, |session| {
+            session.new_project().map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert_eq!(
+        r.prepare(args.clone()),
+        Err(PlacementFailure::ProjectChanged)
+    );
+    args["generation"] = json!(view.generation);
+    let next = r.prepare(args).unwrap();
+    assert!(matches!(
+        r.commit(old),
+        Err(PlacementFailure::InvalidTicket)
+    ));
+    assert!(matches!(r.commit(next), Ok(PlacementReply::Sampler { .. })));
+    assert_eq!(lock(&r.session).project().channels.len(), 1);
+}
+
+fn load_rack(r: &Rig, count: usize, notes: u32) {
+    use grooviq_project::{Loaded, Note, Project};
+    let mut project = Project::new();
+    for id in 1..=count as u32 {
+        project.channels.push(
+            serde_json::from_value(json!({
+                "id": id, "name": format!("Row {id}"), "color": 0, "instrument": "synth"
+            }))
+            .unwrap(),
+        );
+    }
+    project.next_id = count as u32 + 1;
+    project.patterns[0].notes = (1..=notes)
+        .map(|id| Note {
+            id,
+            channel: 1,
+            key: 60,
+            tick: 0,
+            length: grooviq_engine::STEP_TICKS,
+            velocity: 0.8,
+            slide: false,
+        })
+        .collect();
+    project.patterns[0].next_note_id = notes + 1;
+    let loaded = Loaded {
+        project,
+        samples: Default::default(),
+        warnings: vec![],
+    };
+    lock(&r.session)
+        .open(Path::new("generated.grooviq"), loaded, Default::default())
+        .unwrap();
+}
+
+#[test]
+fn a_rack_that_fills_during_preparation_refuses_commit_and_skips_later_reads() {
+    use grooviq_engine::MAX_CHANNELS;
+    let r = Rig::new();
+    load_rack(&r, MAX_CHANNELS - 1, 0);
+    let mut args = r.args(json!({"kind":"append"}));
+    args["generation"] = json!(lock(&r.session).generation());
+    let ticket = r.prepare(args.clone()).unwrap();
+    lock(&r.session)
+        .add_synth_channel("Init", Now::now())
+        .unwrap();
+    let head = lock(&r.session).history_head(true);
+    assert!(matches!(r.commit(ticket), Err(PlacementFailure::RackFull)));
+    assert_eq!(lock(&r.session).history_head(true), head);
+    let mut clip = args.clone();
+    clip["destination"] = json!({"kind":"clip","track":r.track(),"startTick":0});
+    let ready = r.prepare(clip).unwrap();
+    r.state.clear(Some(ready));
+    let head = lock(&r.session).history_head(true);
+    fs::remove_file(&r.f.path).unwrap();
+    assert_eq!(r.prepare(args.clone()), Err(PlacementFailure::RackFull));
+    args["destination"] = json!({"kind":"hit","pattern":0,"step":1});
+    assert_eq!(r.prepare(args), Err(PlacementFailure::RackFull));
+    assert_eq!(lock(&r.session).history_head(true), head);
+}
+
+#[test]
+fn a_full_pattern_refuses_commit_without_adding_a_channel() {
+    let r = Rig::new();
+    load_rack(&r, 1, grooviq_project::MAX_NOTES_PER_PATTERN as u32);
+    let mut args = r.args(json!({"kind":"hit","pattern":0,"step":3}));
+    args["generation"] = json!(lock(&r.session).generation());
+    let ticket = r.prepare(args).unwrap();
+    assert!(matches!(
+        r.commit(ticket),
+        Err(PlacementFailure::PatternFull)
+    ));
+    let s = lock(&r.session);
+    assert_eq!(s.project().channels.len(), 1);
+    assert!(s.history_head(true).is_none());
+}
+
+#[test]
+fn deleting_the_target_pattern_after_preparation_refuses_commit() {
+    let r = Rig::new();
+    let pattern = lock(&r.session)
+        .edit_patterns(
+            0,
+            0,
+            PatternEdit::Create {
+                name: "Extra".into(),
+            },
+            Now::now(),
+        )
+        .unwrap()
+        .patterns[1]
+        .id;
+    let ticket = r
+        .prepare(r.args(json!({"kind":"hit","pattern":pattern,"step":1})))
+        .unwrap();
+    lock(&r.session)
+        .edit_patterns(0, 1, PatternEdit::Delete { pattern }, Now::now())
+        .unwrap();
+    assert!(matches!(
+        r.commit(ticket),
+        Err(PlacementFailure::PatternChanged)
+    ));
+    assert!(lock(&r.session).project().channels.is_empty());
+}
+
+#[test]
+fn an_expired_preparation_has_a_distinct_commit_refusal() {
+    let r = Rig::new();
+    let ticket = r.prepare(r.args(json!({"kind":"append"}))).unwrap();
+    {
+        let mut state = lock(&r.state.preparations().state);
+        let entry = state.active.as_mut().unwrap();
+        entry.ready.as_mut().unwrap().expires = Instant::now();
+    }
+    assert!(matches!(r.commit(ticket), Err(PlacementFailure::Expired)));
+    assert!(lock(&r.session).history_head(true).is_none());
 }
