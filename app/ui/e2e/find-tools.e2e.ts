@@ -129,6 +129,8 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
     };
     const host = w.__TAURI_INTERNALS__, invoke = host.invoke;
     let destination = 7, revision = 1;
+    let pause = false;
+    let release: (() => void) | undefined;
     const edits: number[] = [];
     const read = () => ({
       generation: w.__grooviqMock.state.generation, revision, effects: ["reverb", "algorithmic_reverb", "shimmer_reverb"],
@@ -139,7 +141,10 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
           level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] })) },
     });
     host.invoke = async (cmd, args) => {
-      if (cmd === "mixer_view") return read();
+      if (cmd === "mixer_view") {
+        if (pause) { pause = false; await new Promise<void>(resolve => { release = resolve; }); }
+        return read();
+      }
       if (cmd === "mixer_meter") return null;
       if (cmd !== "mixer_edit") return invoke(cmd, args);
       const { edit } = JSON.parse(String(args.requestJson));
@@ -148,10 +153,21 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
       revision++;
       return { status: "applied", changed: true, state: read(), message: null, createdIds: [] };
     };
-    return { route(id: number) { destination = id; revision++; }, edits };
+    return { route(id: number) { destination = id; revision++; }, edits,
+      hold() { pause = true; }, waiting() { return !!release; }, resume() { pause = false; release?.(); } };
   });
   await find(app, "reverb");
   await expect(result(app)).toContainText("Drums");
+  await change.evaluate(state => state.hold());
+  await box(app).press("Enter");
+  await expect.poll(() => change.evaluate(state => state.waiting())).toBe(true);
+  await app.keyboard.press("Escape");
+  // A new search can have the same row. The old request must not act on it.
+  await find(app, "reverb");
+  await expect(result(app)).toContainText("Drums");
+  await change.evaluate(state => state.resume());
+  await nextFrame(app);
+  expect(await change.evaluate(state => state.edits)).toEqual([]);
   await change.evaluate(state => state.route(8));
   await box(app).press("Enter");
   await expect(result(app)).toContainText("Room");
@@ -162,6 +178,10 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
   await find(app, "reverb");
   await expect(result(app)).toHaveAttribute("aria-disabled", "true");
   await app.keyboard.press("Escape");
+  await find(app, "add an effect");
+  await box(app).press("Shift+Enter");
+  await expect(app.locator(".mx-inspector .find-ring")).toBeVisible();
+  await app.keyboard.press("F9");
   await run(app, "add an effect");
   await expect(app.getByRole("listbox", { name: "Insert chain" })).toBeVisible();
   await app.keyboard.press("Escape");

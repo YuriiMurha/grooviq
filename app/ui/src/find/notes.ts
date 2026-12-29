@@ -16,10 +16,11 @@ export interface NoteSelection {
 
 type Controls = NoteSelection & {
   commands: { label: string; icon: IconName; run: () => void; active?: boolean; disabled?: boolean }[];
+  expanded: boolean;
   amounts: { timing: number; velocity: number; spread: number };
 };
 
-export function noteCommands(name: string | undefined, controls?: Controls): Command[] {
+export function noteCommands(name: string | undefined, controls?: Controls, hasKey = false): Command[] {
   const rows: Command[] = [];
   const opener = bindingFor("notes");
   const closed = !name ? "Add a channel first." : !controls ? `Open the notes of ${name} first.` : undefined;
@@ -32,8 +33,9 @@ export function noteCommands(name: string | undefined, controls?: Controls): Com
       if (!controls) return opener?.anchor() ?? null;
       if (key === "Duplicate") return noteGrid();
       if (key === "Maximize") return document.querySelector<HTMLElement>(".expand-notes");
-      const button = document.querySelector<HTMLElement>(`.roll-group:not([inert]) [aria-label="${key}"]`);
-      return button ?? document.querySelector<HTMLElement>(".more-note-button");
+      const label = key === "Key and scale" ? "Key" : key;
+      const button = document.querySelector<HTMLElement>(`.roll-group:not([inert]) :is([aria-label="${label}"], [aria-label^="${label}:"])`);
+      return button ?? document.querySelector<HTMLElement>(".more-note-tools:not([inert]) .more-note-button");
     };
     rows.push({ id, label, aliases, place: "Piano roll", icon: command?.icon ?? "piano", shortcut,
       disabled: name ? disabled : closed, anchor, reveal: controls ? undefined : open,
@@ -57,10 +59,9 @@ export function noteCommands(name: string | undefined, controls?: Controls): Com
     const command = action(key);
     const suffix = key === "Slide" && controls?.selected ? ` for ${controls.selected} selected notes` : "";
     add(key, (command ? `Turn ${command.active ? "off" : "on"} ` : "") + key + suffix, ["notes"],
-      command?.disabled ? "Choose a key first." : key === "Slide" ? closed : undefined);
+      command?.disabled || (!controls && key === "Snap to scale" && !hasKey) ? "Choose a key first." : key === "Slide" ? closed : undefined);
   }
-  const expanded = document.querySelector(".expand-notes")?.getAttribute("aria-pressed") === "true";
-  add("Maximize", expanded ? "Restore notes" : "Maximize notes", ["expand"]);
+  add("Maximize", controls?.expanded ? "Restore notes" : "Maximize notes", ["expand"]);
   add("Align notes with steps", "Align notes with steps", ["sync"], closed ?? (action("Align notes with steps")?.disabled ? "Notes already follow the steps." : undefined));
   const { notes = [], selected = 0, amounts, ready, grid } = controls ?? {};
   const scope = selected ? `${selected} selected notes` : name ? "all notes of " + name : "notes";
@@ -68,10 +69,15 @@ export function noteCommands(name: string | undefined, controls?: Controls): Com
   const feel = "Set the amount in Feel first.";
   add("Quantize", "Quantize " + scope, ["timing"], wait ?? (grid && notes.every(n => n.tick % grid === 0) ? "Notes already match the grid." : undefined), "Alt+Q");
   add("Humanize", "Humanize " + scope, ["randomize"], wait ?? (!amounts?.timing && !amounts?.velocity ? feel : undefined));
-  const chord = new Set(notes.map(note => note.tick)).size < notes.length;
+  const starts = new Set<number>();
+  const chord = notes.some(note => {
+    if (starts.has(note.tick)) return true;
+    starts.add(note.tick);
+    return false;
+  });
   for (const key of ["Strum up", "Strum down"]) add(key, key + " · " + scope, ["spread"],
     wait ?? (!chord ? "Choose notes that start together." : !amounts?.spread ? feel : undefined));
   add("Duplicate", "Duplicate selected notes", ["copy"], wait ?? (!selected ? "Select notes first." : undefined),
-    isMac(navigator.platform) ? "⌘B" : "Ctrl+B");
+    isMac(globalThis.navigator?.platform ?? "") ? "⌘B" : "Ctrl+B");
   return rows;
 }
