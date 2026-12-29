@@ -21,7 +21,7 @@ impl Session {
             .filter(|c| !after.contains(&c.id))
             .map(|c| ChannelId(c.id))
             .collect();
-        let add = if after.is_subset(&before) {
+        let mut add = if after.is_subset(&before) {
             Vec::new()
         } else {
             channel_setups(candidate, decoded.unwrap_or(&self.decoded))
@@ -29,6 +29,8 @@ impl Session {
                 .filter(|c| !before.contains(&c.id.0))
                 .collect()
         };
+        crate::compile::prepare_samplers(candidate, &mut add, Some(&self.media_budget), None)
+            .map_err(mixer_error)?;
         {
             let mut controller = lock(&self.controller);
             mix.check_sample_rate(controller.sample_rate())

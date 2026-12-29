@@ -24,6 +24,7 @@ pub const SLOW: u32 = 3;
 
 fn base(id: u32, name: &str) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: name.into(),
         color: id as u8,

@@ -794,6 +794,46 @@ fn muted_poly_hit_preserves_other_voices_and_a_trimmed_one_hit_cuts_mono() {
 }
 
 #[test]
+fn full_level_caps_quiet_sources_and_refuses_the_next_gain() {
+    let quiet = source(vec![1e-6; 8]);
+    let limit = 10_000.0_f32;
+    assert_eq!(quiet.full_level(), limit);
+    let prepare = |level| {
+        RegionBank::prepare(
+            quiet.clone(),
+            &[Region::new(0, 60, 0..8)],
+            KeyMode::Whole,
+            0,
+            0,
+            level,
+        )
+    };
+    assert!(prepare(limit).is_ok());
+    assert_eq!(prepare(limit.next_up()).err(), Some(RegionError::Settings));
+}
+
+#[test]
+fn lowered_whole_slice_does_not_fade_at_an_interior_trim() {
+    // At -700 cents the two rounded endpoints leave slightly less than
+    // 63 source frames. The hit reaches the trim, not a cut-off slot.
+    let mut slot = Region::new(0, 60, 0..256);
+    slot.cents = -700;
+    let bank = RegionBank::prepare_trimmed(
+        source(vec![0.5; 256]),
+        &[slot],
+        KeyMode::Whole,
+        0,
+        0,
+        1.,
+        Some(1..64),
+    )
+    .unwrap();
+    let trim = bank.trim().unwrap();
+    assert_eq!(trim, 2..96);
+    assert!(bank.audio().l[trim].iter().all(|&x| x == 0.5));
+}
+
+#[test]
 fn full_level_refuses_zero_and_nonfinite_gains() {
     for level in [0., f32::NAN, f32::INFINITY] {
         assert_eq!(

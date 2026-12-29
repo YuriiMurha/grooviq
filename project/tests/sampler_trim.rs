@@ -26,6 +26,7 @@ fn rig(
     let id = project.take_id().unwrap();
     let path = Path::new("tiny.wav");
     project.channels.push(Channel {
+        sampler_edit: None,
         id,
         name: "tiny".into(),
         color: 0,

@@ -28,6 +28,7 @@ pub const OPEN_HAT: u32 = 6;
 /// A channel with the defaults the golden scenes share.
 fn base(id: u32, name: &str) -> Channel {
     Channel {
+        sampler_edit: None,
         id,
         name: name.into(),
         color: id as u8,

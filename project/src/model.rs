@@ -14,7 +14,8 @@ use std::path::PathBuf;
 /// `project.json`'s `format` value.
 pub const FORMAT: &str = "grooviq-project";
 /// The file format version this build writes and reads.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = CHOP_VERSION;
+pub(crate) const CHOP_VERSION: u32 = 7;
 /// A project file's extension, without the dot.
 pub const EXTENSION: &str = "grooviq";
 /// Velocity of a hit added with a click.
@@ -155,6 +156,12 @@ pub struct Channel {
     /// A sampler's sample.
     #[serde(default, deserialize_with = "crate::reading::named_option")]
     pub sample: Option<SampleRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::reading::sampler_edit"
+    )]
+    pub sampler_edit: Option<Box<crate::sampler_edit::ChannelEdit>>,
     /// Sampler parameters by `grooviq_dsp::sampler::PARAM_IDS` name; absent ones are defaults.
     #[serde(default)]
     pub sampler: BTreeMap<String, f32>,

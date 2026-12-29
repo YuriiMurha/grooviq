@@ -14,7 +14,7 @@
 
 use crate::backup::prepare_backup_on;
 use crate::compile::synth_values;
-use crate::compile::{compile_pattern, engine_state, sampler_values};
+use crate::compile::{compile_pattern, engine_state_with_budget, sampler_values};
 use crate::file::{Disk, Loaded, LoadedForOpen, RealDisk, SampleFiles, matches_json, stage_save};
 use crate::model::{
     BPM, Channel, DEFAULT_KEY, DEFAULT_VELOCITY, EXTENSION, MAX_NOTES_PER_PATTERN, MAX_STEPS, Note,
@@ -668,6 +668,15 @@ impl SaveJob {
             }
         }
     }
+}
+
+fn relink_error(error: crate::sampler_edit::EditError) -> SessionError {
+    let message = if error == crate::sampler_edit::EditError::Settings {
+        "The saved edit of this sound can't be read. Return to original first."
+    } else {
+        "This sound has edits. Return to original first."
+    };
+    SessionError::InvalidValue(message.into())
 }
 
 fn mixer_error(error: crate::mixer::MixerError) -> SessionError {
@@ -2570,6 +2579,7 @@ impl Session {
             .file_stem()
             .map_or_else(|| "Sample".into(), |s| s.to_string_lossy().into_owned());
         let channel = Channel {
+            sampler_edit: None,
             id,
             name,
             color: self.next_color(),
@@ -2624,6 +2634,7 @@ impl Session {
             crate::pattern_edit::PatternError::IdExhausted,
         ))?;
         let channel = Channel {
+            sampler_edit: None,
             id,
             name: preset.to_owned(),
             color: self.next_color(),
@@ -2807,6 +2818,7 @@ impl Session {
         let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
         let trim = kind == InstrumentKind::Sampler && (param == "start" || param == "end");
         if trim {
+            self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
         self.send(Command::SetChannelParam {
@@ -3143,25 +3155,85 @@ impl Session {
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let index = self.channel_index(channel)?;
-        let before = (
-            self.project.channels[index].sample.clone(),
-            self.media_version(channel),
-        );
-        let after = (
-            Some(SampleRef {
+        let row = &self.project.channels[index];
+        if row.instrument != InstrumentKind::Sampler {
+            return Err(SessionError::Engine(ControlError::WrongInstrument));
+        }
+        let [old, new] =
+            crate::sampler_edit::SampleEdit::relink_sides(row, &file).map_err(relink_error)?;
+        let before = control_history::SampleVersion {
+            reference: row.sample.clone(),
+            media: self.media_version(channel),
+            edit: old,
+        };
+        let after = control_history::SampleVersion {
+            reference: Some(SampleRef {
                 path: path.to_path_buf(),
                 file: None,
             }),
-            crate::arrangement_history::MediaVersion {
+            media: crate::arrangement_history::MediaVersion {
                 id: channel,
                 file: Some(file),
                 decoded: Some(sample),
                 peaks: None,
             },
-        );
+            edit: new,
+        };
         self.commit_control(Control::Sample(channel, Box::new([before, after])))?;
         self.changed(true, now);
         Ok(self.view())
+    }
+
+    /// Initial relink, Undo and Redo use the same staged admission. The engine
+    /// must never receive the unedited sample for a kept or verified edit.
+    fn publish_sample(
+        &mut self,
+        candidate: &mut Project,
+        id: u32,
+        version: &control_history::SampleVersion,
+    ) -> Result<(), SessionError> {
+        self.next_trim_epoch()?;
+        let index = self.channel_index(id)?;
+        let channel = &mut candidate.channels[index];
+        channel.sample.clone_from(&version.reference);
+        let media = &version.media;
+        version
+            .edit
+            .restore(channel, media.file.as_ref(), media.decoded.as_deref())
+            .map_err(relink_error)?;
+        let mut files = self.files.clone();
+        let mut decoded = self.decoded.clone();
+        let mut peaks = self.media_peaks.clone();
+        media.install(&mut files, &mut decoded, &mut peaks);
+        // Both sides remain charged while history owns their audio.
+        self.admit_media(&self.files, &self.decoded)?;
+        let sample = media.decoded.clone();
+        let revision = if channel.recipe().is_some() {
+            Some(
+                crate::compile::prepare_bank(channel, sample.as_ref(), &self.media_budget)
+                    .map_err(mixer_error)?,
+            )
+        } else {
+            None
+        };
+        let silent = channel.sampler_quarantined();
+        self.admit_media(&files, &decoded)?;
+        crate::validate_save(candidate, &files).map_err(SessionError::Save)?;
+        if let Some(validate) = &self.precommit {
+            validate(candidate).map_err(SessionError::InvalidValue)?;
+        }
+        self.prepare_song_with(candidate, &decoded)?;
+        match (sample, revision) {
+            (Some(source), Some(bank)) => {
+                lock(&self.controller).relink_sampler_revision(ChannelId(id), source, bank)?
+            }
+            (sample, _) => lock(&self.controller)
+                .set_channel_sample(ChannelId(id), if silent { None } else { sample })?,
+        }
+        self.files = files;
+        self.decoded = decoded;
+        self.media_peaks = peaks;
+        Ok(())
     }
 
     /// Starts a preview of `channel`: key 60 at velocity 0.8. Only on the person's click or
@@ -3185,13 +3257,25 @@ impl Session {
     /// Swaps in `project` and its samples, after the engine took them.
     fn replace(
         &mut self,
-        project: Project,
+        mut project: Project,
         files: SampleFiles,
         decoded: HashMap<u32, Arc<SampleBuf>>,
+        warnings: &mut Vec<String>,
     ) -> Result<(), SessionError> {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
-        let mut state = engine_state(&project, &decoded).map_err(mixer_error)?;
+        self.admit_media(&files, &decoded)?;
+        let mut failed = Vec::new();
+        let mut state = crate::compile::build_state(
+            &project,
+            &decoded,
+            Some(&self.media_budget),
+            Some(&mut failed),
+        )
+        .map_err(mixer_error)?;
+        project
+            .finish_sampler_load(&failed, warnings)
+            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
         {
             let controller = Arc::clone(&self.controller);
             let mut controller = lock(&controller);
@@ -3206,7 +3290,6 @@ impl Session {
             }
         }
         self.settle_recording()?;
-        self.admit_media(&files, &decoded)?;
         let (song, error) =
             match crate::compile_song::compile_song(&project, &decoded, None, self.song_note_limit)
             {
@@ -3233,7 +3316,6 @@ impl Session {
         // The new notes get a revision above the old ones, so an edit made against the old
         // project reads as stale.
         let revision = self.current().revision.wrapping_add(1);
-        let mut project = project;
         for p in &mut project.patterns {
             p.revision = revision;
         }
@@ -3291,7 +3373,12 @@ impl Session {
 
     /// Starts an untitled, empty project (the transport stops).
     pub fn new_project(&mut self) -> Result<ProjectView, SessionError> {
-        self.replace(Project::new(), SampleFiles::new(), HashMap::new())?;
+        self.replace(
+            Project::new(),
+            SampleFiles::new(),
+            HashMap::new(),
+            &mut Vec::new(),
+        )?;
         self.path = None;
         Ok(self.view())
     }
@@ -3344,7 +3431,7 @@ impl Session {
                 warnings.push(format!("Audio asset {}: decoded geometry differs from saved source metadata; saved trim duration is preserved.", asset.id));
             }
         }
-        self.replace(project, samples, decoded.samples)?;
+        self.replace(project, samples, decoded.samples, &mut warnings)?;
         if let Some(error) = &self.song_error {
             warnings.push(error.clone());
         }
@@ -3486,7 +3573,9 @@ impl Session {
 
     /// The engine's state for an export: the project as it plays now.
     pub fn export_state(&self) -> Result<EngineState, SessionError> {
-        let mut state = engine_state(&self.project, &self.decoded).map_err(mixer_error)?;
+        let mut state =
+            engine_state_with_budget(&self.project, &self.decoded, Some(&self.media_budget))
+                .map_err(mixer_error)?;
         state.song = self.compiled_song.clone();
         state.playback_mode = Self::timeline(&self.project, state.song.clone()).mode;
         state.song_loop = if self.song_error.is_none() {
@@ -3498,6 +3587,17 @@ impl Session {
     }
 
     pub fn checked_export_state(&self) -> Result<EngineState, SessionError> {
+        if let Some(channel) = self
+            .project
+            .channels
+            .iter()
+            .find(|c| c.sampler_quarantined())
+        {
+            return Err(SessionError::InvalidValue(format!(
+                "Resolve the sampler edit on channel \"{}\" before exporting.",
+                crate::model::warning_label(&channel.name)
+            )));
+        }
         if self.project.play_mode == crate::PlayMode::Song
             && let Some(error) = &self.song_error
         {

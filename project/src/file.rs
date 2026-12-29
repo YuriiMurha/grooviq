@@ -522,6 +522,7 @@ fn plan_with_missing(
         )));
     }
     project.validate_arrangement().map_err(too_big)?;
+    project.validate_sampler_edits(samples)?;
     let mut project = project.clone();
     let mut entries: Vec<Entry> = Vec::new();
     let mut total = 0u64;
@@ -953,6 +954,7 @@ fn load_inner(
             asset.sample.file = None;
         }
     }
+    project.quarantine_sampler_edits(&samples, &mut warnings);
     // Advisory only: a failed read or mismatch just keeps the session dirty, never fails the load.
     let unchanged = check_unchanged
         && version == VERSION
@@ -1111,6 +1113,7 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 /// * 3 → 4: the legacy direct mixer, which plays exactly as before.
 /// * 4 → 5: optional explicit automation links; old point arrays remain independent.
 /// * 5 → 6: optional mixer strip owner and colour. Old routing stays as saved.
+/// * 6 → 7: optional sampler edits. Earlier files keep their original playback.
 ///
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {
@@ -1555,6 +1558,7 @@ mod tests {
         let mut samples = SampleFiles::new();
         for id in 1..=n {
             p.channels.push(Channel {
+                sampler_edit: None,
                 id,
                 name: format!("C{id}"),
                 color: 0,

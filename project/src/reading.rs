@@ -149,6 +149,19 @@ fn file_version() -> Option<u32> {
     CONTEXT.with(|c| c.borrow().as_ref().and_then(|c| c.file_version))
 }
 
+/// Earlier files may use this field for unrelated data. Only version 7 and
+/// later attach semantics to it, and a bad recipe must not abort the channel.
+pub(crate) fn sampler_edit<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Box<crate::sampler_edit::ChannelEdit>>, D::Error> {
+    if file_version().is_some_and(|v| v < crate::model::CHOP_VERSION) {
+        IgnoredAny::deserialize(d)?;
+        return Ok(None);
+    }
+    Ok(Option::<Box<serde_json::value::RawValue>>::deserialize(d)?
+        .map(|raw| Box::new(crate::sampler_edit::ChannelEdit::read(raw))))
+}
+
 /// A source identity is meaningful only when reading a linked-curve project file.
 pub(crate) fn automation_source_id<'de, D: Deserializer<'de>>(
     d: D,

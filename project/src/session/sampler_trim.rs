@@ -58,6 +58,18 @@ pub struct TrimAck {
     pub changed: bool,
 }
 impl Session {
+    pub(super) fn require_legacy_trim(&self, channel: u32) -> Result<(), SessionError> {
+        if self.project.channels[self.channel_index(channel)?]
+            .sampler_edit
+            .is_some()
+        {
+            return Err(SessionError::InvalidValue(
+                "Trim is part of the sampler edit.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn next_trim_epoch(&self) -> Result<u64, SessionError> {
         self.trim_epoch.checked_add(1).ok_or_else(|| {
             SessionError::InvalidValue("Trim identities exhausted; reopen project".into())
@@ -171,6 +183,7 @@ impl Session {
         stamp: &str,
         now: Instant,
     ) -> Result<TrimAck, SessionError> {
+        self.require_legacy_trim(channel)?;
         let identity = self.check_trim_stamp(channel, stamp)?;
         let view = self.sampler_trim_view(channel)?;
         if view.frames.is_none_or(|n| n == 0) {
@@ -293,6 +306,7 @@ impl Session {
         mut histories: crate::arrangement_history::Histories,
         now: Instant,
     ) -> Result<(), SessionError> {
+        self.require_legacy_trim(channel)?;
         self.arrangement_stamp(self.generation, self.arrangement_revision)
             .map_err(SessionError::InvalidValue)?;
         let index = self.channel_index(channel)?;

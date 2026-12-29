@@ -298,6 +298,10 @@ pub enum MixerError {
     UnknownSource(SourceKey),
     /// The graph does not compile: a dangling reference, a self edge or a cycle.
     Graph(String),
+    /// Preparing the edited sampler would exceed the media budget.
+    SamplerMemory(String),
+    /// The edited sampler cannot be prepared from the available audio.
+    SamplerPreparation(String),
     /// Legacy direct mode with anything but the neutral master alone.
     NotIdentity,
     /// Routed mode for the identity mixer.
@@ -329,6 +333,11 @@ impl fmt::Display for MixerError {
             Self::InvalidName => write!(f, "Mixer: a name or label is too long."),
             Self::UnknownSource(s) => write!(f, "Mixer: {s:?} does not exist."),
             Self::Graph(why) => write!(f, "Mixer: the routing is not valid ({why})."),
+            Self::SamplerMemory(name) => write!(
+                f,
+                "{name}'s edited sound doesn't fit in memory with the other sounds."
+            ),
+            Self::SamplerPreparation(name) => write!(f, "Could not prepare {name}'s edited sound."),
             Self::NotIdentity => write!(
                 f,
                 "Mixer: legacy direct mode holds routing; only the neutral master is allowed."

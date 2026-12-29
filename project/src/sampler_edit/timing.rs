@@ -54,6 +54,7 @@ pub enum TimingError {
 pub struct ResolvedTiming {
     source: Vec<u64>,
     source_trim: Range<u64>,
+    cents: Vec<i16>,
     ticks: Option<Vec<u64>>,
     frames: Vec<u64>,
     mode: TimingMode,
@@ -115,6 +116,7 @@ pub fn resolve_timing<S>(
         frames: source.clone(),
         source,
         source_trim: map.trim_range(),
+        cents: Vec::new(),
         ticks,
         mode: fit.mode,
         rate,
@@ -123,6 +125,23 @@ pub fn resolve_timing<S>(
     };
     result.resolve(bpm)?;
     Ok(result)
+}
+
+impl super::SamplerEdit {
+    /// Saved Off placements are already resolved in frames, including dragged flags.
+    pub fn off_timing(&self, bpm: f32) -> Result<ResolvedTiming, TimingError> {
+        let mut timing = resolve_timing(
+            &self.map,
+            &Fit::unlinked(TimingMode::Off),
+            bpm,
+            self.source.rate,
+        )?;
+        let mut frames = self.map.triggers().map_err(|_| TimingError::Boundary)?;
+        frames.push(self.map.frames());
+        timing.frames = frames;
+        timing.cents = self.map.slices().iter().map(|s| s.settings.cents).collect();
+        Ok(timing)
+    }
 }
 
 impl ResolvedTiming {
@@ -215,7 +234,12 @@ impl ResolvedTiming {
                 let start = self.source[i - 1];
                 let destination = self.frames[i - 1];
                 if self.mode == TimingMode::Off {
-                    return Ok((destination + frame - start).min(self.frames[i]));
+                    return Ok(grooviq_dsp::sampler::map_off_frame(
+                        frame,
+                        start..self.source[i],
+                        destination..self.frames[i],
+                        self.cents.get(i - 1).copied().unwrap_or(0),
+                    ));
                 }
                 Ok(destination
                     + nearest(
@@ -228,8 +252,8 @@ impl ResolvedTiming {
         }
     }
 
-    /// Off plays at source speed. A trim entirely inside a discarded tail
-    /// maps to an empty range and plays nothing.
+    /// Off follows the pitch of each slice up to the next trigger. A trim
+    /// entirely inside a discarded tail maps to an empty, silent range.
     pub fn trim(&self) -> Range<u64> {
         // SliceMap checked both stored endpoints at construction.
         self.map_frame(self.source_trim.start).unwrap()
