@@ -1370,6 +1370,7 @@ class MergeTrainTests(unittest.TestCase):
 
     def test_linux_product_failure_checks_main_before_bisection_and_rejection(self):
         for step in ("Run cargo build -p grooviq-dsp --target wasm32-unknown-unknown",
+                     "Note-edit budget runner tests",
                      "Optimized 10,000-note edit budget", "Optimized 8-second export budget"):
             self.setUp()
             self.git.batch([10, 20])
@@ -1396,6 +1397,8 @@ class MergeTrainTests(unittest.TestCase):
         job.update(status="completed", conclusion="failure")
         for name in ("Run actions/checkout@v5", "Run Swatinem/rust-cache@v2", "Run rustup toolchain install"):
             job["steps"] = [{"name": name, "status": "completed", "conclusion": "failure"}]
+            job["steps"].extend({"name": step, "status": "completed", "conclusion": "skipped"}
+                                for step in (train.WASM_BUILD, "Note-edit budget runner tests", *train.BUDGETS))
             failures, hold, pending = train.check_status(self.repo, ACTIVE, scope="batch")
             self.assertEqual((failures, pending), ("", False))
             self.assertIn("unproven Linux budgets", hold)
@@ -3141,6 +3144,8 @@ class GitHubTests(unittest.TestCase):
         repo.api = Mock(return_value=[{"check_runs": [check]}])
         self.assertEqual(train.main_check_hold(repo, None, BASE, "dsp-wasm32 (failure)"), "main is red (dsp-wasm32)")
         self.assertIsNone(train.main_check_hold(repo, None, BASE, "ui (failure)"))
+        check.update(status="in_progress", conclusion=None)
+        self.assertEqual(train.main_check_hold(repo, None, BASE, "dsp-wasm32 (failure)"), f"main is pending at {BASE}")
 
     def test_selector_uses_the_same_latest_check_response_and_verified_app_and_head(self):
         repo = GitHub()

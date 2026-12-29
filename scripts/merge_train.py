@@ -31,6 +31,7 @@ PILOT_REQUIRED = (*REQUIRED, "e2e")
 SELECTOR = "changes"
 LINUX = "dsp-wasm32"
 WASM_BUILD = "Run cargo build -p grooviq-dsp --target wasm32-unknown-unknown"
+BUDGET_RUNNER = "Note-edit budget runner tests"
 BUDGETS = ("Optimized 10,000-note edit budget", "Optimized 8-second export budget")
 PENDING = {None, "queued", "in_progress", "pending", "requested", "waiting"}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "stale", "neutral", "skipped"}
@@ -167,7 +168,7 @@ def linux_budget_status(job):
         return "unproven"
     # A runner/setup failure is not evidence against a batch member.
     if job.get("conclusion") == "failure" and any(
-        step.get("name") in (WASM_BUILD, *BUDGETS) and step.get("status") == "completed"
+        step.get("name") in (WASM_BUILD, BUDGET_RUNNER, *BUDGETS) and step.get("status") == "completed"
         and step.get("conclusion") == "failure" for step in job["steps"]
     ):
         return "failure"
