@@ -247,6 +247,32 @@ test("a failed pattern reload can be retried without repeating the edit", async 
   expect((await mock.view()).notesRevision).toBe(revision);
 });
 
+test("dismissing a pattern load error hides only repeats of that error until recovery", async ({ app, mock }) => {
+  const alert = header(app).getByRole("alert");
+  const failRead = async (step: number, message: string) => {
+    await expect(chip(app)).toHaveAttribute("aria-busy", "false");
+    await mock.eval(`m => { m.holdCommand('pattern_list'); m.refuseNext('pattern_list', ${JSON.stringify(message)}); }`);
+    try {
+      await clickCell(app, 0, step);
+      await expect(chip(app)).toHaveAttribute("aria-busy", "true");
+    } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
+    await expect(chip(app)).toHaveAttribute("aria-busy", "false");
+  };
+  await failRead(1, "Read failed");
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  await failRead(2, "Read failed");
+  await expect(alert).toBeHidden();
+  await failRead(4, "Source unavailable");
+  await expect(alert).toContainText("Source unavailable");
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  await chip(app).press("ArrowDown");
+  await alert.getByRole("button", { name: "Reload patterns" }).click();
+  await expect(alert).toBeHidden();
+  await app.keyboard.press("Escape");
+  await failRead(5, "Source unavailable");
+  await expect(alert).toContainText("Source unavailable");
+});
+
 test("the Playlist offers a reload beside its failed read, then accepts input again", async ({ app, mock }) => {
   const panel = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = panel.getByRole("application", { name: "Playlist clips" });
@@ -264,7 +290,7 @@ test("the Playlist offers a reload beside its failed read, then accepts input ag
 test("closing Settings stops the simulated test tone exactly once through each exit", async ({ app, mock }) => {
   const button = header(app).getByRole("button", { name: /^Settings/ });
   const settings = app.getByRole("dialog", { name: "Settings" });
-  const tone = settings.getByRole("button", { name: "Test tone" });
+  const tone = settings.getByRole("button", { name: /^(Test|Stop) tone$/ });
   const states = async () => (await mock.calls("test_tone")).map(call => call.args.on);
   const expected: boolean[] = [];
   for (const exit of [
@@ -287,6 +313,29 @@ test("closing Settings stops the simulated test tone exactly once through each e
   expect(await states()).toEqual(expected);
 });
 
+test("a refused stop after reload leaves the inherited tone ready to stop in Settings", async ({ app, mock }) => {
+  // The fake shell restarts with each navigation. Restore only the state the
+  // running engine would have retained before the new page's first live frame.
+  await app.addInitScript(() => {
+    document.addEventListener("readystatechange", () => {
+      const shell = (window as unknown as {
+        __grooviqMock: { state: { tone: boolean }; refuseNext(command: string, message: string): void };
+      }).__grooviqMock;
+      shell.state.tone = true;
+      shell.refuseNext("test_tone", "Output busy");
+    }, { once: true });
+  });
+  await app.reload();
+  const stop = app.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Stop tone" });
+  await expect(stop).toHaveAttribute("aria-pressed", "true");
+  const commands = async () => (await mock.calls("test_tone")).map(call => call.args.on);
+  expect(await commands()).toEqual([false]);
+  await stop.click();
+  await expect.poll(() => mock.eval("m => m.state.tone")).toBe(false);
+  await app.keyboard.press("Escape");
+  expect(await commands()).toEqual([false, false]);
+});
+
 test.describe("a saved project with automatic backups off", () => {
   test.use({ seed: { project: beat, files: soundsFor(channels), audioLog: [], autosave: { disabled: "Another session owns the backup folder." } } });
   test("the long saved time yields to the warning at the compact boundary", async ({ app, mock }, info) => {
@@ -297,11 +346,14 @@ test.describe("a saved project with automatic backups off", () => {
     await expect.poll(async () => (await mock.view()).path).toBe(path);
     await app.getByRole("status", { name: "Messages" }).getByRole("button", { name: "Dismiss" }).click();
     await app.clock.setFixedTime(new Date(await app.evaluate(() => Date.now() + 720_000)));
-    const saved = header(app).getByText("Saved 12 min ago", { exact: true });
+    const saved = header(app).getByRole("timer", { name: "Saved 12 min ago" });
+    const age = saved.getByText("12 min ago", { exact: true });
     const warning = header(app).getByRole("button", { name: "Autosave off" });
-    await expect(saved).toBeVisible();
+    await expect(saved).toHaveAttribute("title", "Saved 12 min ago");
     for (const width of [630, 635, 639, 640]) {
       await app.setViewportSize({ width, height: 400 });
+      await expect(saved.getByText("Saved", { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(age).not.toBeInViewport();
       await expect(warning).toBeInViewport({ ratio: 1 });
       const play = (await header(app).getByRole("button", { name: "Play", exact: true }).boundingBox())!;
       const box = (await warning.boundingBox())!;
@@ -309,7 +361,12 @@ test.describe("a saved project with automatic backups off", () => {
       expect(await warning.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       expect(await header(app).evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     }
+    await app.mouse.move(639, 399);
     await app.screenshot({ path: info.outputPath("saved-640.png"), scale: "css" });
+    await app.setViewportSize({ width: 1680, height: 1050 });
+    await expect(age).toBeInViewport({ ratio: 0.99 });
+    expect(await age.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect(warning).toBeInViewport({ ratio: 1 });
   });
 });
 
@@ -387,6 +444,9 @@ test("crossing the compact boundary preserves focus when the current control dis
   await app.setViewportSize({ width: 890, height: 560 });
   await expect(play).toBeFocused();
   await expect(app.getByRole("menu", { name: "Transport options" })).toBeHidden();
+  await header(app).getByRole("button", { name: "Metronome" }).focus();
+  await app.setViewportSize({ width: 889, height: 560 });
+  await expect(play).toBeFocused();
 });
 
 test("the warning and time signature have full pointer targets without covering playback or project controls", async ({ app, mock }) => {

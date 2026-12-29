@@ -38,6 +38,16 @@
 .toolbar .project-name { font-size: 13px; line-height: 18px; max-width: 100%; }
 .toolbar .save-state { grid-column: 1 / -1; line-height: 16px; }
 .toolbar-project:has(.autosave-warning) .save-state { grid-column: 1; min-width: 0; }
+/* Wrap the whole age onto a clipped second line if it cannot fit beside Saved. */
+.toolbar .save-state[role="timer"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  column-gap: .25em;
+  height: 1lh;
+  overflow: clip;
+}
+.toolbar .save-state[role="timer"] > span { flex: none; max-width: 100%; overflow: clip; }
 .toolbar .autosave-warning.btn, .toolbar .signature-trigger { position: relative; }
 .toolbar .autosave-warning.btn::after, .toolbar .signature-trigger::after {
   content: "";

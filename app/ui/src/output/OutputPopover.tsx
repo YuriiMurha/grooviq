@@ -84,6 +84,7 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
   }, [onClose]);
 
   const defaultName = outputs.find((o) => o.isDefault)?.name;
+  const toneLabel = tone ? "Stop tone" : "Test tone";
   return (
     <div ref={box} className="popover" role="dialog" aria-label="Settings" tabIndex={-1}>
       <div className="settings-title">
@@ -123,9 +124,9 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
               </span>
             </label>
           ))}
-          <button type="button" className="tone" aria-pressed={tone} title="Test tone"
-            data-hint="Play a steady tone to check the selected output. Press again to stop." onClick={onTone}>
-            Test tone
+          <button type="button" className="tone" aria-pressed={tone} title={toneLabel}
+            data-hint={tone ? "Stop the test tone." : "Play a steady tone to check the selected output."} onClick={onTone}>
+            {toneLabel}
           </button>
         </fieldset>
         <fieldset className="devices" role="radiogroup" aria-labelledby="appearance-heading">

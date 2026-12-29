@@ -26,8 +26,8 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const drag = useRef<ReturnType<typeof startPatternDrag> | null>(null);
   const endedOutside = useRef(false);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const [dismissedLoad, setDismissedLoad] = useState(false);
-  if (!loadError && dismissedLoad) setDismissedLoad(false);
+  const [dismissedLoad, setDismissedLoad] = useState<string | null>(null);
+  if (dismissedLoad !== null && dismissedLoad !== loadError) setDismissedLoad(null);
   const id = useId();
   const focusRow = (pattern?: number) => {
     const row = list.current?.querySelector<HTMLButtonElement>(pattern === undefined ? '[aria-current="true"]' : `button[data-pattern="${pattern}"]`);
@@ -126,7 +126,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
       onClick={() => { trigger.current?.focus(); void picker.reload(); }}>Reload patterns</button>}
     {(!loadError || !open) && <button type="button" className="btn" onClick={() => {
       if (open) focusRow(); else trigger.current?.focus();
-      if (loadError) setDismissedLoad(true);
+      if (loadError) setDismissedLoad(loadError);
       else picker.dismissMessage();
     }}>Dismiss</button>}
   </div>;

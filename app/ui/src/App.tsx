@@ -85,7 +85,6 @@ export function App() {
     status: "applied",
   }));
   const [toasts, setToasts] = useState<Toast[]>([]);
-  // From live frames, set only when they change.
   const [tone, setTone] = useState(false);
   const [playing, setPlaying] = useState(false);
   const playingRef = useRef(false);
@@ -392,7 +391,7 @@ export function App() {
           if (!isProjectReplacementPending()) {
             rulerLive.observe(Number(frame.positionTicks), frame.appliedSeekId);
           }
-          if (before?.tone !== frame.tone) testSignal.observe(frame.tone);
+          if (before?.tone !== frame.tone) void testSignal.observe(frame.tone, toneFailed);
           const believed = playGuard.current.believe(frame.playing);
           if (frame.playing) {
             // A Play the UI did not send (another window): followed on the edge.
@@ -422,7 +421,7 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive, testSignal]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive, testSignal, toneFailed]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
