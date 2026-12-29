@@ -641,17 +641,6 @@ impl Controller {
         Ok(())
     }
 
-    pub fn set_sampler_revision(
-        &mut self,
-        channel: ChannelId,
-        bank: Arc<RegionBank>,
-    ) -> Result<(), ControlError> {
-        let instance = self
-            .channel_instance(channel)
-            .ok_or(ControlError::UnknownChannel)?;
-        self.publish_sampler(channel, instance, SamplerChange::Edit, Some(bank), &[])
-    }
-
     pub fn relink_sampler_revision(
         &mut self,
         channel: ChannelId,
@@ -3057,20 +3046,23 @@ mod tests {
             )
         };
         let bank = make(60);
+        let instance = c.channel_instance(id).unwrap();
         for _ in 0..crate::TRASH_CAPACITY {
-            c.set_sampler_revision(id, bank.clone()).unwrap();
+            c.publish_sampler(id, instance, SamplerChange::Edit, Some(bank.clone()), &[])
+                .unwrap();
         }
         let before = c.state.clone();
         let room = c.commands.slots();
         assert_eq!(
-            c.set_sampler_revision(id, make(61)),
+            c.publish_sampler(id, instance, SamplerChange::Edit, Some(make(61)), &[]),
             Err(ControlError::Full)
         );
         assert_eq!(c.commands.slots(), room);
         assert_eq!(c.state, before);
         p.process(&mut [0.; crate::BLOCK * 2], 2);
         assert_eq!(c.trash.slots(), crate::TRASH_CAPACITY);
-        c.set_sampler_revision(id, make(61)).unwrap();
+        c.publish_sampler(id, instance, SamplerChange::Edit, Some(make(61)), &[])
+            .unwrap();
         assert_eq!(c.trash.slots(), 0);
     }
 

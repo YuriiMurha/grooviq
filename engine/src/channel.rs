@@ -789,6 +789,77 @@ mod automation_tests {
         .unwrap()
     }
     #[test]
+    fn publication_changes_only_the_base_while_automation_owns_start() {
+        use grooviq_dsp::sampler::{SPEC, START};
+        let id = ChannelId(1);
+        let mut pcm = vec![0.; 1024];
+        pcm[256] = 0.25;
+        pcm[512] = 0.5;
+        let sample = Arc::new(SampleBuf {
+            rate: 48000.,
+            r: pcm.clone(),
+            l: pcm,
+        });
+        let mut params = SPEC.map(|(_, _, d)| d);
+        params[14] = 0.;
+        let setup = ChannelSetup::sampler(
+            id,
+            Some(sample.clone()),
+            params.to_vec(),
+            ChannelMix::default(),
+        );
+        let mut node = ChannelNode::new(48000., 240, &setup, false);
+        let schedule = AutomationSchedule::build(
+            vec![AutomationClip {
+                target: AutomationTarget::InstrumentParam {
+                    channel: id,
+                    instrument: InstrumentKind::Sampler,
+                    param: START as u32,
+                },
+                priority: 1,
+                start_tick: 0,
+                offset_tick: 0,
+                length_ticks: 960,
+                points: vec![AutomationPoint {
+                    tick: 0,
+                    value: 0.5,
+                    segment: AutomationSegment::Hold,
+                }],
+            }],
+            &[setup],
+        )
+        .unwrap();
+        node.automate(&schedule, Some(0.), false);
+        let mut changes = [None; SPEC.len()];
+        changes[START] = Some(0.25);
+        node.publish_sampler(&mut crate::command::SamplerUpdate {
+            channel: id,
+            instance: node.instance,
+            replace: true,
+            sample: Some(sample),
+            bank: None,
+            changes,
+        });
+        let hit = |node: &mut ChannelNode, id| {
+            assert!(node.push_event(NoteEvent {
+                offset: 0,
+                key: 60,
+                velocity: 1.,
+                on: true,
+                slide: false,
+                id
+            }));
+            let mut l = [0.; BLOCK];
+            assert!(node.render(&mut l, &mut [0.; BLOCK], &[]));
+            l[0]
+        };
+        // Render before the next automation pass can reapply the overlay.
+        assert_eq!(hit(&mut node, 1), 0.5);
+        node.automate(&schedule, None, false);
+        assert_eq!(hit(&mut node, 2), 0.25);
+    }
+
+    #[test]
     fn delivered_targets_and_latest_base_restoration() {
         let setup = ChannelSetup::sampler(ChannelId(7), None, vec![], ChannelMix::default());
         let mut node = ChannelNode::new(48000.0, 240, &setup, false);

@@ -1680,6 +1680,7 @@ fn sampler_revision_swaps_retire_audio_only_on_the_control_thread() {
     let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, initial);
     let mut out = [0.; 128];
     let mut owners = Vec::new();
+    let instance = c.channel_instance(id).unwrap();
     for index in 0..100 {
         let bank = Arc::new(
             RegionBank::new(
@@ -1690,7 +1691,14 @@ fn sampler_revision_swaps_retire_audio_only_on_the_control_thread() {
             .unwrap(),
         );
         owners.push(Arc::downgrade(&bank));
-        c.set_sampler_revision(id, bank).unwrap();
+        c.publish_sampler(
+            id,
+            instance,
+            grooviq_engine::SamplerChange::Edit,
+            Some(bank),
+            &[],
+        )
+        .unwrap();
         c.send(Command::ChannelNote {
             channel: id,
             key: 60,
