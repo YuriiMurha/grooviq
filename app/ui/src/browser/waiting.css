@@ -59,6 +59,10 @@
 .waiting-row button:not(.menu-item):is(:hover, :focus-visible, [data-preview]) { border-color: var(--select); outline: 2px solid var(--select); outline-offset: -2px; }
 .sound-idle, .sound-action > .hintbar { display: contents; }
 .sound-action .hint-copy { display: none; }
+.app:has(.sb-dismiss[data-hint]:hover, button[data-waiting-step]:is(:hover, :focus)) .sound-action {
+  .hint-copy { display: block; }
+  .sound-message { display: none; }
+}
 .sound-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sb-row, .sb-preview { user-select: none; -webkit-user-select: none; }
 .sb-row, .sb-caption, .sb-detail { cursor: grab; }

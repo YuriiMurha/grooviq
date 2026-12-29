@@ -142,6 +142,13 @@ export class PlacementDrag {
   }
 }
 
+type PanelStep = { owner: string; step: number; channel?: number };
+
+export function allowPanelStep(down: PanelStep | null, up: PanelStep | null, added?: number) {
+  return !!down && !!up && down.owner === up.owner && down.step === up.step && down.channel === up.channel &&
+    (up.channel === undefined || up.channel === added);
+}
+
 const layers = ["drag", "menu", "find", "overlay", "placement", "row", "waiting"] as const;
 type Layer = typeof layers[number];
 

@@ -66,7 +66,10 @@ export interface BrowserHost {
   place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
+type OpenPanel = { added?: number };
+
 type PendingPlacement = {
+  panel?: OpenPanel;
   request: Placement;
   source: NoticeSound;
   undo?: PendingSound;
@@ -160,6 +163,12 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  private panel?: OpenPanel;
+  openPanel(): OpenPanel {
+    this.panel = {};
+    return this.panel;
+  }
+  closePanel() { this.panel = undefined; }
   private swaps: { channel: number; from: string; to: string }[] = [];
 
   // Only receipts from this queue can advance a captured plate. A relink or
@@ -286,6 +295,7 @@ export class BrowserModel {
     const retired = this.placements;
     this.placements = [];
     this.swaps = [];
+    if (this.panel) this.panel.added = undefined;
     this.pendingUndo.show(null);
     this.receipt = undefined;
     this.host.cancelPlacement?.(true);
@@ -554,6 +564,7 @@ export class BrowserModel {
     let done!: () => void;
     const finished = new Promise<void>(resolve => { done = resolve; });
     const entry: PendingPlacement = { request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done, finished };
+    if (item.destination.kind === "append") entry.panel = this.panel;
     this.placements.push(entry);
     if (this.host.undoHead) {
       finishAdjustments();
@@ -594,7 +605,9 @@ export class BrowserModel {
     if (item) this.updateUndo(item, { sent: true });
   }
 
-  acceptedPlacement(token?: string) {
+  acceptedPlacement(token?: string, added?: number) {
+    const panel = this.placements[0]?.panel;
+    if (panel && added !== undefined) panel.added = added;
     const id = this.placements[0]?.undo?.id;
     // A read-back proves the new sound landed but cannot replace an earlier
     // press's exact receipt. The native head still checks that token.
@@ -677,7 +690,7 @@ export class BrowserModel {
         if (result) {
           this.acceptedPlacement();
           this.host.report({ kind: "added", sound: source,
-            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend, destination.kind === "append") });
         }
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
