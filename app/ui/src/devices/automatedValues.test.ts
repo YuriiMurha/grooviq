@@ -139,3 +139,35 @@ it("serializes scope and parameter requests, including across host switches", as
   other();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("hands a held sampler read to the synth without masking ownership at the stored value", async () => {
+  const clock = createInstrumentClock();
+  const sampler = createAutomationReader(target, clock);
+  const synthTarget = { ...target, channel: 8, kind: "synth" } as const;
+  const synth = createAutomationReader(synthTarget, clock);
+  const held = pending();
+  let next = capture({ master: 0 }, { ...synthTarget, instance: "14" });
+  const read = vi.fn<ReadAutomation>(async () => next);
+  try {
+    sampler.observe(frame, () => held.promise);
+    await tick();
+    sampler.reset();
+    synth.observe(frame, read);
+    await tick();
+    expect(read).not.toHaveBeenCalled();
+    held.resolve(capture({ tune: 4 }));
+    await tick();
+    expect(sampler.reader.value("tune")).toBeUndefined();
+    expect(synth.reader.value("master")).toBe(0);
+    expect(displayedParam(-2, synth.reader.value("master"), 0)).toBe(-2);
+    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toBe(0);
+    next = { ...next, values: {}, frames: "3072" };
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(synthTarget, "14");
+    expect(synth.reader.value("master")).toBeUndefined();
+    expect(displayedParam(undefined, synth.reader.value("master"), 0)).toBe(0);
+  } finally {
+    sampler.reset();
+    synth.reset();
+  }
+});

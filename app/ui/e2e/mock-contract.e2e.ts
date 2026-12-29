@@ -208,6 +208,31 @@ test("nullable channel controls keep omission and the safe integer range", async
     .toContain("expected u64");
 });
 
+test.describe("automation meter", () => {
+  test.use({ seed: { project: twoChannels([], { playMode: "song" }) } });
+
+  test("automation captures follow the requested instance without changing the project", async ({ mockPage }) => {
+    const before = await call<ProjectView>(mockPage, "project_view");
+    const args = { generation: before.generation, channel: 1 };
+    const capture = { ...args, kind: "synth", instance: "9007199254740993", frames: "1024",
+      appliedSeekId: "0", values: { master: -21 } } satisfies CommandMap["automation_meter"]["reply"];
+    await mockPage.evaluate(value => {
+      const fixture = window as unknown as { __grooviqMock: { setAutomationCapture(c: typeof value): void } };
+      fixture.__grooviqMock.setAutomationCapture(value);
+    }, capture);
+    expect(await call(mockPage, "automation_meter", args)).toBeNull();
+    await call(mockPage, "transport_play");
+    expect(await call(mockPage, "automation_meter", args)).toEqual(capture);
+    expect(await call(mockPage, "automation_meter", { ...args, instance: capture.instance })).toEqual(capture);
+    expect(await call(mockPage, "automation_meter", { ...args, instance: "9007199254740992" })).toBeNull();
+    expect(await call(mockPage, "automation_meter", { ...args, channel: 2 })).toBeNull();
+    expect(await call(mockPage, "automation_meter", { ...args, generation: before.generation + 1 })).toBeNull();
+    await call(mockPage, "transport_stop");
+    expect(await call(mockPage, "automation_meter", args)).toBeNull();
+    expect(await call(mockPage, "project_view")).toEqual(before);
+  });
+});
+
 test.describe("recording pairs each release with its own press", () => {
   test.use({ seed: { project: twoChannels([]) } });
 

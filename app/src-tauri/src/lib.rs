@@ -696,6 +696,7 @@ pub fn run() {
             notes_cmds::channel_note,
             notes_cmds::channel_param_live,
             notes_cmds::tempo_live,
+            notes_cmds::automation_meter,
             notes_cmds::synth_meter,
             mixer_meter_cmd::mixer_meter,
             mixer_meter_cmd::mixer_insert_meter,
