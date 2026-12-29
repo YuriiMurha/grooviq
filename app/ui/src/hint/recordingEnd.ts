@@ -8,27 +8,30 @@ const pendingNotes = "Recording stopped. The final notes are still pending. Chec
 /** Save and pattern selection flush the session queue before settling recording.
  * A Record press must wait outside that queue, retaining what the button meant. */
 export class RecordPresses {
-  private latest?: { generation: number; on: boolean };
+  private latest?: { on: boolean };
+
+  constructor(private show: (requested: boolean | undefined) => void) {}
 
   async toggle(origin: ProjectStamp, shown: boolean, send: (on: boolean) => Promise<boolean>) {
-    if (isProjectReplacementPending()) return;
-    const { generation, replacements } = origin;
-    const on = !(this.latest?.generation === generation ? this.latest.on : shown);
-    const press = this.latest = { generation, on };
+    const on = !(this.latest?.on ?? shown);
+    const press = this.latest = { on };
+    this.show(on);
     try {
       while (isProjectTransitioning()) {
         await new Promise<void>(resolve => {
           const off = observePendingInput(() => {
-            if (isProjectTransitioning()) return;
             off();
             // The picker publishes its settled view after releasing the transition.
             queueMicrotask(resolve);
           });
         });
       }
-      if (!isProjectReplacementPending() && projectGeneration() === replacements) await send(on);
+      if (!isProjectReplacementPending() && projectGeneration() === origin.replacements) await send(on);
     } finally {
-      if (this.latest === press) this.latest = undefined;
+      if (this.latest === press) {
+        this.latest = undefined;
+        this.show(undefined);
+      }
     }
   }
 }

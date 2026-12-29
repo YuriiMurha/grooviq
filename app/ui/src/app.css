@@ -1164,6 +1164,11 @@ input[type="checkbox"] {
   margin-right: 6px;
 }
 
+.transport-btn.record[data-waiting] {
+  opacity: .7;
+  transition: none;
+}
+
 .transport-btn.record[aria-pressed="true"] {
   background: var(--rec);
   border-color: var(--rec);

@@ -225,7 +225,8 @@ export function App() {
   const { latest: accepted, undoLine } = session;
   const { stamp } = session.context;
   const [recordingEnd] = useState(() => new RecordingEnd());
-  const [recordPresses] = useState(() => new RecordPresses());
+  const [requestedRecording, setRequestedRecording] = useState<boolean>();
+  const [recordPresses] = useState(() => new RecordPresses(setRequestedRecording));
   const toggleRecord = useCallback(() => {
     const origin = stamp();
     void recordPresses.toggle(origin, recording, on => runCommand(async () => {
@@ -510,7 +511,7 @@ export function App() {
               onSignature={(beats, unit) => void session.apply({ kind: "setTimeSignature", beats, unit })}
               extra={
                 <>
-                  <RecordButton recording={recording} onToggle={toggleRecord} />
+                  <RecordButton recording={requestedRecording ?? recording} waiting={requestedRecording !== undefined} onToggle={toggleRecord} />
                   <MetronomeButton on={metronome} onToggle={toggleMetronome} />
                   <KeyboardToggle on={keyboard} onToggle={toggleKeyboard} />
                 </>

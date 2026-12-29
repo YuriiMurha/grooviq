@@ -146,14 +146,19 @@ test("Stop and Play bypass a delayed recording fence, a second press begins a ne
   try {
     await record.click();
     await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(1);
+    await expect(record).toHaveAttribute("aria-pressed", "false");
+    await expect(record).toHaveAttribute("aria-busy", "true");
     await record.click();
+    await expect(record).toHaveAttribute("aria-pressed", "true");
     await stop.click();
     await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(false);
     await play.click();
     await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
     expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, false]);
     await app.clock.runFor(2100);
-    await expect(record).toHaveAttribute("aria-pressed", "false");
+    await expect(record).toHaveAttribute("aria-pressed", "true");
+    await expect(record).toHaveAttribute("aria-busy", "true");
+    expect((await mock.view()).recording).toBe(false);
     expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, false]);
   } finally { await mock.eval("m => m.releaseCommand('pattern_edit')"); }
   await expect.poll(async () => (await mock.view()).recording).toBe(true);
@@ -182,7 +187,8 @@ for (const restart of [false, true]) {
         await record.click();
         await expect.poll(async () => (await mock.view()).recording, { timeout: 4000 }).toBe(true);
       } else {
-        await expect(record).toHaveAttribute("aria-pressed", "false", { timeout: 4000 });
+        await expect(record).toHaveAttribute("aria-pressed", "false");
+        await expect(record).toHaveAttribute("aria-busy", "false", { timeout: 4000 });
       }
       await expect(undo).toBeDisabled();
       expect(await mock.calls("history_head")).toHaveLength(heads);
@@ -266,9 +272,12 @@ for (const active of [false, true]) {
       await app.keyboard.press("ControlOrMeta+s");
       await expect.poll(async () => (await mock.calls("pattern_list")).length).toBeGreaterThan(lists);
       await record.click();
-      expect.soft((await mock.calls("record_set")).length).toBe(Number(active));
+      await expect(record).toHaveAttribute("aria-pressed", String(!active));
+      await expect(record).toHaveAttribute("aria-busy", "true");
+      expect((await mock.calls("record_set")).length).toBe(Number(active));
     } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
     await expect.poll(async () => (await mock.view()).path).toBe("/qa/settle.grooviq");
+    await expect(record).toHaveAttribute("aria-busy", "false");
     await expect(record).toHaveAttribute("aria-pressed", String(!active));
     expect((await mock.view()).recording).toBe(!active);
     // Save itself disarms an existing take. A pending stop must not rearm it.
@@ -294,20 +303,29 @@ test("a Record press waiting for New cannot start in either project", async ({ a
 test.describe("record during pattern selection", () => {
   const patterns = [beat.pattern, { ...beat.pattern, id: 2, name: "Bridge" }];
   test.use({ seed: { project: { ...beat, patterns, nextId: 3 }, files: soundsFor(["Kick"]) } });
-  test("Record waits for selection to settle before starting the take", async ({ app, mock }) => {
-    const list = await openPatterns(app);
-    // Select already has the bank, so the first native call is the settle edit.
-    await mock.eval("m => { m.holdCommand('pattern_list'); m.holdCommand('pattern_edit'); }");
-    try {
-      await list.getByRole("button", { name: "Bridge", exact: true }).click();
-      await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(1);
-      await app.getByRole("button", { name: "Record", exact: true }).click();
-      expect.soft(await mock.calls("record_set")).toHaveLength(0);
-    } finally { await mock.eval("m => { m.releaseCommand('pattern_edit'); m.releaseCommand('pattern_list'); }"); }
-    await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(2);
-    await expect.poll(async () => (await mock.view()).recording).toBe(true);
-    expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true]);
-  });
+  for (const active of [false, true]) {
+    test(`Record keeps its intent through pattern selection, active=${active}`, async ({ app, mock }) => {
+      const record = app.getByRole("button", { name: "Record", exact: true });
+      if (active) {
+        await record.click();
+        await expect.poll(async () => (await mock.view()).recording).toBe(true);
+      }
+      const list = await openPatterns(app);
+      // Select already has the bank, so the first native call is the settle edit.
+      await mock.eval("m => { m.holdCommand('pattern_list'); m.holdCommand('pattern_edit'); }");
+      try {
+        await list.getByRole("button", { name: "Bridge", exact: true }).click();
+        await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(1);
+        await record.click();
+        await expect(record).toHaveAttribute("aria-pressed", String(!active));
+        expect(await mock.calls("record_set")).toHaveLength(Number(active));
+      } finally { await mock.eval("m => { m.releaseCommand('pattern_edit'); m.releaseCommand('pattern_list'); }"); }
+      await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(2);
+      await expect(record).toHaveAttribute("aria-busy", "false");
+      expect((await mock.view()).recording).toBe(!active);
+      expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true]);
+    });
+  }
 });
 
 test("Record pressed during Save waits for the save and starts once", async ({ app, mock }) => {
@@ -368,4 +386,39 @@ test("a step changes the visible action directly and a press on Undo never shows
     await app.mouse.up();
     await trace.dispose();
   }
+});
+
+test("two Record presses during Save show each request and start a fresh take", async ({ app, mock }) => {
+  const record = app.getByRole("button", { name: "Record", exact: true });
+  await record.click();
+  await expect.poll(async () => (await mock.view()).recording).toBe(true);
+  const lists = (await mock.calls("pattern_list")).length;
+  await mock.eval("m => { m.queueDialog('/qa/two.grooviq'); m.holdCommand('pattern_list'); }");
+  try {
+    await app.keyboard.press("ControlOrMeta+s");
+    await expect.poll(async () => (await mock.calls("pattern_list")).length).toBeGreaterThan(lists);
+    await record.click();
+    await expect(record).toHaveAttribute("aria-pressed", "false");
+    await record.click();
+    await expect(record).toHaveAttribute("aria-pressed", "true");
+    await expect(record).toHaveAttribute("aria-busy", "true");
+    expect(await mock.calls("record_set")).toHaveLength(1);
+  } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
+  await expect(record).toHaveAttribute("aria-busy", "false");
+  expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, true]);
+  expect((await mock.view()).recording).toBe(true);
+});
+
+test("a refused Record press returns to the actual transport state", async ({ app, mock }) => {
+  const record = app.getByRole("button", { name: "Record", exact: true });
+  await mock.eval("m => { m.holdCommand('record_set'); m.refuseNext('record_set', 'Queue full'); }");
+  try {
+    await record.click();
+    await expect(record).toHaveAttribute("aria-pressed", "true");
+    await expect(record).toHaveAttribute("aria-busy", "true");
+    expect((await mock.view()).recording).toBe(false);
+  } finally { await mock.eval("m => m.releaseCommand('record_set')"); }
+  await expect(record).toHaveAttribute("aria-busy", "false");
+  await expect(record).toHaveAttribute("aria-pressed", "false");
+  expect((await mock.view()).recording).toBe(false);
 });
