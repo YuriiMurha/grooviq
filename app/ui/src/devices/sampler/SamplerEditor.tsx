@@ -264,6 +264,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       {sampler.loading ? <div className="sampler" aria-busy="true" /> :
         sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
         <SliceBlocks key={sampler.identity} command={sampler.command} channel={channel.id} name={channel.sampleName ?? channel.name}
+          suggestions={sampler.suggestions} onError={onError}
           controls={controls} sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
       <div className="sampler" ref={soundPanel}>
         <div className="sampler-r1">

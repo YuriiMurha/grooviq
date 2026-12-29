@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { SamplerSuggestions } from "../../api/generated/contract";
 import type { ChannelView } from "../../api/project";
 import type { SamplerReply } from "../../api/sampler";
-import { onProjectReplaced, onProjectReplaceFailed } from "../../project/replacement";
-import { useSamplerCommands } from "../useDeviceParams";
+import { onProjectReplaced, onProjectReplaceFailed, onProjectReplacing } from "../../project/replacement";
+import { useSamplerCommands, useSamplerTiming } from "../useDeviceParams";
 import { useLatest } from "../controls/gesture";
 import { blockSound, initialFace, type Face } from "./blockView";
 import { nextSamplerState, type SamplerState } from "./samplerState";
@@ -10,8 +11,13 @@ import { nextSamplerState, type SamplerState } from "./samplerState";
 const choices = new Map<number, Face>();
 onProjectReplaced(() => choices.clear());
 
+// All instrument windows share one native analysis slot. A queued scan uses the
+// latest trim stamp, but editing that trim need not invalidate the detected hits.
+let scan = Promise.resolve();
+
 export function useSampler(channel: ChannelView, generation: number, revision: number, onError: (message: string) => void) {
   const send = useSamplerCommands(channel.id);
+  const timing = useSamplerTiming();
   const [retry, refresh] = useState(0);
   useEffect(() => onProjectReplaceFailed(() => refresh(n => n + 1)), []);
   const identity = JSON.stringify([generation, channel.id, revision, channel.sampleReference, channel.missing]);
@@ -44,13 +50,30 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
       report.current(String(error));
     });
     return () => { live = false; };
-  }, [channel, identity, generation, report, command, retry]);
+  }, [channel, identity, generation, report, command, retry, timing]);
 
   const view = accepted?.identity === identity ? accepted.view : undefined;
   const sound = useMemo(() => view ? blockSound(view) : null, [view]);
+  const latest = useLatest(sound);
+  const input = sound ? JSON.stringify([identity, timing, retry]) : null;
+  const [analysis, save] = useState<{ input: string; suggestions: SamplerSuggestions | null }>();
+  useLayoutEffect(() => {
+    if (!input) return;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    const off = onProjectReplacing(cancel);
+    scan = scan.then(async () => {
+      if (abort.signal.aborted || !latest.current) return;
+      const target = { channel: channel.id, stamp: latest.current.stamp };
+      const reply = await command({ kind: "analyse", target, signal: abort.signal }).catch(() => null);
+      if (!abort.signal.aborted) save({ input, suggestions: reply?.result.kind === "analysed" ? reply.result.suggestions : null });
+    });
+    return () => { off(); cancel(); };
+  }, [input, latest, command, channel.id]);
   if (!face && sound && !channel.missing) setFace(initialFace(sound));
   return {
     sound, view, identity, command, face: sound ? face : "sound",
+    suggestions: analysis?.input === input ? analysis.suggestions : undefined,
     // Keep File details and the relink focus target mounted while the new source loads.
     loading: !accepted && face !== "sound" && !channel.missing && !!channel.sampleName,
     choose(next: Face) {
