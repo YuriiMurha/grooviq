@@ -287,7 +287,10 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, tri
         onLostPointerCapture={onCancel}
         onKeyDown={onKeyDown(id)}
         onFocus={() => setFocused(id)}
-        onBlur={() => { setFocused(null); keys.finish(); }}
+        onBlur={event => {
+          if (document.activeElement !== event.currentTarget) setFocused(null);
+          keys.finish();
+        }}
         onDoubleClick={() => {
           if (!range || disabled(id)) return;
           if (id !== "loop_start") onTrimIntent?.();

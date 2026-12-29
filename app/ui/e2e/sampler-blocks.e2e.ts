@@ -29,6 +29,8 @@ async function open(app: Page, name = "Loop") {
 
 const peaks = async (mock: Mock) => (await mock.calls("sampler_command"))
   .map(c => c.args.request as SamplerRequest).filter(r => r.kind === "peaks");
+const samplerEdits = async (mock: Mock) => (await mock.calls("sampler_command"))
+  .map(c => c.args.request as SamplerRequest).filter(r => r.kind === "plan" || r.kind === "apply");
 
 test("the first sampler leaves Sounds usable and a long filename cannot push zoom out of reach", async ({ app }) => {
   const editor = await open(app);
@@ -77,6 +79,10 @@ for (const action of ["Home", "pan"]) test(`Start retains focus and Escape after
   } else {
     await grip.dispatchEvent("wheel", { shiftKey: true, deltaY: 5000 });
     await expect(dialog.getByRole("slider", { name: "Scroll waveform" })).toHaveValue("96000");
+    // Switching apps sends focusout but leaves the grip as the document's active element.
+    await grip.dispatchEvent("focusout", { bubbles: true });
+    await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await nextFrame(app);
   }
   await expect(grip).toBeFocused();
   await expect(grip).toBeInViewport();
@@ -277,16 +283,49 @@ test.describe("native cut with two written keys", () => {
   });
 });
 
-test("a failed sampler view locks the trim but leaves Loop available", async ({ app, mock }) => {
-  await mock.eval("m => m.refuseNext('sampler_command', 'View failed')");
-  const dialog = await open(app, "Short");
-  await expect(app.getByRole("status", { name: "Messages" })).toContainText("View failed");
-  const marker = dialog.getByRole("slider", { name: /region start/i });
-  await expect(marker).toHaveAttribute("aria-disabled", "true");
-  await marker.press("ArrowRight");
+test("a failed view or a quarantined edit locks trim but leaves Loop available", async ({ app, mock }) => {
+  async function failedView(name: string) {
+    await mock.eval("m => m.refuseNext('sampler_command', 'View failed')");
+    const dialog = await open(app, name);
+    await expect(app.getByRole("status", { name: "Messages" })).toContainText("View failed");
+    const marker = dialog.getByRole("slider", { name: /region start/i });
+    await expect(marker).toHaveAttribute("aria-disabled", "true");
+    await marker.press("ArrowRight");
+    await nextFrame(app);
+    expect(await samplerEdits(mock)).toHaveLength(0);
+    return { dialog, marker };
+  }
+  const edited = await failedView("Short");
+  await edited.dialog.getByRole("button", { name: /Close the/ }).click();
+  const { dialog, marker } = await failedView("Loop");
+  const box = (await marker.boundingBox())!;
+  await app.mouse.move(box.x + box.width / 2, box.y + 6);
+  await app.mouse.down();
+  await app.mouse.move(box.x + 42, box.y + 6, { steps: 4 });
+  await app.mouse.up();
+  await nextFrame(app);
+  expect(await samplerEdits(mock)).toHaveLength(0);
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  await expect(marker).toHaveAttribute("aria-valuenow", "0.375");
   await dialog.getByRole("slider", { name: /loop start/i }).press("ArrowRight");
   await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
-  expect(await mock.eval("m => m.view().channels[1].sampler.loop_start")).toBeGreaterThan(0);
+  expect(await mock.eval("m => m.view().channels[0].sampler.loop_start")).toBeGreaterThan(0);
+  await dialog.getByRole("button", { name: /Close the/ }).click();
+
+  await mock.eval(`m => {
+    const shell = window.__TAURI_INTERNALS__, invoke = shell.invoke;
+    shell.invoke = async (command, args) => {
+      const reply = await invoke(command, args);
+      if (command === "sampler_command" && args.request.kind === "view") reply.state.quarantined = true;
+      return reply;
+    };
+  }`);
+  const locked = (await open(app)).getByRole("slider", { name: /region start/i });
+  await expect(locked).toHaveAttribute("aria-disabled", "true");
+  await locked.press("ArrowRight");
+  await nextFrame(app);
+  expect(await samplerEdits(mock)).toHaveLength(0);
+  expect(await mock.calls("project_edit")).toHaveLength(1);
 });
 
 test.describe("a missing sample", () => {
@@ -305,7 +344,7 @@ test.describe("a missing sample", () => {
     await expect(marker).toHaveAttribute("aria-disabled", "true");
     await marker.press("ArrowLeft");
     await nextFrame(app);
-    expect(await mock.calls("project_edit")).toHaveLength(0);
+    expect(await samplerEdits(mock)).toHaveLength(0);
   });
 
   test("the recovered length decides the first face after relink", async ({ app, mock }) => {
