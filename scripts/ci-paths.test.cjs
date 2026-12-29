@@ -211,6 +211,146 @@ test("Mac build inputs, unreadable content and ambiguous changes keep Mac covera
   }
 });
 
+const { browserPlan, verifyBrowserSource } = require("./ci-browser-source.cjs");
+function browserFixture() {
+  const sha = "a".repeat(40), tree = "b".repeat(40), batch = "c".repeat(40);
+  const repository = { id: 1459356589 };
+  const context = { eventName: "push", ref: "refs/heads/main", sha, repo: { owner: "o", repo: "r" },
+    payload: { repository, after: sha, ref: "refs/heads/main", head_commit: { id: sha, tree_id: tree } } };
+  const ref = { ref: context.ref, object: { type: "commit", sha } };
+  const result = { status: "completed", conclusion: "success" };
+  const run = { ...result, id: 123, run_attempt: 2, workflow_id: 419584594, path: ".github/workflows/ci.yml",
+    event: "push", head_branch: "merge-train/batch", repository, head_repository: repository,
+    head_sha: batch, head_commit: { id: batch, tree_id: tree } };
+  const job = { ...result, name: "e2e", head_sha: batch, run_id: 123, run_attempt: 2, runner_id: 7,
+    steps: [{ ...result, name: "Require both complete successful browser projects" }] };
+  const page = { total_count: 1, jobs: [job] };
+  const rest = {
+    git: { getRef: async () => ({ data: ref }) },
+    actions: {
+      listWorkflowRuns: async args => {
+        assert.deepEqual(args, { ...context.repo, workflow_id: "ci.yml", branch: "merge-train/batch",
+          event: "push", status: "success", per_page: 10 });
+        return { data: { total_count: 1, workflow_runs: [run] } };
+      },
+      getWorkflowRun: async () => ({ data: run }),
+      listJobsForWorkflowRun: async () => ({ data: page }),
+    },
+  };
+  return { context, ref, run, job, page, rest };
+}
+
+test("only main tip can reuse a matching successful batch and a real aggregate", async () => {
+  const { context, rest } = browserFixture();
+  assert.deepEqual(await browserPlan(context, rest), { browser_run: "123" });
+  assert.match(await verifyBrowserSource(context, rest, "123"), /Browser results reused from run 123/);
+  let calls = 0;
+  rest.git.getRef = () => { calls++; throw Error("API unavailable"); };
+  for (const fields of [{ eventName: "pull_request" }, { ref: "refs/heads/merge-train/batch" }]) {
+    const other = { ...context, ...fields, payload: { ...context.payload, ref: fields.ref ?? context.ref } };
+    assert.deepEqual(await browserPlan(other, rest), {});
+    await assert.rejects(verifyBrowserSource(other, rest, "123"));
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(await browserPlan(context, rest), {});
+});
+
+test("only a main ref proven ahead of this push can omit the aggregate", async () => {
+  const { context, ref, rest } = browserFixture();
+  let calls = 0;
+  rest.repos = { compareCommitsWithBasehead: async args => {
+    calls++;
+    assert.equal(args.basehead, context.sha + "..." + ref.object.sha);
+    return { data: { status: "ahead" } };
+  } };
+  assert.deepEqual(await browserPlan(context, rest), { browser_run: "123" });
+  assert.equal(calls, 0);
+  ref.object.sha = "d".repeat(40);
+  assert.deepEqual(await browserPlan(context, rest), { e2e: "false" });
+  assert.equal(calls, 1);
+  for (const status of ["behind", "identical", "diverged", undefined]) {
+    rest.repos.compareCommitsWithBasehead = async () => ({ data: { status } });
+    assert.deepEqual(await browserPlan(context, rest), {}, String(status));
+  }
+  rest.repos.compareCommitsWithBasehead = async () => { throw Error("offline"); };
+  assert.deepEqual(await browserPlan(context, rest), {});
+});
+
+test("incomplete main push and ref metadata never justify a browser skip", async () => {
+  for (const change of [
+    f => { delete f.ref.object.sha; },
+    f => { f.ref.object.type = "tag"; },
+    f => { f.ref.ref = "refs/heads/another"; },
+    f => { f.context.payload.head_commit.id = "b".repeat(40); },
+    f => { f.context.payload.head_commit.tree_id = "invalid"; },
+  ]) {
+    const f = browserFixture();
+    f.ref.object.sha = "d".repeat(40);
+    f.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: "ahead" } }) };
+    change(f);
+    assert.deepEqual(await browserPlan(f.context, f.rest), {});
+  }
+});
+
+test("ineligible sources run full during selection and fail after the shards were omitted", async () => {
+  for (const patch of [
+    { head_commit: { id: "c".repeat(40), tree_id: "d".repeat(40) } }, { conclusion: "failure" },
+    { conclusion: "cancelled" }, { event: "pull_request" }, { head_branch: "main" },
+    { run_attempt: undefined }, { path: ".github/workflows/perf.yml" }, { workflow_id: 1 },
+    { repository: { id: 1 } }, { head_repository: { id: 1 } },
+  ]) {
+    const { context, run, rest } = browserFixture();
+    Object.assign(run, patch);
+    assert.deepEqual(await browserPlan(context, rest), {});
+    await assert.rejects(verifyBrowserSource(context, rest, "123"));
+  }
+  const { context, job, page, rest } = browserFixture();
+  rest.actions.listWorkflowRuns = () => { throw Error("API unavailable"); };
+  assert.deepEqual(await browserPlan(context, rest), {});
+  for (const conclusion of ["skipped", "failure", "cancelled"]) {
+    job.conclusion = conclusion;
+    await assert.rejects(verifyBrowserSource(context, rest, "123"));
+  }
+  job.conclusion = "success";
+  page.total_count++;
+  await assert.rejects(verifyBrowserSource(context, rest, "123"));
+  page.jobs.push(job);
+  await assert.rejects(verifyBrowserSource(context, rest, "123"));
+});
+
+test("a missing or ambiguous batch never suppresses a shard", async () => {
+  const { context, rest, run } = browserFixture();
+  for (const data of [
+    {}, { total_count: 0, workflow_runs: [] }, { total_count: 2, workflow_runs: [run] },
+    { total_count: 2, workflow_runs: [run, { ...run, id: run.id + 1 }] },
+  ]) {
+    rest.actions.listWorkflowRuns = async () => ({ data });
+    assert.deepEqual(await browserPlan(context, rest), {});
+  }
+  for (const field of ["after", "ref", "head_commit", "repository"]) {
+    const f = browserFixture();
+    delete f.context.payload[field];
+    assert.deepEqual(await browserPlan(f.context, f.rest), {});
+    await assert.rejects(verifyBrowserSource(f.context, f.rest, "123"));
+  }
+});
+
+test("late identity, attempt, runner, aggregate step and API failures cannot produce a green summary", async () => {
+  for (const change of [
+    f => { f.run.id++; }, f => { f.job.run_attempt--; }, f => { f.job.run_id++; },
+    f => { f.job.head_sha = f.context.sha; }, f => { f.job.runner_id = 0; },
+    f => { f.job.steps = []; }, f => { f.job.steps[0].conclusion = "skipped"; },
+    f => { f.rest.actions.getWorkflowRun = async () => { throw Error("offline"); }; },
+    f => { f.rest.actions.listJobsForWorkflowRun = async () => { throw Error("offline"); }; },
+  ]) {
+    const f = browserFixture();
+    const { browser_run } = await browserPlan(f.context, f.rest);
+    assert.equal(browser_run, "123");
+    change(f);
+    await assert.rejects(verifyBrowserSource(f.context, f.rest, browser_run));
+  }
+});
+
 test("Git reads the pinned blob and rejects missing, linked and non-UTF8 inputs", t => {
   const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
   const { tmpdir } = require("node:os");

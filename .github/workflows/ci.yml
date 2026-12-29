@@ -34,7 +34,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      browser_run: ${{ steps.select.outputs.browser_run }}
       rust: ${{ steps.select.outputs.rust }}
       mac: ${{ steps.select.outputs.mac }}
       wasm: ${{ steps.select.outputs.wasm }}
@@ -59,6 +61,8 @@ jobs:
               rest: github.rest,
               paginate: github.paginate,
             });
+            const { browserPlan } = require('./scripts/ci-browser-source.cjs');
+            Object.assign(jobs, await browserPlan(context, github.rest));
             core.info(JSON.stringify(jobs));
             for (const [job, run] of Object.entries(jobs)) core.setOutput(job, run);
 
@@ -320,7 +324,9 @@ jobs:
   # (app/ui/e2e). WebKit stands in for the macOS app, Chromium for Windows' WebView2.
   e2e-browser:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      (needs.changes.outputs.e2e != 'false' && !needs.changes.outputs.browser_run)) }}
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -389,9 +395,14 @@ jobs:
   # Ten workers across five hosts, plus setup and aggregation cost.
   # A runner hard kill can prevent artifact delivery; absence must fail this gate.
   e2e:
-    if: ${{ always() && !(needs.changes.outputs.e2e == 'false' && needs.e2e-browser.result == 'skipped') }}
+    if: >-
+      ${{ always() && !(needs.changes.result == 'success' && needs.changes.outputs.e2e == 'false' &&
+      needs.e2e-browser.result == 'skipped' && !needs.changes.outputs.browser_run) }}
     needs: [changes, e2e-browser]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
@@ -400,15 +411,34 @@ jobs:
         timeout-minutes: 1
         with:
           node-version: 24
+      - name: Confirm browser results from the matching batch
+        if: >-
+          ${{ needs.changes.result == 'success' && needs.changes.outputs.browser_run &&
+          needs.e2e-browser.result == 'skipped' }}
+        timeout-minutes: 1
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          BROWSER_RUN: ${{ needs.changes.outputs.browser_run }}
+        with:
+          retries: 3
+          script: |
+            const { verifyBrowserSource } = require('./scripts/ci-browser-source.cjs');
+            const line = await verifyBrowserSource(context, github.rest, process.env.BROWSER_RUN);
+            core.info(line);
+            await core.summary.addRaw(line).write();
       # Keep each artifact in its own directory so the gate sees unexpected shards too.
       - uses: actions/download-artifact@v4
         id: download-receipts
+        if: &browser_receipts >-
+          ${{ needs.changes.result != 'success' || !needs.changes.outputs.browser_run ||
+          needs.e2e-browser.result != 'skipped' }}
         timeout-minutes: 2
         with:
           pattern: e2e-accounting-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: browser-accounting
       - name: Require both complete successful browser projects
         id: verify-receipts
+        if: *browser_receipts
         timeout-minutes: 1
         env:
           BROWSER_RESULT: ${{ needs.e2e-browser.result }}
