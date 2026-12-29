@@ -120,9 +120,7 @@ fn refused_targets_leave_the_mirror_intact_and_rebuild_uses_the_newest_accepted_
     assert!(actual.iter().any(|v| v.abs() > 0.01));
 }
 
-#[test]
-fn live_pan_survives_solo_and_an_insert_with_latency() {
-    let (mut c, mut p) = tone();
+fn with_limiter(c: &Controller) -> RoutedMix {
     let MixSetup::Routed(mut mix) = c.state().mix.clone() else {
         unreachable!()
     };
@@ -136,35 +134,105 @@ fn live_pan_survives_solo_and_an_insert_with_latency() {
         seed: 1,
         params: vec![],
     });
-    let config = EngineConfig {
-        sample_rate: 48_000.,
-    };
-    let setup = MixSetup::Controlled {
+    mix
+}
+
+#[test]
+fn live_pan_and_silence_match_installs_with_solo_and_latency() {
+    let (mut c, mut p) = tone();
+    let (mut reference, mut installed) = tone();
+    let mut mix = with_limiter(&c);
+    let solo = |mix| MixSetup::Controlled {
         mix,
         controls: MixerControls {
             soloed_tracks: vec![STRIP],
             ..Default::default()
         },
     };
-    c.set_mix(setup).unwrap();
+    c.set_mix(solo(mix.clone())).unwrap();
+    reference.set_mix(solo(mix.clone())).unwrap();
+    let revision = c.mix_revision();
+    let mut actual = [0.; BLOCK * 2];
+    let mut expected = [0.; BLOCK * 2];
+    for i in 0..30 {
+        if i == 15 || i == 22 {
+            let gain = TrackGain {
+                track: STRIP,
+                left: 0.,
+                right: if i == 15 { 1. } else { 0. },
+            };
+            c.send(Command::SetTrackGain(gain)).unwrap();
+            mix.gains = vec![gain];
+            reference.set_mix(solo(mix.clone())).unwrap();
+        }
+        super::realtime(|| p.process(&mut actual, 2));
+        super::realtime(|| installed.process(&mut expected, 2));
+        assert_eq!(actual, expected, "block {i}");
+        if i == 21 {
+            assert!(actual.as_chunks::<2>().0.iter().all(|pair| pair[0] == 0.));
+            assert!(actual.iter().any(|v| v.abs() > 0.01));
+        }
+    }
+    assert_eq!(actual, [0.; BLOCK * 2]);
+    assert_eq!(revision, c.mix_revision());
+    assert!(c.reconfigure(
+        &mut p,
+        EngineConfig {
+            sample_rate: 48_000.
+        }
+    ));
+    assert!(c.check_health().is_empty());
+}
+
+#[test]
+fn moving_during_a_latency_transition_ramps_the_outgoing_audio_too() {
+    let (mut c, mut p) = tone();
     let mut block = [0.; BLOCK * 2];
-    for _ in 0..15 {
+    for _ in 0..8 {
         super::realtime(|| p.process(&mut block, 2));
     }
-    assert!(block.iter().any(|v| v.abs() > 0.01));
-    let revision = c.mix_revision();
+    c.set_mix(MixSetup::Routed(with_limiter(&c))).unwrap();
+    super::realtime(|| p.process(&mut block, 2));
+    assert_eq!(c.set_mix(c.state().mix.clone()), Err(ControlError::Busy));
     c.send(Command::SetTrackGain(TrackGain {
         track: STRIP,
         left: 0.,
         right: 1.,
     }))
     .unwrap();
-    for _ in 0..5 {
+    // Mono input. The right side hears the unmodified transition, including
+    // the outgoing dry path while the limiter warms up.
+    for i in 0..12 {
         super::realtime(|| p.process(&mut block, 2));
+        assert!(block.iter().any(|v| v.abs() > 0.01));
+        for (j, &[left, right]) in block.as_chunks::<2>().0.iter().enumerate() {
+            let frame = i * BLOCK + j + 1;
+            let gain = (1. - frame.min(240) as f64 / 240.) as f32;
+            assert!(
+                (left - right * gain).abs() < 1e-7,
+                "frame {frame}: {left} vs {}",
+                right * gain
+            );
+        }
     }
-    assert_eq!(revision, c.mix_revision());
-    assert!(block.as_chunks::<2>().0.iter().all(|pair| pair[0] == 0.));
-    assert!(block.iter().any(|v| v.abs() > 0.01));
-    assert!(c.reconfigure(&mut p, config));
+    c.set_mix(c.state().mix.clone()).unwrap();
     assert!(c.check_health().is_empty());
+}
+
+#[test]
+fn strip_moves_neither_create_nor_clear_a_master_return_fence() {
+    let (mut c, _p) = tone();
+    let mut gain = |track, value| {
+        c.send(Command::SetTrackGain(TrackGain {
+            track,
+            left: value,
+            right: value,
+        }))
+        .unwrap();
+        c.master_ramp_pending()
+    };
+    assert!(!gain(STRIP, 1.));
+    assert!(!gain(MASTER, 0.5));
+    assert!(gain(MASTER, 1.));
+    assert!(gain(STRIP, 0.5));
 }

@@ -153,8 +153,6 @@ struct Fade {
 
 /// A neutral mixer can inherit a ramp from the routed mixer it replaced.
 enum MasterRamp {
-    /// A preview returned to unity. The next neutral install acknowledges the ramp.
-    AwaitingInstall,
     /// Revision that first restored unity, even if later neutral installs carried its ramp.
     Pending(u64),
     /// A conservative deadline on the rendered frame clock, including the whole ramp.
@@ -1181,9 +1179,7 @@ impl Controller {
     fn mirror_mix(&mut self, mix: crate::mixer::MixSetup, revision: u64) {
         if !mix.has_neutral_master() || self.state.mix.routed().is_none() {
             self.master_ramp = None;
-        } else if !self.state.mix.has_neutral_master()
-            || matches!(self.master_ramp, Some(MasterRamp::AwaitingInstall))
-        {
+        } else if !self.state.mix.has_neutral_master() {
             self.master_ramp = Some(MasterRamp::Pending(revision));
         }
         self.mix_revision = revision;
@@ -1925,8 +1921,11 @@ impl Controller {
                 if let Some(prepared) = &mut self.prepared_override {
                     prepared.mirror_gain(gain);
                 }
-                self.master_ramp =
-                    (gain.left == 1.0 && gain.right == 1.0).then_some(MasterRamp::AwaitingInstall);
+                if gain.track == crate::mixer::MASTER {
+                    // The next accepted install acknowledges this return to unity.
+                    self.master_ramp = (gain.left == 1.0 && gain.right == 1.0)
+                        .then_some(MasterRamp::Pending(self.mix_revision + 1));
+                }
             }
             Command::SetChannelMix { channel, mix } => {
                 if let Some(c) = self.state.channel_mut(channel) {
