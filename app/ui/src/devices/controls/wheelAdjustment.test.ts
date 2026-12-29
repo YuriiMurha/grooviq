@@ -3,15 +3,15 @@ import { finishAdjustments } from "../../project/pending";
 import { DEAD_GESTURE } from "../paramGestures";
 import { WheelAdjustment } from "./wheelAdjustment";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-function setup() {
+function setup(alive = () => true) {
   vi.useFakeTimers();
   const wheel = new WheelAdjustment();
   const commit = vi.fn();
   const cancel = vi.fn();
   const input = vi.fn(() => true);
-  const begin = () => ({ alive: () => true, input, commit, cancel });
+  const begin = () => ({ alive, input, commit, cancel });
   const turn = () => wheel.input({ min: 0, max: 40, default: 10, curve: "lin", stepped: false }, 10, -100, false, begin);
   return { wheel, turn, commit, cancel };
 }
@@ -45,4 +45,20 @@ it("turning beyond the upper limit never begins a gesture", () => {
   const begin = vi.fn(() => DEAD_GESTURE);
   wheel.input({ min: 0, max: 40, default: 10, curve: "lin", stepped: false }, 40, -100, false, begin);
   expect(begin).not.toHaveBeenCalled();
+});
+
+it("lets Escape pass through after the editor ends a wheel turn", () => {
+  const target = new EventTarget();
+  vi.stubGlobal("window", target);
+  let active = true;
+  const { turn, cancel, commit } = setup(() => active);
+  turn();
+  active = false;
+  const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+  const stop = vi.spyOn(escape, "stopPropagation");
+  target.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(false);
+  expect(stop).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
 });

@@ -5,12 +5,12 @@ import { KeyAdjustment } from "./keyAdjustment";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-function press() {
+function press(alive = () => true) {
   const keys = new KeyAdjustment();
   const commit = vi.fn();
   const cancel = vi.fn();
   const input = vi.fn(() => true);
-  const begin = () => ({ alive: () => true, input, commit, cancel });
+  const begin = () => ({ alive, input, commit, cancel });
   const up = (repeat: boolean, value = 10) => keys.input("ArrowUp", repeat, keys.current("ArrowUp", value) + 1, begin);
   return { keys, commit, cancel, input, up };
 }
@@ -127,4 +127,20 @@ it("a gesture retired by its editor cannot restart when the repeat timer expires
   keys.input("ArrowUp", true, 13, begin);
   keys.release("ArrowUp");
   expect(begin).toHaveBeenCalledTimes(1);
+});
+
+it("lets Escape pass through after the editor ends a key press", () => {
+  const target = new EventTarget();
+  vi.stubGlobal("window", target);
+  let active = true;
+  const { up, cancel, commit } = press(() => active);
+  up(false);
+  active = false;
+  const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+  const stop = vi.spyOn(escape, "stopPropagation");
+  target.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(false);
+  expect(stop).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
 });
