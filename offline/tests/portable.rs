@@ -17,13 +17,24 @@ fn signal(frames: usize) -> Vec<f32> {
 }
 
 fn digest(input: &[f32], rate: u32, speed: f64, pitch: f64, frames: usize) -> String {
+    digest_at_rates(input, rate, rate, speed, pitch, frames)
+}
+
+fn digest_at_rates(
+    input: &[f32],
+    rate: u32,
+    output_rate: u32,
+    speed: f64,
+    pitch: f64,
+    frames: usize,
+) -> String {
     let output = render(
         input,
         SessionConfig {
             channels: 2,
             backend: Backend::Portable,
             source_sample_rate: rate,
-            output_sample_rate: rate,
+            output_sample_rate: output_rate,
             parameters: Parameters {
                 tempo: TempoRate::new(speed).unwrap(),
                 pitch: PitchRatio::new(pitch).unwrap(),
@@ -111,6 +122,30 @@ fn portable_stereo() {
             "{rate} Hz at {speed}x"
         );
     }
+}
+
+#[test]
+fn non_native_rate_round_trip() {
+    assert_eq!(
+        digest(&signal(19200), 88200, 1.25, 1., 15360),
+        "5dd1da6b5df15f0c61eb288ddd37040d918344bcf0df8ad5e50abc2333e11079"
+    );
+}
+
+#[test]
+fn different_source_and_output_rates() {
+    assert_eq!(
+        digest_at_rates(&signal(19200), 44100, 48000, 1.25, 1., 16718),
+        "a0d374dfd464e9b528fb0bf3a19d218725b0b46c5601c9e705e06a43c3b755aa"
+    );
+}
+
+#[test]
+fn lowered_pitch_at_96_khz() {
+    assert_eq!(
+        digest(&signal(19200), 96000, 1.25, 0.75, 15360),
+        "7a3429da152308d7ec8edb117176038615d8e1470aa1fa1d0b06b51ff0e1e19c"
+    );
 }
 
 #[test]

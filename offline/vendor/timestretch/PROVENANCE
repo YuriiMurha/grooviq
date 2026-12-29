@@ -4,5 +4,8 @@ https://static.crates.io/crates/rustfft/rustfft-6.4.1.crate SHA-256 21db5f9893e9
 Scalar libm bridge from Grooviq study dbfbb2505e9a8e09eed59edd44d39d465c05a1f9.
 Native 44100/48000 Hz use 4096 (vocoder) and 1024 (splitter and analysis).
 Native 96000 Hz uses 8192 and 2048. Other accepted rates convert through 48000 Hz.
+RustFFT is used under MIT. Its files were modified by the importer.
 RustFFT scalar Radix4 uses base 16 for 1024/4096 and base 8 for 2048/8192.
+The upstream tables/README.md describes all six original tables. Only the flank
+and the 4096 and 8192 cosine tables are used here.
 See offline/import_timestretch.py for source ranges and local changes.

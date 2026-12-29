@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 
 # Preserve upstream idioms in the extracted scalar kernels.
 [lints.clippy]
-style = "allow"
+style = { level = "allow", priority = -1 }
+disallowed_methods = "deny"
 manual_memcpy = "allow"
 manual_is_multiple_of = "allow"
