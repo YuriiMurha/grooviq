@@ -167,7 +167,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
   /** The key the view was centred on, kept in the middle as the roll is resized until the person scrolls or zooms. */
   const centreKey = useRef<number | null>(null);
   const gesture = useRef<Gesture | null>(null);
-  const gestureOrigin = useRef<PatternStamp | null>(null);
+  const gestureOrigin = useRef<{ stamp: PatternStamp; selection?: number[] } | null>(null);
   useEffect(() => {
     abandon(store, gesture.current); gesture.current = null; gestureOrigin.current = null;
     store.setSelection([]);
@@ -337,6 +337,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     const before = onProjectReplacing(() => {
       abandon(store, gesture.current);
       gesture.current = null;
+      gestureOrigin.current = null;
       drawCell.current = null;
       invalidate();
       queue.replacing();
@@ -361,6 +362,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     centred.current = undefined;
     centreKey.current = null;
     gesture.current = null;
+    gestureOrigin.current = null;
   }, [store, channel]);
 
   // The renderer: WebGL2 first, rebuilt when a lost context comes back; 2D for good if WebGL2
@@ -623,7 +625,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
   };
   const take = (step: Step) => {
     // A held stamp shows in the store only; the release sends it.
-    const origin = gestureOrigin.current ?? queue.stamp();
+    const origin = gestureOrigin.current?.stamp ?? queue.stamp();
     if (!queue.accepts(origin)) return null;
     if (step.preview) store.apply(step.preview);
     if (step.edit) queue.commit(step.edit, origin);
@@ -652,8 +654,13 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     } catch {
       /* no pointer capture here */
     }
-    gestureOrigin.current = queue.stamp();
-    gesture.current = take(startGesture(ctx, pointer(e)));
+    const start = startGesture(ctx, pointer(e));
+    // Only a press that replaces the selection needs a snapshot for Escape.
+    gestureOrigin.current = {
+      stamp: queue.stamp(),
+      selection: start.select && start.gesture.kind !== "none" ? store.selectedIds() : undefined,
+    };
+    gesture.current = take(start);
     refreshFocus("never");
   };
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -673,7 +680,7 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     const held = gesture.current;
     gesture.current = null;
     if (ctx && held && gestureOrigin.current) {
-      if (queue.accepts(gestureOrigin.current)) take(endGesture(ctx, held, pointer(e)));
+      if (queue.accepts(gestureOrigin.current.stamp)) take(endGesture(ctx, held, pointer(e)));
       else queue.rejectHeld();
     }
     gestureOrigin.current = null;
@@ -682,15 +689,20 @@ export function PianoRoll({ channel, rack, focusRef, latest, songReader, sampleR
     refreshFocus("never");
   };
   const cancelGesture = useCallback(() => {
-    if (!gesture.current && !gestureOrigin.current) return false;
+    const held = gesture.current;
+    const selection = gestureOrigin.current?.selection;
+    gesture.current = null; gestureOrigin.current = null;
+    if (!held || held.kind === "none") return false;
     // A refetch replays a held stamp with its temporary ids. They still
     // belong to this preview even if the fetched revision has advanced.
-    abandon(store, gesture.current);
-    gesture.current = null; gestureOrigin.current = null;
+    abandon(store, held);
+    // An earlier edit can acquire permanent ids during the drag. The store
+    // ignores any ids that disappeared in the meantime.
+    if (selection) store.setSelection(selection.map(id => queue.resolveNoteId(id)));
     invalidate();
     refreshFocus("never");
     return true;
-  }, [invalidate, refreshFocus, store]);
+  }, [invalidate, queue, refreshFocus, store]);
   useEffect(() => registerRollCancellation(cancelGesture), [cancelGesture]);
 
   // What the toolbar buttons and the shortcuts do to the notes. Each works on the selected notes

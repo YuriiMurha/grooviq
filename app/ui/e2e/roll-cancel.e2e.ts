@@ -102,3 +102,73 @@ test("Escape removes only the held stamp after a note refresh", async ({ app, mo
   expect(await mock.calls("notes_edit")).toHaveLength(0);
   await expect.poll(() => sessionNotes(mock)).toEqual([[1, 480, 480, 60], [1, 1440, 480, 62], [2, 2400, 240, 70]]);
 });
+
+for (const kind of ["draw", "move"] as const) test(`cancelling a ${kind} restores the selection from before the press`, async ({ app, mock }) => {
+  await app.keyboard.press("F7");
+  await settled(app);
+  if (kind === "draw") await app.keyboard.press("ControlOrMeta+a");
+  else {
+    const second = await at(app, 1560, 62);
+    await app.mouse.click(second.x, second.y);
+  }
+  const { from, to } = await gesturePoints(app, kind);
+  await app.mouse.move(from.x, from.y);
+  await app.mouse.down();
+  try {
+    await app.mouse.move(to.x, to.y, { steps: 3 });
+    await app.keyboard.press("Escape");
+  } finally { await app.mouse.up(); }
+  await nextFrame(app);
+  expect(await mock.calls("notes_edit")).toHaveLength(0);
+  // Delete acts on the old selection, never on a new stamp or the grabbed note.
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual(kind === "draw" ? [] : [[1, 480, 480, 60]]);
+});
+
+test("Escape after a Shift-click with no drag clears the remaining selection", async ({ app, mock }) => {
+  await app.keyboard.press("F7");
+  await settled(app);
+  await app.keyboard.press("ControlOrMeta+a");
+  const first = await at(app, 600, 60);
+  await app.mouse.move(first.x, first.y);
+  await app.keyboard.down("Shift");
+  await app.mouse.down();
+  await app.keyboard.up("Shift");
+  try { await app.keyboard.press("Escape"); }
+  finally { await app.mouse.up(); }
+  await expect(canvas(app)).toBeVisible();
+  await app.keyboard.press("Delete");
+  await nextFrame(app);
+  expect(await mock.calls("notes_edit")).toHaveLength(0);
+  expect(await sessionNotes(mock)).toHaveLength(2);
+});
+
+for (const kind of ["group", "velocity", "draw"] as const) test(`holding Escape after a ${kind} preserves the row and selection`, async ({ app, mock }) => {
+  await app.keyboard.press("F7");
+  await settled(app);
+  const grid = app.getByRole("group", { name: "Piano roll note grid" });
+  if (kind !== "draw") await app.keyboard.press("ControlOrMeta+a");
+  const { from, to } = await gesturePoints(app, kind);
+  await app.mouse.move(from.x, from.y);
+  await app.mouse.down();
+  await app.mouse.move(to.x, to.y, { steps: 3 });
+  await app.keyboard.down("Escape");
+  try {
+    await app.keyboard.down("Escape");
+    await app.mouse.move(to.x + 35, to.y - 16, { steps: 3 });
+    await app.mouse.up();
+    // Once the pointer is up the drag guard no longer protects the open row.
+    await app.keyboard.down("Escape");
+    await app.keyboard.down("Escape");
+    await nextFrame(app);
+    await expect(grid).toBeFocused();
+    expect(await mock.calls("notes_edit")).toHaveLength(0);
+  } finally { await app.keyboard.up("Escape"); }
+  if (kind === "draw") {
+    await app.keyboard.press("Escape");
+    await expect(grid).toHaveCount(0);
+  } else {
+    await app.keyboard.press("Delete");
+    await expect.poll(() => sessionNotes(mock)).toEqual([]);
+  }
+});
