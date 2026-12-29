@@ -401,7 +401,49 @@ test("dragging the same slider takes over an unsent arrow edit in one Undo step"
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
 
-for (const interruption of ["pointer cancel", "window blur", "dialog", "project replacement"] as const) {
+test("an unobserved release outside the window cannot swallow the next keyboard edit", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await dragTowardsEnd(app, gain);
+  // Simulate the OS taking the release. The next move has no pressed buttons.
+  await app.evaluate(() => window.addEventListener("pointerup", event => event.stopImmediatePropagation(),
+    { capture: true, once: true }));
+  await app.mouse.up();
+  await app.mouse.move(2, 2);
+  await expect(gain).toHaveValue("0.75");
+  await gain.press("ArrowRight");
+  await gain.press("Tab");
+  await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(0.76) });
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+test("Control-click does not edit a clip slider", async ({ app, mock }) => {
+  const { inspector } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  await gain.click({ modifiers: ["Control"] });
+  await gain.press("Tab");
+  await expect(gain).toHaveValue("0.75");
+  expect(await mock.calls("arrangement_edit")).toEqual([]);
+});
+
+test("changing the arrangement during a drag discards its preview", async ({ app, mock }) => {
+  const { inspector, canvas } = await openInspector(app);
+  const gain = slider(inspector, "Gain");
+  const { right, y } = await dragTowardsEnd(app, gain);
+  try {
+    expect(Number(await gain.inputValue())).toBeGreaterThan(audio.gain);
+    await inspector.getByRole("button", { name: "Reverse" }).press("Enter");
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ reverse: true });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await app.mouse.move(right, y, { steps: 3 });
+  } finally {
+    await app.mouse.up();
+  }
+  await expect(gain).toHaveValue("0.75");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+});
+
+for (const interruption of ["Escape", "pointer cancel", "window blur", "dialog", "project replacement"] as const) {
   test(`${interruption} discards a held clip slider`, async ({ app, mock }) => {
     const { inspector } = await openInspector(app);
     const gain = slider(inspector, "Gain");
@@ -410,10 +452,12 @@ for (const interruption of ["pointer cancel", "window blur", "dialog", "project 
       element.addEventListener("pointerdown", event => { press.id = (event as PointerEvent).pointerId; }, { once: true });
       return press;
     });
-    await dragTowardsEnd(app, gain);
+    const { right, y } = await dragTowardsEnd(app, gain);
     try {
       expect(Number(await gain.inputValue())).toBeGreaterThan(audio.gain);
-      if (interruption === "pointer cancel") {
+      if (interruption === "Escape") {
+        await app.keyboard.press("Escape");
+      } else if (interruption === "pointer cancel") {
         await gain.dispatchEvent("pointercancel", { pointerId: await pointer.evaluate(press => press.id) });
       } else if (interruption === "window blur") {
         await app.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -424,6 +468,7 @@ for (const interruption of ["pointer cancel", "window blur", "dialog", "project 
         await app.keyboard.press("ControlOrMeta+n");
         await expect(inspector).toHaveCount(0);
       }
+      await app.mouse.move(right, y, { steps: 3 });
       if (interruption !== "project replacement") await expect(gain).toHaveValue("0.75");
     } finally {
       await app.mouse.up();

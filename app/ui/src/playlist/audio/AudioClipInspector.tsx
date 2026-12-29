@@ -17,7 +17,7 @@ type Props = {
   onEdit: (stamp: ArrangementStamp, operation: InspectorResize) => void;
 };
 
-type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; cancelled: boolean };
+type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; listeners: AbortController };
 
 const sliders = [["gain", "Gain"], ["fadeIn", "Fade in"], ["fadeOut", "Fade out"]] as const;
 
@@ -31,7 +31,8 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     setPreview(null);
   }, []);
   const cancel = useCallback(() => {
-    if (drag.current) drag.current.cancelled = true;
+    // A native range can still emit input while the cancelled press is held.
+    drag.current?.listeners.abort();
     clear();
   }, [clear]);
   useEffect(() => {
@@ -40,6 +41,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "aria-modal"] });
     window.addEventListener("blur", cancel);
     return () => {
+      drag.current?.listeners.abort();
       unregister();
       window.removeEventListener("blur", cancel);
       observer.disconnect();
@@ -63,6 +65,27 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     submit(pending, pending.stamp);
   };
 
+  const beginDrag = (field: SliderField, id: number) => {
+    drag.current?.listeners.abort();
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    // WebKit can move focus to the body while its native thumb is dragging.
+    window.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || modalIsOpen()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    }, options);
+    // A release outside the window need not deliver pointerup or pointercancel.
+    window.addEventListener("pointermove", event => {
+      if (event.pointerId === id && !(event.buttons & 1)) {
+        cancel();
+        drag.current = null;
+      }
+    }, options);
+    drag.current = { stamp: origin(), id, field, listeners };
+  };
+
   const info = audioInspectorInfo(clip.content, asset, bpm, beats, unit);
   return <fieldset className="playlist-audio-inspector" aria-disabled={disabled} aria-label="Audio clip inspector">
     <div className="playlist-audio-controls">
@@ -78,27 +101,28 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
             onInput={event => {
               const held = drag.current;
               const from = held?.stamp ?? sliderDraftAt(draft.current, field, stamp)?.stamp ?? origin();
-              if (held?.cancelled || !current(from)) { cancel(); return; }
+              if (held?.listeners.signal.aborted || !current(from)) { cancel(); return; }
               const next: SliderDraft = { field, value: event.currentTarget.valueAsNumber, stamp: from };
               draft.current = next;
               setPreview(next);
             }}
             onPointerDown={event => {
-              if (event.button !== 0 || !event.isPrimary || blocked()) return;
+              if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.metaKey || blocked()) {
+                event.preventDefault();
+                return;
+              }
               // Capturing here prevents WebKit's native range thumb from dragging.
-              drag.current = { stamp: origin(), id: event.pointerId, field, cancelled: false };
+              beginDrag(field, event.pointerId);
             }}
             onPointerUp={event => {
               const held = drag.current;
               if (held?.id !== event.pointerId) return;
+              held.listeners.abort();
               drag.current = null;
-              if (!held.cancelled && current(held.stamp)) take(field);
-              else clear();
+              take(field);
             }}
             onPointerCancel={event => {
-              if (drag.current?.id !== event.pointerId) return;
-              drag.current = null;
-              clear();
+              if (drag.current?.id === event.pointerId) cancel();
             }}
             onBlur={() => {
               // WebKit blurs a focused range on press. Keep its keyboard draft
@@ -106,6 +130,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
               if (drag.current?.field !== field) take(field);
             }}
             onKeyDown={event => {
+              if (drag.current?.listeners.signal.aborted) drag.current = null;
               if (event.key === "Escape") cancel();
               if (event.key === "Enter") { event.preventDefault(); take(field); }
             }} />
