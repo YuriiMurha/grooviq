@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { PlacementRequest, ProjectView } from "../src/api/generated/contract";
-import { clickCell, expect, generatedWav, grid, gridCells, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { clickCell, expect, generatedWav, grid, gridCells, pixelsAt, presetValues, project, soundsFor, test, workspaceReady } from "./fixture";
 import { at, openRoll, sessionNotes } from "./rollHelpers";
 
 const nextProject = "/qa/next.grooviq";
@@ -13,7 +13,7 @@ test.use({ seed: {
     [nextProject]: { kind: "project", project: project(["Hat"]) } },
 } });
 
-type Probe = { searched?: number; preparing: boolean; ready: boolean; release?: () => void };
+type Probe = { sliceNotes?: number; searched?: number; preparing: boolean; ready: boolean; release?: () => void };
 type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
 
@@ -47,6 +47,15 @@ async function openLibrary(app: Page, hold?: "prepare" | "description") {
       if (cmd === "library_preview") return;
       if (cmd === "library_prepare_placement") {
         request = args?.request as PlacementRequest;
+        const { destination } = request;
+        if (destination.kind === "swap") {
+          const view = await invoke("project_view") as ProjectView;
+          if (view.channels.find(c => c.id === destination.channel)?.sampleRevision !== destination.sampleRevision) {
+            throw { kind: "samplerChanged" };
+          }
+          if (probe.sliceNotes && !destination.confirmed) throw { kind: "confirmSwap", notes: probe.sliceNotes };
+          if (destination.confirmed !== (probe.sliceNotes ?? 0)) throw { kind: "samplerChanged" };
+        }
         probe.preparing = true;
         if (hold === "prepare" && !ticket) await new Promise<void>(resolve => { probe.release = resolve; });
         probe.ready = true;
@@ -63,7 +72,9 @@ async function openLibrary(app: Page, hold?: "prepare" | "description") {
           track: destination.track, startTick: destination.startTick });
         return { kind: "clip", arrangement, undo: await invoke("history_head", { undo: true }) };
       }
-      let view = await invoke("channel_add", { generation, path }) as ProjectView;
+      let view = (destination.kind === "swap"
+        ? await invoke("channel_set_sample", { generation, channel: destination.channel, path })
+        : await invoke("channel_add", { generation, path })) as ProjectView;
       if (destination.kind === "hit") {
         view = await invoke("project_edit", { generation,
           stamp: { generation, patternId: destination.pattern, revision: view.notesRevision },
@@ -698,4 +709,121 @@ test("a piano-roll note still in flight at the drop belongs before the sound", a
   await app.keyboard.press("ControlOrMeta+z");
   await expect(app.locator(".sound-message")).toContainText(/Bell.*wasn’t added/);
   expect(await sessionNotes(mock)).toHaveLength(1);
+});
+
+async function dragToKick(app: Page) {
+  const box = (await app.getByRole("button", { name: /^Kick Kick/ }).boundingBox())!;
+  await app.getByRole("option", { name: /Bell/ }).hover();
+  await app.mouse.down();
+  await app.mouse.move(box.x + box.width / 2, box.y + box.height * 0.7, { steps: 8 });
+  await expect(app.locator(".sound-message")).toHaveText("Swap the sound of Kick");
+}
+
+async function swapFromMenu(app: Page) {
+  await app.getByRole("button", { name: /^Kick Kick/ }).press("Shift+F10");
+  const swap = app.getByRole("menuitem", { name: "Use waiting sound" });
+  await app.keyboard.press("ArrowDown");
+  await expect(swap).toBeFocused();
+  await app.keyboard.press("Enter");
+}
+
+test("a sampler plate swaps in place and one Undo restores the previous sound", async ({ app, mock }) => {
+  await openLibrary(app);
+  await clickCell(app, 0, 2);
+  await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).not.toBeNull();
+  const before = await mock.view();
+  await dragToKick(app);
+  await app.mouse.up();
+  await expect(app.locator(".sound-message")).toHaveText("Swapped the sound of Kick.");
+  await expect(app.getByRole("button", { name: /^Kick Bell/ })).toBeVisible();
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  expect((await mock.view()).pattern.cells).toEqual(before.pattern.cells);
+  await app.getByRole("button", { name: /^Undo:/ }).click();
+  await expect(app.getByRole("button", { name: /^Kick Kick/ })).toBeVisible();
+  expect((await mock.view()).pattern.cells).toEqual(before.pattern.cells);
+});
+
+test("declining a slice swap keeps the pick and Undo outside the question", async ({ app, mock }) => {
+  await openLibrary(app);
+  await clickCell(app, 0, 1);
+  await expect.poll(async () => (await mock.view()).pattern.cells["1"][1]).not.toBeNull();
+  await app.evaluate(() => { (window as unknown as Host).probe.sliceNotes = 2; });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await expect(app.getByRole("button", { name: "Put Bell back" })).toBeVisible();
+  await swapFromMenu(app);
+  const question = app.getByRole("dialog", { name: "Swap the sound of Kick?" });
+  await expect(question).toBeVisible();
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  expect((await mock.view()).pattern.cells["1"][1]).not.toBeNull();
+  expect(await mock.calls("channel_set_sample")).toHaveLength(0);
+  await expect(app.getByRole("button", { name: "Put Bell back" })).toBeVisible();
+  await swapFromMenu(app);
+  await question.getByRole("button", { name: "Swap sound" }).click();
+  await expect(app.getByRole("button", { name: /^Kick Bell/ })).toBeVisible();
+  await expect(app.getByRole("button", { name: "Put Bell back" })).toHaveCount(0);
+  expect(await mock.calls("channel_set_sample")).toHaveLength(1);
+});
+
+test("a relink while the slice question is open leaves the new file in place", async ({ app, mock }) => {
+  await openLibrary(app);
+  await app.evaluate(() => { (window as unknown as Host).probe.sliceNotes = 1; });
+  await dragToKick(app);
+  await app.mouse.up();
+  const swap = app.getByRole("button", { name: "Swap sound", exact: true });
+  await expect(swap).toBeVisible();
+  await app.evaluate(() => (window as unknown as Host).__TAURI_INTERNALS__.invoke("channel_set_sample",
+    { channel: 1, generation: 0, path: "/qa/sounds/Rim.wav" }));
+  await swap.click();
+  await expect(app.locator(".sound-message")).toContainText("That sampler changed");
+  expect(await mock.eval("m => m.view().channels[0].sampleName")).toBe("Rim.wav");
+  expect(await mock.calls("channel_set_sample")).toHaveLength(1);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test("Escape cancels the outlined swap before release", async ({ app, mock }) => {
+  await openLibrary(app);
+  await dragToKick(app);
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await expect(app.locator(".sound-message")).toHaveCount(0);
+  expect(await mock.calls("channel_set_sample")).toHaveLength(0);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test("relinking an outlined plate before release never appends or overwrites it", async ({ app, mock }) => {
+  await openLibrary(app);
+  await dragToKick(app);
+  await app.evaluate(() => (window as unknown as Host).__TAURI_INTERNALS__.invoke("channel_set_sample",
+    { channel: 1, generation: 0, path: "/qa/sounds/Rim.wav" }));
+  await mock.emit("notes-changed", 2);
+  await expect(app.getByRole("button", { name: /^Kick Rim/ })).toBeVisible();
+  await app.mouse.up();
+  await expect(app.locator(".sound-message")).toContainText("That sampler changed");
+  expect(await mock.calls("channel_set_sample")).toHaveLength(1);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test.describe("other rack targets", () => {
+  const song = project(["Lost", "Lead"]);
+  song.channels[0].embedded = false;
+  Object.assign(song.channels[1], { kind: "synth", sample: null, preset: "808 Glide", synth: presetValues("808 Glide") });
+  test.use({ seed: { project: song, files: soundsFor(["Bell"]) } });
+
+  test("a missing sampler accepts a swap and a synth name appends", async ({ app, mock }) => {
+    await openLibrary(app);
+    for (const name of [/^Lost Missing/, /^Lead /]) {
+      const box = (await app.getByRole("button", { name }).boundingBox())!;
+      await app.getByRole("option", { name: /Bell/ }).hover();
+      await app.mouse.down();
+      await app.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
+      await app.mouse.up();
+      if (name.test("Lost Missing")) await expect(app.getByRole("button", { name: /^Lost Bell/ })).toBeVisible();
+    }
+    await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Lost", "Lead", "Bell"]);
+    expect(await mock.calls("channel_set_sample")).toHaveLength(1);
+    expect(await mock.calls("channel_add")).toHaveLength(1);
+  });
 });

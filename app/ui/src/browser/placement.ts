@@ -1,3 +1,4 @@
+import type { ChannelView } from "../api/project";
 import type { ArrangementStamp } from "../api/arrangement";
 import type { PatternStamp } from "../api/patterns";
 import { MAX_SONG_TICKS, type Point } from "../playlist/geometry";
@@ -11,9 +12,15 @@ type Source = Readonly<{
 
 type Pointer = Point & { readonly pointerId: number };
 
-// Supply the topmost hit only. The rack resolves synth plates and gaps to
-// append. A sampler plate, a covered surface or an invalid Playlist hit is null.
+export type Swap = Readonly<{ kind: "swap"; channel: number; sampleRevision: string; name: string }>;
+
+export function swapTarget(channel: ChannelView): Swap | null {
+  return channel.kind === "sampler" && channel.sampleRevision
+    ? { kind: "swap", channel: channel.id, sampleRevision: channel.sampleRevision, name: channel.name } : null;
+}
+
 export type Destination =
+  | Swap
   | { readonly kind: "append" }
   | { readonly kind: "hit"; readonly pattern: Readonly<PatternStamp>; readonly step: number }
   | { readonly kind: "clip"; readonly stamp: ArrangementStamp; readonly track: number; readonly startTick: number };
@@ -31,6 +38,7 @@ export type Release =
 export function copyDestination(target: Destination): Destination {
   switch (target.kind) {
     case "append": return { kind: "append" };
+    case "swap": return { ...target };
     case "hit": {
       const { generation, patternId, revision } = target.pattern;
       return { kind: "hit", pattern: { generation, patternId, revision }, step: target.step };
@@ -45,6 +53,8 @@ export function copyDestination(target: Destination): Destination {
 function sameTarget(shown: Destination, current: Destination) {
   switch (shown.kind) {
     case "append": return current.kind === "append";
+    case "swap": return current.kind === "swap" && shown.channel === current.channel &&
+      shown.sampleRevision === current.sampleRevision;
     case "hit": return current.kind === "hit" && shown.step === current.step &&
       shown.pattern.generation === current.pattern.generation && shown.pattern.patternId === current.pattern.patternId;
     case "clip": return current.kind === "clip" && shown.track === current.track && shown.startTick === current.startTick &&
@@ -55,6 +65,7 @@ function sameTarget(shown: Destination, current: Destination) {
 export function validDestination(target: Destination, generation: number) {
   switch (target.kind) {
     case "append": return true;
+    case "swap": return Number.isSafeInteger(target.channel) && target.channel >= 0 && !!target.sampleRevision;
     case "hit": return target.pattern.generation === generation && Number.isSafeInteger(target.step) &&
       target.step >= 0 && target.step < 256;
     case "clip": return target.stamp.generation === generation && Number.isSafeInteger(target.track) && target.track >= 0 &&

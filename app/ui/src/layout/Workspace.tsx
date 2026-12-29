@@ -129,7 +129,7 @@ function sameParameters(a: Record<string, number>, b: Record<string, number>) {
 const sameChannel = compareFields<ChannelView>({
   mixerTrack: "value", mixerNumber: "value",
   id: "value", name: "value", color: "value", kind: "value", roll: "value", missing: "value",
-  preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value",
+  preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value", sampleRevision: "value",
   sampleFrames: "value", stepAudible: "value", volume: "value", pan: "value", mute: "value", solo: "value",
   choke: "value", sampler: sameParameters, synth: sameParameters,
 });

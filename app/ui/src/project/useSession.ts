@@ -50,6 +50,14 @@ export function useSession(onError: (message: string) => void) {
       !view.dirty && (prev.view === null || prev.view.dirty || prev.view.path !== view.path);
     latest.current = { view, cleanSince: becameClean ? Date.now() : prev.cleanSince };
     setState(latest.current);
+    if (prev.view?.generation === view.generation) {
+      const prior = new Map(prev.view.channels.map(c => [c.id, c]));
+      for (const channel of view.channels) {
+        const old = prior.get(channel.id);
+        if (old && (old.sampleRevision !== channel.sampleRevision ||
+          old.sampleReference !== channel.sampleReference)) sampleReplaced(channel.id);
+      }
+    }
     if (!readback || !echoesView(prev.view, view)) undoLine.publish(view);
   }, [undoLine]);
 
@@ -171,16 +179,7 @@ export function useSession(onError: (message: string) => void) {
         current: () => still() && !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
           latest.current.view?.generation === captured.generation,
         readView: projectView, readPatterns: patternList, invalidate, publishArrangement,
-        adopt: view => {
-          const previous = latest.current.view;
-          adopt(view);
-          if (!previous || latest.current.view !== view) return;
-          // Undo can swap two different files with the same displayed name.
-          const paths = new Map(previous.channels.map(c => [c.id, c.sampleReference]));
-          for (const channel of view.channels) {
-            if (paths.has(channel.id) && paths.get(channel.id) !== channel.sampleReference) sampleReplaced(channel.id);
-          }
-        },
+        adopt: view => adopt(view),
       });
     } finally { unanswered.current--; }
   }, [enqueueMutation, adopt]);

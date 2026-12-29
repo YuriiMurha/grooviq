@@ -15,6 +15,8 @@ export function placementRequest({ project, destination, sound }: Submission) {
   const source = { generation, root: sound.root, revision: sound.revision, id: sound.id };
   switch (destination.kind) {
     case "append": return { ...source, destination: { kind: "append" as const } };
+    case "swap": return { ...source, destination: { kind: "swap" as const, channel: destination.channel,
+      sampleRevision: destination.sampleRevision, confirmed: 0 } };
     case "hit": return { ...source, destination: { kind: "hit" as const, pattern: destination.pattern.patternId, step: destination.step } };
     case "clip": return { ...source, destination: { kind: "clip" as const, track: destination.track, startTick: destination.startTick } };
   }
@@ -164,7 +166,8 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
           check();
           const after = await readBack(signal => session.recover(origin, clip, signal));
           check();
-          if (!before) throw "uncertain";
+          // A replacement keeps the same ID. A new channel cannot prove it landed.
+          if (!before || request.destination.kind === "swap") throw "uncertain";
           const known = new Set(before);
           if (!after.some(id => !known.has(id))) throw "notAdded";
           result = "recovered";
@@ -240,6 +243,7 @@ export function placementProblem(reason: unknown, name = "this sound") {
     case "stale": return { code: reason, message: "This folder changed. Choose the sound again." };
     case "projectChanged": return { code: reason, message: "The project changed. Place the sound again." };
     case "patternChanged": return { code: reason, message: "The pattern changed. Pick a step again." };
+    case "samplerChanged": return { code: reason, message: "That sampler changed. Drop the sound again." };
     case "trackChanged": return { code: reason, message: "That track changed. Drop the sound again." };
     case "workerFailed": return { code: reason, message: workerNotice };
     case "invalidId":

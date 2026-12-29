@@ -486,6 +486,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         sampleName: c.sample ? fileName(c.sample) : null,
         sampleNameBasis: c.sample === null ? null : c.embedded === false ? "storedReference" : "availableFile",
         sampleReference: c.sample,
+        sampleRevision: c.kind === "synth" ? undefined : [s.generation, c.id, trimIdentities.get(c.id)?.sample ?? 0n].join(":"),
         missing: missing(c),
         stepAudible: !c.mute && (!anySolo || c.solo) && (c.kind === "synth" || (c.sample !== null && !missing(c))),
         // session.rs: the decoded sample's length; none while it is missing.
@@ -3284,6 +3285,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const destinations = {
     append: {},
     hit: { pattern: u32, step: u32 },
+    swap: { channel: u32, sampleRevision: str, confirmed: u32 },
     clip: { track: u32, startTick: u32 },
   } satisfies { [K in PlacementDestination["kind"]]: Checks<Omit<Extract<PlacementDestination, { kind: K }>, "kind">> };
   const destination = validator<PlacementDestination>((v) => {

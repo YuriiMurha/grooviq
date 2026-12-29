@@ -536,7 +536,7 @@ export class BrowserModel {
     this.placements.push(entry);
     if (this.host.undoHead) {
       finishAdjustments();
-      const undo = pendingSound(name);
+      const undo = pendingSound(name, item.destination.kind === "swap" ? item.destination.name : undefined);
       entry.undo = undo;
       entry.reading = this.host.undoHead().then(token => {
         // An earlier placement may already have supplied a fresher head.
@@ -623,7 +623,9 @@ export class BrowserModel {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
       if (this.placements[0] !== item || !sameProject(this.host.current(), item.request.project)) return;
-      hide = this.host.progress?.(item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
+      const target = item.request.destination;
+      hide = this.host.progress?.(target.kind === "swap" ? "Swapping the sound of " + target.name + "…" :
+        item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
     };
     this.finishProgress = () => {
       clearTimeout(timer);

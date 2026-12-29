@@ -34,6 +34,7 @@ function bind(
   reveal: (id: number) => void,
 ) {
   const notices = soundNotices();
+  const question = soundSlot<{ name: string; notes: number; answer: (yes: boolean) => void }>();
   const stamp = () => latest.session.context.stamp();
   const current = () => latest.session.latest.current.view && !isProjectReplacing() && !modalIsOpen() ? stamp() : null;
   const work = new TransitionWork();
@@ -41,13 +42,39 @@ function bind(
   let pending: Job | undefined;
   const flow = placementFlow<PlacementReply>({
     clear(ticket) {
-      if (ticket === undefined || ticket === pending?.ticket) pending = undefined;
+      if (ticket === undefined || ticket === pending?.ticket) {
+        pending = undefined;
+        question.snapshot()?.answer(false);
+      }
       return invokeCommand("library_clear_placement", { ticket });
     },
     async prepare(request) {
       const job: Job = { destination: request.destination, expires: 0 };
       pending = job;
-      job.ticket = await invokeCommand("library_prepare_placement", { request });
+      try {
+        job.ticket = await invokeCommand("library_prepare_placement", { request });
+      } catch (reason) {
+        const { destination } = request;
+        if (destination.kind !== "swap" || !reason || typeof reason !== "object" ||
+          !("kind" in reason) || reason.kind !== "confirmSwap" || !("notes" in reason) ||
+          typeof reason.notes !== "number" || !Number.isSafeInteger(reason.notes) || reason.notes <= 0) throw reason;
+        const notes = reason.notes;
+        const valid = () => pending === job && stamp().generation === request.generation;
+        await waitForDialog(() => !!current(), valid, performance.now() + 30_000);
+        if (!valid()) throw "cancelled";
+        const row = latest.session.latest.current.view?.channels.find(c => c.id === destination.channel);
+        if (!row || row.sampleRevision !== destination.sampleRevision) throw "samplerChanged";
+        const yes = await new Promise<boolean>(resolve => {
+          question.show({ name: row.name, notes, answer(accepted) {
+            question.show(null);
+            resolve(accepted);
+          } });
+        });
+        if (!yes || !valid()) throw "cancelled";
+        job.ticket = await invokeCommand("library_prepare_placement", {
+          request: { ...request, destination: { ...destination, confirmed: notes } },
+        });
+      }
       job.expires = performance.now() + 30_000;
       return job.ticket;
     },
@@ -116,7 +143,10 @@ function bind(
       model.acceptedPlacement(reply.undo?.token);
       const destination = pending?.destination;
       let message: string;
-      if (reply.kind === "sampler") {
+      if (reply.kind === "sampler" && destination?.kind === "swap") {
+        const channel = reply.view.channels.find(c => c.id === destination.channel);
+        message = "Swapped the sound of " + (channel?.name || "the sampler");
+      } else if (reply.kind === "sampler") {
         const { view } = reply;
         const channel = view.channels.at(-1)!;
         reveal(channel.id);
@@ -160,12 +190,13 @@ function bind(
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
     if (!target) return preview.show(null);
-    const text = target.clip?.reason ?? (target.offTrack ? "Drop on a Playlist track." :
+    const text = target.clip?.reason ?? (target.swap ? "Swap the sound of " + target.swap.name :
+      target.offTrack ? "Drop on a Playlist track." :
       "Add " + soundName(target.sound.name) + (target.clip ? describeClip(target.clip, latest) :
         target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel"));
     preview.show({ ...target, text });
   });
-  return { model, work, flow, latest, drag, notices, preview };
+  return { model, work, flow, latest, drag, notices, preview, question };
 }
 
 export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
@@ -194,7 +225,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     return () => { binding.drag.cancel(); unregister(); retiring(); replaced(); failed(); };
   }, [binding]);
   return useMemo(() => ({
-    model: binding.model, waiting, reveal, preview: binding.preview, focusBrowser,
+    model: binding.model, question: binding.question, waiting, reveal, preview: binding.preview, focusBrowser,
     startDrag: binding.drag.start, cancelDrag: binding.drag.cancel, notices: binding.notices, unsettled: binding.work.unsettled,
   }), [binding, waiting, reveal]);
 }

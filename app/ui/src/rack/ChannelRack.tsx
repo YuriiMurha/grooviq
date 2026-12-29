@@ -1,3 +1,4 @@
+import { swapTarget } from "../browser/placement";
 import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
 import { Slider } from "../kit/Slider";
@@ -285,6 +286,13 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
                 key={ch.id}
                 channel={ch}
                 emptySynth={emptySynth(ch, pattern.cells)}
+                onSwap={sounds?.waiting && ch.kind === "sampler" ? () => {
+                  const destination = swapTarget(ch);
+                  const project = sounds.model.host.current();
+                  if (destination && project?.generation === view.generation && sounds.waiting && sounds.model.isSelected(sounds.waiting)) {
+                    void sounds.model.place({ project, destination, sound: sounds.waiting });
+                  }
+                } : undefined}
                 onMix={(change) => apply({ kind: "changeChannelMix", channel: ch.id, change })}
                 onLiveMix={(field, value) => previews?.update({ ...stamp(), generation: view.generation }, ch.id, field, value)}
                 onError={onError}

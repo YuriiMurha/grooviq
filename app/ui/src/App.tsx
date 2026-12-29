@@ -583,7 +583,7 @@ export function App() {
           )}
           {view && <Workspace sounds={sounds} panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <SoundAction model={sounds.model} notices={sounds.notices} preview={sounds.preview}
+        <SoundAction question={sounds.question} model={sounds.model} notices={sounds.notices} preview={sounds.preview}
           history={{ line: session.undoLine, undo: token => stepHistory(false, token),
             patterns: patterns.state.canonical, view }} />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
