@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { decodeNotes } from "../src/api/notes";
 import type { ArrangementReply, AutomationContent } from "../src/api/arrangement";
-import { mockSeed } from "./fixture";
+import { mockSeed, project } from "./fixture";
 import { installMockTauri, type MockSeed } from "./mockTauri";
 
 const replay = JSON.parse(readFileSync(new URL("../../../tests/fixtures/session-replay.json", import.meta.url), "utf8")) as {
@@ -132,4 +133,83 @@ test("a seeded automation clip can resize with its decoded curve", async ({ page
   expect(edit).toMatchObject({ status: "applied", generation: 0, revision: 1, changed: true, createdIds: [] });
   expect(oversized).toMatchObject({ status: "refused", revision: 1, changed: false });
   expect(oversized.message).toMatch(/^arrangement list limit exceeded/);
+});
+
+test("late sampler analysis cannot overwrite an accepted edit after same-name relink", async ({ page }) => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/sampler-replay.json", import.meta.url), "utf8")) as {
+    name: string; level: number; wav: number[]; expected: unknown;
+  };
+  const path = "/qa/relocated/" + fixture.name;
+  const original = "/qa/sounds/" + fixture.name;
+  const audio = { kind: "sample" as const, wav: fixture.wav, seconds: (fixture.wav.length - 44) / 96000 };
+  await page.evaluate(installMockTauri, mockSeed({
+    project: project([fixture.name.slice(0, -4)]), files: { [path]: audio, [original]: audio },
+  }));
+  const actual = await page.evaluate(async ({ path, level }) => {
+    type Reply = import("../src/api/sampler").SamplerReply;
+    const { invoke } = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: Record<string, unknown>) => Promise<Reply> };
+    }).__TAURI_INTERNALS__;
+    const send = (request: import("../src/api/sampler").SamplerRequest) => invoke("sampler_command", { request });
+    const view = async () => (await send({ kind: "view", generation: 0, channel: 1 })).state!;
+    const target = { channel: 1, stamp: (await view()).trim.stamp };
+    const plan = await send({ kind: "plan", target, action: { kind: "level", gain: level } });
+    if (plan.result.kind !== "planned") throw new Error("level was not planned");
+    const applied = await send({ kind: "apply", target, ticket: plan.result.ticket, decision: "apply" });
+    if (applied.result.kind !== "applied") throw new Error("level was not applied");
+    const captured = { channel: 1, stamp: applied.state!.trim.stamp };
+    const ready = await send({ kind: "prepareAnalysis", target: captured, oneShot: false });
+    if (ready.result.kind !== "analysisReady") throw new Error("no ticket");
+    const { __grooviqMock: mock } = window as unknown as {
+      __grooviqMock: { holdSampler(ticket: string): void; releaseSampler(ticket: string): void };
+    };
+    mock.holdSampler(ready.result.ticket);
+    const late = send({ kind: "analyse", target: captured, ticket: ready.result.ticket });
+    await invoke("channel_set_sample", { generation: 0, channel: 1, path });
+    const relinked = await view();
+    mock.releaseSampler(ready.result.ticket);
+    const reply = await late;
+    const after = await view();
+    return { stale: reply.result.kind, stampChanged: relinked.trim.stamp !== captured.stamp,
+      revisionPreserved: after.revision === relinked.revision, level: after.recipe?.level };
+  }, { path, level: fixture.level });
+  expect(actual).toEqual(fixture.expected);
+});
+
+test("the native sampler write fixture changes notes only after accepting the plan", async ({ page }) => {
+  const { write } = JSON.parse(readFileSync(new URL("../../../tests/fixtures/sampler-replay.json", import.meta.url), "utf8")) as {
+    write: NonNullable<MockSeed["samplerWrite"]>;
+  };
+  const initial = project(["Loop"], {}, { bpm: 140 });
+  initial.channels[0].frames = 24000;
+  initial.channels[0].recipe = {
+    start: 0, end: 24000, mode: { kind: "slices" }, level: 1, fadeIn: 0, fadeOut: 0, key: null, tempo: null,
+    slices: [0, 12000].map((start, i) => ({ start, trigger: start, key: 60 + i,
+      settings: { slice: String(i), gain: 1, cents: 0, muted: false, reverse: false, fadeOut: 0 } })),
+  };
+  await page.evaluate(installMockTauri, mockSeed({ project: initial, samplerWrite: write }));
+  const result = await page.evaluate(async () => {
+    const { invoke } = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const send = (request: import("../src/api/sampler").SamplerRequest) =>
+      invoke("sampler_command", { request }) as Promise<import("../src/api/sampler").SamplerReply>;
+    const bytes = async () => Array.from(new Uint8Array(await invoke("pattern_notes") as ArrayBuffer));
+    const { state } = await send({ kind: "view", generation: 0, channel: 1 });
+    if (!state) throw new Error("Missing sampler");
+    const target = { channel: 1, stamp: state.trim.stamp };
+    const plan = await send({ kind: "planWrite", mode: "notes", target, revision: state.revision });
+    if (plan.result.kind !== "writePlanned") throw new Error("missing write plan");
+    const before = await bytes();
+    const commit = { kind: "write", target, ticket: plan.result.ticket, decision: "apply" } as const;
+    const applied = await send(commit);
+    const replay = await send(commit);
+    return { before, after: await bytes(), applied: applied.result.kind, replay: replay.result.kind };
+  });
+  expect(result.applied).toBe("applied");
+  expect(result.replay).toBe("refused");
+  expect(decodeNotes(Uint8Array.from(result.before).buffer).notes).toEqual([]);
+  expect(decodeNotes(Uint8Array.from(result.after).buffer).notes).toMatchObject(
+    write.notes.map(note => ({ ...note, velocity: Math.fround(note.velocity) })),
+  );
 });

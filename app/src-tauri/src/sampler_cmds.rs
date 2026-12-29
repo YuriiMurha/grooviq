@@ -2,7 +2,7 @@
 //! Analysis and waveform scans borrow an immutable PCM snapshot off-lock.
 #[path = "sampler_cmds/types.rs"]
 mod types;
-use grooviq_engine::SampleBuf;
+use grooviq_engine::{AudioOutput, ChannelId, Controller, SampleBuf, SamplerPreview};
 use grooviq_project::{
     ProjectKey, TimeSignature,
     notes::sampler_write::WriteMode,
@@ -10,6 +10,7 @@ use grooviq_project::{
     session::{SamplerDecision, SamplerPlan, SamplerStamp, Session, SliceWritePlan},
 };
 use std::{
+    num::NonZeroU64,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -376,7 +377,10 @@ impl Editor {
 #[derive(Clone)]
 pub struct SamplerState {
     session: Arc<Mutex<Session>>,
+    controller: Arc<Mutex<Controller>>,
+    output: Arc<AudioOutput>,
     editor: Arc<Mutex<Editor>>,
+    audition: Arc<Mutex<Option<NonZeroU64>>>,
     jobs: Arc<Jobs>,
     page: Arc<AtomicUsize>,
 }
@@ -391,20 +395,50 @@ struct Jobs {
 }
 
 impl SamplerState {
-    pub fn new(session: Arc<Mutex<Session>>) -> Self {
+    pub fn new(
+        session: Arc<Mutex<Session>>,
+        controller: Arc<Mutex<Controller>>,
+        output: Arc<AudioOutput>,
+    ) -> Self {
         Self {
             session,
+            controller,
+            output,
             editor: Default::default(),
+            audition: Default::default(),
             jobs: Default::default(),
             page: Default::default(),
         }
     }
     pub fn close(&self) {
-        self.page.fetch_add(1, Ordering::Release);
+        {
+            let mut current = lock(&self.audition);
+            self.page.fetch_add(1, Ordering::Release);
+            if let Some(token) = current.take() {
+                lock(&self.controller).stop_sampler_preview(token);
+            }
+        }
         let mut editor = lock(&self.editor);
         editor.analysis = None;
         editor.pending = None;
         editor.planning = None;
+    }
+
+    fn preview_status(&self, token: String, stop: bool) -> SamplerReply {
+        let mut current = lock(&self.audition);
+        let id = number(&token).ok().and_then(NonZeroU64::new);
+        let position = id.filter(|id| Some(*id) == *current).and_then(|id| {
+            let controller = lock(&self.controller);
+            if stop {
+                controller.stop_sampler_preview(id);
+                *current = None;
+            }
+            controller.sampler_preview_position(id)
+        });
+        SamplerReply {
+            state: None,
+            result: SamplerResult::Preview { token, position },
+        }
     }
 
     fn plan(
@@ -456,16 +490,23 @@ impl SamplerState {
         Ok(result)
     }
 
-    fn cancelled(&self, target: &SamplerTarget, ticket: &str) -> bool {
-        // Do not block a scan behind a save. Publication rechecks ownership.
-        let Ok(s) = self.session.try_lock() else {
-            return false;
-        };
-        let editor = lock(&self.editor);
-        !editor
-            .analysis
-            .as_ref()
-            .is_some_and(|a| a.check(&s, target, ticket).is_ok())
+    fn scan(
+        &self,
+        snapshot: &Snapshot,
+        target: &SamplerTarget,
+        ticket: &str,
+    ) -> Result<Suggestions, String> {
+        snapshot.run(|| {
+            // Do not block a scan behind a save. Publication rechecks ownership.
+            let Ok(s) = self.session.try_lock() else {
+                return false;
+            };
+            let editor = lock(&self.editor);
+            !editor
+                .analysis
+                .as_ref()
+                .is_some_and(|a| a.check(&s, target, ticket).is_ok())
+        })
     }
 
     fn analyse(&self, target: &SamplerTarget, ticket: String) -> Result<SamplerResult, String> {
@@ -478,7 +519,7 @@ impl SamplerState {
             let s = lock(&self.session);
             lock(&self.editor).snapshot(&s, target, &ticket)?
         };
-        let suggestions = snapshot.run(|| self.cancelled(target, &ticket));
+        let suggestions = self.scan(&snapshot, target, &ticket);
         let s = lock(&self.session);
         let mut editor = lock(&self.editor);
         match suggestions {
@@ -540,6 +581,8 @@ impl SamplerState {
     ) -> SamplerReply {
         use SamplerRequest::*;
         let (target, result) = match request {
+            Stop { token } => return self.preview_status(token, true),
+            Progress { token } => return self.preview_status(token, false),
             Analyse { target, ticket } => {
                 let result = self.analyse(&target, ticket);
                 (target, result)
@@ -589,7 +632,8 @@ impl SamplerState {
                     | CancelAnalysis { target, .. }
                     | PlanWrite { target, .. }
                     | Apply { target, .. }
-                    | Write { target, .. } => target.channel,
+                    | Write { target, .. }
+                    | Preview { target, .. } => target.channel,
                     _ => unreachable!(),
                 };
                 let result = (|| match request {
@@ -622,6 +666,35 @@ impl SamplerState {
                         ticket,
                         decision,
                     } => editor.decide(&mut s, target, ticket, decision, true),
+                    Preview {
+                        target,
+                        sound,
+                        repeat,
+                    } => {
+                        target.check(&s)?;
+                        let id = ChannelId(channel);
+                        let instance = lock(&self.controller).channel_instance(id).ok_or(STALE)?;
+                        let mode = match sound {
+                            SamplerAudition::Edited => SamplerPreview::Edited,
+                            SamplerAudition::Original => SamplerPreview::Original,
+                            SamplerAudition::OriginalKey { key } => {
+                                SamplerPreview::OriginalKey(key)
+                            }
+                        };
+                        let mut current = lock(&self.audition);
+                        if self.page.load(Ordering::Acquire) != page {
+                            return Err(STALE.into());
+                        }
+                        let token = self
+                            .output
+                            .begin_sampler_preview(id, instance, mode, repeat)
+                            .map_err(text)?;
+                        *current = Some(token);
+                        Ok(SamplerResult::Preview {
+                            token: token.to_string(),
+                            position: lock(&self.controller).sampler_preview_position(token),
+                        })
+                    }
                     _ => unreachable!(),
                 })();
                 let response = reply(&s, channel, result);
@@ -647,6 +720,12 @@ pub async fn sampler_command(
 ) -> Result<self::SamplerReply, String> {
     let state = state.inner().clone();
     let page = state.page.load(Ordering::Acquire);
+    if matches!(
+        request,
+        SamplerRequest::Stop { .. } | SamplerRequest::Progress { .. }
+    ) {
+        return Ok(state.command(page, request, |_, _| {}));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         state.command(page, request, |before, after| {
             crate::notes_cmds::notes_changed(&app, before, after)

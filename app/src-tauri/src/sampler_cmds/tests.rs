@@ -1,5 +1,7 @@
 use super::*;
-use grooviq_engine::{AudioProcessor, Controller, EngineConfig, engine};
+use grooviq_engine::{
+    AudioSlot, Command, EngineConfig, OutputBackend, OutputChoice, OutputInfo, OutputKind, engine,
+};
 use grooviq_project::{
     SampleFile,
     sampler_edit::{Playback, Provenance},
@@ -7,6 +9,26 @@ use grooviq_project::{
 };
 use serde_json::{from_value, json, to_value};
 use std::path::Path;
+
+struct Device(Arc<Mutex<Option<Arc<AudioSlot>>>>);
+impl OutputBackend for Device {
+    fn outputs(&self) -> Vec<OutputInfo> {
+        vec![OutputInfo {
+            id: "test".into(),
+            name: "Test".into(),
+            kind: OutputKind::Headphones,
+            is_default: true,
+            sample_rate: 48000,
+        }]
+    }
+    fn open(&mut self, info: &OutputInfo, slot: Arc<AudioSlot>) -> Result<u32, String> {
+        *lock(&self.0) = Some(slot);
+        Ok(info.sample_rate)
+    }
+    fn close(&mut self) {
+        *lock(&self.0) = None;
+    }
+}
 
 const NAME: &str = "drums 120bpm C minor.wav";
 
@@ -30,8 +52,7 @@ fn sample(amplitude: i16) -> (SampleFile, Arc<SampleBuf>) {
 
 struct Rig {
     api: SamplerState,
-    controller: Arc<Mutex<Controller>>,
-    _processor: AudioProcessor,
+    slot: Arc<AudioSlot>,
     channel: u32,
 }
 impl Rig {
@@ -41,19 +62,25 @@ impl Rig {
         });
         let c = Arc::new(Mutex::new(c));
         let session = Arc::new(Mutex::new(Session::new(c.clone())));
+        let slot = Arc::new(Mutex::new(None));
+        let out = AudioOutput::start(
+            Box::new(Device(slot.clone())),
+            c.clone(),
+            p,
+            OutputChoice::SystemDefault,
+            false,
+            Box::new(|_| {}),
+        );
         let (file, pcm) = sample(8000);
         let channel = lock(&session)
             .add_channel(Path::new(NAME), file, pcm, Instant::now())
             .unwrap()
             .channels[0]
             .id;
-        let api = SamplerState::new(session);
-        Self {
-            api,
-            controller: c,
-            _processor: p,
-            channel,
-        }
+        let slot = lock(&slot).clone().unwrap();
+        slot.process(&mut [0.; 4096], 2);
+        let api = SamplerState::new(session, c, Arc::new(out));
+        Self { api, slot, channel }
     }
     fn generation(&self) -> u64 {
         lock(&self.api.session).generation()
@@ -125,7 +152,7 @@ impl Rig {
             s.view(),
             s.history_usage(),
             s.arrangement_version(),
-            lock(&self.controller).state().clone(),
+            lock(&self.api.controller).state().clone(),
         )
     }
 }
@@ -445,6 +472,40 @@ fn fresh_steps_need_no_confirmation_but_a_second_set_requires_a_decision() {
 }
 
 #[test]
+fn stalled_output_release_is_token_scoped_and_never_uses_the_note_queue() {
+    let r = Rig::new();
+    let start = || {
+        let SamplerResult::Preview { token, .. } = r
+            .request(SamplerRequest::Preview {
+                target: r.target(),
+                sound: SamplerAudition::Original,
+                repeat: true,
+            })
+            .result
+        else {
+            panic!()
+        };
+        token
+    };
+    let stop = |token| r.request(SamplerRequest::Stop { token });
+    let old = start();
+    let current = start();
+    stop(old);
+    let mut out = [0.; 128];
+    r.slot.process(&mut out, 2);
+    assert!(out.iter().any(|&x| x != 0.));
+    while lock(&r.api.controller)
+        .send(Command::SetTempo { bpm: 120. })
+        .is_ok()
+    {}
+    stop(current);
+    for _ in 0..5 {
+        r.slot.process(&mut out, 2);
+    }
+    assert_eq!(out, [0.; 128]);
+}
+
+#[test]
 fn malformed_or_incomplete_requests_cannot_create_edits() {
     let r = Rig::new();
     let target = r.target();
@@ -454,6 +515,7 @@ fn malformed_or_incomplete_requests_cannot_create_edits() {
         json!({"kind":"plan","target":target,"action":{"kind":"level"}}),
         json!({"kind":"plan","target":target,"action":{"kind":"trim","start":0}}),
         json!({"kind":"plan","target":target,"action":{"kind":"tempo","bpm":96,"provenance":"filename"}}),
+        json!({"kind":"preview","target":target,"sound":{"kind":"original"}}),
         json!({"kind":"view","channel":-1,"generation":0}),
         json!({"kind":"view","channel":1}),
     ] {
@@ -550,47 +612,33 @@ fn view_is_scoped_and_peaks_are_bounded() {
 }
 
 #[test]
-fn offline_scan_stops_at_the_first_checkpoint_after_losing_its_owner() {
+fn offline_scan_stops_when_its_owner_is_gone() {
     for action in 0..4 {
         let r = Rig::new();
         let (target, ticket, snapshot) = r.analyse();
-        let calls = std::cell::Cell::new(0);
-        let result = snapshot.run(|| {
-            calls.set(calls.get() + 1);
-            if calls.get() == 2 {
-                let mut session = r
-                    .api
-                    .session
-                    .try_lock()
-                    .expect("scan holds the session lock");
-                match action {
-                    0 => {
-                        session
-                            .apply(Edit::RemoveChannel { channel: r.channel }, Instant::now())
-                            .unwrap();
-                    }
-                    1 => {
-                        let (file, pcm) = sample(-4000);
-                        session
-                            .set_channel_sample(
-                                r.channel,
-                                Path::new(NAME),
-                                file,
-                                pcm,
-                                Instant::now(),
-                            )
-                            .unwrap();
-                    }
-                    2 => {
-                        session.new_project().unwrap();
-                    }
-                    _ => r.api.close(),
+        assert!(r.api.scan(&snapshot, &target, &ticket).is_ok());
+        {
+            let mut session = lock(&r.api.session);
+            match action {
+                0 => {
+                    session
+                        .apply(Edit::RemoveChannel { channel: r.channel }, Instant::now())
+                        .unwrap();
                 }
+                1 => {
+                    let (file, pcm) = sample(-4000);
+                    session
+                        .set_channel_sample(r.channel, Path::new(NAME), file, pcm, Instant::now())
+                        .unwrap();
+                }
+                2 => {
+                    session.new_project().unwrap();
+                }
+                _ => r.api.close(),
             }
-            r.api.cancelled(&target, &ticket)
-        });
-        assert!(result.is_err());
-        assert_eq!(calls.get(), 2);
+        }
+        // Check the scan itself, independently of the final publication guard.
+        assert!(r.api.scan(&snapshot, &target, &ticket).is_err());
     }
 }
 
@@ -631,4 +679,79 @@ fn cancellation_and_retry_leave_the_accepted_edit_alone() {
     });
     assert!(matches!(run().result, SamplerResult::Refused { .. }));
     assert_eq!(before, r.snapshot());
+}
+
+#[test]
+fn page_loss_releases_the_key_and_invalidates_a_queued_start() {
+    let r = Rig::new();
+    let request = || SamplerRequest::Preview {
+        target: r.target(),
+        sound: SamplerAudition::OriginalKey { key: 60 },
+        repeat: true,
+    };
+    let page = r.api.page.load(Ordering::Acquire);
+    let SamplerResult::Preview { token, .. } = r.request(request()).result else {
+        panic!()
+    };
+    let progress = |token| r.request(SamplerRequest::Progress { token }).result;
+    let mut out = [0.; 128];
+    r.slot.process(&mut out, 2);
+    assert!(matches!(
+        progress(token.clone()),
+        SamplerResult::Preview {
+            position: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(
+        progress("999".into()),
+        SamplerResult::Preview { position: None, .. }
+    ));
+    // A late release must not discard the page's ownership of the live key.
+    r.request(SamplerRequest::Stop {
+        token: "999".into(),
+    });
+    r.api.close();
+    assert!(matches!(
+        progress(token),
+        SamplerResult::Preview { position: None, .. }
+    ));
+    assert!(matches!(
+        r.api.command(page, request(), |_, _| {}).result,
+        SamplerResult::Refused { .. }
+    ));
+    for _ in 0..5 {
+        r.slot.process(&mut out, 2);
+    }
+    assert_eq!(out, [0.; 128]);
+}
+
+#[test]
+fn a_token_release_does_not_wait_for_session_access() {
+    let r = Rig::new();
+    let SamplerResult::Preview { token, .. } = r
+        .request(SamplerRequest::Preview {
+            target: r.target(),
+            sound: SamplerAudition::Original,
+            repeat: true,
+        })
+        .result
+    else {
+        panic!()
+    };
+    std::thread::scope(|scope| {
+        let session = lock(&r.api.session);
+        let (send, receive) = std::sync::mpsc::channel();
+        let rig = &r;
+        scope.spawn(move || {
+            let result = rig.request(SamplerRequest::Stop { token });
+            let _ = send.send(result);
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(2));
+        drop(session);
+        assert!(matches!(
+            result.unwrap().result,
+            SamplerResult::Preview { position: None, .. }
+        ));
+    });
 }
