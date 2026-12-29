@@ -436,6 +436,27 @@ test("the ordinary macOS Rust and setup-node cache writers respect their event p
   }
 });
 
+test("only guard and Mac push retries reject a checkout more than two days old", () => {
+  for (const [file, job] of [["ci.yml", "rust-macos"], ["ci-mac-guard.yml", "reconcile"]]) {
+    const step = readWorkflow(file).jobs[job].steps[1];
+    const guard = job === "reconcile";
+    const applies = (attempt, event, os = "macOS") => evaluate(step.if,
+      { github: { event_name: event, run_attempt: String(attempt) }, runner: { os } });
+    assert.equal(applies(1, guard ? "workflow_run" : "push"), false);
+    assert.equal(applies(2, guard ? "workflow_run" : "push"), true);
+    if (!guard) {
+      assert.equal(applies(2, "pull_request"), false);
+      assert.equal(applies(2, "push", "Windows"), false);
+    }
+    for (const age of [172800, 172801]) {
+      const result = spawnSync("bash", ["-ec", `git() { echo 1000000; }; date() { echo ${1000000 + age}; }\n${step.run}`],
+        { encoding: "utf8" });
+      assert.equal(result.status, age === 172800 ? 0 : 1);
+      if (result.status) assert.match(result.stdout, /This run is too old to repeat/);
+    }
+  }
+});
+
 test("the full Mac job matches every native CI step, command and build setting", () => {
   const ci = readWorkflow();
   const full = readWorkflow("ci-mac-full.yml");
@@ -456,7 +477,7 @@ test("the full Mac job matches every native CI step, command and build setting",
     "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
   ]);
   const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && step.id !== "windows_shadow" && ![
-    "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
+    "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr", "Check Mac retry age",
   ].includes(step.name)).map(step => {
     const { if: condition, ...unconditional } = step;
     if (step.uses === "actions/checkout@v5") {
@@ -692,7 +713,7 @@ function runObserver(t, { env: overrides = {}, summary = "file", output = "file"
         if (network.startsWith("guard-rows-")) {
           const count = Number(network.slice("guard-rows-".length));
           guard.routes[guards] = list([guard.guard, ...Array.from({ length: count - 1 }, (_, i) => ({
-            ...guard.guard, id: i + 100, created_at: "2026-11-12T00:00:00Z", updated_at: "2026-11-12T00:00:00Z",
+            ...guard.guard, id: i + 100, created_at: "2026-12-01T18:00:00Z", updated_at: "2026-12-01T18:00:00Z",
           }))]);
         }
         zip = guard.produce().then(audit => guard.publish(audit));
@@ -758,7 +779,7 @@ test("the observer warns once for both snapshots and reports exhausted guard his
   for (const count of [1919, 1920, 2400, 2401]) {
     const result = runObserver(t, { network: `guard-rows-${count}` });
     assert.equal(result.output, count > 2400 ? "" : "reuse=1\n");
-    const warning = `31-day receipt history at or above 80%: guard ${Math.min(count, 2400)}/2400` +
+    const warning = `Receipt history at or above 80%: guard (24h) ${Math.min(count, 2400)}/2400` +
       (count > 2400 ? " (limit exhausted)" : "");
     assert.deepEqual(result.warnings, count < 1920 ? [] : ["::warning::" + warning]);
     assert.equal(result.summary.includes(warning), count >= 1920);
