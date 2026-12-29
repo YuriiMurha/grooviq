@@ -1,5 +1,5 @@
 import { modifiedKey, useKeyAdjustment } from "../../project/keyAdjustment";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { subscribeThemeChange } from "../../theme/changes";
 import { drawnScale, useBoxSize, useLatest } from "../controls/gesture";
 import { waveformInk } from "./waveformInk";
@@ -24,11 +24,9 @@ export interface MarkerInfo {
   default: number;
 }
 
-interface Props {
+export interface MarkerControls {
   /** The channel's name, for the accessible names. */
   name: string;
-  /** `null`: there is no sample to draw (the markers still work). */
-  peaks: Float32Array | null;
   region: Region;
   /** The loop is on: its marker and the looped tail are drawn bright. */
   loop: boolean;
@@ -36,10 +34,13 @@ interface Props {
   /** A gesture of the editor's owner on a marker, and a one-shot change (a key). */
   begin: (id: Marker) => Gesture;
   set: (id: Marker, value: number) => void;
-  /** Drawn over the waveform (what to do when there is no sample). */
-  children?: ReactNode;
   busy?: boolean;
   onTrimIntent?: () => void;
+}
+
+interface Props extends MarkerControls {
+  peaks: Float32Array | null;
+  children?: ReactNode;
 }
 
 const NO_PEAKS = new Float32Array(0);
@@ -48,16 +49,13 @@ const regionValue = (r: Region, m: Marker) => (m === "loop_start" ? r.loopStart 
 /** The sample's waveform in a canvas, drawn again (from the peaks it has) whenever its drawn
  * size or the region changes, with the region's start, end and loop markers as handles to drag
  * or move with the keys. Outside the played region the sample is dimmed. */
-export function WaveformView({ name, peaks, region, loop, markers, begin, set, children, busy = false, onTrimIntent }: Props) {
+export function WaveformView({ peaks, children, ...controls }: Props) {
+  const { name, region, loop } = controls;
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const { w, h } = useBoxSize(host);
   // Drawn at the scale the window is shown at (it scales itself to fit the app window).
   const scale = useDeviceScale() * (window.devicePixelRatio || 1);
-  const [dragging, setDragging] = useState<Marker | null>(null);
-  const drag = useRef<{ id: Marker; offset: number; scale: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
-  const latest = useLatest(region);
-
   const lo = Math.min(region.start, region.end);
   const hi = Math.max(region.start, region.end);
   const loopAt = markerPosition("loop_start", region);
@@ -144,6 +142,39 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
     return subscribeThemeChange(draw);
   }, [draw]);
 
+  return (
+    <div ref={host} className="dwell sample-wave">
+      {peaks ? (
+        <canvas
+          ref={canvas}
+          role="img"
+          aria-label={`${name} waveform`}
+          data-hint={`The sample ${name} plays. Drag the S and E markers to set the region, L for where the loop begins.`}
+        />
+      ) : (
+        <canvas ref={canvas} aria-hidden="true" />
+      )}
+      <WaveMarkers host={host} w={w} {...controls} />
+      {children}
+    </div>
+  );
+}
+
+interface MarkerProps extends MarkerControls {
+  host: RefObject<HTMLDivElement | null>;
+  w: number;
+  zoom?: { position: (source: number) => number; source: (position: number) => number; span: number };
+}
+
+export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onTrimIntent, host, w, zoom }: MarkerProps) {
+  const [dragging, setDragging] = useState<Marker | null>(null);
+  const drag = useRef<{ id: Marker; offset: number; scale: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
+  const latest = useLatest(region);
+
+  const positionOf = (id: Marker) => {
+    const source = markerPosition(id, region);
+    return zoom ? zoom.position(source) : source;
+  };
   const local = (e: PointerEvent<HTMLElement>) => {
     const r = host.current!.getBoundingClientRect();
     const s = drawnScale(host.current!);
@@ -170,14 +201,15 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
     drag.current?.gesture.cancel();
     const value = regionValue(region, id);
     // Where the pointer grabbed the marker, from its line, so a grab never moves it.
-    drag.current = { id, offset: x - markerPosition(id, region) * w, scale: s, moved: false, last: value, gesture: begin(id) };
+    drag.current = { id, offset: x - positionOf(id) * w, scale: s, moved: false, last: value, gesture: begin(id) };
     setDragging(id);
   };
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
     const { x } = local(e);
-    const v = dragMarker(d.id, markerAt(x - d.offset, w), latest.current);
+    const point = markerAt(x - d.offset, w);
+    const v = dragMarker(d.id, zoom ? zoom.source(point) : point, latest.current);
     if (v === d.last) return;
     d.last = v;
     d.moved = true;
@@ -196,7 +228,7 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
   const onKeyDown = (id: Marker) => (e: KeyboardEvent<HTMLDivElement>) => {
     if (busy || modifiedKey(e)) return;
     const value = keys.current(e.key, regionValue(region, id));
-    const step = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP) * (e.shiftKey ? FINE : 1);
+    const step = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP * (zoom?.span ?? 1)) * (e.shiftKey ? FINE : 1);
     const dir = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: PAGE, PageDown: -PAGE, Home: -Infinity, End: Infinity }[e.key];
     if (dir === undefined) return;
     if (id !== "loop_start") onTrimIntent?.();
@@ -208,10 +240,10 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
   // Match the CSS grip clamp so the hit areas split even when two lines meet at an edge.
   const edgeGripWidth = 18;
   const gripLeft = (position: number, offset: number) => Math.max(0, Math.min(position * w - offset, w - edgeGripWidth));
-  const startGrip = gripLeft(region.start, 4);
-  const endGrip = gripLeft(region.end, 14);
+  const startGrip = gripLeft(positionOf("start"), 4);
+  const endGrip = gripLeft(positionOf("end"), 14);
   const stacked = w > 0 && Math.abs(startGrip - endGrip) <= edgeGripWidth;
-  const startInset = (1 - region.start) * w < 14;
+  const startInset = (1 - positionOf("start")) * w < 14;
   const lowerGrip = startInset ? "start" : "end";
 
   const handle = (id: Marker) => {
@@ -221,7 +253,8 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
     const range = markerRange(id, region);
     const [min, max] = range ?? [value, value];
     const off = id === "loop_start" && !loop;
-    const position = markerPosition(id, region);
+    const position = positionOf(id);
+    if ((position < 0 || position > 1) && dragging !== id) return null;
     const sharesBand = stacked && id !== "loop_start";
     const turnsInward = id === "start" ? startInset : id === "end" && position * w < 14;
     const inset = sharesBand ? id === lowerGrip : turnsInward;
@@ -260,22 +293,5 @@ export function WaveformView({ name, peaks, region, loop, markers, begin, set, c
     );
   };
 
-  return (
-    <div ref={host} className={`dwell sample-wave${dragging ? " dragging" : ""}`}>
-      {peaks ? (
-        <canvas
-          ref={canvas}
-          role="img"
-          aria-label={`${name} waveform`}
-          data-hint={`The sample ${name} plays. Drag the S and E markers to set the region, L for where the loop begins.`}
-        />
-      ) : (
-        <canvas ref={canvas} aria-hidden="true" />
-      )}
-      {handle("start")}
-      {handle("end")}
-      {handle("loop_start")}
-      {children}
-    </div>
-  );
+  return <>{handle("start")}{handle("end")}{!zoom && handle("loop_start")}</>;
 }

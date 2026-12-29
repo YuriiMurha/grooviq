@@ -110,4 +110,8 @@ export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: nu
   g.fillRect(0, 0, Math.max(0, trim.start), height);
   g.fillRect(trim.end, 0, Math.max(0, width - trim.end), height);
   g.globalAlpha = 1;
+  g.fillStyle = color("--text");
+  for (const x of [trim.start, trim.end]) {
+    if (x >= 0 && x <= width) g.fillRect(Math.min(width - 1, Math.round(x)), 0, 1, height);
+  }
 }

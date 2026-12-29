@@ -123,28 +123,9 @@
   background: var(--warn);
   clip-path: polygon(0 0, 100% 0, 100% 46%, 2px 65%, 2px 100%, 0 100%);
 }
-.block-trim {
-  position: absolute;
-  z-index: 2;
-  color: var(--well);
-  background: var(--text);
-  width: 16px;
-  text-align: center;
-  font-weight: 850;
-  pointer-events: none;
-}
-.block-trim.end { transform: translateX(-100%); }
-.block-trim::before {
-  content: "";
-  position: absolute;
-  background: var(--text);
-  width: 1px;
-  left: 0;
-  top: 100%;
-  height: var(--trim-height);
-  opacity: .7;
-}
-.block-trim.end::before { left: auto; right: 0; }
+.block-surface .wmark { z-index: 2; }
+.block-surface .wmark[aria-disabled=true] { cursor: default; }
+.block-keys button:focus-visible { outline: 2px solid var(--well); outline-offset: -4px; }
 
 @container (max-width: 860px) {
   .sampler { overflow-y: auto; }

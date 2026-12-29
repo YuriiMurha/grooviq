@@ -13,7 +13,7 @@ import { FilterDisplay } from "../synth/SynthDisplays";
 import { FILTER_BP, FILTER_HP, FILTER_LP12 } from "../synth/waveShapes";
 import { useDeviceParams } from "../useDeviceParams";
 import { CHOKE_GROUPS, formatValue, samplerParam, section, type Placement, type SectionId, type Slot } from "./samplerLayout";
-import { WaveformView, type MarkerInfo } from "./WaveformView";
+import { WaveformView, type MarkerControls, type MarkerInfo } from "./WaveformView";
 import { SliceBlocks } from "./SliceBlocks";
 import { useSampler } from "./useSampler";
 import { trimRepairState } from "./trimRepair";
@@ -176,18 +176,21 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
   ) as Record<Marker, MarkerInfo>;
 
   const missing = peaks === "none";
+  const edited = sampler.view?.recipe;
+  const frames = channel.sampleFrames;
+  const controls: MarkerControls = {
+    name: channel.name, markers, loop: v("loop") >= 0.5,
+    region: {
+      start: edited && frames ? edited.start / frames : v("start"),
+      end: edited && frames ? edited.end / frames : v("end"),
+      loopStart: v("loop_start"), reverse: v("reverse") >= 0.5, frames,
+    },
+    busy: repair.busy || !!edited,
+    onTrimIntent: repair.invalidate,
+    begin: params.begin, set: params.set,
+  };
   const wave = (
-    <WaveformView
-      name={channel.name}
-      peaks={missing ? null : (peaks ?? EMPTY)}
-      region={{ start: v("start"), end: v("end"), loopStart: v("loop_start"), reverse: v("reverse") >= 0.5, frames: channel.sampleFrames }}
-      loop={v("loop") >= 0.5}
-      markers={markers}
-      busy={repair.busy}
-      onTrimIntent={repair.invalidate}
-      begin={(id) => params.begin(id)}
-      set={(id, x) => params.set(id, x)}
-    >
+    <WaveformView {...controls} peaks={missing ? null : (peaks ?? EMPTY)}>
       {missing && (
         <div className="sample-missing">
           <span>{channel.missing ? `${channel.sampleName ?? "The sample"} is missing.` : "No sample yet."}</span>
@@ -242,7 +245,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       {sampler.loading ? <div className="sampler" aria-busy="true" /> :
         sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
         <SliceBlocks key={sampler.identity} channel={channel.id} name={channel.sampleName ?? channel.name}
-          sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
+          controls={controls} sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
       <div className="sampler">
         <div className="sampler-r1">
           {card(

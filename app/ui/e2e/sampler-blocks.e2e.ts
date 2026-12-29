@@ -1,0 +1,113 @@
+import type { Page } from "@playwright/test";
+import type { SamplerRequest } from "../src/api/sampler";
+import { expect, project, soundsFor, test, type Mock } from "./fixture";
+import { nextFrame } from "./rollHelpers";
+
+const beat = project(["Loop", "Short"]);
+const frames = 192000;
+beat.channels[0].frames = frames;
+beat.channels[0].sampler = { start: 0.375, end: 0.75 };
+beat.channels[1].recipe = {
+  start: 0, end: 48000, fadeIn: 0, fadeOut: 0, tempo: null, key: null, level: 1,
+  mode: { kind: "one", slice: "9007199254740993" },
+  slices: [60, 65, 62].map((key, i) => ({
+    start: 16000 * i, trigger: 16000 * i, key,
+    settings: { slice: String(9007199254740992n + BigInt(i)), cents: 100 * i, gain: 1, muted: false, reverse: i === 1, fadeOut: 0 },
+  })),
+};
+test.use({ seed: { project: beat, files: soundsFor(["Loop", "Short"]), audioLog: [] }, reducedMotion: "reduce" });
+
+async function open(app: Page, name = "Loop") {
+  await app.getByRole("button", { name: `Edit the ${name} sampler` }).press("Enter");
+  const editor = app.getByRole("dialog", { name: name + " sampler" });
+  await expect(editor.getByRole("img", { name: /waveform/ })).toBeVisible();
+  return editor;
+}
+
+const peaks = async (mock: Mock) => (await mock.calls("sampler_command"))
+  .map(c => c.args.request as SamplerRequest).filter(r => r.kind === "peaks");
+
+test("a short cut sample opens on its assigned key and navigation leaves One alone", async ({ app, mock }) => {
+  const editor = await open(app, "Short");
+  const keys = editor.getByRole("group", { name: "Slice keys" });
+  const selected = keys.getByRole("button", { pressed: true });
+  await expect(selected).toHaveAccessibleName(/Slice 6, F4, .*reversed/);
+  const surface = editor.getByRole("group", { name: /slices$/ });
+  await surface.press("ArrowRight");
+  await expect(selected).toHaveAccessibleName(/Slice 3, D4/);
+  await selected.press("ArrowLeft");
+  await expect(selected).toHaveAccessibleName(/Slice 6, F4/);
+  await surface.press("Home");
+  await app.keyboard.press("Escape");
+  await expect(app.getByRole("button", { name: "Edit the Short sampler" })).toBeFocused();
+  await open(app, "Short");
+  await expect(selected).toHaveAccessibleName(/Slice 6, F4/);
+  expect((await mock.view()).dirty).toBe(false);
+});
+
+test("Sound retains the instrument parameters and the chosen face belongs to one channel", async ({ app, mock }) => {
+  const editor = await open(app);
+  await editor.getByRole("radio", { name: "Sound" }).click();
+  const ids = await editor.locator("[data-param]").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-param")).sort());
+  const stored = await mock.eval<string[]>("m => Object.keys(m.view().channels[0].sampler).sort()");
+  expect(ids).toEqual(stored);
+  await editor.getByRole("button", { name: /Close the/ }).click();
+  await open(app);
+  await expect(editor.getByRole("slider", { name: "Filter cutoff" })).toBeVisible();
+  await editor.getByRole("button", { name: /Close the/ }).click();
+  await expect((await open(app, "Short")).getByRole("group", { name: "Slice keys" })).toBeVisible();
+});
+
+test("rapid zoom reads the final source range and Shift-wheel pans without a project edit", async ({ app, mock }) => {
+  await app.clock.install();
+  const editor = await open(app);
+  const surface = editor.getByRole("group", { name: /slices$/ });
+  await app.clock.pauseAt(new Date((await app.evaluate(() => Date.now())) + 1000));
+  await surface.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    for (let i = 0; i < 2; i++) el.dispatchEvent(new WheelEvent("wheel", {
+      ctrlKey: true, deltaY: -Math.log(2) / 0.002, clientX: rect.left + rect.width / 2, bubbles: true,
+    }));
+  });
+  await app.clock.runFor(99);
+  expect(await peaks(mock)).toHaveLength(0);
+  await app.clock.runFor(40);
+  await expect.poll(() => peaks(mock)).toHaveLength(1);
+  const [detail] = await peaks(mock);
+  expect(detail.start).toBeCloseTo(72000, -2);
+  expect(detail.end).toBeCloseTo(120000, -2);
+  await surface.dispatchEvent("wheel", { shiftKey: true, deltaY: 5000 });
+  await app.clock.runFor(150);
+  await expect.poll(() => peaks(mock)).toHaveLength(2);
+  expect((await peaks(mock))[1].end).toBe(frames);
+  await editor.getByRole("button", { name: "Fit whole sample" }).press("Enter");
+  await app.clock.runFor(150);
+  expect(await peaks(mock)).toHaveLength(2);
+  expect((await mock.view()).dirty).toBe(false);
+});
+
+test("Start in the zoomed wave commits once, Escape and a late release cancel", async ({ app, mock }) => {
+  const editor = await open(app);
+  await editor.getByRole("button", { name: "Zoom in" }).click();
+  const marker = editor.getByRole("slider", { name: /region start/i });
+  const width = (await editor.getByRole("img", { name: /waveform/ }).boundingBox())!.width;
+  async function drag() {
+    const box = (await marker.boundingBox())!;
+    await app.mouse.move(box.x + box.width / 2, box.y + 6);
+    await app.mouse.down();
+    await app.mouse.move(box.x + box.width / 2 + width / 4, box.y + 6, { steps: 4 });
+  }
+  await drag();
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await nextFrame(app);
+  await expect(marker).toHaveAttribute("aria-valuenow", "0.375");
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  await drag();
+  await app.mouse.up();
+  await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+  const stored = await mock.eval<number>("m => m.view().channels[0].sampler.start");
+  expect(Math.abs(stored - 0.5)).toBeLessThan(1 / width);
+  await editor.getByRole("radio", { name: "Sound" }).click();
+  await expect(marker).toHaveAttribute("aria-valuenow", String(Number(stored.toFixed(4))));
+});
