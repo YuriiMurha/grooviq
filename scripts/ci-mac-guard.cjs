@@ -212,11 +212,52 @@ function failedRecord(run, job) {
   };
 }
 
+const BROWSER_JOBS = [
+  "e2e-browser (chromium, 1, 2)", "e2e-browser (chromium, 2, 2)",
+  "e2e-browser (webkit, 1, 3)", "e2e-browser (webkit, 2, 3)", "e2e-browser (webkit, 3, 3)",
+];
+const BATCH_JOBS = [MAC_JOB, WINDOWS.name, "changes", "ui", "dsp-wasm32", "e2e", ...BROWSER_JOBS];
+
+function unassigned(job) {
+  return job?.status === "completed" && job.conclusion === "cancelled" &&
+    (job.runner_id === 0 || job.runner_id === null) && (job.runner_name == null || job.runner_name === "") &&
+    Array.isArray(job.steps) && job.steps.length === 0;
+}
+
+function unassignedBatch(jobs, run, attempt) {
+  const named = new Map(jobs.map(j => [j.name, j]));
+  if (jobs.length !== BATCH_JOBS.length || !BATCH_JOBS.every(name => named.has(name)) ||
+      new Set(jobs.map(j => j.id)).size !== jobs.length || !unassigned(named.get(MAC_JOB)) ||
+      !equal(named.get(MAC_JOB).labels, [MAC.label])) return false;
+  return jobs.every(j => {
+    if (!isId(j.id) || j.run_id !== run.id || j.head_sha !== run.head_sha || j.run_attempt !== attempt ||
+        j.status !== "completed" || !Array.isArray(j.steps) || timestamp(j.completed_at) < timestamp(run.created_at) ||
+        timestamp(j.completed_at) > timestamp(run.updated_at) ||
+        !j.steps.every(s => s.status === "completed")) return false;
+    if (!j.steps.length) return unassigned(j);
+    if (!isId(j.runner_id)) return false;
+    // The aggregate deliberately fails when a shard was cancelled. A failed
+    // browser test, checkout or unrelated step must still veto reuse.
+    const failures = j.steps.filter(s => !["success", "skipped", "cancelled"].includes(s.conclusion));
+    if (j.name === "e2e" && j.conclusion === "failure") {
+      return failures.length === 1 && failures[0].name === "Require both complete successful browser projects" &&
+        failures[0].conclusion === "failure" && BROWSER_JOBS.some(name => named.get(name).conclusion === "cancelled");
+    }
+    return !failures.length && ["success", "cancelled"].includes(j.conclusion);
+  });
+}
+
 function assess(page, run, policy) {
   const kind = source(run);
   const name = kind === "full" ? `${MAC_JOB} (full verification)` : policy.name;
   const job = matchingJob(page, name);
   const record = failedRecord(run, job);
+  if (policy === MAC && kind === "batch" && run.status === "completed" && run.conclusion === "cancelled" &&
+      unassignedBatch(page.jobs, run, run.run_attempt) &&
+      (run.run_attempt === 1 || (page.prior?.length === run.run_attempt - 1 &&
+        page.prior.every((jobs, i) => unassignedBatch(jobs, run, i + 1))))) {
+    return { ...record, result: "unassigned", created: run.created_at };
+  }
   if (!success(run) || !isId(job?.id) || job.head_sha !== run.head_sha ||
       job.run_id !== run.id || job.run_attempt !== run.run_attempt || !success(job) ||
       timestamp(job.completed_at) > timestamp(run.updated_at)) return record;
@@ -229,7 +270,17 @@ function assess(page, run, policy) {
   return record;
 }
 
-function attemptJobs(get, run) {
+async function attemptJobs(get, run) {
+  if (source(run) === "batch" && run.conclusion === "cancelled" && run.run_attempt > 1) {
+    // One bounded read even for retries. Never infer absence of work from a partial page.
+    const page = await get(`actions/runs/${run.id}/jobs?filter=all&per_page=100`);
+    if (!Array.isArray(page.jobs) || page.total_count !== page.jobs.length || page.total_count > 100 ||
+        new Set(page.jobs.map(j => j.id)).size !== page.total_count ||
+        page.total_count !== BATCH_JOBS.length * run.run_attempt) return { total_count: 0, jobs: [] };
+    const prior = Array.from({ length: run.run_attempt }, (_, i) => page.jobs.filter(j => j.run_attempt === i + 1));
+    const jobs = prior.pop();
+    return { total_count: jobs.length, jobs, prior };
+  }
   return get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`);
 }
 
@@ -308,8 +359,8 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   const queue = await stage("source selection", () => selectRuns(runs, trigger));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
-  // Share the immutable run stamps and the same API snapshot. Keep the existing Mac
-  // records intact so either side of a rollout can verify the other's Mac proof.
+  // Both policies assess the same snapshot. Older readers reject the new
+  // unassigned result and run the full suite during rollout.
   const windows = {};
   for (let i = 0; i < queue.length; i += 6) {
     const group = queue.slice(i, i + 6);
@@ -373,7 +424,7 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
   requireProof(new Set(audit.records.map(r => r.id)).size === audit.records.length);
   for (const record of audit.records) {
     requireProof(isId(record.id) && isId(record.attempt) && isSha(record.sha) && isSha(record.tree) &&
-      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail"].includes(record.result) &&
+      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail", "unassigned"].includes(record.result) &&
       (record.result === "fail" || isId(record.job)));
   }
   return audit;
@@ -389,9 +440,7 @@ async function lostAttempt(get, mainRun, tree, attempt, policy) {
   const job = matchingJob(page, policy.name);
   requireProof(isId(job?.id) && job.run_id === mainRun.id && job.run_attempt === attempt &&
     job.head_sha === mainRun.head_sha && equal(job.labels, [policy.label]) &&
-    job.status === "completed" && job.conclusion === "cancelled" &&
-    (job.runner_id === 0 || job.runner_id === null) && (job.runner_name == null || job.runner_name === "") &&
-    Array.isArray(job.steps) && job.steps.length === 0);
+    unassigned(job));
   return failedRecord(prior, job);
 }
 
@@ -429,9 +478,14 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     const own = audited.find(record => record.id === mainRun.id);
     if (own) requireProof(lost.some(record => equal(cancellationEvidence(record), cancellationEvidence(own))));
     const records = audited.filter(record => record !== own && record.tree === tree);
-    const batch = records.filter(record => record.branch === BATCH);
+    const batch = records.filter(record => record.branch === BATCH && record.result !== "unassigned");
     requireProof(batch.length === 1 && batch[0].id === run.id && batch[0].attempt === run.run_attempt &&
       batch[0].job === job.id && batch[0].result === "full");
+    function predecessor(r) {
+      return policy === MAC && source(r) === "batch" && r.head_sha !== run.head_sha &&
+        r.status === "completed" && r.conclusion === "cancelled" &&
+        timestamp(r.created_at) < timestamp(run.created_at) && timestamp(r.updated_at) < timestamp(run.updated_at);
+    }
     // Include every same-tree source, including canaries and manual runs on a
     // different commit. Only the current main attempt may be outstanding.
     function applicable(runs) {
@@ -441,12 +495,12 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
       const matching = runs.filter(r => r !== current && r.head_commit.tree_id === tree &&
         (policy === MAC || source(r) !== "full"));
       requireProof(matching.length === records.length && matching.length <= 12 &&
-        matching.every(r => success(r) && timestamp(r.updated_at) <= audit.auditedAt));
+        matching.every(r => (success(r) || predecessor(r)) && timestamp(r.updated_at) <= audit.auditedAt));
       return matching.sort((a, b) => a.id - b.id);
     }
     const before = applicable(initial);
     const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy)));
-    requireProof(verified.every(r => r.result === "full") &&
+    requireProof(verified.every((r, i) => r.result === "full" || (r.result === "unassigned" && predecessor(before[i]))) &&
       equal(records.sort((a, b) => a.id - b.id), verified));
     const [after, latest, direct] = await Promise.all([
       sources(get, clock()).then(applicable), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
