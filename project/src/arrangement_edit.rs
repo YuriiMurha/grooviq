@@ -313,21 +313,13 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
     if ops.len() > MAX_CLIPS {
         return Err("Arrangement operation limit exceeded".into());
     }
-    // A single geometry edit or removal cannot allocate a project id.
-    let mut issued = match ops.as_slice() {
-        [
-            ArrangementEdit::Move { .. }
-            | ArrangementEdit::Resize { .. }
-            | ArrangementEdit::DeleteClip { .. },
-        ] => std::collections::HashSet::new(),
-        _ => p
-            .channels
-            .iter()
-            .map(|c| c.id)
-            .chain(p.patterns.iter().map(|p| p.id))
-            .chain(p.arrangement.ids())
-            .collect(),
-    };
+    let mut issued: std::collections::HashSet<_> = p
+        .channels
+        .iter()
+        .map(|c| c.id)
+        .chain(p.patterns.iter().map(|p| p.id))
+        .chain(p.arrangement.ids())
+        .collect();
     let mut ids = Vec::new();
     let mut tracks_by_operation = std::collections::HashMap::new();
     let mut curve_origins = std::collections::HashMap::<usize, CurvePoints>::new();

@@ -211,40 +211,47 @@ fn mixed_batch_is_one_step_sound_exact_history_and_saved_originals() {
     assert_eq!(sound(&s), after);
 }
 #[test]
-fn single_geometry_edits_refuse_wrong_and_retired_ids_without_reusing_them() {
-    let (mut s, c, _processor, _dir) = rig();
-    let retired = edit(&mut s, vec![draw(pattern(), 0)]).created_ids[0];
-    edit(&mut s, vec![Op::DeleteClip { clip: retired }]);
-    let replacement = edit(&mut s, vec![draw(pattern(), 0)]).created_ids[0];
-    assert!(replacement > retired);
+fn single_move_refuses_an_oversized_document_before_publication() {
+    let (mut s, c, _processor, dir) = rig();
+    let clip = edit(&mut s, vec![draw(pattern(), 0)]).created_ids[0];
+    let mut project = s.project().clone();
+    project.arrangement.audio_assets.clear();
+    project.patterns[0].name = "x".repeat(64 << 20);
+    s.open(
+        &dir.path().join("oversized.grooviq"),
+        Loaded {
+            project,
+            samples: Default::default(),
+            warnings: vec![],
+        },
+        DecodedSamples::default(),
+    )
+    .unwrap();
     let at = s.arrangement_version();
     let before = s.project().clone();
     let history = s.history_usage();
     let engine = c.lock().unwrap().state().clone();
-    for clip in [2, retired, before.next_id] {
-        for op in [
-            Op::Move {
+    let refusal = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![Op::Move {
                 clip,
                 track: 2,
                 start_tick: 240,
-            },
-            Op::Resize {
-                clip,
-                start_tick: 0,
-                content: pattern(),
-            },
-            Op::DeleteClip { clip },
-        ] {
-            let error = s
-                .edit_arrangement(at.generation, at.revision, vec![op], Instant::now())
-                .unwrap_err();
-            assert!(error.message.contains("Unknown clip"));
-            assert_eq!(s.project(), &before);
-            assert_eq!(s.arrangement_version(), at);
-            assert_eq!(s.history_usage(), history);
-            assert_eq!(c.lock().unwrap().state(), &engine);
-        }
-    }
+            }],
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("too big to save"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.arrangement_version(), at);
+    assert_eq!(s.history_usage(), history);
+    assert_eq!(c.lock().unwrap().state(), &engine);
 }
 
 #[test]

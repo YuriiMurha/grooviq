@@ -282,29 +282,18 @@ fn diff<T: Clone + PartialEq, K: Copy + Ord + std::hash::Hash>(
 }
 
 // Compare the unchanged prefix and suffix instead of indexing and sorting every
-// clip id. Only one pattern row can differ, and a replacement must keep its id.
-fn single_pattern_delta(before: &[Clip], after: &[Clip]) -> Option<Delta<Clip>> {
+// clip id. A replacement must keep its id. clip_change checks the content kind
+// separately before allowing a one-row publication.
+fn single_clip_delta(before: &[Clip], after: &[Clip]) -> Option<Delta<Clip>> {
     let index = before.iter().zip(after).take_while(|(a, b)| a == b).count();
-    let (old, new) = match before.len().cmp(&after.len()) {
-        std::cmp::Ordering::Less if before.len() + 1 == after.len() => {
-            (None, Some(after.get(index)?))
+    let (old, new) = match (&before[index..], &after[index..]) {
+        ([old, left @ ..], [new, right @ ..]) if old.id == new.id && left == right => {
+            (Some(old), Some(new))
         }
-        std::cmp::Ordering::Greater if after.len() + 1 == before.len() => {
-            (Some(before.get(index)?), None)
-        }
-        std::cmp::Ordering::Equal if before.get(index)?.id == after.get(index)?.id => {
-            (Some(&before[index]), Some(&after[index]))
-        }
+        (left, [new, right @ ..]) if left == right => (None, Some(new)),
+        ([old, left @ ..], right) if left == right => (Some(old), None),
         _ => return None,
     };
-    if before[index + usize::from(old.is_some())..] != after[index + usize::from(new.is_some())..]
-        || old
-            .into_iter()
-            .chain(new)
-            .any(|c| !matches!(c.content, ClipContent::Pattern { .. }))
-    {
-        return None;
-    }
     Some(Delta {
         before: old.map(|c| (index, c.clone())),
         after: new.map(|c| (index, c.clone())),
@@ -530,7 +519,7 @@ impl Change {
         let before = &a.arrangement.clips;
         let after = &b.arrangement.clips;
         let mut clips = Vec::new();
-        if single_clip_edit && let Some(delta) = single_pattern_delta(before, after) {
+        if single_clip_edit && let Some(delta) = single_clip_delta(before, after) {
             clips.push(delta);
         } else {
             clips = diff(before, after, |c| c.id);
@@ -1026,7 +1015,7 @@ mod tests {
                 let full = Change::between(&before, &after);
                 let one = Change::for_edit(&before, &after, true);
                 assert!(
-                    single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips)
+                    single_clip_delta(&before.arrangement.clips, &after.arrangement.clips)
                         .is_some()
                 );
                 assert_eq!(
@@ -1081,7 +1070,7 @@ mod tests {
                 after.arrangement.clips[1].muted = true;
             }
             assert!(
-                single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips).is_none()
+                single_clip_delta(&before.arrangement.clips, &after.arrangement.clips).is_none()
             );
             assert_eq!(Change::for_edit(&before, &after, true).clips.len(), 2);
         }

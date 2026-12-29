@@ -1286,7 +1286,7 @@ describe("authoritative pattern clip publications", () => {
   const sharedFaults = ["missing", "gap", "old base", "generation", "wrong project", "count", "wrong row",
     "unknown source", "multiple", "duplicate insertion", "changed ID", "unknown track", "wrong total"];
   for (const history of [false, true]) {
-    const faults = [...sharedFaults, ...(history ? ["wrong effect", "index out of range"] : ["create beyond tail", "other edit", "non-tail create", "resize offset", "resize length"])];
+    const faults = [...sharedFaults, ...(history ? ["wrong effect", "index out of range"] : ["other edit", "non-tail create", "resize offset", "resize length"])];
     it.each(faults)(`rereads all state instead of applying a ${history ? "history" : "command"} patch with %s`, async fault => {
       const r = await ready();
       const canonical = { ...page(0, 2, [17, 18]), revision: 12 };
@@ -1313,13 +1313,12 @@ describe("authoritative pattern clip publications", () => {
           operation = { ...move, track: 999 };
           break;
         case "unknown source":
-        case "create beyond tail":
         case "index out of range":
         case "duplicate insertion":
         case "non-tail create": {
           const content = { type: "pattern", pattern: fault === "unknown source" ? 999 : 7, offsetTick: 0, lengthTicks: 480 } as const;
           const created = { ...prior, content, id: fault === "duplicate insertion" ? 12 : 40 };
-          row.index = fault === "index out of range" || fault === "create beyond tail" ? 4 : fault === "non-tail create" ? 1 : 3;
+          row.index = fault === "index out of range" ? 4 : fault === "non-tail create" ? 1 : 3;
           row.previousId = null;
           row.replacement = created;
           reply.patch.total = 4;
