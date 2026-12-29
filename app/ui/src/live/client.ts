@@ -58,21 +58,21 @@ export function connectLive(
     };
     ws.onclose = () => {
       if (stopped || socket !== ws) return;
-      for (const listener of instrumentTransport) listener(null);
-      opts.onConnectionChange?.();
       socket = null;
       timer = setTimeout(open, wait);
       wait = Math.min(wait * 2, max);
+      opts.onConnectionChange?.();
+      for (const listener of instrumentTransport) listener(null);
     };
   };
 
   open();
   return () => {
     stopped = true;
-    for (const listener of instrumentTransport) listener(null);
-    opts.onConnectionChange?.();
     if (timer !== null) clearTimeout(timer);
     socket?.close();
     socket = null;
+    opts.onConnectionChange?.();
+    for (const listener of instrumentTransport) listener(null);
   };
 }
