@@ -94,7 +94,9 @@ function rig(separateTasks = false) {
   };
   const project = () => ({ generation: projectOrigin.generation, pattern: { id: selected } }) as ProjectView;
   const bank = async (): Promise<PatternsView> => ({ ...await sources(), revision: snapshot.revision, selected, view: project() });
+  let latest = project();
   const baseAdapter: Omit<PlaylistAdapter, "readPatterns"> = {
+    latestView: () => latest,
     origin: () => ({ ...projectOrigin }), current: at => current && at.generation === projectOrigin.generation && at.replacements === projectOrigin.replacements,
     blocked: () => blocked, seekBlocked: () => seekBlocked, beginTransition: beginProjectTransition,
     enqueueRead: command => readQueue(command), enqueueMutation: command => queue.enqueue(command, true),
@@ -104,7 +106,7 @@ function rig(separateTasks = false) {
     importAudio: (stamp, input, ticket) => audioImport(stamp, input, ticket), relinkAudio: (...args) => relink(...args),
     cancelAudio: (ticket: number) => cancelAudio(ticket),
     readProject: async () => { effects.push("read-project"); if (separateTasks) await nextTask(); return project(); },
-    publishProject: (view, at) => { if (!current || at.generation !== projectOrigin.generation) return false; publications.push(view); effects.push("publish-project"); return true; },
+    publishProject: (view, at) => { if (!current || at.generation !== projectOrigin.generation) return false; latest = view; publications.push(view); effects.push("publish-project"); return true; },
     changed: state => { effects.push("publish-controller"); views.push(state); },
   };
   const adapter = { ...baseAdapter, readPatterns: () => deliver(bank()) };
@@ -117,6 +119,7 @@ function rig(separateTasks = false) {
     invoke: (fn: typeof invoke) => { invoke = fn; }, read: (fn: typeof read) => { read = fn; },
     sources: (fn: typeof sources) => { sources = fn; }, replaceSnapshot: (v: ArrangementPage) => { snapshot = v; },
     select: (fn: typeof select) => { select = fn; }, selectNormally: select,
+    adopt: (view: ProjectView) => { latest = view; },
     replaceProject: (next: ArrangementPage) => {
       controller.retire();
       projectOrigin = { generation: next.generation, replacements: projectOrigin.replacements + 1 };
@@ -271,6 +274,114 @@ describe("outside edits with a native Playlist page marker", () => {
     r.audioImport(stamp => submit(stamp, true));
     return sent;
   }
+
+  it.each(["during preflight", "before React", "before admission"])(
+    "dispatches against the certified revision when a fader publishes %s", async timing => {
+      const r = await ready();
+      const sent = enforceGuard(r);
+      const gate = deferred<void>();
+      let checks = 0;
+      const fader = r.queue.enqueue(async () => {
+        await gate.promise;
+        r.sources(async () => { checks++; return bank(10); });
+        r.adopt(view);
+        if (timing === "during preflight") await r.controller.projectViewChanged(view);
+      });
+      if (timing === "before admission") { gate.resolve(); await fader; }
+      const edit = r.controller.mutate(page(), [move]);
+      expect(r.controller.state.busy).toBe(true);
+      gate.resolve();
+      expect(await edit).toMatchObject({ status: "applied" });
+      expect(sent).toEqual([10]);
+      expect(checks).toBe(1);
+      expect(r.effects).not.toContain("read-arrangement");
+      expect(r.controller.state).toMatchObject({ busy: false, requiresRefresh: false, snapshot: { revision: 11 } });
+      expect(await settleProjectEdits()).toBe(true);
+    });
+
+  it.each(["changed clip", "changed period", "failed read"])(
+    "drops an admitted move cleanly when a late view reveals a %s", async change => {
+      const r = await ready();
+      const sent = enforceGuard(r);
+      const gate = deferred<void>();
+      void r.queue.enqueue(async () => {
+        await gate.promise;
+        const answer = bank(10, change === "changed period" ? 7 : 10);
+        if (change === "changed period") answer.patterns[0].steps = 32;
+        r.sources(async () => answer);
+        r.replaceSnapshot({ ...page(0, 1, [change === "changed period" ? 12 : 13]), revision: 10 });
+        if (change === "failed read") r.read(async () => { throw new Error("Page unavailable"); });
+        r.adopt(view);
+        await r.controller.projectViewChanged(view);
+      });
+      const edit = r.controller.mutate(page(), [move]);
+      const saving = settleProjectEdits();
+      gate.resolve();
+      expect(await edit).toEqual({ status: "blocked" });
+      expect(sent).toEqual([]);
+      expect(await saving).toBe(true);
+      expect(await settleProjectEdits()).toBe(true);
+      expect(r.controller.unsettled()).toBe(false);
+      expect(r.controller.state).toMatchObject({ busy: false, requiresRefresh: false });
+      if (change === "failed read") expect(r.controller.state.snapshot).toBeNull();
+      else if (change === "changed period") expect(r.controller.state.snapshot?.sourcePeriods[7]).toBe(7680);
+      else expect(r.controller.state.snapshot?.clips[0].id).toBe(13);
+    });
+
+  it.each(["another view", "replacement"])("blocks the edit if %s arrives during the pre-send check", async change => {
+    const r = await ready();
+    const sent = enforceGuard(r);
+    const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
+    r.sources(() => { started.resolve(); return held.promise; });
+    r.adopt(view);
+    const edit = r.controller.mutate(page(), [move]);
+    await started.promise;
+    if (change === "replacement") r.replaceProject({ ...page(), generation: 3, revision: 0 });
+    else r.adopt({ ...view });
+    held.resolve(bank(10));
+    expect(await edit).toEqual({ status: "blocked" });
+    expect(sent).toEqual([]);
+    if (change === "replacement") expect(r.controller.state.snapshot).toBeNull();
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it("checks a late volume publication inside the queued seek", async () => {
+    const r = await ready();
+    const gate = deferred<void>();
+    void r.queue.enqueue(async () => {
+      await gate.promise;
+      r.adopt(view);
+      r.sources(async () => bank(10));
+    });
+    const sent: number[] = [];
+    r.seekNative(async stamp => {
+      sent.push(stamp.revision);
+      return stamp.revision === 10 ? { status: "admitted", generation: 2, revision: 10, seekId: "7" }
+        : { status: "refused", message: "Stale arrangement revision" };
+    });
+    const seek = r.controller.seek(page(), 960);
+    gate.resolve();
+    expect(await seek).toBe(7n);
+    expect(sent).toEqual([10]);
+    expect(r.effects).not.toContain("read-arrangement");
+    expect(r.controller.state.message).toBeNull();
+  });
+
+  it("checks again when a new view was adopted during a full page read", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ArrangementPage>();
+    r.read(() => { started.resolve(); return held.promise; });
+    const reload = r.controller.reload();
+    await started.promise;
+    r.adopt(view);
+    await r.controller.projectViewChanged(view);
+    held.resolve(page(0, 1, [12]));
+    expect(await reload).toBe(true);
+    const sent = enforceGuard(r);
+    r.sources(async () => bank(10));
+    expect((await r.controller.mutate(page(), [move])).status).toBe("applied");
+    expect(sent).toEqual([10]);
+  });
 
   for (const timing of ["queued", "reading"]) it.each(["edit", "drop", "seek"])(
     "sends %s once at the new guard with the check " + timing, async kind => {
