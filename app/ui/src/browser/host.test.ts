@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { invokeCommand } from "../api/ipc";
 import type { LibrarySnapshot } from "../api/generated/contract";
+import { registerAdjustment } from "../project/pending";
 import { BrowserModel } from "./browser";
 import { placementHost, type PlacementPort } from "./host";
 import { isSoundUndo } from "./placementUndo";
@@ -430,13 +431,14 @@ test("a recovered retry clears the previous refusal without inventing Undo", asy
   expect(line.snapshot()?.token).toBeUndefined();
 });
 
-async function undoFixture(initial: string | null = "9:1:45") {
+async function undoFixture(initial: string | null = "9:1:45", failDrop = false) {
   const f = await fixture();
   const head = { token: initial };
   f.model.host.undoHead = async () => head.token;
-  let reply!: () => void;
+  if (failDrop) f.model.host.undoHead = vi.fn(f.model.host.undoHead).mockRejectedValueOnce("offline");
+  let reply!: (result?: RecoveredPlacement) => void;
   let stop!: () => void;
-  f.submit.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+  f.submit.mockReturnValueOnce(new Promise<void | RecoveredPlacement>((resolve, reject) => {
     reply = resolve;
     stop = () => reject("cancelled");
   }));
@@ -495,10 +497,10 @@ test("several waiting sounds undo newest first without sending the retired sound
   const third = model.place();
   expect(await model.undoPending()).toBeNull();
   await third;
-  expect(model.pendingUndo.snapshot()).toBe(middle);
+  expect(model.pendingUndo.snapshot()?.id).toBe(middle?.id);
   expect(await model.undoPending()).toBeNull();
   await second;
-  expect(model.pendingUndo.snapshot()).toBe(first);
+  expect(model.pendingUndo.snapshot()?.id).toBe(first?.id);
   expect(cancel).not.toHaveBeenCalled();
   expect(await model.undoPending()).toBeNull();
   await placed;
@@ -506,10 +508,12 @@ test("several waiting sounds undo newest first without sending the retired sound
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
-test("the receipt of an earlier sound becomes the baseline of a waiting drop", async () => {
+test("the first sound lands over an intervening step, so Undo cancels the second sound first", async () => {
   const { model, head, cancel, reply, placed } = await undoFixture();
   model.move(1);
   const next = model.place();
+  head.token = "9:1:46";
+  expect(await model.undoPending()).toBeUndefined();
   head.token = "9:1:47";
   model.acceptedPlacement(head.token);
   expect(await model.undoPending()).toBeNull();
@@ -537,7 +541,7 @@ test.each(["dialog", "generation", "replacement", "retired", "newer drop"])(
       model.host.undoHead = async () => "9:1:45";
       model.move(1);
       void model.place();
-      expect(model.pendingUndo.snapshot()).not.toBe(previous);
+      expect(model.pendingUndo.snapshot()?.id).not.toBe(previous?.id);
     }
     resume("9:1:45");
     expect(await undo).toBeNull();
@@ -580,6 +584,93 @@ test("cancel dismisses progress even while the worker is still clearing the soun
   await model.undoPending();
   expect(hidden).toHaveBeenCalledTimes(1);
   expect(model.pendingUndo.snapshot()).toBeNull();
+  reply();
+  await placed;
+});
+
+test("a failed drop read leaves the sound ahead of a nonempty native history", async () => {
+  const { model, cancel, placed } = await undoFixture("9:1:45", true);
+  expect(await model.undoPending()).toBeNull();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  await placed;
+});
+
+test("a pending knob adjustment enters history before the drop", async () => {
+  const { model, submit } = await fixture();
+  let head = "9:1:45";
+  const unregister = registerAdjustment(() => { head = "9:1:46"; }, () => false);
+  try {
+    model.host.undoHead = async () => head;
+    model.move(0);
+    let release!: () => void;
+    submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+    const cancel = vi.fn(() => { release(); return true; });
+    model.host.cancelUnsent = cancel;
+    const placement = model.place();
+    expect(head).toBe("9:1:46");
+    expect(await model.undoPending()).toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await placement;
+  } finally { unregister(); }
+});
+
+test("a receipt that arrives during the head read wins even after the queue empties", async () => {
+  const { model, reply, placed, cancel } = await undoFixture();
+  let resume!: (head: string) => void;
+  model.host.undoHead = () => new Promise(resolve => { resume = resolve; });
+  const undo = model.undoPending();
+  model.acceptedPlacement("9:1:47");
+  reply();
+  await placed;
+  expect(model.pendingUndo.snapshot()).toBeNull();
+  resume("9:1:47");
+  expect(await undo).toBe("9:1:47");
+  expect(cancel).not.toHaveBeenCalled();
+});
+
+test.each(["lost reply", "no token", "receipt"])("another drop stays pending after the first lands (%s)", async mode => {
+  const { model, head, cancel, reply, placed, submit } = await undoFixture();
+  let finish!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  cancel.mockImplementation(() => { finish(); return true; });
+  model.move(1);
+  const next = model.place();
+  const id = model.pendingUndo.snapshot()!.id;
+  head.token = "9:1:47";
+  if (mode === "lost reply") reply({ escapeAfterSend: false });
+  else {
+    model.acceptedPlacement(mode === "receipt" ? head.token : undefined);
+    reply();
+  }
+  await placed;
+  expect(model.pendingUndo.snapshot()?.id).toBe(id);
+  expect(await model.undoPending()).toBeNull();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  await next;
+  expect(model.pendingUndo.snapshot()).toBeNull();
+});
+
+test("an empty history at the drop still yields to the first later edit", async () => {
+  const { model, head, cancel, reply, placed } = await undoFixture(null);
+  head.token = "9:1:46";
+  expect(await model.undoPending()).toBeUndefined();
+  expect(cancel).not.toHaveBeenCalled();
+  reply();
+  await placed;
+});
+
+test("a late drop read cannot overwrite an earlier placement's receipt", async () => {
+  const { model, cancel, reply, placed } = await undoFixture();
+  let resolve!: (token: string) => void;
+  model.host.undoHead = () => new Promise(done => { resolve = done; });
+  model.move(1);
+  const next = model.place();
+  model.acceptedPlacement("9:1:47");
+  resolve("9:1:45");
+  model.host.undoHead = async () => "9:1:47";
+  expect(await model.undoPending()).toBeNull();
+  expect(cancel).not.toHaveBeenCalled();
+  await next;
   reply();
   await placed;
 });

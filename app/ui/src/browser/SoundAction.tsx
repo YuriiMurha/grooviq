@@ -3,6 +3,7 @@ import type { UndoProps } from "../hint/UndoButton";
 import { HintBar } from "../hint/HintBar";
 import { isProjectReplacing } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
+import { soundIsNext } from "./placementUndo";
 import { noticeLifetime } from "./notices";
 import type { SoundPlacement } from "./useSoundPlacement";
 
@@ -16,16 +17,11 @@ export function SoundAction({ model, notices, preview: drag, history }: Props) {
   const line = useRef<HTMLSpanElement>(null);
   const pending = useSyncExternalStore(model.pendingUndo.subscribe, model.pendingUndo.snapshot);
   const native = useSyncExternalStore(history.line.subscribe, history.line.snapshot);
-  const [newer, setNewer] = useState<{ sound: typeof pending; native: typeof native }>();
-  useEffect(() => {
-    if (!pending || typeof native === "string") return;
-    let live = true;
-    void pending.head.then(token => {
-      if (live) setNewer(token !== undefined && token !== (native?.token ?? null) ? { sound: pending, native } : undefined);
-    });
-    return () => { live = false; };
-  }, [pending, native]);
-  const pendingSound = pending && !(newer?.sound === pending && newer.native === native) ? pending : undefined;
+  // The shared line may be adjusting, reading or unavailable between real heads.
+  const [lastHead, setLastHead] = useState<string | null>();
+  const head = typeof native === "string" ? lastHead : native?.token ?? null;
+  if (head !== lastHead) setLastHead(head);
+  const pendingSound = pending && soundIsNext(pending, head) ? pending : undefined;
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&
     !modalIsOpen() && !isProjectReplacing() && !line.current?.matches(":hover, :focus-within"));
   useEffect(() => {
