@@ -228,6 +228,7 @@ export class CommitQueue {
 
   /** Keeps [`rollEditsUnsettled`] up to date. */
   private track() {
+    // A refused roll edit changes no native history. Release the line without rereading it.
     trackPendingInput(this, this.unsettled());
     if (this.unsettled() || this.failures > this.acknowledgedFailures) unsettledQueues.add(this);
     else unsettledQueues.delete(this);

@@ -1,7 +1,7 @@
 import type { HistoryHead, ProjectView } from "../api/generated/contract";
 
 export type UndoAction = Pick<HistoryHead, "token" | "pattern"> & { action: string; destination: string | null };
-export type UndoState = UndoAction | "adjusting" | "recording" | "unavailable" | null;
+export type UndoState = UndoAction | "reading" | "adjusting" | "recording" | "unavailable" | null;
 
 /** Pattern-list and notes-changed reads can echo the original edit.
  * Other publications (notably mix and clip changes) need not bump either revision. */
@@ -31,14 +31,12 @@ export class UndoLine {
   private notify() { for (const listener of this.listeners) listener(); }
 
   begin() {
-    const before = this.sequence;
     this.pending++;
     this.notify();
     return (failedView?: ProjectView | null) => {
       this.pending--;
-      // A transport failure can come after the native change. A structured
-      // refusal that already published its own view needs no extra lookup.
-      if (failedView && this.sequence === before) this.publish(failedView);
+      // Another publication may have raced a lost reply after native commit.
+      if (failedView) this.publish(failedView);
       else this.notify();
     };
   }
@@ -51,11 +49,11 @@ export class UndoLine {
 
   publish(view: ProjectView | null) {
     const sequence = ++this.sequence;
-    this.state = view?.recording ? "recording" : null;
-    this.notify();
-    const skip = view === this.unconfirmed;
+    const skip = !view || view === this.unconfirmed;
     this.unconfirmed = null;
-    if (!view || view.recording || skip) return;
+    this.state = skip ? null : view.recording ? "recording" : "reading";
+    this.notify();
+    if (skip || view.recording) return;
     const show = (next: UndoState) => {
       if (sequence !== this.sequence) return;
       this.state = next;

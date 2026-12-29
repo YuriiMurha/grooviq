@@ -15,7 +15,7 @@ export interface RollHistory {
 }
 
 let roll: RollHistory | null = null;
-type PointerPress = { dragTarget: EventTarget | null };
+type PointerPress = { dragTarget: EventTarget | null; onUndo: boolean };
 /** Pointers held down anywhere in the window: a drag is under way. */
 const pressed = new Map<number, PointerPress>();
 
@@ -35,12 +35,15 @@ export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventLi
   let nativeDrag: { source: EventTarget; pointerId: number; press: PointerPress } | null = null;
   const down = (e: PointerEvent) => {
     remove(e.pointerId);
-    pressed.set(e.pointerId, { dragTarget: e.isPrimary && e.pointerType === "mouse" && e.button === 0 ? e.target : null });
+    pressed.set(e.pointerId, {
+      dragTarget: e.isPrimary && e.pointerType === "mouse" && e.button === 0 ? e.target : null,
+      onUndo: typeof Element !== "undefined" && e.target instanceof Element && !!e.target.closest(".undo-line"),
+    });
   };
-  // A stationary press on the Undo button must not disable its own click.
+  // A press that began on Undo must not disable its own click.
   const move = (e: PointerEvent) => {
     const press = pressed.get(e.pointerId);
-    if (press && e.buttons) trackPendingInput(press, true);
+    if (press && !press.onUndo && e.buttons) trackPendingInput(press, true);
   };
   const remove = (id: number) => {
     const press = pressed.get(id);

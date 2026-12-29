@@ -79,20 +79,23 @@ export class PatternRevisionChain {
   }
 }
 
-// Only current work hides the named action. A completed failure still belongs
-// to the settlement barrier, but must not disable the next explicit Undo.
+// Both transitions and edits disable Undo, but only edits show adjustment feedback.
+// A completed refusal belongs to settlement and must not keep the button off.
 const editing = new Set<object>();
 const observers = new Set<() => void>();
-export const hasPendingInput = () => editing.size > 0;
+let transitions = 0;
+export const pendingInput = () => transitions ? "transition" : editing.size ? "adjusting" : null;
+export const hasPendingInput = () => pendingInput() !== null;
+function notifyInput() { for (const fn of observers) fn(); }
 export function observePendingInput(fn: () => void) {
   observers.add(fn);
   return () => { observers.delete(fn); };
 }
 export function trackPendingInput(source: object, active: boolean) {
-  const before = hasPendingInput();
+  const before = pendingInput();
   if (active) editing.add(source);
   else editing.delete(source);
-  if (before !== hasPendingInput()) for (const fn of observers) fn();
+  if (before !== pendingInput()) notifyInput();
 }
 
 // Wheel and key input has a final value even before its pause or keyup.
@@ -144,20 +147,18 @@ const cancellations = new Set<() => void>();
 export function registerGestureCancellation(cancel: () => void): () => void {
   cancellations.add(cancel); return () => cancellations.delete(cancel);
 }
-let transitions = 0;
 export const isProjectTransitioning = () => transitions > 0;
 export function beginProjectTransition(): () => void {
   finishAdjustments();
   for (const cancel of [...cancellations]) cancel();
   for (const commit of [...drafts.keys()]) commit();
   transitions += 1;
-  const transition = {};
-  trackPendingInput(transition, true);
+  if (transitions === 1) notifyInput();
   let finished = false;
   return () => {
     if (finished) return;
     finished = true;
     transitions -= 1;
-    trackPendingInput(transition, false);
+    if (!transitions) notifyInput();
   };
 }

@@ -1,4 +1,10 @@
+import type { Page } from "@playwright/test";
 import { clickCell, expect, project, soundsFor, test } from "./fixture";
+
+async function pauseClock(app: Page) {
+  await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+}
 
 const beat = project(["Kick"]);
 beat.channels[0].sampler = { voice_mode: 1, glide: 120 };
@@ -36,11 +42,19 @@ test("a held adjustment, pending reply and recording all retire the earlier acti
   await clickCell(app, 0, 0);
   await expect(button).toBeEnabled();
   const volume = app.getByRole("slider", { name: "Kick volume", exact: true });
+  const action = app.locator(".undo-action");
+  const previous = await action.textContent();
   await volume.focus();
+  await pauseClock(app);
   await mock.eval("m => m.holdCommand('project_edit')");
   try {
     await app.keyboard.down("ArrowUp");
     await expect(button).toBeDisabled();
+    await app.clock.runFor(149);
+    expect(await action.textContent()).toBe(previous);
+    await app.clock.runFor(1);
+    await expect.poll(() => action.textContent()).not.toBe(previous);
+    expect(await action.textContent()).toBeTruthy();
     await app.keyboard.up("ArrowUp");
     await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(2);
     await expect(button).toBeDisabled();
@@ -101,7 +115,8 @@ test("a stale button is refused without undoing a later native change", async ({
   }, (await mock.view()).generation);
   const before = (await mock.calls("history_head")).length;
   await button.click();
-  await expect.poll(async () => (await mock.calls("history_head")).length).toBe(before + 1);
+  // The refusal publishes a view and the failed command also checks the native head.
+  await expect.poll(async () => (await mock.calls("history_head")).length).toBe(before + 2);
   expect((await mock.view()).bpm).toBe(105);
   expect((await mock.view()).pattern.cells["1"][3]).not.toBeNull();
   expect(await mock.calls("arrangement_history")).toHaveLength(0);
@@ -123,7 +138,9 @@ test("Stop and Play bypass a delayed recording fence, a second press begins a ne
   await record.click();
   await play.click();
   await expect.poll(async () => (await mock.view()).recording).toBe(true);
-  await mock.eval("m => m.holdReply('pattern_edit')");
+  await pauseClock(app);
+  // Hold before native dispatch so a late settle could still disarm the next take.
+  await mock.eval("m => m.holdCommand('pattern_edit')");
   try {
     await record.click();
     await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(1);
@@ -133,7 +150,10 @@ test("Stop and Play bypass a delayed recording fence, a second press begins a ne
     await play.click();
     await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
     expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, false]);
-  } finally { await mock.eval("m => m.releaseReply('pattern_edit')"); }
+    await app.clock.runFor(2100);
+    await expect(record).toHaveAttribute("aria-pressed", "false");
+    expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, false]);
+  } finally { await mock.eval("m => m.releaseCommand('pattern_edit')"); }
   await expect.poll(async () => (await mock.view()).recording).toBe(true);
   expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true, false, true]);
   await stop.click();
@@ -178,31 +198,100 @@ for (const restart of [false, true]) {
   });
 }
 
+async function expectHintFits(app: Page, width: number) {
+  const button = app.getByRole("button", { name: /^Undo/ });
+  await expect(button).toBeEnabled();
+  const right = await button.boundingBox();
+  expect(right).not.toBeNull();
+  const bounds = await app.getByLabel("Hint", { exact: true }).evaluate(el => {
+    const text = Array.from(el.children).find(child => child.clientWidth > 1);
+    if (!text) throw new Error("Missing gesture help");
+    return { overflow: text.scrollWidth - text.clientWidth, right: text.getBoundingClientRect().right };
+  });
+  expect(bounds.overflow).toBeLessThanOrEqual(1);
+  expect(bounds.right).toBeLessThan(right!.x);
+  expect(right!.x + right!.width).toBeLessThanOrEqual(width);
+}
+
 test("the sampler's longest gesture help fits beside Undo by pointer and keyboard", async ({ app }) => {
   await clickCell(app, 0, 4);
-  const undo = app.getByRole("button", { name: /^Undo/ });
-  await expect(undo).toBeEnabled();
   await app.getByRole("button", { name: "Edit the Kick sampler" }).click();
   const glide = app.getByRole("slider", { name: "Glide", exact: true });
-  const hint = app.getByLabel("Hint", { exact: true });
   for (const [width, height] of [[1280, 800], [900, 560], [640, 400]]) {
     await app.setViewportSize({ width, height });
-    for (const input of ["pointer", "keyboard"]) {
-      if (input === "pointer") await glide.hover();
-      else {
-        await app.mouse.move(0, 0);
-        await glide.focus();
-      }
-      const right = await undo.boundingBox();
-      expect(right).not.toBeNull();
-      const bounds = await hint.evaluate(el => {
-        const text = Array.from(el.children).find(child => child.clientWidth > 1);
-        if (!text) throw new Error("Missing gesture help");
-        return { overflow: text.scrollWidth - text.clientWidth, right: text.getBoundingClientRect().right };
-      });
-      expect(bounds.overflow).toBeLessThanOrEqual(1);
-      expect(bounds.right).toBeLessThan(right!.x);
-      expect(right!.x + right!.width).toBeLessThanOrEqual(width);
-    }
+    await glide.hover();
+    await expectHintFits(app, width);
+    await app.mouse.move(0, 0);
+    await glide.focus();
+    await expectHintFits(app, width);
+  }
+});
+
+test("rack gesture help fits while the preceding action remains visible at 640 px", async ({ app }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  await clickCell(app, 0, 4);
+  for (const name of ["Kick volume", "Kick pan"]) {
+    await app.getByRole("slider", { name, exact: true }).hover();
+    await expectHintFits(app, 640);
+  }
+});
+
+test("Record pressed during Save waits for the save and starts once", async ({ app, mock }) => {
+  const record = app.getByRole("button", { name: "Record", exact: true });
+  const button = app.getByRole("button", { name: /^Undo/ });
+  await clickCell(app, 0, 0);
+  await expect(button).toBeEnabled();
+  const action = app.locator(".undo-action");
+  const previous = await action.textContent();
+  await pauseClock(app);
+  await mock.eval("m => { m.queueDialog('/qa/take.grooviq'); m.holdCommand('project_save_as'); }");
+  try {
+    await app.keyboard.press("ControlOrMeta+s");
+    await expect.poll(async () => (await mock.calls("project_save_as")).length).toBe(1);
+    await expect(button).toBeDisabled();
+    await record.click();
+    await app.clock.runFor(250);
+    expect(await mock.calls("record_set")).toHaveLength(0);
+    expect(await action.textContent()).toBe(previous);
+  } finally { await mock.eval("m => m.releaseCommand('project_save_as')"); }
+  await expect.poll(async () => (await mock.view()).recording).toBe(true);
+  expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true]);
+  expect((await mock.view()).path).toBe("/qa/take.grooviq");
+});
+
+test("a step changes the visible action directly and a press on Undo never shows an adjustment", async ({ app }) => {
+  const button = app.getByRole("button", { name: /^Undo/ });
+  const action = app.locator(".undo-action");
+  await clickCell(app, 0, 0);
+  await expect(button).toBeEnabled();
+  const previous = await action.textContent();
+  const trace = await action.evaluateHandle(node => {
+    const values = [node.textContent];
+    const observer = new MutationObserver(() => {
+      if (node.textContent !== values.at(-1)) values.push(node.textContent);
+    });
+    observer.observe(node, { childList: true, characterData: true, subtree: true });
+    return { values, observer };
+  });
+  await pauseClock(app);
+  await clickCell(app, 0, 2);
+  await expect(button).toBeEnabled();
+  const next = await action.textContent();
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(previous);
+  await button.hover();
+  await app.mouse.down();
+  try {
+    const box = (await button.boundingBox())!;
+    await app.mouse.move(box.x + 5, box.y + 5);
+    await app.clock.runFor(250);
+    await expect(button).toBeEnabled();
+    expect(await trace.evaluate(({ values, observer }) => {
+      observer.disconnect();
+      return values;
+    })).toEqual([previous, next]);
+  } finally {
+    await app.mouse.up();
+    await trace.dispose();
   }
 });

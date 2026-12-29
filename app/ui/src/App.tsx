@@ -37,7 +37,7 @@ import {
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
-import { recordingEnd } from "./hint/recordingEnd";
+import { RecordingEnd } from "./hint/recordingEnd";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -223,20 +223,30 @@ export function App() {
   useEffect(() => { keyboardRef.current = keyboard; }, [keyboard]);
   const runCommand = session.context.run;
   const { latest: accepted, undoLine } = session;
-  const { runFor, stamp } = session.context;
+  const { stamp } = session.context;
+  const [recordingEnd] = useState(() => new RecordingEnd());
   const toggleRecord = useCallback(() => {
-    // Resolve the toggle at the front of the queue, including a press during disarm.
-    void runFor(stamp(), async () => {
-      const view = await recordSet(!accepted.current.view?.recording);
+    if (isProjectReplacementPending()) return;
+    const origin = stamp();
+    // Save and other transitions can be ahead of us. Resolve the toggle only
+    // when it reaches the front, then recheck the project after any wait.
+    void runCommand(async () => {
+      const on = !accepted.current.view?.recording;
+      if (on) await recordingEnd.waitForSent();
+      if (isProjectReplacementPending() || projectGeneration() !== origin.replacements ||
+          accepted.current.view?.generation !== origin.generation) {
+        throw new Error("The project changed. Check recording in the current project.");
+      }
+      const view = await recordSet(on);
       if (view.recording) return view;
       try {
-        return await recordingEnd();
+        return await recordingEnd.finish();
       } catch (error) {
         toast(errorText(error), true);
         return undoLine.withoutHead(view);
       }
     });
-  }, [accepted, runFor, stamp, toast, undoLine]);
+  }, [accepted, recordingEnd, runCommand, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {

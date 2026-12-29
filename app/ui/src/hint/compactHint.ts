@@ -2,7 +2,8 @@ const gestures = "Drag up or down (Shift for fine), scroll or use the arrow keys
 const step = ". Click to add a hit, right-click to clear it, drag up or down to change its velocity.";
 
 /** Keep the operation and its modifiers visible when the full explanation won't fit. */
-export function compactHint(text: string, name: string) {
+export function compactHint(text: string, name: string, rackControl: string) {
+  if (rackControl) return { narrow: rackControl + ". Drag or use ↑↓. Double-click to reset." };
   if (text.endsWith(gestures)) {
     const subject = name ? name + ". " : "";
     return {

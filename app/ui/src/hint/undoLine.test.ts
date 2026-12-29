@@ -91,21 +91,20 @@ it("a failed observation cannot leave the previous action active", async () => {
   expect(line.snapshot()).toEqual(action("old"));
   read.mockRejectedValueOnce(new Error("offline"));
   line.publish(view);
-  expect(line.snapshot()).toBeNull();
+  expect(line.snapshot()).toBe("reading");
   await Promise.resolve();
   expect(line.snapshot()).toBe("unavailable");
 });
 
-it("refreshes after a lost reply, but not twice for a refusal with its own view", async () => {
-  const read = vi.fn(async () => action("checked"));
+it("reads again on failure even when an intervening publication installed another target", async () => {
+  const read = vi.fn(async () => action("intervening"));
   const line = new UndoLine(read);
   const lost = line.begin();
-  lost(view);
-  expect(read).toHaveBeenCalledTimes(1);
-  const refused = line.begin();
   line.publish(view);
-  refused(view);
   await Promise.resolve();
-  expect(line.snapshot()).toEqual(action("checked"));
+  read.mockResolvedValueOnce(action("current"));
+  lost(view);
+  await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(2);
+  expect(line.snapshot()).toEqual(action("current"));
 });

@@ -26,14 +26,14 @@ export function historyLabel(head: HistoryHead, view?: Pick<ProjectView, "channe
       else if (channel && channel.pan !== value.pan) label = "Pan " + formatPan(value.pan) + " on " + channel.name;
       break;
     case "key":
-      if (value.key) label = NOTE_NAMES[value.key.root] + " " + scaleLabel(value.key.scale);
+      if (value.key) label = "key " + NOTE_NAMES[value.key.root] + " " + scaleLabel(value.key.scale);
       break;
     case "tempo": label = "Tempo " + Number(value.bpm.toFixed(2)) + " BPM"; break;
     case "swing": label = "Swing " + Math.round(value.swing * 100) + "%"; break;
     case "length": label = "Pattern length " + value.steps + " steps"; break;
     case "choke": label = "Choke group " + value.group; break;
     case "preset": if (value.name) label = "Preset " + value.name; break;
-    case "rename": label = "Rename to " + value.name; break;
+    case "rename": label = "name " + value.name; break;
   }
   const chars = Array.from(label.trim().replace(/\s+/gu, " "));
   return chars.length > 40 ? chars.slice(0, 39).join("") + "…" : chars.join("");
@@ -61,11 +61,13 @@ export function historyAction(head: HistoryHead): string {
     const sound = label.match(/ of (.+)$/u)?.[1];
     return "Changed " + fields.join(" and ") + (sound ? " on " + sound : "");
   }
+  if (label.startsWith("Time signature ")) return "Set time signature to " + label.slice("Time signature ".length);
   const step = /^(Add|Remove) step (\d+) on (.+)$/u.exec(label);
   if (step) return step[1] === "Add" ? `Placed ${step[3]} on step ${step[2]}` : `Removed ${step[3]} from step ${step[2]}`;
   const [verb, ...rest] = label.split(" ");
   if (!Object.hasOwn(pastTense, verb)) return "Changed " + label.charAt(0).toLowerCase() + label.slice(1);
   const subject = rest.join(" ");
-  return pastTense[verb] + " " + (head.channel != null && (verb === "Add" || verb === "Remove")
-    ? subject.replace(/^channel /u, "sound ") : subject);
+  const clip = head.channel === null && head.pattern === null && !subject.startsWith("mixer track ") &&
+    (verb === "Place" || verb === "Move" || verb === "Remove");
+  return pastTense[verb] + (clip ? " clip " : " ") + subject;
 }

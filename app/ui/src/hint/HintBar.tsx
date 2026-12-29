@@ -23,6 +23,7 @@ function closestHinted(target: EventTarget | null): Element | null {
 export function HintBar({ history }: { history?: UndoProps }) {
   const [text, setText] = useState(HINT_IDLE);
   const [name, setName] = useState("");
+  const [rackControl, setRackControl] = useState("");
   const [dialog, setDialog] = useState<Element | null>(null);
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export function HintBar({ history }: { history?: UndoProps }) {
       const target = hintOf(hovered) ? hovered : focused;
       setText(hintOf(target) ?? HINT_IDLE);
       setName(target?.matches("[data-param]") ? target.getAttribute("aria-label") ?? "" : "");
+      setRackControl(target?.matches(".channel-row .knob") ? target.getAttribute("aria-label") ?? "" : "");
       setDialog(target?.closest("dialog[open]") ?? null);
     };
     const track = (e: Event) => {
@@ -52,7 +54,7 @@ export function HintBar({ history }: { history?: UndoProps }) {
     const focusIn = (e: FocusEvent) => {
       focused = closestHinted(e.target);
       // Focus inside a modal takes priority over a pointer left behind it.
-      if (focused?.closest("dialog[open]") || focused?.matches(":focus-visible")) hovered = null;
+      if (focused?.closest("dialog[open]") || (e.target instanceof Element && e.target.matches(":focus-visible"))) hovered = null;
       show();
     };
     const focusOut = () => {
@@ -85,10 +87,10 @@ export function HintBar({ history }: { history?: UndoProps }) {
     };
   }, []);
 
-  const compact = history && compactHint(text, name);
+  const compact = history && compactHint(text, name, rackControl);
   return (
     <footer className="hintbar">
-      <div className="hint-copy" role="group" aria-label="Hint" title={text}>
+      <div className="hint-copy" role="group" aria-label="Hint">
         <span className="hint-full">{text === HINT_IDLE
           ? <><strong>{idleSubject}</strong>{HINT_IDLE.slice(idleSubject.length)}</>
           : <>{name && !text.startsWith(name) && <strong>{name}. </strong>}{text}</>}</span>
