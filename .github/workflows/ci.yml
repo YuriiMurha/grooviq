@@ -319,6 +319,12 @@ jobs:
       - name: Largest grid CPU budget
         run: node ../../scripts/grid-budget.mjs
       - run: npm run build
+      - name: Check gallery controls and six-theme layout
+        working-directory: .
+        timeout-minutes: 3
+        run: |
+          make ui-gallery-behaviour
+          make ui-gallery-layout
 
   # Not a required check: Playwright against the web build with the mock engine
   # (app/ui/e2e). WebKit stands in for the macOS app, Chromium for Windows' WebView2.
