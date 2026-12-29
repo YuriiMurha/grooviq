@@ -98,7 +98,7 @@ test("Solo on two rows is independent and Undo waits for the last click", async 
   await expect(hat).toHaveAttribute("aria-pressed", "true");
 });
 
-test("Open settles the old click and drops input while replacing a channel with the same id", async ({ app, mock }) => {
+test("Open drops input during replacement and a reused channel id starts clean", async ({ app, mock }) => {
   const mute = app.getByRole("button", { name: "Mute Kick", exact: true });
   const solo = app.getByRole("button", { name: "Solo Kick", exact: true });
   await mock.eval("m => { m.holdCommand('project_edit'); m.queueDialog('/qa/other.grooviq'); m.holdReply('project_open'); }");
