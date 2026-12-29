@@ -106,6 +106,50 @@ impl Session {
         ops: Vec<MixerEdit>,
         now: Instant,
     ) -> Result<MixerAck, SessionError> {
+        // SetFader carries a pair even when just one field was edited. An
+        // explicit reset to the stored pair ends both previews.
+        let mut previous = BTreeMap::new();
+        for op in &ops {
+            if let MixerEdit::SetFader {
+                track: IdRef::Id(id),
+                level,
+                pan,
+            } = op
+                && let Some(held) = self.live_faders.get_mut(id)
+                && let Some(track) = self.project.mixer.tracks.iter().find(|t| t.id == *id)
+            {
+                previous.entry(*id).or_insert(*held);
+                let level_changed = *level != track.level;
+                let pan_changed = *pan != track.pan;
+                if level_changed || !pan_changed {
+                    held.level = Field::Idle;
+                }
+                if pan_changed || !level_changed {
+                    held.pan = Field::Idle;
+                }
+            }
+        }
+        let result = self.apply_mixer(generation, revision, ops, now);
+        match &result {
+            Err(_) => self.live_faders.extend(previous),
+            Ok(ack) if !ack.changed => {
+                for id in previous.into_keys() {
+                    let held = self.live_faders[&id];
+                    self.restore_fader(id, held)?;
+                }
+            }
+            Ok(_) => {}
+        }
+        result
+    }
+
+    fn apply_mixer(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        ops: Vec<MixerEdit>,
+        now: Instant,
+    ) -> Result<MixerAck, SessionError> {
         self.arrangement_stamp(generation, revision)
             .map_err(SessionError::InvalidValue)?;
         let playlist_pages_unchanged = ops.iter().all(|op| {
@@ -268,6 +312,31 @@ impl Session {
         Ok(())
     }
 
+    fn restore_fader(&mut self, id: u32, held: LiveFader) -> Result<(), SessionError> {
+        if held.active() {
+            self.live_faders.insert(id, held);
+        } else {
+            self.live_faders.remove(&id);
+        }
+        self.send_fader(id, held)
+    }
+
+    /// The page that owned these gestures is gone. Keep accepted releases
+    /// waiting for engine admission, and retry restores on the ordinary poll.
+    pub fn cancel_fader_previews(&mut self) {
+        let ids: Vec<_> = self.live_faders.keys().copied().collect();
+        for id in ids {
+            let mut held = self.live_faders[&id];
+            if matches!(held.level, Field::Held(_)) {
+                held.level = Field::Idle;
+            }
+            if matches!(held.pan, Field::Held(_)) {
+                held.pan = Field::Idle;
+            }
+            let _ = self.restore_fader(id, held);
+        }
+    }
+
     pub(super) fn retry_faders(&mut self) {
         let retry: Vec<_> = self
             .live_faders
@@ -333,7 +402,7 @@ impl Session {
         }
         let result = match values {
             None => Err(SessionError::InvalidValue("Missing fader value".into())),
-            Some((level, pan)) => self.edit_mixer(
+            Some((level, pan)) => self.apply_mixer(
                 generation,
                 self.arrangement_revision,
                 vec![MixerEdit::SetFader {
@@ -357,10 +426,7 @@ impl Session {
             _ if previous.is_some() => {
                 // A failed restore must not replace the original refusal or
                 // leave an inactive hold behind. send_fader retains queued retries.
-                if !held.active() {
-                    self.live_faders.remove(&id);
-                }
-                let restore = self.send_fader(id, held);
+                let restore = self.restore_fader(id, held);
                 if result.is_ok() {
                     restore?;
                 }
