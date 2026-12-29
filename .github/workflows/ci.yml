@@ -10,6 +10,9 @@ permissions:
 
 env:
   PYTHONUTF8: '1'
+  # Fail stalled Git transfers in time for checkout's own retries.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '15'
 
 concurrency:
   # Main pushes share one group without cancel-in-progress: a started run always finishes (rust-cache
@@ -329,8 +332,8 @@ jobs:
           - { browser: chromium, shard: 1, total: 2 }
           - { browser: chromium, shard: 2, total: 2 }
     runs-on: ubuntu-latest
-    # Minutes per shard: 4 setup + 9 suite + 3 diagnostics + 1 container.
-    timeout-minutes: 17
+    # Minutes per shard: 5 setup + 9 suite + 3 diagnostics + 1 container.
+    timeout-minutes: 18
     container:
       # Keep this version equal to @playwright/test in app/ui/package-lock.json.
       image: mcr.microsoft.com/playwright:v1.64.1-noble
@@ -340,7 +343,7 @@ jobs:
         working-directory: app/ui
     steps:
       - uses: actions/checkout@v5
-        timeout-minutes: 1
+        timeout-minutes: 2
       - uses: ./.github/actions/setup-ui-node
         timeout-minutes: 1
       - run: npm ci
@@ -392,7 +395,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-        timeout-minutes: 1
+        timeout-minutes: 2
       - uses: actions/setup-node@v5
         timeout-minutes: 1
         with:
