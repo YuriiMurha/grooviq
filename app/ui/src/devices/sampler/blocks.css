@@ -139,8 +139,6 @@
 .block-flag {
   position: absolute;
   bottom: 0;
-  margin-left: -8px;
-  width: 18px;
   height: 20px;
   border: none;
   padding: 0;
@@ -153,10 +151,11 @@
 .block-flag::before {
   content: "";
   position: absolute;
-  left: 8px;
+  left: 0;
+  pointer-events: none;
   bottom: 1px;
   height: 15px;
-  width: 10px;
+  width: min(10px, 100%);
   background: var(--warn);
   clip-path: polygon(0 0, 100% 0, 100% 46%, 2px 65%, 2px 100%, 0 100%);
 }

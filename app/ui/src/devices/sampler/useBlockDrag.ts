@@ -27,13 +27,11 @@ export function useBlockDrag<T extends { pointer: number }>(identity: string) {
     const replace = onProjectReplacing(cancel);
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
-    window.addEventListener("resize", cancel);
     window.addEventListener("pointermove", lost, true);
     return () => {
       off(); replace(); cancel();
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
-      window.removeEventListener("resize", cancel);
       window.removeEventListener("pointermove", lost, true);
     };
   }, [identity, finish]);
