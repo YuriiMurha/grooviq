@@ -339,6 +339,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     automation: { row: number; clip: Arrangement["clips"][number] }[];
     notes: Map<number, { row: number; note: MockNote }[]>;
     route?: { row: number; assignment: NonNullable<Project["mixer"]>["sources"][number] };
+    strip?: { row: number; track: NonNullable<Project["mixer"]>["tracks"][number] };
   };
   const audioSources = new Map<number, AudioSource>();
   type MediaIntent = { request: number; cancelled: boolean };
@@ -453,6 +454,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const f = files.get(path);
     return f?.kind === "sample" ? (f.seconds ?? 1) : 1;
   };
+  const channelRoute = (mixer: Project["mixer"], id: number) => {
+    const mixerTrack = mixer?.sources.find(a => a.source.channel === id)?.destination;
+    if (!mixer || !mixerTrack) return {};
+    return { mixerTrack, mixerNumber: mixer.tracks.filter(t => t.id !== 0).findIndex(t => t.id === mixerTrack) + 1 };
+  };
   const view = (): ProjectView => {
     const p = s.project;
     const steps = p.pattern.steps;
@@ -473,6 +479,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         id: c.id,
         name: c.name,
         color: c.color,
+        ...channelRoute(p.mixer, c.id),
         sampleName: c.sample ? fileName(c.sample) : null,
         sampleNameBasis: c.sample === null ? null : c.embedded === false ? "storedReference" : "availableFile",
         sampleReference: c.sample,
@@ -1502,7 +1509,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (scoped && workspaceRefusal !== null) { const error = workspaceRefusal; workspaceRefusal = null; throw error; }
     if (new TextEncoder().encode(JSON.stringify({ ...candidate, patterns })).length > 64 * 1024 * 1024) throw "The project is too big to save.";
   };
-  const publishChannelAddition = (channel: MockChannel, mixer = s.project.mixer) => {
+  const publishChannelAddition = (channel: MockChannel, mixer: Project["mixer"]) => {
     const candidate = { ...s.project, mixer, channels: [...s.project.channels, channel], nextId: channel.id + 1 };
     workspaceAdmit(candidate);
     clearWorkspaceRedo();
@@ -1512,6 +1519,22 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     pruneWorkspaceHistory();
     changed();
     return view();
+  };
+  const publishFreshChannel = (channel: MockChannel) => {
+    const mixer: NonNullable<Project["mixer"]> = s.project.mixer ?? {
+      mode: "legacyDirect", tracks: [{ id: 0, name: "Master", output: null, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] }],
+      sends: [], sidechains: [], sources: [], nextTrackId: 1, nextInsertId: 1, nextSendId: 1,
+    };
+    const id = mixer.nextTrackId;
+    const full = id >= 0xffff_ffff || mixer.tracks.length >= 16_384 || mixer.sources.length >= 65_536;
+    const next: Project["mixer"] = full ? s.project.mixer : {
+      ...mixer, mode: "routed", nextTrackId: id + 1,
+      tracks: [...mixer.tracks, { id, name: channel.name, color: channel.color, autoChannel: channel.id,
+        output: 0, level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] }],
+      sources: [...mixer.sources, { source: { channel: channel.id }, destination: id }],
+    };
+    const added = publishChannelAddition(channel, next);
+    return full ? { ...added, mixerFallback: channel.id } : added;
   };
   const captureChannel = (channel: number, order: number, isAddition: boolean): ChannelSnapshot => {
     const row = channelIndex(channel);
@@ -1529,7 +1552,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const sources = s.project.mixer?.sources ?? [];
     const sourceRow = sources.findIndex(assignment => assignment.source.channel === channel);
     const route = sourceRow >= 0 ? { row: sourceRow, assignment: sources[sourceRow] } : undefined;
-    return { order, isAddition, channel: clone(s.project.channels[row]), row, automation, notes, route };
+    const tracks = s.project.mixer?.tracks ?? [];
+    const index = tracks.findIndex(t => t.autoChannel === channel);
+    const strip = index < 0 ? undefined : { row: index, track: tracks[index] };
+    return { order, isAddition, channel: clone(s.project.channels[row]), row, automation, notes, route, strip };
   };
   const moveChannelHistory = (change: ChannelSnapshot, restore: boolean, newEdit: boolean) => {
     const channel = change.channel.id;
@@ -1571,13 +1597,28 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (mixer) {
       const sources = mixer.sources.filter(assignment => assignment.source.channel !== channel);
       const route = change.route;
-      if (restore && route && mixer.tracks.some(track => track.id === route.assignment.destination)) {
+      const tracks = [...mixer.tracks];
+      if (change.strip) {
+        const { track: t, row } = change.strip;
+        const index = tracks.findIndex(track => track.id === t.id);
+        if (restore) {
+          if (index >= 0) tracks[index] = t;
+          else tracks.splice(row, 0, t);
+        } else if (index >= 0) {
+          const used = t.output !== 0 || t.level === "silence" || t.level.db !== 0 || t.pan !== 0 || t.mute || t.solo
+            || t.inserts.length || sources.some(a => a.destination === t.id) || tracks.some(track => track.output === t.id)
+            || mixer.sends.some(s => s.from === t.id || s.to === t.id) || mixer.sidechains.some(s => s.from === t.id);
+          if (used) tracks[index] = { ...t, autoChannel: undefined };
+          else tracks.splice(index, 1);
+        }
+      }
+      if (restore && route && tracks.some(track => track.id === route.assignment.destination)) {
         sources.splice(route.row, 0, route.assignment);
       }
-      const [master] = mixer.tracks;
-      const neutral = mixer.tracks.length === 1 && master.id === 0 && master.output === null && !master.inserts.length
+      const [master] = tracks;
+      const neutral = tracks.length === 1 && master.id === 0 && master.output === null && !master.inserts.length
         && master.level !== "silence" && master.level.db === 0 && master.pan === 0 && !master.mute && !master.solo;
-      candidate.mixer = { ...mixer, sources, mode: neutral && !sources.length && !mixer.sends.length && !mixer.sidechains.length ? "legacyDirect" : "routed" };
+      candidate.mixer = { ...mixer, tracks, sources, mode: neutral && !sources.length && !mixer.sends.length && !mixer.sidechains.length ? "legacyDirect" : "routed" };
     }
     workspaceAdmit(candidate, true, [...bank.values()].map(entry => entry.pattern));
     if (newEdit) clearWorkspaceRedo();
@@ -2554,7 +2595,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }
       const id = nextChannelIdentity();
       const last = p.channels[p.channels.length - 1];
-      return publishChannelAddition({
+      return publishFreshChannel({
         id,
         name: stem(path) || "Sample",
         color: last ? (last.color + 1) % INKS : 0,
@@ -2611,7 +2652,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       }
       const id = nextChannelIdentity();
       const last = p.channels[p.channels.length - 1];
-      return publishChannelAddition({
+      return publishFreshChannel({
         id,
         name: preset,
         color: last ? (last.color + 1) % INKS : 0,

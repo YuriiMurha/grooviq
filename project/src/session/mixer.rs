@@ -33,12 +33,19 @@ impl Session {
             let mut controller = lock(&self.controller);
             mix.check_sample_rate(controller.sample_rate())
                 .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
-            controller.set_sources_and_mix(SourceEdit {
+            let edit = SourceEdit {
                 remove,
                 add,
                 timeline: Some(Self::timeline(candidate, song.clone())),
                 mix,
-            })?;
+            };
+            if candidate.mixer.tracks.len() != self.project.mixer.tracks.len()
+                && (!edit.add.is_empty() || !edit.remove.is_empty())
+            {
+                controller.set_sources_with_channel_strips(edit)?;
+            } else {
+                controller.set_sources_and_mix(edit)?;
+            }
         }
         self.compiled_song = song;
         self.song_error = None;
@@ -54,10 +61,17 @@ impl Session {
 
     pub fn mixer_view(&self) -> MixerView {
         let (generation, revision) = self.mixer_stamp();
+        let mut mixer = self.project.mixer.clone();
+        let channels: HashMap<_, _> = self.project.channels.iter().map(|c| (c.id, c)).collect();
+        for track in &mut mixer.tracks {
+            if let Some(channel) = track.auto_channel.and_then(|id| channels.get(&id)) {
+                track.follow(channel);
+            }
+        }
         MixerView {
             generation,
             revision,
-            mixer: self.project.mixer.clone(),
+            mixer,
         }
     }
 

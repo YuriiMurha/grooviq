@@ -110,6 +110,7 @@ function sameParameters(a: Record<string, number>, b: Record<string, number>) {
 }
 
 const sameChannel = compareFields<ChannelView>({
+  mixerTrack: "value", mixerNumber: "value",
   id: "value", name: "value", color: "value", kind: "value", roll: "value", missing: "value",
   preset: "value", sampleName: "value", sampleNameBasis: "value", sampleReference: "value",
   sampleFrames: "value", volume: "value", pan: "value", mute: "value", solo: "value",
@@ -119,6 +120,7 @@ const sameChannel = compareFields<ChannelView>({
 const sameKey = compareFields<ProjectKey>({ root: "value", scale: "value" });
 
 const sameEditorView = compareFields<ProjectView>({
+  mixerFallback: "ignore",
   name: "ignore", path: "ignore", dirty: "ignore", autosavedAt: "ignore",
   canUndo: "ignore", canRedo: "ignore", projectCanUndo: "ignore", projectCanRedo: "ignore",
   generation: "value", notesRevision: "value", patternRevision: "value", bpm: "value", recording: "value",

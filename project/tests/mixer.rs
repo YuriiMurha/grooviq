@@ -408,6 +408,8 @@ fn track(id: u32, output: Option<u32>, inserts: Vec<Insert>) -> Track {
     Track {
         id,
         name: format!("T{id}"),
+        auto_channel: None,
+        color: None,
         output,
         inserts,
         level: Level::default(),
@@ -483,6 +485,22 @@ fn sets(channels: &[u32], tracks: &[u32]) -> (HashSet<u32>, HashSet<u32>) {
 fn check(m: &Mixer) -> Result<(), MixerError> {
     let (c, t) = sets(&[5, 3], &[10, 11]);
     m.validate(&c, &t)
+}
+
+#[test]
+fn channel_strip_ownership_is_unique_bounded_and_never_on_master() {
+    let mut mixer = routed();
+    mixer.tracks[1].auto_channel = Some(5);
+    mixer.tracks[1].color = Some(0);
+    check(&mixer).unwrap();
+    let data = serde_json::to_string(&mixer).unwrap();
+    assert_eq!(serde_json::from_str::<Mixer>(&data).unwrap(), mixer);
+    for (row, owner, color) in [(0, 3, 0), (2, 5, 0), (1, 999, 0), (1, 5, 6)] {
+        let mut invalid = mixer.clone();
+        invalid.tracks[row].auto_channel = Some(owner);
+        invalid.tracks[row].color = Some(color);
+        assert!(check(&invalid).is_err());
+    }
 }
 
 #[test]
@@ -1073,4 +1091,26 @@ fn opening_an_invalid_mixer_changes_nothing_in_the_session() {
     }
     // The session still plays and exports its own project.
     assert!(s.checked_export_state().is_ok());
+}
+
+#[test]
+fn v5_mixer_assignments_remain_manual_and_v6_stores_strip_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = r#"{"format":"grooviq-project","version":5,"name":"Old",
+        "channels":[{"id":1,"name":"Kick","instrument":"synth"}],
+        "patterns":[{"id":0,"name":"Beat","steps":16,"notes":[]}],"currentPattern":0,"nextId":2,
+        "mixer":{"mode":"routed","tracks":[{"id":0,"name":"Master"},{"id":1,"name":"Kick","output":0}],
+        "sources":[{"source":{"channel":1},"destination":1}],"nextTrackId":2,"nextInsertId":1,"nextSendId":1}}"#;
+    let mut project = json_file(dir.path(), "old.grooviq", old).unwrap().project;
+    assert_eq!(project.mixer.tracks[1].auto_channel, None);
+    assert_eq!(project.mixer.tracks[1].color, None);
+    assert_eq!(project.mixer.destination(SourceKey::Channel(1)), 1);
+    project.mixer.tracks[1].auto_channel = Some(1);
+    project.mixer.tracks[1].color = Some(3);
+    let path = dir.path().join("strip.grooviq");
+    save(&project, &Default::default(), &path).unwrap();
+    let json = project_json(&path);
+    assert_eq!(json["version"], grooviq_project::VERSION);
+    assert!(json["version"].as_u64().unwrap() >= 6);
+    assert_eq!(load(&path).unwrap().project.mixer, project.mixer);
 }

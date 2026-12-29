@@ -776,6 +776,8 @@ mod tests {
         let bus = track(&mut session, "Bus");
         session.add_synth_channel("Init", Instant::now()).unwrap();
         let source = SourceKey::Channel(session.project().channels[0].id);
+        let strip = session.project().mixer.destination(source);
+        assert_ne!(strip, 0);
         processor.process(&mut [0.0; 128], 2);
         let before = session.mixer_view();
         let ack = session
@@ -827,11 +829,12 @@ mod tests {
         );
         assert_eq!(state.mixer.destination(source), zero_send);
         let expected = json!([
-            {"track": 0, "from": [detector, zero_send, bus]},
+            {"track": 0, "from": [detector, zero_send, bus, strip]},
             {"track": detector, "from": []},
             {"track": zero_send, "from": []},
             {"track": main, "from": []},
             {"track": bus, "from": [detector, zero_send, main]},
+            {"track": strip, "from": []},
         ]);
         assert_eq!(
             serde_json::to_value(state).unwrap()["routeInputs"],
@@ -1135,7 +1138,10 @@ mod tests {
         assert_eq!(before.sources.len(), 2);
         assert_eq!(before.sources[0].source, SourceKey::Channel(channel));
         assert_eq!(before.sources[1].source, SourceKey::AudioTrack(audio));
-        assert!(before.mixer.sources.is_empty());
+        assert_eq!(before.mixer.sources.len(), 1);
+        let strip = before.mixer.destination(SourceKey::Channel(channel));
+        assert_ne!(strip, 0);
+        assert_eq!(before.mixer.destination(SourceKey::AudioTrack(audio)), 0);
         let unknown = request(
             &session,
             json!({"kind":"createTrack","name":"Refused","output":0,
@@ -1155,7 +1161,7 @@ mod tests {
         );
         assert_eq!(
             reply.state.mixer.destination(SourceKey::Channel(channel)),
-            0
+            strip
         );
         undo(&mut session);
         let after = snapshot(&session);

@@ -1110,6 +1110,7 @@ fn checked_version(version: Option<u64>) -> Result<u32, LoadError> {
 /// * 2 → 3: Pattern play mode and an empty arrangement.
 /// * 3 → 4: the legacy direct mixer, which plays exactly as before.
 /// * 4 → 5: optional explicit automation links; old point arrays remain independent.
+/// * 5 → 6: optional mixer strip owner and colour. Old routing stays as saved.
 ///
 /// A version above [`VERSION`] is [`LoadError::NewerVersion`], 0 is [`LoadError::Corrupt`].
 pub fn migrate(project: &mut Project, version: u32) -> Result<(), LoadError> {

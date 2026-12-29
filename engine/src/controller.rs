@@ -17,7 +17,7 @@ use crate::state::{
 use crate::{EngineConfig, QUEUE_CAPACITY};
 use grooviq_dsp::sampler::SampleBuf;
 use rtrb::{Consumer, Producer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -129,6 +129,8 @@ impl std::fmt::Display for ReconfigureError {
 #[derive(Clone, Copy, Debug)]
 struct Fade {
     instance: u64,
+    /// A channel's own dry strip may be absent from the saved topology during its fade.
+    retiring_strip: bool,
     /// None retains the LegacyDirect sink; Some retains a routed track.
     track: Option<crate::mixer::MixerTrackId>,
     /// The graph build that was newest when it was removed: it fades in that graph or a
@@ -211,6 +213,11 @@ pub struct Controller {
     /// The revision of the mix the queued messages lead to; never reused (a loaded state
     /// takes a new one), so an install prepared against any other revision is stale.
     mix_revision: u64,
+    /// Present only when the last admitted kernel contains extra retiring strips.
+    /// Collecting the voice does not change that kernel's node indices.
+    prepared_override: Option<crate::mixer::MixSetup>,
+    #[cfg(feature = "test-hooks")]
+    refuse_strip: bool,
     master_ramp: Option<MasterRamp>,
     mix_transition: Option<TransitionTicket>,
     /// Counts `reconfigure` calls. Every graph carries the generation it was built in, and the
@@ -276,6 +283,9 @@ impl Controller {
             last_seek_id: 0,
             generation: 0,
             mix_revision: 0,
+            prepared_override: None,
+            #[cfg(feature = "test-hooks")]
+            refuse_strip: false,
             master_ramp: None,
             mix_transition: None,
             fades: Vec::new(),
@@ -621,11 +631,12 @@ impl Controller {
         use crate::mixer::live;
         self.check_mix_transition()?;
         mix.covers(&self.state.channels, &self.state.song)?;
-        let aliases = aliases(&mix, &self.instances, &self.fades)?;
+        let prepared_mix = with_retiring_strips(&mix, &self.fades);
+        let aliases = aliases(&prepared_mix, &self.instances, &self.fades)?;
         let rate = self.sample_rate;
         let prepared = catch_unwind(AssertUnwindSafe(|| {
             live::prepare_with_workers(
-                &mix,
+                &prepared_mix,
                 rate,
                 aliases,
                 &self.mixer_memory,
@@ -633,11 +644,15 @@ impl Controller {
             )
         }))
         .map_err(|_| ControlError::BuildFailed)??;
-        let install = self.prepare_mix_install(&mix, prepared, || true)?;
+        let install = self.prepare_mix_install(&prepared_mix, prepared, || true)?;
         let revision = install.revision;
         let ticket = install.transition_ticket();
         self.push(Msg::SetMix(Box::new(install)))?;
         self.mix_transition = ticket;
+        self.prepared_override = match prepared_mix {
+            std::borrow::Cow::Owned(setup) => Some(setup),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
         self.mirror_mix(mix, revision);
         Ok(revision)
     }
@@ -653,6 +668,36 @@ impl Controller {
     /// changes nothing. A routed mix must name every resulting channel and every playlist
     /// track the song's audio clips use. Returns the new mix revision.
     pub fn set_sources_and_mix(&mut self, edit: SourceEdit) -> Result<u64, ControlError> {
+        self.admit_sources(edit, false)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn refuse_next_strip_for_budget(&mut self) {
+        self.refuse_strip = true;
+    }
+
+    /// As in [`Self::set_sources_and_mix`], but a newly created or removed instrument
+    /// owns a neutral strip in this same edit. Preserve the old instance through its fade.
+    pub fn set_sources_with_channel_strips(
+        &mut self,
+        edit: SourceEdit,
+    ) -> Result<u64, ControlError> {
+        #[cfg(feature = "test-hooks")]
+        if std::mem::take(&mut self.refuse_strip) {
+            return Err(ControlError::MixerBudget {
+                rate_bits: self.sample_rate.to_bits(),
+                largest_insert: "utility",
+            });
+        }
+        self.admit_sources(edit, true)
+    }
+
+    fn admit_sources(
+        &mut self,
+        edit: SourceEdit,
+        channel_strips: bool,
+    ) -> Result<u64, ControlError> {
         use crate::mixer::{MASTER, MixSetup, SourceId, live};
         self.check_mix_transition()?;
         let SourceEdit {
@@ -726,38 +771,70 @@ impl Controller {
         self.check_fade_room(remove.len())?;
         let mut fades = self.fades.clone();
         fades.extend(remove.iter().map(|id| {
+            let source = SourceId::Channel(u64::from(id.0));
+            let track = self.state.mix.destination(source);
             Fade {
                 instance: self.instances.get(id).copied().unwrap_or(0),
-                track: self
-                    .state
-                    .mix
-                    .destination(SourceId::Channel(u64::from(id.0))),
+                retiring_strip: channel_strips
+                    && track.is_some_and(|id| {
+                        !mix.has_track(id) && self.state.mix.isolated_strip(id, source)
+                    }),
+                track,
                 epoch: self.graph_epoch,
             }
         }));
+        // A duplicate may have left this very strip earlier in the same block.
+        if channel_strips {
+            let retiring: BTreeSet<_> = fades
+                .iter()
+                .filter(|f| f.retiring_strip)
+                .filter_map(|f| f.track)
+                .collect();
+            for fade in &mut fades {
+                fade.retiring_strip = fade
+                    .track
+                    .is_some_and(|id| retiring.contains(&id) && !mix.has_track(id));
+            }
+        }
         // Both render paths apply the channel fade before summing. Only a settled dry
         // Master can hand those fades to the direct sum without changing gain or timing.
         if !remove.is_empty()
             && mix == MixSetup::LegacyDirect
+            && (channel_strips || self.state.mix.routed().is_some_and(|m| m.mixer.tracks.len() == 1))
             && self.state.mix.has_neutral_master()
             && self.state.mix.covers(&self.state.channels, &self.state.song).is_ok()
             && self.master_ramp.as_ref().is_none_or(|ramp| {
                 matches!(ramp, MasterRamp::EndsAt(frame) if self.live.frame_clock() >= *frame)
             })
             && (bpm, mode, region) == (self.state.bpm, self.state.playback_mode, self.state.song_loop)
-            && fades.iter().all(|fade| fade.track == Some(MASTER))
+            && fades.iter().all(|fade| fade.track == Some(MASTER) || fade.retiring_strip)
         {
             for fade in &mut fades {
                 fade.track = None;
+                fade.retiring_strip = false;
             }
         }
-        let aliases = aliases(&mix, &instances, &fades)?;
+        // A fresh strip (or Redo) can promote a direct sum while a previous instance
+        // still fades. Never send that instance through the newly added channel.
+        if channel_strips
+            && !added.is_empty()
+            && self.state.mix == MixSetup::LegacyDirect
+            && mix.has_neutral_master()
+        {
+            for fade in &mut fades {
+                if fade.track.is_none() {
+                    fade.track = Some(MASTER);
+                }
+            }
+        }
+        let prepared_mix = with_retiring_strips(&mix, &fades);
+        let aliases = aliases(&prepared_mix, &instances, &fades)?;
         let rate = self.sample_rate;
         let ramp = ramp_len(rate);
         let any_solo = channels.iter().any(|c| c.mix.solo);
         let built = catch_unwind(AssertUnwindSafe(|| {
             let live = live::prepare_with_workers(
-                &mix,
+                &prepared_mix,
                 rate,
                 aliases,
                 &self.mixer_memory,
@@ -775,7 +852,7 @@ impl Controller {
         }))
         .map_err(|_| ControlError::BuildFailed)??;
         let (adds, prepared) = built;
-        let install = self.prepare_mix_install(&mix, prepared, || {
+        let install = self.prepare_mix_install(&prepared_mix, prepared, || {
             remove.is_empty()
                 && adds.is_empty()
                 && (timeline.is_none()
@@ -830,6 +907,10 @@ impl Controller {
             self.state.playback_mode = mode;
             self.state.song_loop = region;
         }
+        self.prepared_override = match prepared_mix {
+            std::borrow::Cow::Owned(setup) => Some(setup),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
         self.mirror_mix(mix, revision);
         Ok(revision)
     }
@@ -843,7 +924,8 @@ impl Controller {
         use crate::mixer::live;
         let revision = self.mix_revision + 1;
         let generation = self.generation;
-        let changes = live::plan(&self.state.mix, mix, self.sample_rate, &self.mixer_memory)?;
+        let before = self.prepared_override.as_ref().unwrap_or(&self.state.mix);
+        let changes = live::plan(before, mix, self.sample_rate, &self.mixer_memory)?;
         let mut install = live::MixInstall {
             base: self.mix_revision,
             generation,
@@ -854,7 +936,7 @@ impl Controller {
             installed_at: None,
         };
         install.prepare_transition(
-            &self.state.mix,
+            before,
             mix,
             self.sample_rate,
             &self.mixer_memory,
@@ -907,6 +989,7 @@ impl Controller {
         if let Some(&instance) = self.instances.get(&id) {
             self.fades.push(Fade {
                 instance,
+                retiring_strip: false,
                 track: self.state.mix.destination(source),
                 epoch: self.graph_epoch,
             });
@@ -988,6 +1071,7 @@ impl Controller {
             }
         };
         self.master_ramp = None;
+        self.prepared_override = None;
         self.next_instance = next_instance;
         if self.state.playback_mode == crate::PlaybackMode::Song {
             self.recording_armed = false;
@@ -1313,6 +1397,7 @@ impl Controller {
                         if let Ok(graph) = result {
                             if self.commands.push(Msg::ReplaceGraph(graph)).is_ok() {
                                 self.master_ramp = None;
+                                self.prepared_override = None;
                                 self.seen_faults = faults;
                                 self.restart_owed = true;
                             }
@@ -1476,6 +1561,7 @@ impl Controller {
         self.workers = workers;
         self.finish_mix_transition(retired_transition);
         self.master_ramp = None;
+        self.prepared_override = None;
         // The old graph, and every channel fading in it, is gone; the queue no longer
         // holds a transition (see `rebuilt_queue`).
         self.fades.clear();
@@ -1679,6 +1765,30 @@ impl Controller {
             assert!(self.commands.push(Msg::ReplaceGraph(graph)).is_ok());
         }
     }
+}
+
+/// Keep the physical strip until its instance retires. This preserves carried gain,
+/// solo gates and delay compensation without putting the strip back in the project.
+fn with_retiring_strips<'a>(
+    mix: &'a crate::mixer::MixSetup,
+    fades: &[Fade],
+) -> std::borrow::Cow<'a, crate::mixer::MixSetup> {
+    use crate::mixer::{MASTER, MixSetup, Track};
+    let mut prepared = std::borrow::Cow::Borrowed(mix);
+    for fade in fades {
+        let Some(id) = fade.track else { continue };
+        if !fade.retiring_strip || prepared.has_track(id) || matches!(mix, MixSetup::LegacyDirect) {
+            continue;
+        }
+        if let MixSetup::Controlled { mix, .. } | MixSetup::Routed(mix) = prepared.to_mut() {
+            mix.mixer.tracks.push(Track {
+                id,
+                output: Some(MASTER),
+                inserts: Vec::new(),
+            });
+        }
+    }
+    prepared
 }
 
 /// The engine-owned fade routes a mix prepared now must carry: one per present channel

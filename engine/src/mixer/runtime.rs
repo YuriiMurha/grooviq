@@ -470,6 +470,8 @@ impl Gates {
 }
 
 pub struct PreparedMixer {
+    /// One guarded channel per leaf, followed by Master, with no delay or processing.
+    channel_strips: bool,
     sample_rate: f32,
     fader_samples: u32,
     max_frames: usize,
@@ -1186,6 +1188,43 @@ impl PreparedMixer {
             });
         }
         Ok(Self {
+            // Leaf nodes are compiled in track ID order, the same order as
+            // main outputs into Master. System inputs come last, tone then synth.
+            channel_strips: compiled.tracks.len() > 1
+                && mf == crate::BLOCK
+                && audible.iter().all(|feed| {
+                    let (FeedInput::Tap { gain, .. } | FeedInput::Source { gain, .. }) = feed.input;
+                    feed.delay.is_none() && gain == 1.0
+                })
+                && compiled.tracks.iter().all(|t| {
+                    if !t.track.inserts.is_empty() {
+                        return false;
+                    }
+                    if t.track.id == MASTER {
+                        let mut system = t.inputs.iter().filter_map(|input| match input.id {
+                            InputId::Source(SourceId::System(id)) => Some(id),
+                            _ => None,
+                        });
+                        return t.inputs.iter().all(|i| {
+                            matches!(
+                                i.id,
+                                InputId::Main(_)
+                                    | InputId::Source(
+                                        SourceId::System(_) | SourceId::AudioTrack(_)
+                                    )
+                            )
+                        }) && system.next() == Some(super::SystemSource::Tone)
+                            && system.next() == Some(super::SystemSource::Synth);
+                    }
+                    let Some((first, rest)) = t.inputs.split_first() else {
+                        return false;
+                    };
+                    t.track.output == Some(MASTER)
+                        && matches!(first.id, InputId::Source(SourceId::Channel(_)))
+                        && rest
+                            .iter()
+                            .all(|i| matches!(i.id, InputId::Source(SourceId::Instance(_))))
+                }),
             sample_rate: config.sample_rate,
             fader_samples: ramp_len(config.sample_rate),
             max_frames: mf,
@@ -1209,6 +1248,39 @@ impl PreparedMixer {
                 table_bytes,
             },
         })
+    }
+
+    /// One guarded source per unity strip: render straight into its post-fader tap.
+    /// No copy for metering. Any change in source order, or a carried ramp, needs
+    /// the ordinary gather. The caller excludes song audio and departing voices.
+    pub(crate) fn channel_taps(
+        &mut self,
+        channels: impl ExactSizeIterator<Item = Option<crate::ChannelId>>,
+    ) -> Option<&mut [[[f32; crate::BLOCK]; 2]]> {
+        if !self.channel_strips
+            || channels.len() + 1 != self.nodes.len()
+            || self.gates.as_ref().is_some_and(Gates::active)
+            || self
+                .nodes
+                .iter()
+                .any(|node| !node.fader.iter().all(FaderGain::is_unity))
+        {
+            return None;
+        }
+        let count = channels.len();
+        for (node, id) in self.nodes.iter().zip(channels) {
+            let FeedInput::Source { index, .. } = self.audible[node.audible.0 as usize].input
+            else {
+                return None;
+            };
+            if self.sources[index as usize] != SourceId::Channel(id?.0.into()) {
+                return None;
+            }
+        }
+        let (blocks, _) =
+            self.buffers[..count * 4 * crate::BLOCK].as_chunks_mut::<{ crate::BLOCK }>();
+        let (stereo, _) = blocks.as_chunks_mut::<2>();
+        Some(stereo)
     }
 
     /// Call after a successful render of `frames` samples, whose taps the guard has checked.
@@ -1326,9 +1398,21 @@ impl PreparedMixer {
                     })
             }
             TransitionKind::Reroute(route) => {
-                let old_feeds = span(&old.audible, old.nodes[route.previous_node].audible);
-                let departing = old_feeds[route.departing_offset].delay;
-                let arriving = self.audible[route.arriving_feed].delay;
+                let Some(node) = old.nodes.get(route.previous_node) else {
+                    return false;
+                };
+                let (start, end) = node.audible;
+                let Some(departing) = old
+                    .audible
+                    .get(start as usize..end as usize)
+                    .and_then(|feeds| feeds.get(route.departing_offset))
+                else {
+                    return false;
+                };
+                let Some(arriving) = self.audible.get(route.arriving_feed) else {
+                    return false;
+                };
+                let (arriving, departing) = (arriving.delay, departing.delay);
                 self.master_latency == old.master_latency
                     && self
                         .delays
@@ -2627,6 +2711,10 @@ impl SourceBuffers {
 
     /// Zeroes the first `frames` of every source.
     pub fn clear(&mut self, frames: usize) {
+        if frames >= self.max_frames {
+            self.data.fill(0.0);
+            return;
+        }
         let frames = frames.min(self.max_frames);
         for block in self.data.chunks_exact_mut(self.max_frames) {
             block[..frames].fill(0.0);
@@ -2917,6 +3005,59 @@ mod reroute_tests {
             if self.0 == 3 {
                 left[0] = f32::NAN;
             }
+        }
+    }
+
+    #[test]
+    fn reroute_refuses_indices_outside_the_prepared_kernels() {
+        let (before, after) = crate::controller::reroute_test_pair();
+        let rate = 48_000.0;
+        let memory = Default::default();
+        let old = live::prepare(&before, rate, std::iter::empty(), &memory)
+            .unwrap()
+            .unwrap();
+        let mut install = MixInstall {
+            base: 0,
+            generation: 0,
+            revision: 1,
+            live: live::prepare(&after, rate, std::iter::empty(), &memory).unwrap(),
+            changes: live::plan(&before, &after, rate, &memory).unwrap(),
+            transition: None,
+            installed_at: None,
+        };
+        install
+            .prepare_transition(&before, &after, rate, &memory, || true)
+            .unwrap();
+        let new = &install.live.as_ref().unwrap().kernel;
+        let kind = &mut install.transition.as_mut().unwrap().kind;
+        let accepts = |kind: &mut TransitionKind| new.can_carry_transition(&old.kernel, &[], kind);
+        assert!(accepts(kind));
+        for index in 0..3 {
+            let TransitionKind::Reroute(route) = kind else {
+                panic!("expected a reroute")
+            };
+            let valid = (
+                route.previous_node,
+                route.departing_offset,
+                route.arriving_feed,
+            );
+            match index {
+                0 => route.previous_node = old.kernel.nodes.len(),
+                1 => {
+                    let (start, end) = old.kernel.nodes[route.previous_node].audible;
+                    route.departing_offset = (end - start) as usize;
+                }
+                _ => route.arriving_feed = new.audible.len(),
+            }
+            assert!(!accepts(kind));
+            let TransitionKind::Reroute(route) = kind else {
+                unreachable!()
+            };
+            (
+                route.previous_node,
+                route.departing_offset,
+                route.arriving_feed,
+            ) = valid;
         }
     }
 
