@@ -684,11 +684,10 @@ impl Graph {
 
     /// Swaps in a pattern and returns the old one, to be freed elsewhere. Playback goes on at
     /// the same tick, in the new pattern (notes already sounding end as booked).
-    pub(crate) fn set_pattern(&mut self, pattern: Box<PatternData>) -> Box<PatternData> {
+    pub(crate) fn swap_pattern(&mut self, pattern: &mut Box<PatternData>) {
         self.host_epoch = self.host_epoch.wrapping_add(1);
         self.sequencer.reseek();
-        self.song_sequencer.reseek();
-        std::mem::replace(&mut self.pattern, pattern)
+        std::mem::swap(&mut self.pattern, pattern);
     }
 
     /// The pattern's length in ticks.
@@ -765,13 +764,17 @@ impl Graph {
         }
     }
 
-    pub(crate) fn set_song(&mut self, song: Box<crate::SongData>) -> Box<crate::SongData> {
+    pub(crate) fn swap_song(
+        &mut self,
+        song: &mut Box<crate::SongData>,
+        notes: &crate::song::NoteRemap,
+    ) {
         self.host_epoch = self.host_epoch.wrapping_add(1);
-        self.song_sequencer.stop();
+        self.song_sequencer.reconcile(notes);
         if !crate::audio_clip::AudioRuntime::compatible(&self.song.audio, &song.audio) {
             self.audio.reset();
         }
-        std::mem::replace(&mut self.song, song)
+        std::mem::swap(&mut self.song, song);
     }
 
     pub(crate) fn reset_audio(&mut self) {

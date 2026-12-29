@@ -116,6 +116,46 @@ use crate::command::NoteId;
 use crate::transport::TransportClock;
 use grooviq_dsp::NoteEvent;
 
+/// Prepared by the controller, indexed by the previous schedule's note number.
+/// None means all note numbers still match. Only changed lists need storage.
+#[derive(Default)]
+pub(crate) struct NoteRemap(Option<Box<[u32]>>);
+
+impl NoteRemap {
+    pub(crate) fn between(before: &SongData, after: &SongData) -> Self {
+        let old = &before.arrangement.notes;
+        let new = &after.arrangement.notes;
+        let identity = |n: &SongNote| (n.tick, n.channel, n.key, n.length);
+        if old.iter().map(identity).eq(new.iter().map(identity)) {
+            return Self::default();
+        }
+        // Playback order includes clip id and slide. Match each occurrence once,
+        // in onset order, even when an edit renumbers clips or removes a duplicate.
+        let ordered = |notes: &[SongNote]| {
+            let mut indices: Vec<_> = (0..notes.len() as u32).collect();
+            indices.sort_unstable_by_key(|&i| (identity(&notes[i as usize]), i));
+            indices
+        };
+        let mut next = ordered(new).into_iter().peekable();
+        let mut positions = vec![u32::MAX; old.len()];
+        for i in ordered(old) {
+            let key = identity(&old[i as usize]);
+            while let Some(&j) = next.peek() {
+                let candidate = identity(&new[j as usize]);
+                if candidate > key {
+                    break;
+                }
+                next.next();
+                if candidate == key {
+                    positions[i as usize] = j;
+                    break;
+                }
+            }
+        }
+        Self(Some(positions.into_boxed_slice()))
+    }
+}
+
 /// Note-offs waiting for their frame. When the table is full, a note-on is skipped too.
 pub(crate) const PENDING: usize = 1024;
 /// Notes one block looks at; the rest start at the next block's start.
@@ -125,6 +165,7 @@ use crate::sequencer::Delivery;
 
 #[derive(Clone, Copy, Debug)]
 struct PendingOff {
+    index: u32,
     frame: u64,
     played_tick: u64,
     forced: bool,
@@ -135,6 +176,7 @@ struct PendingOff {
 }
 
 const NO_OFF: PendingOff = PendingOff {
+    index: 0,
     frame: 0,
     played_tick: 0,
     forced: false,
@@ -175,7 +217,7 @@ impl SongSequencer {
     }
 
     /// The cursor moves to the first note the transport has not covered yet: after Play or a
-    /// pattern swap.
+    /// change to the Song note list.
     pub(crate) fn reseek(&mut self) {
         self.seek = true;
     }
@@ -191,6 +233,26 @@ impl SongSequencer {
             self.earliest = 0;
         }
         self.seek = true;
+    }
+
+    pub(crate) fn reconcile(&mut self, remap: &NoteRemap) {
+        let Some(positions) = &remap.0 else {
+            return;
+        };
+        self.reseek();
+        for off in &mut self.pending[..self.count] {
+            if off.forced {
+                continue;
+            }
+            match positions.get(off.index as usize) {
+                Some(&index) if index != u32::MAX => off.index = index,
+                _ => {
+                    off.forced = true;
+                    off.frame = 0;
+                    self.earliest = 0;
+                }
+            }
+        }
     }
 
     /// Drops the note-offs for a removed channel (its notes went with it).
@@ -298,6 +360,7 @@ impl SongSequencer {
         let end = tick.saturating_add(note.length.max(1)).min(boundary);
         let frame = clock.frame_of(end as f64);
         self.pending[self.count] = PendingOff {
+            index: self.next as u32,
             frame,
             played_tick: clock.played_tick_of(end),
             forced: false,
@@ -471,6 +534,50 @@ mod tests {
             events.iter().find(|e| e.1 && e.0 == 6000).unwrap().2
         );
     }
+    #[test]
+    fn only_a_matching_channel_key_and_both_endpoints_keep_the_booking() {
+        let before = song();
+        let note = before.arrangement.notes[0];
+        let mut clock = TransportClock::new(48000., 120.);
+        clock.start(0, None);
+        clock.seek(0, note.tick);
+        for changed in [
+            SongNote {
+                channel: ChannelId(2),
+                ..note
+            },
+            SongNote { key: 61, ..note },
+            SongNote { tick: 239, ..note },
+            SongNote {
+                tick: 239,
+                length: 121,
+                ..note
+            },
+            SongNote {
+                length: 121,
+                ..note
+            },
+        ] {
+            let mut seq = SongSequencer::new();
+            seq.run(&before, None, &clock, 0, |_, _| Delivery::Taken);
+            let mut after = before.clone();
+            after.arrangement.notes[0] = changed;
+            seq.reconcile(&NoteRemap::between(&before, &after));
+            seq.flush(&clock, 64, 127, &mut |_, _| Delivery::Full);
+            assert_eq!(seq.pending(), 1);
+            // Undo reaches the callback before the retry.
+            seq.reconcile(&NoteRemap::between(&after, &before));
+            seq.flush(&clock, 128, 191, &mut |channel, event| {
+                assert_eq!(
+                    (channel, event.key, event.offset, event.on),
+                    (note.channel, note.key, 0, false)
+                );
+                Delivery::Taken
+            });
+            assert_eq!(seq.pending(), 0, "{changed:?}");
+        }
+    }
+
     #[test]
     fn seek_is_onset_only_and_stop_retries_full_releases() {
         let mut clock = TransportClock::new(48000.0, 120.0);

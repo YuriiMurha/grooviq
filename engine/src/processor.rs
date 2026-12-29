@@ -755,7 +755,8 @@ impl AudioProcessor {
                         );
                     }
                 }
-                Msg::Timeline(mut update, mode_changed, loop_changed) => {
+                Msg::Timeline(mut install) => {
+                    let update = &mut install.update;
                     // Even a faulted graph must replay accepted transport chronology when
                     // detached. A healthy graph first checks room before swapping the timeline.
                     let apply = !self.faulted
@@ -763,7 +764,7 @@ impl AudioProcessor {
                             .graph
                             .has_fade_room(usize::from(update.remove_channel.is_some()));
                     if apply {
-                        update = self.swap_timeline(start, update);
+                        self.swap_timeline(start, update, &install.notes);
                         if let Some(id) = update.remove_channel {
                             self.graph.remove_channel(id);
                         }
@@ -774,11 +775,11 @@ impl AudioProcessor {
                             update.bpm,
                             update.mode,
                             update.region,
-                            mode_changed,
-                            loop_changed,
+                            install.mode_changed,
+                            install.loop_changed,
                         );
                     }
-                    self.discard(Trash::Timeline(update));
+                    self.discard(Trash::Timeline(install));
                 }
                 Msg::Sources(mut t) => {
                     let fade_room = self.faulted || self.graph.has_fade_room(t.removes.len());
@@ -789,28 +790,29 @@ impl AudioProcessor {
                     {
                         // One boundary: sources, timeline, then the mix that names them.
                         self.graph.apply_sources(&mut t);
-                        if let Some((update, mode_changed, loop_changed)) = t.timeline.take() {
-                            let update = self.swap_timeline(start, update);
+                        if let Some(install) = &mut t.timeline {
+                            let update = &mut install.update;
+                            self.swap_timeline(start, update, &install.notes);
                             self.timeline_transport(
                                 start,
                                 update.bpm,
                                 update.mode,
                                 update.region,
-                                mode_changed,
-                                loop_changed,
+                                install.mode_changed,
+                                install.loop_changed,
                             );
-                            t.timeline = Some((update, mode_changed, loop_changed));
                         }
                         self.graph.apply_transaction_mix(&mut t, start);
                         self.held_worker_frames = 0;
                         t.applied = true;
                     } else if detached
                         && fade_room
-                        && let Some((update, mode_changed, loop_changed)) = &t.timeline
+                        && let Some(install) = &t.timeline
                     {
                         // As for a timeline: a faulted graph keeps accepted transport order.
+                        let update = &install.update;
                         let (bpm, mode, region) = (update.bpm, update.mode, update.region);
-                        let (m, l) = (*mode_changed, *loop_changed);
+                        let (m, l) = (install.mode_changed, install.loop_changed);
                         self.timeline_transport(start, bpm, mode, region, m, l);
                     }
                     self.discard(Trash::Sources(t));
@@ -824,29 +826,24 @@ impl AudioProcessor {
                     }
                     self.discard(Trash::Mix(install));
                 }
-                Msg::SetSong(song) => {
-                    let old = if self.faulted {
-                        song
-                    } else {
-                        self.graph.set_song(song)
-                    };
-                    self.discard(Trash::Song(old));
+                Msg::SetSong(mut song, notes) => {
+                    if !self.faulted {
+                        self.graph.swap_song(&mut song, &notes);
+                    }
+                    self.discard(Trash::Song(song, notes));
                 }
-                Msg::SetPattern(pattern) => {
-                    let leaving = if self.faulted {
-                        pattern
-                    } else {
+                Msg::SetPattern(mut pattern) => {
+                    if !self.faulted {
                         let new_len = pattern.length;
-                        let leaving = self.graph.set_pattern(pattern);
+                        self.graph.swap_pattern(&mut pattern);
                         // A new length keeps the place in the loop (no jump, no lost notes).
                         if self.graph.playback_mode == crate::PlaybackMode::Pattern {
-                            self.transport.keep_position(start, leaving.length, new_len);
+                            self.transport.keep_position(start, pattern.length, new_len);
                         } else {
                             self.transport.keep_position(start, new_len, new_len);
                         }
-                        leaving
-                    };
-                    self.discard(Trash::Pattern(leaving));
+                    }
+                    self.discard(Trash::Pattern(pattern));
                 }
                 Msg::Command {
                     due,
@@ -1099,7 +1096,11 @@ impl AudioProcessor {
         mode_changed: bool,
         loop_changed: bool,
     ) {
-        self.transport.set_bpm(start, bpm);
+        // Re-anchoring an unchanged tempo at a fractional tick can move a
+        // booked Song release by one frame through rounding.
+        if mode != crate::PlaybackMode::Song || self.transport.bpm() != bpm {
+            self.transport.set_bpm(start, bpm);
+        }
         if mode_changed {
             self.recorder.set(false, &self.transport, start, &self.live);
             self.stop(start);
@@ -1124,18 +1125,18 @@ impl AudioProcessor {
     fn swap_timeline(
         &mut self,
         start: u64,
-        mut update: Box<crate::command::TimelineUpdate>,
-    ) -> Box<crate::command::TimelineUpdate> {
+        update: &mut crate::command::TimelineUpdate,
+        notes: &crate::song::NoteRemap,
+    ) {
         let old_len = self.graph.pattern_length();
         let new_len = update.pattern.length;
-        update.pattern = self.graph.set_pattern(update.pattern);
-        update.song = self.graph.set_song(update.song);
+        self.graph.swap_pattern(&mut update.pattern);
+        self.graph.swap_song(&mut update.song, notes);
         if self.graph.playback_mode == crate::PlaybackMode::Pattern {
             self.transport.keep_position(start, old_len, new_len);
         } else {
             self.transport.keep_position(start, new_len, new_len);
         }
-        update
     }
 
     /// Runs `f` on the graph unless it is faulted, catching a panic like a render does.
@@ -1517,7 +1518,12 @@ mod tests {
             };
             assert!(
                 commands
-                    .push(Msg::Timeline(Box::new(update), false, false))
+                    .push(Msg::Timeline(Box::new(crate::command::TimelineInstall {
+                        update,
+                        notes: Default::default(),
+                        mode_changed: false,
+                        loop_changed: false
+                    })))
                     .is_ok()
             );
         }
@@ -4001,8 +4007,8 @@ mod tests {
         Box::new(crate::command::SourceTransaction {
             removes,
             adds: adds.into_iter().map(|id| Some(synth_node(id))).collect(),
-            timeline: Some((
-                Box::new(crate::TimelineUpdate {
+            timeline: Some(Box::new(crate::command::TimelineInstall {
+                update: crate::TimelineUpdate {
                     pattern: Box::new(PatternData {
                         length: 480,
                         notes: vec![],
@@ -4012,10 +4018,11 @@ mod tests {
                     mode: crate::PlaybackMode::Pattern,
                     region: None,
                     remove_channel: None,
-                }),
-                false,
-                false,
-            )),
+                },
+                notes: Default::default(),
+                mode_changed: false,
+                loop_changed: false,
+            })),
             mix: *mix,
             applied: false,
         })
@@ -4095,17 +4102,18 @@ mod tests {
                 p.graph.playback_mode,
             );
             let mut transaction = sources(0, 0, ids.to_vec(), vec![1000, 1002]);
-            let (update, mode_changed, _) = transaction.timeline.as_mut().unwrap();
-            update.mode = crate::PlaybackMode::Song;
-            *mode_changed = true;
+            let install = transaction.timeline.as_mut().unwrap();
+            install.update.mode = crate::PlaybackMode::Song;
+            install.mode_changed = true;
             assert!(commands.push(Msg::Sources(transaction)).is_ok());
             if room == 0 {
                 let t = sources(0, 0, vec![ids[0]], vec![]);
-                let (mut timeline, _, _) = t.timeline.unwrap();
-                timeline.remove_channel = Some(ids[0]);
-                timeline.mode = crate::PlaybackMode::Song;
+                let mut timeline = t.timeline.unwrap();
+                timeline.mode_changed = true;
+                timeline.update.remove_channel = Some(ids[0]);
+                timeline.update.mode = crate::PlaybackMode::Song;
                 assert!(commands.push(Msg::RemoveChannel(ids[1])).is_ok());
-                assert!(commands.push(Msg::Timeline(timeline, true, false)).is_ok());
+                assert!(commands.push(Msg::Timeline(timeline)).is_ok());
             }
             if detached {
                 for _ in 0..3 {
@@ -4135,7 +4143,7 @@ mod tests {
                 t.adds.iter().flatten().map(|n| n.id()).collect::<Vec<_>>(),
                 [ChannelId(1000), ChannelId(1002)]
             );
-            assert_eq!(t.timeline.unwrap().0.pattern.length, 480);
+            assert_eq!(t.timeline.unwrap().update.pattern.length, 480);
             assert!(t.mix.installed_at.is_none() && t.mix.live.is_some());
             if room == 0 {
                 assert!(matches!(p.unsent, Some(Trash::Timeline(_))));
@@ -4143,8 +4151,8 @@ mod tests {
                 let Ok(Trash::Timeline(update)) = trash.pop() else {
                     panic!("a refused timeline hands back its envelope");
                 };
-                assert_eq!(update.pattern.length, 480);
-                assert_eq!(update.remove_channel, Some(ids[0]));
+                assert_eq!(update.update.pattern.length, 480);
+                assert_eq!(update.update.remove_channel, Some(ids[0]));
             }
             assert!(trash.pop().is_err());
         }

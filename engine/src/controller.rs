@@ -3,7 +3,7 @@
 //! block; never call it from the audio thread.
 
 use crate::channel::ChannelNode;
-use crate::command::{Command, Msg, SamplerUpdate, Trash, rebuilt_queue};
+use crate::command::{Command, Msg, SamplerUpdate, TimelineInstall, Trash, rebuilt_queue};
 use crate::graph::{Graph, MAX_LEAVING, ramp_len};
 use crate::insert_meter::{InsertMeter, InsertMeterTarget};
 use crate::live::{LiveShared, LiveSnapshot};
@@ -765,9 +765,19 @@ impl Controller {
         if !song.valid_loop(self.state.song_loop) {
             return Err(ControlError::Rejected);
         }
-        self.push(Msg::SetSong(Box::new(song.clone())))?;
+        let notes = crate::song::NoteRemap::between(&self.state.song, &song);
+        self.push(Msg::SetSong(Box::new(song.clone()), notes))?;
         self.state.song = song;
         Ok(())
+    }
+
+    fn prepare_timeline(&self, update: crate::TimelineUpdate) -> Box<TimelineInstall> {
+        Box::new(TimelineInstall {
+            notes: crate::song::NoteRemap::between(&self.state.song, &update.song),
+            mode_changed: self.state.playback_mode != update.mode,
+            loop_changed: self.state.song_loop != update.region,
+            update,
+        })
     }
 
     /// Publishes a complete musical candidate through one queue admission.
@@ -794,15 +804,12 @@ impl Controller {
         }
         self.state.mix.covers(&channels, &song)?;
         self.check_fade_room(usize::from(update.remove_channel.is_some()))?;
-        self.push(Msg::Timeline(
-            Box::new(crate::TimelineUpdate {
-                pattern: Box::new(pattern.clone()),
-                song: Box::new(song.clone()),
-                ..update.clone()
-            }),
-            self.state.playback_mode != update.mode,
-            self.state.song_loop != update.region,
-        ))?;
+        let install = self.prepare_timeline(crate::TimelineUpdate {
+            pattern: Box::new(pattern.clone()),
+            song: Box::new(song.clone()),
+            ..update
+        });
+        self.push(Msg::Timeline(install))?;
         if let Some(id) = update.remove_channel {
             self.state.channels.retain(|c| c.id != id);
             self.record_fade(id);
@@ -1073,18 +1080,14 @@ impl Controller {
             removes: remove,
             adds,
             timeline: replace_timeline.then(|| {
-                (
-                    Box::new(crate::TimelineUpdate {
-                        pattern: Box::new(pattern.clone()),
-                        song: Box::new(song.clone()),
-                        bpm,
-                        mode,
-                        region,
-                        remove_channel: None,
-                    }),
-                    self.state.playback_mode != mode,
-                    self.state.song_loop != region,
-                )
+                self.prepare_timeline(crate::TimelineUpdate {
+                    pattern: Box::new(pattern.clone()),
+                    song: Box::new(song.clone()),
+                    bpm,
+                    mode,
+                    region,
+                    remove_channel: None,
+                })
             }),
             mix: install,
             applied: false,
@@ -1868,8 +1871,8 @@ impl Controller {
             let refused = graph.add_channel(node);
             debug_assert!(refused.is_none(), "the state holds valid channels only");
         }
-        graph.set_pattern(Box::new(self.state.pattern.clone()));
-        graph.set_song(Box::new(self.state.song.clone()));
+        graph.swap_pattern(&mut Box::new(self.state.pattern.clone()));
+        graph.swap_song(&mut Box::new(self.state.song.clone()), &Default::default());
         graph.playback_mode = self.state.playback_mode;
         graph.song_loop = self.state.song_loop;
         graph.set_initial_mix(mix, self.mix_revision);

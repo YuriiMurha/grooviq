@@ -983,7 +983,20 @@ fn review_probe_active_song_transitions_never_allocate() {
                 c.send(Command::Seek { tick: 700 }).unwrap();
             }
             150 => {
-                c.set_song(song.clone()).unwrap();
+                let mut changed = song.clone();
+                changed.arrangement.notes.remove(0);
+                c.set_song(changed).unwrap();
+            }
+            151 => {
+                c.set_timeline(grooviq_engine::TimelineUpdate {
+                    pattern: Box::default(),
+                    song: Box::new(song.clone()),
+                    bpm: 120.,
+                    mode: PlaybackMode::Song,
+                    region: c.state().song_loop,
+                    remove_channel: None,
+                })
+                .unwrap();
             }
             175 => {
                 c.send(Command::SetTempo { bpm: 300.0 }).unwrap();
