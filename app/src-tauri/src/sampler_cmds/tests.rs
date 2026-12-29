@@ -1308,3 +1308,102 @@ fn suggested_hits_inside_a_nonzero_trim_keep_the_frame_zero_anchor() {
         assert_eq!(hit["frame"], slice.start);
     }
 }
+
+#[test]
+fn cut_join_and_trigger_paths_match_the_browser_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/sampler-replay.json"
+    ))
+    .unwrap();
+    let mut recipes = json!({});
+    let mut steps = Vec::new();
+    let cut = json!({"kind":"recut","starts":[0,12000]});
+    let keep = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"whole"}});
+    let split = json!({"kind":"recut","starts":[0,6000,12000]});
+    let join = json!({"kind":"recut","starts":[0]});
+    let timing = json!({"kind":"triggers","frames":[0,10286]});
+    let one = json!({"kind":"playback","mode":{"kind":"one","slice":"2"}});
+    let replace = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"one","slice":"0"}});
+    for path in [
+        vec![
+            ("cut", &cut),
+            ("split", &split),
+            ("cut", &cut),
+            ("moved", &timing),
+        ],
+        vec![
+            ("keep", &keep),
+            ("splitWhole", &split),
+            ("keep", &cut),
+            ("movedWhole", &timing),
+        ],
+        vec![
+            ("cut", &cut),
+            ("split", &split),
+            ("one", &one),
+            ("reassigned", &replace),
+        ],
+        vec![("cut", &cut), ("whole", &join)],
+        vec![("keep", &keep), ("whole", &join)],
+    ] {
+        let r = Rig::new();
+        let mut session = lock(&r.api.session);
+        session
+            .apply(Edit::SetTempo { bpm: 140. }, Instant::now())
+            .unwrap();
+        session
+            .apply(
+                Edit::ToggleStep {
+                    channel: r.channel,
+                    step: 1,
+                },
+                Instant::now(),
+            )
+            .unwrap();
+        drop(session);
+        let mut from = None;
+        for (to, action) in path {
+            let target = r.target();
+            let plan = r.request(SamplerRequest::Plan {
+                target: target.clone(),
+                action: from_value(action.clone()).unwrap(),
+            });
+            let SamplerResult::Planned {
+                ticket,
+                affected_notes,
+                recipe,
+            } = plan.result
+            else {
+                panic!("{plan:?}")
+            };
+            let reply = r.request(SamplerRequest::Apply {
+                target,
+                ticket,
+                decision: if affected_notes == 0 {
+                    SamplerChoice::Apply
+                } else {
+                    SamplerChoice::Confirm
+                },
+            });
+            assert!(
+                matches!(reply.result, SamplerResult::Applied { .. }),
+                "{reply:?}"
+            );
+            let state = reply.state.unwrap();
+            assert_eq!(state.bpm, 140.);
+            assert_eq!(json!(state.recipe), json!(recipe));
+            if !recipes[to].is_null() {
+                assert_eq!(recipes[to], json!(recipe));
+            }
+            recipes[to] = json!(recipe);
+            let step = json!({"from":from,"action":action,"to":to,"affectedNotes":affected_notes});
+            if !steps.contains(&step) {
+                steps.push(step);
+            }
+            from = Some(to);
+        }
+    }
+    assert_eq!(recipes["cut"], fixture["editor"]["cut"]["recipe"]);
+    let actual = json!({"recipes":recipes,"steps":steps});
+    assert_eq!(actual, fixture["editor"]["gestures"]);
+}

@@ -10,7 +10,7 @@ import type {
   Edit, ExportFormat, ExportRequest, HistoryEffect, HistoryHead, HistoryValue, InstrumentParam, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
   PatternStamp, PlacementDestination, PlacementFailure, PlacementRequest, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
-  SamplerRecipe, SamplerRequest, SamplerReply, SamplerResult, SamplerView,
+  SamplerAction, SamplerRecipe, SamplerRequest, SamplerReply, SamplerResult, SamplerView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
 import type { MixerSnapshot } from "../src/api/mixer";
@@ -122,6 +122,10 @@ export interface MockSeed {
       result: Omit<Extract<SamplerResult, { kind: "analysed" }>, "ticket">;
     };
     cut: EditorFixture<"recut">; settings: EditorFixture<"settings">;
+    gestures: {
+      recipes: Record<string, SamplerRecipe>;
+      steps: Array<{ from: string | null; action: SamplerAction; to: string; affectedNotes: number }>;
+    };
     trims: Array<EditorFixture<"trim"> & {
       affectedNotes: number; refusal: string | null; trim: Pick<TrimView, "start" | "end">;
     }>;
@@ -2707,18 +2711,22 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   let samplerSerial = 0n;
   let writePlan: { ticket: string; stamp: string; revision: string; fixture: SamplerWriteFixture } | null = null;
   let analysis: { ticket: string; channel: number; source: string; timing: string; oneShot: boolean; started: boolean } | null = null;
-  let planned: { ticket: string; stamp: string; affectedNotes: number; recipe: SamplerRecipe | null } | null = null;
+  let planned: { action: SamplerAction["kind"]; ticket: string; stamp: string; affectedNotes: number; recipe: SamplerRecipe | null } | null = null;
   let audition: { channel: number; token: string; instance: string } | null = null;
   const samplerSource = (stamp: string) => stamp.split(":").slice(0, 3).join(":");
   const samplerTiming = () => JSON.stringify([s.project.bpm, s.project.timeSignature, s.project.key]);
   const editor = seed.samplerEditor;
   const editorSource = editor && samplerSource(trimView(editor.channel).stamp);
+  // IPC object field order is immaterial. Array order (especially starts and triggers) is exact.
+  const wireKey = (value: unknown) => JSON.stringify(value, (_, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
   const playableKeys = (recipe: SamplerRecipe) => new Set(recipe.slices
     .filter((slice, i) => slice.start < recipe.end && (recipe.slices[i + 1]?.start ?? recipe.end) > recipe.start)
     .map(slice => slice.key));
   const affectedNotes = (state: SamplerView, recipe: SamplerRecipe | null) => {
     const before = state.recipe;
-    const modeChanged = (before?.mode.kind ?? "whole") !== (recipe?.mode.kind ?? "whole");
+    const modeChanged = wireKey(before?.mode ?? { kind: "whole" }) !== wireKey(recipe?.mode ?? { kind: "whole" });
     // Fixture trims keep the key assignment. Count only notes whose slice enters or leaves the trim.
     const changedKeys = new Set<number>();
     if (before?.mode.kind === "slices" && recipe?.mode.kind === "slices") {
@@ -2795,6 +2803,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const { action } = request;
         const end = state.trim.frames;
         planned = writePlan = null;
+        const gestures = replay?.gestures;
+        const step = gestures?.steps.find(g =>
+          wireKey(g.action) === wireKey(action) &&
+          wireKey(g.from === null ? null : gestures.recipes[g.from]) === wireKey(state.recipe));
         let recipe: SamplerRecipe | null;
         if (action.kind === "original") {
           recipe = null;
@@ -2806,9 +2818,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
             mode: { kind: "whole" }, start: 0, end, fadeIn: 0, fadeOut: 0, tempo: null, key: null, level,
             slices: [{ start: 0, trigger: 0, key: 60, settings: { slice: "0", gain: 1, cents: 0, muted: false, reverse: false, fadeOut: 0 } }],
           };
-        } else if (replay && action.kind === "recut" && !state.recipe &&
-            JSON.stringify(action.starts) === JSON.stringify(replay.cut.action.starts)) {
-          recipe = clone(replay.cut.recipe);
+        } else if (gestures && step) {
+          recipe = clone(gestures.recipes[step.to]);
         } else if (replay && action.kind === "trim" && state.recipe &&
             JSON.stringify({ ...state.recipe, start: 0, end }) === JSON.stringify(replay.cut.recipe)) {
           const trim = replay.trims.find(t => t.action.start === action.start && t.action.end === action.end);
@@ -2821,12 +2832,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
               Object.entries(setting).every(([key, value]) => action.values[i][key as keyof typeof setting] === value))) {
           recipe = clone(replay.settings.recipe);
         } else return refused("Use native sampler replay for this edit.", state);
-        planned = { ticket: ticket(), stamp, recipe, affectedNotes: affectedNotes(state, recipe) };
+        planned = { action: action.kind, ticket: ticket(), stamp, recipe, affectedNotes: affectedNotes(state, recipe) };
         return done({ kind: "planned", ticket: planned.ticket, recipe, affectedNotes: planned.affectedNotes });
       }
       case "apply": {
         if (planned?.ticket !== request.ticket || planned.stamp !== stamp) return refused(stale, state);
-        const { recipe } = planned;
+        const { recipe, action } = planned;
         if (planned.affectedNotes && request.decision !== "confirm") return refused("Confirm the changes first.", state);
         const count = planned.affectedNotes;
         planned = null;
@@ -2845,7 +2856,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           invalidateTrim(channel);
         };
         apply(false);
-        const label = !recipe ? "Original" : mono ? "Slice map" :
+        const label = !recipe ? "Original" : action === "recut" || action === "recutAs" ? "Slice map" :
+          action === "triggers" ? "Slice timing" : action === "playback" ? "Keys" :
           before && (before.start !== recipe.start || before.end !== recipe.end) ? "Sample trim" :
           before?.level === recipe.level ? "Slice settings" : "Sample level";
         remember({ channel, label: label + " of " + state.name, apply });
