@@ -594,6 +594,8 @@ test.describe("removing a channel (#69)", () => {
     const menu = app.getByRole("menu", { name: "Kick channel" });
     await expect(menu.getByRole("menuitem", { name: "Duplicate channel" })).toBeFocused();
     await app.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitem", { name: "Open notes" })).toBeFocused();
+    await app.keyboard.press("ArrowDown");
     await expect(menu.getByRole("menuitem", { name: "Remove channel…" })).toBeFocused();
     await shot(app, info, "row-menu");
     await menu.getByRole("menuitem", { name: "Remove channel…" }).click();

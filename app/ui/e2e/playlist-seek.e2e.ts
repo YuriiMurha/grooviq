@@ -146,6 +146,8 @@ test("keyboard uses live ticks; native failures do not dirty or create history",
   const ruler = app.getByRole("group", { name: "Playlist seek ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");
   await expect.poll(() => mock.eval("m => m.ticks()")).toBe(1700);
+  // Deliver the held position before ArrowRight reads the latest live frame.
+  await expect.poll(() => mock.eval("m => m.injectLive(true)")).toBe(1);
   const seekStamp = await stamp();
   const seekArgs = async () => (await mock.calls("arrangement_seek")).map(call => call.args);
   await ruler.focus(); await app.keyboard.press("ArrowRight");
@@ -393,6 +395,7 @@ test.describe("playhead behind notes and Mixer", () => {
     const count = () => writes.evaluate(read => read());
     for (const [key, position] of [["F7", 2400], ["F9", 3600]] as const) {
       await app.keyboard.press(key);
+      if (key === "F7") await app.getByRole("button", { name: "Maximize notes" }).click();
       await expect(ruler).toBeHidden();
       await afterPlayheadDraw(app);
       const before = await count();
