@@ -86,6 +86,8 @@ export class CommitQueue {
 
   setPatternId(patternId: number) {
     if (patternId === this.patternId) return;
+    // Undo can change the selected pattern while later notes await their turn.
+    for (const entry of this.pending) if ("edit" in entry) this.failures++;
     this.replacing();
     this.patternId = patternId;
     this.seen = 0; this.announced = 0;
@@ -180,7 +182,7 @@ export class CommitQueue {
             // A running callback may already have sent an edit. Its answer
             // determines settlement, even if the roll has since closed.
             if (running) return;
-          } else if (reason !== "blocked") this.failures++;
+          }
           finish({ status: "cancelled", reason });
         },
         execute: async () => {
@@ -281,8 +283,10 @@ export class CommitQueue {
   }
 
   private pump() {
-    this.track();
-    if (this.busy || this.closed) return;
+    if (this.busy || this.closed) {
+      this.track();
+      return;
+    }
     const invalidation = this.historyInvalidation;
     this.historyInvalidation = null;
     if (invalidation && invalidation.epoch === this.epoch &&
@@ -294,8 +298,9 @@ export class CommitQueue {
     while (this.pending.length && (this.pending[0].stamp.generation !== this.generation || this.pending[0].stamp.patternId !== this.patternId)) {
       const dropped = this.pending.shift();
       if (dropped && "barrier" in dropped) dropped.barrier.cancel("stale");
-      this.failures += 1;
+      if (dropped && "edit" in dropped) this.failures++;
     }
+    this.track();
     const next = this.pending.shift();
     if (next && "barrier" in next) {
       this.runBarrier(next.barrier);
