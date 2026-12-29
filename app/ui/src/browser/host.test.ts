@@ -738,3 +738,26 @@ test("queued swaps follow only consecutive receipts on their own sampler until r
   model.retirePlacements();
   expect(model.resolveSwap(destination)).toEqual(destination);
 });
+
+test("recovering a later drop preserves the earlier receipt for an outstanding Undo", async () => {
+  const { model, submit, reply, placed } = await undoFixture();
+  const first = model.pendingUndo.snapshot()!.id;
+  let resume!: (head: string) => void;
+  model.host.undoHead = () => new Promise(resolve => { resume = resolve; });
+  const held = model.undoPending(first);
+  model.acceptedPlacement("9:1:47");
+  reply();
+  await placed;
+
+  model.host.undoHead = async () => "9:1:47";
+  submit.mockResolvedValueOnce({ escapeAfterSend: false });
+  model.move(1);
+  const next = model.place();
+  const second = model.pendingUndo.snapshot()!.id;
+  await next;
+  resume("9:1:48");
+  expect(await held).toBe("9:1:47");
+  expect(await model.undoPending(second)).toBeNull();
+  model.retirePlacements();
+  expect(await model.undoPending(first)).toBeNull();
+});

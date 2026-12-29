@@ -2125,12 +2125,14 @@ fn history_head_and_keyboard_choose_the_same_inactive_pattern_in_both_directions
     let v = s.arrangement_version();
     s.step_project_history(v.generation, v.revision, true, now)
         .unwrap();
-    assert_eq!(s.history_head(true).unwrap().pattern, Some(0));
+    let note = s.history_head(true).unwrap();
+    assert_eq!(note.pattern, Some(0));
     let v = s.arrangement_version();
     let ack = s
         .step_project_history(v.generation, v.revision, true, now)
         .unwrap();
     assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!(ack.applied_token, Some(note.token));
     assert_eq!((ack.pattern, ack.channel), (Some(0), Some(channel)));
     let redo = s.history_head(false).unwrap();
     assert_eq!(redo.pattern, Some(0));
@@ -2139,6 +2141,7 @@ fn history_head_and_keyboard_choose_the_same_inactive_pattern_in_both_directions
         .step_history_head(v.generation, false, &redo.token, now)
         .unwrap();
     assert!(matches!(ack.effect, HistoryEffect::Notes { pattern: 0 }));
+    assert_eq!(ack.applied_token, Some(redo.token));
     assert_eq!(notes(&s).len(), 1);
     assert_eq!(s.history_head(false).unwrap().pattern, None);
 }

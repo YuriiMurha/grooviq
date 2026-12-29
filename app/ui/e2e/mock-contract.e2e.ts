@@ -705,11 +705,14 @@ test.describe("arrangement media contract", () => {
       sourceRate: 32000, sourceFrames: 8, originalTempo: null, originalKey: null, missing: false }]);
     expect(applied.clips).toEqual([{ id: 3, track: 1, name: clipName, startTick: 240, muted: false,
       content: { type: "audio", asset: 2, sourceStart: 0, sourceEnd: 8, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } }]);
+    const undo = await call<{ token: string }>(app, "history_head", { undo: true });
     expect(await call(app, "arrangement_history", { ...stamp(applied), undo: true }))
-      .toEqual({ generation: 0, revision: 2, status: "applied", effect: { kind: "arrangement" } });
+      .toEqual({ generation: 0, revision: 2, status: "applied", appliedToken: undo.token, effect: { kind: "arrangement" } });
     expect(await view(app)).toEqual({ ...before, revision: 2 });
+    const redo = await call<{ token: string }>(app, "history_head", { undo: false });
+    expect(redo.token).not.toBe(undo.token);
     expect(await call(app, "arrangement_history", { ...stamp(await view(app)), undo: false }))
-      .toEqual({ generation: 0, revision: 3, status: "applied", effect: { kind: "arrangement" } });
+      .toEqual({ generation: 0, revision: 3, status: "applied", appliedToken: redo.token, effect: { kind: "arrangement" } });
     expect(await view(app)).toEqual({ ...applied, revision: 3 });
   });
 

@@ -957,3 +957,27 @@ test("closing the roll during a sent Undo publishes the result and leaves Redo r
   await expect(mute).toHaveAttribute("aria-pressed", "true");
   expect((await mock.calls("arrangement_history")).map(c => c.args.undo)).toEqual([true, false]);
 });
+
+for (const action of ["shortcut", "button"]) test("a sound notice survives Undo of a step via " + action, async ({ app, mock }) => {
+  await app.clock.install();
+  await openLibrary(app);
+  await startBell(app);
+  const added = app.locator(".sound-message").filter({ hasText: "Added Bell" });
+  await expect(added).toBeVisible();
+  const channels = async () => (await mock.view()).channels.map(c => c.name);
+  const step = async () => (await mock.view()).pattern.cells["1"][2];
+  const undo = async () => {
+    if (action === "shortcut") await app.keyboard.press("ControlOrMeta+z");
+    else await app.getByRole("button", { name: /^Undo:/ }).click();
+  };
+  await clickCell(app, 0, 2);
+  await expect.poll(step).not.toBeNull();
+  await undo();
+  await expect.poll(step).toBeNull();
+  await expect(app.getByRole("button", { name: /^Undo:.*Bell/ })).toBeEnabled();
+  expect(await channels()).toEqual(["Kick", "Bell"]);
+  await expect(added).toBeVisible();
+  await undo();
+  await expect.poll(channels).toEqual(["Kick"]);
+  await expect(added).toHaveCount(0);
+});
