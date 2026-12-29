@@ -72,7 +72,7 @@ impl Fixture {
         };
         Self {
             library,
-            service: Preparations::new(MediaBudget::default()),
+            service: Preparations::with_budget(MediaBudget::default()),
             source,
             root,
             path,
@@ -244,7 +244,7 @@ fn refused_sources_targets_and_memory_leave_no_prepared_media() {
     ] {
         assert!(f.service.begin(&f.library, 5, f.source, target).is_err());
     }
-    let tiny = Preparations::new(MediaBudget::with_limit(10));
+    let tiny = Preparations::with_budget(MediaBudget::with_limit(10));
     assert_eq!(
         block_on(tiny.begin(&f.library, 5, f.source, HIT).unwrap().prepare()),
         Err(Refusal::Library(Error::MemoryFull))
@@ -445,7 +445,7 @@ fn oversized_original_is_refused_before_reading_or_reserving_bytes() {
         .unwrap()
         .set_len(ORIGINAL_BYTES as u64 + 1)
         .unwrap();
-    let service = Preparations::new(MediaBudget::with_limit(1));
+    let service = Preparations::with_budget(MediaBudget::with_limit(1));
     let job = service.begin(&f.library, 5, f.source, HIT).unwrap();
     assert_eq!(block_on(job.prepare()), Err(Refusal::TooLarge));
     assert_eq!(service.budget.high_water(), 0);
@@ -551,7 +551,7 @@ fn a_refresh_during_the_read_never_yields_a_ticket_for_the_old_revision() {
 #[test]
 fn decoding_over_budget_is_not_a_bad_file_for_either_destination() {
     let f = Fixture::new();
-    let service = Preparations::new(MediaBudget::with_limit(1024));
+    let service = Preparations::with_budget(MediaBudget::with_limit(1024));
     for target in [HIT, CLIP] {
         let job = service.begin(&f.library, 5, f.source, target).unwrap();
         assert_eq!(
@@ -664,7 +664,7 @@ fn a_clip_can_run_out_of_memory_only_when_building_peaks() {
     let ticket = block_on(f.begin(HIT).prepare()).unwrap();
     f.publish(ticket).unwrap();
     f.empty();
-    let service = Preparations::new(MediaBudget::with_limit(f.service.budget.high_water()));
+    let service = Preparations::with_budget(MediaBudget::with_limit(f.service.budget.high_water()));
     let prepare = |target| {
         block_on(
             service
@@ -678,4 +678,55 @@ fn a_clip_can_run_out_of_memory_only_when_building_peaks() {
     assert_eq!(service.budget.used(), 0);
     assert_eq!(prepare(CLIP), Err(Refusal::Library(Error::MemoryFull)));
     assert_eq!(service.budget.used(), 0);
+}
+
+#[test]
+fn one_session_budget_follows_the_ticket_through_placement_and_undo() {
+    use grooviq_engine::{EngineConfig, engine};
+    use grooviq_project::session::Session;
+    use std::time::Instant as Now;
+
+    let f = Fixture::new();
+    let (controller, _processor) = engine(EngineConfig {
+        sample_rate: 48000.0,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(controller)));
+    let budget = session.media_budget();
+    let service = Preparations::new(&session);
+    let generation = session.generation();
+    let pattern = session.pattern_stamp().pattern_id;
+    let job = service
+        .begin(
+            &f.library,
+            generation,
+            f.source,
+            Target::Hit { pattern, step: 3 },
+        )
+        .unwrap();
+    let ticket = block_on(job.prepare()).unwrap();
+    let bytes = budget.used();
+    assert!(bytes >= wav(0).len() + 256 * 8);
+    fs::remove_file(&f.path).unwrap();
+    let placed = service
+        .publish(&f.library, generation, ticket, |target, prepared| {
+            let (Target::Hit { pattern, step }, Prepared::Sampler { file, sample }) =
+                (target, prepared)
+            else {
+                panic!()
+            };
+            session.place_sampler(generation, file, sample, Some((pattern, step)), Now::now())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(budget.used(), bytes);
+    assert_eq!(placed.view.channels[0].name, "Bell 04");
+    for undo in [true, false] {
+        let head = session.history_head(undo).unwrap();
+        session
+            .step_history_head(generation, undo, &head.token, Now::now())
+            .unwrap();
+        assert_eq!(session.current_pattern().notes.len(), usize::from(!undo));
+        assert_eq!(session.project().channels.len(), usize::from(!undo));
+        assert_eq!(budget.used(), bytes);
+    }
 }

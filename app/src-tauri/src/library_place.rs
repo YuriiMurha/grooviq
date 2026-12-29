@@ -113,7 +113,11 @@ pub struct Job<'a> {
 }
 
 impl Preparations {
-    pub fn new(budget: MediaBudget) -> Self {
+    pub fn new(session: &grooviq_project::session::Session) -> Self {
+        Self::with_budget(session.media_budget())
+    }
+
+    fn with_budget(budget: MediaBudget) -> Self {
         Self {
             state: Arc::default(),
             budget,

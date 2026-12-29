@@ -704,8 +704,8 @@ struct SavedState {
 pub struct Session {
     controller: Arc<Mutex<Controller>>,
     media_budget: grooviq_engine::media_budget::MediaBudget,
-    media_requests: HashMap<u32, MediaIntent>,
-    latest_media_requests: HashMap<u32, u64>,
+    media_requests: HashMap<media::RequestKey, MediaIntent>,
+    latest_media_requests: HashMap<media::RequestKey, u64>,
     media_tickets: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     cancelled_media_tickets: VecDeque<u64>,
     media_peaks: HashMap<u32, Arc<grooviq_engine::waveform::PeakPyramid>>,
@@ -2654,46 +2654,8 @@ impl Session {
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        if self.project.channels.len() >= MAX_CHANNELS {
-            return Err(SessionError::TooManyChannels);
-        }
-        let mut candidate = self.project.clone();
-        let id = candidate.take_id().ok_or(SessionError::Pattern(
-            crate::pattern_edit::PatternError::IdExhausted,
-        ))?;
-        let name = path
-            .file_stem()
-            .map_or_else(|| "Sample".into(), |s| s.to_string_lossy().into_owned());
-        let channel = Channel {
-            sampler_edit: None,
-            id,
-            name,
-            color: self.next_color(),
-            sample: Some(SampleRef {
-                path: path.to_path_buf(),
-                file: None,
-            }),
-            instrument: InstrumentKind::Sampler,
-            sampler: BTreeMap::new(),
-            synth: BTreeMap::new(),
-            preset: None,
-            volume: 1.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            choke: 0,
-        };
-        self.publish_new_instrument(
-            candidate,
-            channel,
-            Some(crate::arrangement_history::MediaVersion {
-                id,
-                file: Some(file),
-                decoded: Some(sample),
-                peaks: None,
-            }),
-            now,
-        )
+        self.add_sampler(path, file, sample, None, now)
+            .map(|placement| placement.view)
     }
 
     /// The ink after the last channel's.
@@ -4493,6 +4455,7 @@ mod dirty_tests {
 
 mod channel_history;
 pub(crate) mod control_history;
+pub mod placement;
 use control_history::Control;
 mod history_head;
 pub use history_head::{HistoryHead, HistoryValue};
