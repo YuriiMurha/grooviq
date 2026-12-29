@@ -1231,6 +1231,8 @@ input[type="checkbox"] {
 .bpm-field:focus {
   cursor: text;
   user-select: text;
+  /* A half-pixel origin can split a thin underline across two dim rows in WebKit. */
+  background: linear-gradient(var(--select) 0 0) bottom / 100% 2px no-repeat border-box;
   border-bottom-color: var(--select);
   outline: none;
 }

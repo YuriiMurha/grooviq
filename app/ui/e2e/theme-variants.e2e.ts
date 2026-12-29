@@ -469,6 +469,7 @@ test("loop numbers, master Pan and field focus contrast with their painted backg
     return contrastRatio(themeRgb({ color }, "color"), pixelRgb(backing));
   };
 
+  await app.setViewportSize(compactViewport);
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");
@@ -484,8 +485,9 @@ test("loop numbers, master Pan and field focus contrast with their painted backg
       if (!box) throw new Error(`Missing ${name} field`);
       // A CSS-pixel screenshot starts at the floored origin. The underline snaps to the bottom edge.
       const y = Math.round(box.y + box.height) - Math.floor(box.y) - 1;
-      const [line, backing] = await pixelsAt(app, field, [{ x: 2, y }, { x: 2, y: y - 1 }]);
-      expect.soft(contrastRatio(pixelRgb(line), pixelRgb(backing)), `${id} ${name} focus`).toBeGreaterThanOrEqual(3);
+      const [backing, ...edge] = (await pixelsAt(app, field, [y - 3, y - 1, y].map(row => ({ x: 2, y: row })))).map(pixelRgb);
+      const focus = Math.max(...edge.map(pixel => contrastRatio(pixel, backing)));
+      expect.soft(focus, `${id} ${name} focus`).toBeGreaterThanOrEqual(3);
     }
     expect.soft(await labelContrast(ruler.locator("span").first(), ruler), `${id} bar over loop`).toBeGreaterThanOrEqual(4.5);
   }
