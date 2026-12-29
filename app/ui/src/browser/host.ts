@@ -17,7 +17,7 @@ export interface PlacementPort {
     project: ProjectStamp;
     sound: CommandMap["library_contains"]["args"];
     destination: Destination;
-  }) => Promise<void>;
+  }) => Promise<void | "recovered">;
 }
 
 export function placementHost(port: PlacementPort, library = nativeLibrary()): BrowserHost {
@@ -42,7 +42,7 @@ export function placementHost(port: PlacementPort, library = nativeLibrary()): B
       const project = { generation: origin.generation, replacements: origin.replacements };
       const destination = copyDestination(target.destination);
       if (!validDestination(destination, project.generation)) throw "projectChanged";
-      await library.submit(sound, source => {
+      return library.submit(sound, source => {
         waiting.flush();
         return port.submit({ project, destination, sound: source });
       });

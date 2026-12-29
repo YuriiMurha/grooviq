@@ -26,11 +26,13 @@ function fixture() {
     clear: vi.fn<Commands["clear"]>().mockResolvedValue(null),
   };
   const session = {
-    current: vi.fn(() => project),
+    current: vi.fn<PlacementSession<typeof receipt>["current"]>(() => project),
+    stamp: () => project,
+    ids: () => [1],
     settle: vi.fn(async () => true),
     ordered: vi.fn(async (edit: () => Promise<void>) => edit()),
     publish: vi.fn(),
-    recover: vi.fn(async () => {}),
+    recover: vi.fn<PlacementSession<typeof receipt>["recover"]>().mockResolvedValue([1]),
   } satisfies PlacementSession<typeof receipt>;
   const flow = placementFlow(commands, session);
   return { project, receipt, commands, session, input, flow };
@@ -86,16 +88,18 @@ test("Escape while preparing waits for the page-wide clear and retires a late ti
   commands.clear.mockReturnValueOnce(gate.promise);
   commands.prepare.mockReturnValueOnce(slow.promise);
   const pending = flow.submit(input);
-  await Promise.resolve();
+  await vi.waitFor(() => expect(commands.prepare).toHaveBeenCalledTimes(1));
   expect(flow.cancelPlacement()).toBe(true);
   expect(commands.clear.mock.calls).toEqual([[undefined], [undefined]]);
   slow.resolve(27);
-  await expect(flow.submit(input)).rejects.toBe("busy");
+  const next = flow.submit(input);
+  await Promise.resolve();
+  expect(commands.prepare).toHaveBeenCalledTimes(1);
   gate.resolve();
   await expect(pending).rejects.toBe("cancelled");
   expect(commands.clear.mock.calls.at(-1)).toEqual([27]);
-  expect(session.ordered).not.toHaveBeenCalled();
-  await flow.submit(input);
+  await next;
+  expect(session.ordered).toHaveBeenCalledTimes(1);
   expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
 });
 
@@ -165,8 +169,9 @@ test("a replaced project cannot adopt a late commit or retry it", async () => {
 test("a lost commit reply triggers one refresh and no second edit", async () => {
   const { flow, commands, project, input, session } = fixture();
   commands.commit.mockRejectedValueOnce(new Error("lost reply"));
-  await expect(flow.submit(input)).rejects.toBe("uncertain");
-  expect(session.recover).toHaveBeenCalledExactlyOnceWith(project);
+  await expect(flow.submit(input)).rejects.toBe("notAdded");
+  expect(session.recover).toHaveBeenCalledExactlyOnceWith(project, false, expect.any(AbortSignal));
+  expect(commands.clear).toHaveBeenLastCalledWith(11);
   expect(session.publish).not.toHaveBeenCalled();
   expect(commands.commit).toHaveBeenCalledTimes(1);
 });
@@ -182,4 +187,76 @@ test("native rejections keep their identity and never cause a retry", async () =
   expect(placementProblem({ kind: "library", reason: "busy" }).code).toBe("busy");
   expect(placementProblem({ kind: "driveUnresponsive" }).code).toBe("driveUnresponsive");
   expect(placementProblem({ kind: "cancelled" }).code).toBe("cancelled");
+});
+
+test("a failed page clear blocks the read, then the next attempt clears again", async () => {
+  const { commands, input, flow } = fixture();
+  commands.clear.mockRejectedValueOnce(new Error("offline"));
+  await expect(flow.submit(input)).rejects.toBe("workerFailed");
+  expect(commands.prepare).not.toHaveBeenCalled();
+  await flow.submit(input);
+  expect(commands.clear).toHaveBeenCalledTimes(2);
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+});
+
+test("even a queue callback invoked twice cannot commit the same gesture again", async () => {
+  const { session, commands, input, flow } = fixture();
+  session.ordered.mockImplementationOnce(async edit => { await edit(); await edit(); });
+  await flow.submit(input);
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+  expect(session.publish).toHaveBeenCalledTimes(1);
+});
+
+test("blocking new input after send does not drop the same project's reply", async () => {
+  const { flow, commands, input, receipt, session } = fixture();
+  commands.commit.mockImplementationOnce(async () => { session.current.mockReturnValue(null); return receipt; });
+  await flow.submit(input);
+  expect(session.publish).toHaveBeenCalledTimes(1);
+});
+
+for (const stage of ["prepare", "settle", "ordered"] as const) {
+  test("Escape releases a stuck " + stage + " and a late continuation cannot commit", async () => {
+    const { flow, commands, input, session } = fixture();
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    const hold = async () => { entered.resolve(); await gate.promise; };
+    if (stage === "prepare") commands.prepare.mockImplementationOnce(async () => { await hold(); return 71; });
+    if (stage === "settle") session.settle.mockImplementationOnce(async () => { await hold(); return true; });
+    if (stage === "ordered") session.ordered.mockImplementationOnce(async edit => { await hold(); await edit(); });
+    const first = flow.submit(input);
+    await entered.promise;
+    expect(flow.cancelPlacement()).toBe(true);
+    await expect(first).rejects.toBe("cancelled");
+    await flow.submit(input);
+    gate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
+    if (stage === "prepare") expect(commands.clear).toHaveBeenLastCalledWith(71);
+    else expect(commands.clear).toHaveBeenLastCalledWith(11);
+  });
+}
+
+test("readback finds a new clip without a second command or a guessed Undo", async () => {
+  const { flow, commands, session, input } = fixture();
+  commands.commit.mockRejectedValueOnce(new Error("reply lost"));
+  session.recover.mockResolvedValueOnce([1, 3]);
+  await expect(flow.submit({ ...input, destination: {kind:"clip", track:9, startTick:240, stamp:{generation:7, revision:3}} })).resolves.toBe("recovered");
+  expect(session.recover.mock.calls[0][1]).toBe(true);
+  expect(session.publish).not.toHaveBeenCalled();
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+  expect(commands.clear).toHaveBeenLastCalledWith(11);
+});
+
+test("readback has a ten second limit and invalidates late work", async () => {
+  vi.useFakeTimers();
+  const { flow, commands, session, input } = fixture();
+  commands.commit.mockRejectedValueOnce(new Error("reply lost"));
+  session.recover.mockReturnValueOnce(new Promise(() => {}));
+  const pending = expect(flow.submit(input)).rejects.toBe("uncertain");
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(flow.active()).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(session.recover.mock.calls[0][2].aborted).toBe(true);
+  expect(flow.active()).toBe(false);
 });

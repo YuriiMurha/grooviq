@@ -23,7 +23,7 @@ export function sameProject(current: ProjectStamp | null, origin: ProjectStamp) 
 }
 
 export function completionNotice(added: string, escaped: boolean) {
-  return escaped ? added + ". Escape arrived too late." : added;
+  return escaped ? added + ". Undo removes it." : added + ".";
 }
 
 export type PlacementCommands<Reply> = {
@@ -34,26 +34,39 @@ export type PlacementCommands<Reply> = {
 
 export type PlacementSession<Reply> = {
   current: PlacementPort["current"];
+  // After sending, an open dialog cannot invalidate a committed edit.
+  stamp: () => ProjectStamp;
   settle: () => Promise<boolean>;
-  // The host supplies the existing open-editor barrier and project queue.
   ordered: (edit: () => Promise<void>) => Promise<void>;
-  publish: (reply: Reply, origin: ProjectStamp, escapeAfterSend: boolean) => void;
-  recover: (origin: ProjectStamp) => Promise<void>;
+  publish: (reply: Reply, origin: ProjectStamp, escapeAfterSend: boolean) => void | Promise<void>;
+  ids: (clip: boolean) => readonly number[] | null;
+  recover: (origin: ProjectStamp, clip: boolean, signal: AbortSignal) => Promise<readonly number[]>;
 };
 
 type Active = {
   stage: "starting" | "preparing" | "ready" | "sent";
   ticket?: number;
-  cancelled: boolean;
+  cancel: () => void;
+  stopped: boolean;
   escapeAfterSend: boolean;
-  clearing?: Promise<boolean>;
+  done: Promise<void>;
 };
+
+async function readBack<T>(read: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const timeout = new Promise<never>((_, reject) => {
+    controller.signal.onabort = () => reject("uncertain");
+  });
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try { return await Promise.race([read(controller.signal), timeout]); }
+  catch { throw "uncertain"; }
+  finally { clearTimeout(timer); }
+}
 
 export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session: PlacementSession<Reply>) {
   let startup: Promise<boolean> | undefined;
   let active: Active | undefined;
 
-  // Share this instance for the lifetime of the page, including panel remounts.
   async function clear(ticket?: number) {
     try { await commands.clear(ticket); return true; }
     catch { return false; }
@@ -64,90 +77,110 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
   }
 
   function cancelPlacement(teardown = false) {
-    const job = active;
-    if (!job) return false;
-    if (job.stage === "sent") {
-      if (!teardown) job.escapeAfterSend = true;
-      return true;
-    }
-    if (!job.cancelled) {
-      job.cancelled = true;
-      if (job.stage !== "starting") {
-        job.clearing = clear(job.ticket);
-        job.ticket = undefined;
-      }
-    }
+    if (!active) return false;
+    if (active.stage === "sent") {
+      if (!teardown) active.escapeAfterSend = true;
+    } else active.cancel();
     return true;
   }
 
   async function submit(input: Submission) {
-    if (active) throw "busy";
     const origin = { ...input.project };
     const request = placementRequest(input);
-    const job: Active = { stage: "starting", cancelled: false, escapeAfterSend: false };
+    // A remount may start a fresh model before the old native clear has finished.
+    while (active) await active.done;
+    let finish!: () => void;
+    let stop!: () => void;
+    const cancelled = new Promise<never>((_, reject) => { stop = () => reject("cancelled"); });
+    let cleanup: Promise<boolean> | undefined;
+    const job: Active = {
+      done: new Promise<void>(resolve => { finish = resolve; }),
+      stage: "starting", stopped: false, escapeAfterSend: false,
+      cancel() {
+        if (job.stopped) return;
+        job.stopped = true;
+        if (job.stage !== "starting") cleanup = clear(job.ticket);
+        stop();
+      },
+    };
     active = job;
     function check() {
-      if (job.cancelled || !sameProject(session.current(), origin)) throw "cancelled";
+      const current = job.stage === "sent" ? session.stamp() : session.current();
+      if (job.stopped || active !== job || !sameProject(current, origin)) throw "cancelled";
     }
+    const wait = <T>(work: Promise<T>) => Promise.race([work, cancelled]);
     try {
       check();
-      if (!await start()) {
+      if (!await wait(start())) {
         startup = undefined;
         throw "workerFailed";
       }
       check();
       job.stage = "preparing";
-      const ticket = await commands.prepare(request);
-      if (!Number.isSafeInteger(ticket) || ticket <= 0 || ticket > 0xffffffff) throw "invalidTicket";
-      job.ticket = ticket;
-      job.stage = "ready";
+      const ticket = await wait(commands.prepare(request).then(ticket => {
+        if (!Number.isSafeInteger(ticket) || ticket <= 0 || ticket > 0xffffffff) throw "invalidTicket";
+        if (job.stopped) void clear(ticket);
+        else { job.ticket = ticket; job.stage = "ready"; }
+        return ticket;
+      }));
       check();
       finishAdjustments();
-      if (!await session.settle()) throw "unsettled";
+      if (!await wait(session.settle())) throw "unsettled";
       check();
-      let published = false;
-      await session.ordered(async () => {
+      let result: "added" | "recovered" | undefined;
+      await wait(session.ordered(async () => {
+        if (active !== job || job.stopped || job.stage !== "ready") return;
         check();
-        if (active !== job || job.stage !== "ready") throw "cancelled";
+        const clip = request.destination.kind === "clip";
+        const before = session.ids(clip);
         job.stage = "sent";
-        job.ticket = undefined;
         let reply: Reply;
         try {
           reply = await commands.commit(ticket);
         } catch (reason) {
-          check();
           if (isRefusal(reason)) throw reason;
-          // The edit may already exist. Read it back, never send it twice.
-          await session.recover(origin).catch(() => undefined);
-          throw "uncertain";
+          // A lost reply can also mean the command never reached native code.
+          cleanup = clear(ticket);
+          check();
+          const after = await readBack(signal => session.recover(origin, clip, signal));
+          check();
+          if (!before) throw "uncertain";
+          const known = new Set(before);
+          if (!after.some(id => !known.has(id))) throw "notAdded";
+          result = "recovered";
+          return;
         }
         check();
-        session.publish(reply, origin, job.escapeAfterSend);
-        published = true;
-      });
+        await session.publish(reply, origin, job.escapeAfterSend);
+        result = "added";
+      }));
       check();
-      if (!published) throw "unsettled";
+      if (!result) throw "unsettled";
+      if (result === "recovered") return result;
     } catch (reason) {
       check();
       if (isRefusal(reason) && reason.kind === "library") throw reason.reason;
       throw reason;
     } finally {
-      // A late ticket may have been issued after the untargeted Escape clear.
-      // Wait for that clear before allowing a successor to start.
-      if (job.clearing && !await job.clearing) startup = undefined;
-      if (job.ticket !== undefined && !await clear(job.ticket)) startup = undefined;
+      if (job.stage === "ready" && !cleanup) cleanup = clear(job.ticket);
+      if (cleanup && !await cleanup) startup = undefined;
       active = undefined;
+      finish();
     }
   }
 
-  return { start, submit, cancelPlacement };
+  return { start, submit, cancelPlacement, active: () => !!active && !active.stopped };
 }
+
+export const unreadableNotice = "Can't read this sound. Try another one.";
+export const removedNotice = "This folder is no longer in the list. Choose another sound.";
+export const workerNotice = "Couldn’t load the sound. Try again.";
 
 function isRefusal(reason: unknown): reason is { kind: string; reason?: unknown; message?: unknown } {
   return !!reason && typeof reason === "object" && "kind" in reason && typeof reason.kind === "string";
 }
 
-export function placementProblem(reason: unknown) {
+export function placementProblem(reason: unknown, name = "this sound") {
   if (isRefusal(reason)) {
     if (reason.kind === "library") reason = reason.reason;
     else if ((reason.kind === "tooLong" || reason.kind === "refused") &&
@@ -164,21 +197,22 @@ export function placementProblem(reason: unknown) {
     case "expired":
     case "timeout": return { code: reason, message: "That took too long. Try again." };
     case "memoryFull": return { code: reason, message: "Not enough memory. Let exports finish or remove unused sounds." };
-    case "unreadable": return { code: reason, message: "This file can’t be read. Try another sound." };
+    case "unreadable": return { code: reason, message: unreadableNotice };
     case "tooLarge": return { code: reason, message: "This sound is too large to load." };
     case "queueFull": return { code: reason, message: "Eight sounds are waiting. Try again when one finishes." };
     case "rackFull": return { code: reason, message: "The rack is full. Remove a channel first." };
     case "patternFull": return { code: reason, message: "This pattern is full. Remove a note first." };
-    case "unknownFolder":
+    case "unknownFolder": return { code: reason, message: removedNotice };
     case "stale": return { code: reason, message: "This folder changed. Choose the sound again." };
     case "projectChanged": return { code: reason, message: "The project changed. Place the sound again." };
     case "patternChanged": return { code: reason, message: "The pattern changed. Pick a step again." };
     case "trackChanged": return { code: reason, message: "That track changed. Drop the sound again." };
-    case "workerFailed": return { code: reason, message: "Couldn’t load the sound. Try again." };
+    case "workerFailed": return { code: reason, message: workerNotice };
     case "invalidId":
     case "invalidTicket": return { code: reason, message: "Choose the sound again." };
     case "unsettled": return { code: reason, message: "Finish the current edit and try again." };
+    case "notAdded": return { code: reason, message: "Couldn't add " + name + ". Try again." };
     case "uncertain": return { code: reason, message: "Check the project before trying again." };
-    default: return { code: "workerFailed", message: "Couldn’t add this sound. Try again." };
+    default: return { code: "workerFailed", message: workerNotice };
   }
 }

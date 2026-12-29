@@ -34,7 +34,7 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await page.getByRole("listbox").press("ArrowDown");
     await expect(card).toContainText("Analog_Kick_Tuned_Punch_03_A");
     await page.getByRole("listbox").press("Enter");
-    await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Analog_Kick_Tuned_Punch_03_A");
+    await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Analog_Kick_Tuned_Punch_03_A.");
 
     const last = page.getByRole("status", { name: "Last action" });
     const previous = await last.innerText();
@@ -86,7 +86,7 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await expect(page.getByRole("button", { name: "Play preview" })).toBeVisible();
     await expect(page.getByRole("status", { name: "Waiting sound" })).toHaveText("Kick Dust");
     await list.press("Enter");
-    await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Kick Dust");
+    await expect(page.getByRole("status", { name: "Last action" })).toHaveText("Added Kick Dust.");
     await expect(list).toBeFocused();
     await list.press("Home");
     await search.fill("no sound here");
@@ -148,7 +148,8 @@ test("walk a silent library, place the chosen sound and recover from unavailable
       await first.click();
       const picked = await waiting.innerText();
       const placed = rack.getByText(picked, { exact: true });
-      await list.press("Enter");
+      if (phase === "prepare") await page.getByRole("button", { name: "Add to rack" }).dblclick();
+      else await list.press("Enter");
       await expect(last).not.toHaveText(initial);
       await expect(last).toContainText(picked);
       if (width === 640) {
@@ -165,10 +166,13 @@ test("walk a silent library, place the chosen sound and recover from unavailable
         const second = await waiting.innerText();
         expect(second).not.toBe(picked);
         await list.press("Enter");
+        await expect(last).toContainText(second);
+        await page.evaluate(() => window.dispatchEvent(new Event("release-placement")));
         await expect(waiting).not.toHaveText(second);
         await expect(rack.getByText(second, { exact: true })).toHaveCount(1);
         await expect(placed).toHaveCount(0);
       } else {
+        await page.evaluate(() => window.dispatchEvent(new Event("release-placement")));
         const undo = page.getByRole("button", { name: "Undo" });
         await expect(undo).toBeVisible();
         await expect(placed).toHaveCount(1);

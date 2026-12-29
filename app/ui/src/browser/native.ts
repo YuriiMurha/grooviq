@@ -1,3 +1,4 @@
+import { removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
 import { invokeCommand } from "../api/ipc";
 import type { LibraryError, LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
 
@@ -16,7 +17,7 @@ const notices: Record<LibraryError, string> = {
   damagedSettings: "The saved folder list is damaged. Choose folders again.",
   otherInstance: "Change sound folders in the other Grooviq window or restart this one.",
   cacheCleanup: "Some old sound lists couldn’t be cleared.",
-  unknownFolder: "That folder was removed.",
+  unknownFolder: removedNotice,
   invalidFolder: "Choose an accessible sound folder.",
   tooManyFolders: "Remove a folder before adding more.",
   invalidQuery: "Shorten the search and try again.",
@@ -25,13 +26,13 @@ const notices: Record<LibraryError, string> = {
   missing: "Reconnect the drive and refresh the folder.",
   gone: "That sound is no longer there.",
   online: "Only in the cloud. Download it first.",
-  unreadable: "Can’t read this sound. Try another file.",
+  unreadable: unreadableNotice,
   busy: "Preview is busy. Try again.",
   memoryFull: "Not enough memory. Let exports finish or remove unused sounds, then try again.",
   timeout: "That took too long. Try again.",
   noDevice: "Choose an audio output to hear sounds.",
   superseded: "",
-  workerFailed: "Couldn’t load the sound library. Try again.",
+  workerFailed: workerNotice,
 };
 
 function folderView(folder: LibraryFolder, revision: number): Folder {
@@ -204,9 +205,9 @@ export function nativeLibrary(invoke = invokeCommand) {
     },
     // Resolve the original revision immediately before handing the edit to
     // the project queue. A rejected stale ID refreshes the same panel.
-    async submit(sound: Ref, send: (source: ReturnType<typeof ref>) => Promise<void>) {
+    async submit<T>(sound: Ref, send: (source: ReturnType<typeof ref>) => Promise<T>) {
       beginAction();
-      await checked(() => {
+      return checked(() => {
         const source = ref(sound);
         if (snapshot?.find(f => f.id === source.root)?.status === "missing") throw "missing";
         return send(source);

@@ -74,7 +74,7 @@ test("a new layout, a different column or a stale pattern cannot redirect a rele
   const changes: DropHit[] = [
     null, append, { ...hit, layout: 7 },
     { ...hit, destination: { ...hit.destination, step: 4 } },
-    ...[{ revision: 11 }, { generation: 2 }, { patternId: 7 }].map(patch =>
+    ...[ { generation: 2 }, { patternId: 7 }].map(patch =>
       ({ ...hit, destination: { ...hit.destination, pattern: { ...pattern, ...patch } } })),
   ];
   for (const target of changes) {
@@ -86,7 +86,7 @@ test("a new layout, a different column or a stale pattern cannot redirect a rele
 
 test("track, snap and arrangement changes retire the clip preview", () => {
   const { clip } = fixture();
-  for (const patch of [{ track: 13 }, { startTick: 1200 }, { stamp: { generation: 1, revision: 12 } }]) {
+  for (const patch of [{ track: 13 }, { startTick: 1200 }, { stamp: { generation: 2, revision: 12 } }]) {
     const { drag, away, source } = fixture();
     drag.move(away, source, clip);
     expect(drag.release(away, source, { ...clip, destination: { ...clip.destination, ...patch } })).toEqual({ kind: "cancelled" });
@@ -116,7 +116,7 @@ test("mutating the original stamp, source or shared hit after preview cannot reb
     else if (change === "step") hit.destination.step++;
     else if (change === "pattern") hit.destination.pattern.revision++;
     else source.project[change]++;
-    expect(drag.release(away, source, hit)).toEqual({ kind: "cancelled" });
+    expect(drag.release(away, source, hit)?.kind).toBe(change === "pattern" ? "place" : "cancelled");
   }
 });
 
@@ -193,4 +193,15 @@ test("only the settled choice reaches the rack and a clear revokes pending work"
   host.waiting(null);
   vi.advanceTimersByTime(120);
   expect(publish.mock.calls).toEqual([[29], [30], [null]]);
+});
+
+test("recording or a fader update leaves a drop on the same step or clip target valid", () => {
+  for (const kind of ["hit", "clip"] as const) {
+    const f = fixture();
+    f.drag.move(f.away, f.source, f[kind]);
+    const current = structuredClone(f[kind]);
+    if (current.destination.kind === "hit") current.destination.pattern = { ...current.destination.pattern, revision: 42 };
+    else current.destination.stamp = { ...current.destination.stamp, revision: 77 };
+    expect(f.drag.release(f.away, f.source, current)?.kind).toBe("place");
+  }
 });

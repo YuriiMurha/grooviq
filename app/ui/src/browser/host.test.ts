@@ -33,7 +33,7 @@ async function fixture() {
   const report = vi.fn();
   const hidden = vi.fn();
   const progress = vi.fn((message: string) => () => hidden(message));
-  const cancelPlacement = vi.fn(() => true);
+  const cancelPlacement = vi.fn(() => false);
   const host = placementHost({ waiting, submit, current, report, progress, cancelPlacement }, library);
   const model = new BrowserModel(host);
   const close = model.connect();

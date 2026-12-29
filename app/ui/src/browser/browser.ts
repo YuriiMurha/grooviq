@@ -1,5 +1,5 @@
 import { Details } from "./details";
-import { placementProblem, sameProject } from "./placementFlow";
+import { placementProblem, sameProject, unreadableNotice } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
@@ -57,7 +57,7 @@ export interface BrowserHost {
   // Release only this hint. The host may have displayed another action since.
   progress?: (message: string) => () => void;
   cancelPlacement?: (teardown?: boolean) => boolean;
-  place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void>;
+  place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | "recovered">;
 }
 
 type PendingPlacement = {
@@ -245,7 +245,7 @@ export class BrowserModel {
       this.connected = false;
       const retired = this.placements;
       this.placements = [];
-      if (retired.length) this.host.cancelPlacement?.(true);
+      this.host.cancelPlacement?.(true);
       this.finishProgress?.();
       for (const item of retired) item.done();
       unwatch();
@@ -444,7 +444,7 @@ export class BrowserModel {
     if (message === "gone") return this.clearSelection();
     if (message === "online") this.online = this.selected;
     this.message = message === "online" ? cloudNotice :
-      message ? "Can’t play this sound. Try another file." : "";
+      message ? unreadableNotice : "";
     this.changed();
   }
 
@@ -466,8 +466,8 @@ export class BrowserModel {
     this.changed();
   }
 
-  private refuse(reason: unknown) {
-    const { message } = placementProblem(reason);
+  private refuse(reason: unknown, name?: string) {
+    const { message } = placementProblem(reason, name);
     if (!message) return;
     this.message = message;
     this.host.report(this.message);
@@ -508,7 +508,7 @@ export class BrowserModel {
   }
 
   cancelPlacement() {
-    if (!this.placements.length || !this.host.cancelPlacement?.()) return false;
+    if (!this.host.cancelPlacement?.()) return false;
     this.finishProgress?.();
     return true;
   }
@@ -541,14 +541,15 @@ export class BrowserModel {
         const detail = this.isSelected(sound) ? this.selectedDetail : this.details.get(sound);
         if (typeof detail === "string") throw detail;
         this.showProgress(queue[0]);
-        await this.host.place(sound, { project, destination });
+        const result = await this.host.place(sound, { project, destination });
+        if (queue === this.placements && result === "recovered") this.host.report("Added " + (queue[0].name || "sound") + ".");
         if (queue === this.placements && pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;
         const { code } = placementProblem(reason);
         if (code === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
         if (code === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
-        this.refuse(reason);
+        this.refuse(reason, queue[0].name || undefined);
       } finally {
         if (queue === this.placements) this.finishProgress?.();
         queue.shift();

@@ -45,10 +45,9 @@ function sameTarget(shown: Destination, current: Destination) {
   switch (shown.kind) {
     case "append": return current.kind === "append";
     case "hit": return current.kind === "hit" && shown.step === current.step &&
-      shown.pattern.generation === current.pattern.generation && shown.pattern.patternId === current.pattern.patternId &&
-      shown.pattern.revision === current.pattern.revision;
+      shown.pattern.generation === current.pattern.generation && shown.pattern.patternId === current.pattern.patternId;
     case "clip": return current.kind === "clip" && shown.track === current.track && shown.startTick === current.startTick &&
-      shown.stamp.generation === current.stamp.generation && shown.stamp.revision === current.stamp.revision;
+      shown.stamp.generation === current.stamp.generation;
   }
 }
 

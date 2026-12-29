@@ -71,7 +71,8 @@ function silentHost(
   let nextTicket = 0;
   let prepared: { ticket: number; name: string } | undefined;
   const delay = (phase: string) => params.get("delay") === phase
-    ? new Promise<void>(resolve => setTimeout(resolve, 1200)) : Promise.resolve();
+    ? new Promise<void>(resolve => window.addEventListener("release-placement", () => resolve(), { once: true }))
+    : Promise.resolve();
   const flow = placementFlow({
     async prepare({ root, revision, id }) {
       if (id.endsWith("-9")) throw { kind: "library", reason: "online" };
@@ -97,7 +98,7 @@ function silentHost(
       if (ticket === undefined || ticket === prepared?.ticket) prepared = undefined;
     },
   }, {
-    current, settle: async () => true, ordered: edit => edit(), recover: async () => {},
+    current, stamp: current, settle: async () => true, ordered: edit => edit(), ids: () => [], recover: async () => [],
     publish: (name, _, escaped) => added(name, escaped),
   });
 
