@@ -284,6 +284,47 @@ fn validate_save_with_limits(
     serialize_capped(&project, limits.json, false).map(|_| ())
 }
 
+fn check_mix_and_notes(project: &Project) -> io::Result<()> {
+    // The resulting file must be valid and render with every stored mixer setting.
+    crate::mixer::require_runtime_support(project).map_err(|e| too_big(e.to_string()))?;
+    if let Some(p) = project
+        .patterns
+        .iter()
+        .find(|p| p.notes.len() > MAX_NOTES_PER_PATTERN)
+    {
+        return Err(too_big(format!(
+            "Pattern \"{}\" has {} notes, more than the {MAX_NOTES_PER_PATTERN} a pattern can hold, so the project was not saved.",
+            crate::model::warning_label(&p.name),
+            p.notes.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Without sample references the writer has no names to rewrite or media to budget.
+/// Count the original document with the very same serializer and byte cap.
+pub(crate) fn validate_clip_save(
+    checked: crate::arrangement_edit::CheckedArrangement<'_>,
+    samples: &SampleFiles,
+) -> io::Result<()> {
+    validate_clip_save_with_limits(checked, samples, LIMITS)
+}
+
+fn validate_clip_save_with_limits(
+    checked: crate::arrangement_edit::CheckedArrangement<'_>,
+    samples: &SampleFiles,
+    limits: Limits,
+) -> io::Result<()> {
+    let project = checked.project();
+    if !project.arrangement.audio_assets.is_empty()
+        || project.channels.iter().any(|c| c.sample.is_some())
+    {
+        return validate_save_with_limits(project, samples, limits);
+    }
+    check_mix_and_notes(project)?;
+    serialize_capped(project, limits.json, false).map(|_| ())
+}
+
 /// One sample stored in the zip.
 struct Entry {
     name: String,
@@ -508,19 +549,7 @@ fn plan_with_missing(
     limits: Limits,
     allow_missing: bool,
 ) -> io::Result<(Project, Vec<Entry>)> {
-    // The resulting file must be valid and render with every stored mixer setting.
-    crate::mixer::require_runtime_support(project).map_err(|e| too_big(e.to_string()))?;
-    if let Some(p) = project
-        .patterns
-        .iter()
-        .find(|p| p.notes.len() > MAX_NOTES_PER_PATTERN)
-    {
-        return Err(too_big(format!(
-            "Pattern \"{}\" has {} notes, more than the {MAX_NOTES_PER_PATTERN} a pattern can hold, so the project was not saved.",
-            crate::model::warning_label(&p.name),
-            p.notes.len()
-        )));
-    }
+    check_mix_and_notes(project)?;
     project.validate_arrangement().map_err(too_big)?;
     let mut project = project.clone();
     let mut entries: Vec<Entry> = Vec::new();
@@ -1464,6 +1493,37 @@ mod tests {
         assert!(validate_save_with_limits(&p, &files, tight).is_err());
         assert!(save_with_limits(&p, &files, &path, false, tight).is_err());
         assert_eq!(fs::read(&path).unwrap(), good);
+    }
+
+    #[test]
+    fn clip_admission_matches_writer_at_exact_json_and_media_limits() {
+        for samples in [0, 1] {
+            let (mut project, files) = project_of(samples);
+            project.name = "Bass \"♭\"\n".repeat(12);
+            let (_, checked) =
+                crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+            let planned = plan(checked.project(), &files, LIMITS).unwrap().0;
+            let size = project_json_bytes(&planned, LIMITS.json).unwrap().len() as u64;
+            for (json, sample, total, allowed) in [
+                (size, 6, 6, true),
+                (size - 1, 6, 6, false),
+                (size, 5, 6, samples == 0),
+                (size, 6, 5, samples == 0),
+            ] {
+                let limits = Limits {
+                    json,
+                    sample,
+                    total,
+                };
+                let expected = validate_save_with_limits(checked.project(), &files, limits);
+                let actual = validate_clip_save_with_limits(checked, &files, limits);
+                assert_eq!(actual.is_ok(), allowed);
+                assert_eq!(
+                    actual.err().map(|e| e.to_string()),
+                    expected.err().map(|e| e.to_string())
+                );
+            }
+        }
     }
 
     #[test]

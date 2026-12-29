@@ -275,6 +275,37 @@ fn diff<T: Clone + PartialEq, K: Copy + Ord + std::hash::Hash>(
         })
         .collect()
 }
+
+// Compare the unchanged prefix and suffix instead of indexing and sorting every
+// clip id. Only one pattern row can differ, and a replacement must keep its id.
+fn single_pattern_delta(before: &[Clip], after: &[Clip]) -> Option<Delta<Clip>> {
+    let index = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let (old, new) = match before.len().cmp(&after.len()) {
+        std::cmp::Ordering::Less if before.len() + 1 == after.len() => {
+            (None, Some(after.get(index)?))
+        }
+        std::cmp::Ordering::Greater if after.len() + 1 == before.len() => {
+            (Some(before.get(index)?), None)
+        }
+        std::cmp::Ordering::Equal if before.get(index)?.id == after.get(index)?.id => {
+            (Some(&before[index]), Some(&after[index]))
+        }
+        _ => return None,
+    };
+    if before[index + usize::from(old.is_some())..] != after[index + usize::from(new.is_some())..]
+        || old
+            .into_iter()
+            .chain(new)
+            .any(|c| !matches!(c.content, ClipContent::Pattern { .. }))
+    {
+        return None;
+    }
+    Some(Delta {
+        before: old.map(|c| (index, c.clone())),
+        after: new.map(|c| (index, c.clone())),
+    })
+}
+
 fn apply<T: Clone, K: PartialEq>(
     list: &mut Vec<T>,
     deltas: &[Delta<T>],
@@ -487,8 +518,20 @@ impl Change {
     }
 
     pub fn between(a: &Project, b: &Project) -> Self {
+        Self::for_edit(a, b, false)
+    }
+
+    pub fn for_edit(a: &Project, b: &Project, single_clip_edit: bool) -> Self {
+        let before = &a.arrangement.clips;
+        let after = &b.arrangement.clips;
+        let mut clips = Vec::new();
+        if single_clip_edit && let Some(delta) = single_pattern_delta(before, after) {
+            clips.push(delta);
+        } else {
+            clips = diff(before, after, |c| c.id);
+        }
         Self {
-            single_clip_edit: false,
+            single_clip_edit,
             pattern_action: None,
             control: None,
             channel: None,
@@ -498,7 +541,7 @@ impl Change {
                 |a| a.id,
             ),
             media: Vec::new(),
-            clips: diff(&a.arrangement.clips, &b.arrangement.clips, |c| c.id),
+            clips,
             tracks: diff(&a.arrangement.tracks, &b.arrangement.tracks, |c| c.id),
             patterns: diff(&a.patterns, &b.patterns, |p| p.id),
             region: (a.arrangement.loop_region != b.arrangement.loop_region).then(|| {
@@ -958,6 +1001,84 @@ mod tests {
                 offset_tick: 0,
                 length_ticks: 1,
             },
+        }
+    }
+
+    #[test]
+    fn one_pattern_row_matches_full_history_in_both_directions_and_budget() {
+        for size in [1, 2, 9, 64] {
+            let mut before = Project::new();
+            before.arrangement.clips = (0..size)
+                .rev()
+                .map(|n| {
+                    let mut clip = pattern_clip(n + 10, 0);
+                    clip.name = format!("Clip {n}");
+                    clip.start_tick = u64::from(n) * 960;
+                    clip
+                })
+                .collect();
+            let check = |after: Project| {
+                let full = Change::between(&before, &after);
+                let one = Change::for_edit(&before, &after, true);
+                assert!(
+                    single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips)
+                        .is_some()
+                );
+                assert_eq!(
+                    one.bytes(&mut HashMap::new()),
+                    full.bytes(&mut HashMap::new())
+                );
+                assert_eq!(one.clips[0].before, full.clips[0].before);
+                assert_eq!(one.clips[0].after, full.clips[0].after);
+                let mut restored = after.clone();
+                one.apply(&mut restored, true);
+                assert_eq!(restored, before);
+                one.apply(&mut restored, false);
+                assert_eq!(restored, after);
+            };
+            for index in 0..before.arrangement.clips.len() {
+                let mut moved = before.clone();
+                moved.arrangement.clips[index].start_tick += 240;
+                check(moved);
+                let mut resized = before.clone();
+                let ClipContent::Pattern { length_ticks, .. } =
+                    &mut resized.arrangement.clips[index].content
+                else {
+                    unreachable!()
+                };
+                *length_ticks += 960;
+                check(resized);
+                let mut removed = before.clone();
+                removed.arrangement.clips.remove(index);
+                check(removed);
+            }
+            for index in 0..=before.arrangement.clips.len() {
+                let mut inserted = before.clone();
+                inserted
+                    .arrangement
+                    .clips
+                    .insert(index, pattern_clip(size + 10, 0));
+                check(inserted);
+            }
+        }
+    }
+
+    #[test]
+    fn wider_changes_and_replaced_ids_use_the_full_diff() {
+        let mut before = Project::new();
+        before.arrangement.clips = vec![pattern_clip(2, 0), pattern_clip(3, 0)];
+        for replace_id in [false, true] {
+            let mut after = before.clone();
+            if replace_id {
+                after.arrangement.clips[0].id = 4;
+            } else {
+                after.arrangement.clips[0].muted = true;
+                after.arrangement.clips[1].muted = true;
+            }
+            assert!(
+                single_pattern_delta(&before.arrangement.clips, &after.arrangement.clips).is_none()
+            );
+            assert_eq!(Change::for_edit(&before, &after, true).clips.len(), 2);
         }
     }
 

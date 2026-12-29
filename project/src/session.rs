@@ -1199,19 +1199,17 @@ impl Session {
                     | Op::Move { .. }
                     | Op::DeleteClip { .. }]
             );
-            let mut candidate = self.project.clone();
-            let ids = crate::arrangement_edit::apply(&mut candidate, ops)?;
-            let playlist_tracks: HashSet<_> =
-                candidate.arrangement.tracks.iter().map(|t| t.id).collect();
-            candidate.mixer.sources.retain(|a| match a.source {
-                crate::mixer::SourceKey::AudioTrack(id) => playlist_tracks.contains(&id),
-                crate::mixer::SourceKey::Channel(_) => true,
-            });
-            candidate.mixer.refresh_mode();
-            if candidate == self.project {
+            let mut next = self.project.clone();
+            let (ids, checked) = crate::arrangement_edit::apply_for_session(&mut next, ops)?;
+            let candidate = checked.project();
+            if candidate == &self.project {
                 return Ok((vec![], false, None));
             }
-            let mut change = crate::arrangement_history::Change::between(&self.project, &candidate);
+            let mut change = crate::arrangement_history::Change::for_edit(
+                &self.project,
+                candidate,
+                single_clip_edit,
+            );
             let mut files = self.files.clone();
             let mut decoded = self.decoded.clone();
             let mut peaks = self.media_peaks.clone();
@@ -1235,9 +1233,8 @@ impl Session {
                 decoded.remove(&asset.id);
                 peaks.remove(&asset.id);
             }
-            change.single_clip_edit = single_clip_edit;
             let clip_change =
-                change.clip_change(self.arrangement_version(), &self.project, &candidate, false);
+                change.clip_change(self.arrangement_version(), &self.project, candidate, false);
             let media_changed = !change.media.is_empty();
             let mut histories = self.staged_histories();
             histories.clear_redo();
@@ -1246,17 +1243,19 @@ impl Session {
             self.admit_histories(&mut histories)
                 .map_err(|e| e.to_string())?;
             if media_changed {
-                self.publish_media_candidate(&candidate, &files, &decoded)
+                self.publish_media_candidate(candidate, &files, &decoded)
                     .map_err(|e| e.to_string())?;
+            } else if clip_change.is_some() {
+                self.publish_clip_edit(checked).map_err(|e| e.to_string())?;
             } else {
-                self.publish_candidate(&candidate)
+                self.publish_candidate(candidate)
                     .map_err(|e| e.to_string())?;
             }
             self.files = files;
             self.decoded = decoded;
             self.media_peaks = peaks;
             let patterns_changed = self.project.patterns != candidate.patterns;
-            self.project = candidate;
+            self.project = next;
             self.install_histories(histories);
             if patterns_changed {
                 self.patterns_revision += 1;
@@ -1663,6 +1662,29 @@ impl Session {
                     end_tick: r.end_tick,
                 }),
         }
+    }
+
+    fn publish_clip_edit(
+        &mut self,
+        checked: crate::arrangement_edit::CheckedArrangement<'_>,
+    ) -> Result<(), SessionError> {
+        let project = checked.project();
+        crate::file::validate_clip_save(checked, &self.files).map_err(SessionError::Save)?;
+        if let Some(validate) = &self.precommit {
+            validate(project).map_err(SessionError::InvalidValue)?;
+        }
+        // Only a pattern clip changed. Audio assets, routes and decoded buffers
+        // are unchanged, but a failed previous compilation has no reusable bank.
+        let song = crate::compile_song::compile_after_edit(
+            checked,
+            &self.decoded,
+            self.song_error
+                .is_none()
+                .then_some(&self.compiled_song.audio),
+            self.song_note_limit,
+        )
+        .map_err(SessionError::InvalidValue)?;
+        self.publish_prepared_candidate(project, song, None)
     }
 
     fn publish_candidate(&mut self, project: &Project) -> Result<(), SessionError> {
