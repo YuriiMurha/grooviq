@@ -6,6 +6,7 @@ export interface FindBinding {
   run: () => void;
   anchor: () => HTMLElement | null;
   reveal?: () => void;
+  revealWhenReady?: (point: (element: HTMLElement) => void) => void;
   disabled?: string;
   label?: string;
   place?: string;
