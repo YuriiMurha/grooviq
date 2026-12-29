@@ -546,6 +546,29 @@ fn automation_does_not_survive_the_song_end_or_appear_in_pattern_playback() {
 }
 
 #[test]
+fn changing_the_song_loop_clears_the_capture_until_the_next_boundary() {
+    let (mut controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 960);
+    let live = controller.live_shared();
+    let before = live.automation_meter(instance).unwrap();
+    controller
+        .send(Command::SetSongLoop {
+            region: Some(SongLoop {
+                start_tick: 240,
+                end_tick: 720,
+            }),
+        })
+        .unwrap();
+    for _ in 1..16 {
+        processor.process(&mut [0.; 128], 2);
+        assert!(live.automation_meter(instance).is_none());
+    }
+    processor.process(&mut [0.; 128], 2);
+    let after = live.automation_meter(instance).unwrap();
+    assert_eq!(after.frames, before.frames + 1024);
+    assert_eq!(after.applied_seek_id, before.applied_seek_id);
+}
+
+#[test]
 fn renewing_after_a_lapse_waits_for_a_new_automation_capture() {
     let (controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 3840);
     let live = controller.live_shared();
