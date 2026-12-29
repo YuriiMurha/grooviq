@@ -592,13 +592,18 @@ pub fn run() {
                 audio.controller.clone(),
                 audio.output.clone(),
             ));
+            let resources = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|dir| (dir, Arc::clone(&audio.log)));
             app.manage(audio);
             let private = app
                 .path()
                 .app_config_dir()
                 .ok()
                 .map(|dir| dir.join("sound-library"));
-            app.manage(library_cmds::LibraryState::new(private, media));
+            app.manage(library_cmds::LibraryState::new(private, media, resources));
             #[cfg(target_os = "macos")]
             if let Err(reason) = macos_quit::install(app.handle()) {
                 lock(&app.state::<Audio>().log).push(Level::Warn, reason);
