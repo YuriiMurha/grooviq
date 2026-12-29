@@ -2,6 +2,7 @@
 import type { Page } from "@playwright/test";
 import { brightness, gridCells, clickCell, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import type { MockProject } from "./mockTauri";
+import { openPatterns, patternChip } from "./patternHelpers";
 
 const KIT = ["Kick", "Snare", "Hat", "Clap"];
 
@@ -276,4 +277,211 @@ test.describe("grid keys and the right button (check 11)", () => {
     await app.mouse.up();
     await expect.poll(() => mock.view().then((v) => v.pattern.cells["3"][5])).toBeLessThan(0.8);
   });
+});
+
+test.describe("keyboard velocity", () => {
+  const song = project(["Kick"], { 1: [0] });
+  song.patterns = [song.pattern, { ...song.pattern, id: 2, name: "Other", notes: [] }];
+  song.nextId = 3;
+  test.use({ seed: { project: song, files: soundsFor(["Kick"]) } });
+
+  test.beforeEach(async ({ app }) => {
+    await grid(app).focus();
+    await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  });
+
+  async function hold(app: Page, arrow = "ArrowDown") {
+    await app.keyboard.down("Alt");
+    await app.keyboard.down(arrow);
+    await app.keyboard.down(arrow);
+    await app.keyboard.up("Alt");
+    await app.clock.runFor(32);
+  }
+
+  test("a hold previews without writing and releases one reversible edit", async ({ app, mock }) => {
+    await hold(app, "ArrowUp");
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+    expect((await mock.view()).pattern.cells["1"][0]).toBe(0.8);
+    await expect(status(app)).toContainText("100%");
+    await app.keyboard.up("ArrowUp");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(1);
+    expect((await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([
+      { kind: "setStepVelocity", channel: 1, step: 0, velocity: 1 },
+    ]);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.8);
+    await app.keyboard.press("Alt+ArrowDown");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.7);
+    expect(await mock.calls("project_edit")).toHaveLength(2);
+  });
+
+  test("Escape restores the step and ignores late repeats", async ({ app, mock }) => {
+    const cell = (await gridCells(app))(0, 0);
+    const fill = async () => (await pixelsAt(app, grid(app), [{ x: cell.x, y: cell.top + 0.3 * (cell.bottom - cell.top) }]))[0];
+    const original = await fill();
+    await hold(app);
+    await expect(status(app)).toContainText("60%");
+    await expect.poll(async () => colourDistance(await fill(), original)).toBeGreaterThan(100);
+    await app.keyboard.press("Escape");
+    await app.keyboard.down("Alt");
+    await app.keyboard.down("ArrowDown");
+    await app.keyboard.up("ArrowDown");
+    await app.keyboard.up("Alt");
+    await app.clock.runFor(500);
+    await expect(status(app)).toContainText("80%");
+    await expect.poll(async () => colourDistance(await fill(), original)).toBeLessThan(10);
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+  });
+
+  test("a repeat at the velocity limit still starts the pause timer", async ({ app, mock }) => {
+    await app.keyboard.press("Alt+ArrowUp");
+    await expect(status(app)).toContainText("90%");
+    await hold(app, "ArrowUp");
+    await app.clock.runFor(268);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(1);
+    await app.keyboard.up("ArrowUp");
+    expect(await mock.calls("project_edit")).toHaveLength(2);
+  });
+
+  test("a repeat after the pause starts from the submitted velocity even behind a busy queue", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await hold(app);
+      await app.clock.runFor(267);
+      expect(await mock.calls("project_edit")).toHaveLength(0);
+      await app.clock.runFor(1);
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      await app.keyboard.down("Alt");
+      await app.keyboard.down("ArrowDown");
+      await app.keyboard.up("Alt");
+      await expect(status(app)).toContainText("50%");
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+    await expect(status(app)).toContainText("50%");
+    await app.keyboard.up("ArrowDown");
+    await app.clock.runFor(500);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.5);
+    expect(await mock.calls("project_edit")).toHaveLength(2);
+  });
+
+  for (const move of ["ArrowRight", "click"]) {
+    test("stores a held step before " + move, async ({ app, mock }) => {
+      await hold(app);
+      if (move === "click") await clickCell(app, 0, 1);
+      else await app.keyboard.press("ArrowRight");
+      await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+      await app.keyboard.up("ArrowDown");
+      await app.clock.runFor(500);
+      const edits = (await mock.calls("project_edit")).map(c => c.args.edit);
+      expect(edits).toEqual([
+        { kind: "setStepVelocity", channel: 1, step: 0, velocity: 0.6 },
+        ...(move === "click" ? [{ kind: "toggleStep", channel: 1, step: 1 }] : []),
+      ]);
+    });
+  }
+
+  test.describe("a disappearing row", () => {
+    test.use({ seed: { project: project(["Kick", "Hat"], { 1: [0] }), files: soundsFor(["Kick", "Hat"]) } });
+
+    test("removing the focused channel retires the held velocity", async ({ app, mock }) => {
+      await hold(app);
+      await expect(status(app)).toContainText("60%");
+      // An outside edit publishes notes-changed without blurring the canvas.
+      await app.evaluate(async () => {
+        const { invoke } = (window as unknown as {
+          __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await invoke("project_edit", { generation: 0, edit: { kind: "removeChannel", channel: 1 } });
+      });
+      await expect(status(app)).toContainText("Hat, step 1, off");
+      await app.keyboard.up("ArrowDown");
+      await app.clock.runFor(500);
+      expect((await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([{ kind: "removeChannel", channel: 1 }]);
+      const at = await gridCells(app);
+      const [first, empty] = await pixelsAt(app, grid(app), [at(0, 0), at(0, 1)]);
+      expect(colourDistance(first, empty)).toBeLessThan(10);
+    });
+  });
+
+  test("the keyboard preview takes over a drag waiting for its reply", async ({ app, mock }) => {
+    const canvas = grid(app);
+    const cell = (await gridCells(app))(0, 0);
+    const box = (await canvas.boundingBox())!;
+    const sample = async () => (await pixelsAt(app, canvas, [{ x: cell.x, y: cell.top + 0.6 * (cell.bottom - cell.top) }]))[0];
+    const lit = await sample();
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await app.mouse.move(box.x + cell.x, box.y + cell.y);
+      await app.mouse.down();
+      await app.mouse.move(box.x + cell.x, box.y + cell.y + 50);
+      await app.mouse.up();
+      await app.clock.runFor(32);
+      await expect.poll(async () => colourDistance(await sample(), lit)).toBeGreaterThan(100);
+      await hold(app, "ArrowUp");
+      await expect(status(app)).toContainText("50%");
+      await expect.poll(async () => colourDistance(await sample(), lit)).toBeLessThan(10);
+      await app.keyboard.up("ArrowUp");
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.5);
+  });
+
+  test("an older reply cannot clear the second paused velocity", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await hold(app);
+      await app.clock.runFor(300);
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      await app.keyboard.down("Alt");
+      await app.keyboard.down("ArrowDown");
+      await app.keyboard.up("Alt");
+      await app.clock.runFor(300);
+      // The first command already holds its promise. Block its successor separately.
+      await mock.eval("m => { m.releaseCommand('project_edit'); m.holdCommand('project_edit'); }");
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(2);
+      await app.clock.runFor(64);
+      expect((await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+      await expect(status(app)).toContainText("50%");
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await app.keyboard.up("ArrowDown");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.5);
+    expect(await mock.calls("project_edit")).toHaveLength(2);
+  });
+
+  for (const action of ["Undo", "Save", "switch pattern"]) {
+    test("commits before " + action, async ({ app, mock }) => {
+      await hold(app);
+      expect(await mock.calls("project_edit")).toHaveLength(0);
+      if (action === "Undo") {
+        await app.keyboard.press("ControlOrMeta+z");
+        await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(1);
+        expect((await mock.view()).pattern.cells["1"][0]).toBe(0.8);
+        await app.keyboard.press("ControlOrMeta+Shift+z");
+      } else if (action === "Save") {
+        await mock.eval("m => m.queueDialog('/qa/step.grooviq')");
+        await app.keyboard.press("ControlOrMeta+s");
+        await expect.poll(async () => (await mock.view()).path).toBe("/qa/step.grooviq");
+        expect(await mock.eval("m => m.file('/qa/step.grooviq').project.pattern.notes[0].velocity")).toBe(0.6);
+      } else {
+        // Opening with ArrowDown would release the velocity key still held by this test.
+        const openList = async () => {
+          const chip = patternChip(app);
+          await chip.click();
+          await expect(chip).toHaveAttribute("aria-expanded", "true");
+          return openPatterns(app);
+        };
+        const list = await openList();
+        await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+        expect(await mock.calls("project_edit")).toHaveLength(1);
+        await list.getByRole("button", { name: "Other", exact: true }).click();
+        await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(2);
+        expect((await mock.view()).pattern.cells["1"][0]).toBeNull();
+        await (await openList()).getByRole("button", { name: song.pattern.name, exact: true }).click();
+      }
+      await app.keyboard.up("ArrowDown");
+      await app.clock.runFor(500);
+      await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+      expect(await mock.calls("project_edit")).toHaveLength(1);
+    });
+  }
 });

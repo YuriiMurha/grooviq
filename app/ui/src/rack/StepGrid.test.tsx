@@ -269,6 +269,7 @@ describe("StepGrid", () => {
     // Lit now (velocity 0.8): Alt+Up raises it by 0.1, Alt+Down lowers it.
     await waitFor(() => expect(engine.view.pattern.cells["2"][2]).toBe(0.8));
     fireEvent.keyDown(canvas, { key: "ArrowUp", altKey: true });
+    fireEvent.keyUp(canvas, { key: "ArrowUp", altKey: true });
     await waitFor(() => expect(engine.edits()).toHaveLength(2));
     expect(engine.edits()[1]).toMatchObject({ kind: "setStepVelocity", channel: 2, step: 2 });
     expect((engine.edits()[1] as { velocity: number }).velocity).toBeCloseTo(0.9);
@@ -279,6 +280,7 @@ describe("StepGrid", () => {
     // Backspace clears too; on an empty step it sends nothing.
     fireEvent.keyDown(canvas, { key: "Backspace" });
     fireEvent.keyDown(canvas, { key: "ArrowUp", altKey: true });
+    fireEvent.keyUp(canvas, { key: "ArrowUp", altKey: true });
     await act(async () => {});
     expect(engine.edits()).toHaveLength(3);
   });
@@ -472,11 +474,13 @@ describe("StepGrid", () => {
     act(() => canvas.focus());
     // Alt+Up at 1.0 has nowhere to go: nothing is sent.
     fireEvent.keyDown(canvas, { key: "ArrowUp", altKey: true });
+    fireEvent.keyUp(canvas, { key: "ArrowUp", altKey: true });
     await act(async () => {});
     expect(engine.edits()).toEqual([]);
     // Alt+Down at 0.05 stops at 0 (still a hit, silent), not below.
     fireEvent.keyDown(canvas, { key: "ArrowRight" });
     fireEvent.keyDown(canvas, { key: "ArrowDown", altKey: true });
+    fireEvent.keyUp(canvas, { key: "ArrowDown", altKey: true });
     await waitFor(() => expect(engine.edits()).toEqual([{ kind: "setStepVelocity", channel: 1, step: 1, velocity: 0 }]));
   });
 

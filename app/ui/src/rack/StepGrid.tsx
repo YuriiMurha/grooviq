@@ -1,3 +1,4 @@
+import { useKeyAdjustment } from "../project/keyAdjustment";
 import { registerGestureCancellation } from "../project/pending";
 import { historyDragActive } from "../project/noteHistory";
 import { isProjectReplacing } from "../project/replacement";
@@ -5,6 +6,7 @@ import type { PatternStamp } from "../api/patterns";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -88,11 +90,16 @@ interface Props {
   createFallbackRenderer?: (canvas: HTMLCanvasElement) => GridRenderer;
 }
 
-/** A velocity being dragged, or committed and waiting for the view that holds it. */
+/** A velocity being previewed, or committed and waiting for the view that holds it. */
 interface Override {
   row: number;
   step: number;
   velocity: number;
+}
+
+interface KeyVelocity extends Override {
+  channel: number;
+  origin: PatternStamp;
 }
 
 interface Press {
@@ -106,6 +113,7 @@ interface Press {
 
 /** What the draw loop reads; React keeps it current without restarting the loop. */
 interface Scene extends PlayedRows {
+  keyOverride: Override | null;
   inks: number[];
   layout: GridLayout;
   focus: Cell | null;
@@ -159,6 +167,14 @@ export function StepGrid({
 
   useEffect(() => subscribePixelRatioChange(setDpr), []);
   const override = useRef<Override | null>(null);
+  const keys = useKeyAdjustment();
+  const [preview, setPreview] = useState<KeyVelocity | null>(null);
+  const [submitted, setSubmitted] = useState<KeyVelocity | null>(null);
+  const keyValue = preview ?? submitted;
+  const focusedChannel = channels[focusCell.row];
+  const shown = keyValue && keyValue.channel === focusedChannel?.id && !focusedChannel.roll &&
+    keyValue.row === focusCell.row && keyValue.step === focusCell.step && keyValue.origin.patternId === pattern.id &&
+    keyValue.origin.generation === projectView?.generation ? keyValue : null;
   // Set once a velocity edit is applied: the next view holds the value, so the override goes.
   const settled = useRef(false);
   const press = useRef<Press | null>(null);
@@ -184,6 +200,7 @@ export function StepGrid({
       settled.current = false;
     }
     scene.current = {
+      keyOverride: shown,
       cells: channels.map((c) => pattern.cells[c.id] ?? []),
       roll: channels.map((c, i) => (c.roll ? rollInstances(layout, i, notes, c.id, c.color, focusRow === i) : null)),
       silent: silentRows(channels),
@@ -196,7 +213,7 @@ export function StepGrid({
       sampleRate,
     };
     markDirty();
-  }, [channels, pattern, notes, layout, focusRow, focusStep, bpm, sampleRate, playMode, markDirty]);
+  }, [channels, pattern, notes, layout, focusRow, focusStep, bpm, sampleRate, playMode, shown, markDirty]);
 
   useEffect(() => {
     if (!reveal.current || !hasFocus) return;
@@ -308,12 +325,14 @@ export function StepGrid({
       const p = palette.current;
       if (!s || !r || !p) return false;
       if (changed) {
-        const o = override.current;
-        const shownCells = o
+        const drag = override.current;
+        const key = s.keyOverride;
+        const shownCells = drag || key
           ? s.cells.map((row, i) => {
-              if (i !== o.row) return row;
+              if (i !== drag?.row && i !== key?.row) return row;
               const copy = row.slice();
-              copy[o.step] = o.velocity;
+              if (drag?.row === i) copy[drag.step] = drag.velocity;
+              if (key?.row === i) copy[key.step] = key.velocity;
               return copy;
             })
           : s.cells;
@@ -369,9 +388,11 @@ export function StepGrid({
     if (e.button !== 0) return;
     const cell = cellFrom(e);
     if (!cell) return;
+    keys.finish();
     setFocus(cell);
     // A roll channel's preview opens the piano roll on release; it never edits a step.
-    const value = channelAt(cell)?.roll ? null : valueAt(cell);
+    const value = channelAt(cell)?.roll ? null :
+      shown?.row === cell.row && shown.step === cell.step ? shown.velocity : valueAt(cell);
     press.current = { origin: stamp(), cell, y: e.clientY, start: value ?? 0, lit: value !== null, moved: false };
     markDirty();
     try {
@@ -433,6 +454,10 @@ export function StepGrid({
     press.current = null; override.current = null; markDirty();
   }), [markDirty]);
 
+  useLayoutEffect(() => {
+    keys.cancel();
+  }, [keys, pattern.id, projectView?.generation, focusedChannel?.id, focusedChannel?.roll, focusCell.step]);
+
   useEffect(() => {
     press.current = null; override.current = null; markDirty();
   }, [pattern.id, projectView?.generation, markDirty]);
@@ -447,6 +472,7 @@ export function StepGrid({
     e.preventDefault();
     const cell = cellFrom(e);
     if (!cell) return;
+    keys.finish();
     const ch = channelAt(cell);
     if (ch && !ch.roll && valueAt(cell) !== null) void send({ kind: "clearStep", channel: ch.id, step: cell.step });
   };
@@ -459,10 +485,33 @@ export function StepGrid({
     const value = roll ? null : valueAt(focusCell);
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
-      if (ch && value !== null) {
-        const velocity = round2(clamp01(value + (e.key === "ArrowUp" ? VELOCITY_KEY_STEP : -VELOCITY_KEY_STEP)));
-        if (velocity !== value) void send({ kind: "setStepVelocity", channel: ch.id, step: focusCell.step, velocity });
-      }
+      if (!ch || value === null || press.current || isProjectReplacing()) return;
+      const drag = override.current;
+      const base = drag?.row === focusCell.row && drag.step === focusCell.step ? drag.velocity : value;
+      const current = keys.current(e.key, shown?.velocity ?? base);
+      const velocity = round2(clamp01(current + (e.key === "ArrowUp" ? VELOCITY_KEY_STEP : -VELOCITY_KEY_STEP)));
+      // A repeat at the limit still arms the pause for an unfinished change.
+      if (velocity === current && !(e.repeat && preview)) return;
+      keys.input(e.key, e.repeat, velocity, () => {
+        const origin = stamp();
+        const target = { ...focusCell, channel: ch.id, origin };
+        return {
+          alive: () => stamp().generation === origin.generation && stamp().patternId === origin.patternId,
+          input: (v) => {
+            setPreview(previous => previous?.velocity === v ? previous : { ...target, velocity: v });
+            return true;
+          },
+          cancel: () => setPreview(null),
+          commit: (v) => {
+            const request = { ...target, velocity: v };
+            setPreview(null);
+            setSubmitted(request);
+            // A slow reply must not clear a newer press on the same step.
+            void send({ kind: "setStepVelocity", channel: ch.id, step: target.step, velocity: v }, origin)
+              .finally(() => setSubmitted(pending => pending === request ? null : pending));
+          },
+        };
+      });
       return;
     }
     switch (e.key) {
@@ -473,18 +522,21 @@ export function StepGrid({
       case "Home":
       case "End":
         e.preventDefault();
+        keys.finish();
         moveFocus(nextFocus(focusCell, e.key, rows, steps));
         return;
       case "Enter":
         e.preventDefault();
         // A held Enter repeats: one toggle per press.
         if (e.repeat || !ch) return;
+        keys.finish();
         if (roll) onOpenRoll(ch.id);
         else void send({ kind: "toggleStep", channel: ch.id, step: focusCell.step });
         return;
       case "Delete":
       case "Backspace":
         e.preventDefault();
+        keys.finish();
         if (ch && value !== null) void send({ kind: "clearStep", channel: ch.id, step: focusCell.step });
         return;
       default:
@@ -492,8 +544,7 @@ export function StepGrid({
     }
   };
 
-  const focusedChannel = channelAt(focusCell);
-  const focusedValue = valueAt(focusCell);
+  const focusedValue = shown?.velocity ?? valueAt(focusCell);
   const status = !hasFocus || !focusedChannel
     ? ""
     : focusedChannel.roll
@@ -525,7 +576,7 @@ export function StepGrid({
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
         onFocus={() => setHasFocus(true)}
-        onBlur={() => setHasFocus(false)}
+        onBlur={() => { keys.finish(); setHasFocus(false); }}
       />
       <span
         ref={anchor}
