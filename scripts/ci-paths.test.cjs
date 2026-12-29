@@ -35,7 +35,7 @@ test("UI, Rust, and inert paths skip only unrelated checks", async () => {
 test("shared inputs, tooling and unknown paths retain all checks", async () => {
   for (const path of ["app/ui/e2e/mockTauri.ts", "app/ui/dist/index.html", "app/ui/src/api/generated/contract.ts",
     "tests/fixtures/session-replay.json",
-    "app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html", "app/ui/vite.config.ts",
+    "app/ui/.npmrc", "app/ui/package.json", "app/ui/package-lock.json", "app/ui/index.html", "app/ui/vite.config.ts",
     "app/ui/vite.config.mts", "app/ui/vite-helpers.mjs", "app/ui/tsconfig.json", "app/ui/tsconfig.app.json",
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "Makefile",
     ".config/nextest.toml", ".cargo/config.toml", ".githooks/pre-commit", ".github/pull_request_template.md",
@@ -124,7 +124,8 @@ test("only edits to named UI-tested tools skip native PR jobs", async () => {
 test("Mac checks inspect complete old and new files independently of Windows selection", async () => {
   const change = file("engine/src/lib.rs");
   assert.deepEqual(await selectJobs({ ...request([change]), read: () => "times.windows(2) // Unix seconds" }), rustOnly);
-  for (const source of ["// 1 ms windows", "/// Onset windows.", "let windows = frames.windows(2);"]) {
+  for (const source of ["// 1 ms windows", "/// Onset windows.", "let windows = frames.windows(2);",
+    "cfg(" + "x".repeat(256) + "]"]) {
     assert.deepEqual(await selectJobs({ ...request([change]), read: () => source }), rustOnly, source);
   }
   const comparison = request([file("scripts/refresh_agent.py")]);
@@ -134,6 +135,7 @@ test("Mac checks inspect complete old and new files independently of Windows sel
     'use wide::f32x4;', 'use wide::CmpEq;', 'f32x4', 'f64x2', 'u32x4', 'i16x8', 'u8x16', 'core::arch', 'std::arch',
     'target_os = "linux"', 'target_vendor = "unknown"', 'target_family = "wasm"', 'target_arch = "arm"',
     'target_feature = "neon"', 'target_env = "msvc"', 'aarch64', '::unix', '::windows',
+    'cfg(' + ' '.repeat(251) + 'unix)]', 'cfg(' + 'x'.repeat(257) + ']',
     'cfg('.repeat(80), 'cfg(' + ' '.repeat(300) + 'unix)',
     'cfg!(windows)', '#[cfg_attr(windows, allow(unused))]', '#[cfg(all(test, windows))]',
     'macos', 'darwin', 'apple', 'core_audio', '#[cfg(target_os = "macos")]', '#[cfg( unix )]', '#[cfg(not(windows))]',
@@ -274,5 +276,96 @@ test("Mac-gated modules and embedded files select Mac when edited on their own",
   for (const path of gated) {
     const text = readFileSync(join(root, path), "utf8");
     assert.equal((await selectJobs({ ...request([file(path)]), read: () => text })).mac, "true", path);
+  }
+});
+
+test("push selection uses the exact Git chain, not the previous batch ref or a partial net diff", async t => {
+  const { execFileSync } = require("node:child_process");
+  const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+  const { tmpdir } = require("node:os");
+  const { dirname, join } = require("node:path");
+  const cwd = mkdtempSync(join(tmpdir(), "push-selector-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+    ...args], { cwd, encoding: "utf8", timeout: 5000 }).trim();
+  git("init", "-q");
+  const write = (name, value) => {
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
+    writeFileSync(join(cwd, name), value);
+    git("add", name);
+  };
+  const commit = (parent, message) => git("commit-tree", git("write-tree"), ...(parent ? ["-p", parent] : []), "-m", message);
+  const native = "engine/src/lib.rs", ui = "app/ui/src/App.tsx";
+  write(native, "portable");
+  write(ui, "base");
+  for (const name of ["merge_train", "merge_train_agent", "refresh_install"]) write(`scripts/${name}.py`, "base");
+  const base = commit(null, "base");
+  const batch = "refs/heads/merge-train/batch", main = "refs/heads/main";
+  const message = (numbers, start = base) => ["Merge train batch", "", "Train-Base: " + start,
+    ...numbers.map(n => "Train-PR: " + n + " " + "a".repeat(40))].join("\n");
+  const select = (sha, ref = batch, override = {}) => selectJobs({
+    eventName: "push", cwd, ref, sha, push: { ref, after: sha, before: ref === main ? base : "b".repeat(40),
+      forced: ref === batch, created: false, deleted: false, ...override },
+  });
+  const skip = { ...all, mac: "false" };
+  write(ui, "first");
+  const one = commit(base, message([1]));
+  assert.deepEqual(await select(one), skip);
+  const forced = message([1]).replace("Train-Base:", "Train-Mac: required\n\nTrain-Base:");
+  assert.deepEqual(await select(commit(base, forced)), all);
+  const suspect = "\nTrain-Suspect: 3 " + "c".repeat(40);
+  assert.deepEqual(await select(commit(base, message([1]) + suspect)), skip);
+  assert.deepEqual(await select(one, main), skip);
+  for (const patch of [{ before: one }, { created: true }, { forced: true }, { deleted: true },
+    { after: base }, { ref: batch }]) assert.deepEqual(await select(one, main, patch), all);
+  assert.deepEqual(await select(one, "refs/heads/topic"), all);
+  for (const bad of [message([1, 2]), message([1], one), message([1]) + "\nextra", "missing trailers"]) {
+    assert.deepEqual(await select(commit(base, bad)), all);
+  }
+  assert.deepEqual(await select("c".repeat(40)), all);
+  const first = commit(base, "Train squash of #1");
+  write(native, "portable change");
+  assert.deepEqual(await select(commit(first, message([1, 2]))), skip);
+  const reordered = message([1, 2]).replace("\nTrain-PR: 2", suspect + "\nTrain-PR: 2");
+  assert.deepEqual(await select(commit(first, reordered)), all);
+  assert.deepEqual(await select(commit(first, message([1, 1]))), all);
+  assert.deepEqual(await select(commit(first, message([2, 1]))), all);
+  write(native, "cfg(unix)");
+  const sensitive = commit(base, "Train squash of #1");
+  assert.deepEqual(await select(commit(first, message([1, 2]))), all);
+  write(native, "portable");
+  assert.deepEqual(await select(commit(sensitive, message([1, 2]))), all);
+  git("mv", native, "app/ui/moved.rs");
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+  for (const path of ["scripts/merge_train.py", "scripts/merge_train_agent.py", "scripts/refresh_install.py",
+    "scripts/ci-paths.cjs", ".github/workflows/ci.yml", "app/ui/.npmrc", "app/ui/a\nb", "unknown"]) {
+    git("read-tree", base);
+    write(path, "changed");
+    assert.deepEqual(await select(commit(base, message([1]))), all, path);
+  }
+  git("read-tree", base);
+  git("update-index", "--add", "--cacheinfo", "160000", base, "app/ui/submodule");
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+  git("read-tree", base);
+  symlinkSync("App.tsx", join(cwd, "app/ui/src/link"));
+  git("add", "app/ui/src/link");
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+
+  git("read-tree", base);
+  const names = Array.from({ length: 129 }, (_, i) => "app/ui/file" + i);
+  for (const name of names) writeFileSync(join(cwd, name), "data");
+  git("add", ...names.slice(0, 128));
+  assert.deepEqual(await select(commit(base, message([1]))), skip);
+  git("add", names[128]);
+  assert.deepEqual(await select(commit(base, message([1]))), all);
+
+  git("read-tree", base);
+  const members = [];
+  let previous = base;
+  for (let n = 1; n <= 17; n++) {
+    write(ui, String(n));
+    members.push(n);
+    if (n >= 16) assert.deepEqual(await select(commit(previous, message(members))), n === 16 ? skip : all);
+    previous = commit(previous, "Train squash of #" + n);
   }
 });
