@@ -18,7 +18,7 @@ import uuid
 
 MAIN_REF = 'refs/remotes/origin/main'
 # Both refresh paths run from a pinned snapshot, independent of the checkout.
-PRODUCT_CRATES = ('dsp', 'engine', 'project', 'offline', 'sound-index', 'tools/starter-sounds')
+PRODUCT_CRATES = ('dsp', 'engine', 'project', 'offline', 'sound-index')
 FULL_SHA = re.compile(r'[0-9a-f]{40}')
 FETCH_TIMEOUT = 30
 FETCH_TRANSPORT = re.compile(

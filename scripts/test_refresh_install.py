@@ -119,6 +119,14 @@ class TransactionTests(unittest.TestCase):
     def old_preserved(self):
         self.assertEqual((self.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
 
+    def test_missing_app_rebuilds_after_unrelated_main_change_with_receipt(self):
+        self.app.rename(self.app.with_name('removed.app'))
+        with patch.object(self.refresh, 'changed_inputs', return_value=''):
+            result = self.refresh.refresh()
+        self.assertEqual(result['status'], 'installed')
+        self.assertIn(('build', 'b' * 40), self.calls)
+        self.assertEqual((self.app / 'Contents/MacOS/grooviq').read_bytes(), b'new')
+
     def test_main_movement_does_not_reconcile_unsettled_transaction(self):
         receipt = self.ops / 'installed.json'
         prior = receipt.read_bytes()
@@ -502,7 +510,7 @@ class SourceTests(unittest.TestCase):
                     refresh.git('read-tree', empty)
                     refresh.git('add', '--', str(source.relative_to(root)))
                     changed = refresh.changed_inputs(empty, refresh.git('write-tree'))
-                    product = crate not in {'tests/golden', 'tools/qa-fixture', 'offline-docs'}
+                    product = crate not in {'tests/golden', 'tools/qa-fixture', 'tools/starter-sounds', 'offline-docs'}
                     self.assertEqual(bool(changed), product)
 
     def test_immutable_archive_and_dependency_reuse(self):

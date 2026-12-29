@@ -706,7 +706,7 @@ class AgentTests(unittest.TestCase):
             members = set(tomllib.load(manifest)['workspace']['members'])
         for crate in members | {'sound-index', 'tools/starter-sounds'}:
             with self.subTest(crate=crate):
-                product = crate not in {'tests/golden', 'tools/qa-fixture'}
+                product = crate not in {'tests/golden', 'tools/qa-fixture', 'tools/starter-sounds'}
                 self.assertEqual(m.product_path(f'{crate}/Cargo.toml'), product)
                 self.assertEqual(m.product_path(f'{crate}/src/lib.rs'), product)
                 self.assertFalse(m.product_path(f'{crate}/tests/check.rs'))
