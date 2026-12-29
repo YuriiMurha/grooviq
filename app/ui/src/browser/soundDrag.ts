@@ -46,6 +46,13 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     const options = { capture: true, signal: events.signal };
     const unregister = registerGestureCancellation(stop);
     const retire = onProjectReplacing(stop);
+    const unwatch = model.subscribe(() => {
+      const folder = model.folders.find(f => f.id === sound.root);
+      if (!folder || !drag.cancelRescan(folder.id, folder.revision)) return;
+      stop();
+      model.host.report({ kind: "refused", text: "The folder was read again. Pick the sound again.",
+        sound: { root: sound.root, id: sound.id, name: soundName(sound.name) } });
+    });
     let shown: DragPreview | null = null;
     let last = event;
     let frame = 0;
@@ -59,6 +66,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       drag.cancel();
       events.abort();
       cancelAnimationFrame(frame);
+      unwatch();
       unregister();
       retire();
       if (host.hasPointerCapture(id)) host.releasePointerCapture(id);
@@ -101,6 +109,12 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       if (!drag.dragging || frame) return;
       frame = requestAnimationFrame(() => { frame = 0; move(last); });
     }
+    // A keyboard activation on the dashed preview must not race pointerup.
+    window.addEventListener("keydown", e => {
+      if (!drag.blocksWaitingKey(e.key) || !(e.target instanceof Element) || !e.target.closest(".waiting-row")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, options);
     window.addEventListener("pointermove", move, options);
     window.addEventListener("scroll", refresh, options);
     window.addEventListener("wheel", refresh, { ...options, passive: true });

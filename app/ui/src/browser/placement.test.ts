@@ -205,3 +205,30 @@ test("recording or a fader update leaves a drop on the same step or clip target 
     expect(f.drag.release(f.away, f.source, current)?.kind).toBe("place");
   }
 });
+
+test("only the active drag owns Enter and Space on a focused waiting step", () => {
+  const { drag, source, away, hit } = fixture();
+  expect(drag.blocksWaitingKey("Enter")).toBe(false);
+  drag.move(away, source, hit);
+  expect(drag.blocksWaitingKey("Enter")).toBe(true);
+  expect(drag.blocksWaitingKey(" ")).toBe(true);
+  expect(drag.blocksWaitingKey("Escape")).toBe(false);
+  drag.move(away, source, null);
+  expect(drag.blocksWaitingKey(" ")).toBe(true);
+  drag.move(away, source, hit);
+  expect(drag.release(away, source, hit)?.kind).toBe("place");
+  expect(drag.blocksWaitingKey(" ")).toBe(false);
+  expect(drag.release(away, source, hit)).toBeNull();
+});
+
+test("only a changed revision of the dragged folder retires the drop, once", () => {
+  const { drag, source, away, clip } = fixture();
+  const { sound } = source;
+  drag.move(away, source, clip);
+  expect(drag.cancelRescan(sound.root + 1, sound.revision + 1)).toBe(false);
+  expect(drag.cancelRescan(sound.root, sound.revision)).toBe(false);
+  expect(drag.cancelRescan(sound.root, sound.revision + 1)).toBe(true);
+  expect(drag.cancelRescan(sound.root, sound.revision + 1)).toBe(false);
+  expect(drag.preview).toBeNull();
+  expect(drag.release(away, source, clip)).toBeNull();
+});

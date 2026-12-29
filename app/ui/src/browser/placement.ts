@@ -82,6 +82,17 @@ export class PlacementDrag {
   get dragging() { return this.moved && !this.closed; }
   get preview() { return this.shown && copyDestination(this.shown.destination); }
 
+  blocksWaitingKey(key: string) {
+    return this.dragging && (key === "Enter" || key === " ");
+  }
+
+  cancelRescan(root: number, revision: number) {
+    const { sound } = this.source;
+    if (!this.dragging || root !== sound.root || revision === sound.revision) return false;
+    this.cancel();
+    return true;
+  }
+
   private current(pointer: Pointer, now: Source | null) {
     const { sound, project } = this.source;
     return Number.isFinite(pointer.x) && Number.isFinite(pointer.y) && now !== null &&

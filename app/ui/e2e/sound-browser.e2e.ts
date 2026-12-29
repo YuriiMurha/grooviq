@@ -27,11 +27,14 @@ async function openLibrary(app: Page, hold = false) {
     const hits = ["Bell", "Rim"].map((name, i) => ({ id: String(i + 1).repeat(32), name, folder: "" }));
     let request: PlacementRequest;
     let ticket = 0;
+    let revision = 1;
     shell.invoke = async (cmd, args) => {
+      if (cmd === "library_refresh") { revision++; return; }
+      if (cmd === "library_contains") return true;
       if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders: [
-        { id: 1, revision: "1", status: "ready", sounds: hits.length, name: "Kit", limits: [], unreadable: 0 },
+        { id: 1, revision: String(revision), status: "ready", sounds: hits.length, name: "Kit", limits: [], unreadable: 0 },
       ] };
-      if (cmd === "library_search") return { revision: "1", next: null, hits };
+      if (cmd === "library_search") return { revision: String(revision), next: null, hits };
       if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
       if (cmd === "library_preview") return;
       if (cmd === "library_prepare_placement") {
@@ -190,4 +193,33 @@ test("the Open picker holds a ready sound until Cancel or a different project", 
       expect(await mock.calls("channel_add")).toHaveLength(0);
     }
   }
+});
+
+test("a held drag owns placement until release or a rescan", async ({ app, mock }) => {
+  await openLibrary(app);
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const waiting = app.getByRole("button", { name: "Add Bell at step 2", exact: true });
+  await expect(waiting).toBeVisible();
+
+  await dragToStep(app);
+  await app.getByRole("button", { name: "Refresh folder" }).evaluate(button => (button as HTMLElement).click());
+  await expect(app.locator(".sound-action")).toContainText(/folder.*again/i);
+  await app.mouse.up();
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  expect(await mock.calls("audio_import")).toHaveLength(0);
+  expect(await mock.eval("m => m.view().projectCanUndo")).toBe(false);
+
+  await dragToStep(app);
+  const focused = app.getByRole("button", { name: "Add Rim at step 2", exact: true });
+  await focused.focus();
+  await app.keyboard.press("Enter");
+  await app.keyboard.press("Space");
+  expect(await app.evaluate(() => (window as unknown as Host).probe.preparing)).toBe(false);
+  await app.mouse.up();
+  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Rim"]);
+  await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([
+    { kind: "toggleStep", channel: (await mock.view()).channels[1].id, step: 3 },
+  ]);
+  await waiting.press("Enter");
+  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Rim", "Bell"]);
 });
