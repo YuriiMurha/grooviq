@@ -18,3 +18,34 @@
   .find-button { padding: 0; width: var(--control-height); justify-content: center; }
   .find-button span, .find-button kbd { display: none; }
 }
+.toolbar .panel-controls { gap: 6px; }
+@media (min-width: 1270px) and (max-width: 1460px) {
+  .app > .toolbar:has(.find-button) { gap: 8px; }
+  .app .toolbar .toolbar-audio { min-width: 156px; }
+  .app .toolbar .chip-name { max-width: 68px; }
+  .app .toolbar .pattern-anchor { min-width: 142px; }
+}
+@media (min-width: 890px) and (max-width: 940px) {
+  .app > .toolbar:has(.find-button) { gap: 4px; padding-inline: 5px; }
+}
+@media (max-width: 690px) {
+  .app > .toolbar:has(.find-button) { gap: 2px; padding-inline: 2px; }
+  .toolbar .panel-controls, .app .toolbar .toolbar-audio { gap: 2px; }
+  .app .toolbar .meter { width: 24px; }
+  .app .toolbar .mx-workspace-toggle { padding-inline: 2px; }
+  .app .toolbar .transport-buttons { gap: 1px; }
+}
+@media (min-width: 1270px) and (max-width: 1359px) {
+  .app .toolbar .toolbar-audio { min-width: 116px; }
+  .app .toolbar .chip-latency { display: none; }
+  .app .toolbar .meter { width: 56px; }
+  .app .toolbar .popover { right: -64px; }
+}
+@media (min-width: 890px) and (max-width: 960px) {
+  .app:has(.pattern-workspace[data-short-transport]) .toolbar {
+    & .pattern-anchor { min-width: 85px; }
+    & .pattern-chip { gap: 3px; padding-inline: 4px; }
+    & .pattern-chip :is(i, .pattern-number) { display: none; }
+    & .panel-controls { gap: 2px; }
+  }
+}

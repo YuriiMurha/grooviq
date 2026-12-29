@@ -1,3 +1,4 @@
+import { useFindBindings } from "../find/bindings";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { SYNTH_PRESETS } from "../api/notes";
 import { RackMenu } from "./RackMenu";
@@ -12,11 +13,13 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const first = useRef(0);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (!open) return;
-    items.current[0]?.focus();
+    items.current[first.current]?.focus();
+    first.current = 0;
     const onPointer = (e: PointerEvent) => {
       if (anchor.current && !anchor.current.contains(e.target as Node)) setOpen(false);
     };
@@ -33,6 +36,15 @@ export function AddChannelMenu({ onSample, onSynth }: Props) {
     fn();
   };
 
+  const place = () => trigger.current;
+  useFindBindings({
+    add: { run: () => setOpen(true), anchor: place },
+    synth: { run: () => { setOpen(true); first.current = 1; }, anchor: place },
+    sample: { run: () => choose(onSample), anchor: place },
+    ...Object.fromEntries(SYNTH_PRESETS.map(preset => ["synth:" + preset, {
+      run: () => choose(() => onSynth(preset)), anchor: place,
+    }])),
+  });
   const count = 1 + SYNTH_PRESETS.length;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {

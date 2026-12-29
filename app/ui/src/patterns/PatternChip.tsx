@@ -1,3 +1,5 @@
+import { useFindBindings } from "../find/bindings";
+import { flushSync } from "react-dom";
 import { useCallback, useEffectEvent, useId, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "../kit/icons";
 import { isProjectReplacing } from "../project/replacement";
@@ -52,6 +54,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     if (open !== "list") return;
     focusRow();
     const outside = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".find-button")) return;
       if (!drag.current && !anchor.current?.contains(e.target as Node)) dismiss(false);
     };
     // A disconnected source invalidates the Playlist's live drag. Hide the
@@ -134,6 +137,24 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     setDraft(null);
     focusRow(pattern);
   };
+  const show = () => setOpen("list");
+  const place = () => trigger.current;
+  const disabled = busy || !bank ? "Wait for the pattern edit to finish." : undefined;
+  const perform = (action: PickerAction) => {
+    flushSync(show);
+    void commit(action);
+  };
+  useFindBindings({
+    patterns: { run: show, anchor: place },
+    newPattern: { run: () => perform({ kind: "create", name: "New pattern" }), anchor: place, disabled },
+    duplicatePattern: { run: () => current && perform({ kind: "duplicate", pattern: current.id }),
+      label: current && `Duplicate pattern ${current.name}`, anchor: place, disabled },
+    renamePattern: { run: () => { flushSync(show); if (current) setDraft({ id: current.id, name: current.name }); },
+      label: current && `Rename pattern ${current.name}`, anchor: place, disabled },
+    ...Object.fromEntries(patterns.map(pattern => ["pattern:" + pattern.id, {
+      run: () => perform({ kind: "select", pattern: pattern.id }), label: `Switch to ${pattern.name}`, anchor: place, disabled,
+    }])),
+  });
   const failure = loadError ?? message;
   const title = current ? `Pattern ${selected + 1} of ${patterns.length} · ${current.name}` : "Patterns";
   const alert = failure && <div role="alert" className="pattern-alert">
@@ -173,7 +194,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     {state.pending && <span className="visually-hidden" role="status">Updating patterns…</span>}
     {picker.modePending && <span className="visually-hidden" role="status">Changing mode…</span>}
     {!open && (!loadError || !dismissedLoad) && alert}
-    {open && <div id={id} ref={popup} className="pattern-popup" role="dialog" aria-label="Patterns" data-project-keys=""
+    {open && <div id={id} ref={popup} className="pattern-popup" data-find-blocked={draft ? "" : undefined} role="dialog" aria-label="Patterns" data-project-keys=""
       onFocusCapture={e => { lastFocus.current = e.target; }}
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>

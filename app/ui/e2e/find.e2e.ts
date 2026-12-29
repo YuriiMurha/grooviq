@@ -1,0 +1,152 @@
+import type { Page } from "@playwright/test";
+import { expect, project, soundsFor, test } from "./fixture";
+import { openPatterns } from "./patternHelpers";
+
+const names = ["Kick", "Snare", "Hat", "Clap", "Bass"];
+test.use({ seed: { project: project(names, { 1: [0, 6, 8, 11], 2: [4, 12], 3: [2, 6, 10, 14] }), files: soundsFor(names) } });
+
+const field = (page: Page) => page.getByRole("combobox", { name: "Find anything" });
+const key = async (page: Page) => page.keyboard.press(await page.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta+k" : "Control+k"));
+async function find(page: Page, query = "") {
+  await key(page);
+  await expect(field(page)).toBeFocused();
+  if (query) await field(page).fill(query);
+}
+
+test("Escape leaves the narrow browser and its waiting sound in place, even during first load", async ({ app }) => {
+  await app.setViewportSize({ width: 640, height: 400 });
+  await app.getByRole("button", { name: "Sounds", exact: true }).click();
+  await app.evaluate(() => {
+    const shell = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    shell.invoke = async (cmd, args) => {
+      if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders: [
+        { id: 1, revision: "1", status: "ready", sounds: 1, name: "Kit", limits: [], unreadable: 0 },
+      ] };
+      if (cmd === "library_search") return { revision: "1", next: null, hits: [{ id: "1".repeat(32), name: "Bell", folder: "" }] };
+      if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
+      if (cmd === "library_preview") return;
+      return invoke(cmd, args);
+    };
+  });
+  await app.getByRole("button", { name: "Add folder" }).click();
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const search = app.getByRole("textbox", { name: "Search sounds" });
+  await search.focus();
+  const chunk = /\/FindSheet-.*\.js$/;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await app.route(chunk, async route => { await gate; await route.continue(); });
+  const requested = app.waitForRequest(chunk);
+  await key(app);
+  await requested;
+  await app.keyboard.press("Escape");
+  const loaded = app.waitForResponse(chunk);
+  release();
+  await (await loaded).finished();
+  await expect(search).toBeFocused();
+  await find(app);
+  await app.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+  await app.keyboard.press("Escape");
+  await expect(search).toBeHidden();
+  await expect(app.getByRole("group", { name: "Waiting sound" })).toBeVisible();
+});
+
+test("Rename, a held pointer and a modal keep control of the keyboard", async ({ app }) => {
+  const list = await openPatterns(app);
+  await list.getByRole("button", { name: /^Rename/ }).first().click();
+  const draft = list.getByRole("textbox");
+  await draft.fill("Keep this");
+  await key(app);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("Keep this");
+  await draft.press("Escape");
+  await app.keyboard.press("Escape");
+  const knob = app.getByRole("slider", { name: "Kick volume" });
+  await knob.hover();
+  await app.mouse.down();
+  await key(app);
+  await app.mouse.up();
+  await expect(field(app)).toBeHidden();
+  await app.getByRole("button", { name: /^Kick / }).first().press("Delete");
+  await expect(app.getByRole("dialog")).toBeVisible();
+  await key(app);
+  await expect(field(app)).toBeHidden();
+  await expect(app.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+});
+
+test("Space types, arrows choose, and Enter calls the current control", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Find anything" }).click();
+  const box = field(app);
+  await expect(box).toBeFocused();
+  await box.press("Space");
+  await expect(box).toHaveValue(" ");
+  await box.fill("bpm");
+  await box.press("Enter");
+  await expect(app.getByLabel("BPM", { exact: true })).toBeFocused();
+  await find(app, "synth bass");
+  await box.press("Enter");
+  await expect.poll(async () => (await mock.view()).channels.at(-1)?.preset).toBe("Sub Bass");
+  await expect(app.getByRole("region", { name: "Piano roll", exact: true })).toBeVisible();
+  await find(app);
+  await box.press("ArrowDown");
+  await box.press("Enter");
+  await expect(app.getByRole("menuitem", { name: "Init" })).toBeFocused();
+});
+
+test("a disabled action stays put and Undo reverses exactly one selected-channel edit", async ({ app, mock }) => {
+  await find(app, "undo");
+  const box = field(app);
+  await expect(app.getByRole("option", { name: /Undo/ })).toHaveAttribute("aria-disabled", "true");
+  await box.press("Enter");
+  await expect(box).toBeFocused();
+  await box.fill("mute kick");
+  await box.press("Enter");
+  await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(true);
+  await expect(app.locator(".undo-button")).toHaveAttribute("aria-disabled", "false");
+  await find(app, "undo");
+  await box.press("Enter");
+  await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(false);
+});
+
+test("Show where opens the view once, never edits and leaves the target clickable", async ({ app, mock }) => {
+  await app.emulateMedia({ reducedMotion: "reduce" });
+  await find(app, "piano roll");
+  await field(app).press("Shift+Enter");
+  const notes = app.getByRole("region", { name: "Piano roll", exact: true });
+  await expect(notes).toBeVisible();
+  await find(app, "piano roll");
+  await field(app).press("Shift+Enter");
+  await expect(notes).toBeVisible();
+  await find(app, "mute");
+  await app.getByRole("button", { name: "Show where Mute Kick is" }).click();
+  const mute = app.getByRole("button", { name: "Mute Kick" });
+  await expect(mute).toHaveClass(/find-ring/);
+  expect((await mock.view()).channels[0].mute).toBe(false);
+  await mute.click();
+  await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(true);
+  await expect(mute).not.toHaveClass(/find-ring/);
+});
+
+test("the top bar and all seven suggestions fit in each look", async ({ app }, info) => {
+  await app.evaluate(() => document.fonts.ready.then(() => true));
+  for (const theme of ["riso", "slate-system", "taste", "luminous", "industrial", "console"]) {
+    await app.evaluate(id => { document.documentElement.dataset.theme = id; }, theme);
+    for (const [width, height] of [[1280, 800], [900, 560], [640, 400]]) {
+      await app.setViewportSize({ width, height });
+      const bar = app.getByRole("banner");
+      await expect.poll(() => bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await app.getByRole("button", { name: "Find anything" }).click();
+      await expect(field(app)).toBeFocused();
+      const options = app.getByRole("dialog").getByRole("option");
+      await expect(options).toHaveCount(7);
+      await expect(options.last()).toBeInViewport({ ratio: 0.99 });
+      if ((theme === "riso" || theme === "slate-system") && width !== 900) {
+        await app.screenshot({ path: info.outputPath(`${theme}-${width}.png`), scale: "css" });
+      }
+      await app.keyboard.press("Escape");
+      await expect(field(app)).toBeHidden();
+    }
+  }
+});

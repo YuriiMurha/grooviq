@@ -1,3 +1,4 @@
+import { useFindBindings } from "../find/bindings";
 import { Icon } from "../kit/icons";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -74,6 +75,24 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
     flushSync(onSelect);
     openDevice(id, opener);
   };
+
+  const onRow = (selector: string) => () => document.querySelector<HTMLElement>(`.channel-row.selected ${selector}`);
+  const volume = onRow(".knob");
+  const pan = onRow(".knob + .knob");
+  const sound = onRow(".instrument-button:not(.notes-button)");
+  const mixer = onRow(".mixer-route");
+  const toggleMute = () => submitMute(!mute);
+  const toggleSolo = () => submitSolo(!solo);
+  useFindBindings(selected ? {
+    notes: { run: () => onNotes?.(), reveal: () => { if (!after) onNotes?.(); }, anchor: onRow(".notes-button"),
+      label: `${after ? "Close" : "Open"} notes of ${name}` },
+    sound: { run: () => showSound(sound()), anchor: sound, label: `Open sound of ${name}` },
+    mute: { run: toggleMute, anchor: onRow(".mute-led"), label: `${mute ? "Unmute" : "Mute"} ${name}` },
+    solo: { run: toggleSolo, anchor: onRow(".solo"), label: `Solo ${name}` },
+    volume: { run: () => volume()?.focus(), anchor: volume, label: `Volume of ${name}` },
+    pan: { run: () => pan()?.focus(), anchor: pan, label: `Pan of ${name}` },
+    route: { run: () => mixer()?.click(), anchor: mixer, label: `Mixer track of ${name}` },
+  } : {});
 
   // A preview plays only while the person holds the name down: the sample, or the synth's C4.
   const preview = (on: boolean) => {
@@ -226,7 +245,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
         aria-label={`Mute ${name}`}
         aria-pressed={mute}
         data-hint={`Mutes ${name}. The light is on while it plays.`}
-        onClick={() => submitMute(!mute)}
+        onClick={toggleMute}
       />
       <div className="channel-plate">
         <button
@@ -309,7 +328,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
         aria-label={`Solo ${name}`}
         aria-pressed={solo}
         data-hint={`Solo: hear ${name} and the other soloed channels only.`}
-        onClick={() => submitSolo(!solo)}
+        onClick={toggleSolo}
       >
         S
       </button>

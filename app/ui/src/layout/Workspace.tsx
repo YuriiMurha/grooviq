@@ -1,3 +1,5 @@
+import { FindButton } from "../find/FindButton";
+import { useFindBindings } from "../find/bindings";
 import { SoundBrowser } from "../browser/SoundBrowser";
 import type { SoundPlacement } from "../browser/useSoundPlacement";
 import { isCompactWindow } from "./compactWindow";
@@ -316,26 +318,38 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+  const showPlaylist = () => dispatch({ type: "playlist", collapsed });
+  const showMixer = () => dispatch({ type: "mixer" }, mixerToggle.current ?? undefined);
+  const showSounds = () => sounds.focusBrowser.current?.();
+  useFindBindings({
+    playlist: { run: showPlaylist, reveal: () => { if (!playlistVisible) showPlaylist(); },
+      anchor: () => panelControls?.querySelector('[aria-label="Playlist"]') ?? null },
+    mixer: { run: showMixer, reveal: () => { if (!mixerVisible) showMixer(); }, anchor: () => mixerToggle.current },
+    rack: { run: () => dispatch({ type: "rack" }), anchor: () => area.current?.querySelector(".rack-head h2") ?? null },
+    sounds: { run: showSounds, reveal: showSounds, anchor: () => document.querySelector(".sb-search input, .sb-choose") },
+  });
   if (!view) return null;
 
   return (
     <SelectionContext.Provider value={selection}>
       <div className="pattern-workspace" data-short-transport={editing && size?.short || undefined}>
-        {panelControls && createPortal(
+        {panelControls && createPortal(<>
           <div className="mx-workspace-tools" role="group" aria-label="Workspace">
             <button type="button" className="mx-workspace-toggle" aria-label="Playlist" title="Playlist (F5)"
               data-hint="Show the Playlist and focus its timeline (F5)." aria-keyshortcuts="F5"
               aria-pressed={playlistVisible} aria-controls={playlistId}
-              onClick={() => dispatch({ type: "playlist", collapsed })}>
+              onClick={showPlaylist}>
               <Icon name="list-music" /><span>Playlist</span>
             </button>
             <button ref={mixerToggle} type="button" className="mx-workspace-toggle" aria-label="Mixer" title="Mixer (F9)"
               data-hint="Switch between the Mixer and Playlist (F9)." aria-keyshortcuts="F9"
               aria-pressed={mixerVisible} aria-controls={mixerId}
-              onClick={(event) => dispatch({ type: "mixer" }, event.currentTarget)}>
+              onClick={showMixer}>
               <Icon name="sliders-vertical" /><span>Mixer</span>
             </button>
-          </div>, panelControls)}
+          </div>
+          <FindButton onError={onError} />
+        </>, panelControls)}
         <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={isCompactWindow(size?.width ?? window.innerWidth)} startDrag={sounds.startDrag}
           cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
         <div ref={area} className="pattern-workspace-content">
@@ -358,7 +372,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
           </div>
           {collapsed && (
             <button type="button" className="playlist-restore" title="Playlist (F5)"
-              onClick={() => dispatch({ type: "playlist", collapsed })}>Playlist</button>
+              onClick={showPlaylist}>Playlist</button>
           )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}

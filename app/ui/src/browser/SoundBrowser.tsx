@@ -263,6 +263,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
     if (!expanded || !narrow) return;
     (search.current ?? addFolder.current)?.focus();
     function outside(event: Event) {
+      if (modalIsOpen()) return;
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
         model.stop();
         setExpanded(false);

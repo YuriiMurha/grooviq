@@ -1,3 +1,5 @@
+import { useFindBindings, type FindBinding } from "./find/bindings";
+import { flushSync } from "react-dom";
 import { isSoundUndo } from "./browser/placementUndo";
 import { useSoundPlacement } from "./browser/useSoundPlacement";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
@@ -500,6 +502,33 @@ export function App() {
   const sampleRate = current?.sampleRate ?? FALLBACK_RATE;
   const rackError = useCallback((message: string) => toast(message, true), [toast]);
 
+  const settings = () => { refresh(); setOpen(true); };
+  const at = (selector: string) => () => document.querySelector<HTMLElement>(selector);
+  const control = (selector: string): FindBinding => ({ anchor: at(selector), run: () => at(selector)()?.focus() });
+  const option = (selector: string): FindBinding => ({
+    anchor: at(selector), reveal: settings,
+    run: () => {
+      flushSync(settings);
+      const target = at(selector)();
+      target?.scrollIntoView({ block: "nearest" });
+      target?.focus({ preventScroll: true });
+    },
+  });
+  const undo = at(".undo-button");
+  useFindBindings({
+    play: { anchor: at(".transport-btn.play"), run: play },
+    stop: { anchor: at('.transport-btn[aria-label="Stop"]'), run: stop },
+    record: { anchor: at(".transport-btn.record"), run: () => toggleRecord(recordPresses.get() ?? recording) },
+    undo: { anchor: undo, run: () => undo()?.click(),
+      get disabled() { return undo()?.getAttribute("aria-disabled") === "false" ? undefined : recording ? "Recording…" : "Nothing to undo."; } },
+    redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
+    tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),
+    unit: control(".signature-choice:last-of-type button"), length: control(".pattern-length input"), swing: control(".swing input"),
+    output: { anchor: at(".toolbar-audio .chip"), run: settings },
+    tone: { ...option(".popover .tone"), run: () => { flushSync(settings); at(".popover .tone")()?.click(); } },
+    appearance: option(".theme-options input:checked"), midi: option(".popover .midi"), log: option(".popover .log"),
+  });
+
   return (
     <ProjectContext.Provider value={session.context}>
       <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
@@ -507,7 +536,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={() => { refresh(); setOpen(true); }} onError={rackError} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={settings} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
