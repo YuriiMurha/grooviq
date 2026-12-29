@@ -432,6 +432,38 @@ mod tests {
     }
 
     #[test]
+    fn native_import_survives_fader_after_opening_a_project_with_fresh_history() {
+        let (session, assets, track) = media_rig();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop.wav");
+        std::fs::write(&path, wav()).unwrap();
+        {
+            let mut s = lock(&session);
+            move_master(&mut s);
+            let v = s.arrangement_version();
+            s.step_project_history(v.generation, v.revision, true, Instant::now())
+                .unwrap();
+            let loaded = grooviq_project::Loaded {
+                project: s.project().clone(),
+                samples: Default::default(),
+                warnings: vec![],
+            };
+            s.open(&dir.path().join("new.grooviq"), loaded, Default::default())
+                .unwrap();
+            assert_eq!(s.arrangement_version().revision, 0);
+        }
+        let (_, response) =
+            with_held_import(&session, &assets, track, &path, 1, Stage::Admitted, || {
+                move_master(&mut lock(&session));
+            });
+        assert_eq!(response.status, ArrangementStatus::Applied);
+        assert_eq!(response.revision, 2);
+        let s = lock(&session);
+        assert_eq!(s.project().arrangement.clips[0].track, track);
+        assert_eq!(s.project().mixer.tracks[0].level, Level::Db(-3.));
+    }
+
+    #[test]
     fn native_import_refuses_history_movement_and_preserves_the_next_inverse() {
         for undo in [true, false] {
             let (session, assets, track) = media_rig();

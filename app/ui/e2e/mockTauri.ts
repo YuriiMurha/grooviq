@@ -791,7 +791,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     else { trimRedo = trimRedo.filter((item) => item !== entry); trimUndo.push(entry); }
     trimUndo.sort((a,b) => a.order-b.order); trimRedo.sort((a,b) => b.order-a.order);
     changed();
-    historySteppedAt = arrangementRevision;
   };
   const trimMutation = async (channel: number, stamp: string, token?: string): Promise<TrimReply> => {
     let reply: TrimReply;
