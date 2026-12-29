@@ -352,8 +352,8 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
     use grooviq_project::{
         mixer::{Level, MASTER, SourceKey},
         mixer_edit::{IdRef, MixerEdit},
-        notes::{NewNote, NotesEdit},
-        session::Edit,
+        notes::{NewNote, NotesEdit, sampler_write::WriteMode},
+        session::{Edit, SamplerChange, SamplerDecision},
     };
     use std::time::Instant;
 
@@ -375,22 +375,16 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
     });
     let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
     open_mixed_song(&session);
+    let file = grooviq_project::SampleFile {
+        name: "blip.flac".into(),
+        bytes: Arc::new(include_bytes!("../../../engine/tests/data/blip.flac").to_vec()),
+    };
+    let pcm = grooviq_engine::decode_sample(&file.bytes, Some("flac"), 600.).unwrap();
+    let cut = pcm.len() as u64 / 2;
     let sampler = session
         .lock()
         .unwrap()
-        .add_channel(
-            Path::new("hit.wav"),
-            grooviq_project::SampleFile {
-                name: "hit.wav".into(),
-                bytes: Arc::new(Vec::new()),
-            },
-            Arc::new(grooviq_engine::SampleBuf {
-                rate: 48_000.,
-                l: vec![0.25; 8],
-                r: vec![0.25; 8],
-            }),
-            Instant::now(),
-        )
+        .add_channel(Path::new("blip.flac"), file, Arc::new(pcm), Instant::now())
         .unwrap()
         .channels[1]
         .id;
@@ -598,6 +592,51 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
             session.lock().unwrap().patterns().playlist_changed_at,
             Some(created_at)
         );
+        assert_eq!(pages(&session, revision), original);
+        processor.process(&mut [0.0; 128], 2);
+    }
+
+    // Steps copies the source route but also adds channels. Neither history
+    // direction may reuse the previous pages, even with identical clips.
+    let (before, written) = {
+        let mut s = session.lock().unwrap();
+        let recut = s
+            .plan_sampler_edit(
+                &s.sampler_stamp(sampler).unwrap(),
+                SamplerChange::Recut {
+                    starts: vec![0, cut],
+                    mode: None,
+                },
+            )
+            .unwrap();
+        let before = s
+            .apply_sampler_edit(recut, SamplerDecision::Confirm, Instant::now())
+            .unwrap();
+        revision = s.arrangement_version().revision;
+        let plan = s
+            .plan_slice_write(s.arrangement_version(), sampler, WriteMode::Steps)
+            .unwrap();
+        let written = s
+            .write_slices(plan, SamplerDecision::Confirm, Instant::now())
+            .unwrap();
+        assert_eq!(written.channels.len(), before.channels.len() + 2);
+        (before.channels, written.channels)
+    };
+    for (undo, expected) in [
+        (None, &written),
+        (Some(true), &before),
+        (Some(false), &written),
+    ] {
+        if let Some(undo) = undo {
+            let reply = json!(arrangement_history(&session, generation, revision, undo));
+            assert_eq!(reply["effect"]["kind"], "arrangement");
+            assert!(reply.get("patch").is_none());
+        }
+        revision += 1;
+        let bank = session.lock().unwrap().patterns();
+        assert_eq!(bank.arrangement_revision, revision);
+        assert_eq!(bank.playlist_changed_at, Some(revision));
+        assert_eq!(&bank.view.channels, expected);
         assert_eq!(pages(&session, revision), original);
         processor.process(&mut [0.0; 128], 2);
     }

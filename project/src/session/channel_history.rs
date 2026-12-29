@@ -319,6 +319,21 @@ impl Session {
         self.files = files;
         self.decoded = decoded;
         self.media_peaks = peaks;
+        self.finish_channel_history(channel, note_floor, epoch, &mut histories);
+        self.install_histories(histories);
+        if notes_changed {
+            self.patterns_revision += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_channel_history(
+        &mut self,
+        channel: u32,
+        note_floor: Option<NoteId>,
+        epoch: u64,
+        histories: &mut Histories,
+    ) {
         if let Some(floor) = note_floor {
             self.record_floors.insert(channel, floor);
             self.rebind_channel_trim(channel, epoch, &mut histories.trim);
@@ -333,10 +348,5 @@ impl Session {
             self.trim_epoch = epoch;
             self.trim_identities.remove(&channel);
         }
-        self.install_histories(histories);
-        if notes_changed {
-            self.patterns_revision += 1;
-        }
-        Ok(())
     }
 }
