@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import {
+  blockState, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
+  type BlockGesture, type BlockSound, type BlockState,
+} from "./blocks";
+
+// Key order differs from time order after a recut. The IDs need not fit in a JS number.
+const first = "9007199254740992";
+const second = "9007199254740993";
+const last = "19";
+const sound: BlockSound = {
+  stamp: "7:1:4:5",
+  rate: 48_000,
+  bpm: 120,
+  frames: 48_000,
+  trim: { start: 200, end: 42_000 },
+  playback: { mode: "one", id: second },
+  slices: [
+    { id: first, key: 60, start: 0, trigger: 0, cents: -100, gain: 0.1, fadeOut: 200, reverse: false, muted: true },
+    { id: second, key: 65, start: 10_000, trigger: 12_500, cents: 1150, gain: 0.7, fadeOut: 0, reverse: true, muted: false },
+    { id: last, key: 62, start: 30_000, trigger: 31_000, cents: 0, gain: 1, fadeOut: 17_950, reverse: false, muted: false },
+  ],
+};
+
+const initial = () => blockState(sound);
+const next = (state: BlockState, gesture: BlockGesture) => reduceBlocks(state, gesture).state;
+const select = (id: string) => next(initial(), { type: "select", id });
+const all = () => next(select(first), { type: "all", enabled: true });
+const key = (state: BlockState, key: string, focus: "slice" | "flag" = "slice", options = {}) =>
+  reduceBlocks(state, { type: "key", focus, key, ...options });
+
+function settings(state: BlockState, gesture: BlockGesture) {
+  const { commands } = reduceBlocks(state, gesture);
+  expect(commands).toHaveLength(1);
+  const change = commands[0].change;
+  if (change.type !== "settings") throw Error("expected slice settings");
+  return change.values;
+}
+
+describe("Blocks selection and gestures", () => {
+  it("drag_emits_one_commit_and_escape_none", () => {
+    const start = next(select(first), { type: "begin", pointer: 7, field: "cents" });
+    const moved = reduceBlocks(start, { type: "move", pointer: 7, delta: 300 });
+    expect(moved.commands).toEqual([]);
+    const final = next(moved.state, { type: "move", pointer: 7, delta: -200 });
+    const completed = reduceBlocks(final, { type: "end", pointer: 7 });
+    const cancelled = key(final, "Escape");
+    expect([completed.commands.length, cancelled.commands.length]).toEqual([1, 0]);
+    expect(completed.commands[0].stamp).toBe(sound.stamp);
+    expect(completed.commands[0].change).toMatchObject({ type: "settings", values: [{ id: first, cents: -300 }] });
+    expect(completed.commands[0].change).toEqual(final.drag?.preview);
+    expect(cancelled.state.drag).toBeNull();
+    expect(reduceBlocks(cancelled.state, { type: "end", pointer: 7 }).commands).toEqual([]);
+    expect(reduceBlocks(completed.state, { type: "end", pointer: 7 }).commands).toEqual([]);
+    expect(sound.slices[0].cents).toBe(-100);
+  });
+
+  it("rejects foreign pointers, old releases after a refresh, and drags back to zero", () => {
+    const start = next(all(), { type: "begin", pointer: 5, field: "gain" });
+    const moved = next(start, { type: "move", pointer: 5, delta: -0.5 });
+    expect(next(moved, { type: "move", pointer: 7, delta: 0 })).toBe(moved);
+    expect(next(moved, { type: "end", pointer: 7 })).toBe(moved);
+    const restored = next(moved, { type: "move", pointer: 5, delta: 0 });
+    const changed = next(moved, { type: "sync", sound: { ...sound, stamp: "new" } });
+    for (const state of [restored, changed]) {
+      expect(reduceBlocks(state, { type: "end", pointer: 5 }).commands).toEqual([]);
+    }
+  });
+
+  it("selects by time, numbers by key and assigns One only on request", () => {
+    const step = key(select(second), "ArrowRight");
+    expect(step.state.selected).toBe(last);
+    expect(step.commands).toEqual([]);
+    expect(step.state.sound.playback).toEqual({ mode: "one", id: second });
+    expect(sound.slices.map(sliceNumber)).toEqual([1, 6, 3]);
+    expect(key(step.state, "ArrowRight").state.selected).toBe(last);
+    expect(key(step.state, "ArrowLeft").state.selected).toBe(second);
+    expect(reduceBlocks(step.state, { type: "playback", mode: "one" }).commands[0].change)
+      .toEqual({ type: "playback", playback: { mode: "one", id: last } });
+    expect(reduceBlocks(select(second), { type: "playback", mode: "one" }).commands).toEqual([]);
+    expect(next(step.state, { type: "select", id: "gone" })).toBe(step.state);
+  });
+
+  it("addresses the stored One assignment or the mapped key even after selecting another block", () => {
+    const { sound: current } = select(last);
+    expect(sliceForKey(current, 60)?.id).toBe(second);
+    expect(sliceForKey(current, 62)?.id).toBe(second);
+    const mapped = { ...current, playback: { mode: "slices" } } as const;
+    expect(sliceForKey(mapped, 61)).toBeUndefined();
+    expect(sliceForKey(mapped, 62)?.id).toBe(last);
+    expect(sliceForKey(mapped, 65)?.id).toBe(second);
+    expect(sliceForKey({ ...current, playback: { mode: "whole" } }, 60)).toBeUndefined();
+  });
+
+  it("submits a recut and a surviving One assignment as a single change", () => {
+    for (const replacement of [undefined, second, "gone"]) {
+      expect(reduceBlocks(select(second), { type: "join", replacement })).toMatchObject({ blocked: "one", commands: [] });
+    }
+    const accepted = reduceBlocks(select(second), { type: "join", replacement: last });
+    expect(accepted.commands).toEqual([{
+      stamp: sound.stamp,
+      change: { type: "recut", starts: [0, 30_000], playback: { mode: "one", id: last } },
+    }]);
+    expect(accepted.state.sound.playback).toEqual({ mode: "one", id: second });
+  });
+
+  it("only offers Undo for the exact acknowledged action on this channel", () => {
+    const head = { channel: 4, token: "7:8:9", pattern: null, value: null, label: "edit" };
+    expect(sliceUndo(head, 4, head.token)).toBe(head);
+    expect(sliceUndo(head, 4, "7:8:8")).toBeNull();
+    expect(sliceUndo(head, 5, head.token)).toBeNull();
+    expect(sliceUndo(null, 4, head.token)).toBeNull();
+  });
+});
+
+describe("Slice settings", () => {
+  it("moves All by one shared delta up to the first limit for each field", () => {
+    const pitch = settings(all(), { type: "adjust", field: "cents", delta: 200 });
+    expect(pitch.map(s => s.cents)).toEqual([-50, 1200, 50]);
+    expect(pitch.map(s => s.id)).toEqual([first, second, last]);
+    const fades = settings(all(), { type: "adjust", field: "fadeOut", delta: 2000 });
+    expect(fades.map(s => s.fadeOut)).toEqual([250, 50, 18_000]);
+    const off = settings(all(), { type: "adjust", field: "gain", delta: -5 });
+    expect(off.map(s => s.gain)).toEqual([0, Math.fround(0.6), Math.fround(0.9)]);
+    const loud = settings(all(), { type: "adjust", field: "gain", delta: 3 });
+    expect(loud[2].gain).toBeCloseTo(10 ** (6 / 20), 6);
+    expect(loud[2].gain - loud[0].gain).toBeCloseTo(0.9);
+    expect(reduceBlocks(all(), { type: "adjust", field: "fadeOut", delta: -10 }).commands).toEqual([]);
+  });
+
+  it("moves cents by semitones or tenths and leaves note keys and transport alone", () => {
+    const state = select(first);
+    expect(key(state, "ArrowUp").commands[0].change).toMatchObject({ values: [{ id: first, cents: 0 }] });
+    expect(key(state, "ArrowDown", "slice", { shiftKey: true }).commands[0].change)
+      .toMatchObject({ values: [{ id: first, cents: -110 }] });
+    expect(key(state, "ArrowUp", "slice", { ctrlKey: true }).handled).toBe(false);
+    for (const k of ["r", "m", "R", "M", " "]) expect(key(state, k).handled).toBe(false);
+    expect(key(all(), "®", "slice", { code: "KeyR", altKey: true }).commands[0].change)
+      .toMatchObject({ values: [{ reverse: true }, { reverse: true }, { reverse: true }] });
+    expect(key(all(), "m", "slice", { altKey: true }).commands[0].change)
+      .toMatchObject({ values: [{ muted: false }, { muted: false }, { muted: false }] });
+    expect(key(state, "r", "slice", { altKey: true, repeat: true }).commands).toEqual([]);
+  });
+});
+
+describe("Chop timing", () => {
+  it("moves timing by a sixteenth or a millisecond and never crosses another trigger", () => {
+    const state = select(second);
+    expect(key(state, "ArrowRight", "flag").commands[0].change).toEqual({ type: "triggers", frames: [0, 18_500, 31_000] });
+    expect(key(state, "ArrowLeft", "flag", { shiftKey: true }).commands[0].change)
+      .toEqual({ type: "triggers", frames: [0, 12_452, 31_000] });
+    expect(key(select(first), "ArrowRight", "flag").commands).toEqual([]);
+    const start = next(state, { type: "begin", field: "trigger", pointer: 1 });
+    const move = (delta: number, altKey = false) => next(start, { type: "move", pointer: 1, delta, altKey, snapFrames: 200 }).drag?.preview;
+    expect(move(-400)).toMatchObject({ frames: [0, 12_000, 31_000] });
+    expect(move(-400, true)).toMatchObject({ frames: [0, 12_100, 31_000] });
+    expect(move(50_000)).toMatchObject({ frames: [0, 30_999, 31_000] });
+    expect(move(-50_000)).toMatchObject({ frames: [0, 1, 31_000] });
+  });
+
+  it("uses source frames for cutting and joining, and protects the assigned slice", () => {
+    expect(key(select(last), "Delete", "flag").commands[0].change).toEqual({ type: "recut", starts: [0, 10_000] });
+    const blocked = key(select(second), "Delete", "flag");
+    expect(blocked.commands).toEqual([]);
+    expect(blocked.blocked).toBe("one");
+    const free = reduceBlocks(initial(), { type: "cut", frame: 23_950, altKey: true, snapFrames: 100 });
+    expect(free.commands[0].change).toEqual({ type: "recut", starts: [0, 10_000, 23_950, 30_000] });
+    expect(reduceBlocks(initial(), { type: "cut", frame: 23_950, snapFrames: 100 }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 10_000, 24_000, 30_000] });
+    for (const frame of [0, 10_000, 48_000, NaN]) expect(reduceBlocks(initial(), { type: "cut", frame }).commands).toEqual([]);
+  });
+});
+
+describe("Cut proposals and source trim", () => {
+  const whole = () => blockState({ ...sound, playback: { mode: "whole" } });
+
+  it("uses absolute grid frames at fractional tempos and never truncates the map", () => {
+    const state = blockState({ ...whole().sound, bpm: 137, rate: 44_100 });
+    for (const division of [4, 8, 16] as const) {
+      const change = reduceBlocks(state, { type: "grid", division }).commands[0].change;
+      if (change.type !== "recut") throw Error("expected a grid");
+      expect(change.starts).toHaveLength(Math.ceil(48_000 * 137 * division / (44_100 * 240)));
+      change.starts.forEach((start, i) => expect(start).toBe(Math.round(i * 44_100 * 240 / (137 * division))));
+    }
+    const grid = (frames: number) => reduceBlocks(blockState({ ...whole().sound, frames }), { type: "grid", division: 16 });
+    expect(grid(64 * 6000).commands[0].change).toMatchObject({ starts: Array.from({ length: 64 }, (_, i) => i * 6000) });
+    expect(grid(64 * 6000 + 1)).toMatchObject({ commands: [], blocked: "capacity" });
+  });
+
+  it("only Whole or an explicit join can remove the last cut", () => {
+    for (const starts of [[], [0], [1, 200], [0, 40, 40], [0, 40, 12], [0, 48_000]]) {
+      expect(reduceBlocks(whole(), { type: "hits", starts })).toMatchObject({ commands: [], blocked: "boundaries" });
+    }
+    const slow = blockState({ ...whole().sound, bpm: 30 });
+    expect(reduceBlocks(slow, { type: "grid", division: 4 })).toMatchObject({ commands: [], blocked: "boundaries" });
+    expect(reduceBlocks(whole(), { type: "whole" }).commands[0].change).toEqual({ type: "recut", starts: [0] });
+    expect(reduceBlocks(whole(), { type: "hits", starts: [0, 1, 47_999] }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 1, 47_999] });
+    const pair = blockState({ ...sound, slices: sound.slices.slice(0, 2) });
+    expect(reduceBlocks(pair, { type: "join" }).commands[0].change).toEqual({ type: "recut", starts: [0] });
+  });
+
+  it("leaves at least one source frame between trim markers without moving the cuts", () => {
+    for (const [field, delta, start, end] of [
+      ["start", -5000, 0, 42_000], ["start", 80_000, 41_999, 42_000],
+      ["end", -80_000, 200, 201], ["end", 80_000, 200, 48_000],
+    ] as const) {
+      const down = next(initial(), { type: "begin", pointer: 3, field });
+      const move = next(down, { type: "move", pointer: 3, delta });
+      expect(move.drag?.preview).toEqual({ type: "trim", start, end });
+      expect(reduceBlocks(move, { type: "cancel", pointer: 3 })).toMatchObject({ commands: [], state: { drag: null, sound } });
+    }
+  });
+
+  it("rejects invalid deltas and never writes an unchanged setting", () => {
+    for (const delta of [Infinity, -Infinity, NaN, 0, 0.1]) {
+      expect(reduceBlocks(initial(), { type: "adjust", field: "cents", delta }).commands).toEqual([]);
+    }
+    expect(reduceBlocks(initial(), { type: "playback", mode: "one" }).commands).toEqual([]);
+    expect(reduceBlocks(whole(), { type: "hits", starts: [0, 10_000, 30_000] }).commands).toEqual([]);
+  });
+});
