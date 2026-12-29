@@ -609,6 +609,52 @@ mod tests {
     }
 
     #[test]
+    fn forced_slots_on_a_full_channel_still_consume_the_drain_budget() {
+        let mut data = song();
+        let held = SongNote {
+            tick: 0,
+            ..data.arrangement.notes[0]
+        };
+        data.arrangement.notes = vec![held; 128];
+        let mut clock = TransportClock::new(48000., 120.);
+        clock.start(0, None);
+        let mut seq = SongSequencer::new();
+        seq.run(&data, None, &clock, 0, |_, _| Delivery::Taken);
+        seq.stop();
+        let mut attempts = 0;
+        seq.flush(&clock, 64, 127, &mut |_, _| {
+            attempts += 1;
+            Delivery::Full
+        });
+        assert_eq!((attempts, seq.pending()), (128, 128));
+        let mut budget = RemapBudget::default();
+        for i in 1..=9 {
+            let mut next = data.clone();
+            next.arrangement.notes.push(SongNote { tick: 240, ..held });
+            seq.reconcile(&NoteRemap::between(&data, &next), &mut budget);
+            assert_eq!(budget.visited, (i * 128).min(1024));
+            assert_eq!(budget.stopped, i == 9);
+            data = next;
+        }
+    }
+
+    #[test]
+    fn simultaneous_channels_keep_their_positions_when_clip_ids_swap() {
+        let mut before = song();
+        let a = before.arrangement.notes[0];
+        let b = SongNote {
+            channel: ChannelId(2),
+            clip_id: 2,
+            ..a
+        };
+        before.arrangement.notes.push(b);
+        let mut after = before.clone();
+        after.arrangement.notes = vec![SongNote { clip_id: 1, ..b }, SongNote { clip_id: 2, ..a }];
+        let map = NoteRemap::between(&before, &after);
+        assert_eq!(map.0.as_deref(), Some([1, 0].as_slice()));
+    }
+
+    #[test]
     fn changed_lists_share_one_pending_pass_and_release_every_survivor_on_overflow() {
         let mut data = song();
         let held = SongNote {
