@@ -101,9 +101,13 @@ test("opening a sampler leaves the source row playable", async ({ app, mock }, i
   await app.screenshot({ path: info.outputPath("first.png"), animations: "disabled" });
 
   const row = app.getByRole("group", { name: "Kick", exact: true });
-  const [rack, editor] = await Promise.all([row.boundingBox(), kick.boundingBox()]);
-  if (!rack || !editor) throw new Error("The rack row and its editor must both be visible");
+  const [rack, editor, toolbar, hint] = await Promise.all([
+    row.boundingBox(), kick.boundingBox(), app.locator(".toolbar").boundingBox(), app.locator(".hintbar").boundingBox(),
+  ]);
+  if (!rack || !editor || !toolbar || !hint) throw new Error("Expected the row, editor and both bars");
+  // The first row clears the centred editor by 4 px in this viewport.
   expect(editor.y).toBeGreaterThanOrEqual(rack.y + rack.height);
+  expect(editor.y - (toolbar.y + toolbar.height)).toBe(hint.y - (editor.y + editor.height));
   await clickCell(app, 0, 3);
   await expect.poll(async () => (await mock.view()).pattern.cells["1"][3]).toBe(0.8);
   expect(await kick.boundingBox()).toEqual(editor);
@@ -114,8 +118,8 @@ test("opening a sampler leaves the source row playable", async ({ app, mock }, i
   await expect(pad).toBeVisible();
   await expectAboveHintBar(app, pad);
   const fourth = app.getByRole("group", { name: "Pad", exact: true });
-  const [last, synth, hint] = await Promise.all([fourth.boundingBox(), pad.boundingBox(), app.locator(".hintbar").boundingBox()]);
-  if (!last || !synth || !hint) throw new Error("The fourth row, synth and hint bar must be visible");
+  const [last, synth] = await Promise.all([fourth.boundingBox(), pad.boundingBox()]);
+  if (!last || !synth) throw new Error("The fourth row and synth must be visible");
   expect(synth.y).toBeGreaterThanOrEqual(Math.min(last.y + last.height, hint.y - synth.height));
   await app.screenshot({ path: info.outputPath("fourth.png"), animations: "disabled" });
 });

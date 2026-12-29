@@ -146,7 +146,7 @@ export function openingPlacement(
 ): Placement {
   if (!stack.length && row) {
     const center = diagonal(view, 0);
-    const height = DESIGN_H * view.scale;
+    const height = view.frameHeight * view.scale;
     const lowest = Math.floor(view.h - view.reserveBottom - height);
     const overlaps = row.bottom > center.y && row.top < center.y + height;
     return overlaps && lowest - center.y >= CASCADE ? { x: center.x, y: lowest } : center;

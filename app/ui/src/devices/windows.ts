@@ -51,7 +51,9 @@ export function openDevice(channel: number, opener: HTMLElement | null) {
   const stack = stackedLocations();
   const view = stack[0]?.view ?? readViewport();
   const row = stack.length ? undefined : opener?.closest(".channel-row")?.getBoundingClientRect();
-  const place = openingPlacement(stack.map(({ place }) => place), view, row?.height ? row : undefined);
+  // DOM bounds include the toolbar. Device positions start just below it.
+  const bounds = row?.height ? { top: row.top - view.top, bottom: row.bottom - view.top } : undefined;
+  const place = openingPlacement(stack.map(({ place }) => place), view, bounds);
   locations.set(channel, { view, place });
   open = [...open, { channel, opener, z: ++top }];
   publish();

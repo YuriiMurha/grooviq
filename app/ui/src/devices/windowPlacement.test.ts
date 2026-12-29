@@ -166,6 +166,12 @@ describe("placement with an existing stack", () => {
     expect(openingPlacement([], view(w, h), { top, bottom })).toEqual({ x: (w - DESIGN_W) / 2, y });
   });
 
+  it("uses the shortened frame when placing a scaled editor below a row", () => {
+    const area = deviceViewport(640, 600, 56, HINT_BAR_HEIGHT);
+    const place = openingPlacement([], area, { top: 100, bottom: 140 });
+    expect(place.y).toBe(Math.floor(area.h - area.reserveBottom - area.frameHeight * area.scale));
+  });
+
   it("keeps all three title bars reachable after raising each editor", () => {
     const viewport = view(1280, 800);
     const stack: Placement[] = [];
