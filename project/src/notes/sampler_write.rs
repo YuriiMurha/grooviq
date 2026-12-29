@@ -38,6 +38,7 @@ pub struct SliceWrite {
     pub replaced_notes: usize,
     pub added_notes: usize,
     pub new_channels: Vec<u32>,
+    pub existing_channels: usize,
 }
 
 struct Hit {
@@ -152,6 +153,20 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
         return Err(WriteError::TooLong);
     }
 
+    // Independent One rows stay recognizable across trims, renames and reopens.
+    let existing_channels = if mode == WriteMode::Steps {
+        project
+            .channels
+            .iter()
+            .filter(|row| row.id != source && row.instrument == InstrumentKind::Sampler)
+            .filter_map(|row| row.recipe())
+            .filter(|other| {
+                matches!(other.mode, Playback::One(_)) && other.source.sha256 == edit.source.sha256
+            })
+            .count()
+    } else {
+        0
+    };
     let mut candidate = project.clone();
     let mut new_channels = Vec::with_capacity(rows);
     if mode == WriteMode::Steps {
@@ -205,5 +220,6 @@ pub fn plan(project: &Project, source: u32, mode: WriteMode) -> Result<SliceWrit
         replaced_notes,
         added_notes: hits.len(),
         new_channels,
+        existing_channels,
     })
 }

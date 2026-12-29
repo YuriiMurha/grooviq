@@ -1,15 +1,23 @@
 use WriteMode::{Notes, Steps};
-use grooviq_engine::{MAX_CHANNELS, STEP_TICKS};
+use grooviq_engine::{
+    AudioProcessor, Command, Controller, EngineConfig, MAX_CHANNELS, STEP_TICKS, engine,
+};
 use grooviq_project::{
-    DEFAULT_KEY, DEFAULT_VELOCITY, MAX_NOTES_PER_PATTERN, MAX_STEPS, Note, Pattern, Project,
-    SampleFile, TimeSignature, is_plain_step,
+    DEFAULT_KEY, DEFAULT_VELOCITY, HistoryLimits, Loaded, MAX_NOTES_PER_PATTERN, MAX_STEPS, Note,
+    Pattern, Project, SampleFile, TimeSignature, decode_samples, is_plain_step, load,
     mixer::{Assignment, MASTER, Mode, SourceKey, Track},
     notes::sampler_write::{WriteError, WriteMode, plan},
+    pattern_edit::PatternEdit,
     sampler_edit::{
         Accepted, ChannelEdit, Playback, Provenance, SamplerEdit, SliceSettings, TimingError,
     },
+    session::{Edit, SamplerChange, SamplerDecision, Session, SessionError, SliceWritePlan},
 };
-use std::sync::Arc;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 fn blip() -> SampleFile {
     SampleFile {
@@ -449,4 +457,638 @@ fn late_steps_stay_inside_the_rounded_loop_even_below_one_sixteenth() {
             }
         );
     }
+}
+
+struct WriteRig {
+    s: Session,
+    controller: Arc<Mutex<Controller>>,
+    audio: AudioProcessor,
+}
+
+fn fixture(starts: &[u64], replace: bool) -> Loaded {
+    let mut project = cuts(4410, starts);
+    recipe(&mut project).source.rate = 44_100;
+    project.bpm = 300.;
+    project.patterns[0].steps = 1;
+    project.patterns.push(Pattern::new(2, "Other"));
+    project
+        .channels
+        .push(serde_json::from_str(r#"{"id":3,"name":"Other"}"#).unwrap());
+    project.next_id = 4;
+    for pattern in &mut project.patterns {
+        pattern.notes.push(note(1, 3));
+        if replace || pattern.id == 2 {
+            pattern.notes.push(note(2, 1));
+        }
+        pattern.next_note_id = 3;
+    }
+    let bus = project.mixer.take_track_id().unwrap();
+    project.mixer.mode = Mode::Routed;
+    project.mixer.tracks.push(Track {
+        id: bus,
+        output: Some(MASTER),
+        ..Track::master()
+    });
+    project.mixer.sources.push(Assignment {
+        source: SourceKey::Channel(1),
+        destination: bus,
+    });
+    Loaded {
+        project,
+        samples: [(1, blip())].into(),
+        warnings: vec![],
+    }
+}
+
+impl WriteRig {
+    fn new(replace: bool) -> Self {
+        let (c, audio) = engine(EngineConfig {
+            sample_rate: 48_000.,
+        });
+        let controller = Arc::new(Mutex::new(c));
+        let s = Session::new(controller.clone());
+        let mut rig = Self {
+            s,
+            controller,
+            audio,
+        };
+        rig.open(fixture(&[0, 1103, 3308], replace));
+        rig
+    }
+    fn open(&mut self, loaded: Loaded) {
+        let decoded = decode_samples(&loaded);
+        let report = self
+            .s
+            .open(Path::new("/generated/pattern.grooviq"), loaded, decoded)
+            .unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        self.drain();
+    }
+    fn drain(&mut self) {
+        self.audio.process(&mut [0.; 8192], 2);
+        self.controller.lock().unwrap().check_health();
+    }
+    fn preview(&self, mode: WriteMode) -> Result<SliceWritePlan, SessionError> {
+        self.s
+            .plan_slice_write(self.s.arrangement_version(), 1, mode)
+    }
+    fn confirm(&mut self, mode: WriteMode) {
+        self.s
+            .write_slices(
+                self.preview(mode).unwrap(),
+                SamplerDecision::Confirm,
+                Instant::now(),
+            )
+            .unwrap();
+        self.drain();
+    }
+    fn history(&mut self, undo: bool) {
+        let (g, r) = self.s.mixer_stamp();
+        self.s
+            .step_project_history(g, r, undo, Instant::now())
+            .unwrap();
+        self.drain();
+    }
+    fn snapshot(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        (
+            self.s.project().clone(),
+            self.s.view(),
+            self.s.history_usage(),
+            self.s.mixer_stamp(),
+            self.s.history_head(true),
+            self.s.history_head(false),
+            self.controller.lock().unwrap().state().clone(),
+        )
+    }
+    fn check_live(&self) {
+        let export = self.s.checked_export_state().unwrap();
+        let c = self.controller.lock().unwrap();
+        assert_eq!(export.channels, c.state().channels);
+        assert_eq!(export.pattern, c.state().pattern);
+        assert_eq!(export.mix, c.state().mix);
+    }
+}
+
+#[test]
+fn preview_is_private_and_a_single_undo_restores_the_pattern_rows_and_route() {
+    for mode in [Notes, Steps] {
+        let mut r = WriteRig::new(true);
+        let original = r.s.project().clone();
+        let before = r.snapshot();
+        let preview = r.preview(mode).unwrap();
+        assert_eq!((preview.replaced_notes(), preview.added_notes()), (1, 3));
+        let rows = if mode == Steps { 3 } else { 0 };
+        assert_eq!(preview.new_channels(), rows);
+        assert!(preview.needs_confirmation());
+        assert!(
+            r.s.write_slices(preview, SamplerDecision::Apply, Instant::now())
+                .is_err()
+        );
+        r.s.write_slices(
+            r.preview(mode).unwrap(),
+            SamplerDecision::Discard,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(r.snapshot(), before);
+
+        r.confirm(mode);
+        r.check_live();
+        let written = r.s.project().clone();
+        let p = &written.patterns[0];
+        assert_eq!(p.steps, 16);
+        assert_eq!(p.notes.len(), 4);
+        assert_eq!(p.notes[0], note(1, 3));
+        assert_eq!(written.patterns[1], original.patterns[1]);
+        assert_eq!(r.s.history_usage().0, 1);
+        assert_eq!(r.s.history_head(true).unwrap().pattern, Some(p.id));
+        assert_eq!(written.channels.len(), original.channels.len() + rows);
+        let source = r.s.sample(1).unwrap();
+        if mode == Steps {
+            let bus = original.mixer.destination(SourceKey::Channel(1));
+            assert_ne!(bus, MASTER);
+            for (id, n) in (4..=6).zip(&p.notes[1..]) {
+                assert!(is_plain_step(n));
+                assert_eq!(n.channel, id);
+                assert!(Arc::ptr_eq(&source, &r.s.sample(id).unwrap()));
+                assert_eq!(written.mixer.destination(SourceKey::Channel(id)), bus);
+            }
+        } else {
+            assert_eq!(
+                p.notes[1..]
+                    .iter()
+                    .map(|n| (n.channel, n.key, n.tick))
+                    .collect::<Vec<_>>(),
+                [(1, 60, 0), (1, 61, 120), (1, 62, 360)]
+            );
+        }
+        let stamp = (mode == Steps).then(|| r.s.sampler_stamp(4).unwrap());
+        r.history(true);
+        r.check_live();
+        let restored = r.s.project();
+        assert_eq!(restored.channels, original.channels);
+        assert_eq!(restored.mixer, original.mixer);
+        assert_eq!(restored.patterns[0].notes, original.patterns[0].notes);
+        assert_eq!(restored.patterns[0].steps, 1);
+        assert_eq!(restored.patterns[1], original.patterns[1]);
+        assert!(restored.patterns[0].revision > p.revision);
+        assert!(restored.patterns[0].next_note_id >= p.next_note_id);
+        assert!(restored.next_id >= written.next_id);
+        assert!(r.s.history_head(true).is_none());
+        for id in 4..=6 {
+            assert!(r.s.sample(id).is_none());
+        }
+        r.history(false);
+        r.check_live();
+        assert_eq!(r.s.project().channels, written.channels);
+        assert_eq!(r.s.project().mixer, written.mixer);
+        assert_eq!(r.s.current_pattern().notes, p.notes);
+        assert_eq!(r.s.current_pattern().steps, p.steps);
+        if let Some(old) = stamp {
+            assert_ne!(r.s.sampler_stamp(4).unwrap(), old);
+            assert!(Arc::ptr_eq(&source, &r.s.sample(4).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn repeat_steps_after_reopen_requires_confirmation_and_preserves_hand_edits() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    r.s.apply(
+        Edit::ToggleStep {
+            channel: 4,
+            step: 7,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steps.grooviq");
+    r.s.save(Some(&path), dir.path()).unwrap();
+    let saved = load(&path).unwrap();
+    assert_eq!(saved.samples.len(), 4);
+    for channel in &saved.project.channels[2..] {
+        assert!(matches!(channel.recipe().unwrap().mode, Playback::One(_)));
+    }
+    r.open(saved);
+    r.check_live();
+    let old = r.s.current_pattern().notes;
+    assert!(
+        old.iter()
+            .any(|n| n.channel == 4 && n.tick == 7 * STEP_TICKS)
+    );
+    let before = r.snapshot();
+    let preview = r.preview(Steps).unwrap();
+    assert_eq!((preview.replaced_notes(), preview.new_channels()), (0, 3));
+    assert_eq!(preview.existing_channels(), 3);
+    assert!(preview.needs_confirmation());
+    assert!(
+        r.s.write_slices(preview, SamplerDecision::Apply, Instant::now())
+            .is_err()
+    );
+    assert_eq!(r.snapshot(), before);
+    r.confirm(Steps);
+    assert_eq!(r.s.project().channels.len(), 8);
+    assert!(r.s.current_pattern().notes.starts_with(&old));
+    r.history(true);
+    assert_eq!(r.s.current_pattern().notes, old);
+    assert_eq!(r.s.project().channels.len(), 5);
+}
+
+#[test]
+fn fresh_writes_are_immediate_and_repeats_count_other_one_rows_only() {
+    for mode in [Notes, Steps] {
+        let mut r = WriteRig::new(false);
+        let preview = r.preview(mode).unwrap();
+        assert_eq!(preview.existing_channels(), 0);
+        assert!(!preview.needs_confirmation());
+        r.s.write_slices(preview, SamplerDecision::Apply, Instant::now())
+            .unwrap();
+        r.drain();
+        let other = r
+            .preview(if mode == Notes { Steps } else { Notes })
+            .unwrap();
+        assert_eq!(other.existing_channels(), 0);
+        assert_eq!(other.needs_confirmation(), mode == Notes);
+        if mode == Steps {
+            let from_one =
+                r.s.plan_slice_write(r.s.arrangement_version(), 4, Steps)
+                    .unwrap();
+            assert_eq!(from_one.existing_channels(), 2);
+            r.s.apply(
+                Edit::ToggleStep {
+                    channel: 1,
+                    step: 3,
+                },
+                Instant::now(),
+            )
+            .unwrap();
+            let both = r.preview(Steps).unwrap();
+            assert_eq!(
+                (
+                    both.replaced_notes(),
+                    both.existing_channels(),
+                    both.new_channels()
+                ),
+                (1, 3, 3)
+            );
+            assert!(both.needs_confirmation());
+        }
+    }
+}
+
+#[test]
+fn stale_writes_cannot_cross_sessions_pattern_switches_edits_or_reopening() {
+    let mut r = WriteRig::new(true);
+    let stale = |r: &mut WriteRig, plan| {
+        let before = r.snapshot();
+        assert!(
+            r.s.write_slices(plan, SamplerDecision::Confirm, Instant::now())
+                .is_err()
+        );
+        assert_eq!(r.snapshot(), before);
+    };
+    stale(&mut r, WriteRig::new(true).preview(Steps).unwrap());
+    let select = |r: &mut WriteRig, pattern| {
+        let view = r.s.patterns();
+        r.s.edit_patterns(
+            view.generation,
+            view.revision,
+            PatternEdit::Select { pattern },
+            Instant::now(),
+        )
+        .unwrap();
+        r.drain();
+    };
+    let plan = r.preview(Steps).unwrap();
+    select(&mut r, 2);
+    select(&mut r, 0);
+    stale(&mut r, plan);
+    let stamp = r.s.arrangement_version();
+    let plan = r.preview(Notes).unwrap();
+    r.s.apply(Edit::SetTempo { bpm: 200. }, Instant::now())
+        .unwrap();
+    stale(&mut r, plan);
+    assert!(r.s.plan_slice_write(stamp, 1, Steps).is_err());
+    let plan = r.preview(Steps).unwrap();
+    r.s.apply(
+        Edit::ToggleStep {
+            channel: 1,
+            step: 0,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    stale(&mut r, plan);
+    let plan = r.preview(Steps).unwrap();
+    let edit =
+        r.s.plan_sampler_edit(&r.s.sampler_stamp(1).unwrap(), SamplerChange::Level(0.5))
+            .unwrap();
+    r.s.apply_sampler_edit(edit, SamplerDecision::Apply, Instant::now())
+        .unwrap();
+    stale(&mut r, plan);
+    let plan = r.preview(Steps).unwrap();
+    r.open(fixture(&[0, 1103, 3308], true));
+    stale(&mut r, plan);
+}
+
+#[test]
+fn refused_writes_preserve_the_redo_branch_media_and_live_graph() {
+    let mut r = WriteRig::new(true);
+    r.confirm(Steps);
+    r.history(true);
+    let before = r.snapshot();
+    let check = |r: &mut WriteRig, plan| {
+        assert!(r.preview(Steps).is_err());
+        assert!(
+            r.s.write_slices(plan, SamplerDecision::Confirm, Instant::now())
+                .is_err()
+        );
+        assert_eq!(r.snapshot(), before);
+    };
+    let plan = r.preview(Steps).unwrap();
+    r.s.set_history_limits(HistoryLimits {
+        bytes: 1,
+        ..Default::default()
+    });
+    check(&mut r, plan);
+    r.s.set_history_limits(HistoryLimits::default());
+    let plan = r.preview(Steps).unwrap();
+    let budget = r.s.media_budget();
+    // The banks fit by themselves. Counting the original file as well must
+    // refuse this preview, including for Notes which creates no new bank.
+    let sample = r.s.sample(1).unwrap();
+    let pcm_bytes = (sample.l.capacity() + sample.r.capacity()) * size_of::<f32>();
+    r.s.set_media_budget(grooviq_engine::media_budget::MediaBudget::with_limit(
+        pcm_bytes,
+    ));
+    assert!(r.preview(Notes).is_err());
+    check(&mut r, plan);
+    r.s.set_media_budget(budget);
+    let plan = r.preview(Steps).unwrap();
+    r.s.set_precommit_validator(Some(Arc::new(|p| {
+        assert_eq!(p.channels.len(), 5);
+        assert_eq!(p.patterns[0].notes.len(), 4);
+        Err("refused".into())
+    })));
+    check(&mut r, plan);
+    r.s.set_precommit_validator(None);
+    let plan = r.preview(Steps).unwrap();
+    let fill = Command::SetTempo {
+        bpm: r.s.project().bpm,
+    };
+    while r.controller.lock().unwrap().send(fill).is_ok() {}
+    assert!(matches!(
+        r.s.write_slices(plan, SamplerDecision::Confirm, Instant::now()),
+        Err(SessionError::Engine(grooviq_engine::ControlError::Full))
+    ));
+    assert_eq!(r.snapshot(), before);
+    assert!(r.s.sample(7).is_none());
+    r.drain();
+    r.history(false);
+    r.check_live();
+    assert_eq!(r.s.project().channels.len(), 5);
+}
+
+#[test]
+fn full_sixteen_row_write_and_undo_work_from_another_pattern() {
+    let mut r = WriteRig::new(false);
+    let starts: Vec<_> = (0..17).map(|i| i * 250).collect();
+    r.open(fixture(&starts, false));
+    let before = r.snapshot();
+    assert!(r.preview(Steps).is_err());
+    assert_eq!(r.snapshot(), before);
+    r.open(fixture(&starts[..16], false));
+    r.confirm(Steps);
+    r.check_live();
+    assert_eq!(r.s.project().channels.len(), 18);
+    let view = r.s.patterns();
+    r.s.edit_patterns(
+        view.generation,
+        view.revision,
+        PatternEdit::Select { pattern: 2 },
+        Instant::now(),
+    )
+    .unwrap();
+    r.drain();
+    let other = r.s.current_pattern();
+    r.history(true);
+    r.check_live();
+    assert_eq!(r.s.current_pattern(), other);
+    assert_eq!(r.s.project().channels.len(), 2);
+    assert_eq!(r.s.project().patterns[0].notes, [note(1, 3)]);
+    r.history(false);
+    r.check_live();
+    assert_eq!(r.s.current_pattern(), other);
+    assert_eq!(r.s.project().channels.len(), 18);
+}
+
+#[test]
+fn same_audio_in_another_format_does_not_count_as_the_same_original() {
+    let mut r = WriteRig::new(false);
+    let mut loaded = fixture(&[0, 1103, 3308], false);
+    let file = SampleFile {
+        name: "blip.aif".into(),
+        bytes: Arc::new(include_bytes!("../../engine/tests/data/blip.aif").to_vec()),
+    };
+    let pcm = grooviq_engine::decode_sample(&file.bytes, Some("aif"), 600.).unwrap();
+    let mut edit = SamplerEdit::new(&file, pcm.rate as u32, pcm.len() as u64).unwrap();
+    edit.map = edit.map.recut(&[0, 1103, 3308], 0).unwrap();
+    edit.mode = Playback::One(0);
+    let mut row = loaded.project.channels[0].clone();
+    row.id = 4;
+    row.sample.as_mut().unwrap().path = file.name.clone().into();
+    row.sampler_edit = Some(Box::new(edit.into()));
+    loaded.samples.insert(4, file);
+    loaded.project.channels.push(row);
+    loaded.project.next_id = 5;
+    r.open(loaded);
+    let preview = r.preview(Steps).unwrap();
+    assert_eq!(preview.existing_channels(), 0);
+    assert!(!preview.needs_confirmation());
+}
+
+#[test]
+fn hand_edits_and_sound_changes_undo_separately_and_do_not_rewrite_the_pattern() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    let written = r.s.current_pattern().notes;
+    let edit =
+        r.s.plan_sampler_edit(&r.s.sampler_stamp(4).unwrap(), SamplerChange::Level(0.5))
+            .unwrap();
+    r.s.apply_sampler_edit(edit, SamplerDecision::Apply, Instant::now())
+        .unwrap();
+    assert_eq!(r.s.project().channels[2].recipe().unwrap().level, 0.5);
+    assert_eq!(r.s.project().channels[3].recipe().unwrap().level, 1.);
+    assert_eq!(r.preview(Steps).unwrap().existing_channels(), 3);
+    assert_eq!(r.s.current_pattern().notes, written);
+    r.s.apply(
+        Edit::ToggleStep {
+            channel: 4,
+            step: 7,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let modified = r.s.current_pattern().notes;
+    assert_eq!(modified.len(), written.len() + 1);
+    r.history(true);
+    assert_eq!(r.s.current_pattern().notes, written);
+    r.history(true);
+    assert_eq!(r.s.project().channels[2].recipe().unwrap().level, 1.);
+    r.history(true);
+    assert!(r.s.sample(4).is_none());
+    assert!(!r.s.view().can_redo);
+    r.history(false);
+    r.history(false);
+    r.history(false);
+    assert_eq!(r.s.current_pattern().notes, modified);
+    assert_eq!(r.s.project().channels[2].recipe().unwrap().level, 0.5);
+    r.check_live();
+}
+
+#[test]
+fn exact_write_history_budget_accounts_for_the_new_rows() {
+    let mut probe = WriteRig::new(true);
+    probe.confirm(Steps);
+    let (_, notes, bytes) = probe.s.history_usage();
+    let mut r = WriteRig::new(true);
+    let before = r.snapshot();
+    for (notes, bytes) in [(notes - 1, bytes), (notes, bytes - 1)] {
+        r.s.set_history_limits(HistoryLimits {
+            steps: 1,
+            notes,
+            bytes,
+        });
+        assert!(r.preview(Steps).is_err());
+        assert_eq!(r.snapshot(), before);
+    }
+    r.s.set_history_limits(HistoryLimits {
+        steps: 1,
+        notes,
+        bytes,
+    });
+    r.confirm(Steps);
+    assert_eq!(r.s.history_usage(), (1, notes, bytes));
+    r.history(true);
+    r.history(false);
+}
+
+#[test]
+fn session_accepts_the_last_note_and_channel_and_refuses_one_more() {
+    let mut r = WriteRig::new(false);
+    let mut loaded = fixture(&[0, 1103, 3308], false);
+    let p = &mut loaded.project;
+    while p.channels.len() < MAX_CHANNELS - 3 {
+        let id = p.next_id;
+        p.channels
+            .push(serde_json::from_value(serde_json::json!({"id":id})).unwrap());
+        p.next_id += 1;
+    }
+    let pattern = &mut p.patterns[0];
+    pattern.notes = (1..=MAX_NOTES_PER_PATTERN as u32 - 3)
+        .map(|id| note(id, 3))
+        .collect();
+    pattern.next_note_id = pattern.notes.len() as u32 + 1;
+    r.open(loaded);
+    r.confirm(Steps);
+    assert_eq!(r.s.project().channels.len(), MAX_CHANNELS);
+    assert_eq!(r.s.project().patterns[0].notes.len(), MAX_NOTES_PER_PATTERN);
+    assert!(matches!(
+        r.preview(Steps),
+        Err(SessionError::TooManyChannels)
+    ));
+    assert!(matches!(r.preview(Notes), Err(SessionError::TooManyNotes)));
+    r.history(true);
+    assert_eq!(r.s.project().channels.len(), MAX_CHANNELS - 3);
+    assert_eq!(
+        r.s.project().patterns[0].notes.len(),
+        MAX_NOTES_PER_PATTERN - 3
+    );
+}
+
+#[test]
+fn evicting_undone_rows_also_retires_dependent_redo() {
+    let mut r = WriteRig::new(false);
+    r.confirm(Steps);
+    r.s.apply(
+        Edit::ToggleStep {
+            channel: 4,
+            step: 7,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    r.history(true);
+    r.history(true);
+    assert_eq!(r.s.history_usage().0, 2);
+    r.s.set_history_limits(HistoryLimits {
+        steps: 1,
+        ..Default::default()
+    });
+    let view = r.s.patterns();
+    r.s.edit_patterns(
+        view.generation,
+        view.revision,
+        PatternEdit::Select { pattern: 2 },
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(r.s.history_head(false).is_none());
+    assert_eq!(r.s.history_usage().0, 0);
+    r.check_live();
+}
+
+#[test]
+fn preview_and_commit_check_the_expanded_song_before_publishing() {
+    use grooviq_project::{Clip, ClipContent, PlaylistTrack};
+    let mut r = WriteRig::new(false);
+    let mut loaded = fixture(&[0, 1103, 3308], false);
+    let p = &mut loaded.project;
+    p.patterns[0].steps = 16;
+    p.arrangement.tracks.push(PlaylistTrack {
+        id: 4,
+        name: "Loop".into(),
+        color: 0,
+        mute: false,
+    });
+    p.arrangement.clips.push(Clip {
+        id: 5,
+        track: 4,
+        name: "Loop".into(),
+        start_tick: 0,
+        muted: false,
+        content: ClipContent::Pattern {
+            pattern: 0,
+            offset_tick: 0,
+            length_ticks: 7680,
+        },
+    });
+    p.next_id = 6;
+    r.open(loaded);
+    let before = r.snapshot();
+    // Two loops of one existing note and three new hits.
+    for mode in [Notes, Steps] {
+        r.s.set_song_note_limit(8);
+        let preview = r.preview(mode).unwrap();
+        r.s.set_song_note_limit(7);
+        assert!(r.preview(mode).is_err());
+        assert!(
+            r.s.write_slices(preview, SamplerDecision::Apply, Instant::now())
+                .is_err()
+        );
+        assert_eq!(r.snapshot(), before);
+    }
+    r.s.set_song_note_limit(8);
+    r.confirm(Steps);
+    assert_eq!(
+        r.s.checked_export_state().unwrap().song,
+        r.controller.lock().unwrap().state().song
+    );
+    r.history(true);
+    assert_eq!(
+        r.s.checked_export_state().unwrap().song,
+        r.controller.lock().unwrap().state().song
+    );
 }
