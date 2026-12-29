@@ -253,6 +253,11 @@ test.describe("timing flag", () => {
     await expect.poll(() => trigger(mock)).toBe(10286);
     expect(await edits(mock)).toEqual([{ kind: "triggers", frames: [0, 10286] }]);
     expect(await starts(mock)).toEqual([0, 12000]);
+    await drag(app, -172);
+    await app.mouse.up();
+    await expect.poll(() => trigger(mock)).toBe(5143);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => trigger(mock)).toBe(10286);
     await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
     await expect.poll(width).toBeCloseTo(original, 0);
     expect(await trigger(mock)).toBe(12000);
@@ -384,4 +389,43 @@ test("an edit waiting for its turn cannot affect a reopened window", async ({ ap
   await expect(mark).toBeVisible();
   expect(await edits(mock)).toEqual([]);
   expect(await starts(mock)).toEqual([]);
+});
+
+for (const moved of ["moved", "right"]) test.describe("a flag moved " + (moved === "right" ? "right" : "left"), () => {
+  const seed = loop();
+  seed.project.channels[0].recipe = editor.gestures.recipes[moved];
+  test.use({ seed, viewport: { width: 890, height: 640 } });
+
+  test("cuts use ruler time and only audible hits are offered", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const surface = dialog.getByRole("group", { name: /slices$/ });
+    const wave = (await surface.boundingBox())!;
+    const time = moved === "right" ? 19800 : 12086;
+    const mark = dialog.getByRole("button", { name: "Cut at " + (time / 48000).toFixed(3) + " s" });
+    const center = async () => {
+      const box = (await mark.boundingBox())!;
+      return box.x + box.width / 2 - wave.x;
+    };
+    await expect(mark).toBeVisible();
+    if (moved === "right") {
+      await expect(dialog.getByRole("slider", { name: "Hit amount" })).toHaveValue("5");
+      await expect(dialog.getByRole("button", { name: "Cut at 0.375 s" })).toHaveCount(0);
+      expect(await center()).toBeCloseTo(19800 / 30, 0);
+      await mark.click();
+      await expect.poll(() => starts(mock)).toEqual([0, 12000, 13800]);
+      await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+      await expect(mark).toBeVisible();
+      await dialog.getByRole("button", { name: /^Hits/ }).click();
+      await expect.poll(() => starts(mock)).toEqual([0, 1800, 6000, 7800, 12000, 13800]);
+    } else {
+      expect(await center()).toBeCloseTo((10286 + 1800) / 30, 0);
+      await dialog.getByRole("radio", { name: "Cut", exact: true }).click();
+      await app.mouse.click(wave.x + 516, wave.y + 42);
+      await expect.poll(() => starts(mock)).toEqual([0, 12000, 17143]);
+      const added = dialog.getByRole("button", { name: /Join slice 3 / });
+      const first = (await surface.getByRole("button", { name: /Slice 3,/ }).boundingBox())!;
+      await expect(added).toBeVisible();
+      expect(first.x - wave.x).toBeCloseTo(15429 / 30, 0);
+    }
+  });
 });

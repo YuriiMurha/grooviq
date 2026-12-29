@@ -162,10 +162,10 @@ describe("Chop timing", () => {
     expect(reduceBlocks(uncut, { type: "whole" })).toEqual({ state: uncut, handled: true, commands: [] });
     const before = initial();
     expect(reduceBlocks(before, { type: "cut", frame: 10000 })).toEqual({ state: before, handled: true, commands: [] });
-    expect(reduceBlocks(before, { type: "cut", frame: 23900, snapFrames: 100 }).commands[0].change)
-      .toMatchObject({ starts: [0, 10000, 24000, 30000] });
-    expect(reduceBlocks(before, { type: "cut", frame: 23899, snapFrames: 100 }).commands[0].change)
-      .toMatchObject({ starts: [0, 10000, 23899, 30000] });
+    expect(reduceBlocks(before, { type: "knife", time: 23900, snapFrames: 100 }).commands[0].change)
+      .toMatchObject({ starts: [0, 10000, 21500, 30000] });
+    expect(reduceBlocks(before, { type: "knife", time: 23899, snapFrames: 100 }).commands[0].change)
+      .toMatchObject({ starts: [0, 10000, 21399, 30000] });
   });
 
   it("moves timing by a sixteenth or a millisecond and never crosses another trigger", () => {
@@ -187,10 +187,10 @@ describe("Chop timing", () => {
     const blocked = key(select(second), "Delete", "flag");
     expect(blocked.commands).toEqual([]);
     expect(blocked.blocked).toBe("one");
-    const free = reduceBlocks(initial(), { type: "cut", frame: 23_950, altKey: true, snapFrames: 100 });
-    expect(free.commands[0].change).toEqual({ type: "recut", starts: [0, 10_000, 23_950, 30_000] });
-    expect(reduceBlocks(initial(), { type: "cut", frame: 23_950, snapFrames: 100 }).commands[0].change)
-      .toEqual({ type: "recut", starts: [0, 10_000, 24_000, 30_000] });
+    const free = reduceBlocks(initial(), { type: "knife", time: 23_950, altKey: true, snapFrames: 100 });
+    expect(free.commands[0].change).toEqual({ type: "recut", starts: [0, 10_000, 21_450, 30_000] });
+    expect(reduceBlocks(initial(), { type: "knife", time: 23_950, snapFrames: 100 }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 10_000, 21_500, 30_000] });
     for (const frame of [0, 10_000, 48_000, NaN]) expect(reduceBlocks(initial(), { type: "cut", frame }).commands).toEqual([]);
   });
 });
@@ -206,15 +206,34 @@ describe("Cut proposals and source trim", () => {
     expect(hits.map(h => h.frame)).toEqual([0, 100, 200, 300, 400, 500]);
   });
 
+  it("ignores silence, hidden tails and the terminal frame but lets a one-frame slice survive", () => {
+    const shifted = whole();
+    expect(reduceBlocks(shifted, { type: "knife", time: 11500 }).commands).toEqual([]);
+    expect(reduceBlocks(shifted, { type: "cut", frame: 29000 }).commands).toEqual([]);
+    const plain = blockState({ ...shifted.sound, slices: [sound.slices[0]] });
+    for (const frame of [48000, 48001]) {
+      expect(reduceBlocks(plain, { type: "cut", frame })).toEqual({ state: plain, commands: [], handled: true });
+    }
+    expect(reduceBlocks(plain, { type: "cut", frame: 47999 }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 47999] });
+  });
+
+  it("drops the same clipped tail from Hits and Grid", () => {
+    const shifted = blockState({ ...whole().sound, slices: [sound.slices[0], { ...sound.slices[1], start: 12000, trigger: 30000 }] });
+    for (const gesture of [{ type: "hits", starts: [0, 12000, 24000, 36000] }, { type: "grid", division: 8 }] as const) {
+      expect(reduceBlocks(shifted, gesture).commands[0].change).toEqual({ type: "recut", starts: [0, 12000, 24000] });
+    }
+  });
+
   it("uses absolute grid frames at fractional tempos and never truncates the map", () => {
-    const state = blockState({ ...whole().sound, bpm: 137, rate: 44_100 });
+    const state = blockState({ ...whole().sound, slices: [sound.slices[0]], bpm: 137, rate: 44_100 });
     for (const division of [4, 8, 16] as const) {
       const change = reduceBlocks(state, { type: "grid", division }).commands[0].change;
       if (change.type !== "recut") throw Error("expected a grid");
       expect(change.starts).toHaveLength(Math.ceil(48_000 * 137 * division / (44_100 * 240)));
       change.starts.forEach((start, i) => expect(start).toBe(Math.round(i * 44_100 * 240 / (137 * division))));
     }
-    const grid = (frames: number) => reduceBlocks(blockState({ ...whole().sound, frames }), { type: "grid", division: 16 });
+    const grid = (frames: number) => reduceBlocks(blockState({ ...whole().sound, frames, slices: [sound.slices[0]] }), { type: "grid", division: 16 });
     expect(grid(64 * 6000).commands[0].change).toMatchObject({ starts: Array.from({ length: 64 }, (_, i) => i * 6000) });
     expect(grid(64 * 6000 + 1)).toMatchObject({ commands: [], blocked: "capacity" });
   });
@@ -226,7 +245,7 @@ describe("Cut proposals and source trim", () => {
     const slow = blockState({ ...whole().sound, bpm: 30 });
     expect(reduceBlocks(slow, { type: "grid", division: 4 })).toMatchObject({ commands: [], blocked: "boundaries" });
     expect(reduceBlocks(whole(), { type: "whole" }).commands[0].change).toEqual({ type: "recut", starts: [0] });
-    expect(reduceBlocks(whole(), { type: "hits", starts: [0, 1, 47_999] }).commands[0].change)
+    expect(reduceBlocks(blockState({ ...whole().sound, slices: [sound.slices[0]] }), { type: "hits", starts: [0, 1, 47_999] }).commands[0].change)
       .toEqual({ type: "recut", starts: [0, 1, 47_999] });
     const pair = blockState({ ...sound, slices: sound.slices.slice(0, 2) });
     expect(reduceBlocks(pair, { type: "join" }).commands[0].change).toEqual({ type: "recut", starts: [0] });

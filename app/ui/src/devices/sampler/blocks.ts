@@ -1,5 +1,6 @@
 import type { HistoryHead, SamplerHit } from "../../api/generated/contract";
 import { roundHalfAway } from "../controls/paramDrag";
+import { audibleStart, sourceFrame } from "./blockView";
 
 // Slice IDs are opaque. A recut can change both the index and its relation to the MIDI key.
 type Playback = { mode: "slices" | "whole" } | { mode: "one"; id: string };
@@ -71,7 +72,8 @@ export type BlockGesture =
   | { type: "begin"; pointer: number; field: DragField }
   | ({ type: "move"; pointer: number; delta: number } & Snap)
   | { type: "end" | "cancel"; pointer: number }
-  | ({ type: "cut"; frame: number } & Snap)
+  | { type: "cut"; frame: number }
+  | ({ type: "knife"; time: number } & Snap)
   | { type: "timing"; frame: number }
   | { type: "whole" }
   | { type: "join"; replacement?: string }
@@ -157,6 +159,18 @@ function adjust(state: BlockState, index: number, field: Control, delta: number)
 }
 
 const sixteenth = (sound: BlockSound) => sound.rate * 15 / sound.bpm;
+
+export function gridStarts(sound: BlockSound, division: 4 | 8 | 16) {
+  const spacing = sixteenth(sound) * (16 / division);
+  const starts = [0];
+  if (!Number.isFinite(spacing) || spacing < 1) return starts;
+  for (let i = 1; starts.length <= MAX_SLICES; i++) {
+    const at = Math.round(i * spacing);
+    if (at >= sound.frames) break;
+    if (audibleStart(sound, at)) starts.push(at);
+  }
+  return starts;
+}
 
 function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
   const step = sixteenth(sound);
@@ -282,9 +296,10 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
       return keyboard(state, index, gesture);
     case "timing":
       return result(state, move(state, index, "trigger", gesture.frame - slices[index].trigger, {}));
+    case "knife":
     case "cut": {
-      const at = snapFrame(sound, gesture.frame, gesture);
-      if (!Number.isSafeInteger(at) || at <= 0 || at >= sound.frames || slices.some(s => s.start === at)) return result(state);
+      const at = gesture.type === "knife" ? sourceFrame(sound, snapFrame(sound, gesture.time, gesture)) : gesture.frame;
+      if (!Number.isSafeInteger(at) || at <= 0 || !audibleStart(sound, at) || slices.some(s => s.start === at)) return result(state);
       return recut(state, [...slices.map(s => s.start), at].sort((a, b) => a - b));
     }
     case "join":
@@ -295,18 +310,9 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
     case "whole":
       return recut(state, [0], { allowWhole: true });
     case "hits":
-      return recut(state, gesture.starts, gesture);
-    case "grid": {
-      const spacing = sixteenth(sound) * (16 / gesture.division);
-      const starts = [0];
-      // Round absolute positions once. Stop at the first unrepresentable cut.
-      for (let i = 1; i <= MAX_SLICES; i++) {
-        const at = Math.round(i * spacing);
-        if (at >= sound.frames) break;
-        starts.push(at);
-      }
-      return recut(state, starts, gesture);
-    }
+      return recut(state, gesture.starts.filter(at => audibleStart(sound, at)), gesture);
+    case "grid":
+      return recut(state, gridStarts(sound, gesture.division), gesture);
     default:
       return pass(state);
   }

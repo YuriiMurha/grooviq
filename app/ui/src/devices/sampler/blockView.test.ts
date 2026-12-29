@@ -49,24 +49,41 @@ describe("Time and source coordinates", () => {
     expect(moveView(full, 48000, 0, 10000)).toEqual({ start: 23992, end: 24008 });
   });
 
-  it("uses the trigger intervals for the picture and the source intervals for the peaks", () => {
+  it("keeps the original scale, clips early tails and pins lost markers to the next trigger", () => {
     expect(sourceFrame(sound, 16000)).toBe(12000);
-    expect(sourceFrame(sound, 24000)).toBe(24000);
+    expect(sourceFrame(sound, 24000)).toBe(20000);
+    expect(sourceFrame(sound, 14000)).toBe(12000);
+    expect(timeFrame(sound, 20000)).toBe(24000);
+    expect(timeFrame(sound, 28000)).toBe(32000);
+    expect(timeFrame(sound, 35000)).toBe(32000);
     expect(timeFrame(sound, 36000)).toBe(32000);
-    for (const t of [0, 1712, 16000, 20655, 31999, 32000, 47999, 48000]) {
+    for (const t of [0, 1712, 11999, 16000, 20655, 31999, 32000, 43999, 48000]) {
       expect(timeFrame(sound, sourceFrame(sound, t))).toBeCloseTo(t);
     }
     const center = { start: 16000, end: 32000 };
     expect(visibleBlocks(sound, center, 820)).toMatchObject([{ left: 0, right: 820, slice: { key: 63 } }]);
-    expect(peakRange(sound, center, 8000)).toEqual({ start: 12000, end: 36000, bins: 4096 });
-    expect(peakRange(sound, { start: 16000.5, end: 16003 }, 820)).toEqual({ start: 12000, end: 12005, bins: 5 });
+    expect(peakRange(sound, center, 8000)).toEqual({ start: 12000, end: 28000, bins: 4096 });
+    expect(peakRange(sound, { start: 16000.5, end: 16003 }, 820)).toEqual({ start: 12000, end: 12003, bins: 3 });
+  });
+
+  it("leaves silence in the slot and requests no peaks when zoomed into just the gap", () => {
+    const window = { start: 0, end: 48000 };
+    expect(visibleBlocks(sound, window, 480)).toMatchObject([
+      { left: 0, right: 160, waveRight: 120, start: 0, end: 12000 },
+      { left: 160, right: 320, waveRight: 320, start: 12000, end: 28000 },
+      { left: 320, right: 480, waveRight: 440, start: 36000, end: 48000 },
+    ]);
+    const silent = { start: 12001, end: 16000 };
+    expect(visibleBlocks(sound, silent, 800)).toMatchObject([{ left: 0, right: 800, waveRight: 0 }]);
+    expect(peakRange(sound, silent, 800)).toBeNull();
+    expect(peakRange(sound, { start: 10000, end: 15999 }, 800)).toEqual({ start: 10000, end: 12000, bins: 800 });
   });
 
   it("clips giant zoomed blocks to the viewport without losing the source offsets", () => {
     const zoom = { start: 20000, end: 24000 };
     const [block] = visibleBlocks(sound, zoom, 800);
-    expect(block).toMatchObject({ left: 0, right: 800, start: 18000, end: 24000 });
-    expect(peakRange(sound, zoom, 800)).toEqual({ start: 18000, end: 24000, bins: 800 });
+    expect(block).toMatchObject({ left: 0, right: 800, start: 16000, end: 20000 });
+    expect(peakRange(sound, zoom, 800)).toEqual({ start: 16000, end: 20000, bins: 800 });
     expect(peakRange(sound, { start: 0, end: 48000 }, 800)).toBeNull();
   });
 });

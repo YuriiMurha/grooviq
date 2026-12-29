@@ -38,41 +38,46 @@ export function moveView(view: FrameRange, frames: number, pages: number, zoom =
   return { start, end: start + next };
 }
 
-function interpolate(x: number, a: number, b: number, from: number, to: number) {
-  return from + (x - a) / (b - a) * (to - from);
+// Off keeps unit speed. A short slot hides the tail. A long slot ends
+// in silence. Both map to the next boundary for the trim grips.
+function convert({ slices, frames }: BlockSound, frame: number, from: "start" | "trigger", to: "start" | "trigger", slot?: number) {
+  let i = slot ?? 0;
+  if (slot === undefined) {
+    if (frame >= frames) return frames;
+    while (i + 1 < slices.length && slices[i + 1][from] <= frame) i++;
+  }
+  const slice = slices[i];
+  return Math.min(slices[i + 1]?.[to] ?? frames, slice[to] + Math.max(0, frame - slice[from]));
 }
 
-// Moving a timing flag changes the space occupied by the block, never its source samples.
-function convert({ slices, frames }: BlockSound, frame: number, from: "start" | "trigger", to: "start" | "trigger") {
-  let i = 0;
-  while (i + 1 < slices.length && slices[i + 1][from] <= frame) i++;
-  const a = slices[i], b = slices[i + 1];
-  return interpolate(Math.max(0, Math.min(frames, frame)), a[from], b?.[from] ?? frames, a[to], b?.[to] ?? frames);
-}
-
-export const sourceFrame = (sound: BlockSound, time: number) => convert(sound, time, "trigger", "start");
+export const sourceFrame = (sound: BlockSound, time: number, slot?: number) => convert(sound, time, "trigger", "start", slot);
 export const timeFrame = (sound: BlockSound, source: number) => convert(sound, source, "start", "trigger");
+export const audibleStart = (sound: BlockSound, frame: number) =>
+  frame < sound.frames && sourceFrame(sound, timeFrame(sound, frame)) === frame;
 
 export function peakRange(sound: BlockSound, view: FrameRange, width: number) {
   if (!width || (view.start === 0 && view.end === sound.frames)) return null;
-  const start = Math.floor(sourceFrame(sound, view.start));
-  const end = Math.ceil(sourceFrame(sound, view.end));
+  const audible = visibleBlocks(sound, view, width).filter(b => b.end > b.start);
+  if (!audible.length) return null;
+  const start = Math.floor(audible[0].start);
+  const end = Math.ceil(audible[audible.length - 1].end);
   return { start, end, bins: Math.min(4096, end - start, Math.ceil(width)) };
 }
 
-export type VisibleBlock = FrameRange & { slice: SliceBlock; left: number; right: number };
+export type VisibleBlock = FrameRange & { slice: SliceBlock; left: number; right: number; waveRight: number };
 
-export function visibleBlocks({ slices, frames }: BlockSound, view: FrameRange, width: number): VisibleBlock[] {
+export function visibleBlocks(sound: BlockSound, view: FrameRange, width: number): VisibleBlock[] {
+  const { slices, frames } = sound;
   const x = (frame: number) => (frame - view.start) / (view.end - view.start) * width;
   const result: VisibleBlock[] = [];
   for (const [i, slice] of slices.entries()) {
     const next = slices[i + 1];
-    const end = next?.trigger ?? frames;
     const a = Math.max(view.start, slice.trigger);
-    const b = Math.min(view.end, end);
+    const b = Math.min(view.end, next?.trigger ?? frames);
     if (b <= a) continue;
-    const source = (t: number) => interpolate(t, slice.trigger, end, slice.start, next?.start ?? frames);
-    result.push({ slice, left: x(a), right: x(b), start: source(a), end: source(b) });
+    // Both endpoints belong to this block, even when b is the next trigger.
+    const start = sourceFrame(sound, a, i), end = sourceFrame(sound, b, i);
+    result.push({ slice, left: x(a), right: x(b), waveRight: x(a + (end - start)), start, end });
   }
   return result;
 }
