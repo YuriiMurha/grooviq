@@ -147,12 +147,14 @@ pub(crate) fn drums(
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
+    let mut cache = crate::music::PitchCache::default();
     for section in sections {
         stretch(
             input,
             section,
             input.rate as usize / 200,
             true,
+            &mut cache,
             cancel,
             |_, [l, r]| {
                 out.left.push(l);

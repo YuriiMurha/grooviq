@@ -21,6 +21,57 @@ pub(crate) struct Section {
     pub tempo: f64,
 }
 
+#[derive(Default)]
+pub(crate) struct PitchCache(Vec<(i16, f64, u32, f64)>);
+
+impl PitchCache {
+    fn settings(&mut self, section: &Section, rate: u32) -> (u32, f64) {
+        let Section { cents, tempo, .. } = *section;
+        if let Some(&(_, _, clock, control)) = self
+            .0
+            .iter()
+            .find(|&&(c, t, _, _)| c == cents && t == tempo)
+        {
+            return (clock, control);
+        }
+        let desired = pitch(cents);
+        let combined = desired / tempo;
+        // The portable scheduler truncates its synthesis hop to a whole
+        // frame. Select the nearer of its two pitches in log frequency.
+        let nearest = |clock| {
+            let fft = if clock == 96000 { 8192 } else { 4096 };
+            let mut best = 1.;
+            let mut error = f64::INFINITY;
+            for (shift, lower, upper) in [(3, 0.25, 2.2), (4, 2.2, 3.2), (5, 3.2, 4.)] {
+                let hop = f64::from(fft >> shift);
+                let steps = combined * hop;
+                for k in [steps.floor(), steps.ceil()] {
+                    let actual = (k.clamp((lower * hop).ceil(), (upper * hop).floor())) / hop;
+                    let delta = libm::log2(actual / combined).abs();
+                    if delta < error {
+                        best = actual;
+                        error = delta;
+                    }
+                }
+            }
+            best * tempo
+        };
+        // At large expansions the short analysis window can split a
+        // sustained fundamental into sidebands. Equal input/output clocks
+        // select the 8192-frame kernel without changing the PCM timebase.
+        let clock = if combined > 3.2 || (1200. * libm::log2(nearest(rate) / desired)).abs() > 3. {
+            96000
+        } else {
+            rate
+        };
+        // Stay just inside the selected bin through both f32 conversions.
+        // At its exact lower edge multiplication can lose an entire hop frame.
+        let control = nearest(clock) * (1. + 2. * f64::from(f32::EPSILON));
+        self.0.push((cents, tempo, clock, control));
+        (clock, control)
+    }
+}
+
 // Read the original planar channels on demand. No full-size interleaved
 // copy or extra output allocation for a ten-minute source.
 pub(crate) fn stretch(
@@ -28,6 +79,7 @@ pub(crate) fn stretch(
     section: &Section,
     overlap: usize,
     isolated: bool,
+    cache: &mut PitchCache,
     cancel: &AtomicBool,
     mut write: impl FnMut(usize, [f32; 2]),
 ) -> Result<(), RenderError> {
@@ -41,30 +93,22 @@ pub(crate) fn stretch(
     let lead = 4096usize;
     let length = section.dest.len() + overlap;
     let total = lead + section.source.len() + (overlap as f64 * tempo).ceil() as usize + lead;
-    let desired = pitch(section.cents);
-    let mut config = SessionConfig {
+    let (clock, control) = cache.settings(section, input.rate);
+    let config = SessionConfig {
         backend: Backend::Portable,
         channels: 2,
-        source_sample_rate: input.rate,
-        output_sample_rate: input.rate,
+        source_sample_rate: clock,
+        output_sample_rate: clock,
         source_access: SourceAccess::Seekable,
         source_frames: Some(total as u64),
         parameters: Parameters {
             tempo: TempoRate::new(tempo)?,
-            pitch: PitchRatio::new(desired)?,
+            pitch: PitchRatio::new(control)?,
             constraint: RatioConstraint::PreserveDuration,
         },
         ..Default::default()
     };
-    let mut session = PreparedSession::new(config.clone())?.activate();
-    let initial = session.applied_parameters().achieved_pitch;
-    if initial != desired {
-        let corrected = (desired * desired / initial).max(0.25 * tempo);
-        config.parameters.pitch = PitchRatio::new(corrected)?;
-        check(cancel)?;
-        drop(session);
-        session = PreparedSession::new(config)?.activate();
-    }
+    let mut session = PreparedSession::new(config)?.activate();
     let skip = (lead as f64 * session.applied_parameters().achieved_stretch).round() as usize;
     let mut buffer = vec![0.; 2048];
     let mut written = 0;
@@ -145,6 +189,7 @@ pub(crate) fn music(
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
+    let mut cache = PitchCache::default();
     for (i, section) in sections.iter().enumerate() {
         let previous = out.left.len() - section.dest.start;
         let overlap = sections.get(i + 1).map_or(0, |next| {
@@ -163,7 +208,7 @@ pub(crate) fn music(
                 out.right.push(r);
             }
         };
-        stretch(input, section, overlap, false, cancel, write)?;
+        stretch(input, section, overlap, false, &mut cache, cancel, write)?;
     }
     Ok(())
 }

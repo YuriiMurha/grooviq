@@ -163,6 +163,11 @@ fn unchanged_cuts_preserve_the_entire_stereo_signal() {
 #[test]
 fn music_corrects_measured_pitch_and_keeps_length() {
     for (rate, cents, factor) in [
+        (48000, 1200, 2.),
+        (44100, 1200, 2.),
+        (32000, 1200, 2.),
+        (48000, 50, 0.5),
+        (48000, 0, 24008. / 48000.),
         (44100, -500, 0.5),
         (48000, 700, 2.),
         (96000, 0, 0.5),
@@ -170,13 +175,14 @@ fn music_corrects_measured_pitch_and_keeps_length() {
     ] {
         let n = rate as usize;
         let l = tone(n, rate, 440.);
-        let r = tone(n, rate, 665.);
+        let right_hz = if cents == 1200 { 440. } else { 665. };
+        let r = tone(n, rate, right_hz);
         let frames = (n as f64 * factor) as usize;
         let mut p = plan(n as u64, frames as u64, WarpMode::Music);
         p.cents[0] = cents;
         let a = render(&l, &r, rate, &p).unwrap();
         assert_eq!((a.frames(), a.right().len()), (frames, frames));
-        for (samples, hz) in [(a.left(), 440.), (a.right(), 665.)] {
+        for (samples, hz) in [(a.left(), 440.), (a.right(), right_hz)] {
             let actual = frequency(&samples[frames / 4..frames * 3 / 4], rate);
             let error = 1200. * libm::log2(actual / hz) - f64::from(cents);
             eprintln!(
