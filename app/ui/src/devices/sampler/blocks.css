@@ -126,6 +126,15 @@
 .block-keys button:disabled { cursor: default; }
 .block-keys button[aria-pressed=true] { background: var(--block); color: var(--well); box-shadow: inset 0 -4px 0 var(--well); }
 .block-keys button:hover:enabled { box-shadow: inset 0 -4px 0 var(--accent); }
+.block-keys button[aria-current]::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
 .block-flag {
   position: absolute;
   bottom: 0;

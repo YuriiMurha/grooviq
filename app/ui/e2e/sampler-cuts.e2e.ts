@@ -184,6 +184,11 @@ test("hit amount previews locally, Escape cancels and release submits the strong
   await drag();
   await app.mouse.up();
   await expect.poll(() => edits(mock)).toEqual([{ kind: "recut", starts: [0, 1800] }]);
+  await expect.poll(() => starts(mock)).toEqual([0, 1800]);
+  await expect(slider).toHaveValue("1");
+  await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+  await expect(slider).toHaveValue("7");
+  expect(await starts(mock)).toEqual([]);
 });
 
 test("Hits submits one complete map in time order", async ({ app, mock }) => {
@@ -283,5 +288,39 @@ test.describe("timing flag", () => {
       await expect(second(app)).toBeVisible();
       expect(await edits(mock)).toEqual([]);
     }
+  });
+});
+
+test.describe("One assignment", () => {
+  const seed = loop([1]);
+  seed.project.channels[0].recipe = editor.gestures.recipes.one;
+  test.use({ seed });
+  test("a removed One assignment requires a survivor, cancellation or one compound edit", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const keys = dialog.getByRole("group", { name: "Slice keys" });
+    const assigned = keys.getByRole("button", { name: /One plays/ });
+    await keys.getByRole("button", { name: /Slice 2,/ }).click();
+    await expect(assigned).toHaveAccessibleName(/Slice 3,/);
+    const flag = dialog.getByRole("button", { name: /Join slice 3 / });
+    await flag.click();
+    const choose = app.getByRole("dialog", { name: "Which slice should One play?" });
+    const options = choose.getByRole("combobox");
+    await expect(options.getByRole("option")).toHaveCount(2);
+    await app.keyboard.press("Escape");
+    expect(await edits(mock)).toEqual([]);
+    await expect(assigned).toHaveAccessibleName(/Slice 3,/);
+    await flag.press("Delete");
+    await options.selectOption("0");
+    await choose.getByRole("button", { name: "Use slice" }).click();
+    const confirm = app.getByRole("dialog", { name: "Change slices?" });
+    await expect(confirm).toContainText("1 note");
+    expect(await starts(mock)).toEqual([0, 6000, 12000]);
+    await confirm.getByRole("button", { name: "Apply cuts" }).click();
+    await expect(assigned).toHaveAccessibleName(/Slice 1,/);
+    expect(await edits(mock)).toEqual([{ kind: "recutAs", starts: [0, 12000], mode: { kind: "one", slice: "0" } }]);
+    expect(await starts(mock)).toEqual([0, 12000]);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect(assigned).toHaveAccessibleName(/Slice 3,/);
+    expect(await starts(mock)).toEqual([0, 6000, 12000]);
   });
 });

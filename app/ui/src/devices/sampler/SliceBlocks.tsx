@@ -56,8 +56,9 @@ function useDetail(command: Props["command"], channel: number, sound: BlockSound
     ? detail : whole;
 }
 
-const KeyStrip = memo(function KeyStrip({ slices, selected, pick, navigate, reverse }: {
+const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navigate, reverse }: {
   reverse: boolean;
+  assigned?: string;
   navigate: (event: KeyboardEvent) => void;
   slices: readonly SliceBlock[]; selected: SliceBlock; pick: (slice: SliceBlock) => void;
 }) {
@@ -82,7 +83,8 @@ const KeyStrip = memo(function KeyStrip({ slices, selected, pick, navigate, reve
     const held = selected.key === key;
     keys.push(<button type="button" className={dark ? "black" : "white"} key={key}
       style={{ left: (n - (dark ? 0.32 : 0)) * 100 / count + "%", width: (dark ? 64 : 100) / count + "%" }}
-      disabled={!slice} tabIndex={held ? 0 : -1} aria-pressed={held} aria-label={slice ? describe(slice, reverse) : noteName(key)}
+      disabled={!slice} tabIndex={held ? 0 : -1} aria-pressed={held} aria-current={slice && slice.id === assigned || undefined}
+      aria-label={slice ? describe(slice, reverse) + (slice.id === assigned ? ", One plays this slice" : "") : noteName(key)}
       data-hint={slice ? `Select slice ${sliceNumber(slice)} on ${noteName(key)}.` : undefined}
       onClick={e => { e.currentTarget.focus({ preventScroll: true }); if (slice) pick(slice); }}>
       {slice && <b>{sliceNumber(slice)}</b>}{key % 12 === 0 && <span>{noteName(key)}</span>}
@@ -297,7 +299,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
       {!!suggestions?.omitted && <span>{suggestions.omitted} hits omitted</span>}
     </div>
-    <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse} />
+    <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse}
+      assigned={sound.playback.mode === "one" ? sound.playback.id : undefined} />
     {cuts.question}
   </section>;
 }

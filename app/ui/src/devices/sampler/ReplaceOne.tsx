@@ -1,0 +1,20 @@
+import { useState } from "react";
+import { Modal } from "../../project/Modal";
+import { sliceNumber, type SliceBlock } from "./blocks";
+import { noteName } from "./samplerLayout";
+
+export function ReplaceOne({ choices, pick, cancel }: {
+  choices: SliceBlock[]; pick: (id: string) => void; cancel: () => void;
+}) {
+  const [id, select] = useState(choices[0].id);
+  return <Modal title="Which slice should One play?" onDismiss={cancel}>
+    <p className="modal-message">This cut removes the assigned slice. Choose one that stays.</p>
+    <select aria-label="Replacement slice" className="btn" value={id} onChange={e => select(e.target.value)}>
+      {choices.map(s => <option value={s.id} key={s.id}>Slice {sliceNumber(s)} · {noteName(s.key)}</option>)}
+    </select>
+    <div className="modal-actions">
+      <button type="button" className="btn" onClick={cancel}>Cancel</button>
+      <button type="button" className="btn primary" onClick={() => pick(id)}>Use slice</button>
+    </div>
+  </Modal>;
+}
