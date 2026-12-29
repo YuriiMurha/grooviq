@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 from refresh_install import place
@@ -694,6 +695,22 @@ class AgentTests(unittest.TestCase):
                      'app/ui/public/icon.svg', 'app/ui/tsconfig.app.json']:
             self.assertTrue(m.product_path(path), path)
         self.assertFalse(m.product_path('docs/research.md'))
+
+    def test_offline_only_change_reaches_qualified_refresh(self):
+        self.paths = ['offline/src/lib.rs']
+        self.assertEqual(self.agent.tick()['status'], 'installed')
+        self.assertIn(('refresh', self.latest), self.calls)
+
+    def test_workspace_crates_are_classified_for_refresh(self):
+        with (MODULE.parent.parent / 'Cargo.toml').open('rb') as manifest:
+            members = set(tomllib.load(manifest)['workspace']['members'])
+        for crate in members | {'sound-index', 'tools/starter-sounds'}:
+            with self.subTest(crate=crate):
+                product = crate not in {'tests/golden', 'tools/qa-fixture', 'tools/starter-sounds'}
+                self.assertEqual(m.product_path(f'{crate}/Cargo.toml'), product)
+                self.assertEqual(m.product_path(f'{crate}/src/lib.rs'), product)
+                self.assertFalse(m.product_path(f'{crate}/tests/check.rs'))
+        self.assertFalse(m.product_path('offline-docs/src/lib.rs'))
 
     def test_validation_lease_defers_and_preserves_foreign_bytes(self):
         lease = self.agent.ops / 'validation-lease.json'

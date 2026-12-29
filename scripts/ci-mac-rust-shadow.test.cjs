@@ -233,6 +233,10 @@ test("every native PR exemption has a required UI test command", () => {
     "capture-instruction-profiles.py", "test_capture_instruction_profiles.py");
   requireTests("test-quiet-host", "python3 -B scripts/test_quiet_host.py", "quiet_host.py", "test_quiet_host.py");
   requireTests("test-pre-commit", `${python} -m unittest discover -s scripts -p test_pre_commit.py -v`, "test_pre_commit.py");
+  const grid = ui.steps.find(step => step.run === "node ../../scripts/grid-budget.mjs");
+  assert.ok(grid && !grid.if && !grid["continue-on-error"]);
+  assert.equal(grid["working-directory"] ?? ui.defaults.run["working-directory"], "app/ui");
+  covered.add("scripts/grid-budget.mjs");
   assert.deepEqual(UI_TESTED_SCRIPTS, covered);
   for (const filename of covered) {
     assert.ok(readFileSync(join(__dirname, "..", filename)).length, filename);

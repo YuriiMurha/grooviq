@@ -119,6 +119,14 @@ class TransactionTests(unittest.TestCase):
     def old_preserved(self):
         self.assertEqual((self.app / 'Contents/MacOS/grooviq').read_bytes(), b'old')
 
+    def test_missing_app_rebuilds_after_unrelated_main_change_with_receipt(self):
+        self.app.rename(self.app.with_name('removed.app'))
+        with patch.object(self.refresh, 'changed_inputs', return_value=''):
+            result = self.refresh.refresh()
+        self.assertEqual(result['status'], 'installed')
+        self.assertIn(('build', 'b' * 40), self.calls)
+        self.assertEqual((self.app / 'Contents/MacOS/grooviq').read_bytes(), b'new')
+
     def test_main_movement_does_not_reconcile_unsettled_transaction(self):
         receipt = self.ops / 'installed.json'
         prior = receipt.read_bytes()
@@ -485,6 +493,26 @@ class TransactionTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_refresh_diff_includes_workspace_product_crates(self):
+        import tomllib
+        with (pathlib.Path(__file__).resolve().parents[1] / 'Cargo.toml').open('rb') as manifest:
+            members = set(tomllib.load(manifest)['workspace']['members'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            refresh = m.Refresh(root, root / 'cache', root / 'ops', root / 'app')
+            refresh.git('init', '--quiet', '--template=')
+            empty = refresh.git('write-tree')
+            for crate in members | {'sound-index', 'tools/starter-sounds', 'offline-docs'}:
+                with self.subTest(crate=crate):
+                    source = root / crate / 'src/lib.rs'
+                    source.parent.mkdir(parents=True)
+                    source.write_text('pub fn example() {}')
+                    refresh.git('read-tree', empty)
+                    refresh.git('add', '--', str(source.relative_to(root)))
+                    changed = refresh.changed_inputs(empty, refresh.git('write-tree'))
+                    product = crate not in {'tests/golden', 'tools/qa-fixture', 'tools/starter-sounds', 'offline-docs'}
+                    self.assertEqual(bool(changed), product)
+
     def test_immutable_archive_and_dependency_reuse(self):
         import io
         with tempfile.TemporaryDirectory() as tmp:
