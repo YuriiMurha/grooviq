@@ -530,32 +530,249 @@ mod tests {
         assert_eq!(s.project().arrangement.clips[0].start_tick, 960);
     }
 
-    #[test]
-    fn native_relink_still_needs_the_exact_revision_after_a_fader_change() {
-        let (session, assets, track) = media_rig();
-        let v = lock(&session).arrangement_version();
-        let drop = lock(&session)
+    fn imported_asset(session: &Mutex<Session>, assets: &AudioAssets, track: u32) -> u32 {
+        let v = lock(session).arrangement_version();
+        let drop = lock(session)
             .media_intent(v.generation, v.revision, import(track))
             .unwrap();
-        let audio = submit_media(&session, &assets, &drop, generated_file())
+        let audio = submit_media(session, assets, &drop, generated_file())
             .unwrap()
             .receive()
             .unwrap();
-        let ack = publish_received(&mut lock(&session), &drop, audio).unwrap();
-        let asset = ack.created_ids[0];
-        let intent = lock(&session)
-            .media_intent(
-                v.generation,
-                ack.state.revision,
-                MediaTarget::Relink { asset },
-            )
-            .unwrap();
-        let worker = submit_media(&session, &assets, &intent, generated_file()).unwrap();
-        let mut s = lock(&session);
-        move_master(&mut s);
-        assert!(s.check_media_intent(&intent).is_err());
-        let err = publish_received(&mut s, &intent, worker.receive().unwrap()).unwrap_err();
-        assert_eq!(err, "Stale arrangement revision; reload arrangement");
+        publish_received(&mut lock(session), &drop, audio)
+            .unwrap()
+            .created_ids[0]
+    }
+
+    #[test]
+    fn native_relink_survives_fader_and_recovers_the_prior_media() {
+        for missing in [false, true] {
+            for before_submission in [false, true] {
+                let (session, assets, track) = media_rig();
+                let dir = tempfile::tempdir().unwrap();
+                let asset = imported_asset(&session, &assets, track);
+                if missing {
+                    let mut s = lock(&session);
+                    let loaded = grooviq_project::Loaded {
+                        project: s.project().clone(),
+                        samples: Default::default(),
+                        warnings: vec![],
+                    };
+                    s.open(
+                        &dir.path().join("missing.grooviq"),
+                        loaded,
+                        Default::default(),
+                    )
+                    .unwrap();
+                }
+                let waveform = || {
+                    let generation = lock(&session).arrangement_version().generation;
+                    tauri::async_runtime::block_on(crate::arrangement_core::arrangement_waveform(
+                        &session, generation, asset, 1, 0, 128, 4,
+                    ))
+                    .map(|packet| packet[64..].to_vec())
+                };
+                let original_level = lock(&session).project().mixer.tracks[0].level;
+                let original = waveform();
+                if missing {
+                    assert_eq!(
+                        original.as_deref().unwrap_err(),
+                        "Audio is missing; relink it"
+                    );
+                } else {
+                    assert!(original.is_ok());
+                }
+                let v = lock(&session).arrangement_version();
+                let target = MediaTarget::Relink { asset };
+                let intent = lock(&session)
+                    .media_intent(v.generation, v.revision, target.clone())
+                    .unwrap();
+                // Same name, same geometry, different bytes. The old source must survive Undo.
+                let mut replacement = generated_file();
+                Arc::make_mut(&mut replacement.bytes)[44..]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .fill((-2000_i16).to_le_bytes());
+                let expected = replacement.bytes.clone();
+                if before_submission {
+                    move_master(&mut lock(&session));
+                }
+                let worker = submit_media(&session, &assets, &intent, replacement).unwrap();
+                let audio = worker.receive().unwrap();
+                if !before_submission {
+                    move_master(&mut lock(&session));
+                }
+                {
+                    let mut s = lock(&session);
+                    assert!(s.media_intent(v.generation, v.revision, target).is_err());
+                    let ack = publish_received(&mut s, &intent, audio).unwrap();
+                    assert_eq!(ack.state.revision, v.revision + 2);
+                    assert!(ack.created_ids.is_empty());
+                }
+                let replaced = waveform().unwrap();
+                assert_ne!(original.as_ref().ok(), Some(&replaced));
+                assert!(f32::from_le_bytes(replaced[..4].try_into().unwrap()) < 0.);
+                let step = |undo, level| {
+                    let mut s = lock(&session);
+                    let v = s.arrangement_version();
+                    s.step_project_history(v.generation, v.revision, undo, Instant::now())
+                        .unwrap();
+                    assert_eq!(s.project().mixer.tracks[0].level, level);
+                };
+                let save = |name: &str| {
+                    let mut s = lock(&session);
+                    let path = s.save(Some(&dir.path().join(name)), dir.path()).unwrap();
+                    let loaded = grooviq_project::load_budgeted(&path, &s.media_budget()).unwrap();
+                    (path, loaded)
+                };
+                step(true, Level::Db(-3.));
+                assert_eq!(waveform(), original);
+                let (old_path, old) = save("original.grooviq");
+                assert_eq!(
+                    old.samples.get(&asset).map(|f| f.bytes.as_ref()),
+                    (!missing).then(wav).as_ref()
+                );
+                step(true, original_level);
+                assert_eq!(waveform(), original);
+                step(false, Level::Db(-3.));
+                assert_eq!(waveform(), original);
+                step(false, Level::Db(-3.));
+                assert_eq!(waveform().unwrap(), replaced);
+                let (new_path, new) = save("replacement.grooviq");
+                assert_eq!(new.samples[&asset].bytes, expected);
+                let reopen = |path: &std::path::Path, loaded: grooviq_project::Loaded| {
+                    let mut s = lock(&session);
+                    let decoded =
+                        grooviq_project::decode_samples_budgeted(&loaded, &s.media_budget());
+                    s.open(path, loaded, decoded).unwrap();
+                };
+                reopen(&old_path, old);
+                assert_eq!(waveform(), original);
+                reopen(&new_path, new);
+                assert_eq!(waveform().unwrap(), replaced);
+            }
+        }
+    }
+
+    #[test]
+    fn native_relink_does_not_replace_an_intervening_edit_or_history_step() {
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            Undo,
+            Redo,
+            Cancel,
+            Supersede,
+            Replace,
+            Playlist,
+            Relink,
+        }
+        use Case::*;
+        for case in [Undo, Redo, Cancel, Supersede, Replace, Playlist, Relink] {
+            let (session, assets, track) = media_rig();
+            let asset = imported_asset(&session, &assets, track);
+            let step = |undo| {
+                let mut s = lock(&session);
+                let v = s.arrangement_version();
+                s.step_project_history(v.generation, v.revision, undo, Instant::now())
+                    .unwrap();
+            };
+            if matches!(case, Undo | Redo | Relink) {
+                move_master(&mut lock(&session));
+                if matches!(case, Redo | Relink) {
+                    step(true);
+                }
+            }
+            let start = || {
+                let s = lock(&session);
+                let v = s.arrangement_version();
+                s.media_intent(v.generation, v.revision, MediaTarget::Relink { asset })
+                    .unwrap()
+            };
+            let intent = start();
+            let prepared = submit_media(&session, &assets, &intent, generated_file())
+                .unwrap()
+                .receive()
+                .unwrap();
+            match case {
+                Undo => step(true),
+                Redo => step(false),
+                Relink => (),
+                _ => move_master(&mut lock(&session)),
+            }
+            match case {
+                Undo | Redo => (),
+                Cancel => assert!(lock(&session).cancel_media_request(intent.request())),
+                Supersede | Relink => {
+                    let later = start();
+                    let replacement = submit_media(&session, &assets, &later, generated_file())
+                        .unwrap()
+                        .receive()
+                        .unwrap();
+                    if matches!(case, Relink) {
+                        let mut s = lock(&session);
+                        assert!(s.view().project_can_redo);
+                        publish_received(&mut s, &later, replacement).unwrap();
+                        assert!(!s.view().project_can_redo);
+                    }
+                }
+                Replace => {
+                    let mut s = lock(&session);
+                    let loaded = grooviq_project::Loaded {
+                        project: s.project().clone(),
+                        samples: Default::default(),
+                        warnings: vec![],
+                    };
+                    s.open(
+                        std::path::Path::new("other.grooviq"),
+                        loaded,
+                        Default::default(),
+                    )
+                    .unwrap();
+                }
+                Playlist => {
+                    let mut s = lock(&session);
+                    let v = s.arrangement_version();
+                    let clip = s.project().arrangement.clips[0].id;
+                    let ack = s
+                        .edit_arrangement(
+                            v.generation,
+                            v.revision,
+                            vec![ArrangementEdit::SetClip {
+                                clip,
+                                name: "Changed".into(),
+                                muted: true,
+                            }],
+                            Instant::now(),
+                        )
+                        .unwrap();
+                    assert!(ack.changed);
+                }
+            }
+            {
+                let mut s = lock(&session);
+                let before = s.project().clone();
+                assert!(s.check_media_intent(&intent).is_err(), "{case:?}");
+                let history = s.history_usage();
+                let requests = s.pending_media_requests();
+                let expected = match case {
+                    Cancel | Supersede => "Media request cancelled or superseded",
+                    Replace => "Project replaced; reload arrangement",
+                    _ => "Stale arrangement revision; reload arrangement",
+                };
+                assert_eq!(
+                    publish_received(&mut s, &intent, prepared).unwrap_err(),
+                    expected,
+                    "{case:?}"
+                );
+                assert_eq!(s.project(), &before);
+                assert_eq!(s.history_usage(), history);
+                assert_eq!(s.pending_media_requests(), requests);
+                s.cancel_media_request(intent.request());
+            }
+            if matches!(case, Undo | Redo) {
+                step(matches!(case, Redo));
+            }
+        }
     }
 
     #[test]
