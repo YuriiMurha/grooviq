@@ -38,7 +38,7 @@ fn render<'a>(
 ) -> Result<grooviq_offline::PreparedAudio, RenderError> {
     prepare_warp(
         StereoView { left, right, rate },
-        plan,
+        plan.resolve(left.len(), rate)?,
         &AtomicBool::new(false),
     )
 }
@@ -118,7 +118,10 @@ fn reject_invalid_plan_before_publishing_audio() {
     p.destination[1] = 20;
     assert!(render(s, s, 7999, &p).is_err());
     assert!(render(s, &s[1..], 48000, &p).is_err());
-    assert!(render(&[f32::NAN; 10], s, 48000, &p).is_err());
+    assert_eq!(
+        render(&[f32::NAN; 10], s, 48000, &p).unwrap_err(),
+        RenderError::InvalidInput
+    );
     assert!(matches!(
         prepare_warp(
             StereoView {
@@ -126,7 +129,7 @@ fn reject_invalid_plan_before_publishing_audio() {
                 right: s,
                 rate: 48000
             },
-            &p,
+            p.resolve(s.len(), 48000).unwrap(),
             &AtomicBool::new(true)
         ),
         Err(RenderError::Cancelled)
@@ -474,4 +477,41 @@ fn drums_keep_the_bass_under_and_between_hits() {
         eprintln!("{frames} frames: bass {worst:.3} dB, max step {step:.5}");
         assert!(worst <= 1. && step < 0.008);
     }
+}
+
+#[test]
+fn preflight_names_bad_intervals_and_binds_the_input() {
+    let mut p = plan(4800, 4800, WarpMode::Tape);
+    p.source = vec![0, 2400, 4800];
+    p.destination = vec![0, 2400, 7201];
+    p.cents.push(0);
+    assert_eq!(
+        p.resolve(4800, 48000).unwrap_err(),
+        RenderError::InvalidPlan { interval: 1 }
+    );
+    p.destination[2] = 4800;
+    for (n, rate) in [(4799, 48000), (4800, 44100)] {
+        let s = vec![0.; n];
+        let input = StereoView {
+            left: &s,
+            right: &s,
+            rate,
+        };
+        assert_eq!(
+            prepare_warp(
+                input,
+                p.resolve(4800, 48000).unwrap(),
+                &AtomicBool::new(false)
+            )
+            .unwrap_err(),
+            RenderError::InvalidInput
+        );
+    }
+    let mut data = vec![f32::MAX; 4800];
+    data[2400] = -f32::MAX;
+    p.cents[0] = -1200;
+    assert_eq!(
+        render(&data, &data, 48000, &p).unwrap_err(),
+        RenderError::NonFinite
+    );
 }

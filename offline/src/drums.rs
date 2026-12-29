@@ -143,14 +143,14 @@ fn energy(input: StereoView<'_>, cancel: &AtomicBool) -> Result<(f64, f64), Rend
 
 pub(crate) fn drums(
     input: StereoView<'_>,
-    sections: Vec<Section>,
+    sections: &[Section],
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
     for section in sections {
         stretch(
             input,
-            &section,
+            section,
             input.rate as usize / 200,
             true,
             cancel,
@@ -159,7 +159,7 @@ pub(crate) fn drums(
                 out.right.push(r);
             },
         )?;
-        anchor(input, &section, out, cancel)?;
+        anchor(input, section, out, cancel)?;
         out.left.truncate(section.dest.end);
         out.right.truncate(section.dest.end);
     }

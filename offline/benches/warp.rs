@@ -61,7 +61,12 @@ fn main() {
         };
         let run = || {
             let start = Instant::now();
-            let audio = prepare_warp(input, &plan, &AtomicBool::new(false)).unwrap();
+            let audio = prepare_warp(
+                input,
+                plan.resolve(N, RATE).unwrap(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
             let elapsed = start.elapsed();
             assert_eq!(std::hint::black_box(&audio).frames(), OUT);
             elapsed
@@ -75,7 +80,7 @@ fn main() {
         // render cannot silently count as a successful cancellation.
         let cancel = AtomicBool::new(false);
         let latency = std::thread::scope(|s| {
-            let job = s.spawn(|| prepare_warp(input, &plan, &cancel));
+            let job = s.spawn(|| prepare_warp(input, plan.resolve(N, RATE).unwrap(), &cancel));
             std::thread::sleep(samples[1] / 3);
             let start = Instant::now();
             cancel.store(true, Ordering::Relaxed);

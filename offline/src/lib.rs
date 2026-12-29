@@ -10,5 +10,6 @@ mod drums;
 mod music;
 mod warp;
 pub use warp::{
-    PreparedAudio, RenderError, RenderPlan, StereoView, WARP_VERSION, WarpMode, prepare_warp,
+    PreparedAudio, RenderError, RenderPlan, ResolvedWarp, StereoView, WARP_VERSION, WarpMode,
+    prepare_warp,
 };

@@ -13,6 +13,7 @@ impl From<SessionError> for RenderError {
     }
 }
 
+#[derive(Debug, Default)]
 pub(crate) struct Section {
     pub source: Range<usize>,
     pub dest: Range<usize>,
@@ -140,7 +141,7 @@ pub(crate) fn fade(i: usize, frames: usize) -> f32 {
 
 pub(crate) fn music(
     input: StereoView<'_>,
-    sections: Vec<Section>,
+    sections: &[Section],
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {

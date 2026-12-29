@@ -36,7 +36,7 @@ pub struct RenderPlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
     InvalidInput,
-    InvalidPlan,
+    InvalidPlan { interval: usize },
     UnsupportedVersion,
     Cancelled,
     NonFinite,
@@ -75,6 +75,7 @@ impl Stereo {
 
 #[derive(Debug)]
 pub struct PreparedAudio {
+    version: u32,
     pcm: Stereo,
     rate: u32,
     boundaries: Vec<u64>,
@@ -82,6 +83,9 @@ pub struct PreparedAudio {
 }
 
 impl PreparedAudio {
+    pub fn version(&self) -> u32 {
+        self.version
+    }
     pub fn rate(&self) -> u32 {
         self.rate
     }
@@ -106,78 +110,147 @@ pub(crate) fn pitch(cents: i16) -> f64 {
     libm::exp2(f64::from(cents) / 1200.)
 }
 
-fn finite(input: StereoView<'_>, cancel: &AtomicBool) -> Result<(), RenderError> {
+fn finite(
+    input: StereoView<'_>,
+    cancel: &AtomicBool,
+    error: RenderError,
+) -> Result<(), RenderError> {
     for channel in [input.left, input.right] {
         for block in channel.chunks(1024) {
             check(cancel)?;
             if block.iter().any(|s| !s.is_finite()) {
-                return Err(RenderError::NonFinite);
+                return Err(error);
             }
         }
     }
     Ok(())
 }
 
-fn valid_spans(source: &[u64], dest: &[u64]) -> bool {
-    source.windows(2).zip(dest.windows(2)).all(|(s, d)| {
-        s[0] < s[1]
-            && d[0] < d[1]
-            && ((s[1] - s[0]).div_ceil(2)..=2 * (s[1] - s[0])).contains(&(d[1] - d[0]))
-    })
+const BOUNDARIES: usize = 65;
+const HITS: usize = 63;
+const CUTS: usize = BOUNDARIES + HITS;
+
+/// No heap allocation until admission. The original PCM is owned by the caller.
+#[derive(Debug)]
+pub struct ResolvedWarp {
+    version: u32,
+    mode: WarpMode,
+    input_frames: usize,
+    input_rate: u32,
+    converted_frames: usize,
+    rate: u32,
+    dest: [u64; BOUNDARIES],
+    count: usize,
+    trim: Range<u64>,
+    sections: [Section; CUTS - 1],
+    section_count: usize,
 }
 
-struct Geometry {
-    rate: u32,
-    source: Vec<u64>,
-    dest: Vec<u64>,
-    trim: Range<u64>,
-    sections: Vec<Section>,
+impl ResolvedWarp {
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+    pub fn frames(&self) -> usize {
+        self.dest[self.count - 1] as usize
+    }
+    pub fn boundaries(&self) -> &[u64] {
+        &self.dest[..self.count]
+    }
+    pub fn trim(&self) -> Range<u64> {
+        self.trim.clone()
+    }
+    fn capacity(&self) -> usize {
+        self.frames()
+            + if self.mode == WarpMode::Drums {
+                self.rate as usize / 200
+            } else {
+                0
+            }
+    }
+    /// Retained heap bytes, including any spare samples at the end of the vectors.
+    pub fn result_bytes(&self) -> usize {
+        self.capacity() * size_of::<[f32; 2]>() + size_of_val(self.boundaries())
+    }
+    /// Peak temporary heap bytes. Sessions and phase tables are used serially.
+    pub fn scratch_bytes(&self) -> usize {
+        let conversion = if self.rate == self.input_rate {
+            0
+        } else {
+            self.converted_frames * size_of::<[f32; 2]>()
+        };
+        // A 96 kHz portable session including FFT plans uses <17.5 MB.
+        let session = if self.mode == WarpMode::Tape {
+            0
+        } else {
+            18 * 1024 * 1024
+        };
+        // Rounding can leave a single output frame for just under 1.5
+        // nominal frames at 8:1. Even the shortest Tape slot stays below 12:1.
+        let table = 2 * 12 * 12 * PHASES * size_of::<f64>();
+        // Attack, overlap, pitch choices, transfer blocks and gap list.
+        conversion + session + table + 256 * 1024
+    }
 }
 
 impl RenderPlan {
-    fn resolve(&self, input: StereoView<'_>) -> Result<Geometry, RenderError> {
-        let n = input.left.len() as u64;
-        let limit = u64::from(input.rate) * 600;
-        if !(8000..=384000).contains(&input.rate)
-            || n == 0
-            || n > limit
-            || input.left.len() != input.right.len()
-        {
+    pub fn resolve(&self, frames: usize, input_rate: u32) -> Result<ResolvedWarp, RenderError> {
+        let n = frames as u64;
+        let limit = u64::from(input_rate) * 600;
+        if !(8000..=384000).contains(&input_rate) || n == 0 || n > limit {
             return Err(RenderError::InvalidInput);
         }
         if self.version != WARP_VERSION {
             return Err(RenderError::UnsupportedVersion);
         }
-        if !(2..=65).contains(&self.source.len())
-            || self.source.len() != self.destination.len()
-            || self.cents.len() != self.source.len() - 1
-            || self.cents.iter().any(|c| !(-1200..=1200).contains(c))
+        let invalid = |interval| RenderError::InvalidPlan { interval };
+        let count = self.source.len();
+        if !(2..=BOUNDARIES).contains(&count)
+            || self.destination.len() != count
+            || self.cents.len() != count - 1
             || self.source[0] != 0
             || self.destination[0] != 0
-            || self.source.last() != Some(&n)
-            || self.source.iter().any(|&v| v > n)
-            || self.destination.iter().any(|&v| v > limit)
-            || !valid_spans(&self.source, &self.destination)
-            || self.trim.is_empty()
-            || self.trim.end > n
-            || self.mode == WarpMode::Drums
-                && (self.hits.len() > 63
-                    || self.hits.iter().any(|&h| h >= n)
-                    || !self.hits.is_sorted())
         {
-            return Err(RenderError::InvalidPlan);
+            return Err(invalid(0));
         }
-        let rate = if (32000..=192000).contains(&input.rate) {
-            input.rate
+        let rate = if (32000..=192000).contains(&input_rate) {
+            input_rate
         } else {
             48000
         };
         let convert =
-            |f: u64| (f * u64::from(rate) + u64::from(input.rate) / 2) / u64::from(input.rate);
-        let source: Vec<_> = self.source.iter().copied().map(convert).collect();
-        let dest: Vec<_> = self.destination.iter().copied().map(convert).collect();
-        if !source.is_sorted_by(|a, b| a < b) || !dest.is_sorted_by(|a, b| a < b) {
-            return Err(RenderError::InvalidPlan);
+            |f: u64| (f * u64::from(rate) + u64::from(input_rate) / 2) / u64::from(input_rate);
+        let mut source = [0; BOUNDARIES];
+        let mut dest = [0; BOUNDARIES];
+        for i in 1..count {
+            let s = self.source[i];
+            let d = self.destination[i];
+            if s <= self.source[i - 1]
+                || s > n
+                || d <= self.destination[i - 1]
+                || d > limit
+                || !(-1200..=1200).contains(&self.cents[i - 1])
+            {
+                return Err(invalid(i - 1));
+            }
+            let len = s - self.source[i - 1];
+            source[i] = convert(s);
+            dest[i] = convert(d);
+            if !(len.div_ceil(2)..=2 * len).contains(&(d - self.destination[i - 1]))
+                || source[i] <= source[i - 1]
+                || dest[i] <= dest[i - 1]
+            {
+                return Err(invalid(i - 1));
+            }
+        }
+        if self.source[count - 1] != n {
+            return Err(invalid(count - 2));
+        }
+        let interval = |f| (self.source.partition_point(|&x| x <= f) - 1).min(count - 2);
+        if self.trim.is_empty() || self.trim.end > n {
+            return Err(invalid(interval(self.trim.start)));
         }
         // Map in the original interval, rounding only the final output frame.
         let project = |f: u64| {
@@ -185,34 +258,38 @@ impl RenderPlan {
             let len = self.source[i] - self.source[i - 1];
             let pos = self.destination[i - 1] * len
                 + (f - self.source[i - 1]) * (self.destination[i] - self.destination[i - 1]);
-            let den = u128::from(len) * u128::from(input.rate);
+            let den = u128::from(len) * u128::from(input_rate);
             ((u128::from(pos) * u128::from(rate) + den / 2) / den) as u64
         };
         let trim = project(self.trim.start)..project(self.trim.end);
         if trim.is_empty() {
-            return Err(RenderError::InvalidPlan);
+            return Err(invalid(interval(self.trim.start)));
         }
-        let mut cuts: Vec<_> = source
-            .iter()
-            .copied()
-            .zip(dest.iter().copied())
-            .map(|(s, d)| (s, d, false))
-            .collect();
+        let mut cuts = [(0, 0, false); CUTS];
+        for i in 0..count {
+            cuts[i] = (source[i], dest[i], false);
+        }
+        let mut used = count;
         if self.mode == WarpMode::Drums {
-            for &hit in &self.hits {
+            for (i, &hit) in self.hits.iter().enumerate() {
+                if i >= HITS || hit >= n || (i > 0 && hit < self.hits[i - 1]) {
+                    return Err(invalid(interval(hit)));
+                }
                 let (s, d) = (convert(hit), project(hit));
-                if let Some(cut) = cuts.iter_mut().find(|c| c.0 == s || c.1 == d) {
+                if let Some(cut) = cuts[..used].iter_mut().find(|c| c.0 == s || c.1 == d) {
                     cut.2 = true;
                 } else {
-                    cuts.push((s, d, true));
+                    cuts[used] = (s, d, true);
+                    used += 1;
                 }
             }
-            cuts.sort_unstable();
+            cuts[..used].sort_unstable();
         }
-        let mut sections: Vec<Section> = Vec::with_capacity(cuts.len() - 1);
-        for pair in cuts.windows(2) {
+        let mut sections: [Section; CUTS - 1] = std::array::from_fn(|_| Section::default());
+        let mut section_count = 0;
+        for pair in cuts[..used].windows(2) {
             let (s, d, protected) = pair[0];
-            let i = source.partition_point(|&x| x <= s) - 1;
+            let i = source[..count].partition_point(|&x| x <= s) - 1;
             let section = Section {
                 source: s as usize..pair[1].0 as usize,
                 dest: d as usize..pair[1].1 as usize,
@@ -220,7 +297,7 @@ impl RenderPlan {
                 tempo: (self.source[i + 1] - self.source[i]) as f64
                     / (self.destination[i + 1] - self.destination[i]) as f64,
             };
-            if let Some(last) = sections.last_mut()
+            if let Some(last) = sections[..section_count].last_mut()
                 && self.mode != WarpMode::Tape
                 && !protected
                 && last.cents == section.cents
@@ -229,15 +306,22 @@ impl RenderPlan {
                 last.source.end = section.source.end;
                 last.dest.end = section.dest.end;
             } else {
-                sections.push(section);
+                sections[section_count] = section;
+                section_count += 1;
             }
         }
-        Ok(Geometry {
+        Ok(ResolvedWarp {
+            version: self.version,
+            mode: self.mode,
+            input_frames: frames,
+            input_rate,
+            converted_frames: source[count - 1] as usize,
             rate,
-            source,
             dest,
+            count,
             trim,
             sections,
+            section_count,
         })
     }
 }
@@ -318,17 +402,16 @@ fn resample(
 
 fn tape(
     input: StereoView<'_>,
-    source: &[u64],
-    dest: &[u64],
-    cents: &[i16],
+    sections: &[Section],
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
     let release = (input.rate as f32 * 0.002).round() as usize;
-    let mut gaps = Vec::with_capacity(cents.len());
-    for (i, &pitch_cents) in cents.iter().enumerate() {
-        let span = source[i] as usize..source[i + 1] as usize;
-        let slot = (dest[i + 1] - dest[i]) as usize;
+    let mut gaps = Vec::with_capacity(sections.len());
+    for section in sections {
+        let span = section.source.clone();
+        let slot = section.dest.len();
+        let pitch_cents = section.cents;
         let speed = span.len() as f64 / slot as f64 * libm::pow(2., f64::from(pitch_cents) / 1200.);
         let filter = (speed != 1.).then(|| Resampler::new(speed));
         let audio = StereoView {
@@ -361,7 +444,7 @@ fn tape(
             out.right.push(r * gain);
         }
         if written < slot || pitch_cents < 0 {
-            gaps.push(dest[i] as usize + written..dest[i + 1] as usize);
+            gaps.push(section.dest.start + written..section.dest.end);
         }
     }
     // As in the continuous sampler, measure unmodified endpoints in reverse.
@@ -385,39 +468,41 @@ fn tape(
 
 pub fn prepare_warp(
     input: StereoView<'_>,
-    plan: &RenderPlan,
+    geo: ResolvedWarp,
     cancel: &AtomicBool,
 ) -> Result<PreparedAudio, RenderError> {
     check(cancel)?;
-    let geo = plan.resolve(input)?;
-    finite(input, cancel)?;
+    if input.left.len() != geo.input_frames
+        || input.right.len() != geo.input_frames
+        || input.rate != geo.input_rate
+    {
+        return Err(RenderError::InvalidInput);
+    }
+    finite(input, cancel, RenderError::InvalidInput)?;
     let converted;
     let input = if input.rate == geo.rate {
         input
     } else {
-        let frames = *geo.source.last().unwrap() as usize;
+        let frames = geo.converted_frames;
         let mut buf = Stereo::new(frames);
         resample(input, 0..input.left.len() as u64, frames, &mut buf, cancel)?;
         converted = buf;
         converted.view(geo.rate)
     };
-    let extra = if plan.mode == WarpMode::Drums {
-        geo.rate as usize / 200
-    } else {
-        0
-    };
-    let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize + extra);
-    match plan.mode {
-        WarpMode::Drums => crate::drums::drums(input, geo.sections, &mut pcm, cancel)?,
-        WarpMode::Music => crate::music::music(input, geo.sections, &mut pcm, cancel)?,
-        WarpMode::Tape => tape(input, &geo.source, &geo.dest, &plan.cents, &mut pcm, cancel)?,
+    let mut pcm = Stereo::new(geo.capacity());
+    let sections = &geo.sections[..geo.section_count];
+    match geo.mode {
+        WarpMode::Drums => crate::drums::drums(input, sections, &mut pcm, cancel)?,
+        WarpMode::Music => crate::music::music(input, sections, &mut pcm, cancel)?,
+        WarpMode::Tape => tape(input, sections, &mut pcm, cancel)?,
     }
-    finite(pcm.view(geo.rate), cancel)?;
+    finite(pcm.view(geo.rate), cancel, RenderError::NonFinite)?;
     check(cancel)?;
     Ok(PreparedAudio {
         pcm,
         rate: geo.rate,
-        boundaries: geo.dest,
+        boundaries: geo.boundaries().to_vec(),
+        version: geo.version,
         trim: geo.trim,
     })
 }
