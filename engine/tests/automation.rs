@@ -1,4 +1,8 @@
 use grooviq_engine::*;
+
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 fn channel() -> ChannelSetup {
     ChannelSetup::sampler(ChannelId(1), None, vec![], ChannelMix::default())
 }
