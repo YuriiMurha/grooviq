@@ -786,3 +786,26 @@ test("a second confirmed placement replaces the first receipt during a held Undo
   expect(await held).toBe("9:1:48");
   expect(await model.undoPending(first)).toBeNull();
 });
+
+test("a replacement retires the panel's fresh channel and a reopened panel cannot inherit a pending add", async () => {
+  const { model, submit } = await fixture();
+  const first = model.openPanel();
+  model.move(0);
+  const add = model.place();
+  model.acceptedPlacement("9:1:1", 7);
+  await add;
+  expect(first.added).toBe(7);
+  model.retirePlacements();
+  expect(first.added).toBeUndefined();
+
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(1);
+  const pending = model.place();
+  model.closePanel();
+  const reopened = model.openPanel();
+  model.acceptedPlacement("9:1:2", 8);
+  release();
+  await pending;
+  expect(reopened.added).toBeUndefined();
+});
