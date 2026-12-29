@@ -272,6 +272,7 @@ impl Command {
 /// One allocation carries the new sound in and displaced owners out.
 /// None in the parameter array leaves that control untouched.
 pub(crate) struct SamplerUpdate {
+    pub preview: Option<Box<crate::sampler_preview::Pass>>,
     pub channel: ChannelId,
     pub instance: u64,
     pub replace: bool,
@@ -304,6 +305,7 @@ pub(crate) enum Msg {
         sample: Option<Arc<SampleBuf>>,
     },
     PublishSampler(Box<SamplerUpdate>),
+    SamplerPreview(Box<crate::sampler_preview::Player>),
     /// The pattern to play; the old one goes back through the trash queue.
     SetPattern(Box<PatternData>),
     SetSong(Box<crate::SongData>),
@@ -408,6 +410,12 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
             }
             Msg::RemoveChannel(id) | Msg::SetSample { channel: id, .. } => {
                 cut.push(id);
+                continue;
+            }
+            Msg::SamplerPreview(player) => {
+                if player.ticket.position().is_some() {
+                    kept.push(Msg::SamplerPreview(player));
+                }
                 continue;
             }
             Msg::PublishSampler(update) => {
@@ -522,6 +530,8 @@ pub(crate) enum Trash {
     Sample(Arc<SampleBuf>),
     SamplerRevision(Arc<RegionBank>),
     SamplerUpdate(Box<SamplerUpdate>),
+    SamplerPreview(Box<crate::sampler_preview::Player>),
+    PreviewPass(Box<crate::sampler_preview::Pass>),
     Pattern(Box<PatternData>),
     Song(Box<crate::SongData>),
     Timeline(Box<TimelineUpdate>),

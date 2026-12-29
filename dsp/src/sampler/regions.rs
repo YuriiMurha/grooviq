@@ -293,6 +293,15 @@ impl RegionBank {
         })
     }
 
+    pub fn mode(&self) -> KeyMode {
+        self.mode
+    }
+
+    /// Source order, independent of the assigned MIDI keys.
+    pub fn regions(&self) -> impl ExactSizeIterator<Item = &Region> {
+        self.slots.iter().map(|(region, _)| region)
+    }
+
     pub fn trim(&self) -> Option<Range<usize>> {
         self.trim.clone()
     }
