@@ -265,6 +265,22 @@ test("New and selection restore focus when a click leaves it on the popup", asyn
   await expect(chip(app)).toHaveAccessibleName(/New pattern/);
 });
 
+test("a refused New returns to the caret in a half-written pattern name", async ({ app, mock }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("Ver");
+  await expect(field).toHaveValue("Ver");
+  await mock.eval("m => m.refuseNext('pattern_edit', 'Wait for the current edit.')");
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("se");
+  await expect(field).toHaveValue("Verse");
+});
+
 test("a pointer press on the list clears the native menu's remembered text focus", async ({ app, mock }) => {
   const panel = list(app);
   await chip(app).press("ArrowDown");
