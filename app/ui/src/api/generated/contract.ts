@@ -659,6 +659,7 @@ export type CommandMap = {
   channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   channel_duplicate: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; channel: number }; reply: DuplicatedChannel };
+  channel_mix_live: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; channel: number; field: string; value?: number | null }; reply: null };
   channel_note: { args: { channel: number; key: number; velocity: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
   channel_param_live: { args: { channel: number; param: string; value: number }; reply: null };
   channel_preview: { args: { channel: number; on: boolean; /** JSON range: 0 through 2^53 - 1; issued live press IDs start at 1. */ press?: number | null }; reply: /** JSON range: 1 through 2^53 - 1 for an issued live press ID. */ number | null };
