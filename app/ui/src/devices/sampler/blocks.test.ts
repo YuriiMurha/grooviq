@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockState, gridPlan, hitStarts, predictRecut, previewShape, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
+  blockState, gridPlan, hitStarts, predictRecut, previewShape, reduceBlocks, sliceForKey, sliceNumber, sliceUndo, tighten,
   type BlockGesture, type BlockSound, type BlockState,
 } from "./blocks";
 
@@ -166,6 +166,18 @@ describe("Slice settings", () => {
 });
 
 describe("Chop timing", () => {
+  it("Tighten keeps endpoints, resolves collisions by distance then time, and reports skipped IDs", () => {
+    const map = (positions: number[]) => ({ ...sound, frames: 24000, playback: { mode: "slices" as const }, slices: positions.map((trigger, i) =>
+      ({ ...sound.slices[0], id: String(100 + i), start: i * 3000, trigger })) });
+    const input = map([0, 5300, 6500, 17000, 20000, 23999]);
+    const { frames, skipped } = tighten(input);
+    expect(frames).toEqual([0, 5300, 6000, 18000, 20000, 23999]);
+    expect(skipped).toEqual(["101", "104", "105"]);
+    expect(tighten(map([0, 5800, 6200])).frames).toEqual([0, 6000, 6200]);
+    expect(reduceBlocks(blockState(input), { type: "tighten" }).commands[0].change).toEqual({ type: "triggers", frames });
+    expect(reduceBlocks(blockState(map(frames)), { type: "tighten" }).commands).toEqual([]);
+    expect(reduceBlocks(blockState(map([0])), { type: "tighten" }).commands).toEqual([]);
+  });
   it("existing starts and Whole on an uncut sound are quiet no-ops, including at the snap threshold", () => {
     const uncut = blockState({ ...sound, slices: sound.slices.slice(0, 1), playback: { mode: "whole" } });
     expect(reduceBlocks(uncut, { type: "whole" })).toEqual({ state: uncut, handled: true, commands: [] });

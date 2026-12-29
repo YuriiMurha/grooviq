@@ -463,6 +463,8 @@
 .shape-strip .dbutton[aria-pressed=true] { color: var(--well); background: var(--block); }
 .shape-strip .dfield { align-items: center; padding: 0 7px; height: 26px; min-width: 100px; }
 .shape-strip .dtoggle { height: 26px; color: var(--text); }
+.shape-range { overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+@container (max-width: 839px) { .shape-range { display: none; } }
 .shape-strip [aria-pressed=mixed] .dtoggle-led {
   width: 9px; height: 9px; box-shadow: inset 0 0 0 1px var(--text);
   background: linear-gradient(90deg, var(--text) 50%, transparent 50%);
@@ -481,7 +483,29 @@
 @container (max-width: 445px) {
   .shape-strip { flex-wrap: nowrap; }
   .shape-strip > b, .shape-strip > strong { display: none; }
-  .shape-strip .dfield { flex: 1; min-width: 0; }
+  .shape-strip .dfield { flex: 1; min-width: 0; padding-inline: 3px; gap: 2px; }
   .shape-strip .dbutton { padding-inline: 6px; }
   .shape-options.popup { left: 0; }
+}
+
+.block-player, .block-mode { display: flex; align-items: center; gap: 8px; }
+.block-player .block-keys { flex: 1; height: 100%; }
+.block-mode { color: var(--muted); font-size: 11px; }
+.block-mode .dbutton { padding: 0 5px; }
+.block-mode .dseg button { padding: 0 6px; }
+.tight-target { position: absolute; bottom: 0; height: 18px; border-left: 2px dashed var(--text); pointer-events: none; }
+.block-flag[data-conflict]::after {
+  content: "!"; position: absolute; bottom: 0; right: 0; padding: 0 2px;
+  color: var(--well); background: var(--warn); font-weight: bold; font-size: 11px;
+}
+.block-notice {
+  position: absolute; right: 8px; bottom: 16px; padding: 4px 7px; background: var(--panel);
+  border: 1px solid var(--line); color: var(--text); pointer-events: none; z-index: 4;
+}
+.sampler :is(.dctl[aria-disabled=true], .dtoggle:disabled) { opacity: 0.55; cursor: default; }
+@container (max-width: 445px) {
+  .slice-blocks:has(.block-mode) { grid-template-rows: auto minmax(0, 1fr) auto 74px; }
+  .block-player:has(.block-mode) { flex-direction: column; align-items: stretch; gap: 4px; }
+  .block-mode { gap: 5px; justify-content: space-between; }
+  .block-mode .dseg button { padding-inline: 5px; }
 }

@@ -76,6 +76,7 @@ export type BlockGesture =
   | { type: "cut"; frame: number }
   | ({ type: "knife"; time: number } & Snap)
   | { type: "timing"; frame: number }
+  | { type: "tighten" }
   | { type: "whole" }
   | { type: "join"; replacement?: string }
   | { type: "grid"; division: 4 | 8 | 16; replacement?: string }
@@ -217,6 +218,30 @@ export function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames
   return !altKey && Math.abs(nearest - frame) <= snapFrames ? nearest : Math.round(frame);
 }
 
+/** Match Off timing in the project. A tie goes to the earlier slice.
+ * Moving a winner can free its neighbour on the following pass. */
+export function tighten(sound: BlockSound) {
+  const frames = sound.slices.map(s => s.trigger);
+  const targets = frames.map(at => snapFrame(sound, at, { snapFrames: Infinity }));
+  const closest = new Map<number, number>();
+  for (let i = 1; i < frames.length; i++) {
+    const target = targets[i], other = closest.get(target);
+    if (other === undefined || Math.abs(target - frames[i]) < Math.abs(target - frames[other])) closest.set(target, i);
+  }
+  for (let pass = 0; pass < closest.size; pass++) {
+    let moved = false;
+    for (const [target, i] of closest) {
+      if (target === frames[i] || target <= frames[i - 1] || target >= (frames[i + 1] ?? sound.frames)) continue;
+      frames[i] = target;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  const skipped = sound.slices.filter((_, i) => frames[i] !== targets[i]).map(s => s.id);
+  const changed = frames.filter((at, i) => at !== sound.slices[i].trigger);
+  return { frames, skipped, changed };
+}
+
 function move(state: BlockState, index: number, field: DragField, delta: number, snap: Snap): BlockChange | null {
   if (!Number.isFinite(delta) || !delta) return null;
   const { sound } = state;
@@ -336,6 +361,10 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
       return keyboard(state, index, gesture);
     case "timing":
       return result(state, move(state, index, "trigger", gesture.frame - slices[index].trigger, {}));
+    case "tighten": {
+      const { frames, changed } = tighten(sound);
+      return result(state, changed.length ? { type: "triggers", frames } : null);
+    }
     case "knife":
     case "cut": {
       const at = gesture.type === "knife" ? knifeFrame(sound, snapFrame(sound, gesture.time, gesture)) : gesture.frame;

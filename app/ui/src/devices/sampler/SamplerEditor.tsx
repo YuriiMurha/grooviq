@@ -104,6 +104,8 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
 
   const control = ({ id, kind }: Placement, opts: { row?: boolean; size?: number } = {}) => {
     const p = samplerParam(id);
+    const fixed = sampler.sound?.playback.mode === "slices" && ["root", "pitch_track", "glide"].includes(id);
+    const hint = fixed ? "Switch Keys play to One or Whole to use this control." : p.does;
     if (kind === "segmented") {
       return (
         <Segmented
@@ -120,7 +122,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       );
     }
     if (kind === "toggle") {
-      return <Toggle key={id} id={id} label={p.label} does={p.does} on={v(id) >= 0.5} onChange={(on) => params.set(id, on ? 1 : 0)} />;
+      return <Toggle key={id} id={id} label={p.label} does={hint} disabled={fixed} on={v(id) >= 0.5} onChange={(on) => params.set(id, on ? 1 : 0)} />;
     }
     return (
       <Knob
@@ -131,7 +133,8 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
         label={p.label}
         name={p.name}
         format={(x) => formatValue(p, x)}
-        does={p.does}
+        does={hint}
+        disabled={fixed}
         variant={kind === "field" ? "field" : "knob"}
         row={opts.row}
         size={opts.size}
