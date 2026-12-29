@@ -320,13 +320,16 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
   }, []);
   const showPlaylist = () => dispatch({ type: "playlist", collapsed });
   const showMixer = () => dispatch({ type: "mixer" }, mixerToggle.current ?? undefined);
+  const narrow = isCompactWindow(size?.width ?? window.innerWidth);
   const showSounds = () => sounds.focusBrowser.current?.();
   useFindBindings({
-    playlist: { run: showPlaylist, reveal: () => { if (!playlistVisible) showPlaylist(); },
+    playlist: { run: showPlaylist,
       anchor: () => panelControls?.querySelector('[aria-label="Playlist"]') ?? null },
-    mixer: { run: showMixer, reveal: () => { if (!mixerVisible) showMixer(); }, anchor: () => mixerToggle.current },
+    mixer: { run: () => mixerVisible ? mixerFocus.current?.focus({ preventScroll: true }) : showMixer(),
+      anchor: () => mixerToggle.current },
     rack: { run: () => dispatch({ type: "rack" }), anchor: () => area.current?.querySelector(".rack-head h2") ?? null },
-    sounds: { run: showSounds, reveal: showSounds, anchor: () => document.querySelector(".sb-search input, .sb-choose") },
+    sounds: { run: showSounds, reveal: narrow ? showSounds : undefined,
+      anchor: () => document.querySelector(".sb-search input, .sb-choose") ?? document.querySelector(".sb-trigger") },
   });
   if (!view) return null;
 
@@ -350,7 +353,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
           </div>
           <FindButton onError={onError} />
         </>, panelControls)}
-        <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={isCompactWindow(size?.width ?? window.innerWidth)} startDrag={sounds.startDrag}
+        <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={narrow} startDrag={sounds.startDrag}
           cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>

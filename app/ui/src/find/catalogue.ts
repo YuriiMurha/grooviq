@@ -23,13 +23,14 @@ export function catalogue(platform: string) {
   const add = "Channel rack, Add channel";
   const patterns = "Top bar, Patterns";
   const settings = "Top bar, Sound output";
+  const missingChannel = document.querySelector(".channel-row") ? "Select a channel first." : "Add a channel first.";
   const missingAdd = document.querySelector(".waiting-name")
     ? "Place the waiting sound or put it back first." : "Close notes to see Add channel.";
   function item(id: string, label: string, icon: IconName, place: string, aliases: readonly string[], shortcut?: string) {
     const binding = bindingFor(id);
-    const missing = place === row ? "Select a channel first." : missingAdd;
+    const missing = place === row ? missingChannel : missingAdd;
     results.push({ id, label: binding?.label ?? label, icon, place: binding?.place ?? place, aliases,
-      shortcut: binding?.shortcut ?? shortcut, disabled: binding ? binding.disabled : missing, canReveal: !!binding });
+      shortcut: binding?.shortcut ?? shortcut, disabled: binding ? binding.disabled : missing, canReveal: !!binding?.anchor() });
   }
   for (const { action, label, icon, aliases } of projectItems) {
     item(action, label, icon, "Top bar, Project", aliases, action === "settings" ? undefined : shortcutLabel(action, platform));

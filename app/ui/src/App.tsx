@@ -515,7 +515,7 @@ export function App() {
     },
   });
   const option = (selector: string): FindBinding => ({
-    anchor: at(selector), reveal: settings,
+    anchor: () => at(selector)() ?? at(".toolbar-audio .chip")(), reveal: settings,
     run: () => {
       flushSync(settings);
       const target = at(selector)();
@@ -527,7 +527,9 @@ export function App() {
   useFindBindings({
     play: { anchor: at(".transport-btn.play"), run: play },
     stop: { anchor: at('.transport-btn[aria-label="Stop"]'), run: stop },
-    record: { anchor: at(".transport-btn.record"), shortcut: keyboard ? undefined : recordKey, run: () => toggleRecord(recordPresses.get() ?? recording) },
+    record: { anchor: at(".transport-btn.record"), shortcut: keyboard ? undefined : recordKey,
+      get label() { return (recordPresses.get() ?? recording) ? "Stop recording" : "Record"; },
+      run: () => toggleRecord(recordPresses.get() ?? recording) },
     undo: { anchor: undo, run: () => undo()?.click(),
       get label() { return undo()?.getAttribute("aria-label") ?? "Undo"; },
       get disabled() { return undo()?.getAttribute("aria-disabled") === "false" ? undefined : recording ? "Recording…" : "Nothing to undo."; } },

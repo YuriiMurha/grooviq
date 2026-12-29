@@ -147,15 +147,21 @@ test("a disabled action stays put and Undo reverses exactly one selected-channel
   await expect.poll(async () => (await mock.view()).channels[0].mute).toBe(false);
 });
 
-test("Show where opens the view once, never edits and leaves the target clickable", async ({ app, mock }) => {
+test("Show where preserves the open view and leaves the target clickable", async ({ app, mock }) => {
   await app.emulateMedia({ reducedMotion: "reduce" });
-  await find(app, "piano roll");
-  await field(app).press("Shift+Enter");
   const notes = app.getByRole("region", { name: "Piano roll", exact: true });
-  await expect(notes).toBeVisible();
   await find(app, "piano roll");
   await field(app).press("Shift+Enter");
+  await expect(app.locator(".notes-button.find-ring")).toBeVisible();
+  await expect(notes).toBeHidden();
+  await app.keyboard.press("F7");
   await expect(notes).toBeVisible();
+  for (const query of ["mixer", "playlist", "piano roll"]) {
+    await find(app, query);
+    await field(app).press("Shift+Enter");
+    await expect(field(app)).toBeHidden();
+    await expect(notes).toBeVisible();
+  }
   await find(app, "mute");
   await app.getByRole("button", { name: "Show where Mute Kick is" }).click();
   const mute = app.getByRole("button", { name: "Mute Kick" });

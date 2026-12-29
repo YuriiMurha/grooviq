@@ -139,7 +139,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   };
   const show = () => setOpen("list");
   const place = () => trigger.current;
-  const disabled = busy || !bank ? "Wait for the pattern edit to finish." : undefined;
+  const disabled = loadError ? "Reload the patterns first." : busy || !bank ? "Wait for the pattern edit to finish." : undefined;
   const perform = (action: PickerAction) => {
     flushSync(show);
     void commit(action);
