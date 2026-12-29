@@ -139,6 +139,7 @@ function readWorkflow(file = "ci.yml") {
 test("Windows batch evidence covers exactly the successful native body", () => {
   const { steps } = readWorkflow().jobs["rust-windows"];
   const context = {
+    needs: { changes: { result: "success", outputs: { mac: "true" } } },
     runner: { os: "Windows" },
     github: { event_name: "push", ref: "refs/heads/merge-train/batch", repository_id: String(repo) },
     cancelled: () => false, failure: () => false,
@@ -255,8 +256,10 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
 
   const all = Object.keys(workflow.jobs);
   for (const [event, ref, expected, pathSelection = "true", mac = pathSelection] of [
-    ["push", "refs/heads/main", all, "true", "false"],
-    ["push", "refs/heads/merge-train/batch", all, "true", "false"],
+    ["push", "refs/heads/main", all],
+    ["push", "refs/heads/main", all.filter(id => id !== "rust-macos"), "true", "false"],
+    ["push", "refs/heads/merge-train/batch", all],
+    ["push", "refs/heads/merge-train/batch", all.filter(id => id !== "rust-macos"), "true", "false"],
     ["pull_request", "refs/pull/42/merge", all],
     ["pull_request", "refs/pull/42/merge", all.filter(id => id !== "rust-macos"), "true", "false"],
     ["pull_request", "refs/pull/42/merge", ["changes", "ui"], "false"],
@@ -280,11 +283,13 @@ test("push and PR check names are literal, including the path-skipped Rust jobs"
   }
 });
 
-test("Mac selector fallback requires an explicit successful PR decision", () => {
+test("Mac selector fallback requires an explicit successful selector decision", () => {
   const { jobs } = readWorkflow();
   const github = { event_name: "pull_request" };
   assert.equal(jobs.changes.outputs.mac, "${{ steps.select.outputs.mac }}");
-  assert.equal(jobs.changes.steps.find(step => step.uses === "actions/checkout@v5").with["fetch-depth"], 2);
+  const depth = jobs.changes.steps.find(step => step.uses === "actions/checkout@v5").with["fetch-depth"];
+  assert.equal(evaluate(depth, { github: { ref: "refs/pull/42/merge" } }), 2);
+  assert.ok(evaluate(depth, { github: { ref: "refs/heads/merge-train/batch" } }) >= 11);
   const selected = { changes: { result: "success", outputs: { mac: "true" } } };
   assert.equal(evaluate(jobs["rust-macos"].if, { needs: selected, github, cancelled: () => true }, true), false);
   for (const [result, mac, run] of [
@@ -306,7 +311,8 @@ test("Windows takes both default engine checks only for a selector-approved Mac 
     ["pull_request", "success", "true", false],
     ["pull_request", "success", undefined, false],
     ["pull_request", "failure", "false", false],
-    ["push", "success", "false", false],
+    ["push", "success", "false", true],
+    ["push", "failure", "false", false],
   ]) {
     const context = {
       github: { event_name: event }, runner: { os: "Windows" },
@@ -451,6 +457,7 @@ test("only successful observer approval skips the Mac body and Windows keeps the
   const context = {
     runner: { os: "macOS" }, github: { event_name: "push", ref: "refs/heads/main", repository_id: String(repo) },
     cancelled: () => false, failure: () => true,
+    needs: { changes: { result: "success", outputs: { mac: "true" } } },
     steps: { mac_receipt: { outputs: {} }, nextest: {}, default_no_alloc: {}, nextest_replays: {} },
   };
   for (const [event, branch, repository, os, expected] of [
@@ -954,6 +961,20 @@ test("an incomplete exact-head query cannot hide a second push receipt", async (
   const get = input.get;
   input.get = path => path.includes("head_sha=") ? { total_count: 2, workflow_runs: [run] } : get(path);
   assert.deepEqual(await decideMacRustShadow(input), wouldRun("batch-superseded-or-ambiguous"));
+});
+
+test("the train may require a Mac without changing receipt membership", async () => {
+  const f = fixture();
+  const marked = f.batchCommit.message.replace("Train-Base:", "Train-Mac: required\n\nTrain-Base:");
+  f.batchCommit.message = marked;
+  assert.deepEqual(await decideMacRustShadow(f.input), receipt(1, 31));
+  for (const invalid of ["Train-Mac: skip", "Train-Mac: required\n\nTrain-Mac: required"]) {
+    f.batchCommit.message = marked.replace("Train-Mac: required", invalid);
+    assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("landing-unproven"));
+  }
+  f.batchCommit.message = marked;
+  f.job.conclusion = "skipped";
+  assert.deepEqual(await decideMacRustShadow(f.input), wouldRun("mac-job-unproven"));
 });
 
 test("rejects partial, manual/unproven and divergent train compositions", async () => {

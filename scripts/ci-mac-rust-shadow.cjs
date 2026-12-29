@@ -79,7 +79,9 @@ function singleParent(commit) {
 
 function readComposition(message) {
   if (typeof message !== "string" || message.length > 4096) return null;
-  const [title, blank, baseLine, ...trailers] = message.trimEnd().split("\n");
+  const lines = message.trimEnd().split("\n");
+  if (lines[2] === "Train-Mac: required" && lines[3] === "") lines.splice(2, 2);
+  const [title, blank, baseLine, ...trailers] = lines;
   const base = baseLine?.match(/^Train-Base: ([0-9a-f]{40})$/)?.[1];
   if (title !== "Merge train batch" || blank !== "" || !isSha(base)) return null;
   const members = [];
