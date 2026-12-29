@@ -10,11 +10,12 @@ export const patternEdit = (base: PatternsView, edit: PatternEdit) =>
 
 /** Ends recording and waits for its End/barrier. Admission/queue refusals stop the transition;
  * only the explicit recordingSettling acknowledgement is retried. */
-export async function settlePattern(base?: PatternsView): Promise<PatternReply> {
+export async function settlePattern(base?: PatternsView, signal?: AbortSignal): Promise<PatternReply> {
   let state = base ?? await patternList();
   const until = performance.now() + 2000;
   let disarmed = false;
   for (;;) {
+    signal?.throwIfAborted();
     const reply = await patternEdit(state, { kind: "settle" });
     disarmed ||= reply.settlement.recordingDisarmed;
     if (reply.status === "applied" || reply.reason !== "recordingSettling" || performance.now() >= until) {

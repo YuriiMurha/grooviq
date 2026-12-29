@@ -1158,6 +1158,11 @@ input[type="checkbox"] {
   margin-right: 6px;
 }
 
+.transport-btn.record[aria-busy="true"] {
+  opacity: .7;
+  transition: none;
+}
+
 .transport-btn.record[aria-pressed="true"] {
   background: var(--rec);
   border-color: var(--rec);
@@ -1289,15 +1294,68 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   height: var(--hintbar-h);
-  padding: 0 16px;
+  gap: 14px;
+  padding: 0 14px;
   background: var(--panel);
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--hair);
+}
+
+.hint-copy {
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+}
+.hint-full, .hint-short, .hint-narrow, .undo-action {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  box-shadow: inset 0 1px 0 var(--hair);
+}
+.hint-copy strong { color: var(--text); font-weight: 700; }
+.hint-short, .hint-narrow { display: none; }
+@container (max-width: 960px) {
+  .hint-full:has(+ .hint-short) { position: absolute; clip-path: inset(50%); width: 1px; }
+  .hint-short { display: block; }
+}
+@container (max-width: 540px) {
+  .hint-full:has(~ .hint-narrow) { position: absolute; clip-path: inset(50%); width: 1px; }
+  .hint-short { display: none; }
+  .hint-narrow { display: block; }
+}
+
+.undo-line, .undo-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.undo-line { max-width: 48%; color: var(--text); }
+.undo-action { max-width: 300px; }
+.undo-button {
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  font-weight: 650;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+}
+.undo-button[aria-disabled="true"] { color: var(--muted); opacity: .6; }
+.undo-button[aria-disabled="false"]:hover { border-color: var(--muted); cursor: pointer; }
+.undo-button svg { width: 13px; height: 13px; }
+
+.dialog-hint {
+  position: fixed;
+  inset: auto 0 0;
+  padding: 6px 14px;
+  color: var(--text);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  pointer-events: none;
 }
 
 /* ---------------- dialogs ---------------- */

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ProjectCommandQueue, registerSettlement, settleProjectEdits, TransitionWork } from "./pending";
+import { beginProjectTransition, observePendingInput, pendingInput, trackPendingInput, ProjectCommandQueue, registerSettlement, settleProjectEdits, TransitionWork } from "./pending";
 
 it("tracks intent before preflight without waiting on itself, and Save waits through publication", async () => {
   const work = new TransitionWork();
@@ -111,4 +111,20 @@ it('submits a draft before freezing and waits for acceptance before snapshot', a
   accept(); await save;
   expect(snapshot).toBe(true);
   finish(); dispose();
+});
+
+it("a transition masks adjustments until its last nested work ends", () => {
+  const events: ReturnType<typeof pendingInput>[] = [];
+  const off = observePendingInput(() => events.push(pendingInput()));
+  const drag = {};
+  trackPendingInput(drag, true);
+  const outer = beginProjectTransition(), inner = beginProjectTransition();
+  outer();
+  outer();
+  expect(pendingInput()).toBe("transition");
+  inner();
+  expect(pendingInput()).toBe("adjusting");
+  trackPendingInput(drag, false);
+  off();
+  expect(events).toEqual(["adjusting", "transition", "adjusting", null]);
 });

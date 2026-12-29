@@ -499,7 +499,7 @@ test.describe("record and metronome", () => {
   test.use({ seed: kitSeed });
 
   test("record_and_metronome_toggle", async ({ app, mock }, info) => {
-    const record = app.getByRole("button", { name: "Record" });
+    const record = app.getByRole("button", { name: "Record", exact: true });
     const metronome = app.getByRole("button", { name: "Metronome" });
     await expect(metronome).toHaveAttribute("aria-pressed", "false");
     await record.click();
@@ -551,7 +551,7 @@ test.describe("record and metronome", () => {
     await app.getByRole("button", { name: "Typing keyboard" }).click();
     await app.keyboard.press("r");
     await expect.poll(() => mock.view().then((v) => v.recording)).toBe(true);
-    await expect(app.getByRole("button", { name: "Record" })).toHaveAttribute("aria-pressed", "true");
+    await expect(app.getByRole("button", { name: "Record", exact: true })).toHaveAttribute("aria-pressed", "true");
     await app.keyboard.press("r");
     await expect.poll(() => mock.view().then((v) => v.recording)).toBe(false);
     // Not while typing in a field, and Cmd/Ctrl+R stays Export.
@@ -766,7 +766,7 @@ test.describe("stuck notes at the edges (fix round 1)", () => {
     await app.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => live(mock)).toEqual([]);
     // Record off while a key is held.
-    const record = app.getByRole("button", { name: "Record" });
+    const record = app.getByRole("button", { name: "Record", exact: true });
     await record.click();
     await expect(record).toHaveAttribute("aria-pressed", "true");
     await nameButton(app, "Kick").focus();

@@ -3,6 +3,7 @@ import { Knob } from '../src/devices/controls/Knob';
 import { Toggle } from '../src/devices/controls/Toggle';
 import { Segmented } from '../src/devices/controls/Segmented';
 import { Knob as RackKnob } from '../src/rack/Knob';
+import { RecordPresses } from '../src/hint/recordingEnd';
 import { RecordButton } from '../src/transport/RecordButton';
 import { KeyboardToggle } from '../src/transport/KeyboardToggle';
 import { MetronomeButton } from '../src/transport/MetronomeButton';
@@ -109,6 +110,7 @@ export function Gallery() {
   const [enabled, setEnabled] = useState<boolean>(gallerySeed.switches);
   const [wave, setWave] = useState<number>(gallerySeed.waveIndex);
   const [volume, setVolume] = useState<number>(gallerySeed.numeric);
+  const [presses] = useState(() => new RecordPresses());
   const [recording, setRecording] = useState<boolean>(gallerySeed.switches);
   const [typing, setTyping] = useState<boolean>(gallerySeed.switches);
   const [metronome, setMetronome] = useState<boolean>(gallerySeed.switches);
@@ -151,7 +153,7 @@ export function Gallery() {
     </section>
     <section aria-labelledby="transport-heading" data-case="transport">
       <h2 id="transport-heading">Transport switches</h2>
-      <div className="gallery-strip"><Reference id="transport.record"><RecordButton recording={recording} onToggle={() => setRecording(!recording)} /></Reference>
+      <div className="gallery-strip"><Reference id="transport.record"><RecordButton recording={recording} presses={presses} onToggle={shown => setRecording(!shown)} /></Reference>
         <Reference id="transport.typing-keyboard"><KeyboardToggle on={typing} onToggle={() => setTyping(!typing)} /></Reference>
         <Reference id="transport.metronome"><MetronomeButton on={metronome} onToggle={() => setMetronome(!metronome)} /></Reference></div>
       <p>These controls change local state only. No sound or keyboard instrument is connected.</p>

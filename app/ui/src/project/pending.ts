@@ -79,6 +79,25 @@ export class PatternRevisionChain {
   }
 }
 
+// Both transitions and edits disable Undo, but only edits show adjustment feedback.
+// A completed refusal belongs to settlement and must not keep the button off.
+const editing = new Set<object>();
+const observers = new Set<() => void>();
+let transitions = 0;
+export const pendingInput = () => transitions ? "transition" : editing.size ? "adjusting" : null;
+export const hasPendingInput = () => pendingInput() !== null;
+function notifyInput() { for (const fn of observers) fn(); }
+export function observePendingInput(fn: () => void) {
+  observers.add(fn);
+  return () => { observers.delete(fn); };
+}
+export function trackPendingInput(source: object, active: boolean) {
+  const before = pendingInput();
+  if (active) editing.add(source);
+  else editing.delete(source);
+  if (before !== pendingInput()) notifyInput();
+}
+
 // Wheel and key input has a final value even before its pause or keyup.
 // A held pointer is different: transitions cancel it and history waits.
 type Adjustment = { finish: () => void; cancel: () => boolean };
@@ -103,11 +122,13 @@ if (typeof window !== "undefined") window.addEventListener("blur", finishAdjustm
 export function registerAdjustment(finish: () => void, cancel: () => boolean) {
   const entry = { finish, cancel };
   adjustments.add(entry);
+  trackPendingInput(entry, true);
   if (adjustments.size === 1 && typeof window !== "undefined") {
     window.addEventListener("keydown", cancelAdjustments, true);
   }
   return () => {
     adjustments.delete(entry);
+    trackPendingInput(entry, false);
     if (!adjustments.size && typeof window !== "undefined") {
       window.removeEventListener("keydown", cancelAdjustments, { capture: true });
     }
@@ -126,13 +147,18 @@ const cancellations = new Set<() => void>();
 export function registerGestureCancellation(cancel: () => void): () => void {
   cancellations.add(cancel); return () => cancellations.delete(cancel);
 }
-let transitions = 0;
 export const isProjectTransitioning = () => transitions > 0;
 export function beginProjectTransition(): () => void {
   finishAdjustments();
   for (const cancel of [...cancellations]) cancel();
   for (const commit of [...drafts.keys()]) commit();
   transitions += 1;
+  if (transitions === 1) notifyInput();
   let finished = false;
-  return () => { if (!finished) { finished = true; transitions -= 1; } };
+  return () => {
+    if (finished) return;
+    finished = true;
+    transitions -= 1;
+    if (!transitions) notifyInput();
+  };
 }

@@ -1,3 +1,4 @@
+import { hasPendingInput } from "../project/pending";
 import { describe, expect, it } from "vitest";
 import type { NotesAck, NotesEdit, WireNote } from "../api/notes";
 import type { ProjectView } from "../api/project";
@@ -58,6 +59,20 @@ function setup(initial: WireNote[], revision = 4) {
   const views: ProjectView[] = [];
   const queue = new CommitQueue(store, engine.api, { onError: (m) => errors.push(m), onView: (v) => views.push(v) });
   return { store, server, engine, errors, views, queue };
+}
+
+for (const refused of [false, true]) {
+  it(`only unanswered roll edits disable the history action, refused=${refused}`, async () => {
+    const { queue, engine } = setup([]);
+    expect(hasPendingInput()).toBe(false);
+    queue.commit({ add: [note(-1, 0)], update: [], delete: [] });
+    expect(engine.pending()).toBe(1);
+    expect(hasPendingInput()).toBe(true);
+    if (refused) await engine.fail("full");
+    else await engine.ack({ revision: 5, addedIds: [1] });
+    expect(hasPendingInput()).toBe(false);
+    expect(await queue.flush()).toBe(!refused);
+  });
 }
 
 describe("commit queue", () => {

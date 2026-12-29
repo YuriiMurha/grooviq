@@ -1,3 +1,4 @@
+import { hasPendingInput } from "./pending";
 import { afterEach, describe, expect, it } from "vitest";
 import type { NotesAck } from "../api/notes";
 import type { NotesCommand } from "../roll/commitQueue";
@@ -15,6 +16,19 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const c of cleanups.splice(0)) c();
 });
+
+for (const end of ["pointerup", "pointercancel", "blur", "pointerdown"]) {
+  it(`a moved press stops blocking the history action on ${end}`, () => {
+    const win = new EventTarget() as unknown as Window;
+    cleanups.push(trackDrags(win));
+    win.dispatchEvent(mouseDown(1));
+    expect(hasPendingInput()).toBe(false);
+    win.dispatchEvent(Object.assign(pointer("pointermove", 1), { buttons: 1 }));
+    expect(hasPendingInput()).toBe(true);
+    win.dispatchEvent(pointer(end, 1));
+    expect(hasPendingInput()).toBe(false);
+  });
+}
 
 describe("note history", () => {
   it("undo_is_ignored_during_a_drag_and_goes_through_the_open_roll", async () => {

@@ -37,6 +37,7 @@ import {
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
+import { RecordingEnd, RecordPresses } from "./hint/recordingEnd";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -74,6 +75,7 @@ const TOAST_MS = 6000;
 const FALLBACK_RATE = 48000;
 
 export function App() {
+  if (import.meta.env.MODE === "e2e") (window as Window & { __grooviqAppRender?: () => void }).__grooviqAppRender?.();
   const [outputs, setOutputs] = useState<Output[]>([]);
   const [chosen, setChosen] = useState(SYSTEM_DEFAULT);
   const [guard, setGuard] = useState(true);
@@ -219,16 +221,32 @@ export function App() {
   }, [projectName, dirty]);
 
   const recording = view?.recording ?? false;
-  const recordingRef = useRef(recording);
-  useEffect(() => {
-    recordingRef.current = recording;
-    keyboardRef.current = keyboard;
-  }, [recording, keyboard]);
+  useEffect(() => { keyboardRef.current = keyboard; }, [keyboard]);
   const runCommand = session.context.run;
-  const toggleRecord = useCallback(() => {
-    const on = !recordingRef.current;
-    void runCommand(() => recordSet(on));
-  }, [runCommand]);
+  const { undoLine } = session;
+  const { stamp, acceptedView } = session.context;
+  const [recordingEnd] = useState(() => new RecordingEnd());
+  const [recordPresses] = useState(() => new RecordPresses());
+  const toggleRecord = useCallback((shown = recording) => {
+    const origin = stamp();
+    void recordPresses.toggle(origin, shown, on => runCommand(async () => {
+      if (on) await recordingEnd.waitForSent();
+      const current = acceptedView?.();
+      if (isProjectReplacementPending() || projectGeneration() !== origin.replacements ||
+          current?.generation !== origin.generation) {
+        throw new Error("The project changed. Check recording in the current project.");
+      }
+      if (current.recording === on) return current;
+      const view = await recordSet(on);
+      if (view.recording) return view;
+      try {
+        return await recordingEnd.finish();
+      } catch (error) {
+        toast(errorText(error), true);
+        return undoLine.withoutHead(view);
+      }
+    }));
+  }, [acceptedView, recording, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {
@@ -493,7 +511,7 @@ export function App() {
               onSignature={(beats, unit) => void session.apply({ kind: "setTimeSignature", beats, unit })}
               extra={
                 <>
-                  <RecordButton recording={recording} onToggle={toggleRecord} />
+                  <RecordButton recording={recording} presses={recordPresses} onToggle={toggleRecord} />
                   <MetronomeButton on={metronome} onToggle={toggleMetronome} />
                   <KeyboardToggle on={keyboard} onToggle={toggleKeyboard} />
                 </>
@@ -536,7 +554,8 @@ export function App() {
           )}
           {view && <Workspace panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <HintBar />
+        <HintBar history={{ line: session.undoLine, undo: token => stepHistory(false, token),
+          patterns: patterns.state.canonical, view }} />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
         {flows.dialogs}
       </div>
