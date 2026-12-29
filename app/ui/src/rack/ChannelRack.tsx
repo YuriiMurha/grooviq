@@ -329,11 +329,13 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           )}
         </div>
       )}
-      {sounds && (sounds.waiting || sounds.preview) ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
+      {sounds && (sounds.waiting || (sounds.preview && editor?.footer === 0))
+        ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
         : editor?.footer !== 0 && <footer className="rack-foot">
         <AddChannelMenu onSample={addSamples} onSynth={addSynth} />
         <span className="rack-drop">{EMPTY_RACK}</span>
         {!editor && <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />}
+        {sounds?.preview && <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />}
       </footer>}
       {removing && (
         <ConfirmDialog

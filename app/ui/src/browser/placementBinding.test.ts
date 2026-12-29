@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { ProjectCommandQueue, TransitionWork } from "../project/pending";
-import { clipPosition, publishInOrder } from "./placementBinding";
+import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 
 function fixture() {
   const queue = new ProjectCommandQueue();
@@ -51,4 +51,48 @@ test("a clip position uses the visible track order and the project meter", () =>
   const meter = { beats: 6, unit: 8 };
   expect(clipPosition(3360, 2, tracks, meter)).toEqual({ track: 2, bar: 2, beat: 2 });
   expect(clipPosition(0, 1, tracks, meter)).toEqual({ track: null, bar: 1, beat: 1 });
+});
+
+test("a dialog releases only a ready sound from the same project", async () => {
+  vi.useFakeTimers();
+  try {
+    let available = false;
+    let valid = true;
+    const ready = vi.fn(() => available);
+    const wait = () => waitForDialog(ready, () => valid, performance.now() + 30_000);
+    const done = vi.fn();
+    const held = wait().then(done);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(done).not.toHaveBeenCalled();
+    available = true;
+    await vi.advanceTimersByTimeAsync(40);
+    await held;
+    expect(done).toHaveBeenCalledTimes(1);
+    available = false;
+    const replaced = expect(wait()).rejects.toBe("cancelled");
+    valid = false;
+    available = true;
+    await vi.advanceTimersByTimeAsync(40);
+    await replaced;
+  } finally { vi.useRealTimers(); }
+});
+
+test("a picker that outlives the ticket reports that the sound was not added", async () => {
+  vi.useFakeTimers();
+  try {
+    const held = expect(waitForDialog(() => false, () => true, performance.now() + 30_000)).rejects.toBe("notAdded");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await held;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+test("a partial or superseded list cannot establish which clip the browser added", () => {
+  const current = { generation: 1, revision: 3 };
+  const page = { ...current, total: 1, clips: [{ id: 8 }] };
+  expect(acceptedClipIds(page, current, 1)).toEqual([8]);
+  expect(acceptedClipIds(page, current, 2)).toBeNull();
+  expect(acceptedClipIds({ ...page, revision: 2 }, current, 1)).toBeNull();
+  expect(acceptedClipIds({ ...page, total: 2 }, current, 1)).toBeNull();
+  expect(acceptedClipIds(null, current, 1)).toBeNull();
 });

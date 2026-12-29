@@ -178,10 +178,13 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
   }, [adopt, replaceWith, stopIfPlaying]);
 
   const openProject = useCallback(async () => {
-    const path = await openDialog({ title: "Open project", multiple: false, directory: false, filters: PROJECT_FILTER });
-    if (typeof path !== "string") return;
-    await stopIfPlaying();
-    adoptOpened(await replaceWith(() => projectOpen(path)));
+    const finish = beginProjectTransition();
+    try {
+      const path = await openDialog({ title: "Open project", multiple: false, directory: false, filters: PROJECT_FILTER });
+      if (typeof path !== "string") return;
+      await stopIfPlaying();
+      adoptOpened(await replaceWith(() => projectOpen(path)));
+    } finally { finish(); }
   }, [adoptOpened, replaceWith, stopIfPlaying]);
 
   /** Runs `proceed` now if nothing is unsaved, else after the "Save changes?" prompt. */

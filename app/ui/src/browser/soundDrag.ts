@@ -77,7 +77,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         if (collapse) flushSync(collapse);
       }
       // Mount the dashed row before resolving a drop on the Add footer.
-      if (!shown && document.elementFromPoint(e.clientX, e.clientY)?.closest(".rack-foot")) {
+      if ((!shown || shown.offTrack || shown.clip) && document.elementFromPoint(e.clientX, e.clientY)?.closest(".rack-foot")) {
         shown = { sound };
         flushSync(() => show({ sound }));
       }

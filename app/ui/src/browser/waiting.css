@@ -42,3 +42,7 @@
 .sb-row, .sb-caption, .sb-detail { cursor: grab; }
 .waiting-grid button[data-preview] { background: var(--select); }
 .sb-dismiss { position: absolute; z-index: 14; inset: 0 auto 0 100%; width: calc(100vw - 44px); }
+/* Keep the Playlist still as a drag passes over the rack. */
+.rack-foot:has(> .waiting-row) { position: sticky; bottom: 0; }
+.rack-foot:has(> .waiting-row) > :not(.waiting-row) { visibility: hidden; }
+.rack-foot > .waiting-row { position: absolute; inset: 0; padding-block: 0; }

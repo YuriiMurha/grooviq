@@ -132,7 +132,7 @@ function Results({ model, list, pitch }: {
   );
 }
 
-function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
+function Preview({ model, sound, list }: { model: BrowserModel; sound: Sound; list: RefObject<HTMLDivElement | null> }) {
   const missing = model.unavailable;
   const name = soundName(sound.name);
   useDetailRequest(model, sound, missing);
@@ -152,7 +152,10 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
         </div>
         <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
           onKeyDown={event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
-          aria-label="Add to rack" disabled={!model.canPlace} onClick={event => model.addClick(event.detail)}>
+          aria-label="Add to rack" disabled={!model.canPlace} onClick={event => {
+            list.current?.focus({ preventScroll: true });
+            model.addClick(event.detail);
+          }}>
           <Glyph name="plus" />
         </button>
       </div>
@@ -297,6 +300,10 @@ export function SoundBrowser({ model, narrow, density = "compact", overlayRef, s
 
   return (
     <div className="sb-host" data-narrow={narrow}
+      onMouseDown={event => {
+        if (startDrag && event.button === 0 && event.target instanceof Element &&
+            !event.target.closest("button") && event.target.closest(".sb-row, .sb-preview")) event.preventDefault();
+      }}
       onKeyDown={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
       onKeyUp={e => { if (e.key === " " && e.target instanceof Element && e.target.closest("button")) e.stopPropagation(); }}
       onPointerDown={event => {
@@ -361,7 +368,7 @@ export function SoundBrowser({ model, narrow, density = "compact", overlayRef, s
               </> : <span>{folder.status === "missing" ? "Waiting for drive" : "No audio files here"}</span>}
             </div>}
           </div>
-          {model.card && <Preview model={model} sound={model.card} />}
+          {model.card && <Preview model={model} sound={model.card} list={list} />}
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
           <p>Browse your own sounds</p>

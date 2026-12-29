@@ -34,3 +34,23 @@ export function clipPosition(
   return { track: index < 0 ? null : index + 1,
     bar: Math.floor(beat / signature.beats) + 1, beat: beat % signature.beats + 1 };
 }
+
+// A system picker is a project transition. Waiting inside either edit queue
+// would prevent Save from finishing its own settlement.
+export async function waitForDialog(ready: () => boolean, valid: () => boolean, expires: number) {
+  while (valid()) {
+    if (performance.now() >= expires) throw "notAdded";
+    if (ready()) return;
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  throw "cancelled";
+}
+
+type Revision = { generation: number; revision: number };
+type ClipList = Revision & { clips: readonly { id: number }[]; total: number };
+
+export function acceptedClipIds(list: ClipList | null, current: Revision, generation: number) {
+  if (!list || list.generation !== generation || current.generation !== generation ||
+      list.revision !== current.revision || list.clips.length !== list.total) return null;
+  return list.clips.map(clip => clip.id);
+}

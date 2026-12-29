@@ -245,17 +245,22 @@ export class BrowserModel {
     });
     return () => {
       this.connected = false;
-      const retired = this.placements;
-      this.placements = [];
-      this.host.cancelPlacement?.(true);
-      this.finishProgress?.();
-      for (const item of retired) item.done();
+      this.retirePlacements();
       unwatch();
       this.stop();
       this.clearSelection();
       this.folder = undefined;
       this.generation++;
     };
+  }
+
+  retirePlacements() {
+    const retired = this.placements;
+    this.placements = [];
+    this.host.cancelPlacement?.(true);
+    this.finishProgress?.();
+    for (const item of retired) item.done();
+    return retired[0]?.name;
   }
 
   private refreshSelection(sound: Sound, revision: number) {

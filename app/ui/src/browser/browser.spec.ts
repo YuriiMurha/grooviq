@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { project, soundsFor, test as appTest, workspaceReady } from "../../e2e/fixture";
 
 test("walk a silent library, place the chosen sound and recover from unavailable media", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 480 });
@@ -181,4 +182,62 @@ test("walk a silent library, place the chosen sound and recover from unavailable
       }
     }
   }
+});
+
+appTest.describe("sound placement during Open", () => {
+  const path = "/qa/next.grooviq";
+  appTest.use({ seed: { project: project([]), files: {
+    ...soundsFor(["Bell", "Hat"]), [path]: { kind: "project", project: project(["Hat"]) },
+  } } });
+
+  appTest("the picker holds a ready sound until Cancel or a different project", async ({ app, mock }) => {
+    await app.setViewportSize({ width: 1280, height: 800 });
+    const modifier = await app.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta" : "Control");
+    for (const chosen of [null, path]) {
+      if (chosen) { await app.reload(); await workspaceReady(app); }
+      // The empty library mock has no real grants. Give this page one
+      // generated result and gate only its preparation.
+      await app.evaluate(() => {
+        type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        const shell = (window as unknown as { __TAURI_INTERNALS__: Shell }).__TAURI_INTERNALS__;
+        const invoke = shell.invoke;
+        const id = "1".repeat(32);
+        shell.invoke = async (cmd, args) => {
+          if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders: [
+            { id: 1, revision: "1", status: "ready", sounds: 1, name: "Kit", limits: [], unreadable: 0 },
+          ] };
+          if (cmd === "library_search") return { revision: "1", next: null, hits: [{ id, name: "Bell.wav", folder: "" }] };
+          if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
+          if (cmd === "library_preview") return;
+          if (cmd === "library_prepare_placement") {
+            await new Promise(resolve => window.addEventListener("sound-ready", resolve, { once: true }));
+            return 1;
+          }
+          if (cmd === "library_commit_placement") {
+            const view = await invoke("channel_add", { generation: 0, path: "/qa/sounds/Bell.wav" });
+            return { kind: "sampler", view, pattern: null, undo: null };
+          }
+          return invoke(cmd, args);
+        };
+      });
+      await mock.eval("m => m.holdCommand('plugin:dialog|open')");
+      await mock.eval("m => m.queueDialog(" + JSON.stringify(chosen) + ")");
+      await app.getByRole("button", { name: "Add folder" }).click();
+      await app.getByRole("option", { name: /Bell/ }).click();
+      await app.getByRole("listbox").press("Enter");
+      await app.keyboard.press(modifier + "+o");
+      await expect.poll(async () => (await mock.calls("plugin:dialog|open")).length).toBe(1);
+      await app.evaluate(async () => {
+        window.dispatchEvent(new Event("sound-ready"));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect((await mock.view()).channels).toHaveLength(0);
+      await mock.eval("m => m.releaseCommand('plugin:dialog|open')");
+      await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual([chosen ? "Hat" : "Bell"]);
+      if (chosen) {
+        await expect(app.locator(".sound-action")).toContainText("Bell");
+        expect(await mock.calls("channel_add")).toHaveLength(0);
+      }
+    }
+  });
 });
