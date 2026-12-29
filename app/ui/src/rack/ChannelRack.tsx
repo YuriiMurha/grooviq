@@ -165,16 +165,6 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
   if (!view) return null;
   const { channels, pattern } = view;
 
-  const mix = (ch: ChannelView, change: Partial<Pick<ChannelView, "volume" | "pan" | "mute" | "solo">>) =>
-    apply({
-      kind: "setChannelMix",
-      channel: ch.id,
-      volume: change.volume ?? ch.volume,
-      pan: change.pan ?? ch.pan,
-      mute: change.mute ?? ch.mute,
-      solo: change.solo ?? ch.solo,
-    });
-
   const addSamples = () => {
     const at = stamp();
     pickSounds().then((paths) => addFiles(paths, at), (e: unknown) => onError(errorText(e)));
@@ -232,7 +222,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 after={layout.open?.row === index ? layout.open.height : 0}
                 key={ch.id}
                 channel={ch}
-                onMix={(change) => mix(ch, change)}
+                onMix={(change) => apply({ kind: "changeChannelMix", channel: ch.id, change })}
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}

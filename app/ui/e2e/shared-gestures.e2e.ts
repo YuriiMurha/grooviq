@@ -391,3 +391,35 @@ test.describe("rack input during Open", () => {
     });
   }
 });
+
+test("queued rack edits preserve the other mix controls and undo one at a time", async ({ app, mock }) => {
+  const initial = { volume: 1, pan: 0, mute: false, solo: false };
+  const raised = { ...initial, volume: 2 };
+  const panned = { ...raised, pan: -1 };
+  const muted = { ...panned, mute: true };
+  const soloed = { ...muted, solo: true };
+  const kick = async () => (await mock.view()).channels[0];
+
+  await mock.eval("m => m.holdCommand('project_edit')");
+  try {
+    await app.getByRole("button", { name: "Mute Bass", exact: true }).click();
+    await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+    await app.getByRole("slider", { name: "Kick volume" }).press("End");
+    await app.getByRole("slider", { name: "Kick pan" }).press("Home");
+    await app.getByRole("button", { name: "Mute Kick", exact: true }).click();
+    await app.getByRole("button", { name: "Solo Kick", exact: true }).click();
+    expect(await kick()).toMatchObject(initial);
+    expect(await mock.calls("project_edit")).toHaveLength(1);
+  } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+
+  await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(5);
+  expect((await mock.calls("project_edit")).slice(1).map(call => call.args.edit)).toEqual(
+    [raised, panned, muted, soloed].map(mix => ({ kind: "setChannelMix", channel: 1, ...mix })),
+  );
+  expect(await kick()).toMatchObject(soloed);
+  for (const previous of [muted, panned, raised, initial]) {
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(kick).toMatchObject(previous);
+  }
+  expect((await mock.view()).channels[1].mute).toBe(true);
+});
