@@ -1,0 +1,29 @@
+name: RealtimeSanitizer no_alloc
+description: Run the engine callback tests with the unsuppressed macOS sanitizer.
+runs:
+  using: composite
+  steps:
+    # Keep the existing rtsan job's key prefix and keep its builds outside target/.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: rtsan-rtsan
+        workspaces: . -> target-rtsan
+        cache-bin: false
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    - shell: bash
+      env:
+        CARGO_TARGET_DIR: target-rtsan
+        RUST_TEST_NOCAPTURE: '1'
+      run: |
+        set -euo pipefail
+        log=$(mktemp)
+        trap 'rm -f "$log"' EXIT
+        make rtsan CARGO=cargo 2>&1 | tee "$log"
+        grep -Fq 'RTSan controls passed: clean, malloc, open, pthread_mutex_lock' "$log" || {
+          echo '::error::Missing proof that RealtimeSanitizer caught all three deliberate violations.'
+          exit 1
+        }
+        grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log" || {
+          echo '::error::RTSan did not report a non-empty successful no_alloc run.'
+          exit 1
+        }

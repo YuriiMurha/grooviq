@@ -36,8 +36,12 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.select.outputs.result }}
+      standalone: ${{ steps.select.outputs.standalone }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref == 'refs/heads/merge-train/batch' && 17 || 2 }}
       - run: rustup toolchain install
         timeout-minutes: 3
       - run: make optional-rust-policy-test
@@ -45,25 +49,33 @@ jobs:
         id: select
         with:
           script: |
-            const { shouldRun } = require('./scripts/optional-rust-checks.cjs');
-            return await shouldRun({
-              workflow: 'rtsan',
+            const { rtsanPlan } = require('./scripts/optional-rust-checks.cjs');
+            const { loom, standalone } = await rtsanPlan({
               eventName: context.eventName,
               ref: context.ref,
+              sha: context.sha,
+              push: context.payload,
               after: context.payload.after,
               pullRequest: context.payload.pull_request,
               repo: context.repo,
               rest: github.rest,
               paginate: github.paginate,
             });
+            core.setOutput('standalone', standalone);
+            return loom;
 
   rtsan:
     needs: optional-inputs
-    # A failed selector must retain coverage; only an explicit false skips work.
-    if: ${{ always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
+    # Full Mac Rust already runs RTSan. Keep the fallback on uncertain PR and batch selection.
+    if: >-
+      ${{ always() && !cancelled() && github.ref != 'refs/heads/main' &&
+      needs.optional-inputs.outputs.standalone != 'false' }}
     name: rtsan (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
       # rust-cache keys on Cargo.toml dependency sections only, so a [profile] change would reuse
@@ -72,13 +84,8 @@ jobs:
         shell: bash
         run: echo "RUST_CACHE_ROOT_MANIFEST=${{ hashFiles('Cargo.toml') }}" >> "$GITHUB_ENV"
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: rtsan
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The build downloads LLVM's prebuilt RTSan runtime (rtsan-standalone-sys, with curl).
-      # Cargo is on PATH here, not in ~/.cargo/bin where the Makefile looks by default.
-      - run: make rtsan CARGO=cargo
+      - name: RealtimeSanitizer no_alloc
+        uses: ./.github/actions/rtsan
 
   loom:
     needs: optional-inputs

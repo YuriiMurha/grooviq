@@ -101,6 +101,8 @@ jobs:
         id: default_no_alloc
         shell: bash
         run: rm -f target/nextest/ci/junit.xml && cargo nextest run -p grooviq-engine --locked --test no_alloc --profile ci
+      - name: RealtimeSanitizer no_alloc
+        uses: ./.github/actions/rtsan
       - name: Upload failed Rust test results
         if: >-
           failure() && (steps.default_no_alloc.outcome == 'failure' ||

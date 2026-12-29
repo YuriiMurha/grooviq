@@ -44,7 +44,7 @@ function fixture() {
     steps: [
       "Set up job", "Run actions/checkout@v5", "Key the Rust cache on the root manifest",
       "Run rustup toolchain install", "Run Swatinem/rust-cache@v2",
-      "Run ./.github/actions/setup-ui-node", "Run workspace tests", "Run workspace doctests",
+      "Run ./.github/actions/setup-ui-node", "Run workspace tests", "RealtimeSanitizer no_alloc", "Run workspace doctests",
       "Complete job",
     ].map((name, i) => ({ number: i + 1, name, status: "completed", conclusion: "success" })),
   };
@@ -446,6 +446,7 @@ test("the full Mac job matches every native CI step, command and build setting",
   const macBodyConditions = new Set([
     "runner.os == 'macOS'",
     "${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}",
+    "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
   ]);
   const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && step.id !== "windows_shadow" && ![
     "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
@@ -519,8 +520,8 @@ test("only successful observer approval skips the Mac body and Windows keeps the
   const body = steps.slice(steps.findIndex(step => step.run === "npm ci"));
   const junit = body.find(step => step.name === "Upload failed Rust test results");
   const windowsProbe = body.find(step => step.name === "Verify Windows Python UTF-8 stdout and stderr");
-  const defaultChecks = body.filter(step => step.name?.startsWith("Default-feature"));
-  const common = body.filter(step => step !== junit && step !== windowsProbe && !defaultChecks.includes(step));
+  const macChecks = body.filter(step => step.name?.startsWith("Default-feature") || step.name === "RealtimeSanitizer no_alloc");
+  const common = body.filter(step => step !== junit && step !== windowsProbe && !macChecks.includes(step));
 
   const context = {
     runner: { os: "macOS" }, github: { event_name: "push", ref: "refs/heads/main", repository_id: String(repo) },
@@ -554,7 +555,7 @@ test("only successful observer approval skips the Mac body and Windows keeps the
     context.runner.os = os;
     context.steps.mac_receipt = { outcome, conclusion: "success", outputs: { reuse } };
     for (const step of common) assert.equal(step.if ? evaluate(step.if, context) : true, full, step.name ?? step.run);
-    for (const step of defaultChecks) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
+    for (const step of macChecks) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
     assert.equal(evaluate(windowsProbe.if, context), os === "Windows");
     const audit = steps.find(step => step.name === "Report macOS Rust body mode");
     const auditEnv = Object.fromEntries(Object.entries(audit.env)
@@ -565,6 +566,36 @@ test("only successful observer approval skips the Mac body and Windows keeps the
       { appliedMode: full ? "full" : "reused", observerOutcome: outcome });
     context.steps.nextest.outcome = "failure";
     assert.equal(evaluate(junit.if, context), true, "failed Nextest still uploads JUnit");
+  }
+});
+
+test("RTSan rejects empty tests and failed commands even with a passing summary", () => {
+  const action = readGitHubYaml("actions/rtsan/action.yml");
+  const step = action.runs.steps.find(s => s.run);
+  const counts = "test result: ok. 53 passed; 0 failed; 0 ignored";
+  const summary = "RTSan controls passed: clean, malloc, open, pthread_mutex_lock\n" + counts;
+  for (const [log, code, ok] of [[summary, 0, true], [summary, 1, false], [counts, 0, false], ["", 0, false],
+    [summary.replace("53 passed", "0 passed"), 0, false], [summary.replace("0 failed", "1 failed"), 0, false]]) {
+    const result = spawnSync("bash", ["-c", `make() { echo "$LOG"; return "$CODE"; }\n${step.run}`],
+      { env: { ...process.env, LOG: log, CODE: String(code) }, encoding: "utf8" });
+    assert.equal(result.status === 0, ok, log);
+  }
+});
+
+test("standalone Mac is absent on main and preserves the fallback on a failed selector", () => {
+  const { rtsan, loom } = readWorkflow("rtsan.yml").jobs;
+  for (const [ref, result, run, standalone, wantMac, wantLoom] of [
+    ["heads/main", "success", "true", "false", false, true],
+    ["heads/main", "failure", undefined, undefined, false, true],
+    ["pull/10/merge", "success", "true", "false", false, true],
+    ["pull/10/merge", "success", "false", "false", false, false],
+    ["heads/merge-train/batch", "success", "true", "true", true, true],
+    ["heads/merge-train/batch", "failure", undefined, undefined, true, true],
+  ]) {
+    const context = { github: { ref: `refs/${ref}` }, always: () => true, cancelled: () => false,
+      needs: { "optional-inputs": { result, outputs: { run, standalone } } } };
+    assert.equal(evaluate(rtsan.if, context, true), wantMac);
+    assert.equal(evaluate(loom.if, context, true), wantLoom);
   }
 });
 
@@ -878,6 +909,9 @@ for (const [name, change] of [
   ["old job", f => { f.job.run_attempt = 0; }],
   ["missing toolchain setup", f => { f.job.steps.splice(3, 1); }],
   ["skipped Rust cache setup", f => { f.job.steps[4].conclusion = "skipped"; }],
+  ["missing RTSan", f => { f.job.steps = f.job.steps.filter(s => s.name !== "RealtimeSanitizer no_alloc"); }],
+  ["skipped RTSan", f => { f.job.steps.find(s => s.name === "RealtimeSanitizer no_alloc").conclusion = "skipped"; }],
+  ["failed RTSan", f => { f.job.steps.find(s => s.name === "RealtimeSanitizer no_alloc").conclusion = "failure"; }],
   ["wrong step order", f => { f.job.steps[4].number = f.job.steps[3].number; }],
   ["duplicate", f => { f.jobs[1].jobs.push({ ...f.job, id: 99 }); f.jobs[1].total_count++; }],
   ["truncated page", f => { f.jobs[1].total_count++; }],

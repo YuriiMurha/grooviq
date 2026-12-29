@@ -141,4 +141,13 @@ async function shouldRun(request) {
   }
 }
 
-module.exports = { readCargoMetadata, loadPolicy, shouldRun };
+async function rtsanPlan(request, select = require("./ci-paths.cjs").selectJobs) {
+  const loom = await shouldRun({ ...request, workflow: "rtsan" });
+  if (!loom || (request.eventName === "push" && request.ref === "refs/heads/main")) {
+    return { loom, standalone: false };
+  }
+  const { mac } = await select(request);
+  return { loom, standalone: mac !== "true" };
+}
+
+module.exports = { readCargoMetadata, loadPolicy, shouldRun, rtsanPlan };

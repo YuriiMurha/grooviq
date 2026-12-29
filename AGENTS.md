@@ -72,6 +72,7 @@ no rerun: the new head has its own run.
   `make check` runs everything CI runs.
 - A failed, skipped or interrupted check is not a pass.
 - Before reusing a Cargo target directory across worktrees, touch all workspace Rust sources and Cargo manifests. Cargo can reuse stale builds when file timestamps match.
+- If an engine or engine dependency change skips Mac Rust, run `"$HOME/Repos/grooviq/docs/evidence/tools/heavy.sh" cargo make rtsan` on this Mac and report the passing test count in the PR before enrolment.
 - Golden refs change only on purpose: `make golden-update`, and say why in the PR.
 - Write tests for real-time safety, determinism and golden renders, data writes and file formats,
   crash safety, security boundaries, and bugs that already happened.

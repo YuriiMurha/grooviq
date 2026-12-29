@@ -1788,3 +1788,56 @@ fn sampler_publication_returns_both_owners_and_fades_without_callback_drops() {
             .all(|(s, b)| s.upgrade().is_none() && b.upgrade().is_none())
     );
 }
+
+// Each violation terminates the process. Use this same binary so a stale,
+// unsanitized build cannot pass the controls on behalf of the real suite.
+#[cfg(target_os = "macos")]
+#[test]
+fn rtsan_self_check() {
+    if !RTSAN {
+        return;
+    }
+    const CONTROL: &str = "GROOVIQ_RTSAN_CONTROL";
+    if let Ok(case) = std::env::var(CONTROL) {
+        match case.as_str() {
+            "clean" => realtime(|| ()),
+            "malloc" => drop(realtime(|| std::hint::black_box(Box::new(42_u64)))),
+            "open" => drop(realtime(|| std::fs::File::open("/dev/null").unwrap())),
+            "pthread_mutex_lock" => {
+                let mutex = Mutex::new(());
+                drop(mutex.lock().unwrap());
+                drop(realtime(|| mutex.lock().unwrap()));
+            }
+            _ => panic!("unknown RTSan control"),
+        }
+        return;
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    for case in ["clean", "malloc", "open", "pthread_mutex_lock"] {
+        let output = std::process::Command::new(&exe)
+            .args(["--exact", "rtsan_self_check", "--nocapture"])
+            .env(CONTROL, case)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if case == "clean" {
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("test result: ok. 1 passed;"),
+                "clean RTSan control failed: {stderr}"
+            );
+        } else {
+            assert!(
+                !output.status.success()
+                    && stderr.contains("ERROR: RealtimeSanitizer: unsafe-library-call")
+                    && stderr.contains(&format!(
+                        "Intercepted call to real-time unsafe function `{case}`"
+                    )),
+                "missing RTSan report for {case}: {stderr}"
+            );
+        }
+    }
+    println!("RTSan controls passed: clean, malloc, open, pthread_mutex_lock");
+}
