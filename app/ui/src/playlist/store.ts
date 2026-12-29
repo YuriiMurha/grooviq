@@ -119,6 +119,12 @@ function periods(sources: PatternsView) {
 function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null): ArrangementStamp | null {
   if (!current || admitted.generation !== current.generation ||
       admitted.clips !== current.clips || admitted.tracks !== current.tracks) return null;
+  // A resize can wrap its offset at the original pattern length.
+  if (admitted.sourcePeriods !== current.sourcePeriods) {
+    const ids = Object.keys(admitted.sourcePeriods);
+    if (ids.length !== Object.keys(current.sourcePeriods).length ||
+        ids.some(id => admitted.sourcePeriods[Number(id)] !== current.sourcePeriods[Number(id)])) return null;
+  }
   return { generation: current.generation, revision: current.revision };
 }
 
@@ -508,7 +514,7 @@ export class PlaylistController {
         if (!await settleProjectEdits(this.settle)) return { status: "unsettled" };
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
-          if (!current() || !this.value.snapshot) throw new PlaylistOutcome({ status: "stale" });
+          if (!current()) throw new PlaylistOutcome({ status: "stale" });
           const captured = stampForPages(admitted, this.value.snapshot);
           if (!captured) return { status: "blocked" };
           if (still && !still()) {

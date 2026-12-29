@@ -322,6 +322,66 @@ describe("outside edits with a native Playlist page marker", () => {
     expect(await settleProjectEdits()).toBe(false);
   });
 
+  it("drops a resize calculated for the old pattern period while the pages stay the same", async () => {
+    const initial = page(0, 1, [12]);
+    const clip = { ...initial.clips[0], content: { type: "pattern", pattern: 7, offsetTick: 0, lengthTicks: 4800 } as const };
+    const r = await ready({ clips: [clip] });
+    const sent = enforceGuard(r);
+    const answer = bank(10);
+    answer.patterns[0].steps = 32;
+    r.sources(async () => answer);
+    const check = r.controller.projectViewChanged(view);
+    // Trimming 3840 ticks wraps to zero at 16 steps, but not at 32.
+    const edit = r.controller.mutate(page(), [{ kind: "resize", clip: clip.id, startTick: clip.startTick + 3840,
+      content: { ...clip.content, lengthTicks: 960 } }]);
+    await check;
+    expect(r.controller.state.snapshot?.sourcePeriods[7]).toBe(7680);
+    expect(await edit).toEqual({ status: "blocked" });
+    expect(sent).toEqual([]);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it.each(["old", "refused", "applied"])("checks an audio reply against the guard sent: %s", async outcome => {
+    const r = await ready();
+    r.sources(async () => bank(10));
+    const sent: number[] = [];
+    r.audioImport(async stamp => {
+      sent.push(stamp.revision);
+      const common = { generation: 2, revision: 10, request: 1, createdIds: [], warnings: [] };
+      return outcome === "applied" ? { ...common, status: "applied", changed: true, reload: false, message: null }
+        : { ...common, status: "refused", changed: false, revision: outcome === "old" ? 9 : 10,
+          reload: true, message: "Invalid destination" };
+    });
+    const check = r.controller.projectViewChanged(view);
+    const edit = r.controller.importAudio(page(), drop);
+    await check;
+    const result = await edit;
+    expect(sent).toEqual([10]);
+    if (outcome === "refused") {
+      expect(result.status).toBe("refused");
+      expect(r.controller.state.requiresRefresh).toBe(false);
+    } else {
+      expect(result).toMatchObject({ status: "unpublished", native: "unknown" });
+      expect(r.controller.state.requiresRefresh).toBe(true);
+    }
+    expect(r.effects).not.toContain("read-arrangement");
+  });
+
+  it("keeps the first Save clean when a failed full read blocks a queued click", async () => {
+    const r = await ready();
+    const sent = enforceGuard(r);
+    r.sources(async () => bank(10, 10));
+    r.read(async () => { throw new Error("Page unavailable"); });
+    const check = r.controller.projectViewChanged(view);
+    const edit = r.controller.mutate(page(), [move]);
+    await check;
+    expect(r.controller.state.snapshot).toBeNull();
+    expect(await edit).toEqual({ status: "blocked" });
+    expect(sent).toEqual([]);
+    expect(r.controller.unsettled()).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
   it("a Mixer Undo checking its marker leaves busy with the admitted edit", async () => {
     const r = await ready();
     const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
