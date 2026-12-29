@@ -228,7 +228,7 @@ fn paired_trims_follow_their_own_sound_in_both_history_directions() {
     let original = session.project().clone();
     let revision = session.sample_revision(1);
     let first = reset(&mut session);
-    assert_eq!(session.sample_revision(1), revision);
+    assert_ne!(session.sample_revision(1), revision);
     let before = session.project().clone();
     let plan = session
         .plan_sampler_replacement(&session.sampler_stamp(1).unwrap())

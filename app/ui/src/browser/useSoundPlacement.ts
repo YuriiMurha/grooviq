@@ -17,7 +17,7 @@ import { soundDrag, type DragPreview } from "./soundDrag";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 import { soundNotices, soundSlot } from "./notices";
 import { placementHost } from "./host";
-import { completionNotice, placementFlow, placementProblem, sameProject } from "./placementFlow";
+import { completionNotice, placementFlow, sameProject } from "./placementFlow";
 
 type Session = ReturnType<typeof useSession>;
 type Binding = { session: Session; playlist: PlaylistModel };
@@ -119,7 +119,8 @@ function bind(
     },
     async recover(origin, clip, signal) {
       const valid = () => !signal.aborted && sameProject(stamp(), origin);
-      const finish = notices.progress("Checking whether the sound was added…", signal);
+      const finish = notices.progress(pending?.destination.kind === "swap"
+        ? "Checking whether the sound was swapped…" : "Checking whether the sound was added…", signal);
       try {
         const view = await projectView();
         if (!valid() || view.generation !== origin.generation) throw "cancelled";
@@ -145,6 +146,7 @@ function bind(
       let message: string;
       if (reply.kind === "sampler" && destination?.kind === "swap") {
         const channel = reply.view.channels.find(c => c.id === destination.channel);
+        if (channel?.sampleRevision) model.acceptedSwap(destination, channel.sampleRevision);
         message = "Swapped the sound of " + (channel?.name || "the sampler");
       } else if (reply.kind === "sampler") {
         const { view } = reply;
@@ -211,7 +213,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     let interrupted: string | undefined;
     const retiring = onProjectReplacing(() => { interrupted = binding.model.retirePlacements(); });
     const reportInterrupted = () => {
-      if (interrupted) binding.notices.show({ kind: "refused", text: placementProblem("notAdded", interrupted).message });
+      if (interrupted) binding.notices.show({ kind: "refused", text: interrupted });
       interrupted = undefined;
     };
     const failed = onProjectReplaceFailed(reportInterrupted);

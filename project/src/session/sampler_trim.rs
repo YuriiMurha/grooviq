@@ -75,7 +75,7 @@ impl Session {
             SessionError::InvalidValue("Trim identities exhausted; reopen project".into())
         })
     }
-    /// Identity of a rack sample across swaps, relinks and channel restoration.
+    /// Identity of a rack drop target across swaps, relinks, trim repairs and restoration.
     /// The editor also tracks marker drags, which do not replace the sound.
     pub fn sample_revision(&self, channel: u32) -> String {
         let sample = self.trim_identities.get(&channel).map_or(0, |pair| pair.0);
@@ -216,6 +216,7 @@ impl Session {
             channel,
             order,
             stamp: Some(TrimIdentity {
+                sample: epoch,
                 edit: epoch,
                 ..identity
             }),
@@ -291,6 +292,7 @@ impl Session {
         let values = if undo { change.before } else { change.after };
         let epoch = self.next_trim_epoch()?;
         change.stamp = Some(TrimIdentity {
+            sample: epoch,
             edit: epoch,
             ..identity
         });
@@ -347,7 +349,7 @@ impl Session {
         self.project = candidate;
         self.install_histories(histories);
         self.trim_epoch = epoch;
-        self.trim_identities.entry(channel).or_default().1 = epoch;
+        self.trim_identities.insert(channel, (epoch, epoch));
         self.changed(false, now);
         Ok(())
     }

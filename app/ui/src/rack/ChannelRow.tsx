@@ -234,7 +234,6 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
           type="button"
           className="channel-name"
           data-channel={id}
-          data-sample-revision={channel.sampleRevision}
           title={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
           aria-label={`${name} ${detail}`}
           onDoubleClick={onExpand}

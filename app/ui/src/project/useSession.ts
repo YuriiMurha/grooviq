@@ -40,7 +40,7 @@ export function useSession(onError: (message: string) => void) {
   /** Commands that change the project, sent or queued, whose view is not in yet. */
   const unanswered = useRef(0);
 
-  const adopt = useCallback((view: ProjectView, readback = false) => {
+  const adopt = useCallback((view: ProjectView, readback = false, repaired?: number) => {
     const prev = latest.current;
     if (prev.view === view) return;
     // A late reply about a project that was replaced since: the open one is drawn, not it.
@@ -54,7 +54,8 @@ export function useSession(onError: (message: string) => void) {
       const prior = new Map(prev.view.channels.map(c => [c.id, c]));
       for (const channel of view.channels) {
         const old = prior.get(channel.id);
-        if (old && (old.sampleRevision !== channel.sampleRevision ||
+        // Repair expires a pending drop, but its own editor still owns Undo reset.
+        if (old && ((channel.id !== repaired && old.sampleRevision !== channel.sampleRevision) ||
           old.sampleReference !== channel.sampleReference)) sampleReplaced(channel.id);
       }
     }
@@ -149,7 +150,7 @@ export function useSession(onError: (message: string) => void) {
         if (action.kind !== "view" && reply.status === "applied" && reply.changed) {
           const view = await projectView();
           if (!still()) return null;
-          adopt(view);
+          adopt(view, false, channel);
         }
         return reply;
       });

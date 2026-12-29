@@ -475,8 +475,10 @@ fn an_expired_preparation_has_a_distinct_commit_refusal() {
 
 fn swap_request(r: &Rig, channel: u32) -> Value {
     let s = lock(&r.session);
+    let view = s.view();
+    let row = view.channels.iter().find(|row| row.id == channel).unwrap();
     let mut args = r.args(json!({"kind":"swap","channel":channel,
-        "sampleRevision":s.sample_revision(channel),"confirmed":0}));
+        "sampleRevision":row.sample_revision.as_deref().unwrap_or_default(),"confirmed":0}));
     args["generation"] = json!(s.generation());
     args
 }
@@ -512,6 +514,13 @@ fn same_name_swap_in_a_full_rack_invalidates_both_old_tickets_and_old_plates() {
     };
     assert_eq!(view.channels.len(), grooviq_engine::MAX_CHANNELS);
     assert_eq!(view.channels.last().unwrap().id, id);
+    assert_eq!(
+        lock(&r.session).project().channels.last().unwrap().sample,
+        Some(grooviq_project::SampleRef {
+            path: "Bell 04.WaV".into(),
+            file: None
+        })
+    );
     assert!(!Arc::ptr_eq(&old, &lock(&r.session).sample(id).unwrap()));
     assert_eq!(r.prepare(args), Err(PlacementFailure::SamplerChanged));
     let ticket = r.prepare(swap_request(&r, id)).unwrap();

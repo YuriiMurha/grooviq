@@ -217,7 +217,11 @@ function isRefusal(reason: unknown): reason is { kind: string; reason?: unknown;
   return !!reason && typeof reason === "object" && "kind" in reason && typeof reason.kind === "string";
 }
 
-export function placementProblem(reason: unknown, name = "this sound") {
+export function placementProblem(reason: unknown, name = "this sound", swap?: string) {
+  const code = isRefusal(reason) ? reason.kind === "library" ? reason.reason : reason.kind : reason;
+  if (swap && (code === "refused" || code === "notAdded" || code === "expired" || code === "timeout")) {
+    return { code, message: "Couldn’t swap the sound of " + swap + ". Try again." };
+  }
   if (isRefusal(reason)) {
     if (reason.kind === "library") reason = reason.reason;
     else if ((reason.kind === "tooLong" || reason.kind === "refused") &&

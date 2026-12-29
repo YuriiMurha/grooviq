@@ -20,7 +20,7 @@ function rackTarget(view: ProjectView, element: Element, layout: ReturnType<type
     if (!channel) return null;
     if (channel.kind === "sampler") {
       const destination = swapTarget(channel);
-      if (!destination || destination.sampleRevision !== plate.dataset.sampleRevision) return null;
+      if (!destination) return null;
       const rect = plate.getBoundingClientRect();
       return { layout: layout(plate, rect.left, rect.top, rect.width, rect.height), destination };
     }
@@ -46,7 +46,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     const initial = source();
     if (!initial) return;
     const point = (e: PointerEvent) => ({ pointerId: e.pointerId, x: e.clientX, y: e.clientY });
-    const drag = new PlacementDrag(point(event), initial);
+    const drag = new PlacementDrag(point(event), initial, model.resolveSwap);
     const layout = createDropLayout();
     const id = event.pointerId;
     const events = new AbortController();
@@ -65,7 +65,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     function stalePlate() {
       const swap = shown?.swap;
       return swap && (!outlined?.isConnected || !view()?.channels.some(c =>
-        c.id === swap.channel && c.sampleRevision === swap.sampleRevision));
+        c.id === swap.channel && c.sampleRevision === model.resolveSwap(swap).sampleRevision));
     }
     function changedSampler() {
       stop();

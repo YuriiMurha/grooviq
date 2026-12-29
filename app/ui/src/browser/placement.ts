@@ -82,7 +82,7 @@ export class PlacementDrag {
   private closed = false;
   private shown: DropHit = null;
 
-  constructor(pointer: Pointer, source: Source) {
+  constructor(pointer: Pointer, source: Source, private readonly resolveSwap: (swap: Swap) => Swap = swap => swap) {
     if (!Number.isFinite(pointer.x) || !Number.isFinite(pointer.y)) throw new RangeError("Invalid pointer origin");
     this.origin = { x: pointer.x, y: pointer.y, pointerId: pointer.pointerId };
     const { root, revision, id, name } = source.sound;
@@ -134,10 +134,11 @@ export class PlacementDrag {
     if (!this.current(pointer, now)) return { kind: "cancelled" };
     if (!this.moved && !crossedThreshold(this.origin, pointer)) return { kind: "click" };
     if (!shown) return { kind: "cancelled" };
-    if (!hit || shown.layout !== hit.layout || !sameTarget(shown.destination, hit.destination)) {
+    const destination = shown.destination.kind === "swap" ? this.resolveSwap(shown.destination) : shown.destination;
+    if (!hit || shown.layout !== hit.layout || !sameTarget(destination, hit.destination)) {
       return { kind: "moved" };
     }
-    return { kind: "place", request: { ...this.source, destination: shown.destination } };
+    return { kind: "place", request: { ...this.source, destination } };
   }
 }
 
