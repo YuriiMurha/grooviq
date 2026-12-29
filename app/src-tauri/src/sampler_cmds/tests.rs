@@ -1324,7 +1324,9 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
     let timing = json!({"kind":"triggers","frames":[0,10286]});
     let one = json!({"kind":"playback","mode":{"kind":"one","slice":"2"}});
     let replace = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"one","slice":"0"}});
+    let hit = json!({"kind":"recut","starts":[0,1800]});
     for path in [
+        vec![("hit", &hit)],
         vec![
             ("cut", &cut),
             ("split", &split),

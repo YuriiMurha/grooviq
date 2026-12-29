@@ -206,6 +206,46 @@
           "start": 0,
           "tempo": null
         },
+        "hit": {
+          "end": 24000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 1800,
+              "trigger": 1800
+            }
+          ],
+          "start": 0,
+          "tempo": null
+        },
         "keep": {
           "end": 24000,
           "fadeIn": 0,
@@ -556,6 +596,18 @@
         }
       },
       "steps": [
+        {
+          "action": {
+            "kind": "recut",
+            "starts": [
+              0,
+              1800
+            ]
+          },
+          "affectedNotes": 1,
+          "from": null,
+          "to": "hit"
+        },
         {
           "action": {
             "kind": "recut",
