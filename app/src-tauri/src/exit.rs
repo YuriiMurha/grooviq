@@ -10,24 +10,23 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Whether the person already chose to quit.
+/// The UI may hold an adjustment before the session has its first unsaved edit.
 #[derive(Debug, Default)]
 pub(crate) struct ExitState {
     confirmed: AtomicBool,
+    pending_input: AtomicBool,
 }
 
 impl ExitState {
-    /// Whether a window close or a quit must wait for the person: there are unsaved changes,
-    /// and neither an explicit forced shutdown nor `app_exit` overrides the prompt.
-    pub(crate) fn hold(&self, session: &Mutex<Session>, forced: bool) -> bool {
-        should_hold(forced, self.confirmed.load(Ordering::Acquire), || {
-            lock(session).needs_confirmation()
-        })
+    pub(crate) fn set_pending_input(&self, pending: bool) {
+        self.pending_input.store(pending, Ordering::Release);
     }
-}
 
-fn should_hold(forced: bool, confirmed: bool, needs_confirmation: impl FnOnce() -> bool) -> bool {
-    !forced && !confirmed && needs_confirmation()
+    pub(crate) fn hold(&self, session: &Mutex<Session>, forced: bool) -> bool {
+        !forced
+            && !self.confirmed.load(Ordering::Acquire)
+            && (self.pending_input.load(Ordering::Acquire) || lock(session).needs_confirmation())
+    }
 }
 
 /// Removes the autosave and the lock: the next launch offers nothing. Once only; later calls
@@ -57,7 +56,8 @@ pub(crate) fn end_session(
     session: &Mutex<Session>,
     recovery: &Mutex<Option<RecoveryDir>>,
 ) -> io::Result<()> {
-    if !exit.hold(session, false) {
+    // A UI preview alone has no project data to recover.
+    if exit.confirmed.load(Ordering::Acquire) || !lock(session).needs_confirmation() {
         return clean_exit(recovery);
     }
     let snapshot = lock(session).autosave_snapshot(Instant::now());
@@ -112,15 +112,60 @@ mod tests {
     }
 
     #[test]
-    fn quit_waits_only_for_unconfirmed_unsaved_changes() {
-        for (forced, confirmed, dirty, expected) in [
-            (false, false, false, false),
-            (false, false, true, true),
-            (false, true, true, false),
-            (true, false, true, false),
-        ] {
-            assert_eq!(should_hold(forced, confirmed, || dirty), expected);
+    fn close_and_quit_hold_only_unconfirmed_work() {
+        for dirty in [false, true] {
+            let session = session(dirty);
+            for (pending, confirmed, forced, expected) in [
+                (false, false, false, dirty),
+                (true, false, false, true),
+                (false, true, false, false),
+                (true, true, false, false),
+                (false, false, true, false),
+                (true, false, true, false),
+                (false, true, true, false),
+                (true, true, true, false),
+            ] {
+                let exit = ExitState::default();
+                exit.set_pending_input(pending);
+                exit.confirmed.store(confirmed, Ordering::Release);
+                assert_eq!(
+                    exit.hold(&session, forced),
+                    expected,
+                    "dirty={dirty}, pending={pending}, confirmed={confirmed}, forced={forced}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn forced_exit_with_only_a_preview_leaves_no_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let exit = ExitState::default();
+        let session = session(false);
+        let recovery = recovery(root.path());
+        exit.set_pending_input(true);
+        assert!(!exit.hold(&session, true));
+        end_session(&exit, &session, &recovery).unwrap();
+        assert!(!root.path().join("session.lock").exists());
+        assert_eq!(next_launch(root.path()), None);
+    }
+
+    #[test]
+    fn close_waits_for_the_first_adjustment_still_held_by_the_ui() {
+        let session = session(false);
+        let exit = ExitState::default();
+        let held = Edit::SetTempo { bpm: 121.0 };
+        assert!(!lock(&session).needs_confirmation());
+        exit.set_pending_input(true);
+        let waiting = exit.hold(&session, false);
+        lock(&session).apply(held, Instant::now()).unwrap();
+        assert!(lock(&session).needs_confirmation());
+        exit.set_pending_input(false);
+        assert!(
+            waiting,
+            "close must ask the UI before the first edit arrives"
+        );
+        assert!(exit.hold(&session, false));
     }
 
     #[test]

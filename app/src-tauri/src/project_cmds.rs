@@ -240,8 +240,12 @@ fn replaced<T>(
     placements: &PlacementState,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (result, before, after) =
-        replace_session(&mut session(audio), &audio.output, placements, replace)?;
+    let (result, before, after) = {
+        let mut current = session(audio);
+        let replaced = replace_session(&mut current, &audio.output, placements, replace)?;
+        audio.exit.set_pending_input(false);
+        replaced
+    };
     notes_changed(app, before, after);
     Ok(result)
 }
@@ -595,6 +599,15 @@ pub async fn recovery_discard(audio: State<'_, Audio>) -> Result<(), String> {
             .discard(recovery)
             .map_err(|e| format!("The recovered project could not be deleted: {e}.")),
         None => Ok(()),
+    }
+}
+
+/// A held edit can precede its project command. Never carry it into a replacement.
+#[tauri::command]
+pub fn app_pending_input(audio: State<'_, Audio>, generation: u64, pending: bool) {
+    let current = session(&audio);
+    if current.generation() == generation {
+        audio.exit.set_pending_input(pending);
     }
 }
 
