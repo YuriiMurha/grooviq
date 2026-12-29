@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { brightness, colourDistance, expect, pixelsAt, test } from "./fixture";
 import { choosePickerOption, confirmPickerWithArrows, pickerButton } from "./listPickerHelpers";
 import type { MockNote } from "./mockTauri";
-import { at, boxSelect, canvas, drag, finishTool, keyTools, lane, local, moreTool, nextFrame, openRoll, sessionNotes, shot, stats, token, tool, twoChannels } from "./rollHelpers";
+import { at, boxSelect, canvas, drag, finishTool, keyTools, lane, local, moreTool, nextFrame, openRoll, sessionNotes, settled, shot, stats, token, tool, twoChannels } from "./rollHelpers";
 
 async function toggleScaleLock(page: Page) {
   const scope = await keyTools(page);
@@ -22,6 +22,39 @@ const KEYED = { key: { root: 2, scale: "major" } };
 
 test.describe("the grid picker", () => {
   test.use({ seed: { project: twoChannels([]) } });
+
+  test("a pointer Snap choice applies to the next press when Notes takes focus back from the Playlist", async ({ app, mock }) => {
+    await app.setViewportSize({ width: 1280, height: 800 });
+    await openRoll(app);
+    await choosePickerOption(app, "Snap", "1/2 beat");
+    const ruler = app.getByRole("group", { name: "Playlist seek ruler" });
+    await ruler.focus();
+    await expect(ruler).toBeFocused();
+    const point = await at(app, 800, 60);
+    await app.mouse.click(point.x, point.y);
+    await expect(app.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+    await expect.poll(() => sessionNotes(mock)).toEqual([[1, 480, 240, 60]]);
+    expect(await mock.calls("notes_edit")).toHaveLength(1);
+  });
+
+  for (const next of ["C", "None"]) test(`a pointer sets Key in More and then chooses ${next} inline`, async ({ app, mock }) => {
+    await app.setViewportSize({ width: 900, height: 560 });
+    await openRoll(app);
+    await moreTool(app, "Key and scale");
+    const dialog = app.getByRole("dialog", { name: "Key and scale" });
+    await choosePickerOption(app, "Key", "D", dialog);
+    await expect.poll(async () => (await stats(app)).scaleMask).toBe(D_MAJOR);
+    await finishTool(app);
+    await app.setViewportSize({ width: 1280, height: 800 });
+    await settled(app);
+    const toolbar = app.getByRole("toolbar", { name: "Piano roll tools" });
+    await choosePickerOption(app, "Key", next, toolbar);
+    await expect.poll(async () => (await stats(app)).scaleMask).toBe(next === "None" ? 0 : C_MAJOR);
+    expect((await mock.calls("project_edit")).map(call => call.args.edit)).toEqual([
+      { kind: "setProjectKey", key: { root: 2, scale: "major" } },
+      { kind: "setProjectKey", key: next === "None" ? null : { root: 0, scale: "major" } },
+    ]);
+  });
 
   test("the grid changes note snapping only after confirmation", async ({ app, mock }) => {
     await openRoll(app);
