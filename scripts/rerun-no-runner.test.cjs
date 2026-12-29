@@ -32,9 +32,10 @@ const capacityNotice = {
 };
 const repo = { owner: 'YuriiMurha', repo: 'grooviq' };
 
-async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, lost = false } = {}) {
+async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, lost = false,
+  calls = [], refuseFrom = Infinity, writes = [] } = {}) {
   let time = 0, created = 0, cancelled = false, reads = 0;
-  const writes = [], receipts = [], warnings = [];
+  const receipts = [], warnings = [];
   const snapshot = () => {
     const current = { ...run, run_attempt: attempt, workflow_id: 419584594, check_suite_id: 99,
       repository: fullRun.repository, event: 'push', head_branch: 'merge-train/batch',
@@ -43,29 +44,101 @@ async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, 
       head_sha: run.head_sha, run_attempt: attempt, status: 'completed', conclusion: 'success' }));
     Object.assign(jobs[0], { labels: ['macos-latest'], runner_id: cancelled && race ? 12 : 0,
       steps: [], created_at: new Date(created).toISOString(), status: current.status, conclusion: current.conclusion });
-    const state = { current, jobs, sha: run.head_sha };
+    const state = { current, jobs, sha: run.head_sha, total: jobs.length };
     change(state, ++reads);
     return state;
   };
   let state;
   const actions = {
     getWorkflowRun: async () => ({ data: (state = snapshot()).current }),
-    listJobsForWorkflowRun: async () => ({ data: { jobs: state.jobs, total_count: BATCH_JOBS.length } }),
+    listJobsForWorkflowRun: async () => ({ data: { jobs: state.jobs, total_count: state.total } }),
     cancelWorkflowRun: async () => {
       writes.push(['cancel', attempt, time - created]); cancelled = true;
       if (lost) throw Error('lost cancellation response');
     },
     reRunJobForWorkflowRun: async ({ job_id }) => {
+      if (attempt >= refuseFrom) throw Error('refused');
       if (lost && reads < 5) throw Error('not ready');
       writes.push(['retry', job_id]); cancelled = false; created = time; attempt++;
       if (lost) throw Error('lost rerun response');
     },
   };
   const git = { getRef: async () => ({ data: { object: { sha: state.sha } } }) };
+  for (const api of [actions, git]) for (const [name, method] of Object.entries(api)) {
+    api[name] = args => { calls.push({ name, signal: args.request?.signal }); return method(args); };
+  }
   await retryBatch({ repo, rest: { actions, git }, id: run.id, log: line => receipts.push(line),
     warn: line => warnings.push(line), now: () => time, sleep: async ms => { time += ms + (time ? 0 : delay); } });
-  return { writes, receipts, warnings };
+  return { writes, receipts, warnings, calls };
 }
+
+test('batch pilot gives each request a fresh 10 s signal and aborts a hung call', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const timer = t.mock.method(AbortSignal, 'timeout', () => timeout(10));
+  const { calls } = await pilot({ attempt: 8 });
+  assert.equal(new Set(calls.map(c => c.signal)).size, calls.length);
+  assert.ok(calls.every(c => c.signal instanceof AbortSignal));
+  const rest = { actions: { getWorkflowRun: ({ request }) =>
+    require('node:timers/promises').setTimeout(500, null, { signal: request.signal }) } };
+  await assert.rejects(retryBatch({ id: run.id, repo, rest }), /aborted/i);
+  assert.deepEqual(timer.mock.calls.map(c => c.arguments[0]), Array(calls.length + 1).fill(10000));
+});
+
+test('batch pilot fails loudly after one cancellation if the run never finishes', async () => {
+  const writes = [], calls = [];
+  await assert.rejects(pilot({ writes, calls, change: s => { s.current.status = 'queued'; } }),
+    /45638721042.*attempt 1.*job 100.*cancelled: no/);
+  assert.deepEqual(writes, [['cancel', 1, 45000]]);
+  assert.equal(calls.filter(c => c.name === 'getWorkflowRun').length, 20);
+});
+
+test('batch pilot waits for the terminal job and does not repeat an accepted write on stale reads', async () => {
+  const { writes, calls } = await pilot({ attempt: 8, change: (s, n) => {
+    if (n === 3) Object.assign(s.jobs[0], { status: 'queued', conclusion: null });
+    if (n === 5 || n === 6) {
+      Object.assign(s.current, { run_attempt: 8, status: 'completed', conclusion: 'cancelled' });
+      for (const job of s.jobs) { job.run_attempt = 8; job.id -= 100; }
+      Object.assign(s.jobs[0], { status: 'completed', conclusion: 'cancelled' });
+    }
+  } });
+  assert.deepEqual(writes, [['cancel', 8, 45000], ['retry', 800]]);
+  assert.equal(calls.filter(c => c.name === 'getWorkflowRun').length, 7);
+  assert.equal(calls.filter(c => c.name === 'listJobsForWorkflowRun').length, 5);
+});
+
+test('batch pilot bounds refused writes and identifies the stranded cancellation', async () => {
+  const calls = [], writes = [];
+  await assert.rejects(pilot({ calls, writes, refuseFrom: 1 }), /45638721042.*attempt 1.*job 100.*cancelled: yes/);
+  assert.deepEqual(writes, [['cancel', 1, 45000]]);
+  assert.equal(calls.filter(c => c.name === 'reRunJobForWorkflowRun').length, 18);
+  const late = [];
+  await assert.rejects(pilot({ calls: late, refuseFrom: 7 }), /attempt 7.*job 700.*cancelled: yes/);
+  assert.ok(late.length >= 117 && late.length <= 120);
+});
+
+test('batch pilot rejects an unreadable initial creation time before writing', async () => {
+  for (const value of ['bad', null, 0]) {
+    const { writes, receipts } = await pilot({ change: s => { s.jobs[0].created_at = value; } });
+    assert.deepEqual(writes, []);
+    assert.match(receipts.join(' '), /created_at/);
+  }
+});
+
+test('batch pilot tolerates delayed peer publication only for a bounded interval', async () => {
+  for (const permanent of [false, true]) {
+    const { writes, receipts, calls } = await pilot({ attempt: 7, change: (s, n) => {
+      if (s.current.run_attempt === 8 && (permanent || n < 6)) {
+        s.jobs.pop();
+        s.total = s.jobs.length;
+      }
+    } });
+    assert.equal(writes.length, permanent ? 2 : 4);
+    if (permanent) {
+      assert.match(receipts.at(-1), /incomplete.*10.*11/);
+      assert.equal(calls.filter(c => c.name === 'listJobsForWorkflowRun').length, 7);
+    }
+  }
+});
 
 test('batch pilot counts earlier retries, records races and leaves attempt nine waiting', async () => {
   const { writes, receipts, warnings } = await pilot({ attempt: 7, race: true });
@@ -94,8 +167,9 @@ test('batch pilot reconciles lost writes and finishes an in-flight cancellation 
 test('batch pilot cannot repeat a real failure, changed head, peer or newer attempt after cancellation', async () => {
   for (const edit of [s => { s.jobs[0].conclusion = 'failure'; }, s => { s.sha = 'b'.repeat(40); },
     s => { s.jobs[1].conclusion = 'cancelled'; }, s => { s.current.run_attempt++; }]) {
-    const { writes } = await pilot({ change: (s, n) => { if (n >= 3) edit(s); } });
+    const { writes, receipts } = await pilot({ change: (s, n) => { if (n >= 3) edit(s); } });
     assert.deepEqual(writes, [['cancel', 1, 45000]]);
+    assert.equal(receipts.length, 1);
   }
 });
 
@@ -110,7 +184,11 @@ test('batch pilot rechecks the exact push, unassigned Mac and all finished peers
     s => { s.jobs[0].id += 50; }, s => { s.jobs[0].created_at = 'bad'; }, s => { s.current.check_suite_id++; },
     s => { s.jobs[0].labels = ['macos-15-intel']; }, s => { s.jobs[0].run_id++; },
     s => { s.jobs[0].head_sha = 'b'.repeat(40); }, s => { s.jobs[0].id = s.jobs[1].id; },
-  ]) assert.deepEqual((await pilot({ change: (s, n) => { if (n === 2) change(s); } })).writes, [], String(change));
+  ]) {
+    const { writes, receipts } = await pilot({ change: (s, n) => { if (n === 2) change(s); } });
+    assert.deepEqual(writes, [], String(change));
+    assert.equal(receipts.length, 1, String(change));
+  }
 });
 
 // Relevant fields from the Dec 9 scheduled canary and its unassigned job.
