@@ -306,6 +306,28 @@ test.describe("Undo during a slow sound drop", () => {
     expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
   });
 
+  test("a newer native edit keeps the sound out of Undo through a slow or failed refresh", async ({ app, mock }) => {
+    await startBell(app);
+    await clickCell(app, 0, 2);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).not.toBeNull();
+    await expect(button(app)).not.toHaveAccessibleName(/Bell/);
+    const undo = app.getByRole("button", { name: /^Undo/ });
+    await mock.eval("m => m.holdCommand('history_head')");
+    await clickCell(app, 0, 3);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][3]).not.toBeNull();
+    await expect(undo).toBeDisabled();
+    await mock.eval("m => m.releaseCommand('history_head')");
+    await expect(button(app)).toBeEnabled();
+    await mock.eval("m => m.refuseNext('history_head', 'offline')");
+    await clickCell(app, 0, 4);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][4]).not.toBeNull();
+    await expect(undo).toBeDisabled();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][4]).toBeNull();
+    await ready(app);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+  });
+
   test("two shortcut presses cancel two waiting sounds newest first", async ({ app, mock }) => {
     await startBell(app);
     await app.getByRole("option", { name: /Rim/ }).click();

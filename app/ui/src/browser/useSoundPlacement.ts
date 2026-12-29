@@ -68,7 +68,7 @@ function bind(
       if (!job) throw "cancelled";
       const origin = stamp();
       const valid = () => pending === job && sameProject(stamp(), origin);
-      const readClipIds = async () => {
+      const captureClips = async () => {
         // Certify accepted pages inside the project queue, before the final
         // pointer and dialog check. React may still show the previous edit.
         const version = await Promise.resolve(latest.playlist.historyStamp()).catch(() => null);
@@ -76,7 +76,7 @@ function bind(
         job.clips = version && !requiresRefresh ? acceptedClipIds(snapshot, version, origin.generation) : null;
       };
       return publishInOrder(latest.session.enqueueMutation, work, valid, () => !!current(), edit, job.expires,
-        job.destination.kind === "clip" ? readClipIds : undefined);
+        job.destination.kind === "clip" ? captureClips : undefined);
     },
     ids(clip) {
       if (clip) {

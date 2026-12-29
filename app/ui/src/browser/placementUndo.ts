@@ -5,13 +5,13 @@ export function isSoundUndo(token?: string) {
   return token?.startsWith(prefix) === true;
 }
 
-// null is an empty history. A failed read must never look like one.
-export function pendingSound(name: string, head: Promise<string | null>) {
-  return {
-    id: prefix + ++sequence,
-    name: "adding " + (name || "sound"),
-    head: head.catch(() => undefined),
-  };
+// null is an empty history. A failed or outstanding read is unknown.
+export type PendingSound = { id: string; name: string; token?: string | null };
+
+export function pendingSound(name: string): PendingSound {
+  return { id: prefix + ++sequence, name: "adding " + (name || "sound") };
 }
 
-export type PendingSound = ReturnType<typeof pendingSound>;
+export function soundIsNext(sound: PendingSound, head: string | null | undefined) {
+  return sound.token === undefined || head === undefined || sound.token === head;
+}

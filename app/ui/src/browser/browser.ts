@@ -1,4 +1,5 @@
-import { isSoundUndo, pendingSound, type PendingSound } from "./placementUndo";
+import { finishAdjustments } from "../project/pending";
+import { isSoundUndo, pendingSound, soundIsNext, type PendingSound } from "./placementUndo";
 import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
 import { Details } from "./details";
 import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
@@ -69,6 +70,7 @@ type PendingPlacement = {
   request: Placement;
   source: NoticeSound;
   undo?: PendingSound;
+  reading?: Promise<void>;
   started: number;
   pick?: number;
   done: () => void;
@@ -521,11 +523,20 @@ export class BrowserModel {
       this.changed();
     }
     // Capture at the gesture, even if another sound still owns preparation.
-    const undo = this.host.undoHead && pendingSound(name, this.host.undoHead());
     let done!: () => void;
     const finished = new Promise<void>(resolve => { done = resolve; });
-    this.placements.push({ request: item, source, undo, started: performance.now(), pick: picked ? this.pick : undefined, done, finished });
-    if (undo) this.pendingUndo.show(undo);
+    const entry: PendingPlacement = { request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done, finished };
+    this.placements.push(entry);
+    if (this.host.undoHead) {
+      finishAdjustments();
+      const undo = pendingSound(name);
+      entry.undo = undo;
+      entry.reading = this.host.undoHead().then(token => {
+        // An earlier placement may already have supplied a fresher head.
+        if (entry.undo === undo) this.setUndoHead(entry, token);
+      }, () => undefined);
+      this.pendingUndo.show(undo);
+    }
     if (this.placements.length === 1) void this.drain(this.placements);
     return finished;
   }
@@ -542,14 +553,19 @@ export class BrowserModel {
     return true;
   }
 
+  private setUndoHead(item: PendingPlacement, token?: string | null) {
+    if (!item.undo) return;
+    const previous = item.undo;
+    item.undo = { ...previous, token };
+    item.reading = undefined;
+    if (this.pendingUndo.snapshot() === previous) this.pendingUndo.show(item.undo);
+  }
+
   acceptedPlacement(token?: string) {
     const id = this.placements[0]?.undo?.id;
     this.receipt = id && token ? { id, token } : undefined;
-    // The earlier drop is now the native step underneath every waiting sound.
-    if (!token) return;
-    for (const { undo } of this.placements.slice(1)) {
-      if (undo) undo.head = Promise.resolve(token);
-    }
+    // Even an intervening step is now below this placement in native history (#1520).
+    for (const item of this.placements.slice(1)) this.setUndoHead(item, token);
   }
 
   // null consumes the press. Otherwise continue through normal history,
@@ -563,15 +579,15 @@ export class BrowserModel {
     const origin = item.request.project;
     const now = await this.host.undoHead().catch(() => undefined);
     // An earlier placement can publish a new baseline during the queued read.
-    const before = await target.head;
+    await item.reading;
     if (!sameProject(this.host.current(), origin)) return null;
     if (this.receipt?.id === target.id) return this.receipt.token;
-    if (this.pendingUndo.snapshot() !== target) return null;
-    if (before === undefined || now === undefined) {
+    if (!item.undo || this.pendingUndo.snapshot() !== item.undo) return null;
+    if (now === undefined) {
       this.host.report({ kind: "refused", text: "Couldn’t check the last edit. Try Undo again." });
       return null;
     }
-    if (before !== now) return fromButton ? null : token;
+    if (!soundIsNext(item.undo, now)) return fromButton ? null : token;
     const at = this.placements.length - 1;
     if (at === 0) {
       if (!this.host.cancelUnsent?.()) {
@@ -619,8 +635,11 @@ export class BrowserModel {
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
         if (queue !== this.placements) return;
-        if (result) this.host.report({ kind: "added", sound: source,
-          text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+        if (result) {
+          this.acceptedPlacement();
+          this.host.report({ kind: "added", sound: source,
+            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+        }
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;

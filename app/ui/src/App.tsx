@@ -267,7 +267,10 @@ export function App() {
     const origin = session.context.stamp();
     const current = () => !isProjectReplacementPending() && projectGeneration() === origin.replacements &&
       session.latest.current.view?.generation === origin.generation;
-    const available = () => current() && !isProjectReplacing() && !modalIsOpen() && !historyDragActive();
+    const previous = soundHistory.current;
+    const involvesSound = previous || sounds.model.pendingUndo.snapshot() || isSoundUndo(token);
+    const blocked = involvesSound ? () => historyDragActive() || modalIsOpen() : historyDragActive;
+    const available = () => current() && !isProjectReplacing() && !blocked();
     const run = async () => {
       if (!available()) return;
       if (!redo && (sounds.model.pendingUndo.snapshot() || isSoundUndo(token))) {
@@ -279,7 +282,7 @@ export function App() {
       const notice = sounds.notices.snapshot();
       await dispatchGlobalHistory(origin, redo, {
         isCurrent: current,
-        blocked: () => historyDragActive() || modalIsOpen(),
+        blocked,
         settle: settleProjectEdits,
         ordered: async (command) => {
           const result = await withRollHistoryBarrier(
@@ -302,8 +305,7 @@ export function App() {
     };
     // A second press must see both the remaining sounds and the native
     // head left by the first press. Keep ordinary history on its usual path.
-    const previous = soundHistory.current;
-    if (!previous && !sounds.model.pendingUndo.snapshot() && !isSoundUndo(token)) return run();
+    if (!involvesSound) return run();
     const turn = previous ? previous.then(run) : run();
     soundHistory.current = turn;
     return turn.finally(() => {
