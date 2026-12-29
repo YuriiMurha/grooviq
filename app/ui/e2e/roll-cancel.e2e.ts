@@ -173,8 +173,44 @@ for (const kind of ["group", "velocity", "draw"] as const) test(`holding Escape 
   }
 });
 
+for (const kind of ["move", "velocity"] as const) {
+  test(`a second pointer cannot change or finish a held ${kind}`, async ({ app, mock }) => {
+    await app.keyboard.press("F7");
+    await settled(app);
+    const target = kind === "velocity" ? lane(app) : canvas(app);
+    const { from, to, read } = await gesturePoints(app, kind);
+    const before = await read();
+    const pointer = await watchRollPress(target);
+    await app.mouse.move(from.x, from.y);
+    await app.mouse.down();
+    try {
+      await app.mouse.move(to.x, to.y, { steps: 3 });
+      await nextFrame(app);
+      const held = await read();
+      expect(held).not.toEqual(before);
+      const other = (await pointer()) + 1;
+      for (const type of ["pointermove", "pointerup", "pointercancel"]) {
+        // Moving back to the origin would undo the preview. Releasing at the
+        // destination would commit it before the real button comes up.
+        const point = type === "pointermove" ? from : to;
+        await target.dispatchEvent(type, {
+          pointerId: other, pointerType: "touch", buttons: type === "pointermove" ? 1 : 0,
+          clientX: point.x, clientY: point.y,
+        });
+        await nextFrame(app);
+        expect(await read(), type).toEqual(held);
+        expect(await mock.calls("notes_edit"), type).toHaveLength(0);
+      }
+    } finally { await app.mouse.up(); }
+    await expect.poll(() => mock.calls("notes_edit")).toHaveLength(1);
+    const note = await mock.eval<{ tick: number; velocity: number }>("m => m.notes().find(n => n.id === 1)");
+    if (kind === "move") expect(note.tick).toBe(960);
+    else expect(note.velocity).toBeLessThan(0.2);
+  });
+}
+
 for (const kind of ["move", "draw", "velocity"] as const) {
-  for (const reason of ["capture loss", "window blur", "pending capture loss"] as const) {
+  for (const reason of ["capture loss", "capture loss before movement", "window blur", "pending capture loss"] as const) {
     test(`${reason} cancels a held ${kind} and restores the original selection`, async ({ app, mock }) => {
       await app.keyboard.press("F7");
       await settled(app);
@@ -195,9 +231,19 @@ for (const kind of ["move", "draw", "velocity"] as const) {
           await nextFrame(app);
           expect(await read(), "a drag preview is visible").not.toEqual(before);
         }
-        if (reason === "window blur") await app.evaluate(() => window.dispatchEvent(new Event("blur")));
-        else {
-          await target.evaluate((el, id) => el.releasePointerCapture(id), await pointer());
+        const id = await pointer();
+        if (reason === "window blur") {
+          await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+          expect(await target.evaluate((el, id) => el.hasPointerCapture(id), id)).toBe(false);
+        } else {
+          await target.evaluate((el, id) => el.releasePointerCapture(id), id);
+          if (reason === "capture loss before movement") {
+            // Both WebKit and Chromium defer the native loss until the next move.
+            // Deliver it alone so the pointermove guard cannot mask a missing listener.
+            await target.dispatchEvent("lostpointercapture", { pointerId: id });
+            await nextFrame(app);
+            expect(await read(), "capture loss alone clears the preview").toEqual(before);
+          }
           // Force delivery off the canvas, then bring the still-held pointer back.
           await app.mouse.move(8, 160);
         }
