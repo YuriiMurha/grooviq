@@ -586,7 +586,11 @@ pub fn run() {
             app.manage(library_place_cmds::PlacementState::new(Arc::clone(
                 &audio.session,
             )));
-            app.manage(sampler_cmds::SamplerState::new(audio.session.clone()));
+            app.manage(sampler_cmds::SamplerState::new(
+                audio.session.clone(),
+                audio.controller.clone(),
+                audio.output.clone(),
+            ));
             app.manage(audio);
             let private = app
                 .path()

@@ -438,6 +438,15 @@ pub enum SamplerChoice {
 }
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SamplerAudition {
+    Edited,
+    Original,
+    OriginalKey { key: u8 },
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -488,6 +497,17 @@ pub enum SamplerRequest {
         ticket: String,
         decision: SamplerChoice,
     },
+    Preview {
+        target: SamplerTarget,
+        sound: SamplerAudition,
+        repeat: bool,
+    },
+    Stop {
+        token: String,
+    },
+    Progress {
+        token: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -526,6 +546,10 @@ pub enum SamplerResult {
         confirmation: Option<String>,
     },
     Applied,
+    Preview {
+        token: String,
+        position: Option<f32>,
+    },
 }
 
 #[derive(Debug, Serialize)]
