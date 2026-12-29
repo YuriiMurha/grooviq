@@ -8,7 +8,8 @@ import {
   type ExportFormat,
 } from "../api/project";
 import { useProject } from "./context";
-import { exportLoops, readExportTarget, sameTarget, type ExportTarget } from "./exportTarget";
+import { ExportChecks } from "./exportChecks";
+import { exportLoops, type ExportTarget } from "./exportTarget";
 import { exportMessage, formatDuration } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
 import { Modal } from "./Modal";
@@ -34,7 +35,6 @@ export function ExportDialog({ name, onClose }: Props) {
   const { view } = useProject();
   const [target, setTarget] = useState<ExportTarget | null>(null);
   const [retry, setRetry] = useState(0);
-  const last = useRef<ExportTarget | undefined>(undefined);
   const [format, setFormat] = useState<ExportFormat>("pcm24");
   const [rate, setRate] = useState<number>(DEFAULT_RATE);
   const [loops, setLoops] = useState("1");
@@ -57,30 +57,22 @@ export function ExportDialog({ name, onClose }: Props) {
 
   const options = phase.kind === "options";
   const emptySong = target?.mode === "song" && target.extent.ticks === 0;
-  const showTarget = (next: ExportTarget) => {
-    last.current = next;
-    setTarget(next);
-  };
   const changedTarget = (next: ExportTarget) => {
-    showTarget(next);
     setPhase({ kind: "options", error: next.mode === "song" && next.extent.ticks === 0
       ? null : "The export target changed. Check the selection and export again." });
   };
-  const failedRead = (error: unknown) => {
+  const [checks] = useState(() => new ExportChecks(setTarget, (error) => {
     const message = errorText(error).trim();
     setTarget(null);
     setPhase({ kind: "options", error: /[.!?…]$/u.test(message) ? message : `${message}.` });
-  };
+  }, changedTarget));
 
   useEffect(() => {
     if (!options || !view) return;
     let active = true;
-    const current = () => active && !isProjectReplacing();
-    void readExportTarget(current, last.current).then((next) => {
-      if (current()) showTarget(next);
-    }, (error) => { if (current()) failedRead(error); });
+    void checks.read(() => active && !isProjectReplacing());
     return () => { active = false; };
-  }, [options, view, retry]);
+  }, [checks, options, view, retry]);
 
   const start = async () => {
     if (!target || emptySong || prompting.current || isProjectReplacing()) return;
@@ -91,9 +83,8 @@ export function ExportDialog({ name, onClose }: Props) {
     try {
       // The view can refresh during the picker. Both checks use the target from this
       // click, even when the dialog already displays a different one.
-      const before = await readExportTarget(current, target);
-      if (!current()) return;
-      if (!sameTarget(target, before)) return changedTarget(before);
+      const before = await checks.read(current, target);
+      if (!current() || !checks.confirm(target, before)) return;
       try {
         path = await saveDialog({
           title: "Export WAV",
@@ -105,16 +96,12 @@ export function ExportDialog({ name, onClose }: Props) {
         return;
       }
       if (!current()) return;
-      const after = await readExportTarget(current, before);
-      if (!current()) return;
-      if (!sameTarget(target, after)) return changedTarget(after);
+      const after = await checks.read(current, before);
+      if (!current() || !checks.confirm(target, after)) return;
       if (!path) {
         setPhase({ kind: "options", error: null });
         return;
       }
-    } catch (error) {
-      if (current()) failedRead(error);
-      return;
     } finally {
       prompting.current = false;
     }
