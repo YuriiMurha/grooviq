@@ -249,13 +249,14 @@ test.describe("finishing input before a project command", () => {
   }
 
   test("a released knob already in the queue survives Save", async ({ app, mock }) => {
-    await app.getByRole("button", { name: "Edit the Bass synth" }).click();
-    const knob = app.getByRole("dialog", { name: "Bass synth" }).locator('[data-param="filter_cutoff"]');
     await mock.eval("m => m.holdCommand('project_edit')");
     let shown: number;
     try {
       await app.getByRole("button", { name: "Mute Kick" }).click();
       await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      // The synth window can cover the rack’s mute button. Open it after muting.
+      await app.getByRole("button", { name: "Edit the Bass synth" }).click();
+      const knob = app.getByRole("dialog", { name: "Bass synth" }).locator('[data-param="filter_cutoff"]');
       await drag(app, knob, 0, -30);
       shown = Number(await knob.getAttribute("aria-valuenow"));
       await app.mouse.up();

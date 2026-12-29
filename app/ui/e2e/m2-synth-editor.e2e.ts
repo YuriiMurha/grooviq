@@ -619,7 +619,7 @@ test.describe("ending a gesture early", () => {
     await app.clock.runFor(32);
     await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeGreaterThan(650);
     expect(await paramEdits(mock)).toEqual([]);
-    await app.keyboard.press("Escape");
+    await editor(app).getByRole("button", { name: "Close the Bass synth" }).click();
     await expect(editor(app)).toHaveCount(0);
     await app.clock.runFor(600);
     expect(await paramEdits(mock)).toEqual([]);
