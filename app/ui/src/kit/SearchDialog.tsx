@@ -15,13 +15,14 @@ interface Props<T extends Item> {
   query: string;
   notice: string;
   results: readonly T[];
+  onMove: () => void;
   onQuery: (query: string) => void;
   onPick: (item: T, reveal: boolean) => void;
   onClose: () => void;
   children: (item: T) => ReactNode;
 }
 
-export function SearchDialog<T extends Item>({ label, query, notice, results, onQuery, onPick, onClose, children }: Props<T>) {
+export function SearchDialog<T extends Item>({ label, query, notice, results, onMove, onQuery, onPick, onClose, children }: Props<T>) {
   const input = useRef<HTMLInputElement>(null);
   const marked = useRef<T | undefined>(undefined);
   const help = useId();
@@ -37,6 +38,7 @@ export function SearchDialog<T extends Item>({ label, query, notice, results, on
         <Autocomplete.Root<T> inline open autoHighlight="always" keepHighlight loopFocus={false} filteredItems={visible}
           itemToStringValue={item => item.label} value={query} onValueChange={value => { setLimit(16); onQuery(value); }}
           onItemHighlighted={(item, details) => {
+            if (details.reason !== "none" && item?.id !== marked.current?.id) onMove();
             marked.current = item;
             if (details.index >= limit - 2 && limit < results.length) setLimit(limit + 16);
           }}>

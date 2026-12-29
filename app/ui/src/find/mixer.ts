@@ -47,7 +47,8 @@ function effects({ strip, effects, reason, add }: Destination, closed = false): 
 
 type MixerControls = Pick<MixerProps, "master" | "tracks" | "effects" | "selectedId"> & Partial<Pick<MixerProps, "onCommand">>;
 
-export function mixerCommands(props: MixerControls | null, addTrack: () => void, sources: boolean, pending: boolean, closed = false): Command[] {
+export function mixerCommands(props: MixerControls | null, addTrack: (() => void) | undefined, sources: boolean, pending: boolean, closedReason?: string): Command[] {
+  const closed = !addTrack;
   const track = props && [props.master, ...props.tracks].find(strip => strip.id === props.selectedId);
   const wait = !props ? "Wait for the Mixer to load." : pending ? "A mixer edit is pending." : undefined;
   const destination = wait ?? (!track ? "Select a mixer track first." : undefined);
@@ -63,7 +64,7 @@ export function mixerCommands(props: MixerControls | null, addTrack: () => void,
     row("sources", "Source assignments", ".mx-panel-sources summary", sources ? undefined : "Add an instrument channel or an audio track to assign a destination."),
     row("output", "Main output", ".mx-inspector [aria-label^='Main output']", destination ??
       (track === props?.master ? "Master uses the sound output." : !track?.outputs.length ? "Mixer routing choices are unavailable." : undefined)),
-    row("inserts", "Add an effect…", picker, destination ?? (!props?.effects.length ? "No effects available" : undefined)),
+    row("inserts", "Add an effect…", picker, closedReason ?? destination ?? (!props?.effects.length ? "No effects available" : undefined)),
   ];
   if (props && !closed) commands.push(...effects({ strip: track ?? undefined, effects: props.effects, reason: destination,
     add: effectId => { if (track) props.onCommand?.({ type: "addInsert", nodeId: track.id, effectId }); } }));
@@ -76,12 +77,14 @@ export function closedMixer(context: ProjectContextValue, error: (message: strin
   let snapshot: MixerSnapshot | undefined;
   let binding: ReturnType<typeof bindMixerSnapshot> | undefined;
   let serial = 0;
+  let failed = false;
   let available: MixerProps["effects"] = [];
   async function refresh() {
     const read = ++serial;
     const next = await mixerView().catch(() => undefined);
     if (read !== serial) return;
     snapshot = next?.generation === context.stamp().generation ? next : undefined;
+    failed = !snapshot;
     binding = snapshot && bindMixerSnapshot(snapshot);
     if (binding) available = binding.props.effects;
   }
@@ -90,23 +93,20 @@ export function closedMixer(context: ProjectContextValue, error: (message: strin
     const base = snapshot;
     const destination = channel && base?.mixer.sources.find(entry => entry.source.channel === channel.id)?.destination;
     const strip = destination && binding ? binding.props.tracks.find(track => binding?.resolveTrack(track.id) === destination) : undefined;
-    const reason = !binding ? "Reload the Mixer first." : !channel ? "Add a channel first." : !destination
+    const reason = failed ? "Reload the Mixer first." : !binding ? "Wait for the Mixer to load." : !channel ? "Add a channel first." : !destination
       ? `${channel.name} plays straight into the Master. Give it a mixer track first.` : !strip ? "Reload the Mixer first." : undefined;
-    const submit = async (effectId?: string) => {
-      if (!base || !binding || (effectId && !strip)) return;
+    const submit = async (effectId: string) => {
+      if (!base || !strip) return;
       const host = projectMixerHost(context);
       host.start(base);
       try {
-        const current = host.current().binding;
-        if (!current) return;
-        const accepted = effectId && strip ? await host.command({ type: "addInsert", nodeId: strip.id, effectId })
-          : await host.addTrack(current);
+        const accepted = await host.command({ type: "addInsert", nodeId: strip.id, effectId });
         if (!accepted) error(host.current().error?.message ?? "The mixer track changed. Try again.");
       } finally { host.stop(); }
     };
     const props = binding && { ...binding.props, selectedId: strip?.id ?? binding.props.master.id };
-    const controls = mixerCommands(props ?? null, () => void submit(), !!binding?.routing.sources.length, false, true);
-    if (serial && !binding) for (const row of controls) row.disabled = "Reload the Mixer first.";
+    const controls = mixerCommands(props ?? null, undefined, !!binding?.routing.sources.length, false, reason);
+    if (failed) for (const row of controls) row.disabled = "Reload the Mixer first.";
     return [...controls, ...effects({ strip, effects: available, reason, add: submit }, true)];
   }
   return { refresh, rows };

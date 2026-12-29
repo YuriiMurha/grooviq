@@ -6,6 +6,7 @@ export interface FindBinding {
   run: () => void;
   anchor: () => HTMLElement | null;
   reveal?: () => void;
+  locateOnly?: boolean;
   revealWhenReady?: (point: (element: HTMLElement) => void) => void;
   disabled?: string;
   label?: string;
@@ -19,8 +20,9 @@ export type Command = FindBinding & {
   id: string; label: string; place: string; icon: IconName; aliases?: readonly string[];
 };
 
+const order = ["roll", "clips", "mix", "fx", "folders"] as const;
 const groups = new Map<string, () => Command[]>();
-export function useFindGroup(name: string, read: (() => Command[]) | null) {
+export function useFindGroup(name: typeof order[number], read: (() => Command[]) | null) {
   useLayoutEffect(() => {
     if (!read) return;
     groups.set(name, read);
@@ -28,7 +30,7 @@ export function useFindGroup(name: string, read: (() => Command[]) | null) {
   }, [name, read]);
 }
 
-export const commands = () => Array.from(groups.values()).flatMap(read => read());
+export const commands = () => order.flatMap(name => groups.get(name)?.() ?? []);
 const bindings = new Map<string, FindBinding>();
 export const bindingFor = (id: string): FindBinding | undefined =>
   bindings.get(id) ?? groups.get(id.split("/")[0])?.().find(item => item.id === id);
@@ -43,4 +45,11 @@ export function useFindBindings(group: Record<string, FindBinding>) {
       for (const [id, binding] of entries) if (bindings.get(id) === binding) bindings.delete(id);
     };
   }, [group]);
+}
+
+if (import.meta.env.MODE === "e2e") {
+  Object.assign(window, { __findMissingTargets: () => commands().filter(item => {
+    const target = item.anchor();
+    return target ? !target.isConnected || !target.getClientRects().length : !item.disabled;
+  }).map(item => item.id) });
 }

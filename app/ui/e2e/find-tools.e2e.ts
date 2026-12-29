@@ -13,6 +13,7 @@ test("the empty hint leaves the track name and the first click clear", async ({ 
   const grid = app.getByRole("application", { name: "Playlist clips" });
   await expect(grid).toHaveAttribute("aria-disabled", "false");
   await app.evaluate(() => { document.documentElement.dataset.theme = "slate-system"; });
+  let order: string[] | undefined;
   for (const [width, height] of [[1280, 800], [900, 560], [640, 400]]) {
     await app.setViewportSize({ width, height });
     await nextFrame(app);
@@ -25,6 +26,9 @@ test("the empty hint leaves the track name and the first click clear", async ({ 
     await app.screenshot({ path: info.outputPath(`empty-${width}.png`), scale: "css" });
     await find(app, "tool");
     await expect(result(app)).toBeVisible();
+    const tools = await app.locator(".find-name").allTextContents();
+    order ??= tools;
+    expect.soft(tools).toEqual(order);
     await app.screenshot({ path: info.outputPath(`tools-${width}.png`), scale: "css" });
     await app.keyboard.press("Escape");
   }
@@ -121,8 +125,8 @@ test("opening a folder focuses Sounds and Escape returns to the narrow rail", as
   await expect(search).toBeHidden();
 });
 
-test("inserts only on the newly confirmed route, then uses the open Mixer's selected strip", async ({ app }) => {
-  const change = await app.evaluateHandle(() => {
+async function mixerFixture(app: Page) {
+  return await app.evaluateHandle(() => {
     const w = window as unknown as {
       __TAURI_INTERNALS__: { invoke(cmd: string, args: Record<string, unknown>): Promise<unknown> };
       __grooviqMock: { state: { generation: number } };
@@ -132,12 +136,13 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
     let pause = false;
     let release: (() => void) | undefined;
     const edits: number[] = [];
+    const created: string[] = [];
     const read = () => ({
       generation: w.__grooviqMock.state.generation, revision, effects: ["reverb", "algorithmic_reverb", "shimmer_reverb"],
       unsupported: {}, routeInputs: null, sources: [{ source: { channel: 1 }, name: "Kick", instrument: "sampler" }],
-      mixer: { mode: "routed", nextTrackId: 9, nextInsertId: 1, nextSendId: 1, sends: [], sidechains: [],
+      mixer: { mode: "routed", nextTrackId: 9 + created.length, nextInsertId: 1, nextSendId: 1, sends: [], sidechains: [],
         sources: destination ? [{ source: { channel: 1 }, destination }] : [],
-        tracks: ["Master", "Drums", "Room"].map((name, i) => ({ id: [0, 7, 8][i], name, output: i ? 0 : null,
+        tracks: ["Master", "Drums", "Room", ...created].map((name, i) => ({ id: i ? i + 6 : 0, name, output: i ? 0 : null,
           level: { db: 0 }, pan: 0, mute: false, solo: false, inserts: [] })) },
     });
     host.invoke = async (cmd, args) => {
@@ -148,14 +153,62 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
       if (cmd === "mixer_meter") return null;
       if (cmd !== "mixer_edit") return invoke(cmd, args);
       const { edit } = JSON.parse(String(args.requestJson));
+      if (edit.kind === "createTrack") {
+        created.push(edit.name);
+        revision++;
+        return { status: "applied", changed: true, state: read(), message: null, createdIds: [{ kind: "track", id: 9 }] };
+      }
       if (edit.kind !== "addInsert" || edit.effectId !== "reverb") throw new Error("Unexpected edit");
       edits.push(edit.track);
       revision++;
       return { status: "applied", changed: true, state: read(), message: null, createdIds: [] };
     };
-    return { route(id: number) { destination = id; revision++; }, edits,
+    return { created, route(id: number) { destination = id; revision++; }, edits,
       hold() { pause = true; }, waiting() { return !!release; }, resume() { pause = false; release?.(); } };
   });
+}
+
+test("Add track opens the Mixer and creates the visible track once", async ({ app }) => {
+  const change = await mixerFixture(app);
+  await run(app, "add track");
+  await expect.poll(() => change.evaluate(state => state.created.length)).toBe(1);
+  const name = await change.evaluate(state => state.created[0]);
+  await expect(app.getByRole("region", { name: "Mixer", exact: true }).getByRole("button", { name, exact: true })).toBeVisible();
+});
+
+test("Show where reaches the loop ruler and every offered editor target is visible", async ({ app }) => {
+  await mixerFixture(app);
+  await app.keyboard.press("F7");
+  await expect(app.getByRole("group", { name: "Piano roll note grid" })).toBeVisible();
+  await run(app, "loop region");
+  await expect(app.getByRole("group", { name: "Playlist loop ruler" })).toBeFocused();
+  for (const mixer of [false, true]) {
+    if (mixer) {
+      await app.keyboard.press("F9");
+      await expect(app.locator(".mx-inspector")).toBeVisible();
+    }
+    const broken = await app.evaluate(() => (window as unknown as { __findMissingTargets(): string[] }).__findMissingTargets());
+    expect(broken).toEqual([]);
+  }
+});
+
+test("moving to another result cancels the effect check", async ({ app }) => {
+  const change = await mixerFixture(app);
+  await find(app, "reverb");
+  await expect(result(app)).toContainText("Drums");
+  await change.evaluate(state => state.hold());
+  await box(app).press("Enter");
+  await expect.poll(() => change.evaluate(state => state.waiting())).toBe(true);
+  await expect(app.getByRole("dialog").getByRole("status")).toContainText(/checking/i);
+  await box(app).press("ArrowDown");
+  await change.evaluate(state => state.resume());
+  await nextFrame(app);
+  expect(await change.evaluate(state => state.edits)).toEqual([]);
+  await expect(box(app)).toBeFocused();
+});
+
+test("inserts only on the newly confirmed route, then uses the open Mixer's selected strip", async ({ app }) => {
+  const change = await mixerFixture(app);
   await find(app, "reverb");
   await expect(result(app)).toContainText("Drums");
   await change.evaluate(state => state.hold());
@@ -179,9 +232,11 @@ test("inserts only on the newly confirmed route, then uses the open Mixer's sele
   await expect(result(app)).toHaveAttribute("aria-disabled", "true");
   await app.keyboard.press("Escape");
   await find(app, "add an effect");
+  await expect(result(app)).toHaveAttribute("aria-disabled", "true");
   await box(app).press("Shift+Enter");
   await expect(app.locator(".mx-inspector .find-ring")).toBeVisible();
   await app.keyboard.press("F9");
+  await change.evaluate(state => state.route(8));
   await run(app, "add an effect");
   await expect(app.getByRole("listbox", { name: "Insert chain" })).toBeVisible();
   await app.keyboard.press("Escape");
