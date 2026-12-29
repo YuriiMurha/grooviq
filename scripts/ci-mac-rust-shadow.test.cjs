@@ -44,7 +44,7 @@ function fixture() {
     steps: [
       "Set up job", "Run actions/checkout@v5", "Key the Rust cache on the root manifest",
       "Run rustup toolchain install", "Run Swatinem/rust-cache@v2",
-      "Run ./.github/actions/setup-ui-node", "Run workspace tests", "Run workspace doctests",
+      "Run ./.github/actions/setup-ui-node", "Run workspace tests", "Run workspace doctests", "RealtimeSanitizer no_alloc",
       "Complete job",
     ].map((name, i) => ({ number: i + 1, name, status: "completed", conclusion: "success" })),
   };
@@ -443,9 +443,17 @@ test("the full Mac job matches every native CI step, command and build setting",
   const [fullJob] = Object.values(full.jobs);
   assert.deepEqual(full.env, ci.env);
   for (const key of ["env", "runs-on", "timeout-minutes"]) assert.deepEqual(fullJob[key], mainJob[key], key);
+  for (const job of [mainJob, fullJob]) {
+    const sanitizer = job.steps.find(step => step.name === "RealtimeSanitizer no_alloc");
+    assert.equal(sanitizer.uses, "./.github/actions/rtsan");
+    assert.equal(sanitizer["continue-on-error"], undefined);
+    assert.equal(job.steps.at(-2), sanitizer);
+    assert.equal(job.steps.at(-1).name, "Upload failed Rust test results");
+  }
   const macBodyConditions = new Set([
     "runner.os == 'macOS'",
     "${{ steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1' }}",
+    "${{ runner.os == 'macOS' && (steps.mac_receipt.outcome != 'success' || steps.mac_receipt.outputs.reuse != '1') }}",
   ]);
   const expected = mainJob.steps.filter(step => step.id !== "mac_receipt" && step.id !== "windows_shadow" && ![
     "Report macOS Rust body mode", "Verify Windows Python UTF-8 stdout and stderr",
@@ -519,8 +527,8 @@ test("only successful observer approval skips the Mac body and Windows keeps the
   const body = steps.slice(steps.findIndex(step => step.run === "npm ci"));
   const junit = body.find(step => step.name === "Upload failed Rust test results");
   const windowsProbe = body.find(step => step.name === "Verify Windows Python UTF-8 stdout and stderr");
-  const defaultChecks = body.filter(step => step.name?.startsWith("Default-feature"));
-  const common = body.filter(step => step !== junit && step !== windowsProbe && !defaultChecks.includes(step));
+  const macChecks = body.filter(step => step.name?.startsWith("Default-feature") || step.name === "RealtimeSanitizer no_alloc");
+  const common = body.filter(step => step !== junit && step !== windowsProbe && !macChecks.includes(step));
 
   const context = {
     runner: { os: "macOS" }, github: { event_name: "push", ref: "refs/heads/main", repository_id: String(repo) },
@@ -554,7 +562,7 @@ test("only successful observer approval skips the Mac body and Windows keeps the
     context.runner.os = os;
     context.steps.mac_receipt = { outcome, conclusion: "success", outputs: { reuse } };
     for (const step of common) assert.equal(step.if ? evaluate(step.if, context) : true, full, step.name ?? step.run);
-    for (const step of defaultChecks) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
+    for (const step of macChecks) assert.equal(evaluate(step.if, context), full && os === "macOS", step.name);
     assert.equal(evaluate(windowsProbe.if, context), os === "Windows");
     const audit = steps.find(step => step.name === "Report macOS Rust body mode");
     const auditEnv = Object.fromEntries(Object.entries(audit.env)
@@ -566,6 +574,54 @@ test("only successful observer approval skips the Mac body and Windows keeps the
     context.steps.nextest.outcome = "failure";
     assert.equal(evaluate(junit.if, context), true, "failed Nextest still uploads JUnit");
   }
+});
+
+test("RTSan runs all callback features and requires the control proof and a successful command", () => {
+  const cmd = execFileSync("make", ["-n", "rtsan", "CARGO=cargo"], { cwd: join(__dirname, ".."), encoding: "utf8" });
+  assert.match(cmd, /RTSAN_ENABLE=1 .*cargo test -p grooviq-engine --all-features --test no_alloc\s*$/);
+  const step = readGitHubYaml("actions/rtsan/action.yml").runs.steps.at(-1);
+  assert.equal(step.env.RTSAN_LIB_PATH, "${{ steps.runtime.outputs.path }}");
+  const proof = "RTSan controls passed: clean, malloc, open, pthread_mutex_lock";
+  for (const [log, code, ok] of [[proof, 0, true], [proof, 1, false], ["test result: ok. 53 passed", 0, false], ["", 0, false]]) {
+    const result = spawnSync("bash", ["-c", `make() { echo "$LOG"; return "$CODE"; }\n${step.run}`],
+      { env: { ...process.env, LOG: log, CODE: String(code) }, encoding: "utf8" });
+    assert.equal(result.status === 0, ok, log);
+  }
+});
+
+test("RTSan pins the build cache and downloaded runtime to the locked crate's release", () => {
+  const steps = readGitHubYaml("actions/rtsan/action.yml").runs.steps;
+  const lock = readFileSync(join(__dirname, "../Cargo.lock"), "utf8");
+  assert.match(lock, /^name = "rtsan-standalone-sys"\r?\nversion = "0\.3\.0"$/m);
+  const version = "v20.1.1.1";
+  assert.equal(steps.find(s => s.uses?.startsWith("Swatinem/rust-cache@")).with["shared-key"], `rtsan-${version}`);
+  assert.ok(steps.find(s => s.id === "runtime").run.includes(`/releases/download/${version}/`));
+});
+
+test("RTSan exports only a verified runtime path on a cache hit", t => {
+  const { createHash } = require("node:crypto");
+  const { realpathSync } = require("node:fs");
+  const cwd = mkdtempSync(join(realpathSync(tmpdir()), "grooviq-rtsan-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const step = readGitHubYaml("actions/rtsan/action.yml").runs.steps.find(s => s.id === "runtime");
+  const output = join(cwd, "output");
+  writeFileSync(output, "");
+  const run = (script = step.run) => spawnSync("bash", ["-c", `curl() { echo fetch; return 1; }\n${script}`],
+    { cwd, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: "utf8" });
+  const miss = run();
+  assert.equal(miss.stdout.trim(), "fetch");
+  assert.notEqual(miss.status, 0);
+  const runtime = join(cwd, ".rtsan-runtime", "libclang_rt.rtsan_osx_dynamic.dylib");
+  writeFileSync(runtime, "fixture");
+  const hit = run();
+  assert.doesNotMatch(hit.stdout, /fetch/);
+  assert.notEqual(hit.status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+  const digest = createHash("sha256").update(readFileSync(runtime)).digest("hex");
+  const verified = run(step.run.replace(/^sha=[a-f0-9]{64}$/m, `sha=${digest}`));
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.doesNotMatch(verified.stdout, /fetch/);
+  assert.equal(readFileSync(output, "utf8"), `path=${runtime}\n`);
 });
 
 function runObserver(t, { env: overrides = {}, summary = "file", output = "file", network = "ok" } = {}) {
@@ -878,6 +934,9 @@ for (const [name, change] of [
   ["old job", f => { f.job.run_attempt = 0; }],
   ["missing toolchain setup", f => { f.job.steps.splice(3, 1); }],
   ["skipped Rust cache setup", f => { f.job.steps[4].conclusion = "skipped"; }],
+  ["missing RTSan", f => { f.job.steps = f.job.steps.filter(s => s.name !== "RealtimeSanitizer no_alloc"); }],
+  ["skipped RTSan", f => { f.job.steps.find(s => s.name === "RealtimeSanitizer no_alloc").conclusion = "skipped"; }],
+  ["failed RTSan", f => { f.job.steps.find(s => s.name === "RealtimeSanitizer no_alloc").conclusion = "failure"; }],
   ["wrong step order", f => { f.job.steps[4].number = f.job.steps[3].number; }],
   ["duplicate", f => { f.jobs[1].jobs.push({ ...f.job, id: 99 }); f.jobs[1].total_count++; }],
   ["truncated page", f => { f.jobs[1].total_count++; }],

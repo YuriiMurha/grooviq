@@ -212,10 +212,14 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     ".github/workflows/perf.yml", ".github/workflows/rtsan.yml"].includes(path)))
   step("optional Rust policy tests", "make", ["optional-rust-policy-test"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
+    "scripts/ci-paths.cjs", "scripts/ci-paths.test.cjs"].includes(path)))
+  step("CI path selection tests", "make", ["ci-paths-test"]);
+if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     ".github/workflows/ci-mac-guard.yml", "scripts/ci-mac-guard.cjs",
     "scripts/ci-mac-guard-fixture.cjs", "scripts/ci-mac-guard.test.cjs",
     "scripts/ci-mac-rust-shadow.cjs", "scripts/ci-mac-rust-shadow.test.cjs",
-    ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml"].includes(path)))
+    ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml", ".github/workflows/ci-mac-full.yml",
+    ".github/workflows/rtsan.yml", ".github/actions/rtsan/action.yml", "engine/tests/no_alloc.rs"].includes(path)))
   step("macOS Rust batch receipt policy tests", "make", ["ci-mac-rust-shadow-test"]);
 const uiDir = join(root, "app", "ui");
 const needsUi = ui || workspace || rustCrates.has("grooviq-app");
