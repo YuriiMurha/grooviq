@@ -1,7 +1,7 @@
 // Owner checklist 4, 5, 7, 8, 13 and 14: dropping files, previews, unsaved changes on close,
 // recovery, export and a held Cmd+S, through the UI (the shell's own part runs in the real app
 // in silent mode).
-import { expect, project, soundsFor, test, type Mock } from "./fixture";
+import { clickCell, expect, project, soundsFor, test, type Mock } from "./fixture";
 
 const KIT = ["Kick", "Snare", "Hat"];
 const kitSeed = { project: project(KIT, { 1: [0, 8] }), files: soundsFor(KIT) };
@@ -185,6 +185,67 @@ test.describe("previews and silence (check 5)", () => {
 
 test.describe("unsaved changes on close (check 7, the UI's part)", () => {
   test.use({ seed: kitSeed });
+
+  test("Quit inside the key pause saves the adjustment on a clean project", async ({ app, mock }) => {
+    const bpm = app.getByRole("textbox", { name: "BPM", exact: true });
+    const path = "/qa/projects/First tempo.grooviq";
+    await mock.eval(`m => m.queueDialog(${JSON.stringify(path)})`);
+    await bpm.focus();
+    await app.keyboard.down("ArrowUp");
+    try {
+      await app.keyboard.down("ArrowUp");
+      await expect(bpm).toHaveValue("122.00");
+      expect((await mock.view()).dirty).toBe(false);
+      expect(await mock.eval("m => m.requestClose()")).toBe(true);
+    } finally {
+      await app.keyboard.up("ArrowUp");
+    }
+    await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    expect(await mock.eval(`m => m.file(${JSON.stringify(path)}).project.bpm`)).toBe(122);
+  });
+
+  test("Quit saves a first tempo typed without leaving the field", async ({ app, mock }) => {
+    const bpm = app.getByRole("textbox", { name: "BPM", exact: true });
+    await mock.eval('m => m.queueDialog("/qa/projects/Typed.grooviq")');
+    await bpm.fill("146.5");
+    expect((await mock.view()).dirty).toBe(false);
+    expect(await mock.eval("m => m.requestClose()")).toBe(true);
+    await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    expect(await mock.eval('m => m.file("/qa/projects/Typed.grooviq").project.bpm')).toBe(146.5);
+  });
+
+  test("Quit settles an unchanged wheel preview without asking to save", async ({ app, mock }) => {
+    const bpm = app.getByRole("textbox", { name: "BPM", exact: true });
+    await bpm.dispatchEvent("wheel", { deltaY: -40 });
+    await expect(bpm).toHaveValue("121.00");
+    await bpm.dispatchEvent("wheel", { deltaY: 40 });
+    await expect(bpm).toHaveValue("120.00");
+    expect(await mock.eval("m => m.requestClose()")).toBe(true);
+    await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+    await expect(app.getByRole("dialog", { name: "Save changes?" })).toHaveCount(0);
+  });
+
+  test("Close waits for a step queued behind a slow sample load", async ({ app, mock }) => {
+    const path = "/qa/projects/First step.grooviq";
+    await mock.eval(`m => { m.queueDialog(${JSON.stringify(path)}); m.holdCommand("channel_add"); m.drag(["/qa/sounds/Hat.wav"], true); }`);
+    try {
+      await expect.poll(() => mock.calls("channel_add")).toHaveLength(1);
+      await clickCell(app, 0, 3);
+      expect(await mock.calls("project_edit")).toHaveLength(0);
+      expect((await mock.view()).dirty).toBe(false);
+      expect(await mock.eval("m => m.requestClose()")).toBe(true);
+      expect(await mock.eval("m => m.state.exitCount")).toBe(0);
+    } finally {
+      await mock.eval('m => m.releaseCommand("channel_add")');
+    }
+    await app.getByRole("dialog", { name: "Save changes?" }).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => mock.eval("m => m.state.exitCount")).toBe(1);
+    expect(await mock.eval(`m => m.file(${JSON.stringify(path)}).project.pattern.notes`))
+      .toContainEqual(expect.objectContaining({ channel: 1, tick: 720 }));
+  });
 
   test("Cancel keeps the app open", async ({ app, mock }, info) => {
     await makeDirty(mock, app);

@@ -6,9 +6,10 @@ import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/pa
 import { samplerTrim, type TrimAction } from "../api/samplerTrim";
 import { PatternRevisionChain, ProjectCommandQueue, registerSettlement } from "./pending";
 import type { PatternsView, PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveSessionEdit, type SessionEdit } from "./sessionEdit";
-import { errorText, projectEdit, projectView, type ProjectView } from "../api/project";
+import { observeExitInput } from "./exitInput";
+import { appPendingInput, errorText, projectEdit, projectView, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "./context";
 import { isProjectReplacing, isProjectReplacementPending, onProjectReplaceFailed, onProjectReplacing, projectGeneration } from "./replacement";
 import { trackInitialLoad, type InitialLoadState } from "./initialLoading";
@@ -34,6 +35,21 @@ export function useSession(onError: (message: string) => void) {
     return () => { start(); failed(); };
   }, [undoLine]);
   const queue = useRef(new ProjectCommandQueue());
+  const exitInput = useRef<ReturnType<typeof observeExitInput> | null>(null);
+  useLayoutEffect(() => {
+    const observer = observeExitInput(queue.current, () => latest.current.view, (generation, pending) => {
+      void appPendingInput(generation, pending).catch(error => onError(errorText(error)));
+    });
+    exitInput.current = observer;
+    window.addEventListener("input", observer.refresh);
+    window.addEventListener("focusout", observer.refresh);
+    return () => {
+      window.removeEventListener("input", observer.refresh);
+      window.removeEventListener("focusout", observer.refresh);
+      observer.stop();
+      exitInput.current = null;
+    };
+  }, [onError]);
   const revisions = useRef(new PatternRevisionChain());
   useEffect(() => registerSettlement(() => queue.current.flush()), []);
   /** Commands that change the project, sent or queued, whose view is not in yet. */
@@ -48,6 +64,7 @@ export function useSession(onError: (message: string) => void) {
     const becameClean =
       !view.dirty && (prev.view === null || prev.view.dirty || prev.view.path !== view.path);
     latest.current = { view, cleanSince: becameClean ? Date.now() : prev.cleanSince };
+    exitInput.current?.refresh();
     setState(latest.current);
     if (!readback || !echoesView(prev.view, view)) undoLine.publish(view);
   }, [undoLine]);
@@ -65,20 +82,21 @@ export function useSession(onError: (message: string) => void) {
   }, [undoLine]);
   const run = useCallback(
     async (command: () => Promise<ProjectView>) => {
-      unanswered.current += 1;
+      const readback = command === projectView;
+      if (!readback) unanswered.current += 1;
       try {
         // The rack rereads projectView on notes-changed, even for an edit
         // whose direct reply already published this revision.
-        await enqueueMutation(async () => adopt(await command(), command === projectView));
+        await (readback ? enqueue : enqueueMutation)(async () => adopt(await command(), readback));
         return true;
       } catch (e) {
         if (e !== STALE) onError(errorText(e));
         return false;
       } finally {
-        unanswered.current -= 1;
+        if (!readback) unanswered.current -= 1;
       }
     },
-    [adopt, enqueueMutation, onError],
+    [adopt, enqueue, enqueueMutation, onError],
   );
   /** Sends `edit` for the project shown now: if another replaced it before the edit's turn, the
    * engine refuses it. */
