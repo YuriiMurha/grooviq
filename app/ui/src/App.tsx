@@ -227,9 +227,9 @@ export function App() {
   const { stamp, acceptedView } = session.context;
   const [recordingEnd] = useState(() => new RecordingEnd());
   const [recordPresses] = useState(() => new RecordPresses());
-  const toggleRecord = useCallback(() => {
+  const toggleRecord = useCallback((shown = recording) => {
     const origin = stamp();
-    void recordPresses.toggle(origin, acceptedView?.()?.recording ?? false, on => runCommand(async () => {
+    void recordPresses.toggle(origin, shown, on => runCommand(async () => {
       if (on) await recordingEnd.waitForSent();
       const current = acceptedView?.();
       if (isProjectReplacementPending() || projectGeneration() !== origin.replacements ||
@@ -246,7 +246,7 @@ export function App() {
         return undoLine.withoutHead(view);
       }
     }));
-  }, [acceptedView, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
+  }, [acceptedView, recording, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {
