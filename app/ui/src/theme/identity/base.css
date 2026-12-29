@@ -66,3 +66,9 @@
   inset: 0;
   rotate: calc((var(--n) - 0.5) * 270deg);
 }
+
+/* Forced colours remove the painted pointer. Use the same angle in SVG instead. */
+@media (forced-colors: active) {
+  .dk-cap { display: none !important; }
+  .dk-ptr { display: block !important; stroke: CanvasText; stroke-width: 4; }
+}

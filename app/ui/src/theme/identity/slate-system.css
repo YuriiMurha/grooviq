@@ -1,0 +1,268 @@
+/* Slate System uses gauges, graph paper and monospaced figures. */
+:root[data-theme="slate-system"] :where(.device-frame, .insert-editor, .drum-shaper, .gallery-reference[data-reference^="device."], .mx-send) {
+  --radius-pill: 4px;
+  --rule: #58636f;       /* structure: section rules, gauge scale ends */
+  --scale: #8592a0;      /* the part of a control that is not reached yet, 3:1 on the panel */
+  --cobalt: #3f74d1;
+  --grid-line: #5a6470;
+  --disabled-text: #97a3b0;
+  --grid-minor: color-mix(in srgb, var(--faint) 7.5%, transparent);
+  --grid-major: color-mix(in srgb, var(--faint) 17%, transparent);
+  --font-display: "JetBrains Mono", var(--font);
+  --tone: 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  &.drum-shaper { --kc: var(--ink-2); }
+
+  .ds-scope { border-color: var(--scale); }
+  .ds-processed { stroke-width: 2; }
+  .ds-heading h3 { letter-spacing: -0.02em; }
+
+  /* ---- type: three sizes, two weights, figures in columns ---- */
+  :is(.device-title, .insert-editor-heading h2, .ds-heading h3) { font-family: var(--font-display); font-weight: 650; }
+
+  :is(.device-kind, .dk-label, .dcard-title, .character-delay__title) {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  :is(.device-kind, .dk-label) { color: var(--faint); font-size: 11px; font-weight: 500; }
+  .dk-value { color: var(--text); }
+
+  :is(.dcard-title, .character-delay__title) {
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 12px;
+  }
+
+  /* ---- sections: a rule across the top, a square key in the section's colour ---- */
+  &.device-frame { border-radius: 6px; box-shadow: 0 0 0 1px var(--rule); }
+  &.insert-editor { border-color: var(--rule); border-radius: 6px; }
+
+  .dcard {
+    background: none;
+    border-radius: 0;
+    box-shadow: inset 0 1px 0 var(--rule);
+  }
+
+  :is(.synth-r1, .synth-r2, .sampler-r1, .sampler-r2) > :not(:first-child) { position: relative; }
+
+  :is(.synth-r1, .synth-r2, .sampler-r1, .sampler-r2) > :not(:first-child)::before {
+    content: "";
+    position: absolute;
+    top: 1px;
+    bottom: 0;
+    left: -3px;
+    width: 1px;
+    background: var(--line);
+  }
+
+  :is(.dcard-title, .character-delay__title) { display: flex; align-items: center; gap: 6px; }
+
+  :is(.dcard-title, .character-delay__title)::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    background: var(--kc, var(--ink-2));
+  }
+
+  .synth-output .dcard-title::before { content: none; }
+  .character-delay__title { --kc: var(--delay-left); }
+  .device-dot { border-radius: 0; box-shadow: none; }
+
+  /* ---- knob: a gauge. Thin scale, thick value, a needle from the centre, and a tick outside the
+     scale at the setting a double-click returns to. No cap. ---- */
+  :is(.dk-body, .dk-ptr) { display: none; }
+  .dknob { isolation: isolate; position: relative; transition: --n var(--tone); }
+  .dk-track { stroke: var(--scale); stroke-width: 2.4; stroke-linecap: butt; }
+  .dk-arc { stroke-width: 7; stroke-linecap: butt; }
+
+  .dk-cap {
+    clip-path: circle(50%);
+    display: block;
+    inset: 0;
+    background: radial-gradient(circle, var(--text) 0 7%, transparent 8%);
+  }
+
+  .dk-cap::before { background: linear-gradient(var(--text) 0 0) 50% 17% / 1.5px 39% no-repeat; }
+
+  .dk-cap::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(var(--select) 0 0) 50% 0 / 2px 9% no-repeat;
+    rotate: calc((var(--home) - 0.5) * 270deg);
+  }
+
+  /* Highlight the entire value cell during a gesture. */
+  .dknob::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: 3px; pointer-events: none; }
+
+  @media (hover: hover) {
+    .dfield:not([aria-disabled="true"], :active, .dragging):hover,
+    .dknob:not([aria-disabled="true"], :active, .dragging):hover::before { background: color-mix(in srgb, var(--faint) 10%, transparent); }
+  }
+
+  .dknob:not([aria-disabled="true"]):is(:active, .dragging)::before { background: color-mix(in srgb, var(--select) 16%, transparent); }
+  .dknob:is(:active, .dragging) .dk-cap { background: radial-gradient(circle, var(--select) 0 9%, transparent 10%); }
+  .dknob:is(:active, .dragging) .dk-cap::before { background-image: linear-gradient(var(--select) 0 0); }
+
+  /* ---- displays: graph paper ---- */
+  :is(.dwell, .character-delay__plot, .ds-scope) {
+    background:
+      linear-gradient(90deg, var(--grid-major) 1px, transparent 1px) 0 0 / 40px 40px,
+      linear-gradient(var(--grid-major) 1px, transparent 1px) 0 0 / 40px 40px,
+      linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px) 0 0 / 8px 8px,
+      linear-gradient(var(--grid-minor) 1px, transparent 1px) 0 0 / 8px 8px,
+      var(--well);
+    border-color: var(--line);
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .character-delay__plot { box-shadow: none; }
+  .dw-grid { stroke: var(--grid-line); }
+  .dw-grid.minor { stroke: none; }
+  .dw-fill { fill: color-mix(in srgb, var(--kc) 24%, transparent); }
+  .dw-line { stroke-width: 2; stroke-linejoin: miter; }
+  :is(.dw-label, .dw-axis) { fill: var(--muted); font-weight: 550; }
+
+  .dw-point { rx: 0; fill: var(--well); stroke: var(--kc); stroke-width: 2; }
+  .env-pt.hot,
+  .filter-display:is(:hover, .dragging) .dw-node { fill: var(--text); stroke: var(--text); }
+  [data-synth-meter] { fill: var(--select); }
+  .env-graph .synth-meter-stage { fill: var(--select); }
+  .synth-scope { --scope-width: 1.8px; }
+
+  /* ---- fields: a cell with a baseline ---- */
+  :where(.dfield) {
+    background: none;
+    border-radius: 0;
+    box-shadow: inset 0 -1px 0 var(--scale);
+  }
+
+  .dfield.dragging { background: color-mix(in srgb, var(--select) 16%, transparent); box-shadow: inset 0 -2px 0 var(--select); }
+
+  /* ---- keys: joined cells; the chosen one is filled and underlined ---- */
+  .dseg {
+    background: none;
+    border-radius: 4px;
+    box-shadow: inset 0 0 0 1px var(--scale);
+  }
+
+  .dseg button {
+    border-radius: 0;
+    box-shadow: inset 1px 0 0 var(--scale), inset 0 1px 0 var(--scale); /* the upper line shows when keys wrap */
+    color: var(--muted);
+  }
+
+  .dseg button:first-child { border-radius: 4px 0 0 4px; box-shadow: none; }
+  .dseg button:last-child { border-radius: 0 4px 4px 0; }
+
+  :is(.preset, .btn, .list-picker) {
+    background: none;
+    border-color: transparent;
+    border-radius: 4px;
+    box-shadow: inset 0 0 0 1px var(--scale);
+    color: var(--muted);
+  }
+
+  :is(.dseg button, .preset, .btn, .list-picker) { transition: background-color var(--tone), color var(--tone); }
+
+  :is(.dseg button.on, .preset[aria-pressed="true"]) {
+    background: var(--cobalt);
+    box-shadow: inset 0 -2px 0 #fff;
+    color: #fff;
+  }
+
+  @media (hover: hover) {
+    :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled, :active):hover { background: color-mix(in srgb, var(--faint) 16%, transparent); color: var(--text); }
+  }
+
+  :is(.dseg button:not(.on), .preset:not([aria-pressed="true"]), .btn, .list-picker, .dtoggle):not([aria-disabled="true"], :disabled):active { background: color-mix(in srgb, var(--select) 34%, transparent); color: #fff; }
+
+  .list-picker-popup { background: var(--panel); border: 1px solid var(--scale); border-radius: 4px; }
+  .list-picker-option { border: 0; border-radius: 2px; }
+  .list-picker-option[data-active] { background: color-mix(in srgb, var(--faint) 20%, transparent); }
+  .list-picker-option[aria-selected="true"] { background: var(--cobalt); color: #fff; }
+
+  /* ---- switch: an empty or a filled square ---- */
+  .dtoggle { background: none; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--scale); color: var(--muted); }
+  .dtoggle-led { width: 6px; height: 6px; background: none; border-radius: 0; box-shadow: inset 0 0 0 1.5px var(--scale); }
+  .dtoggle.on { background: none; box-shadow: inset 0 0 0 1px var(--scale); color: var(--text); }
+  .dtoggle.on .dtoggle-led { background: var(--select); box-shadow: none; }
+
+  /* ---- meters: a filled column beside a printed scale ---- */
+  .character-delay-peak-well {
+    --meter: linear-gradient(var(--meter-dir), var(--ok) 0 80%, var(--warn) 80% 95%, var(--error) 95%);
+    background:
+      linear-gradient(var(--meter-dir), transparent calc(80% - 1px), var(--text) calc(80% - 1px) 80%, transparent 80%),
+      var(--well);
+    border: 1px solid var(--scale);
+    border-radius: 0;
+  }
+
+  /* ---- the delay's display ---- */
+  .character-delay__grid { stroke: var(--grid-line); }
+  .character-delay__echo { stroke-width: 3; }
+
+  .character-delay__head { display: block; rx: 0; fill: var(--delay-left); stroke: var(--well); stroke-width: 1; }
+  [data-channel="right"] .character-delay__head { fill: var(--well); stroke: var(--delay-right); stroke-width: 2; }
+  .character-delay__tone-fill { fill: color-mix(in srgb, var(--delay-tone) 24%, transparent); }
+  .character-delay__tone-line { stroke-width: 2; }
+
+  /* ---- focus and disabled ---- */
+  :focus-visible { outline: 2px solid var(--select); }
+  .dctl[aria-disabled="true"] { cursor: default; opacity: 1; }
+  .dctl[aria-disabled="true"] .dk-arc { stroke: var(--scale); stroke-width: 2.4; }
+  .dctl[aria-disabled="true"] .dk-track { stroke-dasharray: 3 3; }
+  .dctl[aria-disabled="true"] .dk-cap { background: none; }
+  .dctl[aria-disabled="true"] .dk-cap::before { background-image: linear-gradient(var(--scale) 0 0); }
+  .dctl[aria-disabled="true"] .dk-cap::after { display: none; }
+  .dctl[aria-disabled="true"] :is(.dk-label, .dk-value) { color: var(--disabled-text); font-weight: 500; }
+  .dfield[aria-disabled="true"] { background: repeating-linear-gradient(90deg, var(--scale) 0 3px, transparent 3px 6px) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled) {
+    background: none;
+    color: var(--disabled-text);
+    cursor: default;
+    position: relative;
+    opacity: 1;
+    box-shadow: none;
+  }
+
+  /* Keep the outline free for keyboard focus, including in forced colours. */
+  :is(.dseg button, .btn, .list-picker, .dtoggle):is([aria-disabled="true"], :disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border: 1px dashed var(--scale);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .dseg button.on[aria-disabled="true"] { box-shadow: inset 0 -2px 0 var(--disabled-text); }
+  .dtoggle.on[aria-disabled="true"] .dtoggle-led { background: var(--disabled-text); }
+
+  /* ---- display typeface: every number and every name in one mono ---- */
+  :is(.device-title, .insert-editor-heading h2, .ds-heading h3) { font-size: 13px; font-weight: 560; }
+  :is(.dcard-title, .character-delay__title) { font-size: 12px; font-weight: 560; }
+  .dk-value { font-family: var(--font-display); font-size: 11px; font-weight: 560; letter-spacing: -0.02em; }
+
+  @media (prefers-reduced-motion: reduce) {
+    :is(.dknob, .dseg button, .preset, .btn, .list-picker) { transition: none; }
+  }
+
+  /* Monospaced titles don't fit the mixer's narrow column. */
+  @container character-delay-insert (max-width: 280px) {
+    :is(.dcard-title, .character-delay__title) { font-family: var(--font); font-weight: 650; }
+  }
+
+  .filter-display .dw-zero-back { fill: var(--well); opacity: 1; }
+
+  .sampler .filter .dcard-title { gap: 3px; }
+  .character-delay__header { align-items: center; }
+  .synth .osc-knobs .dknob.row { column-gap: 3px; }
+  .synth .osc-knobs .dk-value { letter-spacing: -0.06em; }
+  .synth .filter-knobs .dk-value { letter-spacing: -0.08em; }
+  :is(.synth, .sampler) .env-fields .dfield { padding-inline: 1px; gap: 1px; }
+  .list-picker[aria-expanded="true"] { box-shadow: inset 0 -2px 0 var(--select); }
+}

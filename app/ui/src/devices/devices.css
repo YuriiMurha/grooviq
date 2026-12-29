@@ -913,6 +913,14 @@
   min-height: 0;
 }
 
+.choke-label {
+  align-self: flex-end;
+  margin-left: auto;
+  margin-right: 4px;
+  color: var(--muted);
+  font-weight: 650;
+}
+
 .dseg.choke {
   flex: none;
   display: grid;
