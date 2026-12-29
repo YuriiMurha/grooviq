@@ -964,7 +964,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     add("reverse", (inspectedAudio?.content.reverse ? "Restore audio" : "Reverse audio") + (inspectedAudio ? " · " + selected : ""),
       reverse, () => at(reverse)?.click(), !inspectedAudio || !selectedAsset ? "Select an audio clip first." :
         inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
-    add("relink", "Relink missing audio", ".playlist-selection > button:nth-last-child(2)", () => void relink(),
+    add("relink", "Relink missing audio", ".playlist-relink", () => void relink(),
       missingAsset === null ? "Select a missing audio clip first." : inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
     add("settings", "Automation settings", ".automation-settings select", () => at(".automation-settings select")?.focus(),
       !inspectedAutomation ? "Select an automation clip first." : !automationCurve.points ? "Wait for automation to load." : undefined);
@@ -1055,7 +1055,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
       <button type="button" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
-      {missingAsset !== null && <button type="button" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
+      {missingAsset !== null && <button type="button" className="playlist-relink" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>
     {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}

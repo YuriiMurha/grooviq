@@ -332,7 +332,7 @@ export function Workspace({ sounds, latest, sampleRate, outputId, playMode, song
   const showPlaylist = () => dispatch({ type: "playlist", collapsed });
   const showMixer = () => dispatch({ type: "mixer" }, mixerToggle.current ?? undefined);
   const narrow = isCompactWindow(size?.width ?? window.innerWidth);
-  useFindGroup("roll", editing ? null : () => noteCommands(view?.channels.find(c => c.id === channel)?.name));
+  useFindGroup("roll", editing ? null : () => noteCommands(view?.channels.find(c => c.id === channel)?.name, undefined, !!view?.key));
   const showSounds = () => sounds.focusBrowser.current?.();
   useFindBindings({
     playlist: { run: showPlaylist,
