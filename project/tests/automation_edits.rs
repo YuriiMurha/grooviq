@@ -824,3 +824,66 @@ fn instrument_created_through_arrangement_restores_manual_output_on_stop() {
     assert_eq!(clip.id, created[0]);
     assert_eq!(&**points(clip), &[point(0, -36.0, SegmentMode::Hold)]);
 }
+
+#[test]
+fn parameter_readback_is_read_only_and_fenced_across_reused_channel_ids() {
+    let (controller, mut processor) = engine::engine(CONFIG);
+    let mut s = Session::new(Arc::new(Mutex::new(controller)));
+    let mut previous = None;
+    for (instrument, param, raw, value) in [
+        ("synth", "osc1_octave", -1.5, -2.),
+        ("sampler", "root", 70.5, 71.),
+    ] {
+        let mut p = project();
+        p.channels[0] = serde_json::from_value(
+            serde_json::json!({"id":1,"name":"Voice","instrument":instrument}),
+        )
+        .unwrap();
+        p.arrangement.clips[0].content = ClipContent::Automation {
+            target: AutomationTarget::InstrumentParam {
+                channel: 1,
+                instrument: instrument.into(),
+                param: param.into(),
+            },
+            priority: 4,
+            offset_tick: 10,
+            length_ticks: 100,
+            points: vec![point(10, raw, SegmentMode::Hold)].into(),
+        };
+        s.open(
+            "automation.grooviq".as_ref(),
+            Loaded {
+                project: p,
+                samples: Default::default(),
+                warnings: vec![],
+            },
+            DecodedSamples::default(),
+        )
+        .unwrap();
+        let generation = s.generation();
+        let before = (s.view(), s.history_usage(), s.arrangement_version());
+        assert!(s.automated_values(generation, 1, None).is_none());
+        s.play().unwrap();
+        processor.process(&mut [0.; 2048], 2);
+        let capture = s.automated_values(generation, 1, None).unwrap();
+        assert_eq!(
+            capture.parameters().collect::<Vec<_>>(),
+            vec![(param, value)]
+        );
+        assert!(s.automated_values(generation, 2, None).is_none());
+        assert!(s.automated_values(generation - 1, 1, None).is_none());
+        if let Some(old) = previous {
+            assert_ne!(capture.instance, old);
+            assert!(s.automated_values(generation, 1, Some(old)).is_none());
+        }
+        assert!(
+            s.automated_values(generation, 1, Some(capture.instance))
+                .is_some()
+        );
+        assert_eq!(
+            before,
+            (s.view(), s.history_usage(), s.arrangement_version())
+        );
+        previous = Some(capture.instance);
+    }
+}
