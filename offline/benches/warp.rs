@@ -23,7 +23,16 @@ fn cpu() -> String {
     .unwrap_or_else(|| "unknown CPU".into())
 }
 
+fn windows_limit(mode: WarpMode) -> Duration {
+    Duration::from_millis(match mode {
+        WarpMode::Tape => 91,
+        WarpMode::Music => 2063,
+        WarpMode::Drums => 3505,
+    })
+}
+
 fn main() {
+    let guard = std::env::args().any(|arg| arg == "--guard-windows");
     const RATE: u32 = 48000;
     const N: usize = 16 * RATE as usize;
     const OUT: usize = 20 * RATE as usize;
@@ -76,6 +85,14 @@ fn main() {
         println!("{mode:?} warm-up {warmup:?}, samples {samples:?}");
         samples.sort_unstable();
         println!("{mode:?} median {:?}", samples[1]);
+        if guard {
+            let limit = windows_limit(mode);
+            assert!(
+                samples[1] <= limit,
+                "{mode:?} median {:?} exceeded {limit:?}",
+                samples[1]
+            );
+        }
         // Use the warmed duration to interrupt a render in flight. A completed
         // render cannot silently count as a successful cancellation.
         let cancel = AtomicBool::new(false);

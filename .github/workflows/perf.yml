@@ -201,6 +201,9 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p perf
+      - name: Eight-bar stereo preparation
+        if: runner.os == 'Windows'
+        run: cargo bench --locked --offline -p grooviq-offline --bench warp -- --guard-windows
       - name: Render speed and block times
         run: cargo bench --locked --offline -p grooviq-golden --bench render
         env:
