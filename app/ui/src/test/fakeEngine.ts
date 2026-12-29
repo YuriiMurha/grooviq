@@ -8,10 +8,18 @@ export interface Call {
   args: Args;
 }
 
+function withAudibility(channels: ChannelView[]): ChannelView[] {
+  const anySolo = channels.some(c => c.solo);
+  return channels.map(c => ({
+    ...c,
+    stepAudible: !c.mute && (!anySolo || c.solo) && (c.kind === "synth" || (c.sampleName !== null && !c.missing)),
+  }));
+}
+
 /** A stand-in for the engine's project commands (the contract of Task 6), enough to drive the
  * rack in tests: it keeps a view, applies edits to it and records every call. */
 export function createFakeEngine(initial: ProjectView) {
-  let view: ProjectView = structuredClone(initial);
+  let view: ProjectView = structuredClone({ ...initial, channels: withAudibility(initial.channels) });
   const calls: Call[] = [];
   /** The pattern's notes (`pattern_notes`, `notes_edit`), empty unless a test sets them. */
   let notes: WireNote[] = [];
@@ -21,7 +29,7 @@ export function createFakeEngine(initial: ProjectView) {
   const refuse = new Map<string, string>();
 
   const touch = () => {
-    view = { ...view, dirty: true };
+    view = { ...view, channels: withAudibility(view.channels), dirty: true };
     return structuredClone(view);
   };
 
@@ -131,7 +139,7 @@ export function createFakeEngine(initial: ProjectView) {
         const path = String(args?.path);
         const name = (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
         view.channels = view.channels.map((c) =>
-          c.id === args?.channel ? { ...c, missing: false, stepAudible: true, sampleName: name } : c,
+          c.id === args?.channel ? { ...c, missing: false, sampleName: name } : c,
         );
         return touch();
       }
@@ -209,7 +217,7 @@ export function project(
     dirty: false,
     bpm: 120,
     timeSignature: { beats: 4, unit: 4 },
-    channels,
+    channels: withAudibility(channels),
     pattern: {
       id: 1,
       name: "Hook",

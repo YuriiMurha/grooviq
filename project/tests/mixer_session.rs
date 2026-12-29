@@ -4427,6 +4427,20 @@ mod step_audibility {
                 }],
                 [false; 4],
             ),
+            // No mute anywhere: a solo alone must still close unrelated paths.
+            (
+                vec![
+                    Op::SetTrackMute {
+                        track: IdRef::Id(4),
+                        mute: false,
+                    },
+                    Op::SetTrackSolo {
+                        track: IdRef::Id(2),
+                        solo: true,
+                    },
+                ],
+                [true, false, false, true],
+            ),
             (
                 vec![Op::SetTrackSolo {
                     track: IdRef::Id(2),

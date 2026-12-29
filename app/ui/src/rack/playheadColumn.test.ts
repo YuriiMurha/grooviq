@@ -23,18 +23,8 @@ describe("flashAt", () => {
   });
 });
 
-describe("silentRows", () => {
-  const row = (mute: boolean, solo: boolean) => ({ mute, solo, stepAudible: true });
-
-  it("keeps a closed route dark even if another channel hits the same step", () => {
-    expect(silentRows([{ ...row(false, false), stepAudible: false }, row(false, false)])).toEqual([true, false]);
-  });
-
-  it("follows the engine: a solo silences the other channels, even while it is muted itself", () => {
-    expect(silentRows([row(false, false), row(true, false)])).toEqual([false, true]);
-    expect(silentRows([row(false, false), row(false, true), row(false, true)])).toEqual([true, false, false]);
-    expect(silentRows([row(false, false), row(true, true)])).toEqual([true, true]);
-  });
+it("keeps the silent rows in rack order when several channels hit the same step", () => {
+  expect(silentRows([{ stepAudible: false }, { stepAudible: true }, { stepAudible: false }])).toEqual([true, false, true]);
 });
 
 describe("hitOnset", () => {

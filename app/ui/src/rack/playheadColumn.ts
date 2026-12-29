@@ -32,11 +32,8 @@ export function flashAt(progress: number, still: boolean): number {
   return still ? 0.6 : Math.round((0.45 + 0.5 * Math.exp(-5 * progress)) * 255) / 255;
 }
 
-/** Which channels are not heard. As in the engine (`audible` in engine/src/state.rs), a solo
- * silences the other channels even while it is muted itself. */
-export function silentRows(channels: { mute: boolean; solo: boolean; stepAudible: boolean }[]): boolean[] {
-  const anySolo = channels.some(({ solo }) => solo);
-  return channels.map(({ mute, solo, stepAudible }) => !stepAudible || mute || (anySolo && !solo));
+export function silentRows(channels: readonly { stepAudible: boolean }[]): boolean[] {
+  return channels.map(channel => !channel.stepAudible);
 }
 
 /** What the grid shows, and how it plays. */
