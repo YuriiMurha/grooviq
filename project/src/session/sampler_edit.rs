@@ -141,14 +141,12 @@ pub struct PreparedRelink {
 
 /// Only an accepted Whole edit which needs its own PCM gets a render job.
 pub struct SamplerRender {
-    stamp: SamplerStamp,
     row: Channel,
     sample: Arc<SampleBuf>,
     budget: grooviq_engine::media_budget::MediaBudget,
 }
 
 pub struct RenderedBank {
-    stamp: SamplerStamp,
     source: std::sync::Weak<SampleBuf>,
     recipe: SamplerEdit,
     bank: Arc<sampler::RegionBank>,
@@ -170,7 +168,6 @@ impl SamplerRender {
             return Err(stale());
         }
         Ok(RenderedBank {
-            stamp: self.stamp,
             source: Arc::downgrade(&self.sample),
             recipe: self.row.recipe().expect("render has a recipe").clone(),
             bank: bank?,
@@ -200,7 +197,6 @@ impl SamplerRelinkSnapshot {
         let bank = if self.row.recipe().is_some_and(|e| e.buffer_bytes() > 0) {
             Some(
                 SamplerRender {
-                    stamp: self.stamp.clone(),
                     row: self.row,
                     sample: sample.clone(),
                     budget: self.budget,
@@ -477,7 +473,6 @@ impl Session {
         row.sampler_edit = Some(Box::new(edit.clone().into()));
         let sample = self.sample(row.id).ok_or_else(stale)?;
         Ok(Some(SamplerRender {
-            stamp: plan.stamp.clone(),
             row,
             sample,
             budget: self.media_budget(),
@@ -505,9 +500,6 @@ impl Session {
         else {
             return Ok(self.view());
         };
-        if bank.as_ref().is_some_and(|b| b.stamp != plan.stamp) {
-            return Err(stale());
-        }
         let next = plan.recipe.map(|edit| Box::new(edit.into()));
         if next == row.sampler_edit {
             return Ok(self.view());
@@ -806,7 +798,7 @@ fn admission_uses_the_rendered_bank_itself() {
     let pcm = grooviq_engine::decode_sample(&file.bytes, Some("flac"), 600.).unwrap();
     let now = Instant::now();
     let id = s
-        .add_channel(Path::new("blip.flac"), file, Arc::new(pcm), now)
+        .add_channel(Path::new("blip.flac"), file.clone(), Arc::new(pcm), now)
         .unwrap()
         .channels[0]
         .id;
@@ -829,7 +821,20 @@ fn admission_uses_the_rendered_bank_itself() {
     let expected = Arc::downgrade(&rendered.bank);
     s.apply_sampler_edit_with_bank(plan, SamplerDecision::Apply, now, Some(rendered))
         .unwrap();
-    let c = lock(&controller);
-    let admitted = c.state().channels[0].instrument.sampler_revision().unwrap();
-    assert!(expected.ptr_eq(&Arc::downgrade(admitted)));
+    let admitted = || {
+        let c = lock(&controller);
+        Arc::downgrade(c.state().channels[0].instrument.sampler_revision().unwrap())
+    };
+    assert!(expected.ptr_eq(&admitted()));
+
+    let pcm = grooviq_engine::decode_sample(&file.bytes, Some("flac"), 600.).unwrap();
+    let relink = s
+        .sampler_relink_snapshot(&s.sampler_stamp(id).unwrap())
+        .unwrap()
+        .prepare(file, Arc::new(pcm), &|| false)
+        .unwrap();
+    let expected = Arc::downgrade(&relink.bank.as_ref().unwrap().bank);
+    s.apply_sampler_relink(relink, Path::new("other/blip.flac"), now)
+        .unwrap();
+    assert!(expected.ptr_eq(&admitted()));
 }

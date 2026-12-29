@@ -27,6 +27,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 const STALE: &str = "This sound has changed in the meantime. Nothing was applied. Try again.";
+// A try_lock miss on a later poll cannot undo a cancellation already observed.
+fn remember_cancellation(check: impl Fn() -> bool) -> impl Fn() -> bool {
+    let stopped = std::cell::Cell::new(false);
+    move || {
+        if !stopped.get() && check() {
+            stopped.set(true);
+        }
+        stopped.get()
+    }
+}
+
 fn text(e: SessionError) -> String {
     match e {
         SessionError::Engine(ControlError::Full) => {
@@ -402,6 +413,9 @@ struct Jobs {
     analysis: Mutex<()>,
     waveform: Mutex<()>,
     plan: Mutex<()>,
+    apply: Mutex<()>,
+    #[cfg(test)]
+    waiting_for_apply: tests::Gate,
     relinks: Mutex<std::collections::HashMap<u32, std::sync::Weak<()>>>,
     #[cfg(test)]
     during_render: tests::Gate,
@@ -470,6 +484,16 @@ impl SamplerState {
         }
     }
 
+    // Take this before any session/editor lock. A plan holds it only for its
+    // snapshot. An accepted Apply holds it until its bank has been published.
+    fn apply_guard(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if self.jobs.apply.try_lock().is_err() {
+            self.jobs.waiting_for_apply.run();
+        }
+        lock(&self.jobs.apply)
+    }
+
     fn plan(
         &self,
         page: usize,
@@ -477,6 +501,7 @@ impl SamplerState {
         action: SamplerAction,
     ) -> Result<SamplerResult, String> {
         let (ticket, input, origin, change) = {
+            let _guard = self.apply_guard();
             let s = lock(&self.session);
             let mut editor = lock(&self.editor);
             if self.page.load(Ordering::Acquire) != page {
@@ -493,26 +518,28 @@ impl SamplerState {
         #[cfg(test)]
         self.jobs.after_plan_snapshot.run();
         let _plan = lock(&self.jobs.plan);
-        let cancelled = || {
-            self.page.load(Ordering::Acquire) != page
-                || self
-                    .editor
-                    .try_lock()
-                    .is_ok_and(|e| e.planning.as_ref() != Some(&ticket))
-        };
-        if cancelled() {
-            return Err(STALE.into());
-        }
         let suggested_cuts = origin.is_some()
             && matches!(
                 change,
                 grooviq_project::session::SamplerChange::Recut { .. }
             );
-        let plan = input.plan_cancellable(change, &cancelled);
-        if cancelled() {
-            return Err(STALE.into());
-        }
-        let plan = plan.map_err(text)?;
+        let plan = {
+            let cancelled = remember_cancellation(|| {
+                self.page.load(Ordering::Acquire) != page
+                    || self
+                        .editor
+                        .try_lock()
+                        .is_ok_and(|e| e.planning.as_ref() != Some(&ticket))
+            });
+            if cancelled() {
+                return Err(STALE.into());
+            }
+            let plan = input.plan_cancellable(change, &cancelled);
+            if cancelled() {
+                return Err(STALE.into());
+            }
+            plan.map_err(text)?
+        };
         if suggested_cuts && let Some(edit) = plan.recipe() {
             let trim = edit.map.trim_range();
             // The first slice always starts at frame zero, even on a trimmed sound.
@@ -664,7 +691,7 @@ impl SamplerState {
         };
         let Some(job) = job else { return Ok(None) };
         let permit = lock(&self.jobs.plan);
-        let cancelled = || {
+        let cancelled = remember_cancellation(|| {
             #[cfg(test)]
             self.jobs.during_render.run();
             self.page.load(Ordering::Acquire) != page
@@ -676,7 +703,7 @@ impl SamplerState {
                     .session
                     .try_lock()
                     .is_ok_and(|s| target.check(&s).is_err())
-        };
+        });
         let bank = job.render(&cancelled);
         if cancelled() {
             return Err(STALE.into());
@@ -726,6 +753,17 @@ impl SamplerState {
                 (target, result)
             }
             request => {
+                let _guard = matches!(
+                    request,
+                    PlanWrite { .. }
+                        | PrepareAnalysis { .. }
+                        | CancelAnalysis { .. }
+                        | Apply {
+                            decision: SamplerChoice::Apply | SamplerChoice::Confirm,
+                            ..
+                        }
+                )
+                .then(|| self.apply_guard());
                 let (_permit, bank) = match self.render_for_apply(page, &request) {
                     Ok(Some((permit, bank))) => (Some(permit), Some(bank)),
                     Ok(None) => (None, None),
@@ -841,6 +879,7 @@ impl SamplerState {
                 let after = s.notes_revision();
                 drop(editor);
                 drop(s);
+                drop(_guard);
                 if before != after {
                     notify(before, after);
                 }

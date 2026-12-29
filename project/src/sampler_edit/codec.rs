@@ -24,9 +24,14 @@ pub(crate) struct Original {
     channels: u8,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static INSPECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn source_inspections() -> usize {
+    INSPECTIONS.get()
 }
 
 impl Original {
@@ -38,7 +43,7 @@ impl Original {
         file: &SampleFile,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, EditError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         INSPECTIONS.set(INSPECTIONS.get() + 1);
         let ext = Path::new(&file.name).extension().and_then(|s| s.to_str());
         let channels =

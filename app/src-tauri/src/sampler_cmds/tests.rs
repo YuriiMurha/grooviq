@@ -1152,26 +1152,14 @@ fn whole_gain(gain: f32) -> SamplerAction {
 }
 
 #[test]
-fn only_the_newest_of_five_slice_changes_can_finish_a_held_render() {
+fn only_the_newest_of_five_plans_can_finish_after_the_worker_is_released() {
     let r = Rig::new();
-    let first = r.plan(whole_gain(0.1));
     let before = r.snapshot();
-    let (entered, wait) = std::sync::mpsc::channel();
-    let (release, held) = std::sync::mpsc::channel();
-    r.api.jobs.during_render.set(move || {
-        entered.send(()).unwrap();
-        held.recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-    });
-    let timeout = std::time::Duration::from_secs(3);
+    let held = lock(&r.api.jobs.plan);
     std::thread::scope(|scope| {
         let rig = &r;
-        let rendering = scope.spawn(move || rig.apply(first, SamplerChoice::Apply));
-        wait.recv_timeout(timeout).unwrap();
-        assert!(r.api.jobs.plan.try_lock().is_err());
-        assert_eq!(r.snapshot(), before);
         let mut workers = Vec::new();
-        for n in 2..=5 {
+        for n in 1..=5 {
             let (send, ready) = std::sync::mpsc::channel();
             r.api
                 .jobs
@@ -1184,13 +1172,11 @@ fn only_the_newest_of_five_slice_changes_can_finish_a_held_render() {
                 })
                 .result
             }));
-            ready.recv_timeout(timeout).unwrap();
+            ready
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
         }
-        release.send(()).unwrap();
-        assert!(matches!(
-            rendering.join().unwrap(),
-            SamplerResult::Refused { .. }
-        ));
+        drop(held);
         let newest = workers.pop().unwrap();
         for handle in workers {
             assert!(matches!(
@@ -1282,4 +1268,131 @@ fn an_edited_relink_cannot_win_after_a_newer_request_or_edit() {
     assert!(reply.is_err());
     let s = lock(&r.api.session);
     assert_eq!(s.project().channels[0].recipe().unwrap().level, 0.25);
+}
+
+#[test]
+fn plans_wait_for_an_accepted_whole_render_before_checking_their_target() {
+    use std::{sync::mpsc, time::Duration};
+    for write in [false, true] {
+        let r = Rig::new();
+        let cut = r.plan(
+            from_value(json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"whole"}}))
+                .unwrap(),
+        );
+        assert!(matches!(
+            r.apply(cut, SamplerChoice::Apply),
+            SamplerResult::Applied { .. }
+        ));
+        let reverse = r.plan(
+            from_value(json!({"kind":"settings","values":[{
+                "slice":"0","gain":1.0,"cents":0,"muted":false,"reverse":true,"fadeOut":0
+            }]}))
+            .unwrap(),
+        );
+        let target = r.target();
+        let next = if write {
+            SamplerRequest::PlanWrite {
+                target,
+                revision: lock(&r.api.session)
+                    .arrangement_version()
+                    .revision
+                    .to_string(),
+                mode: SamplerWriteMode::Notes,
+            }
+        } else {
+            SamplerRequest::Plan {
+                target,
+                action: from_value(json!({"kind":"settings","values":[{
+                    "slice":"1","gain":0.5,"cents":0,"muted":false,"reverse":false,"fadeOut":0
+                }]}))
+                .unwrap(),
+            }
+        };
+        let before = r.snapshot();
+        let mut expected = lock(&r.api.session).project().channels[0]
+            .recipe()
+            .unwrap()
+            .clone();
+        let (entered, rendering) = mpsc::channel();
+        let (resume, held) = mpsc::channel();
+        let (waiting, blocked) = mpsc::channel();
+        let timeout = Duration::from_secs(4);
+        r.api.jobs.during_render.set(move || {
+            entered.send(()).unwrap();
+            held.recv_timeout(timeout).unwrap();
+        });
+        std::thread::scope(|scope| {
+            let rig = &r;
+            let apply = scope.spawn(move || rig.apply(reverse, SamplerChoice::Apply));
+            rendering.recv_timeout(timeout).unwrap();
+            r.api
+                .jobs
+                .waiting_for_apply
+                .set(move || waiting.send(()).unwrap());
+            let later = scope.spawn(move || rig.request(next));
+            blocked.recv_timeout(timeout).unwrap();
+            assert_eq!(r.snapshot(), before);
+            resume.send(()).unwrap();
+            assert!(matches!(
+                apply.join().unwrap(),
+                SamplerResult::Applied { .. }
+            ));
+            assert!(
+                matches!(later.join().unwrap().result, SamplerResult::Refused { message } if message == STALE)
+            );
+        });
+        let s = lock(&r.api.session);
+        let mut settings = expected.map.slices()[0].settings.clone();
+        settings.reverse = true;
+        expected.map = expected.map.with_settings(0, settings).unwrap();
+        assert_eq!(s.project().channels[0].recipe(), Some(&expected));
+    }
+}
+
+#[test]
+fn an_edited_relink_changes_path_and_admits_the_prepared_whole_bank() {
+    let r = Rig::new();
+    let ticket = r.plan(whole_gain(0.5));
+    assert!(matches!(
+        r.apply(ticket, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let (snapshot, job, recipe) = {
+        let s = lock(&r.api.session);
+        let stamp = s.sampler_stamp(r.channel).unwrap();
+        (
+            s.sampler_relink_snapshot(&stamp).unwrap(),
+            r.api.relink_job(r.channel, stamp),
+            s.project().channels[0].recipe().unwrap().clone(),
+        )
+    };
+    let path = Path::new("other/loop.wav");
+    let (file, pcm) = sample(8000);
+    let before = grooviq_project::sampler_edit::source_inspections();
+    job.run(snapshot, path, || Ok((file, pcm.clone()))).unwrap();
+    assert_eq!(
+        grooviq_project::sampler_edit::source_inspections(),
+        before + 1
+    );
+    let s = lock(&r.api.session);
+    let row = &s.project().channels[0];
+    assert_eq!(row.sample.as_ref().unwrap().path, path);
+    assert_eq!(row.recipe(), Some(&recipe));
+    assert_eq!(recipe.mode, Playback::Whole);
+    let c = lock(&r.api.controller);
+    let instrument = &c.state().channels[0].instrument;
+    assert!(Arc::ptr_eq(instrument.sample().unwrap(), &pcm));
+    let bank = instrument.sampler_revision().unwrap();
+    assert!(!Arc::ptr_eq(bank.audio(), &pcm));
+    assert!(bank.audio().l[..1200].iter().all(|&x| x == 0.));
+    assert!(bank.audio().l[1200..].iter().any(|&x| x.abs() > 0.05));
+}
+
+#[test]
+fn a_busy_editor_cannot_hide_a_cancellation_seen_by_the_worker() {
+    let editor = Mutex::new(Editor::default());
+    let cancelled = remember_cancellation(|| editor.try_lock().is_ok_and(|e| e.pending.is_none()));
+    assert!(cancelled());
+    let _busy = lock(&editor);
+    assert!(cancelled());
 }

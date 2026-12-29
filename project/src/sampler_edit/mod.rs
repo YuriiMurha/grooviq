@@ -3,6 +3,8 @@ mod map;
 mod metadata;
 mod timing;
 
+#[cfg(feature = "test-hooks")]
+pub use codec::source_inspections;
 pub use codec::{
     Accepted, ChannelEdit, EditError, Playback, SamplerEdit, SliceSettings, SourceIdentity,
     compile_edit,
