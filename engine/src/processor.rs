@@ -3905,7 +3905,7 @@ mod tests {
         p.process(&mut buf, 2);
         assert_eq!(
             p.graph.channel_ids(),
-            vec![ChannelId(2), ChannelId(1), ChannelId(3)]
+            vec![ChannelId(1), ChannelId(2), ChannelId(3)]
         );
         assert_eq!((p.graph.pattern_length(), p.graph.mix_revision()), (480, 1));
         assert_eq!(retired_sources(&mut trash), (true, 0));

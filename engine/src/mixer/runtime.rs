@@ -2882,6 +2882,52 @@ fn same_gate_ids(new: Option<&[FeedGate]>, old: Option<&[FeedGate]>) -> bool {
     })
 }
 
+#[test]
+fn channel_taps_require_the_graph_and_compiled_strips_in_the_same_order() {
+    use crate::mixer::{Budget, Mixer, Source, SystemSource, Track, compile};
+
+    // The two layouts in channel_strip_sum_keeps_compiler_order_and_carried_ramps.
+    for (destinations, eligible) in [([1, 8], true), ([8, 1], false)] {
+        let mixer = Mixer {
+            tracks: [0, 8, 1]
+                .map(|id| Track {
+                    id: MixerTrackId(id),
+                    output: (id != 0).then_some(MASTER),
+                    inserts: vec![],
+                })
+                .into(),
+            sources: [
+                (SourceId::Channel(7), destinations[1]),
+                (SourceId::Channel(3), destinations[0]),
+                (SourceId::AudioTrack(5), 0),
+                (SourceId::AudioTrack(2), 0),
+                (SourceId::System(SystemSource::Tone), 0),
+                (SourceId::System(SystemSource::Synth), 0),
+            ]
+            .map(|(id, destination)| Source {
+                id,
+                destination: MixerTrackId(destination),
+            })
+            .into(),
+            ..Mixer::default()
+        };
+        let mut kernel = PreparedMixer::prepare_live(
+            &compile(&mixer, Budget::default()).unwrap(),
+            vec![],
+            &[],
+            &MixerControls::default(),
+            PrepareConfig {
+                sample_rate: 48_000.,
+                max_frames: crate::BLOCK,
+                max_bytes: 1 << 20,
+            },
+        )
+        .unwrap();
+        let channels = [3, 7].into_iter().map(|id| Some(crate::ChannelId(id)));
+        assert_eq!(kernel.channel_taps(channels).is_some(), eligible);
+    }
+}
+
 #[cfg(test)]
 mod insert_meter_tests;
 pub(super) mod terminal_latency;

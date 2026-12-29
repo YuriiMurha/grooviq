@@ -292,7 +292,7 @@ impl PatternData {
 pub struct EngineState {
     /// Tempo, 20..=400 BPM.
     pub bpm: f32,
-    /// In insertion order, which is also the order they are mixed in.
+    /// In insertion order. The graph sums channels in ID order.
     pub channels: Vec<ChannelSetup>,
     pub pattern: PatternData,
     pub song: crate::SongData,

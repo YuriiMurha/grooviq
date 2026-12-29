@@ -494,6 +494,9 @@ fn channel_messages_never_allocate_on_the_audio_thread() {
     c.send(Command::AllSoundOff).unwrap();
     run(&mut c);
     c.remove_channel(ChannelId(2)).unwrap();
+    // Insert between the fading instance and channel 3 in the same callback.
+    c.add_channel(setup(2, &b)).unwrap();
+    c.send(note(2, true)).unwrap();
     c.send(note(1, false)).unwrap();
     run(&mut c);
     c.load_state(EngineState::default()).unwrap();

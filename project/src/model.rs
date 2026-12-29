@@ -91,7 +91,7 @@ pub struct Project {
     pub bpm: f32,
     #[serde(default, deserialize_with = "crate::reading::named")]
     pub time_signature: TimeSignature,
-    /// In mixing order.
+    /// In rack order. The engine sums channels in ID order.
     #[serde(default, deserialize_with = "crate::reading::named_vec")]
     pub channels: Vec<Channel>,
     #[serde(default, deserialize_with = "crate::reading::named_vec")]
