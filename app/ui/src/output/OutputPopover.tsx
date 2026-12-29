@@ -1,16 +1,16 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { moveTab } from "../kit/focus";
+import { useCallback, useRef, type RefObject } from "react";
+import { Popover } from "../kit/Popover";
 import { Icon } from "../kit/icons";
 import { SYSTEM_DEFAULT, type LogEntry, type Output } from "../audio";
 import { AudioLog } from "../log/AudioLog";
 import { MidiSettings } from "../midi/MidiSettings";
 import type { ThemeApplication } from "../theme/apply";
 import { themes, type ThemeId } from "../theme/preference";
-import { focusInto, returnFocus } from "./focus";
 import { kindWarns } from "./kind";
 import { OutputIcon } from "./OutputIcon";
 
 interface Props {
+  anchor: RefObject<HTMLDivElement | null>;
   outputs: Output[];
   tone: boolean;
   onTone: () => void;
@@ -32,12 +32,11 @@ const themeNotices: Record<ThemeApplication["status"], string> = {
 };
 
 /** Escape or a click outside closes Settings. Focus returns to its opener on close. */
-export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme, onSelect, onGuard, onClose, tone, onTone }: Props) {
-  const box = useRef<HTMLDivElement>(null);
+export function OutputPopover({ anchor, outputs, chosen, guard, log, appearance, onTheme, onSelect, onGuard, onClose, tone, onTone }: Props) {
   const contents = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const panel = box.current!;
+  const observe = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel) return;
     const indicator = more.current!;
     const update = () => { indicator.hidden = panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 1; };
     const observer = new ResizeObserver(update);
@@ -48,46 +47,11 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
     return () => { observer.disconnect(); panel.removeEventListener("scroll", update); };
   }, []);
 
-  useEffect(() => {
-    const el = box.current;
-    // The project menu and the output button both open Settings.
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const selected = el?.querySelector<HTMLInputElement>('input[name="output"]:checked');
-    if (selected) selected.focus({ preventScroll: true });
-    else if (el) focusInto(el);
-    return () => {
-      const active = document.activeElement;
-      // On unmount the dialog is already gone, so focus has fallen back to the page body unless
-      // something outside took it.
-      const movedElsewhere = active !== null && active !== document.body && !el?.contains(active);
-      const target = opener === document.body ? document.querySelector<HTMLElement>(".chip") : opener;
-      returnFocus(target, movedElsewhere);
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target as Node;
-      // The chip toggles the popover itself.
-      if (box.current && !box.current.contains(target) && !(target as Element).closest?.(".chip")) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("pointerdown", onPointer);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", onPointer);
-    };
-  }, [onClose]);
-
   const defaultName = outputs.find((o) => o.isDefault)?.name;
   const toneLabel = tone ? "Stop tone" : "Test tone";
   return (
-    <div ref={box} className="popover" role="dialog" aria-label="Settings" tabIndex={-1} onKeyDown={e => moveTab(e.currentTarget, e, false)}>
+    <Popover anchor={anchor} label="Settings" panel={observe} onClose={onClose}
+      initialFocus={() => contents.current?.querySelector<HTMLInputElement>('input[name="output"]:checked') ?? null}>
       <div className="settings-title">
         <h2>Settings</h2>
         <span ref={more} hidden>More below <Icon name="chevron-down" size={10} /></span>
@@ -149,6 +113,6 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
         </label>
         <AudioLog entries={log} />
       </div>
-    </div>
+    </Popover>
   );
 }

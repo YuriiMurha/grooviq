@@ -1,0 +1,34 @@
+import { Popover as Base } from "@base-ui/react/popover";
+import type { ReactNode, Ref, RefObject } from "react";
+import { moveTab } from "./focus";
+import "./popover.css";
+
+interface Props {
+  anchor: RefObject<HTMLElement | null>;
+  label: string;
+  panel: Ref<HTMLDivElement>;
+  initialFocus: () => HTMLElement | null;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+/** A nonmodal panel whose opener owns its toggle. */
+export function Popover({ anchor, label, panel, initialFocus, onClose, children }: Props) {
+  return (
+    <Base.Root open modal={false} onOpenChange={(open, details) => {
+      // The anchor owns its click. Closing on pointerdown would make that click reopen it.
+      if (open || (details.reason === "outside-press" && anchor.current?.contains(details.event.target as Node))) return;
+      onClose();
+    }}>
+      <Base.Portal>
+        <Base.Positioner anchor={anchor} positionMethod="fixed" align="end" sideOffset={8} collisionPadding={8}
+          collisionAvoidance={{ side: "none", align: "shift" }} className="kit-popover-position">
+          <Base.Popup ref={panel} className="popover" aria-label={label} initialFocus={initialFocus}
+            onKeyDown={event => moveTab(event.currentTarget, event, false)}>
+            {children}
+          </Base.Popup>
+        </Base.Positioner>
+      </Base.Portal>
+    </Base.Root>
+  );
+}

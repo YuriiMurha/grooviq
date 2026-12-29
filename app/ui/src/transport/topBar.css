@@ -153,15 +153,6 @@
 .toolbar .chip-name { max-width: 112px; font-size: 12px; }
 .toolbar .meter { width: clamp(60px, 6vw, 96px); height: var(--control-height); }
 
-.toolbar .popover {
-  width: min(390px, calc(100vw - 22px));
-  right: calc(-1 * (clamp(60px, 6vw, 96px) + 8px));
-  max-height: calc(100dvh - var(--toolbar-h) - 16px);
-  padding-top: 0;
-  scroll-padding: 50px 0 12px;
-  z-index: var(--z-overlay);
-}
-
 .settings-title {
   display: flex;
   align-items: center;
@@ -191,7 +182,6 @@
   .toolbar .chip-name { max-width: 72px; }
   .toolbar .toolbar-audio { gap: 6px; min-width: 138px; }
   .toolbar .meter { width: 54px; }
-  .toolbar .popover { right: -60px; }
 }
 
 @media (max-width: 1023px) {
@@ -208,7 +198,6 @@
   .toolbar .chip-name, .toolbar .chip-latency { display: none; }
   .toolbar .toolbar-audio .chip { padding-inline: 5px; }
   .toolbar .meter { padding: 4px; width: 44px; }
-  .toolbar .popover { right: -50px; }
   .toolbar .pattern-chip { gap: 5px; padding: 0 5px; }
   .toolbar .pattern-anchor { min-width: 126px; }
 }
@@ -261,7 +250,6 @@
   .toolbar .toolbar-audio { gap: 4px; }
   .toolbar .meter { width: 32px; }
   .toolbar .toolbar-audio .chip { padding: 0 4px; }
-  .toolbar .popover { right: -36px; }
 }
 
 @media (max-width: 720px) {
