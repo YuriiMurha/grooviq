@@ -146,6 +146,26 @@ test("every checkout can retry stalled Git transfers", () => {
   }
 });
 
+test("Linux runs both release checks unless selection proves an exemption", () => {
+  const { jobs } = readWorkflow();
+  const linux = jobs["dsp-wasm32"];
+  for (const [result, wasm, skip, expected] of [
+    ["success", "true", undefined, true], ["success", "true", "true", false],
+    ["success", "false", undefined, false], ["failure", "false", "true", true],
+    ["success", undefined, "unknown", true],
+  ]) {
+    const changes = { result, outputs: { wasm, skip_budgets: skip } };
+    const context = { needs: { changes }, cancelled: () => false };
+    const run = evaluate(linux.if, context, true);
+    for (const file of ["notes-edit-budget", "export-budget"]) {
+      const active = linux.steps.filter(step => step.run === `node scripts/${file}.mjs` &&
+        run && (!step.if || evaluate(step.if, context)));
+      assert.equal(active.length, Number(expected), file);
+      if (expected) assert.ok(!active[0]["continue-on-error"]);
+    }
+  }
+});
+
 test("Windows batch evidence covers exactly the successful native body", () => {
   const { steps } = readWorkflow().jobs["rust-windows"];
   const context = {

@@ -29,6 +29,8 @@ RUST = ("rust (macos-latest)", "rust (windows-latest)")
 REQUIRED = (*RUST, "ui")
 PILOT_REQUIRED = (*REQUIRED, "e2e")
 SELECTOR = "changes"
+LINUX = "dsp-wasm32"
+BUDGETS = ("Optimized 10,000-note edit budget", "Optimized 8-second export budget")
 PENDING = {None, "queued", "in_progress", "pending", "requested", "waiting"}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "stale", "neutral", "skipped"}
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -154,6 +156,25 @@ def api_time(value):
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
 
 
+def linux_budget_status(job):
+    if job.get("status") and job["status"] in PENDING and job.get("conclusion") is None:
+        return "pending"
+    if (job.get("status") != "completed" or job.get("conclusion") != "success"
+            or job.get("labels") != ["ubuntu-latest"] or job.get("runner_group_name") != "GitHub Actions"
+            or type(job.get("runner_id")) is not int or job["runner_id"] <= 0
+            or not isinstance(job.get("steps"), list)):
+        return "unproven"
+    results = []
+    for name in BUDGETS:
+        matches = [step for step in job["steps"] if step.get("name") == name]
+        if len(matches) != 1 or matches[0].get("status") != "completed":
+            return "unproven"
+        results.append(matches[0].get("conclusion"))
+    if results == ["success", "success"]:
+        return "success"
+    return "skipped" if results == ["skipped", "skipped"] else "unproven"
+
+
 def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
     if checks is None:
         checks = repo.checks(head)
@@ -182,14 +203,21 @@ def check_status(repo, head, *, scope, git=None, batch_base=None, checks=None):
             raise RuntimeError(f"Unexpected required check state for {name} on {head}: {state}")
     # A failed peer is actionable independently of the Mac skip. Never allow
     # a missing selector or disputed skip to turn that failure into a retry.
-    if scope == "batch" and mac_skipped and not (failures or pending or cancelled):
-        decision = "CI evidence missing or inconsistent"
-        if (selected and git is not None and batch_base
-                and all(checks.get(name, (None,))[0] == "success" for name in (RUST[1], "ui"))
-                and repo.confirm_mac_skip(head, checks)):
-            decision = git.mac_decision(head, batch_base)
-        if decision != "skip-mac":
-            cancelled.append(f"unproven Mac skip: {decision[:300]}")
+    if scope == "batch" and not (failures or pending or cancelled):
+        jobs = repo.batch_jobs(head, checks)
+        budgets = linux_budget_status(jobs.get(LINUX, {}))
+        if budgets == "pending":
+            pending = True
+        elif budgets == "unproven" or (budgets == "skipped" and not mac_skipped):
+            cancelled.append(f"{LINUX} (unproven Linux budgets)")
+        elif mac_skipped:
+            decision = "CI evidence missing or inconsistent"
+            if selected and git is not None and batch_base and repo.confirm_mac_skip(jobs):
+                decision = git.mac_decision(head, batch_base, budgets=budgets == "skipped")
+            if budgets == "skipped" and decision == "skip-mac":
+                cancelled.append(f"{LINUX} (unproven Linux budget skip)")
+            elif decision != ("skip-budgets" if budgets == "skipped" else "skip-mac"):
+                cancelled.append(f"unproven Mac skip: {decision[:300]}")
     return ", ".join(failures), ", ".join(cancelled), pending
 
 
@@ -987,7 +1015,7 @@ class GitHub:
             name = job["name"]
             if not isinstance(name, str):
                 return None
-            if name not in (*self.required, SELECTOR) and not name.startswith("e2e-browser ("):
+            if name not in (*self.required, SELECTOR, LINUX) and not name.startswith("e2e-browser ("):
                 continue
             if (name in seen or job["run_id"] != run["id"] or job["head_sha"] != sha
                     or job["run_attempt"] != 1 or type(job["id"]) is not int or job["id"] <= 0
@@ -997,6 +1025,9 @@ class GitHub:
                 return None
             seen[name] = job
         if not {*REQUIRED, SELECTOR} <= seen.keys() or seen[SELECTOR]["conclusion"] != "success":
+            return None
+        # A replacement must not discard a failed budget while waiting for the Mac.
+        if linux_budget_status(seen.get(LINUX, {})) not in ("success", "pending"):
             return None
         mac, windows = (seen[name] for name in RUST)
         runner = mac["runner_id"]
@@ -1078,37 +1109,45 @@ class GitHub:
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
             return False
 
-    def confirm_mac_skip(self, sha, checks):
+    def batch_jobs(self, sha, checks):
         # A same-name GitHub Actions check from another workflow is not evidence.
         query = urlencode({"branch": BATCH_BRANCH, "event": "push", "head_sha": sha, "per_page": 1})
         page = self.api(f"actions/workflows/ci.yml/runs?{query}")
         if page["total_count"] != 1 or len(page["workflow_runs"]) != 1:
-            return False
+            return {}
         run = page["workflow_runs"][0]
         if (run.get("head_sha") != sha or run.get("head_branch") != BATCH_BRANCH
-                or run.get("event") != "push" or run.get("path") != ".github/workflows/ci.yml"):
-            return False
+                or run.get("event") != "push" or run.get("path") != ".github/workflows/ci.yml"
+                or run.get("workflow_id") != CI_WORKFLOW_ID or run.get("repository", {}).get("id") != REPO_ID
+                or run.get("head_repository", {}).get("id") != REPO_ID):
+            return {}
         run_id, suite, attempt = run["id"], run["check_suite_id"], run["run_attempt"]
         if not all(type(n) is int and n > 0 for n in (run_id, suite, attempt)):
-            return False
+            return {}
         page = self.api(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100")
-        if page["total_count"] != len(page["jobs"]):
-            return False
-        for name in (SELECTOR, *REQUIRED):
+        if (page["total_count"] != len(page["jobs"])
+                or len({job["id"] for job in page["jobs"]}) != len(page["jobs"])):
+            return {}
+        matched = {}
+        for name in (SELECTOR, *self.required, LINUX):
             jobs = [job for job in page["jobs"] if job["name"] == name]
             if len(jobs) != 1:
-                return False
+                return {}
             job = jobs[0]
-            if (checks.sources.get(name) != (suite, run_id, job["id"])
-                    or job.get("head_sha") != sha or job.get("run_id") != run_id
-                    or job.get("run_attempt") != attempt or job.get("status") != "completed"
-                    or job.get("conclusion") != ("skipped" if name == RUST[0] else "success")):
-                return False
-            if name == RUST[1]:
-                for step in ("Default-feature engine test lint", "Default-feature no_alloc run"):
-                    if [s.get("conclusion") for s in job["steps"] if s.get("name") == step] != ["success"]:
-                        return False
-        return True
+            if (type(job["id"]) is not int or job["id"] <= 0 or job.get("head_sha") != sha
+                    or job.get("run_id") != run_id or type(job.get("run_attempt")) is not int
+                    or job["run_attempt"] != attempt):
+                return {}
+            if name != LINUX and (checks.sources.get(name) != (suite, run_id, job["id"])
+                                  or job.get("status") != "completed"
+                                  or job.get("conclusion") != checks[name][0]):
+                return {}
+            matched[name] = job
+        return matched
+
+    def confirm_mac_skip(self, jobs):
+        return all([s.get("conclusion") for s in jobs[RUST[1]]["steps"] if s.get("name") == step] == ["success"]
+                   for step in ("Default-feature engine test lint", "Default-feature no_alloc run"))
 
     def failed_e2e_run(self, sha):
         candidates = set()
@@ -1253,7 +1292,7 @@ class Git:
         result.check_returncode()
         return True
 
-    def mac_decision(self, head, batch_base):
+    def mac_decision(self, head, batch_base, *, budgets=False):
         # The agent has no checkout. Never execute the candidate's selector or
         # resolve the policy through a mutable ref or an unverified batch trailer.
         try:
@@ -1267,10 +1306,13 @@ class Git:
             source = self.run("--no-replace-objects", "cat-file", "blob",
                               f"{self.trusted_main}:scripts/ci-paths.cjs").stdout
             result = subprocess.run(
-                ["node", "--input-type=commonjs", "-", ref, head, batch_base], cwd=self.cwd,
+                ["node", "--input-type=commonjs", "-", ref, head, batch_base, "budgets" if budgets else "mac"],
+                cwd=self.cwd,
                 input=source, text=True, capture_output=True, check=True, timeout=20,
                 env={"PATH": os.environ.get("PATH", os.defpath), "GIT_NO_REPLACE_OBJECTS": "1"},
             )
+            if budgets and result.stdout == "skip-budgets\n":
+                return "skip-budgets"
             if result.stdout == "skip-mac\n":
                 return "skip-mac"
             if result.stdout.startswith("run-mac ") and len(result.stdout.splitlines()) == 1:

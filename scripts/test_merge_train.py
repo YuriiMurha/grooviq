@@ -35,6 +35,7 @@ E2E_CHECK = {
 }
 E2E_WORKFLOW = {
     "id": 45872387560, "check_suite_id": 124108886071, "run_attempt": 1,
+    "workflow_id": 419584594, "repository": {"id": 1459356589}, "head_repository": {"id": 1459356589},
     "path": ".github/workflows/ci.yml", "head_sha": E2E_BATCH, "head_branch": "merge-train/batch",
     "event": "push", "html_url": E2E_RUN,
 }
@@ -44,6 +45,13 @@ E2E_WORKFLOW_PATH = (
     f"&head_sha={E2E_BATCH}&per_page=1"
 )
 E2E_JOBS_PATH = "actions/runs/45872387560/jobs?filter=latest&per_page=100"
+
+
+def linux_job():
+    return {**E2E_JOB, "id": 95, "name": "dsp-wasm32", "conclusion": "success",
+            "runner_id": 321, "labels": ["ubuntu-latest"], "runner_group_name": "GitHub Actions",
+            "steps": [{"name": name, "status": "completed", "conclusion": "success"} for name in
+                      ("Optimized 10,000-note edit budget", "Optimized 8-second export budget")]}
 
 
 class Repo:
@@ -88,7 +96,10 @@ class Repo:
     def batch_runs_complete(self, head):
         return True
 
-    def confirm_mac_skip(self, head, checks):
+    def batch_jobs(self, head, checks):
+        return {"dsp-wasm32": linux_job()}
+
+    def confirm_mac_skip(self, jobs):
         return False
 
     def failed_e2e_run(self, head):
@@ -685,6 +696,7 @@ class MacAcquisitionApiTests(unittest.TestCase):
         jobs = [{**E2E_JOB, "id": i, "name": name, "status": "queued", "conclusion": None,
                  "runner_id": None, "steps": []} for i, name in enumerate((*train.PILOT_REQUIRED, "changes"), 1)]
         jobs[-1].update(status="completed", conclusion="success")
+        jobs.insert(-1, linux_job())
 
         def pair(rows, count=1, **changes):
             repo.api = Mock(side_effect=[{"total_count": count, "workflow_runs": [{**run, **changes}]},
@@ -694,6 +706,14 @@ class MacAcquisitionApiTests(unittest.TestCase):
             return result
 
         self.assertEqual(pair(jobs), tuple(jobs[:2]))
+        self.assertIsNone(pair([j for j in jobs if j["name"] != "dsp-wasm32"]))
+        self.assertIsNone(pair([*jobs[:-2], {**linux_job(), "conclusion": "failure"}, jobs[-1]]))
+        bad = deepcopy(jobs)
+        bad[-2]["steps"][1]["conclusion"] = "skipped"
+        self.assertIsNone(pair(bad))
+        waiting = deepcopy(jobs)
+        waiting[-2].update(status="queued", conclusion=None, runner_id=None, steps=[])
+        self.assertEqual(pair(waiting), tuple(jobs[:2]))
         finished = deepcopy(jobs)
         finished[1].update(status="completed", conclusion="success")
         self.assertEqual(pair(finished), tuple(finished[:2]))
@@ -1491,6 +1511,14 @@ class MergeTrainTests(unittest.TestCase):
             self.repo.merge.assert_called_once_with(10, sha(10))
             self.assertFalse(self.git.writes)
 
+    def test_linux_proof_is_rechecked_before_each_squash(self):
+        self.git.batch([10, 20])
+        good = self.repo.batch_jobs(ACTIVE, GREEN)
+        self.repo.batch_jobs = Mock(side_effect=[good, good, {}])
+        with self.assertRaisesRegex(RuntimeError, "unproven Linux budgets"):
+            self.run_tick((10, 20))
+        self.assertEqual(self.repo.merged, [(10, sha(10))])
+
     def test_prefix_recovery_rechecks_skip_against_original_base_with_trusted_main(self):
         for policy in (REQUIRED, train.PILOT_REQUIRED):
             self.setUp()
@@ -1502,7 +1530,7 @@ class MergeTrainTests(unittest.TestCase):
             output = self.run_tick((10, 20))
             self.assertIn(f"Held batch {ACTIVE}: unproven Mac skip: run-mac.", output)
             self.assertNotIn("re-run", output)
-            self.git.mac_decision.assert_called_once_with(ACTIVE, BASE)
+            self.git.mac_decision.assert_called_once_with(ACTIVE, BASE, budgets=False)
             self.assertEqual(self.git.trusted_main, landed)
             self.assertFalse(self.git.writes)
             self.git.mac_decision.return_value = "skip-mac"
@@ -2242,7 +2270,9 @@ class CliTests(unittest.TestCase):
             response = api(path, command[3], json.loads(input) if input else None)
             return subprocess.CompletedProcess(command, 0, "" if response is None else json.dumps(response))
 
-        with (patch.object(train, "Git", return_value=git),
+        # Keep injected API failures specific to the advisory browser read.
+        with (patch.object(train.GitHub, "batch_jobs", side_effect=fixture.batch_jobs),
+              patch.object(train, "Git", return_value=git),
               patch.object(train.subprocess, "run", side_effect=run)):
             code, stdout, stderr = self.run_cli(unattended=unattended)
 
@@ -2672,6 +2702,52 @@ class PrRunTests(unittest.TestCase):
 
 
 class GitHubTests(unittest.TestCase):
+    def test_batch_needs_both_linux_budgets_on_the_selected_attempt(self):
+        repo, git = GitHub(), Mock()
+        git.mac_decision.return_value = "skip-mac"
+        checks, jobs = [], []
+        for i, name in enumerate((*REQUIRED, "changes"), 1):
+            checks.append({**E2E_CHECK, "id": i, "name": name, "conclusion": "success",
+                           "details_url": f"{E2E_RUN}/job/{i}"})
+            jobs.append({**E2E_JOB, "id": i, "name": name, "conclusion": "success"})
+
+        def accepted(*linux, run=E2E_WORKFLOW):
+            repo.api = Mock(side_effect=[[{"check_runs": checks}],
+                                         {"total_count": 1, "workflow_runs": [run]},
+                                         {"total_count": len(jobs) + len(linux), "jobs": jobs + list(linux)}])
+            return not any(train.check_status(repo, E2E_BATCH, scope="batch", git=git, batch_base=BASE))
+
+        good = linux_job()
+        self.assertTrue(accepted(good))
+        for fields in ({"workflow_id": 1}, {"repository": {"id": 1}}, {"head_repository": {"id": 1}},
+                       {"check_suite_id": 1}, {"run_attempt": 2}):
+            self.assertFalse(accepted(good, run={**E2E_WORKFLOW, **fields}), fields)
+        self.assertFalse(accepted())
+        self.assertFalse(accepted(good, {**good, "id": 96}))
+        for fields in ({"head_sha": BASE}, {"run_id": 1}, {"run_attempt": 2}, {"id": 1},
+                       {"status": "queued"}, {"runner_id": 0}, {"labels": ["macos-latest"]},
+                       {"steps": None}, {"runner_group_name": "self-hosted"}, {"run_attempt": True},
+                       {"conclusion": "skipped"}, {"conclusion": "failure"}, {"conclusion": "cancelled"}):
+            self.assertFalse(accepted({**good, **fields}), fields)
+        for i in [0, 1]:
+            for change in ({"conclusion": "skipped"}, {"conclusion": "failure"}, {"conclusion": "cancelled"},
+                           {"status": "in_progress"}, {"name": "other"}):
+                bad = deepcopy(good)
+                bad["steps"][i].update(change)
+                self.assertFalse(accepted(bad), (i, change))
+            self.assertFalse(accepted({**good, "steps": [*good["steps"], good["steps"][i]]}))
+        skipped = deepcopy(good)
+        for step in skipped["steps"]:
+            step["conclusion"] = "skipped"
+        self.assertFalse(accepted(skipped))
+        checks[0]["conclusion"] = jobs[0]["conclusion"] = "skipped"
+        jobs[1]["steps"] = [{"name": name, "conclusion": "success"} for name in
+                            ("Default-feature engine test lint", "Default-feature no_alloc run")]
+        self.assertFalse(accepted(skipped), "a Mac skip alone cannot excuse either budget")
+        git.mac_decision.return_value = "skip-budgets"
+        self.assertTrue(accepted(skipped))
+        self.assertFalse(accepted({**skipped, "steps": skipped["steps"][:1]}))
+
     def e2e_api(self, *, checks=(E2E_CHECK,), workflow=E2E_WORKFLOW, count=1, jobs=(E2E_JOB,)):
         def api(path, **kwargs):
             if path == E2E_CHECKS_PATH:
@@ -2927,6 +3003,7 @@ class GitHubTests(unittest.TestCase):
             jobs.append({**E2E_JOB, "id": i, "name": name, "conclusion": state})
         jobs[1]["steps"] = [{"name": step, "conclusion": "success"}
                             for step in ("Default-feature engine test lint", "Default-feature no_alloc run")]
+        jobs.append(linux_job())
 
         def accepted(change, count=1):
             answers = deepcopy([[{"check_runs": checks}], {"total_count": count, "workflow_runs": [E2E_WORKFLOW]},
@@ -2954,6 +3031,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_policy_drives_real_reader_for_batch_and_advisory_rollback(self):
         repo = GitHub()
+        repo.batch_jobs = Mock(return_value={"dsp-wasm32": linux_job()})
         checks = [{**E2E_CHECK, "id": i, "name": name, "conclusion": "success",
                    "details_url": f"{E2E_RUN}/job/{i}"} for i, name in enumerate(REQUIRED, 1)]
         for fields, passes in (({}, True), ({"conclusion": "skipped"}, False),
@@ -3180,6 +3258,8 @@ class GitIntegrationTest(unittest.TestCase):
             unsafe = layer.commit(git("write-tree"), base, message)
             script.unlink()
             self.assertEqual(layer.mac_decision(safe, base), "skip-mac")
+            self.assertEqual(layer.mac_decision(safe, base, budgets=True), "skip-budgets")
+            self.assertNotEqual(layer.mac_decision(unsafe, base, budgets=True), "skip-budgets")
             self.assertEqual(layer.mac_decision(safe, None), "skip-mac")
             self.assertIn("scripts/ci-paths.cjs", layer.mac_decision(unsafe, base))
             self.assertFalse((root / "executed").exists())
