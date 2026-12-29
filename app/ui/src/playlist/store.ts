@@ -377,10 +377,10 @@ export class PlaylistController {
 
   reload = () => this.refresh("full");
 
-  private async refresh(mode: "full" | "check" | "beforeEdit"): Promise<boolean> {
+  private async refresh(mode: "full" | "check" | "inLane"): Promise<boolean> {
     this.publishedView = null;
     const checkMarker = mode !== "full";
-    if (mode !== "beforeEdit" && (this.value.busy || this.adapter.blocked())) return false;
+    if (mode !== "inLane" && (this.value.busy || this.adapter.blocked())) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
     const recoverPublication = this.value.requiresRefresh;
     let ownsBusy = !checkMarker;
@@ -418,8 +418,8 @@ export class PlaylistController {
           media: this.mediaFlight?.kind ?? null, cancelRequested: this.mediaFlight?.cancelRequested ?? false, waveformVersions: this.waveformVersions }, observed);
         return true;
       };
-      // The edit already owns the Session queue. Enqueuing behind it would wait on itself.
-      return await (mode === "beforeEdit" ? read() : this.adapter.enqueueRead(read));
+      // The caller already owns the Session queue. Enqueuing behind it would wait on itself.
+      return await (mode === "inLane" ? read() : this.adapter.enqueueRead(read));
     } catch (error) {
       // A failed observation invalidates editing, but does not invent unsaved native work.
       // An existing unpublished-edit obligation remains latched in requiresRefresh.
@@ -444,6 +444,10 @@ export class PlaylistController {
     try {
       return await this.adapter.enqueueRead(async () => {
         if (!current() || blocked()) return;
+        if (this.adapter.latestView() !== this.observedView) {
+          await this.refresh("inLane");
+          if (!current() || blocked() || this.adapter.latestView() !== this.observedView) return;
+        }
         sent = stampForPages(admitted, this.value.snapshot);
         if (!sent) return;
         const reply = await this.adapter.seek(sent, tick);
@@ -534,8 +538,8 @@ export class PlaylistController {
           if (!current()) throw new PlaylistOutcome({ status: "stale" });
           if (this.value.requiresRefresh || !this.value.snapshot) return { status: "blocked" };
           if (this.adapter.latestView() !== this.observedView) {
-            const refreshed = await this.refresh("beforeEdit");
-            if (!refreshed || !current() || this.adapter.latestView() !== this.observedView) return { status: "blocked" };
+            await this.refresh("inLane");
+            if (!current() || this.adapter.latestView() !== this.observedView) return { status: "blocked" };
           }
           const captured = stampForPages(admitted, this.value.snapshot);
           if (!captured) return { status: "blocked" };

@@ -345,6 +345,44 @@ describe("outside edits with a native Playlist page marker", () => {
     expect(await settleProjectEdits()).toBe(true);
   });
 
+  it("checks a late volume publication inside the queued seek", async () => {
+    const r = await ready();
+    const gate = deferred<void>();
+    void r.queue.enqueue(async () => {
+      await gate.promise;
+      r.adopt(view);
+      r.sources(async () => bank(10));
+    });
+    const sent: number[] = [];
+    r.seekNative(async stamp => {
+      sent.push(stamp.revision);
+      return stamp.revision === 10 ? { status: "admitted", generation: 2, revision: 10, seekId: "7" }
+        : { status: "refused", message: "Stale arrangement revision" };
+    });
+    const seek = r.controller.seek(page(), 960);
+    gate.resolve();
+    expect(await seek).toBe(7n);
+    expect(sent).toEqual([10]);
+    expect(r.effects).not.toContain("read-arrangement");
+    expect(r.controller.state.message).toBeNull();
+  });
+
+  it("checks again when a new view was adopted during a full page read", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ArrangementPage>();
+    r.read(() => { started.resolve(); return held.promise; });
+    const reload = r.controller.reload();
+    await started.promise;
+    r.adopt(view);
+    await r.controller.projectViewChanged(view);
+    held.resolve(page(0, 1, [12]));
+    expect(await reload).toBe(true);
+    const sent = enforceGuard(r);
+    r.sources(async () => bank(10));
+    expect((await r.controller.mutate(page(), [move])).status).toBe("applied");
+    expect(sent).toEqual([10]);
+  });
+
   for (const timing of ["queued", "reading"]) it.each(["edit", "drop", "seek"])(
     "sends %s once at the new guard with the check " + timing, async kind => {
       const r = await ready();
