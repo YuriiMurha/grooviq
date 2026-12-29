@@ -56,3 +56,82 @@ it("reserves release before Save and Mute while the last move is still in flight
   await queue.flush();
   expect(calls).toEqual(["0 level -3", "0 level -9", "release", "save", "mute"]);
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function heldLevel() {
+  let frame: (() => void) | undefined;
+  const movedAgain = deferred<void>();
+  const panStarted = deferred<void>();
+  const finishPan = deferred<void>();
+  const session = {
+    held: null as number | null,
+    stored: 0,
+    commit(value: number) {
+      this.stored = value;
+      if (this.held === value) this.held = null;
+    },
+  };
+  const preview = new FaderPreview(async ({ field }, value) => {
+    if (field === "level") {
+      session.held = value;
+      if (value === -12) movedAgain.resolve();
+    } else {
+      panStarted.resolve();
+      await finishPan.promise;
+    }
+  }, run => { frame = run; return 1; }, () => { frame = undefined; });
+  const move = (target: typeof level | typeof pan, value: number) => {
+    preview.move(target, value);
+    frame!();
+  };
+  move(level, -6);
+  expect(session.held).toBe(-6);
+  return { preview, session, move, panStarted, finishPan, movedAgain };
+}
+
+it("a key step corrects a failed release while pan delays the restore", async () => {
+  const { preview, session, move, panStarted, finishPan } = heldLevel();
+  const answer = deferred<boolean>();
+  const failed = preview.release(level, -6, () => answer.promise);
+  move(pan, 0.5);
+  await panStarted.promise;
+  answer.resolve(false);
+  // Let the failed command queue its restore behind the pan request.
+  await Promise.resolve();
+  const step = preview.release(level, -3, async release => {
+    await release.before;
+    session.commit(release.value);
+    release.answered = true;
+    return true;
+  });
+  finishPan.resolve();
+  expect(await failed).toBe(false);
+  expect(await step).toBe(true);
+  expect(session.stored).toBe(-3);
+  expect(session.held).toBeNull();
+});
+
+it("Escape after the first commit but before its reply leaves no preview", async () => {
+  const { preview, session, move, movedAgain } = heldLevel();
+  const answer = deferred<boolean>();
+  const release = preview.release(level, -6, async request => {
+    await request.before;
+    request.answered = await answer.promise;
+    return true;
+  });
+  move(level, -12);
+  await movedAgain.promise;
+  session.commit(-6);
+  expect(session.held).toBe(-12);
+  await preview.cancel(level);
+  expect(session.held).toBe(-6);
+  answer.resolve(true);
+  expect(await release).toBe(true);
+  expect(session.held).toBeNull();
+  expect(session.stored).toBe(-6);
+});

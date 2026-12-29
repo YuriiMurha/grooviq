@@ -58,17 +58,21 @@ export class FaderPreview {
       return await enqueue(release);
     } finally {
       if (this.releases.get(id) === pending) {
-        this.releases.delete(id);
         // Escape can send its restore after the native edit but before its reply.
-        if (pending.restored || !release.answered) await this.restoreUnlessMoved(t);
+        if (pending.restored || !release.answered) await this.restoreUnlessMoved(t, pending);
+        else this.releases.delete(id);
       }
     }
   }
 
-  private restoreUnlessMoved(t: FaderTarget) {
+  // The release stays pending until its restore runs, so a step in between still corrects the hold.
+  private restoreUnlessMoved(t: FaderTarget, pending: { value: number; restored: boolean }) {
+    const id = key(t);
     return this.order(t, async before => {
       await before;
-      if (!this.releases.has(key(t)) && this.frames.lastSent(key(t)) === undefined) await this.send(t, null);
+      if (this.releases.get(id) !== pending) return;
+      this.releases.delete(id);
+      if (this.frames.lastSent(id) === undefined) await this.send(t, null);
     });
   }
 

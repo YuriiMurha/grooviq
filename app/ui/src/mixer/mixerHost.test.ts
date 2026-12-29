@@ -843,3 +843,61 @@ describe("live move lifetime", () => {
     expect(live.mock.calls.map(call => call[1])).toEqual([0.5, -1]);
   });
 });
+
+describe("release revision boundaries", () => {
+  it("refuses a waiting click when Undo advanced an unchanged release reply", async () => {
+    const { host, seed, edits, commit } = setup();
+    await seed();
+    const release = commit();
+    const add = host.addTrack(host.current().binding!);
+    await tick();
+    edits[0].reply.resolve({ ...applied(mixer(2)), changed: false });
+    expect(await release).toBe(true);
+    await tick();
+    expect(edits).toHaveLength(1);
+    expect(await add).toBe(false);
+    expect(host.current().error?.message).toBe("The mixer changed. Try again.");
+  });
+
+  it("keeps a send drag through the host's own fader release", async () => {
+    const { host, seed, edits, commit, strip } = setup();
+    const withSend = (revision: number): MixerSnapshot => {
+      const state = mixer(revision);
+      return { ...state, mixer: { ...state.mixer, nextSendId: 2,
+        sends: [{ id: 1, from: 1, to: 0, tap: "pre", gain: 0 }] } };
+    };
+    await seed(withSend(1));
+    const target = { kind: "send", nodeId: strip()!.id, sendId: strip()!.sends[0].id } as const;
+    void host.command({ type: "param", phase: "live", target, value: 0.4 });
+    const release = commit();
+    await tick();
+    edits[0].reply.resolve(applied(withSend(2)));
+    await release;
+    const send = host.command({ type: "param", phase: "commit", target, value: 0.4 });
+    await tick();
+    expect(edits[1]).toMatchObject({ stamp: { revision: 2 }, edit: { kind: "setSend", send: 1, gain: 0.4 } });
+    edits[1].reply.resolve(applied(withSend(3)));
+    expect(await send).toBe(true);
+  });
+
+  it("reloads an insert still awaiting foreign changes across an own release", async () => {
+    const { host, seed, open, details, reads, commit, edits } = setup();
+    await seed();
+    void open(0);
+    details[0].reply.resolve(detail(details[0].target));
+    await tick();
+    const refresh = host.refresh();
+    reads[1].resolve(mixer(2));
+    await refresh;
+    expect(details[1].target.revision).toBe(2);
+    const release = commit();
+    await tick();
+    edits[0].reply.resolve(applied(mixer(3)));
+    await release;
+    expect(details[2].target.revision).toBe(3);
+    details[2].reply.resolve(detail(details[2].target));
+    details[1].reply.resolve(detail(details[1].target));
+    await tick();
+    expect(host.current().insert?.detail?.revision).toBe(3);
+  });
+});
