@@ -13,7 +13,9 @@ type Props = {
 };
 
 export function EditorResize({ range, height, ...props }: Props) {
-  return <ResizeGrip {...props} range={range} value={height} limits={range.edge} sizeAt={range.heightAt} />;
+  return <ResizeGrip {...props} range={range} value={height} limits={range.edge} sizeAt={range.heightAt}
+    axis="clientY" label="Notes height" hint={range.min === range.max ? "Maximize notes for more room." :
+      "Drag to resize notes. Use Up and Down for one pixel, Shift for ten."} />;
 }
 
 type GripProps = Omit<Props, "height" | "range"> & {
@@ -21,13 +23,16 @@ type GripProps = Omit<Props, "height" | "range"> & {
   value: number;
   limits: SizeRange;
   sizeAt: (position: number) => number;
-  resetWidth?: () => void;
+  axis: "clientX" | "clientY";
+  label: string;
+  hint: string;
+  onReset?: () => void;
 };
 
 /** Preview only while captured. A lost pointer, Escape or project transition
  * discards the preview and leaves the remembered size alone. */
-export function ResizeGrip({ controls, range, edge, value, limits, sizeAt, onPreview, onCommit, resetWidth }: GripProps) {
-  const axis = resetWidth ? "clientX" : "clientY";
+export function ResizeGrip({ controls, range, edge, value, limits, sizeAt, axis, label, hint,
+  onPreview, onCommit, onReset }: GripProps) {
   const drag = useRef<{ id: number; offset: number; edge: number; element: HTMLDivElement } | null>(null);
   const cancel = useCallback(() => {
     const held = drag.current;
@@ -43,13 +48,11 @@ export function ResizeGrip({ controls, range, edge, value, limits, sizeAt, onPre
   }, [cancel]);
 
   const fixed = range.min === range.max;
-  return <div className={resetWidth ? "browser-resize" : "editor-resize"} role="separator"
-    aria-label={resetWidth ? "Sound browser width" : "Notes height"} aria-controls={controls}
-    aria-orientation={resetWidth ? "vertical" : "horizontal"} aria-valuenow={value} aria-valuetext={`${value} of ${range.max} pixels`}
+  return <div className={axis === "clientX" ? "browser-resize" : "editor-resize"} role="separator"
+    aria-label={label} aria-controls={controls}
+    aria-orientation={axis === "clientX" ? "vertical" : "horizontal"} aria-valuenow={value} aria-valuetext={`${value} of ${range.max} pixels`}
     aria-valuemin={range.min} aria-valuemax={range.max} aria-disabled={fixed} tabIndex={fixed ? -1 : 0}
-    onDoubleClick={resetWidth}
-    data-hint={resetWidth ? "Drag to resize Sounds. Use Left and Right for one pixel, Shift for ten. Double-click to reset." :
-      fixed ? "Maximize notes for more room." : "Drag to resize notes. Use Up and Down for one pixel, Shift for ten."}
+    onDoubleClick={onReset} data-hint={hint}
     onPointerDown={(event) => {
       if (fixed || event.button !== 0 || drag.current) return;
       const element = event.currentTarget;

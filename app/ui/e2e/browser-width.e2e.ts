@@ -71,3 +71,28 @@ test("capture previews a width, Escape cancels it, and double-click resets it", 
   await workspaceReady(app);
   await expect.poll(width).toBe(start);
 });
+
+test.describe("a clip at bar one", () => {
+  const song = project(channels, { 1: [0, 4] }, { nextId: 7, arrangement: {
+    tracks: [{ id: 5, name: "Drums", color: 2, mute: false }],
+    clips: [{ id: 6, track: 5, name: "Beat", startTick: 0, muted: false,
+      content: { type: "pattern", pattern: 0, offsetTick: 0, lengthTicks: 3840 } }],
+    audioAssets: [], loopRegion: null,
+  } });
+  test.use({ seed: { project: song, files: soundsFor(channels) } });
+
+  test("the browser grip leaves the clip start available three pixels into the Playlist", async ({ app, mock }) => {
+    const canvas = app.getByRole("application", { name: "Playlist clips" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    const box = (await canvas.boundingBox())!;
+    await app.mouse.click(box.x + 80, box.y + 32);
+    await app.mouse.move(box.x + 3, box.y + 32);
+    await app.mouse.down();
+    await app.mouse.move(box.x + 51, box.y + 32, { steps: 6 });
+    await app.mouse.up();
+    await expect.poll(() => mock.eval("m => m.state.project.arrangement.clips[0]")).toMatchObject({
+      startTick: 960, content: { offsetTick: 960, lengthTicks: 2880 },
+    });
+    expect((await canvas.boundingBox())!.x).toBe(box.x);
+  });
+});

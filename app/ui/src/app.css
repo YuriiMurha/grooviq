@@ -351,8 +351,8 @@ input[type="checkbox"] {
 .browser-resize {
   position: relative;
   z-index: 1;
-  flex: 0 0 9px;
-  margin-inline: -1px -8px;
+  flex: 0 0 5px;
+  margin-inline: -4px -1px;
   cursor: ew-resize;
   touch-action: none;
   outline: none;
@@ -360,6 +360,7 @@ input[type="checkbox"] {
 .browser-resize::before {
   content: "";
   position: absolute;
+  inset-inline-end: 0;
   top: calc(50% - 21px);
   height: 42px;
   width: 2px;

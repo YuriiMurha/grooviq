@@ -30,6 +30,16 @@ export function draggedSize(range: SizeRange, start: number, delta: number) {
   return Math.max(range.min, Math.min(range.max, Math.round(start + delta)));
 }
 
+export const browserMinimum = 240;
+
+export function browserWidth(viewport: number, saved: number) {
+  // Reserve the channel controls, 16 minimum-width steps and a classic scrollbar.
+  const max = Math.max(browserMinimum, Math.min(400, Math.floor(viewport / 3), viewport - 760));
+  const range = { min: browserMinimum, max };
+  const fit = (position: number) => draggedSize(range, position, 0);
+  return { range, fit, shouldSave: (next: number) => fit(next) !== fit(saved) };
+}
+
 export function resizeKey(range: SizeRange, current: number, key: string, shift: boolean, axis: "clientX" | "clientY") {
   switch (key) {
     case axis === "clientX" ? "ArrowLeft" : "ArrowUp": return draggedSize(range, current, shift ? -10 : -1);

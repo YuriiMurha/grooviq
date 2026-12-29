@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draggedSize, resizeKey, readSize, rememberSize } from "./editorHeight";
+import { browserWidth, draggedSize, resizeKey, readSize, rememberSize } from "./editorHeight";
 
 describe("editor height", () => {
   const range = { min: 170, max: 249 };
@@ -37,6 +37,7 @@ describe("editor height", () => {
     let value = "";
     expect(rememberSize(302, next => { value = next; })).toBe(true);
     expect(readSize(() => value)).toBe(302);
+    expect(rememberSize(0, next => { value = next; })).toBe(false);
     expect(rememberSize(1.2, next => { value = next; })).toBe(false);
     expect(value).toBe("302");
     const blocked = () => { throw new Error("storage disabled"); };
@@ -47,4 +48,22 @@ describe("editor height", () => {
   it.each([null, "", "0", "-2", "2.5", "1e9", "215px", "9007199254740992"])(
     "ignores an unreadable saved size %s", value => expect(readSize(() => value)).toBeNull(),
   );
+});
+
+describe("browser width", () => {
+  it.each([[1280, 400], [1199, 399], [1170, 390], [1141, 380], [1040, 280], [1000, 240]])(
+    "fits the rack and at most one third of a %i px window", (viewport, max) => {
+      const { range, fit } = browserWidth(viewport, 400);
+      expect(range).toEqual({ min: 240, max });
+      expect(fit(500)).toBe(max);
+      expect(fit(100)).toBe(240);
+    },
+  );
+
+  it("only replaces a wider preference when the visible width changes", () => {
+    const { fit, shouldSave } = browserWidth(1060, 380);
+    expect(fit(380)).toBe(300);
+    expect(shouldSave(300)).toBe(false);
+    expect(shouldSave(299)).toBe(true);
+  });
 });

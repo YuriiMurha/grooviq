@@ -139,6 +139,8 @@
   border-block: 1px solid var(--line-soft);
   background: color-mix(in srgb, var(--panel) 70%, var(--bg));
 }
+/* Keep the scrollbar outside the divider's three inner pixels. */
+.sb-host[data-narrow="false"] .sb-results { right: 3px; padding-right: 2px; }
 .sb-results:focus-visible:has(.sb-row[data-active="true"]) { outline: none; }
 .sb-track { position: relative; }
 .sb-row {
