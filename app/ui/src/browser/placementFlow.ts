@@ -1,3 +1,4 @@
+import { missingFolder } from "./folderHelp";
 import type { ProjectStamp } from "../project/context";
 import { finishAdjustments } from "../project/pending";
 import type { PlacementPort } from "./host";
@@ -231,7 +232,7 @@ export function placementProblem(reason: unknown, name = "this sound", swap?: st
   switch (reason) {
     case "cancelled": return { code: reason, message: "" };
     case "online": return { code: reason, message: "Only in the cloud. Download it first." };
-    case "missing": return { code: reason, message: "Reconnect the drive and refresh the folder." };
+    case "missing": return { code: reason, message: missingFolder };
     case "gone": return { code: reason, message: "That sound is no longer there." };
     case "busy": return { code: reason, message: "Grooviq is still loading other sounds. Try again in a moment." };
     case "driveUnresponsive": return { code: reason, message: "A drive with your sounds isn’t answering." };
