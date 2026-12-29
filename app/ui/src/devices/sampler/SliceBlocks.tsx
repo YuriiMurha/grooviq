@@ -96,6 +96,15 @@ const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navi
   </div>;
 });
 
+const TimingFlag = memo(function TimingFlag({ slice, rate, left, busy, handlers }: {
+  slice: SliceBlock; rate: number; left: number; busy: boolean; handlers: ReturnType<typeof useFlags>["handlers"];
+}) {
+  return <button type="button" className="block-flag" style={{ left }}
+    aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
+    aria-disabled={busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
+    {...handlers(slice)} />;
+});
+
 const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selected, reverse, pick }: {
   slice: SliceBlock; left: number; top: number; width: number; height: number; selected: boolean;
   reverse: boolean; pick: (slice: SliceBlock) => void;
@@ -201,6 +210,16 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     event.stopPropagation();
     if (slices[next]) choose(slices[next]);
   }, [index, slices, choose]);
+  const timeline = useMemo(() => (
+    <div className="block-ruler" role="group" aria-label="Timing flags">
+      {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} aria-hidden="true" style={{ left: t.x }}>{t.label}</span>)}
+      {picture.slices.slice(1).map(slice => {
+        const x = (slice.trigger - view.start) / span;
+        if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
+        return <TimingFlag key={slice.id} left={x * w} slice={slice} rate={rate} busy={cuts.busy} handlers={flags.handlers} />;
+      })}
+    </div>
+  ), [ticks, w, picture.slices, view.start, span, flags.held, flags.handlers, rate, cuts.busy]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
@@ -251,19 +270,9 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       </div>
     </div>
     <div className="block-chart" data-tight={h < 74 || undefined}>
-      <div className="block-ruler" role="group" aria-label="Timing flags">
-        {ticks.filter(t => t.label && t.x < w - 24).map(t => <span key={t.x} aria-hidden="true" style={{ left: t.x }}>{t.label}</span>)}
-        {picture.slices.slice(1).map(slice => {
-          const x = (slice.trigger - view.start) / span;
-          if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
-          return <button type="button" className="block-flag" key={slice.id} style={{ left: x * w }}
-            aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
-            aria-disabled={cuts.busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
-            {...flags.handlers(slice)} />;
-        })}
-      </div>
+      {timeline}
       <div className="block-axis" aria-hidden="true">
-        {[12, 0, -12].map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
+        {(h < 74 ? [0] : [12, 0, -12]).map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
       <div className={knife ? "block-surface knife" : "block-surface"} ref={surface} tabIndex={0} role="group"
         aria-label={name + " slices"} data-hint={knife ? "Click to cut. Hold Alt to skip snapping."

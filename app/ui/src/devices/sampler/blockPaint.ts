@@ -5,8 +5,8 @@ export type BlockRect = VisibleBlock & { top: number; height: number };
 export type Tick = { x: number; major: boolean; label: string };
 
 export function pitchLayout(height: number) {
-  const size = Math.min(height - 8, Math.max(34, Math.floor(height * 0.38)));
-  const center = (cents: number) => height / 2 - cents / 2400 * (height - size - 12);
+  const size = Math.max(0, Math.min(height - 12, Math.max(34, Math.floor(height * 0.38))));
+  const center = (cents: number) => height / 2 - cents / 2400 * Math.max(0, height - size - 12);
   return { size, center };
 }
 

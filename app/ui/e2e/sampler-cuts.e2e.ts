@@ -339,3 +339,49 @@ test("two hit presses while the first call waits apply both cuts in order", asyn
   await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
   await expect.poll(() => starts(mock)).toEqual([0, 12000]);
 });
+
+test.describe("a preceding Undo", () => {
+  const seed = loop();
+  seed.project.channels[0].recipe = editor.cut.recipe;
+  test.use({ seed });
+
+  test("cutting while Undo is in flight adds to the map Undo restores", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    await dialog.getByRole("button", { name: "Whole", exact: true }).click();
+    await expect.poll(() => starts(mock)).toEqual([0]);
+    await mock.eval("m => m.holdCommand('step_history_head')");
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => mock.calls("step_history_head")).toHaveLength(1);
+    await dialog.getByRole("button", { name: /Cut at 0.125 s/ }).click();
+    await mock.eval("m => m.releaseCommand('step_history_head')");
+    await expect.poll(() => starts(mock)).toEqual([0, 6000, 12000]);
+    expect(await edits(mock)).toEqual([{ kind: "recut", starts: [0] }, { kind: "recut", starts: [0, 6000, 12000] }]);
+  });
+});
+
+test("closing the window cancels a held scan and the next window gets its own marks", async ({ app, mock }) => {
+  await mock.eval("m => m.holdSampler('1')");
+  const dialog = await blocks(app);
+  await expect.poll(async () => (await commands(mock)).filter(r => r.kind === "analyse")).toHaveLength(1);
+  await dialog.getByRole("button", { name: /Close the/ }).click();
+  await expect.poll(async () => (await commands(mock)).filter(r => r.kind === "cancelAnalysis").map(r => r.ticket)).toEqual(["1"]);
+  await blocks(app);
+  await mock.eval("m => m.releaseSampler('1')");
+  await expect(dialog.getByRole("button", { name: /Cut at / })).toHaveCount(7);
+  expect((await commands(mock)).filter(r => r.kind === "analyse")).toHaveLength(2);
+  expect(await edits(mock)).toEqual([]);
+});
+
+test("an edit waiting for its turn cannot affect a reopened window", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  const mark = dialog.getByRole("button", { name: /Cut at 0.250 s/ });
+  await expect(mark).toBeVisible();
+  await mock.eval("m => m.holdCommand('sampler_command')");
+  await mark.click();
+  await dialog.getByRole("button", { name: /Close the/ }).click();
+  await mock.eval("m => m.releaseCommand('sampler_command')");
+  await blocks(app);
+  await expect(mark).toBeVisible();
+  expect(await edits(mock)).toEqual([]);
+  expect(await starts(mock)).toEqual([]);
+});

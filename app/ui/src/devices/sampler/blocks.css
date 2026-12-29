@@ -31,6 +31,7 @@
 .block-tools button { display: grid; place-items: center; height: 22px; }
 .block-cuts, .block-cuts .dbutton { display: flex; align-items: center; gap: 4px; }
 .block-cuts .dbutton { padding: 0 9px; white-space: nowrap; }
+.block-cuts .dbutton:first-child { min-width: 58px; justify-content: center; font-variant-numeric: tabular-nums; }
 .block-cuts .kit-slider { width: 82px; margin-inline: 5px 10px; }
 .block-cuts .dbutton:disabled { color: var(--faint); cursor: default; box-shadow: none; }
 .block-zoom { display: flex; gap: 1px; }
@@ -212,7 +213,7 @@
   .block-flag::before { height: 12px; }
   .block-axis span { line-height: 11px; right: 6px; }
 }
-@container (max-width: 536px) {
+@container (max-width: 489px) {
   .block-bar { flex-wrap: wrap; padding-block: 4px; gap: 4px; }
   .block-cuts { order: 2; flex: 1 0 100%; }
   .block-cuts .kit-slider { flex: 1; }
