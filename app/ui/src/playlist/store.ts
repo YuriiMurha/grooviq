@@ -362,14 +362,16 @@ export class PlaylistController {
           const cached = this.reusable();
           if (cached?.generation === origin.generation) {
             const result = await this.reuse(cached);
-            if (!current() || this.reusable() !== cached) return false;
+            // An edit admitted during this read owns busy, but still needs the
+            // latest guard so its queued stale check can stop before native.
+            if (!current() || this.value.snapshot !== cached) return false;
             if (result) {
               this.set({ ...this.value, snapshot: result.snapshot });
               return true;
             }
           }
-          ownsBusy = true;
-          this.set({ ...this.value, busy: true });
+          ownsBusy = !this.value.busy;
+          if (ownsBusy) this.set({ ...this.value, busy: true });
         }
         const { snapshot } = await this.observe(current);
         if (snapshot.generation !== origin.generation) throw new Error("The project changed before the playlist loaded");
@@ -428,16 +430,14 @@ export class PlaylistController {
 
   // History already owns the session mutation queue. Never enqueue another read here.
   publishHistory = async (origin: ProjectStamp, request: ArrangementStamp,
-    reply: Extract<ProjectHistoryReply, { status: "applied" }>, still: () => boolean): Promise<boolean | null> => {
+    reply: Extract<ProjectHistoryReply, { status: "applied" }>, still: () => boolean): Promise<boolean> => {
     const epoch = this.epoch;
     const current = () => this.current(origin, epoch) && still();
     if (!current()) return false;
     const wasBusy = this.value.busy;
     try {
       const patch = this.value.requiresRefresh ? null : applyClipPatch(this.value.snapshot, request, reply);
-      const base = !patch && !reply.patch && (reply.effect.kind === "project" || reply.effect.kind === "arrangement")
-        ? this.reusable() : null;
-      if (!base && reply.effect.kind === "project") return null;
+      const base = !patch && !reply.patch && reply.effect.kind === "arrangement" ? this.reusable() : null;
       const candidate = base && await this.reuse(base);
       if (!current()) return false;
       const reused = candidate && this.reusable() === base && candidate.snapshot.revision >= reply.revision ? candidate : null;
@@ -489,7 +489,10 @@ export class PlaylistController {
         if (!await settleProjectEdits(this.settle)) return { status: "unsettled" };
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
-          if (!current() || !this.value.snapshot || !stampEquals(captured, this.value.snapshot)) throw new PlaylistOutcome({ status: "stale" });
+          if (!current() || !this.value.snapshot) throw new PlaylistOutcome({ status: "stale" });
+          // A marker can advance during admission. Nothing was sent, so a queue
+          // rejection here would incorrectly make the next edit fail its flush.
+          if (!stampEquals(captured, this.value.snapshot)) return { status: "stale" };
           if (still && !still()) {
             // An automatic reload can miss a Session publication while preflight is busy.
             try {

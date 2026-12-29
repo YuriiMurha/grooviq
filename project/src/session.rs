@@ -1422,7 +1422,12 @@ impl Session {
                         .map_err(|e| e.to_string())?;
                     if matches!(
                         control.as_ref(),
-                        Control::Mix(..) | Control::Params(..) | Control::Tempo(..)
+                        Control::Mix(..)
+                            | Control::Params(..)
+                            | Control::Tempo(..)
+                            | Control::Choke(..)
+                            | Control::Preset(..)
+                            | Control::Key(..)
                     ) {
                         self.changed_without_playlist_pages(false, now);
                     } else {
@@ -1504,13 +1509,13 @@ impl Session {
                 let patterns_changed = !change.patterns.is_empty() || selection_changed;
                 clip_change =
                     change.clip_change(self.arrangement_version(), &self.project, &candidate, undo);
-                let mixer_only = change.mixer.is_some()
-                    && change.clips.is_empty()
-                    && change.tracks.is_empty()
-                    && change.assets.is_empty()
-                    && change.region.is_none()
-                    && change.media.is_empty()
-                    && !patterns_changed;
+                // Keep this exhaustive. A new history field needs a page-reuse decision.
+                let mixer_only = matches!(&change, crate::arrangement_history::Change {
+                    mixer: Some(_), pattern_action: None, control: None, channel: None,
+                    clips, tracks, patterns, assets, media, region: None, time_signature: None,
+                    single_clip_edit: false, order: _,
+                } if clips.is_empty() && tracks.is_empty() && patterns.is_empty() &&
+                    assets.is_empty() && media.is_empty() && !selection_changed);
                 let media = change.media.clone();
                 let mut files = self.files.clone();
                 let mut decoded = self.decoded.clone();
@@ -2190,6 +2195,9 @@ impl Session {
         let keeps_pages = matches!(
             edit,
             Edit::SetChannelMix { .. }
+                | Edit::LoadSynthPreset { .. }
+                | Edit::SetChoke { .. }
+                | Edit::SetProjectKey { .. }
                 | Edit::SetSamplerParam { .. }
                 | Edit::SetInstrumentParam { .. }
                 | Edit::SetInstrumentParams { .. }

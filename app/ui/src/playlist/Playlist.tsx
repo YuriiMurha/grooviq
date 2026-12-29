@@ -77,7 +77,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const selectedIds = useMemo(() => selectedState && selectedState.generation === snapshot?.generation
     ? selectedState.ids.filter(id => liveIds.has(id)) : [], [selectedState, snapshot?.generation, liveIds]);
   const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const actionClips = useMemo(() => selectedClips(summaries ?? [], selection), [summaries, selection]);
+  const actionClips = useMemo(() => selectedClips(snapshot?.clips ?? [], selection), [snapshot, selection]);
   const automation = useAutomationCreation();
   const setAutomationSelection = automation?.setSelection;
   useLayoutEffect(() => {
@@ -137,7 +137,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
   const cursorClip = useMemo(() => drawCell && clipAtDrawCell(lanes[drawCell.trackIndex] ?? [], drawCell), [lanes, drawCell]);
   const clipSummaries = useMemo(() => new Map(summaries?.map(clip => [clip.id, clip])), [summaries]);
-  const audioAssets = useMemo(() => new Map(assets?.map(asset => [asset.id, asset])), [assets]);
+  const audioAssets = useMemo(() => new Map(snapshot?.audioAssets.map(asset => [asset.id, asset])), [snapshot]);
   const selectedClip = selected === null ? null : clipSummaries.get(selected);
   const inspectorId = heldInspector && heldInspector.generation === snapshot?.generation ? heldInspector.id : selected;
   const inspected = inspectorId === null ? null : clipSummaries.get(inspectorId);
@@ -152,10 +152,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     : fromCursor && id === cursorAutomation?.id ? cursorCurve.points : undefined;
   const selectedPattern = selectedClip?.content.type === "pattern" ? selectedClip : null;
   const sourceId = selectedClip?.content.type === "automation" ? selectedClip.content.sourceId : undefined;
-  const automationLinked = useMemo(() => sourceId !== undefined && summaries?.some(clip =>
-    clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [summaries, selected, sourceId]);
+  const automationLinked = useMemo(() => sourceId !== undefined && snapshot?.clips.some(clip =>
+    clip.id !== selected && clip.content.type === "automation" && clip.content.sourceId === sourceId), [snapshot, selected, sourceId]);
   const makeUniqueClip = selectedPattern ?? (automationLinked ? selectedClip : null);
-  const missingAssets = useMemo(() => new Set(assets?.filter(asset => asset.missing).map(asset => asset.id)), [assets]);
+  const missingAssets = useMemo(() => new Set(snapshot?.audioAssets.filter(asset => asset.missing).map(asset => asset.id)), [snapshot]);
   const inspectedAudio = inspected?.content.type === "audio" ? { ...inspected, content: inspected.content } : null;
   const selectedAsset = inspectedAudio ? audioAssets.get(inspectedAudio.content.asset) : null;
   const missingAsset = selectedAsset?.missing ? selectedAsset.id : null;

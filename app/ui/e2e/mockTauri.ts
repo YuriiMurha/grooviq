@@ -1806,7 +1806,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         for (const history of noteHistories()) closeTakes(history);
         (undo ? editUndo : editRedo).pop();
         (undo ? editRedo : editUndo).push(entry);
-        if (["mix", "instrument", "tempo"].includes(entry.value?.(undo).kind ?? "")) changedWithoutPlaylistPages();
+        if (["mix", "instrument", "tempo", "preset", "choke", "key"].includes(entry.value?.(undo).kind ?? "")) changedWithoutPlaylistPages();
         else changed();
         effect = entry.effect ?? { kind: "project" };
       } else if (choice?.kind === "workspace") {
@@ -2658,7 +2658,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (["toggleStep", "setStepVelocity", "clearStep", "setPatternLength", "setSwing"].includes(kind)) checkStamp(a.stamp);
       if (applyEdit(a.edit)) {
         if (["setChannelMix", "setSamplerParam", "setInstrumentParam", "setInstrumentParams", "setTempo",
-          "toggleStep", "setStepVelocity", "clearStep", "setPatternLength"].includes(kind)) changedWithoutPlaylistPages();
+          "loadSynthPreset", "setChoke", "setProjectKey", "toggleStep", "setStepVelocity", "clearStep", "setPatternLength"].includes(kind)) changedWithoutPlaylistPages();
         else changed();
       }
       return view();

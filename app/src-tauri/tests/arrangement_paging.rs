@@ -47,7 +47,7 @@ fn open(session: &Mutex<Session>, count: u32) {
     open_with_channels(session, count, 0)
 }
 
-fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
+fn paging_project(count: u32, channels: u32) -> Project {
     let mut project = Project::new();
     project.arrangement.tracks.push(PlaylistTrack {
         id: 1,
@@ -78,8 +78,12 @@ fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
         );
     }
     project.next_id = 20_000 + channels;
+    project
+}
+
+fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
     let loaded = Loaded {
-        project,
+        project: paging_project(count, channels),
         samples: Default::default(),
         warnings: vec![],
     };
@@ -273,6 +277,76 @@ fn patch_size_only_grows_by_the_extra_count_digits() {
     }
 }
 
+fn open_mixed_song(session: &Mutex<Session>) {
+    use grooviq_project::{AudioAsset, LoopRegion, SampleRef};
+    let mut project = paging_project(257, 1);
+    let mut second = project.patterns[0].clone();
+    second.id = 800;
+    second.name = "Other".into();
+    project.patterns.push(second);
+    let song = &mut project.arrangement;
+    song.tracks.push(PlaylistTrack {
+        id: 801,
+        name: "Muted".into(),
+        color: 2,
+        mute: true,
+    });
+    song.clips[2].track = 801;
+    song.loop_region = Some(LoopRegion {
+        start_tick: 0,
+        end_tick: 3840,
+        enabled: true,
+    });
+    song.audio_assets.push(AudioAsset {
+        id: 802,
+        sample: SampleRef {
+            path: "original.wav".into(),
+            file: Some("samples/802-original.wav".into()),
+        },
+        source_rate: 32_000,
+        source_frames: 8,
+        original_tempo: None,
+        original_key: None,
+    });
+    song.clips[0].content = ClipContent::Audio {
+        asset: 802,
+        source_start: 0,
+        source_end: 8,
+        gain: 0.75,
+        reverse: false,
+        fade_in: 0,
+        fade_out: 0,
+    };
+    song.clips[256].content = serde_json::from_value(json!({
+        "type":"automation", "target":{"type":"channelVolume","channel":20000},
+        "priority":803,"offsetTick":0,"lengthTicks":960,
+        "points":[{"tick":0,"value":0.5,"mode":"linear"},{"tick":480,"value":0.8,"mode":"hold"}]
+    }))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/arrangement-media-replay.json"
+    ))
+    .unwrap();
+    let file = grooviq_project::SampleFile {
+        name: "original.wav".into(),
+        bytes: Arc::new(
+            serde_json::from_value(fixture["files"]["/qa/generated.wav"].clone()).unwrap(),
+        ),
+    };
+    let loaded = Loaded {
+        project,
+        samples: [(802, file)].into_iter().collect(),
+        warnings: vec![],
+    };
+    let decoded = decode_samples(&loaded);
+    let report = session
+        .lock()
+        .unwrap()
+        .open(Path::new("mixed.grooviq"), loaded, decoded)
+        .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
 #[test]
 fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions() {
     use grooviq_project::{
@@ -300,7 +374,7 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         sample_rate: 48_000.0,
     });
     let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
-    open_with_channels(&session, 257, 1);
+    open_mixed_song(&session);
     let sampler = session
         .lock()
         .unwrap()
@@ -351,6 +425,20 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
             solo: false,
         },
         Edit::SetTempo { bpm: 121.0 },
+        Edit::LoadSynthPreset {
+            channel,
+            preset: "808 Glide".into(),
+        },
+        Edit::SetChoke {
+            channel: sampler,
+            group: 1,
+        },
+        Edit::SetProjectKey {
+            key: Some(grooviq_project::ProjectKey {
+                root: 1,
+                scale: "minor".into(),
+            }),
+        },
         Edit::SetSamplerParam {
             channel: sampler,
             param: "tune".into(),
@@ -415,6 +503,80 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         )
         .unwrap();
     });
+
+    // Selection moves the guard and the marker. Undo still targets the previous pattern.
+    {
+        let mut s = session.lock().unwrap();
+        s.apply(
+            Edit::ToggleStep {
+                channel: sampler,
+                step: 4,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let bank = s.patterns();
+        s.edit_patterns(
+            generation,
+            bank.revision,
+            grooviq_project::pattern_edit::PatternEdit::Select { pattern: 800 },
+            Instant::now(),
+        )
+        .unwrap();
+    }
+    revision += 2;
+    let selected_at = revision;
+    assert_eq!(
+        session.lock().unwrap().patterns().playlist_changed_at,
+        Some(selected_at)
+    );
+    for undo in [true, false] {
+        let reply = json!(arrangement_history(&session, generation, revision, undo));
+        assert_eq!(
+            reply["effect"],
+            json!({"kind":"notes","pattern":initial.selected})
+        );
+        revision += 1;
+        let bank = session.lock().unwrap().patterns();
+        assert_eq!(bank.selected, 800);
+        assert_eq!(bank.playlist_changed_at, Some(selected_at));
+        assert_eq!(pages(&session, revision), original);
+        processor.process(&mut [0.0; 128], 2);
+    }
+
+    // Only fader writes are certified on submission. A mixer-only history delta
+    // also proves that the pages stayed intact for other mixer operations.
+    session
+        .lock()
+        .unwrap()
+        .edit_mixer(
+            generation,
+            revision,
+            vec![MixerEdit::CreateTrack {
+                name: "Bus".into(),
+                output: IdRef::Id(MASTER),
+            }],
+            Instant::now(),
+        )
+        .unwrap();
+    revision += 1;
+    let created_at = revision;
+    assert_eq!(pages(&session, revision), original);
+    assert_eq!(
+        session.lock().unwrap().patterns().playlist_changed_at,
+        Some(created_at)
+    );
+    for undo in [true, false] {
+        let reply = json!(arrangement_history(&session, generation, revision, undo));
+        assert_eq!(reply["effect"]["kind"], "arrangement");
+        revision += 1;
+        assert_eq!(
+            session.lock().unwrap().patterns().playlist_changed_at,
+            Some(created_at)
+        );
+        assert_eq!(pages(&session, revision), original);
+        processor.process(&mut [0.0; 128], 2);
+    }
 
     let rename = r#"[{"kind":"setClip","clip":3,"name":"Renamed","muted":true}]"#;
     let stale = arrangement_edit(&session, generation, revision - 1, rename);

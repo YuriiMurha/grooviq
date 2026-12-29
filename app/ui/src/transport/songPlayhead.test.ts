@@ -120,10 +120,20 @@ describe("shared Song reader", () => {
     reader.update({ ...song, clips, revision: 2 }, 0, 16);
     expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
     expect(scans).toBe(1);
-    reader.update({ ...song, clips, revision: 3, tracks: tracks.map(t => ({ ...t, mute: true })) }, 0, 16);
+    reader.update({ ...song, revision: 3, clips: [clip(1, 50, 90)] }, 0, 16);
     expect(reader.read(frame(20), 120, 48000)).toBeNull();
-    expect(scans).toBe(2);
-    reader.update({ ...song, revision: 4, clips: [clip(1, 50, 90)] }, 0, 16);
+    reader.update({ ...song, clips }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    reader.update({ ...song, clips, tracks: tracks.map(t => ({ ...t, mute: true })) }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)).toBeNull();
+    expect(scans).toBe(3);
+    reader.update({ ...song, clips }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    const before = scans;
+    reader.update({ ...song, clips, generation: 2 }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    expect(scans).toBe(before + 1);
+    reader.update({ ...song, clips, generation: 2, total: clips.length + 1 }, 0, 16);
     expect(reader.read(frame(20), 120, 48000)).toBeNull();
   });
 
