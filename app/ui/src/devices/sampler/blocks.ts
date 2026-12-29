@@ -4,7 +4,7 @@ import { audibleStart, knifeFrame } from "./blockView";
 
 // Slice IDs are opaque. A recut can change both the index and its relation to the MIDI key.
 type Playback = { mode: "slices" | "whole" } | { mode: "one"; id: string };
-type Control = "cents" | "gain" | "fadeOut";
+export type Control = "cents" | "gain" | "fadeOut";
 type Switch = "muted" | "reverse";
 type DragField = Control | "trigger" | "start" | "end";
 type Snap = { altKey?: boolean; snapFrames?: number };
@@ -90,7 +90,7 @@ export interface BlockResult {
   assignment?: { starts: readonly number[]; choices: SliceBlock[]; preferred: string };
 }
 
-const MAX_GAIN = Math.fround(10 ** Math.fround(6 / 20));
+export const MAX_GAIN = Math.fround(10 ** Math.fround(6 / 20));
 const MAX_SLICES = 64;
 const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x));
 
@@ -157,6 +157,14 @@ function adjust(state: BlockState, index: number, field: Control, delta: number)
     value[field] = next;
   }
   return changed ? { type: "settings", values } : null;
+}
+
+export function previewShape(sound: BlockSound, selected: string, all: boolean, gesture: BlockGesture): BlockSound {
+  const { commands } = reduceBlocks({ ...blockState(sound), selected, all }, gesture);
+  const change = commands[0]?.change;
+  if (change?.type !== "settings") return sound;
+  const values = new Map(change.values.map(v => [v.id, v]));
+  return { ...sound, slices: sound.slices.map(s => values.has(s.id) ? { ...s, ...values.get(s.id) } : s) };
 }
 
 const sixteenth = (sound: BlockSound) => sound.rate * 15 / sound.bpm;

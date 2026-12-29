@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockState, gridPlan, hitStarts, predictRecut, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
+  blockState, gridPlan, hitStarts, predictRecut, previewShape, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
   type BlockGesture, type BlockSound, type BlockState,
 } from "./blocks";
 
@@ -129,6 +129,13 @@ describe("Blocks selection and gestures", () => {
 });
 
 describe("Slice settings", () => {
+  it("previews the same bounded settings as the queued gesture and preserves the accepted map", () => {
+    const preview = previewShape(sound, second, true, { type: "adjust", field: "cents", delta: 300 });
+    expect(preview.slices.map(s => s.cents)).toEqual([-50, 1200, 50]);
+    expect(sound.slices.map(s => s.cents)).toEqual([-100, 1150, 0]);
+    expect(preview.slices.map(s => [s.start, s.trigger])).toEqual(sound.slices.map(s => [s.start, s.trigger]));
+    expect(previewShape(sound, "gone", false, { type: "adjust", field: "gain", delta: 0.4 })).toBe(sound);
+  });
   it("moves All by one shared delta up to the first limit for each field", () => {
     const pitch = settings(all(), { type: "adjust", field: "cents", delta: 200 });
     expect(pitch.map(s => s.cents)).toEqual([-50, 1200, 50]);

@@ -10,7 +10,7 @@ import { blockSound, sourceIdentity } from "./blockView";
 
 type Approval = { ticket: string; affectedNotes: number; action: SamplerAction };
 type Question = { target: SamplerTarget } & (Approval | NonNullable<BlockResult["assignment"]>);
-export type SliceIntent = { gesture: BlockGesture; selected?: string };
+export type SliceIntent = { gesture: BlockGesture; selected?: string; all?: boolean };
 
 export function useCuts(sound: BlockSound, channel: number, command: ReturnType<typeof useSamplerCommands>,
   onError: (message: string) => void, disabled: boolean) {
@@ -44,9 +44,9 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
     if (current() && reply?.result.kind === "refused") onError(reply.result.message);
   }
 
-  function act(gesture: BlockGesture, selected?: string) {
+  function act(gesture: BlockGesture, selected?: string, all = false) {
     if (disabled || pending) return;
-    const intent = { gesture, selected };
+    const intent = { gesture, selected, all };
     retain(intent);
     const refuse = (message: string) => { onError(message); return null; };
     return submit({ channel, stamp: sound.stamp }, view => {
@@ -55,6 +55,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
         return refuse("The sound changed before this edit could be applied.");
       }
       const state = blockState(latest);
+      state.all = all;
       if (selected !== undefined) {
         if (!latest.slices.some(s => s.id === selected)) return refuse("That slice no longer exists.");
         state.selected = selected;
@@ -66,6 +67,7 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
       const change = commands[0]?.change;
       if (change?.type === "recut") return { kind: "recut", starts: change.starts };
       if (change?.type === "triggers") return { kind: "triggers", frames: change.frames };
+      if (change?.type === "settings") return { kind: "settings", values: change.values.map(({ id, ...s }) => ({ slice: id, ...s })) };
       return null;
     }).finally(() => retain(last => last === intent ? null : last));
   }
