@@ -1,3 +1,5 @@
+import { useFindGroup } from "../find/bindings";
+import { mixerCommands } from "../find/mixer";
 import { useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
 import type { MixerInsertDetail } from "../api/mixer";
 import { ListPicker } from "../layout/ListPicker";
@@ -95,6 +97,7 @@ export function MixerPanel({ outputId, sampleRate, openingChannel, reveal, avail
         void onCommand({ type: "openInsert", nodeId, slotId });
       }} />
   ), [binding, onCommand, outputId, sampleRate, selectedId, revealSelected]);
+  useFindGroup("mix", () => mixerCommands(props, () => void routing?.addTrack(), !!routing?.sources.length, pending));
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
   const editor = ownerTrack && insert?.detail && renderInsertEditor?.({

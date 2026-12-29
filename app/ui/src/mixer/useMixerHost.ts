@@ -17,17 +17,8 @@ type MixerHostOptions = Readonly<{
   clearClip?: (nodeId: string) => void;
 }>;
 
-/** Mount inside ProjectContext. The consumer owns the mixer and insert editor surfaces. */
-export function useMixerHost(options: MixerHostOptions = {}) {
-  const context = useProject();
-  const { stamp, runFor, view } = context;
-  const { latestLive, reveal } = options;
-  const [meterDriver] = useState(() => createMixerMeterDriver());
-  const mountedMeters = latestLive !== undefined && options.meters === undefined;
-  const clearClip = mountedMeters ? meterDriver.clearClip : options.clearClip;
-  const latestView = useRef(view);
-  const revealSelected = useRef<() => void>(null);
-  const [host] = useState(() => createMixerHost({
+export function projectMixerHost({ stamp, runFor }: ReturnType<typeof useProject>, options: MixerHostOptions = {}) {
+  return createMixerHost({
     openingChannel: options.openingChannel,
     stamp,
     runFor,
@@ -39,8 +30,21 @@ export function useMixerHost(options: MixerHostOptions = {}) {
     edit: mixerEdit,
     live: mixerFaderLive,
     release: mixerFaderRelease,
-    clearClip,
-  }));
+    clearClip: options.clearClip,
+  });
+}
+
+/** Mount inside ProjectContext. The consumer owns the mixer and insert editor surfaces. */
+export function useMixerHost(options: MixerHostOptions = {}) {
+  const context = useProject();
+  const { stamp, runFor, view } = context;
+  const { latestLive, reveal } = options;
+  const [meterDriver] = useState(() => createMixerMeterDriver());
+  const mountedMeters = latestLive !== undefined && options.meters === undefined;
+  const clearClip = mountedMeters ? meterDriver.clearClip : options.clearClip;
+  const latestView = useRef(view);
+  const revealSelected = useRef<() => void>(null);
+  const [host] = useState(() => projectMixerHost(context, { openingChannel: options.openingChannel, clearClip }));
   useLayoutEffect(() => {
     host.connect({ stamp, runFor, clearClip, revealSelected: () => revealSelected.current?.() });
   }, [host, stamp, runFor, clearClip]);

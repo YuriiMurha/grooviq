@@ -1,3 +1,4 @@
+import { useFindGroup, type Command } from "../find/bindings";
 import { memo, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent, Ref, RefObject } from "react";
 import { historyDragActive } from "../project/noteHistory";
@@ -232,6 +233,23 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const pitch = density === "compact" ? 34 : 50;
   const panelId = useId();
 
+  useFindGroup("folders", () => {
+    const current = model.folder;
+    const show = () => { if (!open) setExpanded(true); else (search.current ?? addFolder.current)?.focus(); };
+    function row(id: string, label: string, selector: string, run: () => void, disabled?: string): Command {
+      return { id: "folders/" + id, label, aliases: ["sounds", "library"], icon: "folder-open", place: "Sounds",
+        anchor: () => open ? panel.current?.querySelector(selector) ?? null : trigger.current,
+        reveal: open ? undefined : show, disabled, run: () => { show(); run(); } };
+    }
+    const scanning = current && busy(current);
+    return [
+      row("add", "Add folder", ".sb-choose, [title='Add folder']", () => void model.manage("choose")),
+      ...model.folders.map(f => row(String(f.id), "Open folder " + f.name, ".sb-picker",
+        () => model.selectFolder(f.id), f.id === current?.id ? "This folder is open now." : undefined)),
+      row("scan-" + current?.id, scanning ? "Cancel scan of " + current.name : "Refresh folder" + (current ? " " + current.name : ""),
+        ".sb-folders > .sb-icon", () => void model.manage(scanning ? "cancel" : "refresh"), current ? undefined : "Add a folder first."),
+    ];
+  });
   useImperativeHandle(focusRef, () => () => {
     if (open) (search.current ?? addFolder.current)?.focus();
     else setExpanded(true);

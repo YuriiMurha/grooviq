@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "react";
+import type { ChannelView } from "../api/project";
 import type { IconName } from "../kit/icons";
 
 export interface FindBinding {
@@ -10,6 +11,7 @@ export interface FindBinding {
   place?: string;
   shortcut?: string;
   target?: string;
+  channel?: ChannelView;
 }
 
 export type Command = FindBinding & {

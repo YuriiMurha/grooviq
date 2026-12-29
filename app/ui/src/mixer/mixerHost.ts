@@ -394,7 +394,10 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
 
   return {
     connect(next: Pick<MixerHostAdapter, "stamp" | "runFor" | "clearClip" | "revealSelected">) { adapter = { ...adapter, ...next }; },
-    start() { active = true; },
+    start(snapshot?: MixerSnapshot) {
+      active = true;
+      if (snapshot) publish(snapshot, adapter.stamp().generation);
+    },
     stop() { active = false; cancelHolds(); reset(); state = EMPTY; },
     current: () => state,
     subscribe(notify: () => void) { subscribers.add(notify); return () => { subscribers.delete(notify); }; },
