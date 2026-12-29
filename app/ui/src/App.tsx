@@ -65,6 +65,7 @@ import { useProjectFlows } from "./project/useProjectFlows";
 import { useSession } from "./project/useSession";
 import { applyTheme, type ThemeApplication } from "./theme/apply";
 import { resolveThemeId } from "./theme/preference";
+import { bindAction, type Notify } from "./toast/action";
 import { Toasts, type Toast } from "./toast/Toasts";
 import { KeyboardToggle } from "./transport/KeyboardToggle";
 import { MetronomeButton } from "./transport/MetronomeButton";
@@ -74,8 +75,6 @@ import { PlayGuard } from "./transport/playGuard";
 import { TransportBar } from "./transport/TransportBar";
 import { publishPlaybackStart } from "./ui/signals";
 
-/** How long a toast stays. */
-const TOAST_MS = 6000;
 /** When no output is known yet, for the latency shift of the position. */
 const FALLBACK_RATE = 48000;
 
@@ -135,11 +134,13 @@ export function App() {
     audioLog().then(setLog, () => {});
   }, [refreshOutputs]);
 
-  const toast = useCallback((message: string, warn: boolean) => {
+  const toast = useCallback<Notify>((message, warn, command, detail) => {
     const id = nextToast.current++;
-    setToasts((all) => [...all.filter(t => t.message !== message), { id, message, warn }]);
-    setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), TOAST_MS);
+    const action = command && bindAction(command);
+    setToasts(all => [...all.filter(t => t.message !== message), { id, message, warn, action, detail }]);
   }, []);
+  const dismissToast = useCallback((id: number) => setToasts(all => all.filter(t => t.id !== id)), []);
+  const openSettings = () => { refresh(); setOpen(true); };
 
   const [testSignal] = useState(() => toneSwitch(testTone, setTone));
   const toneFailed = useCallback((error: unknown, on: boolean) => {
@@ -150,7 +151,7 @@ export function App() {
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
-  const sounds = useSoundPlacement(session, playlist);
+  const sounds = useSoundPlacement(session, playlist, toast);
   const { historyStamp, publishHistory, seek } = playlist;
   const [songReader] = useState(() => new SongReader());
   useLayoutEffect(() => {
@@ -484,10 +485,9 @@ export function App() {
     void testSignal.stop(toneFailed);
     setOpen(false);
   }, [testSignal, toneFailed]);
-  const settings = () => { refresh(); setOpen(true); };
   const toggleOpen = () => {
     if (open) close();
-    else settings();
+    else openSettings();
   };
   // A failed change shows why and puts the saved settings back.
   const fail = (e: unknown) => {
@@ -515,9 +515,9 @@ export function App() {
     },
   });
   const option = (selector: string): FindBinding => ({
-    anchor: () => at(selector)() ?? at(".toolbar-audio .chip")(), reveal: settings,
+    anchor: () => at(selector)() ?? at(".toolbar-audio .chip")(), reveal: openSettings,
     run: () => {
-      flushSync(settings);
+      flushSync(openSettings);
       const target = at(selector)();
       target?.scrollIntoView({ block: "nearest" });
       target?.focus({ preventScroll: true });
@@ -542,9 +542,9 @@ export function App() {
     redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
     tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),
     unit: control(".signature-choice:last-of-type button"), length: control(".pattern-length input"), swing: control(".swing input"),
-    output: { anchor: at(".toolbar-audio .chip"), run: settings },
+    output: { anchor: at(".toolbar-audio .chip"), run: openSettings },
     tone: { ...option(".popover .tone"), label: tone ? "Stop test tone" : "Test tone",
-      run: () => { flushSync(settings); void testSignal.toggle(toneFailed); } },
+      run: () => { flushSync(openSettings); void testSignal.toggle(toneFailed); } },
     appearance: option(".theme-options input:checked"), midi: option(".popover .midi"), log: option(".popover .log"),
   });
 
@@ -555,7 +555,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={settings} onError={rackError} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={openSettings} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
@@ -634,7 +634,8 @@ export function App() {
         <SoundAction model={sounds.model} notices={sounds.notices} preview={sounds.preview}
           history={{ line: session.undoLine, undo: token => stepHistory(false, token),
             patterns: patterns.state.canonical, view }} />
-        <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
+        <Toasts toasts={toasts} onDismiss={dismissToast}
+          execute={command => command === "settings" ? openSettings() : perform(command)} />
         {flows.dialogs}
       </div>
       </AutomationCreation>

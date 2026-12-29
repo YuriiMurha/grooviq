@@ -59,8 +59,8 @@ export function soundNotices() {
 }
 
 // A background tab may suspend timers. Never charge the whole gap on resume.
-export function noticeLifetime(visible: () => boolean, expire: () => void) {
-  let remaining = 5000;
+export function noticeLifetime(visible: () => boolean, expire: () => void, duration = 5000) {
+  let remaining = duration;
   let previous = performance.now();
   const timer = setInterval(() => {
     const now = performance.now();

@@ -1,3 +1,5 @@
+import type { Notify } from "../toast/action";
+import { noOutput, previewUnavailable } from "../toast/output";
 import { folderNotice, removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
 import { invokeCommand } from "../api/ipc";
 import type { LibraryError, LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
@@ -30,7 +32,7 @@ const notices: Record<LibraryError, string> = {
   busy: "Preview is busy. Try again.",
   memoryFull: "Not enough memory. Let exports finish or remove unused sounds, then try again.",
   timeout: "That took too long. Try again.",
-  noDevice: "Choose an audio output to hear sounds.",
+  noDevice: noOutput,
   superseded: "",
   workerFailed: workerNotice,
 };
@@ -50,7 +52,7 @@ function folderView(folder: LibraryFolder, revision: number): Folder {
 
 // The shell owns visibility. Closing the overlay suspends polling without
 // destroying the waiting selection. No polling is needed for an idle list.
-export function nativeLibrary(invoke = invokeCommand) {
+export function nativeLibrary(invoke = invokeCommand, toast?: Notify) {
   let open = true;
   let update: Update | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -81,6 +83,7 @@ export function nativeLibrary(invoke = invokeCommand) {
 
   function report(id: number, error: LibraryError, message = notices[error]) {
     if (id !== actionId || !update || !open) return;
+    if (error === "noDevice" && toast) return previewUnavailable(toast);
     actionNotice = message;
     publish();
   }

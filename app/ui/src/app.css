@@ -988,7 +988,7 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 420px;
+  max-width: min(420px, 100vw - 32px);
   z-index: calc(var(--z-overlay) + 1);
 }
 
@@ -1008,11 +1008,26 @@ input[type="checkbox"] {
   border-left-color: var(--warn);
 }
 
-.toast span {
+.toast-body {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
-.toast button {
+.toast-body .btn {
+  display: block;
+  margin-top: 8px;
+}
+
+.toast-body details {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.toast-body summary { cursor: pointer; }
+
+.toast > button {
   padding: 0 4px;
   background: none;
   border: 0;
