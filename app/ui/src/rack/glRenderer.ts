@@ -1,7 +1,7 @@
 import { EDGE } from "./rackLayout";
 import { STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette } from "./palette";
-import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
+import { BAND_ALPHA, EMPTY_LIGHT, MIN_FACE_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 
 // The step grid on WebGL2: one unit quad, instanced once per cell, drawn in passes over the same
 // instance buffer. The playhead's band comes first, one quad from a uniform. Then each lit cell's
@@ -105,7 +105,8 @@ void main() {
     float fromBottom = v_cellSize.y - v_local.y;
     bool filled = fromBottom <= v_cellSize.y * clamp(velocity, 0.0, 1.0);
     c = filled ? u_inks[ink] : u_stepLit;
-    if (!silent) light = filled ? u_flash : u_flash * ${TOP_SHARE.toFixed(2)};
+    float pulse = silent ? 0.0 : u_flash;
+    light = filled ? pulse : max(${MIN_FACE_LIGHT.toFixed(2)}, pulse * ${TOP_SHARE.toFixed(2)});
   }
   // Only inside the band: a roll row's well is lit where the band crosses it.
   float side = abs(v_x - u_band.x - u_band.z * 0.5) - u_band.z * 0.5;
