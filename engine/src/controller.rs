@@ -3,7 +3,7 @@
 //! block; never call it from the audio thread.
 
 use crate::channel::ChannelNode;
-use crate::command::{Command, Msg, Trash, rebuilt_queue};
+use crate::command::{Command, Msg, SamplerUpdate, Trash, rebuilt_queue};
 use crate::graph::{Graph, MAX_LEAVING, ramp_len};
 use crate::insert_meter::{InsertMeter, InsertMeterTarget};
 use crate::live::{LiveShared, LiveSnapshot};
@@ -22,6 +22,17 @@ use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// How a sampler publication affects already sounding voices.
+pub enum SamplerChange {
+    /// Keep the original PCM and let old voices finish, including on return to Original.
+    Edit,
+    /// The caller has verified the same original bytes, possibly at a different path.
+    Relink(Arc<SampleBuf>),
+    /// Fade out the old sound. Start, End and Loop Start reset unless supplied
+    /// explicitly, for example when undoing a replacement.
+    Replace(Option<Arc<SampleBuf>>),
+}
 
 /// What [`Controller::check_health`] found since its previous call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,53 +564,99 @@ impl Controller {
         Ok(())
     }
 
-    /// Publish immutable audio and its keyboard map at the same block boundary.
-    /// Admission uses one return slot per queued message as a conservative
-    /// heuristic. The processor's parked slot handles concurrent retirements.
-    pub fn set_sampler_revision(
+    /// Publish a prepared bank (None for Original) and only the controls
+    /// changed by this operation. Unrelated gestures can advance during preparation.
+    pub fn publish_sampler(
         &mut self,
         channel: ChannelId,
-        bank: Arc<RegionBank>,
+        instance: u64,
+        change: SamplerChange,
+        bank: Option<Arc<RegionBank>>,
+        changes: &[(u32, f32)],
     ) -> Result<(), ControlError> {
+        use grooviq_dsp::sampler::{END, LOOP_START, SPEC, START};
         let index = self.channel_index(channel)?;
-        if self.state.channels[index].instrument.kind() != InstrumentKind::Sampler {
+        let instrument = &self.state.channels[index].instrument;
+        if instrument.kind() != InstrumentKind::Sampler {
             return Err(ControlError::WrongInstrument);
         }
+        if self.instances.get(&channel) != Some(&instance) {
+            return Err(ControlError::Rejected);
+        }
+        let (sample, replace) = match change {
+            SamplerChange::Edit => (instrument.sample().cloned(), false),
+            SamplerChange::Relink(source) => (Some(source), false),
+            SamplerChange::Replace(source) => (source, true),
+        };
+        let mut delta = [None; SPEC.len()];
+        for &(i, value) in changes {
+            let i = i as usize;
+            let Some(&(lo, hi, _)) = SPEC.get(i) else {
+                return Err(ControlError::Rejected);
+            };
+            if !value.is_finite() || delta[i].is_some() {
+                return Err(ControlError::Rejected);
+            }
+            delta[i] = Some(value.clamp(lo, hi));
+        }
+        if replace {
+            for i in [START, END, LOOP_START] {
+                delta[i].get_or_insert(SPEC[i].2);
+            }
+        }
+        if bank.as_ref().is_some_and(|b| b.trim().is_some()) {
+            delta[START] = Some(0.);
+            delta[END] = Some(1.);
+        }
+
+        // Every queued update needs one return slot even when no bank is displaced.
         self.free_trash();
         let queued = QUEUE_CAPACITY - self.commands.slots();
         if self.trash.slots() + queued >= crate::TRASH_CAPACITY {
             return Err(ControlError::Full);
         }
-        self.push(Msg::SetSamplerRevision {
+        self.push(Msg::PublishSampler(Box::new(SamplerUpdate {
             channel,
+            instance,
+            replace,
+            sample: sample.clone(),
             bank: bank.clone(),
-        })?;
+            changes: delta,
+        })))?;
         let instrument = &mut self.state.channels[index].instrument;
-        let sample = instrument.sample().cloned();
-        let params = std::mem::take(instrument.params_mut());
-        *instrument = Instrument::EditedSampler {
-            sample,
-            bank,
-            params,
+        let mut params = std::mem::take(instrument.params_mut());
+        for (base, update) in params.iter_mut().zip(delta) {
+            if let Some(value) = update {
+                *base = value;
+            }
+        }
+        *instrument = match bank {
+            Some(bank) => Instrument::EditedSampler {
+                sample,
+                bank,
+                params,
+            },
+            None => Instrument::Sampler { sample, params },
         };
         Ok(())
     }
 
-    /// Restore the original in the control mirror only after the edited bank
-    /// was admitted. A plain SetSample would cut held notes and discard the map.
     pub fn relink_sampler_revision(
         &mut self,
         channel: ChannelId,
         source: Arc<SampleBuf>,
         bank: Arc<RegionBank>,
     ) -> Result<(), ControlError> {
-        let index = self.channel_index(channel)?;
-        self.set_sampler_revision(channel, bank)?;
-        if let Instrument::EditedSampler { sample, .. } = &mut self.state.channels[index].instrument
-        {
-            *sample = Some(source);
-        }
-        Ok(())
+        let instance = self
+            .channel_instance(channel)
+            .ok_or(ControlError::UnknownChannel)?;
+        self.publish_sampler(
+            channel,
+            instance,
+            SamplerChange::Relink(source),
+            Some(bank),
+            &[],
+        )
     }
 
     /// Replaces the pattern. Velocities are clamped and notes sorted by tick, then channel;
@@ -2989,20 +3046,23 @@ mod tests {
             )
         };
         let bank = make(60);
+        let instance = c.channel_instance(id).unwrap();
         for _ in 0..crate::TRASH_CAPACITY {
-            c.set_sampler_revision(id, bank.clone()).unwrap();
+            c.publish_sampler(id, instance, SamplerChange::Edit, Some(bank.clone()), &[])
+                .unwrap();
         }
         let before = c.state.clone();
         let room = c.commands.slots();
         assert_eq!(
-            c.set_sampler_revision(id, make(61)),
+            c.publish_sampler(id, instance, SamplerChange::Edit, Some(make(61)), &[]),
             Err(ControlError::Full)
         );
         assert_eq!(c.commands.slots(), room);
         assert_eq!(c.state, before);
         p.process(&mut [0.; crate::BLOCK * 2], 2);
-        assert_eq!(c.trash.slots(), crate::TRASH_CAPACITY - 1);
-        c.set_sampler_revision(id, make(61)).unwrap();
+        assert_eq!(c.trash.slots(), crate::TRASH_CAPACITY);
+        c.publish_sampler(id, instance, SamplerChange::Edit, Some(make(61)), &[])
+            .unwrap();
         assert_eq!(c.trash.slots(), 0);
     }
 

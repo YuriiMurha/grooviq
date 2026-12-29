@@ -10,9 +10,9 @@ pub(crate) struct TrimChange {
     after: [Option<f32>; 2],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TrimIdentity {
-    generation: u64,
-    instance: u64,
+pub(super) struct TrimIdentity {
+    pub(super) generation: u64,
+    pub(super) instance: u64,
     sample: u64,
     edit: u64,
 }
@@ -86,7 +86,7 @@ impl Session {
         // A stale local reset button loses its capability. The global inverse
         // remains ordered behind the marker or sample edit that invalidated it.
     }
-    fn trim_identity(&self, channel: u32) -> Result<TrimIdentity, SessionError> {
+    pub(super) fn trim_identity(&self, channel: u32) -> Result<TrimIdentity, SessionError> {
         let i = self.channel_index(channel)?;
         if self.project.channels[i].instrument != InstrumentKind::Sampler {
             return Err(SessionError::InvalidValue("Not a sampler channel".into()));

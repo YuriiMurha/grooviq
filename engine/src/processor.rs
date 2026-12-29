@@ -688,15 +688,11 @@ impl AudioProcessor {
                         self.graph.remove_channel(id);
                     }
                 }
-                Msg::SetSamplerRevision { channel, bank } => {
-                    let leaving = if self.faulted {
-                        Some(bank)
-                    } else {
-                        self.graph.set_sampler_revision(channel, bank)
-                    };
-                    if let Some(old) = leaving {
-                        self.discard(Trash::SamplerRevision(old));
+                Msg::PublishSampler(mut update) => {
+                    if !self.faulted {
+                        self.graph.publish_sampler(&mut update);
                     }
+                    self.discard(Trash::SamplerUpdate(update));
                 }
                 Msg::SetSample { channel, sample } => {
                     let leaving = if self.faulted {
@@ -1467,6 +1463,45 @@ mod tests {
     }
 
     #[test]
+    fn stale_and_faulted_publications_return_the_entire_update() {
+        use grooviq_dsp::sampler::{KeyMode, Region, RegionBank, SPEC};
+        let (mut p, mut commands, mut trash) = processor();
+        let mut channel = node(1);
+        channel.instance = 10;
+        assert!(commands.push(Msg::AddChannel(channel)).is_ok());
+        p.process(&mut [0.; BLOCK * 2], 2);
+        for instance in [9, 10] {
+            if instance == 10 {
+                p.fault();
+            }
+            let audio = sample();
+            let bank = Arc::new(
+                RegionBank::new(
+                    audio.clone(),
+                    &[Region::new(0, 60, 0..audio.len())],
+                    KeyMode::Whole,
+                )
+                .unwrap(),
+            );
+            let update = crate::command::SamplerUpdate {
+                channel: ChannelId(1),
+                instance,
+                replace: true,
+                sample: Some(audio.clone()),
+                bank: Some(bank.clone()),
+                changes: [None; SPEC.len()],
+            };
+            assert!(commands.push(Msg::PublishSampler(Box::new(update))).is_ok());
+            p.process(&mut [0.; BLOCK * 2], 2);
+            let Ok(Trash::SamplerUpdate(returned)) = trash.pop() else {
+                panic!("missing sampler return")
+            };
+            assert!(Arc::ptr_eq(returned.sample.as_ref().unwrap(), &audio));
+            assert!(Arc::ptr_eq(returned.bank.as_ref().unwrap(), &bank));
+        }
+    }
+
+    #[test]
     fn every_message_that_makes_trash_waits_while_an_item_is_parked() {
         let (mut p, mut commands, mut trash) = processor();
         let pattern = |length| {
@@ -1475,11 +1510,23 @@ mod tests {
                 notes: Vec::new(),
             })
         };
+        let publish = || {
+            Msg::PublishSampler(Box::new(crate::command::SamplerUpdate {
+                channel: ChannelId(1),
+                instance: 0,
+                replace: true,
+                sample: Some(sample()),
+                bank: None,
+                changes: [None; grooviq_dsp::sampler::SPEC.len()],
+            }))
+        };
         let new_sample = sample();
         let msgs = [
             Msg::AddChannel(node(1)),
             Msg::SetPattern(pattern(10)), // the old pattern fills the trash queue
             Msg::SetPattern(pattern(20)), // and this one's is parked
+            publish(),
+            publish(),
             Msg::SetSample {
                 channel: ChannelId(1),
                 sample: Some(Arc::clone(&new_sample)),
@@ -1494,14 +1541,26 @@ mod tests {
         p.process(&mut buf, 2);
         assert_eq!(p.graph.pattern().length, 20);
         assert!(p.unsent.is_some());
-        assert_eq!(commands.slots(), QUEUE_CAPACITY - 3, "the new sample waits");
+        assert_eq!(
+            commands.slots(),
+            QUEUE_CAPACITY - 5,
+            "the first publication waits"
+        );
         assert_eq!(p.graph.channel_ids(), [ChannelId(1)]);
 
-        // Each free lets one more through: the sample swap, whose old sample is parked...
-        assert!(trash.pop().is_ok());
+        // Each publication needs its own free return slot. The second must
+        // stay queued while the first one's displaced audio is parked.
+        for waiting in [4, 3] {
+            assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
+            p.process(&mut buf, 2);
+            assert_eq!(commands.slots(), QUEUE_CAPACITY - waiting);
+            assert!(matches!(p.unsent, Some(Trash::SamplerUpdate(_))));
+        }
+        // The legacy sample swap now parks its displaced sample.
+        assert!(matches!(trash.pop(), Ok(Trash::SamplerUpdate(_))));
         p.process(&mut buf, 2);
         assert_eq!(commands.slots(), QUEUE_CAPACITY - 2, "the removal waits");
-        assert!(matches!(trash.pop(), Ok(Trash::Pattern(_))));
+        assert!(matches!(trash.pop(), Ok(Trash::SamplerUpdate(_))));
         // ...the removal, which only starts the channel's 5 ms fade, and the last pattern,
         // whose old one is parked.
         p.process(&mut buf, 2);

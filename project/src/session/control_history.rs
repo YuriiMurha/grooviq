@@ -4,8 +4,17 @@ use super::*;
 use crate::arrangement_history::{Change, Histories, MediaVersion};
 use crate::sampler_edit::SampleEdit;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SampleAction {
+    Edit(&'static str),
+    Relink,
+    Replace,
+}
+
 #[derive(Debug)]
 pub(crate) struct SampleVersion {
+    pub(super) action: SampleAction,
+    pub(super) params: Box<[(usize, Option<f32>)]>,
     pub(super) reference: Option<SampleRef>,
     pub(super) media: MediaVersion,
     pub(super) edit: SampleEdit,
@@ -63,7 +72,8 @@ impl Control {
                             v.reference.as_ref().map_or(0, |r| {
                                 r.path.capacity() + r.file.as_ref().map_or(0, String::capacity)
                             }) + v.media.file.as_ref().map_or(0, |f| f.name.capacity())
-                                + v.edit.text_bytes()
+                                + v.edit.retained_bytes()
+                                + std::mem::size_of_val(v.params.as_ref())
                         })
                         .sum::<usize>()
             }
@@ -154,7 +164,14 @@ impl Control {
                 name[..1].make_ascii_uppercase();
                 (*id, name)
             }
-            Self::Sample(id, _) => (*id, "Sample".into()),
+            Self::Sample(id, sides) => {
+                let name = match sides[1].action {
+                    SampleAction::Edit(name) => name,
+                    SampleAction::Relink => "Relink sample",
+                    SampleAction::Replace => "Replace sample",
+                };
+                (*id, name.into())
+            }
             Self::Preset(id, _) => (*id, "Preset".into()),
             Self::Choke(id, _) => (*id, "Choke group".into()),
             Self::Tempo([_, bpm]) => return (format!("Tempo {bpm}"), None),

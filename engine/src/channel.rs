@@ -65,6 +65,9 @@ pub(crate) struct ChannelNode {
     ramp_len: u32,
     /// Output gain while fading out; the device resets when it reaches 0.
     fade: Option<Ramp>,
+    // Last device output before channel gain. Replacement needs no old PCM.
+    last_sample: [f32; 2],
+    swap_tail: Option<[Ramp; 2]>,
     /// Removed: fading out, then silent until the graph hands it to the trash queue.
     leaving: bool,
     /// A silent sampler or synth skips blocks without events. A skipped synth still advances
@@ -123,6 +126,8 @@ impl ChannelNode {
             gain: [Ramp::at(l), Ramp::at(r)],
             ramp_len,
             fade: None,
+            last_sample: [0.; 2],
+            swap_tail: None,
             leaving: false,
             idle,
             events: [NO_EVENT; CHANNEL_EVENTS],
@@ -263,20 +268,47 @@ impl ChannelNode {
     /// elsewhere. A synth channel takes none and hands `sample` back.
     pub(crate) fn set_sample(&mut self, sample: Option<Arc<SampleBuf>>) -> Option<Arc<SampleBuf>> {
         match &mut self.source {
-            Source::Sampler(sampler) => sampler.set_sample(sample),
+            Source::Sampler(sampler) => {
+                self.swap_tail = None;
+                self.last_sample = [0.; 2];
+                sampler.set_sample(sample)
+            }
             Source::Synth(_) => sample,
             #[cfg(test)]
             Source::Recording(_) => sample,
         }
     }
 
-    pub(crate) fn set_sampler_revision(
-        &mut self,
-        bank: Arc<RegionBank>,
-    ) -> Option<Arc<RegionBank>> {
-        match &mut self.source {
-            Source::Sampler(sampler) => sampler.set_revision(bank),
-            _ => Some(bank),
+    pub(crate) fn publish_sampler(&mut self, update: &mut crate::command::SamplerUpdate) {
+        let Source::Sampler(sampler) = &mut self.source else {
+            return;
+        };
+        update.sample = if update.replace {
+            // Earlier note-ons must not trigger the replacement. Later ones
+            // already see its complete parameter and bank snapshot.
+            self.count = 0;
+            if !self.idle {
+                self.swap_tail = Some(self.last_sample.map(|value| {
+                    let mut ramp = Ramp::at(value);
+                    ramp.start(0., self.ramp_len);
+                    ramp
+                }));
+            }
+            sampler.set_sample(update.sample.take())
+        } else {
+            sampler.use_original(update.sample.take())
+        };
+        update.bank = update
+            .bank
+            .take()
+            .and_then(|bank| sampler.set_revision(bank));
+        for (i, change) in update.changes.iter().enumerate() {
+            if let Some(value) = change {
+                self.base_params[i] = *value;
+                if !self.parameter_automated[i] {
+                    sampler.set_param(i as u32, *value);
+                }
+            }
         }
     }
 
@@ -434,6 +466,16 @@ impl ChannelNode {
             device.set_transport(&host.span(start as u32, (BLOCK - start) as u32).unwrap());
         }
         device.process(&mut l[start..], &mut r[start..], None, &events[first..]);
+        if let Some(tail) = &mut self.swap_tail {
+            for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+                *a += tail[0].tick();
+                *b += tail[1].tick();
+            }
+            if tail[0].done() {
+                self.swap_tail = None;
+            }
+        }
+        self.last_sample = [l[BLOCK - 1], r[BLOCK - 1]];
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             *a *= self.gain[0].tick();
             *b *= self.gain[1].tick();
@@ -451,7 +493,7 @@ impl ChannelNode {
         }
         self.idle = match &mut self.source {
             Source::Sampler(sampler) => {
-                let idle = sampler.active_voices() == 0;
+                let idle = self.swap_tail.is_none() && sampler.active_voices() == 0;
                 if idle {
                     // Settle output smoothing while preserving note-off ownership.
                     sampler.settle();
@@ -468,6 +510,8 @@ impl ChannelNode {
     /// Silences every voice, keeping the sample, the parameters and the mix.
     pub(crate) fn reset(&mut self) {
         self.source.device().reset();
+        self.swap_tail = None;
+        self.last_sample = [0.; 2];
         self.fade = None;
         self.idle = match &self.source {
             Source::Sampler(_) => true,
@@ -744,6 +788,77 @@ mod automation_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn publication_changes_only_the_base_while_automation_owns_start() {
+        use grooviq_dsp::sampler::{SPEC, START};
+        let id = ChannelId(1);
+        let mut pcm = vec![0.; 1024];
+        pcm[256] = 0.25;
+        pcm[512] = 0.5;
+        let sample = Arc::new(SampleBuf {
+            rate: 48000.,
+            r: pcm.clone(),
+            l: pcm,
+        });
+        let mut params = SPEC.map(|(_, _, d)| d);
+        params[14] = 0.;
+        let setup = ChannelSetup::sampler(
+            id,
+            Some(sample.clone()),
+            params.to_vec(),
+            ChannelMix::default(),
+        );
+        let mut node = ChannelNode::new(48000., 240, &setup, false);
+        let schedule = AutomationSchedule::build(
+            vec![AutomationClip {
+                target: AutomationTarget::InstrumentParam {
+                    channel: id,
+                    instrument: InstrumentKind::Sampler,
+                    param: START as u32,
+                },
+                priority: 1,
+                start_tick: 0,
+                offset_tick: 0,
+                length_ticks: 960,
+                points: vec![AutomationPoint {
+                    tick: 0,
+                    value: 0.5,
+                    segment: AutomationSegment::Hold,
+                }],
+            }],
+            &[setup],
+        )
+        .unwrap();
+        node.automate(&schedule, Some(0.), false);
+        let mut changes = [None; SPEC.len()];
+        changes[START] = Some(0.25);
+        node.publish_sampler(&mut crate::command::SamplerUpdate {
+            channel: id,
+            instance: node.instance,
+            replace: true,
+            sample: Some(sample),
+            bank: None,
+            changes,
+        });
+        let hit = |node: &mut ChannelNode, id| {
+            assert!(node.push_event(NoteEvent {
+                offset: 0,
+                key: 60,
+                velocity: 1.,
+                on: true,
+                slide: false,
+                id
+            }));
+            let mut l = [0.; BLOCK];
+            assert!(node.render(&mut l, &mut [0.; BLOCK], &[]));
+            l[0]
+        };
+        // Render before the next automation pass can reapply the overlay.
+        assert_eq!(hit(&mut node, 1), 0.5);
+        node.automate(&schedule, None, false);
+        assert_eq!(hit(&mut node, 2), 0.25);
+    }
+
     #[test]
     fn delivered_targets_and_latest_base_restoration() {
         let setup = ChannelSetup::sampler(ChannelId(7), None, vec![], ChannelMix::default());
