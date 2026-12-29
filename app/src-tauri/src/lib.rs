@@ -540,9 +540,10 @@ pub fn run() {
         }
     });
     let app = builder
-        .on_page_load(|webview, payload| {
+        .on_page_load(|webview, _| {
+            // Finish also catches a move from the outgoing page that was
+            // still waiting for the session lock when navigation began.
             if webview.label() == "main"
-                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
                 && let Some(audio) = webview.try_state::<Audio>()
             {
                 lock(&audio.session).cancel_live_previews();

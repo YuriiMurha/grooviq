@@ -8,7 +8,7 @@ function rig(pending?: Promise<void>) {
   const queue = new ProjectCommandQueue();
   const heard: unknown[] = [];
   let frame: (() => void) | null = null;
-  let view = project([channel(7, "Kick")]);
+  let view = { ...project([channel(7, "Kick")]), generation: 18 };
   const errors: unknown[] = [];
   let queued = 0;
   const preview = new MixPreview({
@@ -37,7 +37,7 @@ it("hears the next frame of a continuing drag once the first move was sent", asy
     r.tick();
     await r.queue.flush();
   }
-  expect(r.heard).toEqual([[0, 7, "volume", 0.8], [0, 7, "volume", 0.5]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.8], [18, 7, "volume", 0.5]]);
 });
 
 it("orders a release behind a preview already in flight", async () => {
@@ -46,11 +46,11 @@ it("orders a release behind a preview already in flight", async () => {
   r.move(0.7);
   r.tick();
   await Promise.resolve();
-  expect(r.heard).toEqual([[0, 7, "volume", 0.7]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.7]]);
   r.move(null);
   release();
   await r.queue.flush();
-  expect(r.heard).toEqual([[0, 7, "volume", 0.7], [0, 7, "volume", null]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.7], [18, 7, "volume", null]]);
 });
 
 it("replaces a queued move with the latest value and keeps the two controls independent", async () => {
@@ -70,7 +70,7 @@ it("replaces a queued move with the latest value and keeps the two controls inde
   expect(r.heard).toEqual([]);
   release();
   await r.queue.flush();
-  expect(r.heard).toEqual([[0, 7, "volume", 0.6], [0, 7, "pan", -0.4]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.6], [18, 7, "pan", -0.4]]);
 });
 
 it("drops a delayed move, then restores without a value after commit and before the next gesture", async () => {
@@ -85,7 +85,7 @@ it("drops a delayed move, then restores without a value after commit and before 
   r.move(1.3);
   r.tick();
   await r.queue.flush();
-  expect(r.heard).toEqual([[0, 7, "volume", 0.7], "commit", [0, 7, "volume", null], [0, 7, "volume", 1.3]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.7], "commit", [18, 7, "volume", null], [18, 7, "volume", 1.3]]);
 });
 
 it("a move cancelled before its frame and a previous project's queued move both stay silent", async () => {
@@ -100,7 +100,7 @@ it("a move cancelled before its frame and a previous project's queued move both 
   r.move(0.2);
   r.tick();
   await r.queue.flush();
-  expect(r.heard).toEqual([[1, 7, "volume", 0.2]]);
+  expect(r.heard).toEqual([[19, 7, "volume", 0.2]]);
 });
 
 
@@ -114,7 +114,7 @@ it("a removed channel receives neither a late preview nor its cancellation", asy
   r.move(null);
   r.remove();
   expect(await r.queue.flush()).toBe(true);
-  expect(r.heard).toEqual([[0, 7, "volume", 0.4]]);
+  expect(r.heard).toEqual([[18, 7, "volume", 0.4]]);
   expect(r.errors).toEqual([]);
 });
 

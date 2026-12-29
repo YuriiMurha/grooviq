@@ -206,6 +206,12 @@ fn cancel_and_reload_restore_only_held_knobs_to_the_stored_mix() {
             s.cancel_live_previews();
             p.process(&mut [0.; 128], 2);
             s.collect_recorded(&[], now);
+            assert_eq!(heard(), stored);
+            // The outgoing page still had a move waiting for the lock.
+            s.channel_mix_live(generation, id, "volume", Some(1.9))
+                .unwrap();
+            assert_eq!(heard().volume, 1.9);
+            s.cancel_live_previews();
         } else {
             s.channel_mix_live(generation, id, "volume", None).unwrap();
             assert_eq!(heard(), ChannelMix { pan: 0.8, ..stored });
@@ -213,12 +219,32 @@ fn cancel_and_reload_restore_only_held_knobs_to_the_stored_mix() {
         }
         assert_eq!(heard(), stored);
     }
+}
+
+#[test]
+fn an_ordinary_release_stops_preserving_the_live_volume_across_mute() {
+    let (mut s, c, _p, id) = rig();
+    let now = Instant::now();
+    let generation = s.generation();
+    let stored = ChannelMix {
+        volume: 0.6,
+        ..Default::default()
+    };
+    s.apply(edit(id, stored), now).unwrap();
+    s.channel_mix_live(generation, id, "volume", Some(1.2))
+        .unwrap();
+    s.channel_mix_live(generation, id, "volume", None).unwrap();
+    let heard = || c.lock().unwrap().state().channels[0].mix;
+    assert_eq!(heard(), stored);
     // A mirror difference without an active gesture must not survive Mute.
     c.lock()
         .unwrap()
         .send(Command::SetChannelMix {
             channel: grooviq_engine::ChannelId(id),
-            mix: ChannelMix::default(),
+            mix: ChannelMix {
+                volume: 1.9,
+                ..stored
+            },
         })
         .unwrap();
     let muted = ChannelMix {
