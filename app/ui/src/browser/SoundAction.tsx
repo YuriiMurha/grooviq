@@ -31,8 +31,9 @@ export function SoundAction({ model, notices, preview: drag, history, question }
     <span role="status" aria-atomic="true" className="visually-hidden">{notice?.text}</span>
     {message && <span ref={line} className="sound-message">{message}</span>}
     {swap && <ConfirmDialog title={"Swap the sound of " + swap.name + "?"}
-      message={(swap.notes === 1 ? "One note uses" : swap.notes + " notes use") +
-        " slices of this sound. After the swap, each note will play the whole new sound."}
+      message={swap.notes === 1
+        ? "One note uses slices of this sound. After the swap, it plays the whole new sound."
+        : swap.notes + " notes use slices of this sound. After the swap, each plays the whole new sound."}
       onDismiss={() => swap.answer(false)}
       actions={[
         { label: "Cancel", primary: true, hint: "Keep the current sound and its slices.", onSelect: () => swap.answer(false) },

@@ -2782,7 +2782,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         invalidateTrim(a.channel, true);
       };
       apply(false);
-      remember({ label: "Sample of " + c.name, channel: a.channel, apply });
+      remember({ label: "Swap the sound of " + c.name, channel: a.channel, apply });
       changed();
       return view();
     },
