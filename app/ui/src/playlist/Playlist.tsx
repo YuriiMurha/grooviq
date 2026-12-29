@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { bindingFor, useFindGroup, type Command } from "../find/bindings";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { Slider } from "../kit/Slider";
 import { PlaylistVisible } from "../layout/playlistVisibility";
@@ -923,6 +925,51 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   else if (placementText) status = placementText;
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
+  const toggleLoop = () => {
+    if (!snapshot?.loopRegion || busy || isProjectReplacing() || modalIsOpen()) return;
+    cancel(); void commit(snapshot, [{ kind: "setLoop", region: { ...snapshot.loopRegion, enabled: !snapshot.loopRegion.enabled } }], false);
+  };
+  useFindGroup("clips", () => {
+    const rows: Command[] = [];
+    const panel = bindingFor("playlist");
+    const show = () => panel?.run();
+    const waiting = needsReload ? "Reload the Playlist first." : busy ? "Wait for the Playlist to finish." : undefined;
+    const editing = visible ? waiting : "Open the Playlist first.";
+    const selected = selectedClip?.name ?? (selectedIds.length ? String(selectedIds.length) : "");
+    const scope = selectedIds.length > 1 ? selected + " clips" : ("clip " + selected).trim();
+    const pick = actionClips.length ? undefined : "Select a clip first.";
+    const at = (selector: string) => document.querySelector<HTMLElement>(".playlist " + selector);
+    function add(id: string, label: string, selector: string, run: () => void, disabled?: string, edit = false) {
+      rows.push({ id: "clips/" + id, label, icon: "list-music", place: "Playlist", aliases: ["playlist"],
+        target: edit ? [snapshot?.generation, snapshot?.revision, ...selectedIds].join(":") : undefined,
+        disabled: (edit ? editing : visible && waiting) || disabled,
+        anchor: () => visible ? at(selector) : panel?.anchor() ?? null, reveal: visible ? undefined : show,
+        run: () => { if (!visible) flushSync(show); run(); } });
+    }
+    for (const [i, id] of (["draw", "select", "slice"] as const).entries()) {
+      add(id, id[0].toUpperCase() + id.slice(1) + " tool for clips", `.playlist-tools [role=group] button:nth-child(${i + 1})`,
+        () => { chooseTool(id); canvas.current?.focus({ preventScroll: true }); }, tool === id && visible ? "This tool is on now." : undefined);
+    }
+    add("zoom", "Playlist zoom", ".playlist-tools input", () => at(".playlist-tools input")?.focus());
+    add("seek", "Seek", ".playlist-seek-ruler", () => seekRuler.current?.focus());
+    add("region", "Loop region", ".playlist-loop-ruler", () => ruler.current?.focus());
+    add("loop", `Turn ${snapshot?.loopRegion?.enabled ? "off" : "on"} the loop`, ".playlist-tools > button", toggleLoop,
+      snapshot?.loopRegion ? undefined : "Set a loop on the ruler first.", true);
+    add("duplicate", "Duplicate " + scope, ".playlist-tools > button:last-of-type", () => void selectedAction("duplicate"), pick, true);
+    add("mute", (unmuteSelection ? "Unmute " : "Mute ") + scope, ".playlist-selection > button[aria-label*=selected]",
+      () => void selectedAction("mute"), pick, true);
+    add("unique", "Make unique" + (makeUniqueClip ? " · " + selected : ""), ".playlist-selection > button:not([aria-label])",
+      () => void selectedAction("makeUnique"), makeUniqueClip ? undefined : "Select a pattern or linked automation clip first.", true);
+    const reverse = ".playlist-audio-controls button";
+    add("reverse", (inspectedAudio?.content.reverse ? "Restore audio" : "Reverse audio") + (inspectedAudio ? " · " + selected : ""),
+      reverse, () => at(reverse)?.click(), !inspectedAudio || !selectedAsset ? "Select an audio clip first." :
+        inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
+    add("relink", "Relink missing audio", ".playlist-selection > button:nth-last-child(2)", () => void relink(),
+      missingAsset === null ? "Select a missing audio clip first." : inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
+    add("settings", "Automation settings", ".automation-settings select", () => at(".automation-settings select")?.focus(),
+      !inspectedAutomation ? "Select an automation clip first." : !automationCurve.points ? "Wait for automation to load." : undefined);
+    return rows;
+  });
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
     {displayError && <p role="alert" className="playlist-error">{displayError} <button type="button" onClick={() => {
       setRendererKind("Loading display");
@@ -942,10 +989,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <button type="button" aria-pressed={tool === "select"} onClick={() => chooseTool("select")}>Select</button>
         <button type="button" aria-pressed={tool === "slice"} onClick={() => chooseTool("slice")}>Slice</button>
       </div>
-      <button type="button" aria-pressed={snapshot?.loopRegion?.enabled ?? false} disabled={busy || !snapshot?.loopRegion} onClick={() => {
-        if (!snapshot?.loopRegion || busy || isProjectReplacing() || modalIsOpen()) return;
-        cancel(); void commit(snapshot, [{ kind: "setLoop", region: { ...snapshot.loopRegion, enabled: !snapshot.loopRegion.enabled } }], false);
-      }}>Loop {snapshot?.loopRegion?.enabled ? "on" : "off"}</button>
+      <button type="button" aria-pressed={snapshot?.loopRegion?.enabled ?? false} disabled={busy || !snapshot?.loopRegion} onClick={toggleLoop}>Loop {snapshot?.loopRegion?.enabled ? "on" : "off"}</button>
       <span className="playlist-snap">Snap ¼ bar</span>
       <button type="button" disabled={busy || !actionClips.length} onClick={() => { void selectedAction("duplicate"); }}>Duplicate {clipLabel}</button>
       <label>Zoom

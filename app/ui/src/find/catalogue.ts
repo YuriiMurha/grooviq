@@ -1,7 +1,7 @@
 import { SYNTH_PRESETS } from "../api/notes";
 import type { IconName } from "../kit/icons";
 import { shortcutLabel } from "../project/shortcuts";
-import { bindingFor, bindingIds } from "./bindings";
+import { bindingFor, bindingIds, commands } from "./bindings";
 import { projectItems, transportItems } from "./commands";
 
 export interface Result {
@@ -13,6 +13,7 @@ export interface Result {
   shortcut?: string;
   disabled?: string;
   canReveal: boolean;
+  target?: string;
 }
 
 export function catalogue(platform: string) {
@@ -71,6 +72,9 @@ export function catalogue(platform: string) {
   item("synth", "Add a synth", "piano", add, ["instrument", "preset"]);
   item("sample", "Sample…", "folder-open", add, ["import file"]);
   for (const preset of SYNTH_PRESETS) item("synth:" + preset, "Add " + preset, "piano", add, ["synth", "preset", "patch"]);
+  for (const { id, label, icon, place, aliases = [], shortcut, disabled, target, anchor } of commands()) {
+    results.push({ id, label, icon, place, aliases, shortcut, disabled, target, canReveal: !!anchor() });
+  }
   return results;
 }
 

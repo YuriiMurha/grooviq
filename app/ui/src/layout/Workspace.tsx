@@ -1,6 +1,7 @@
 import { ErrorArea } from "../kit/ErrorArea";
 import { FindButton } from "../find/FindButton";
-import { useFindBindings } from "../find/bindings";
+import { noteCommands } from "../find/notes";
+import { useFindBindings, useFindGroup } from "../find/bindings";
 import { BrowserResize } from "./BrowserResize";
 import { SoundBrowser } from "../browser/SoundBrowser";
 import type { SoundPlacement } from "../browser/useSoundPlacement";
@@ -331,6 +332,7 @@ export function Workspace({ sounds, latest, sampleRate, outputId, playMode, song
   const showPlaylist = () => dispatch({ type: "playlist", collapsed });
   const showMixer = () => dispatch({ type: "mixer" }, mixerToggle.current ?? undefined);
   const narrow = isCompactWindow(size?.width ?? window.innerWidth);
+  useFindGroup("roll", editing ? null : () => noteCommands(view?.channels.find(c => c.id === channel)?.name));
   const showSounds = () => sounds.focusBrowser.current?.();
   useFindBindings({
     playlist: { run: showPlaylist,
