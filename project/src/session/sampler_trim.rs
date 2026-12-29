@@ -75,6 +75,13 @@ impl Session {
             SessionError::InvalidValue("Trim identities exhausted; reopen project".into())
         })
     }
+    /// Identity of a rack sample across swaps, relinks and channel restoration.
+    /// The editor also tracks marker drags, which do not replace the sound.
+    pub fn sample_revision(&self, channel: u32) -> String {
+        let sample = self.trim_identities.get(&channel).map_or(0, |pair| pair.0);
+        format!("{}:{channel}:{sample}", self.generation)
+    }
+
     pub(super) fn invalidate_trim(&mut self, channel: u32, sample: bool) {
         // Every caller checked exhaustion before irreversible engine admission.
         self.trim_epoch += 1;
