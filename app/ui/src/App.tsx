@@ -272,7 +272,7 @@ export function App() {
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
   useEffect(() => {
     const sync = () => {
-      const text = isTypingTarget(document.activeElement);
+      const text = isTypingTarget(document.activeElement, "history");
       void invoke("edit_history_enabled", {
         undo: text ? (document.queryCommandEnabled?.("undo") ?? false) : Boolean(view?.projectCanUndo),
         redo: text ? (document.queryCommandEnabled?.("redo") ?? false) : Boolean(view?.projectCanRedo),

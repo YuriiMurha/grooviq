@@ -98,6 +98,19 @@ describe("shortcutFor", () => {
 });
 
 describe("undo", () => {
+  it("keeps Space on pattern controls and only reserves history for text entry there", () => {
+    const closest = () => ({ hasAttribute: (name: string) => name === "data-project-history" });
+    const row = { tagName: "BUTTON", closest };
+    const field = { ...INPUT, closest };
+    expect(shortcutFor(key(" ", { target: row }), "MacIntel")).toBeNull();
+    expect(shortcutFor(key("z", { metaKey: true, target: row }), "MacIntel")).toBe("undo");
+    expect(shortcutFor(key("y", { ctrlKey: true, target: row }), "Win32")).toBe("redo");
+    expect(shortcutFor(key("z", { metaKey: true, target: field }), "MacIntel")).toBeNull();
+    expect(shortcutFor(key("y", { ctrlKey: true, target: field }), "Win32")).toBeNull();
+    const dialog = { ...row, closest: () => ({ hasAttribute: () => false }) };
+    expect(shortcutFor(key("z", { metaKey: true, target: dialog }), "MacIntel")).toBeNull();
+  });
+
   it("mod_z_and_mod_shift_z_map_to_undo_and_redo_and_ctrl_y_off_mac", () => {
     expect(shortcutFor(key("z", { metaKey: true }), "MacIntel")).toBe("undo");
     expect(shortcutFor(key("Z", { metaKey: true, shiftKey: true }), "MacIntel")).toBe("redo");

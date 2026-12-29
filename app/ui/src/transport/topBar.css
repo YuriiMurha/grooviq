@@ -94,6 +94,8 @@
 .toolbar .position-value, .toolbar .bpm-field { font-size: 16px; }
 .toolbar .tempo-caption { gap: 2px; }
 .toolbar .tempo-caption .signature-trigger { min-width: 16px; min-height: 16px; }
+/* Leave the full 24px target clear of the moving position digits, even at a 4px gap. */
+.toolbar .tempo-caption .signature-choice:last-child .signature-trigger { min-width: 18px; }
 
 .toolbar .pattern-mode-controls .list-picker {
   width: 88px;
@@ -224,7 +226,7 @@
   & .signature-trigger::after { top: 50%; transform: translateY(-50%); }
   & .tempo { flex-direction: row; align-items: center; gap: 2px; }
   & .tempo-caption { font-size: 11px; }
-  & .tempo-caption .signature-trigger { min-width: 13px; }
+  & .tempo-caption .signature-choice:first-child .signature-trigger { min-width: 13px; }
   & .bpm-field { width: 6.25ch; height: 24px; }
   & .position .field-caption { display: none; }
   & .chip-latency { display: none; }
@@ -248,7 +250,7 @@
   .toolbar .chip-latency { display: none; }
   .toolbar .position-value, .toolbar .bpm-field { font-size: 12px; }
   .toolbar .tempo-caption { gap: 1px; }
-  .toolbar .tempo-caption .signature-trigger { min-width: 13px; }
+  .toolbar .tempo-caption .signature-choice:first-child .signature-trigger { min-width: 13px; }
   .toolbar .position .field-caption { display: none; }
   .toolbar .position-value { min-width: 8ch; }
   .toolbar .transport .bpm-field { width: 6.25ch; }

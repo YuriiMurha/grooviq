@@ -11,7 +11,7 @@ export function installMenuHistory(
   const focus = (e: FocusEvent) => { focused = e.target instanceof Element ? e.target : null; };
   const pointer = (e: PointerEvent) => {
     // A deliberate click on the page clears a stale field even if that page area is not focusable.
-    if (!isTypingTarget(e.target)) focused = null;
+    if (!isTypingTarget(e.target, "history")) focused = null;
   };
   doc.addEventListener("focusin", focus);
   doc.addEventListener("pointerdown", pointer);
@@ -21,7 +21,7 @@ export function installMenuHistory(
         ? doc.activeElement : focused;
       // Text history belongs to the browser, including when there is nothing left to undo.
       // Never fall through to project history when execCommand returns false.
-      if (target?.isConnected && isTypingTarget(target)) {
+      if (target?.isConnected && isTypingTarget(target, "history")) {
         if (target instanceof HTMLElement) target.focus({ preventScroll: true });
         doc.execCommand(redo ? "redo" : "undo");
         return;

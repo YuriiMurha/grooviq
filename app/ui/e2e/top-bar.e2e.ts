@@ -51,7 +51,7 @@ async function checkControls(page: Page) {
   expect(await chip(page).locator(".pattern-name").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 }
 
-for (const theme of ["riso", "slate-system"]) {
+for (const theme of ["riso", "taste", "slate-system"]) {
   test(`${theme} keeps the project, save warning and transport usable with the pattern list open`, async ({ app, mock }, info) => {
     if (theme !== "riso") {
       await app.evaluate(({ key, theme }) => localStorage.setItem(key, theme), { key: THEME_PREFERENCE_KEY, theme });
@@ -186,6 +186,62 @@ test("selecting, duplicating, renaming and creating use the intended pattern", a
   ]);
 });
 
+test("Undo from a new pattern row restores focus and menu Redo restores the pattern once", async ({ app, mock }) => {
+  const panel = list(app);
+  const current = panel.getByRole("button", { name: "Main beat", exact: true });
+  const created = panel.getByRole("button", { name: "New pattern", exact: true });
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await expect(created).toBeVisible();
+  await expect(current).toBeFocused();
+  await app.keyboard.press("End");
+  await expect(created).toBeFocused();
+  const enabled = async () => (await mock.calls("edit_history_enabled")).at(-1)?.args;
+  await expect.poll(enabled).toEqual({ undo: true, redo: false });
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(created).toBeHidden();
+  await expect(current).toBeFocused();
+  await expect.poll(enabled).toEqual({ undo: false, redo: true });
+  await mock.emit("edit-history", true);
+  await expect(created).toBeVisible();
+  await expect(current).toBeFocused();
+  expect((await mock.calls("arrangement_history")).map(call => call.args.undo)).toEqual([true, false]);
+});
+
+for (const via of ["shortcut", "menu"]) {
+  test(`${via} Undo and Redo stay in Rename while pattern history is busy`, async ({ app, mock }) => {
+    const history = (redo: boolean) => via === "menu" ? mock.emit("edit-history", redo)
+      : app.keyboard.press(redo ? "ControlOrMeta+Shift+z" : "ControlOrMeta+z");
+    const steps = async () => (await mock.calls("arrangement_history")).map(call => call.args.undo);
+    const panel = list(app);
+    await chip(app).press("ArrowDown");
+    await panel.getByRole("button", { name: "Duplicate Intro" }).press("Enter");
+    const copies = panel.getByRole("button", { name: "Intro", exact: true });
+    await expect(copies).toHaveCount(2);
+    await expect(panel.getByRole("button", { name: "Main beat", exact: true })).toBeFocused();
+    await mock.eval("m => m.holdCommand('arrangement_history')");
+    try {
+      await history(false);
+      await expect.poll(steps).toEqual([true]);
+      await history(true);
+      await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+      const field = panel.getByRole("textbox");
+      await expect(field).toBeFocused();
+      await app.keyboard.insertText("Verse");
+      await expect(field).toHaveValue("Verse");
+      await history(false);
+      await expect(field).toHaveValue("Main beat");
+      await history(true);
+      await expect(field).toHaveValue("Verse");
+      expect(await steps()).toEqual([true]);
+    } finally { await mock.eval("m => m.releaseCommand('arrangement_history')"); }
+    await expect.poll(steps).toEqual([true, false]);
+    await expect(copies).toHaveCount(2);
+    await expect(panel.getByRole("textbox")).toHaveValue("Verse");
+    await expect(panel.getByRole("textbox")).toBeFocused();
+  });
+}
+
 test.describe("pattern drags", () => {
   const song = project(["Kick"], { 1: [0] }, { nextId: 5 });
   song.patterns = [song.pattern, { ...song.pattern, id: 4, name: "Break", steps: 32 }];
@@ -290,7 +346,8 @@ test("the Playlist offers a reload beside its failed read, then accepts input ag
 test("closing Settings stops the simulated test tone exactly once through each exit", async ({ app, mock }) => {
   const button = header(app).getByRole("button", { name: /^Settings/ });
   const settings = app.getByRole("dialog", { name: "Settings" });
-  const tone = settings.getByRole("button", { name: /^(Test|Stop) tone$/ });
+  const start = settings.getByRole("button", { name: "Test tone", exact: true });
+  const stop = settings.getByRole("button", { name: "Stop tone", exact: true });
   const states = async () => (await mock.calls("test_tone")).map(call => call.args.on);
   const expected: boolean[] = [];
   for (const exit of [
@@ -300,16 +357,16 @@ test("closing Settings stops the simulated test tone exactly once through each e
     () => app.getByRole("heading", { name: "Channel rack" }).click(),
   ]) {
     await button.click();
-    await expect(tone).toHaveAttribute("aria-pressed", "false");
-    await tone.click();
-    await expect(tone).toHaveAttribute("aria-pressed", "true");
+    await start.click();
+    await expect(stop).toBeVisible();
+    await expect(settings.getByRole("button", { name: "Stop tone", pressed: true })).toHaveCount(0);
     await exit();
     await expect(settings).toBeHidden();
     expected.push(true, false);
     await expect.poll(states).toEqual(expected);
   }
   await button.click();
-  await expect(tone).toHaveAttribute("aria-pressed", "false");
+  await expect(start).toBeVisible();
   expect(await states()).toEqual(expected);
 });
 
@@ -327,11 +384,12 @@ test("a refused stop after reload leaves the inherited tone ready to stop in Set
   });
   await app.reload();
   const stop = app.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Stop tone" });
-  await expect(stop).toHaveAttribute("aria-pressed", "true");
+  await expect(stop).toBeVisible();
   const commands = async () => (await mock.calls("test_tone")).map(call => call.args.on);
   expect(await commands()).toEqual([false]);
   await stop.click();
   await expect.poll(() => mock.eval("m => m.state.tone")).toBe(false);
+  await expect(app.getByRole("button", { name: "Test tone", exact: true })).toBeVisible();
   await app.keyboard.press("Escape");
   expect(await commands()).toEqual([false, false]);
 });

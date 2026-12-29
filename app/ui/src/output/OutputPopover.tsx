@@ -124,7 +124,7 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
               </span>
             </label>
           ))}
-          <button type="button" className="tone" aria-pressed={tone} title={toneLabel}
+          <button type="button" className="tone" data-active={tone} title={toneLabel}
             data-hint={tone ? "Stop the test tone." : "Play a steady tone to check the selected output."} onClick={onTone}>
             {toneLabel}
           </button>

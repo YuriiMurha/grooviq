@@ -125,7 +125,7 @@ input {
   color: var(--warn);
 }
 
-.tone[aria-pressed="true"] {
+.tone[data-active="true"] {
   background: var(--play);
   border-color: var(--play);
   color: var(--on-play);
