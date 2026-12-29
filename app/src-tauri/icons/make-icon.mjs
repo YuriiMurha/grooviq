@@ -33,8 +33,8 @@ function mark(px) {
   const bottom = small ? 616 : 592;
   const arm = small ? 448 : 460;
   const edge = right(372, arm);
-  // At 16 px the spindle falls between four pixel centres. Keep the hole visible.
-  const hole = px === 16 ? 76 : small ? 42 : 26;
+  // Below 32 px the spindle falls between the pixel centres. Keep the hole visible.
+  const hole = small ? Math.max(42, round(1216 / px)) : 26;
   return `<path fill="${cream}" d="M${right(372, top)} ${top}A372 372 0 1 0 ${right(372, bottom)} ${bottom}
     H${right(inner, bottom)}A${inner} ${inner} 0 1 1 ${right(inner, top)} ${top}Z"/>
   ${small ? "" : grooves()}
@@ -43,9 +43,9 @@ function mark(px) {
   <circle fill="${navy}" cx="512" cy="512" r="${hole}"/>`;
 }
 
-// Standalone ICNS artwork needs the inset and continuous corners baked in. Each corner eases
-// from the straight edge into a short arc, so the curvature never jumps as in a plain
-// rounded rectangle: 60 % of the quarter turn goes to the two easing curves.
+// Standalone ICNS artwork needs the inset and the system's soft corners baked in. Each corner
+// eases from the straight edge into a short arc without a kink, where a plain rounded
+// rectangle starts to bend all at once. The two easing curves take 60 % of the quarter turn.
 function macPlate(r = 1024 * 185.4 / 824, ease = 0.6) {
   const half = Math.PI / 4 * (1 - ease); // half the arc
   const turn = Math.PI / 4 * ease; // turned by one easing curve
@@ -68,7 +68,8 @@ function macPlate(r = 1024 * 185.4 / 824, ease = 0.6) {
 const plate = radius => `<rect width="1024" height="1024" rx="${radius}" fill="${navy}"/>`;
 
 const mac = { inset: 100, shape: macPlate() }; // 824 on 1024
-const win = { inset: 64, shape: plate(1024 * 2 / 42) }; // 42 on 48, 2 px corners
+// 42 on 48 with 2 px corners. The margin is whole pixels, or the edge blurs at 20, 24 and 40 px.
+const win = px => ({ inset: Math.floor(px / 16) * 1024 / px, shape: plate(1024 * 2 / 42) });
 
 function svg(px, { inset, shape } = { inset: 0, shape: plate(224) }) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 1024 1024">
@@ -100,6 +101,7 @@ function ico(images) {
 }
 
 const temp = mkdtempSync(join(tmpdir(), "app-icon-"));
+const files = {}; // written together at the end, so a failing tool leaves the old set intact
 function render(px, platform) {
   const source = join(temp, "plate.svg");
   const output = join(temp, "plate.png");
@@ -109,13 +111,14 @@ function render(px, platform) {
 }
 
 try {
-  writeFileSync(join(dir, "icon.svg"), svg(1024));
+  files["icon.svg"] = svg(1024);
   for (const px of [32, 64, 128, 256, 512]) {
     const name = px === 512 ? "icon" : px === 256 ? "128x128@2x" : `${px}x${px}`;
-    writeFileSync(join(dir, name + ".png"), render(px));
+    files[name + ".png"] = render(px);
   }
-  const sizes = [16, 24, 32, 48, 64, 128, 256];
-  writeFileSync(join(dir, "icon.ico"), ico(sizes.map(px => render(px, win))));
+  // Windows asks for 16 and 32 px at 100 to 200 %, so 40 is 32 px at 125 %.
+  const sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+  files["icon.ico"] = ico(sizes.map(px => render(px, win(px))));
 
   const set = join(temp, "icon.iconset");
   mkdirSync(set);
@@ -125,7 +128,10 @@ try {
       writeFileSync(join(set, name), render(pt * scale, mac));
     }
   }
-  execFileSync("iconutil", ["-c", "icns", set, "-o", join(dir, "icon.icns")]);
+  const icns = join(temp, "icon.icns");
+  execFileSync("iconutil", ["-c", "icns", set, "-o", icns]);
+  files["icon.icns"] = readFileSync(icns);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
+for (const [name, data] of Object.entries(files)) writeFileSync(join(dir, name), data);
