@@ -46,6 +46,7 @@ describe("Time and source coordinates", () => {
     expect(moveView(close, 48000, -1)).toEqual({ start: 0, end: 24000 });
     expect(moveView(close, 48000, 1)).toEqual({ start: 24000, end: 48000 });
     expect(moveView({ start: 0, end: 1 }, 1, 0, 8, 0.5)).toEqual({ start: 0, end: 1 });
+    expect(moveView(full, 48000, 0, 10000)).toEqual({ start: 23992, end: 24008 });
   });
 
   it("uses the trigger intervals for the picture and the source intervals for the peaks", () => {

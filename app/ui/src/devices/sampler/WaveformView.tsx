@@ -163,11 +163,12 @@ export function WaveformView({ peaks, children, ...controls }: Props) {
 interface MarkerProps extends MarkerControls {
   host: RefObject<HTMLDivElement | null>;
   w: number;
-  zoom?: { position: (source: number) => number; source: (position: number) => number; span: number };
+  zoom?: { position: (source: number) => number; source: (position: number) => number; reveal: (source: number) => void; span: number };
 }
 
 export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onTrimIntent, host, w, zoom }: MarkerProps) {
   const [dragging, setDragging] = useState<Marker | null>(null);
+  const [focused, setFocused] = useState<Marker | null>(null);
   const drag = useRef<{ id: Marker; offset: number; moved: boolean; last: number; gesture: Gesture } | null>(null);
   const latest = useLatest(region);
 
@@ -235,6 +236,7 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
     if (id !== "loop_start") onTrimIntent?.();
     e.preventDefault();
     const next = nudgeMarker(id, region, value, dir * step);
+    zoom?.reveal(next);
     if (next !== value) keys.input(e.key, e.repeat, next, () => begin(id));
   };
 
@@ -255,7 +257,7 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
     const [min, max] = range ?? [value, value];
     const off = id === "loop_start" && !loop;
     const position = positionOf(id);
-    if ((position < 0 || position > 1) && dragging !== id) return null;
+    if ((position < 0 || position > 1) && dragging !== id && focused !== id) return null;
     const sharesBand = stacked && id !== "loop_start";
     const turnsInward = id === "start" ? startInset : id === "end" && position * w < 14;
     const inset = sharesBand ? id === lowerGrip : turnsInward;
@@ -281,7 +283,8 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
         onPointerCancel={onCancel}
         onLostPointerCapture={onCancel}
         onKeyDown={onKeyDown(id)}
-        onBlur={keys.finish}
+        onFocus={() => setFocused(id)}
+        onBlur={() => { setFocused(null); keys.finish(); }}
         onDoubleClick={() => {
           if (!busy && id !== "loop_start") onTrimIntent?.();
           if (!range || busy) return;
