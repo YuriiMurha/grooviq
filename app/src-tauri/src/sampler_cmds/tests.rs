@@ -1325,6 +1325,11 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
     let one = json!({"kind":"playback","mode":{"kind":"one","slice":"2"}});
     let replace = json!({"kind":"recutAs","starts":[0,12000],"mode":{"kind":"one","slice":"0"}});
     let hit = json!({"kind":"recut","starts":[0,1800]});
+    let right = json!({"kind":"triggers","frames":[0,18000]});
+    let scissors = json!({"kind":"recut","starts":[0,12000,17143]});
+    let dashed = json!({"kind":"recut","starts":[0,12000,13800]});
+    let left = json!({"kind":"triggers","frames":[0,5143]});
+    let audible = json!({"kind":"recut","starts":[0,1800,6000,7800,12000,13800]});
     for path in [
         vec![("hit", &hit)],
         vec![
@@ -1347,6 +1352,10 @@ fn cut_join_and_trigger_paths_match_the_browser_fixture() {
         ],
         vec![("cut", &cut), ("whole", &join)],
         vec![("keep", &keep), ("whole", &join)],
+        vec![("cut", &cut), ("right", &right), ("dashed", &dashed)],
+        vec![("cut", &cut), ("moved", &timing), ("scissors", &scissors)],
+        vec![("cut", &cut), ("moved", &timing), ("left", &left)],
+        vec![("cut", &cut), ("right", &right), ("audible", &audible)],
     ] {
         let r = Rig::new();
         let mut session = lock(&r.api.session);
