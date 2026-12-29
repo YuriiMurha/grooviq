@@ -453,7 +453,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}

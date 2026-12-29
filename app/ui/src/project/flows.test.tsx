@@ -91,7 +91,8 @@ async function start(view: ProjectView = VIEW) {
 
 async function chooseFromMenu(user: ReturnType<typeof userEvent.setup>, view: ProjectView, item: string) {
   await user.click(screen.getByRole("button", { name: view.name }));
-  await user.click(screen.getByRole("menuitem", { name: item }));
+  // The first open can precede the idle import of the popup.
+  await user.click(await screen.findByRole("menuitem", { name: item }));
 }
 
 const emit = (name: string, payload: unknown) =>

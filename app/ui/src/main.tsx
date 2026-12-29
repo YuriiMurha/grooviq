@@ -3,6 +3,7 @@ import "./theme/styles";
 import "./app.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { KitProvider } from "./kit/KitProvider";
 import { App } from "./App";
 import { initializeTheme } from "./theme/bootstrap";
 import { waitForStartupStyles } from "./theme/waitForStartupStyles";
@@ -12,7 +13,7 @@ void waitForStartupStyles(document, window).then(() => {
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <App />
+      <KitProvider><App /></KitProvider>
     </StrictMode>,
   );
 });

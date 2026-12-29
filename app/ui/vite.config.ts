@@ -12,6 +12,9 @@ export default defineConfig(({ mode }) => ({
     outDir: "dist",
     emptyOutDir: true,
     assetsInlineLimit: 0,
+    // Vite waits for popup CSS before importing its local script. After a reload
+    // WebKit can report the earlier script preload as unused while CSS is pending.
+    modulePreload: { resolveDependencies: (_file, deps, { hostType }) => hostType === "js" ? [] : deps },
     // Test and reference pages stay out of the app's production build.
     rollupOptions: mode === "production" ? {} : {
       input: {

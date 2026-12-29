@@ -57,6 +57,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../../NOTICE": "NOTICE",
+      "../../LICENSE": "LICENSE"
+    },
     "license": "GPL-3.0-or-later",
     "macOS": {
       "signingIdentity": "-"
