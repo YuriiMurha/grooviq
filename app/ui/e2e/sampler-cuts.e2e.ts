@@ -162,3 +162,32 @@ test.describe("a full map", () => {
     expect((await mock.view()).dirty).toBe(false);
   });
 });
+
+test("hit amount previews locally, Escape cancels and release submits the strongest hits once", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  const slider = dialog.getByRole("slider", { name: "Hit amount" });
+  await expect(slider).toHaveValue("7");
+  const box = (await slider.boundingBox())!;
+  const drag = async () => {
+    await app.mouse.move(box.x + box.width - 6, box.y + box.height / 2);
+    await app.mouse.down();
+    await app.mouse.move(box.x + 5, box.y + box.height / 2, { steps: 10 });
+    await expect(slider).toHaveValue("1");
+    await expect(dialog.getByRole("button", { name: /Cut at / })).toHaveCount(1);
+    expect(await edits(mock)).toEqual([]);
+  };
+  await drag();
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await expect(slider).toHaveValue("7");
+  expect(await edits(mock)).toEqual([]);
+  await drag();
+  await app.mouse.up();
+  await expect.poll(() => edits(mock)).toEqual([{ kind: "recut", starts: [0, 1800] }]);
+});
+
+test("Hits submits one complete map in time order", async ({ app, mock }) => {
+  const dialog = await blocks(app);
+  await dialog.getByRole("button", { name: /^Hits/ }).click();
+  await expect.poll(() => edits(mock)).toEqual([{ kind: "recut", starts: [0, 1800, 6000, 7800, 12000, 13800, 18000, 19800] }]);
+});
