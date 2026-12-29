@@ -304,6 +304,8 @@ class MacRebuildTests(unittest.TestCase):
                         read_refs.assert_called_once()
                         self.assertFalse(self.git.writes)
 
+    # Capture sleep before setUp patches it. subprocess.wait may use it while Git exits.
+    @patch.object(train.time, "sleep", time.sleep)
     def test_three_real_replacements_keep_the_original_commit_message(self):
         git = train.Git(self.root)
         git.run("init", "--quiet", "--template=")
