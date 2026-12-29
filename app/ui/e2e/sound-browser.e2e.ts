@@ -201,7 +201,7 @@ test("the Open picker holds a ready sound until Cancel or a different project", 
 
 test("an empty step opens Sounds and Enter adds just the channel", async ({ app, mock }) => {
   await app.setViewportSize({ width: 900, height: 560 });
-  const empty = app.getByRole("button", { name: "Open Sounds at step 4", exact: true });
+  const empty = app.getByRole("button", { name: "Open Sounds", exact: true });
   await empty.click();
   await expect(app.getByRole("button", { name: "Add folder" })).toBeFocused();
   await openLibrary(app);
@@ -217,10 +217,10 @@ test("an empty step opens Sounds and Enter adds just the channel", async ({ app,
 
 test("putting a waiting sound back leaves the rack and Playlist in place", async ({ app, mock }) => {
   await openLibrary(app);
-  const empty = app.getByRole("button", { name: "Open Sounds at step 4", exact: true });
+  const empty = app.getByRole("button", { name: "Open Sounds", exact: true });
   await empty.click();
   await expect(app.getByRole("textbox", { name: "Search sounds" })).toBeFocused();
-  const cell = await empty.boundingBox();
+  const cell = await empty.locator('[data-waiting-step="3"]').boundingBox();
   const playlist = app.locator(".playlist");
   const before = await playlist.boundingBox();
   await app.getByRole("option", { name: /Bell/ }).click();
@@ -231,10 +231,124 @@ test("putting a waiting sound back leaves the rack and Playlist in place", async
   await putBack.press("Enter");
   await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
   await expect(app.getByRole("option", { selected: true })).toHaveCount(0);
-  expect(await empty.boundingBox()).toEqual(cell);
+  expect(await empty.locator('[data-waiting-step="3"]').boundingBox()).toEqual(cell);
   expect(await playlist.boundingBox()).toEqual(before);
   expect(await mock.calls("channel_add")).toHaveLength(0);
   expect(await mock.calls("project_edit")).toEqual([]);
+});
+
+test("losing the last folder returns the keyboard from a waiting step to Add channel", async ({ app }) => {
+  await openLibrary(app);
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await app.getByRole("button", { name: "Add Bell at step 4", exact: true }).focus();
+  await app.evaluate(() => {
+    const shell = (window as unknown as Host).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    shell.invoke = async (cmd, args) => cmd === "library_folders"
+      ? { ticket: "0", restoring: false, notice: null, folders: [] }
+      : invoke(cmd, args);
+  });
+  // Receive a new folder list without moving the keyboard to the Refresh button.
+  await app.getByRole("button", { name: "Refresh folder" }).dispatchEvent("click");
+  await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
+});
+
+test("Escape stops the preview first, then puts the waiting sound back and restores focus", async ({ app, mock }) => {
+  await openLibrary(app);
+  await app.evaluate(() => {
+    const shell = (window as unknown as Host).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    let finish: () => void;
+    shell.invoke = (cmd, args) => {
+      if (cmd === "library_preview") return new Promise<void>(resolve => { finish = resolve; });
+      if (cmd === "library_stop") finish();
+      return invoke(cmd, args);
+    };
+  });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const step = app.getByRole("button", { name: "Add Bell at step 4", exact: true });
+  await step.press("Escape");
+  await expect.poll(() => mock.calls("library_stop")).toHaveLength(1);
+  await expect(step).toBeFocused();
+  await app.keyboard.press("Escape");
+  await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
+  expect(await mock.calls("channel_add")).toEqual([]);
+});
+
+for (const notes of [false, true]) {
+  test(`the waiting row returns focus after dismissal and placement ${notes ? "with maximized Notes" : "in the rack"}`, async ({ app, mock }) => {
+    await openLibrary(app);
+    const bell = app.getByRole("option", { name: /Bell/ });
+    const add = app.getByRole("button", { name: "+ Add channel" });
+    const kick = app.getByRole("button", { name: /^Kick Kick/ });
+    const maximize = async () => {
+      await app.keyboard.press("F7");
+      await app.getByRole("button", { name: "Maximize notes" }).click();
+      await expect(add).toHaveCount(0);
+    };
+    if (notes) await maximize();
+    await bell.click();
+    await app.getByRole("button", { name: "Put Bell back" }).press("Enter");
+    await expect(notes ? kick : add).toBeFocused();
+    const step = app.getByRole("button", { name: "Add Bell at step 3", exact: true });
+    if (notes) {
+      await bell.click();
+      await step.press("Escape");
+      await expect(kick).toBeFocused();
+      await step.press("Escape");
+      await expect(add).toBeFocused();
+      await maximize();
+    }
+    await bell.click();
+    await step.press("Enter");
+    await expect(app.getByRole("button", { name: /^Bell Bell/ })).toBeFocused();
+    expect(await mock.calls("channel_add")).toHaveLength(1);
+  });
+}
+
+function receivesPointer(item: Element) {
+  const box = item.getBoundingClientRect();
+  return item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+}
+
+test("every Add channel choice takes the pointer above the Playlist and a warning", async ({ app, mock }) => {
+  const warning = app.locator(".toast.warn").filter({ hasText: "Wait for the current edit." });
+  for (const [width, height] of [[1440, 900], [640, 400]]) {
+    await app.setViewportSize({ width, height });
+    if (width === 640) {
+      await mock.eval("m => m.refuseNext('project_edit', 'Wait for the current edit.')");
+      await app.getByRole("button", { name: "Mute Kick" }).click();
+      await expect(warning).toBeVisible();
+    }
+    await app.getByRole("button", { name: "+ Add channel" }).click();
+    const choices = app.getByRole("menu", { name: "Add channel" }).getByRole("menuitem");
+    await expect(choices.first()).toBeFocused();
+    for (const choice of await choices.all()) expect(await choice.evaluate(receivesPointer)).toBe(true);
+    if (width === 640) await expect(warning).toBeVisible();
+    await app.keyboard.press("Escape");
+  }
+});
+
+test.describe("a compact rack with twelve channels", () => {
+  const names = Array.from({ length: 12 }, (_, i) => "Kick " + (i + 1));
+  test.use({ seed: { project: project(names), files: soundsFor(names) } });
+
+  test("the last editor stays above the Playlist and the Add row as space returns", async ({ app }) => {
+    await app.setViewportSize({ width: 900, height: 560 });
+    await app.getByRole("button", { name: "Notes for Kick 12", exact: true }).click();
+    // At the minimum height Notes cannot shrink and its resize handle is hidden.
+    const editor = app.getByRole("region", { name: "Piano roll", exact: true });
+    await expect(editor).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => editor.evaluate(item => {
+      const box = item.getBoundingClientRect();
+      return item.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 1));
+    })).toBe(true);
+    await app.setViewportSize({ width: 900, height: 880 });
+    const handle = app.getByRole("separator", { name: "Notes height" });
+    await expect(app.getByRole("button", { name: "+ Add channel" })).toBeVisible();
+    await expect(handle).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => handle.evaluate(receivesPointer)).toBe(true);
+  });
 });
 
 test("a held drag owns placement until release or a rescan", async ({ app, mock }) => {

@@ -210,7 +210,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
   const revealEditor = useEffectEvent(() => {
     const viewport = area.current?.querySelector<HTMLElement>(".panel-rack");
     if (viewport && inline?.scroll) {
-      viewport.scrollTop = revealRow(inline.vertical, viewport.scrollTop, inline.rack - inline.title, inline.inset);
+      viewport.scrollTop = revealRow(inline.vertical, viewport.scrollTop, inline.rack - inline.title - inline.footer, inline.inset);
     }
   });
 
@@ -219,7 +219,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
     previousChannel.current = channel;
     if (empty && document.activeElement === document.body) area.current?.querySelector<HTMLElement>(".add-channel")?.focus();
     revealEditor();
-  }, [channel, inline?.vertical.open?.top, inline?.vertical.open?.height, inline?.title, inline?.rack, size?.width]);
+  }, [channel, inline?.vertical.open?.top, inline?.vertical.open?.height, inline?.title, inline?.rack, inline?.footer, size?.width]);
 
   useEffect(() => {
     channelSelect(channel).catch((e: unknown) => onError(errorText(e)));
@@ -342,7 +342,8 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>
               <div className="workspace">
-                <div className="panel panel-rack" style={{ flex: "1 1 0" }}>
+                <div className="panel panel-rack" style={{ flex: "1 1 0",
+                  "--rack-footer": inline ? `${inline.footer}px` : undefined } as CSSProperties}>
                   <Rack sounds={sounds} resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
                     onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel} onOpenMixer={openMixerTrack}
                     editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}

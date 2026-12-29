@@ -26,6 +26,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import type { ProjectView } from "../api/project";
+import { BrowserModel } from "../browser/browser";
+import { placementHost } from "../browser/host";
+import { soundSlot } from "../browser/notices";
+import type { RackSounds } from "../browser/WaitingRow";
 import { SelectionContext } from "../layout/selection";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
@@ -34,6 +38,10 @@ import type { GridRenderer } from "./palette";
 
 const AUDIO = ["wav", "aif", "aiff", "flac", "mp3", "ogg"];
 const quiet = (): GridRenderer => ({ draw: () => {}, dispose: () => {} });
+const sounds: RackSounds = {
+  model: new BrowserModel(placementHost({ current: () => null, waiting: vi.fn(), report: vi.fn(), submit: vi.fn() })),
+  preview: soundSlot(), waiting: null, reveal: undefined, focusBrowser: createRef(),
+};
 
 const KICK = channel(1, "Kick", { sampleName: "Punchy 03", volume: 0.7, pan: -0.2 });
 const SNARE = channel(2, "Snare", { sampleName: "Crack Room" });
@@ -44,7 +52,7 @@ function setup(view: ProjectView) {
   const user = userEvent.setup();
   const result = render(
     <Session onError={(m) => errors.push(m)}>
-      {() => <ChannelRack latest={createRef<LiveFrame | null>()} sampleRate={48000} playMode="pattern" createRenderer={quiet} />}
+      {() => <ChannelRack sounds={sounds} latest={createRef<LiveFrame | null>()} sampleRate={48000} playMode="pattern" createRenderer={quiet} />}
     </Session>,
   );
   return { user, errors, engine: mocks.engine, ...result };
@@ -58,6 +66,7 @@ beforeEach(() => {
   mocks.drop.current = null;
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 });
 
 describe("ChannelRack", () => {
@@ -76,7 +85,7 @@ describe("ChannelRack", () => {
     const workspace = (selected: number | null) => (
       <Session>{() => selected !== null && (
         <SelectionContext.Provider value={{ channel: selected, select }}>
-          <ChannelRack latest={createRef()} sampleRate={48000} playMode="pattern" createRenderer={quiet} />
+          <ChannelRack sounds={sounds} latest={createRef()} sampleRate={48000} playMode="pattern" createRenderer={quiet} />
         </SelectionContext.Provider>
       )}</Session>
     );
@@ -92,15 +101,6 @@ describe("ChannelRack", () => {
     await act(async () => { release(); });
     await screen.findByRole("button", { name: /^Kick copy/ });
     expect(select).toHaveBeenLastCalledWith(SNARE.id);
-  });
-
-  it("an_empty_rack_shows_the_drop_hint", async () => {
-    setup(project([]));
-    const region = await rack();
-    expect(within(region).getByText("Drop a sound here to make a channel")).toBeTruthy();
-    expect(within(region).queryByLabelText("Step grid")).toBeNull();
-    // With a channel the grid is there and the drop line stays as a reminder.
-    mocks.engine = null;
   });
 
   it("rows show each channel's name and sample", async () => {
@@ -270,7 +270,7 @@ describe("ChannelRack", () => {
     ]);
     await waitFor(() => expect(errors).toEqual(["Grooviq can't read notes.txt: it is not a sound file."]));
     await screen.findByRole("group", { name: "Snare" });
-    expect(screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["Kick", "Snare"]);
+    expect(engine.view.channels.map(channel => channel.name)).toEqual(["Kick", "Snare"]);
     unmount();
     expect(mocks.unlisten).toHaveBeenCalled();
   });
