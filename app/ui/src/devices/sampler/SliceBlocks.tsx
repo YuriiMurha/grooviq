@@ -7,6 +7,8 @@ import type { SamplerSuggestions } from "../../api/generated/contract";
 import { useCuts } from "./useCuts";
 import { useBlockDrag } from "./useBlockDrag";
 import { useFlags } from "./useFlags";
+import { useShape } from "./useShape";
+import { ShapeStrip } from "./ShapeStrip";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
@@ -112,15 +114,20 @@ const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, di
     {...handlers(slice)} />;
 });
 
-const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selected, reverse, pick }: {
+const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selected, reverse, pick, down }: {
+  down: ReturnType<typeof useShape>["down"];
   slice: SliceBlock; left: number; top: number; width: number; height: number; selected: boolean;
   reverse: boolean; pick: (slice: SliceBlock) => void;
 }) {
+  const fill = Math.min(1, slice.gain) * (height - (height > 55 ? 20 : 14));
   return <button type="button" tabIndex={-1} aria-pressed={selected} aria-label={describe(slice, reverse)}
+    data-hint="Drag the block for pitch, the grip for level. Higher is also shorter with timing Off."
+    onPointerDown={e => { if (e.button === 0) { pick(slice); down(e, slice, height); } }}
     data-backward={(slice.reverse !== reverse && width < 44) || undefined} data-tall={height > 55 || undefined}
     className="slice-hit" onClick={() => pick(slice)} style={{ left, top, width, height }}>
     {width >= 20 && height >= 28 && <b>{sliceNumber(slice)}{slice.reverse !== reverse && width >= 44 && " ←"}</b>}
     {width >= 70 && slice.cents !== 0 && height > 36 && <span>{pitch(slice.cents)}</span>}
+    {height >= 28 && width >= 34 && <i data-level="" aria-hidden="true" style={{ bottom: Math.max(0, fill - 5) }} />}
   </button>;
 });
 
@@ -187,7 +194,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     const next = moveView(view, frames, (at - view.start) / span - 0.5);
     if (next.start !== view.start) setView(next);
   }
-  const { picture } = flags;
+  const shape = useShape(sound, selected, cuts, w, h, !!flags.held || !!amount.draft);
+  const picture = flags.held || flags.picture !== sound ? flags.picture : shape.picture;
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
@@ -220,7 +228,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     const el = surface.current!;
     function wheel(event: WheelEvent) {
       event.preventDefault();
-      if (flags.held || el.querySelector(".wmark.dragging")) return;
+      if (flags.held || shape.held || el.querySelector(".wmark.dragging")) return;
       const bounds = el.getBoundingClientRect();
       const factor = event.deltaMode === 1 ? 16 : 1;
       const zoom = event.ctrlKey || event.metaKey;
@@ -231,11 +239,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     }
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [frames, flags.held]);
+  }, [frames, flags.held, shape.held]);
 
   const choose = useCallback((slice: SliceBlock) => {
     setId(slice.id);
-    const end = slices[slices.indexOf(slice) + 1]?.trigger ?? frames;
+    const end = slices[slices.findIndex(s => s.id === slice.id) + 1]?.trigger ?? frames;
     if (slice.trigger >= view.end || end <= view.start) {
       setView(moveView(view, frames, (slice.trigger - view.start) / span));
     }
@@ -267,9 +275,10 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     </div>
   ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy, proposal, returnFocus]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
-    <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
-      selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
-  return <section className="slice-blocks" aria-label="Blocks">
+    <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height} down={shape.down}
+      selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick, shape.down]);
+  return <section className="slice-blocks" aria-label="Blocks" onKeyUp={shape.keyUp}
+    onKeyDown={e => { if ((e.target as Element).closest(".block-surface, .block-keys")) shape.key(e); }}>
     <div className="block-bar">
       <strong title={name}>{name}</strong>
       <span className="block-duration">{seconds(frames, rate)}</span>
@@ -333,10 +342,10 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
           cuts.act({ type: "knife", time: view.start + (e.clientX - box.left) * span / box.width,
             snapFrames: 6 * span / box.width, altKey: e.altKey });
         }}
-        onKeyDown={key}>
+        onKeyDown={key} {...shape.pointer}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls}
-          busy={cuts.busy || !!flags.held || !!amount.draft} />
+          busy={cuts.busy || !!flags.held || !!amount.draft || shape.held} />
         {marks.map(({ start: frame, trigger }) => {
           const time = trigger ?? timeFrame(picture, frame);
           const x = (time - view.start) / span;
@@ -352,13 +361,14 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
         onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
     </div>
+    {slices.length > 1 ? <ShapeStrip shape={shape} index={index} act={cuts.act} compact={w <= 593} /> :
     <div className="block-detail" role="status" aria-label={describe(selected, reverse)}>
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
       {!!suggestions?.omitted && <span>{limited ? "Some hits aren't marked." : "Only the 63 strongest hits are marked."}</span>}
       {suggestions === null && <span>Couldn't find hits. Cut by hand or use Grid.</span>}
-    </div>
+    </div>}
     <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse}
       assigned={sound.playback.mode === "one" ? sound.playback.id : undefined} />
     {cuts.question}
