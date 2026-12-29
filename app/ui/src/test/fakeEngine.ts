@@ -109,6 +109,7 @@ export function createFakeEngine(initial: ProjectView) {
           sampleNameBasis: null,
           sampleReference: null,
           sampleFrames: 48_000,
+          stepAudible: true,
           missing: false,
           volume: 1,
           pan: 0,
@@ -130,7 +131,7 @@ export function createFakeEngine(initial: ProjectView) {
         const path = String(args?.path);
         const name = (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
         view.channels = view.channels.map((c) =>
-          c.id === args?.channel ? { ...c, missing: false, sampleName: name } : c,
+          c.id === args?.channel ? { ...c, missing: false, stepAudible: true, sampleName: name } : c,
         );
         return touch();
       }
@@ -181,6 +182,7 @@ export function channel(id: number, name: string, extra: Partial<ChannelView> = 
     sampleReference: null,
     missing: false,
     sampleFrames: 48_000,
+    stepAudible: true,
     volume: 1,
     pan: 0,
     mute: false,

@@ -337,6 +337,7 @@ fn decoded_geometry_mismatch_is_silent_and_blocks_only_export() {
             .is_none()
     );
     assert_eq!(session.sample(1).unwrap().len(), 256);
+    assert!(!session.view().channels[0].step_audible);
     assert_eq!(
         session.project().patterns[0].notes,
         project.patterns[0].notes
@@ -1295,6 +1296,7 @@ fn recovering_a_missing_sound_is_one_step_and_undo_keeps_exact_text() {
             out
         };
         assert_eq!(hear(&mut p, 1), [0.; 1024]);
+        assert!(!s.view().channels[0].step_audible);
         assert!(s.history_head(true).is_none());
         s.set_channel_sample(
             1,
@@ -1305,6 +1307,7 @@ fn recovering_a_missing_sound_is_one_step_and_undo_keeps_exact_text() {
         )
         .unwrap();
         let expected = hear(&mut p, 2);
+        assert!(s.view().channels[0].step_audible);
         assert!(expected.iter().any(|x| x.abs() > 0.01));
         assert_eq!(s.history_usage().0, 1);
         sizes.push(s.history_usage().2);
@@ -1314,6 +1317,7 @@ fn recovering_a_missing_sound_is_one_step_and_undo_keeps_exact_text() {
         assert!(s.history_head(true).is_none());
         assert_eq!(s.history_head(false).unwrap().channel, Some(1));
         assert_eq!(hear(&mut p, 3), [0.; 1024]);
+        assert!(!s.view().channels[0].step_audible);
         assert_eq!(s.sample(1).is_some(), wrong_audio);
         assert!(s.project().channels[0].sampler_quarantined());
         assert!(s.checked_export_state().is_err());
@@ -1324,6 +1328,7 @@ fn recovering_a_missing_sound_is_one_step_and_undo_keeps_exact_text() {
         drop(zip);
         history_step(&mut s, false);
         assert_eq!(hear(&mut p, 4), expected);
+        assert!(s.view().channels[0].step_audible);
         assert_eq!(
             s.checked_export_state().unwrap().channels,
             c.lock().unwrap().state().channels

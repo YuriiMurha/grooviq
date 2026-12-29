@@ -24,7 +24,11 @@ describe("flashAt", () => {
 });
 
 describe("silentRows", () => {
-  const row = (mute: boolean, solo: boolean) => ({ mute, solo });
+  const row = (mute: boolean, solo: boolean) => ({ mute, solo, stepAudible: true });
+
+  it("keeps a closed route dark even if another channel hits the same step", () => {
+    expect(silentRows([{ ...row(false, false), stepAudible: false }, row(false, false)])).toEqual([true, false]);
+  });
 
   it("follows the engine: a solo silences the other channels, even while it is muted itself", () => {
     expect(silentRows([row(false, false), row(true, false)])).toEqual([false, true]);

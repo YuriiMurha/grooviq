@@ -115,16 +115,17 @@ pub(crate) fn engine_state_with_budget(
     samples: &HashMap<u32, Arc<SampleBuf>>,
     budget: Option<&MediaBudget>,
 ) -> Result<EngineState, MixerError> {
-    build_state(project, samples, budget, None)
+    let mix = crate::mixer_compile::compile_mix(project)?;
+    build_state(project, samples, mix, budget, None)
 }
 
 pub(crate) fn build_state(
     project: &Project,
     samples: &HashMap<u32, Arc<SampleBuf>>,
+    mix: grooviq_engine::mixer::MixSetup,
     budget: Option<&MediaBudget>,
     failed: Option<&mut Vec<u32>>,
 ) -> Result<EngineState, MixerError> {
-    let mix = crate::mixer_compile::compile_mix(project)?;
     let mut channels = channel_setups(project, samples);
     prepare_samplers(project, &mut channels, budget, failed)?;
 

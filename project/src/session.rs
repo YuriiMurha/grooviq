@@ -296,6 +296,8 @@ pub struct ChannelView {
         ts(type = "number | null")
     )]
     pub sample_frames: Option<u64>,
+    /// A hit on this channel can be heard, levels aside.
+    pub step_audible: bool,
     pub volume: f32,
     pub pan: f32,
     pub mute: bool,
@@ -760,6 +762,7 @@ pub struct Session {
     history_limits: crate::HistoryLimits,
     arrangement_revision: u64,
     pattern_note_floors: HashMap<u32, (u32, u32)>,
+    channel_gates: grooviq_engine::mixer::ChannelGates,
     compiled_song: grooviq_engine::SongData,
     song_error: Option<String>,
     song_note_limit: usize,
@@ -942,6 +945,7 @@ impl Session {
             history_limits: Default::default(),
             arrangement_revision: 0,
             pattern_note_floors: HashMap::new(),
+            channel_gates: Default::default(),
             compiled_song: Default::default(),
             song_error: None,
             song_note_limit: grooviq_engine::MAX_SONG_NOTES,
@@ -1971,6 +1975,7 @@ impl Session {
             |s| s.to_string_lossy().into_owned(),
         );
         let roll = roll_channels(pattern);
+        let any_solo = self.project.channels.iter().any(|c| c.solo);
         let numbers: HashMap<_, _> = self
             .project
             .mixer
@@ -2003,7 +2008,14 @@ impl Session {
                 .project
                 .channels
                 .iter()
-                .map(|c| self.channel_view(c, roll.contains(&c.id), routes.get(&c.id).copied()))
+                .map(|c| {
+                    self.channel_view(
+                        c,
+                        roll.contains(&c.id),
+                        routes.get(&c.id).copied(),
+                        any_solo,
+                    )
+                })
                 .collect(),
             pattern: PatternView {
                 id: pattern.id,
@@ -2031,7 +2043,13 @@ impl Session {
         }
     }
 
-    fn channel_view(&self, c: &Channel, roll: bool, route: Option<(u32, u32)>) -> ChannelView {
+    fn channel_view(
+        &self,
+        c: &Channel,
+        roll: bool,
+        route: Option<(u32, u32)>,
+        any_solo: bool,
+    ) -> ChannelView {
         let sample_name = self.files.get(&c.id).map(|f| f.name.clone()).or_else(|| {
             c.sample
                 .as_ref()
@@ -2074,6 +2092,15 @@ impl Session {
                 .map(|s| s.path.to_string_lossy().into_owned()),
             missing: c.sample.is_some() && !self.decoded.contains_key(&c.id),
             sample_frames: self.decoded.get(&c.id).map(|s| s.len() as u64),
+            step_audible: (c.instrument == InstrumentKind::Synth
+                || (self.decoded.contains_key(&c.id) && !c.sampler_quarantined()))
+                && ChannelMix {
+                    mute: c.mute,
+                    solo: c.solo,
+                    ..Default::default()
+                }
+                .audible(any_solo)
+                && self.channel_gates.is_open(ChannelId(c.id)),
             volume: c.volume,
             pan: c.pan,
             mute: c.mute,
@@ -3265,10 +3292,13 @@ impl Session {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
         self.admit_media(&files, &decoded)?;
+        let (mix, gates) =
+            crate::mixer_compile::compile_with_gates(&project).map_err(mixer_error)?;
         let mut failed = Vec::new();
         let mut state = crate::compile::build_state(
             &project,
             &decoded,
+            mix,
             Some(&self.media_budget),
             Some(&mut failed),
         )
@@ -3344,6 +3374,7 @@ impl Session {
         self.trim_history = Default::default();
         self.record_settle = None;
         self.project = project;
+        self.channel_gates = gates;
         self.compiled_song = song;
         self.song_error = error;
         self.files = files;

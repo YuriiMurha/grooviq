@@ -4324,3 +4324,294 @@ fn auto_strip_keeps_solo_and_every_incoming_or_outgoing_connection() {
         assert_eq!(s.project().mixer, before);
     }
 }
+
+mod step_audibility {
+    use super::*;
+    use engine::{ChannelId, Command, EngineConfig, SeqNote};
+    use grooviq_project::session::Edit;
+    use serde_json::json;
+
+    const RATE: EngineConfig = EngineConfig {
+        sample_rate: 48_000.0,
+    };
+
+    fn song() -> Loaded {
+        let mut loaded = audio_fixture(false);
+        let mut project = Project::new();
+        for id in 1..=6 {
+            let mut channel: grooviq_project::Channel = serde_json::from_value(json!({
+                "id":id, "name":format!("Voice {id}"), "instrument":if id<=3 {"synth"} else {"sampler"}
+            })).unwrap();
+            // The fourth sample is decoded, the fifth has no reference and the sixth is missing.
+            if id == 4 || id == 6 {
+                channel.sample = Some(SampleRef {
+                    path: format!("{id}.wav").into(),
+                    file: None,
+                });
+            }
+            project.channels.push(channel);
+        }
+        project.next_id = 7;
+        let mix = &mut project.mixer;
+        mix.mode = Mode::Routed;
+        // A three-bus chain plus an independent muted destination.
+        for (id, output) in [(1, 2), (2, 3), (3, 0), (4, 0)] {
+            mix.tracks.push(Track {
+                id,
+                name: format!("Bus {id}"),
+                output: Some(output),
+                mute: id == 4,
+                ..Track::master()
+            });
+        }
+        mix.next_track_id = 5;
+        for (channel, destination) in [(1, 1), (2, 3), (4, 2)] {
+            mix.sources.push(Assignment {
+                source: SourceKey::Channel(channel),
+                destination,
+            });
+        }
+        loaded.project = project;
+        loaded
+    }
+
+    fn open(s: &mut Session, loaded: Loaded) {
+        let decoded = grooviq_project::decode_samples(&loaded);
+        s.open("steps.grooviq".as_ref(), loaded, decoded).unwrap();
+    }
+
+    fn assert_hits(s: &Session, expected: [bool; 4]) {
+        let channels = s.view().channels;
+        let mut expected = expected.to_vec();
+        expected.extend([false, false]);
+        assert_eq!(
+            channels.iter().map(|c| c.step_audible).collect::<Vec<_>>(),
+            expected
+        );
+        for channel in channels {
+            // Isolate only the note. All channels and their solo states must stay installed.
+            let mut state = s.checked_export_state().unwrap();
+            state.pattern.notes = vec![SeqNote {
+                channel: ChannelId(channel.id),
+                tick: 0,
+                key: 60,
+                length: 240,
+                velocity: 0.8,
+                slide: false,
+            }];
+            let audio = engine::render_offline_with(RATE, state, &[(0, Command::Play)], 2048, 64);
+            assert!(audio.iter().all(|v| v.is_finite()));
+            assert_eq!(
+                audio.iter().any(|&v| v != 0.0),
+                channel.step_audible,
+                "channel {}",
+                channel.id
+            );
+        }
+    }
+
+    #[test]
+    fn step_audible_matches_offline_hits_across_routes_and_history() {
+        let (controller, mut processor) = engine::engine(RATE);
+        let mut s = Session::new(Arc::new(Mutex::new(controller)));
+        open(&mut s, song());
+        let all = [true; 4];
+        assert_hits(&s, all);
+        let mut settle = || processor.process(&mut [0.0; 4096], 2);
+        settle();
+        for (ops, expected) in [
+            (
+                vec![Op::SetTrackMute {
+                    track: IdRef::Id(0),
+                    mute: true,
+                }],
+                [false; 4],
+            ),
+            (
+                vec![Op::SetTrackSolo {
+                    track: IdRef::Id(2),
+                    solo: true,
+                }],
+                [true, false, false, true],
+            ),
+            (
+                vec![Op::SetTrackMute {
+                    track: IdRef::Id(2),
+                    mute: true,
+                }],
+                [false, true, true, false],
+            ),
+            (
+                vec![Op::SetTrackMute {
+                    track: IdRef::Id(1),
+                    mute: true,
+                }],
+                [false, true, true, true],
+            ),
+            (
+                vec![Op::Assign {
+                    source: SourceKey::Channel(2),
+                    destination: IdRef::Id(4),
+                }],
+                [true, false, true, true],
+            ),
+        ] {
+            mixer(&mut s, ops);
+            settle();
+            assert_hits(&s, expected);
+            history(&mut s, true);
+            settle();
+            assert_hits(&s, all);
+            history(&mut s, false);
+            settle();
+            assert_hits(&s, expected);
+            history(&mut s, true);
+            settle();
+        }
+
+        mixer(
+            &mut s,
+            vec![Op::Assign {
+                source: SourceKey::Channel(2),
+                destination: IdRef::Id(4),
+            }],
+        );
+        settle();
+        mixer(
+            &mut s,
+            vec![Op::DeleteTrack {
+                track: IdRef::Id(4),
+            }],
+        );
+        settle();
+        assert_hits(&s, all);
+        history(&mut s, true);
+        settle();
+        assert_hits(&s, [true, false, true, true]);
+
+        // Refusing a cycle must also discard the unmute in the same batch.
+        let (generation, revision) = s.mixer_stamp();
+        assert!(
+            s.edit_mixer(
+                generation,
+                revision,
+                vec![
+                    Op::SetTrackMute {
+                        track: IdRef::Id(4),
+                        mute: false
+                    },
+                    Op::SetOutput {
+                        track: IdRef::Id(3),
+                        output: IdRef::Id(1)
+                    }
+                ],
+                Instant::now()
+            )
+            .is_err()
+        );
+        assert_hits(&s, [true, false, true, true]);
+        let mut direct = song();
+        direct.project.mixer = Mixer::default();
+        open(&mut s, direct);
+        assert_hits(&s, all);
+    }
+
+    #[test]
+    fn step_audible_keeps_the_accepted_mix_if_the_command_queue_is_full() {
+        let (controller, mut processor) = engine::engine(RATE);
+        let controller = Arc::new(Mutex::new(controller));
+        let mut s = Session::new(controller.clone());
+        open(&mut s, song());
+        processor.process(&mut [0.; 4096], 2);
+        let before = s.view();
+        let (generation, revision) = s.mixer_stamp();
+        while controller.lock().unwrap().send(Command::Stop).is_ok() {}
+        let mute = Op::SetTrackMute {
+            track: IdRef::Id(2),
+            mute: true,
+        };
+        assert!(
+            s.edit_mixer(generation, revision, vec![mute.clone()], Instant::now())
+                .is_err()
+        );
+        assert_eq!(s.view(), before);
+        processor.process(&mut [0.; 4096], 2);
+        mixer(&mut s, vec![mute]);
+        assert_hits(&s, [false, true, true, false]);
+    }
+
+    #[test]
+    fn step_audible_follows_sends_but_not_detectors() {
+        for tap in [Tap::Pre, Tap::Post] {
+            let (controller, mut processor) = engine::engine(RATE);
+            let mut s = Session::new(Arc::new(Mutex::new(controller)));
+            let mut loaded = song();
+            loaded.project.mixer.tracks[2].mute = true;
+            open(&mut s, loaded);
+            assert_hits(&s, [false, true, true, false]);
+            processor.process(&mut [0.; 4096], 2);
+            mixer(
+                &mut s,
+                vec![
+                    Op::AddInsert {
+                        track: IdRef::Id(3),
+                        index: 0,
+                        device: "comp".into(),
+                        params: COMP_PARAMS.to_vec(),
+                        preset: None,
+                    },
+                    Op::SetSidechain {
+                        previous: None,
+                        from: IdRef::Id(1),
+                        to: IdRef::Created(0),
+                        tap,
+                    },
+                ],
+            );
+            assert_hits(&s, [false, true, true, false]);
+            processor.process(&mut [0.; 4096], 2);
+            mixer(
+                &mut s,
+                vec![Op::CreateSend {
+                    from: IdRef::Id(1),
+                    to: IdRef::Id(3),
+                    tap,
+                    gain: 0.5,
+                }],
+            );
+            assert_hits(&s, [true, true, true, false]);
+            processor.process(&mut [0.; 4096], 2);
+            history(&mut s, true);
+            assert_hits(&s, [false, true, true, false]);
+        }
+    }
+
+    #[test]
+    fn step_audible_combines_rack_solo_and_sound_but_ignores_levels() {
+        let (controller, mut processor) = engine::engine(RATE);
+        let mut s = Session::new(Arc::new(Mutex::new(controller)));
+        open(&mut s, song());
+        processor.process(&mut [0.; 4096], 2);
+        let mix = |mute, solo, volume| Edit::SetChannelMix {
+            channel: 1,
+            volume,
+            pan: 0.,
+            mute,
+            solo,
+        };
+        s.apply(mix(true, true, 1.), Instant::now()).unwrap();
+        assert_hits(&s, [false; 4]);
+        s.apply(mix(false, true, 1.), Instant::now()).unwrap();
+        assert_hits(&s, [true, false, false, false]);
+        s.apply(mix(false, false, 0.), Instant::now()).unwrap();
+        mixer(
+            &mut s,
+            vec![Op::SetFader {
+                track: IdRef::Id(3),
+                level: Level::Silence,
+                pan: 0.,
+            }],
+        );
+        assert!(s.view().channels.iter().take(4).all(|c| c.step_audible));
+    }
+}

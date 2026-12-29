@@ -86,7 +86,7 @@ impl ChannelMix {
     }
 
     /// Whether the channel is heard, given whether any channel is soloed.
-    pub(crate) fn audible(self, any_solo: bool) -> bool {
+    pub fn audible(self, any_solo: bool) -> bool {
         !self.mute && (self.solo || !any_solo)
     }
 }

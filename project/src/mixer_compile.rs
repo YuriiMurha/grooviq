@@ -14,6 +14,33 @@ fn tap(tap: Tap) -> engine::Tap {
 
 /// Validate the complete stored mixer and expand it over the project's effective sources.
 pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
+    let mix = setup(project)?;
+    mix.validate_for_channels(
+        project
+            .channels
+            .iter()
+            .map(|c| grooviq_engine::ChannelId(c.id)),
+    )
+    .map_err(|err| MixerError::Graph(format!("live mixer topology: {err}")))?;
+    Ok(mix)
+}
+
+pub(crate) fn compile_with_gates(
+    project: &Project,
+) -> Result<(engine::MixSetup, engine::ChannelGates), MixerError> {
+    let mix = setup(project)?;
+    let gates = mix
+        .validated_channel_gates(
+            project
+                .channels
+                .iter()
+                .map(|c| grooviq_engine::ChannelId(c.id)),
+        )
+        .map_err(|err| MixerError::Graph(format!("live mixer topology: {err}")))?;
+    Ok((mix, gates))
+}
+
+fn setup(project: &Project) -> Result<engine::MixSetup, MixerError> {
     project.validate_mixer()?;
     let mixer = &project.mixer;
     if mixer.mode == Mode::LegacyDirect {
@@ -140,7 +167,7 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
             destination: engine::MASTER,
         }),
     );
-    let mix = engine::MixSetup::Controlled {
+    Ok(engine::MixSetup::Controlled {
         mix: engine::RoutedMix {
             mixer: engine::Mixer {
                 tracks,
@@ -152,13 +179,5 @@ pub fn compile_mix(project: &Project) -> Result<engine::MixSetup, MixerError> {
             devices,
         },
         controls,
-    };
-    mix.validate_for_channels(
-        project
-            .channels
-            .iter()
-            .map(|c| grooviq_engine::ChannelId(c.id)),
-    )
-    .map_err(|err| MixerError::Graph(format!("live mixer topology: {err}")))?;
-    Ok(mix)
+    })
 }
