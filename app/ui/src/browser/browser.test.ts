@@ -755,3 +755,25 @@ test("reusing the same pick clears its previous cloud failure", async () => {
   f.model.listen(sound);
   expect(f.model.canPlace).toBe(true);
 });
+
+test("the first personal folder takes priority without displacing a later starter selection", async () => {
+  const { model, folder, update } = fixture();
+  const starter: Folder = { ...folder, id: 0, name: "Starter sounds", sounds: 8 };
+  update([starter]);
+  expect(model.folder).toBe(starter);
+  update([folder, starter]);
+  expect(model.folder).toBe(folder);
+  model.selectFolder(0);
+  update([{ ...folder, revision: 2 }, starter]);
+  expect(model.folder).toBe(starter);
+  for (const action of ["remove", "cancel", "refresh"] as const) {
+    const invoke = vi.spyOn(model.host, action);
+    await model.manage(action);
+    expect(invoke).not.toHaveBeenCalled();
+  }
+  model.selectFolder(folder.id);
+  update([starter]);
+  expect(model.folder).toBe(starter);
+  update([]);
+  expect(model.folder).toBeUndefined();
+});

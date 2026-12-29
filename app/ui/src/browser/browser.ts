@@ -8,6 +8,9 @@ import { copyDestination, type Placement, type Swap } from "./placement";
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
 export type Category = typeof categories[number];
 
+// Personal grants start at one. Zero exists only when a validated pack is installed.
+export const starterRoot = 0;
+
 export interface Folder {
   id: number;
   name: string;
@@ -262,6 +265,7 @@ export class BrowserModel {
     this.connected = true;
     const unwatch = this.host.watch((folders, notice) => {
       const current = this.folder;
+      const firstPersonal = current?.id === starterRoot && this.folders.length === 1 && folders.length > 1;
       this.folders = folders;
       this.notice = notice ?? "";
       const voice = this.voice;
@@ -272,7 +276,12 @@ export class BrowserModel {
         if (source.status === "missing") this.checking = undefined;
         else this.refreshSelection(this.selected, source.revision);
       }
-      this.folder = folders.find(f => f.id === current?.id) ?? folders[0];
+      if (firstPersonal) {
+        this.stop();
+        this.text = "";
+        this.category = "All";
+      }
+      this.folder = firstPersonal ? folders[0] : folders.find(f => f.id === current?.id) ?? folders[0];
       if (current?.id !== this.folder?.id || current?.revision !== this.folder?.revision ||
           current?.status !== this.folder?.status && this.folder?.status === "missing") {
         this.resetResults();
@@ -712,7 +721,7 @@ export class BrowserModel {
     const current = this.folder;
     try {
       if (action === "choose") await this.host.choose();
-      else if (current) await this.host[action](current.id);
+      else if (current && current.id !== starterRoot) await this.host[action](current.id);
     } catch {
       if (this.connected && this.folder?.id === current?.id) {
         this.message = folderNotice;

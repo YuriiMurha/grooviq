@@ -7,7 +7,7 @@ import { allowPanelStep, placementEscape } from "./placement";
 import { hitStepGridDrop } from "./soundDropTargets";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
-import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
+import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, starterRoot, time, visibleRange } from "./browser";
 import type { Detail, Folder, Sound } from "./browser";
 import type { StartDrag } from "./soundDrag";
 import "./browser.css";
@@ -188,15 +188,16 @@ function Announcements({ folder, model }: { folder: Folder; model: BrowserModel 
 }
 
 function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
+  const starter = folder.id === starterRoot;
   const scanning = busy(folder);
   const action = scanning ? "Cancel scan" : "Refresh folder";
   return (
-    <div className="sb-folders">
+    <div className="sb-folders" data-starter={starter || undefined}>
       <Menu<string> label="Sound folders" title={folder.name} triggerClass="sb-picker"
         items={[
           ...model.folders.map(f => ({ action: String(f.id), label: f.name, icon: "folder-open" as const,
             shortcut: f.status === "missing" ? "Missing" : f.sounds.toLocaleString("en-US") })),
-          { action: "remove", label: "Remove from library", icon: "x" },
+          ...(starter ? [] : [{ action: "remove", label: "Remove from library", icon: "x" as const }]),
         ]}
         onAction={choice => {
           if (choice === "remove") void model.manage("remove");
@@ -204,10 +205,10 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
         }}>
         <Glyph name="folder-open" /><span>{folder.name}</span>
       </Menu>
-      <button type="button" className="sb-icon" title={action} aria-label={action}
+      {!starter && <button type="button" className="sb-icon" title={action} aria-label={action}
         onClick={() => void model.manage(scanning ? "cancel" : "refresh")}>
         <Glyph name={scanning ? "x" : "refresh-cw"} />
-      </button>
+      </button>}
     </div>
   );
 }
@@ -243,6 +244,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const hadFolder = useRef(false);
   const open = !narrow || expanded;
   const folder = model.folder;
+  const starterOnly = folder?.id === starterRoot && model.folders.length === 1;
   const status = folder && problem(folder);
   const showEmpty = folder && !model.count && !model.loading && !model.error && !busy(folder);
   const pitch = density === "compact" ? 34 : 50;
@@ -422,8 +424,8 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
           <Glyph name="audio-waveform" /><h2>Sounds</h2>
-          {folder && <button type="button" className="sb-icon" title="Add folder" aria-label="Add folder"
-            onClick={() => void model.manage("choose")}><Glyph name="folder-plus" /></button>}
+          {folder && <button type="button" className={starterOnly ? "sb-choose" : "sb-icon"} title="Add folder" aria-label="Add folder"
+            onClick={() => void model.manage("choose")}><Glyph name="folder-plus" />{starterOnly && "Add folder"}</button>}
           {narrow && <button type="button" className="sb-icon" title="Close" aria-label="Close browser" onClick={close}>
             <Glyph name="x" /></button>}
         </header>
