@@ -115,7 +115,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const dropPreview = useRef<RenderClip | null>(null);
   const patternDropPreview = useRef<RenderClip | null>(null);
   const [dropTrack, setDropTrack] = useState<number | null>(null);
-  const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
+  const [relinkError, setRelinkError] = useState<(ArrangementStamp & { asset: number; message: string }) | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
   const [displayAttempt, setDisplayAttempt] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -344,6 +344,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (busy || !snapshot || missingAsset === null || pickingRelink.current || isProjectReplacing() || modalIsOpen()) return;
     const replacements = projectGeneration();
     const current = () => replacements === projectGeneration() && !isProjectReplacing();
+    const report = (message: string) => {
+      const latest = model.automationContext().state.snapshot;
+      if (latest?.generation === snapshot.generation) {
+        setRelinkError({ generation: latest.generation, revision: latest.revision, asset: missingAsset, message });
+      }
+    };
     pickingRelink.current = true;
     setRelinkError(null);
     try {
@@ -352,10 +358,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       const result = current() && !modalIsOpen() ? await model.relinkAudio(snapshot, missingAsset, path) : null;
       if (replacements === projectGeneration() &&
           (!result || result.status === "blocked" || result.status === "stale" || result.status === "unsettled")) {
-        setRelinkError({ generation: snapshot.generation, message: "The audio couldn’t be relinked. Try again." });
+        report("The audio couldn’t be relinked. Try again.");
       }
     } catch (error) {
-      if (current()) setRelinkError({ generation: snapshot.generation, message: errorText(error) });
+      if (current()) report(errorText(error));
     } finally {
       pickingRelink.current = false;
     }
@@ -892,7 +898,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   ], [clips, selected, visibleIds]);
   // With a group selected, choosing None must still clear the selection.
   const pickerValue = selectedIds.length === 0 ? "" : selected?.toString() ?? null;
-  const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? projection.error;
+  const relinkMessage = relinkError && relinkError.generation === snapshot?.generation &&
+    relinkError.revision === snapshot.revision && missingAssets.has(relinkError.asset) ? relinkError.message : null;
+  const message = state.message ?? relinkMessage ?? projection.error;
   const needsReload = state.requiresRefresh || (!snapshot && !!state.message);
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
   const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);

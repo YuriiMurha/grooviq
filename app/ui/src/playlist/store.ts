@@ -154,8 +154,8 @@ function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | n
 // Missing audio forces a full page read. A relink targets the asset itself,
 // so a refreshed clip list is safe only while that same source is still missing.
 function stampForMedia(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null, asset?: number): ArrangementStamp | null {
-  if (asset !== undefined && current && admitted.generation === current.generation && current.revision >= admitted.revision &&
-      admitted.audioAssets.some(a => a.id === asset && a.missing) && current.audioAssets.some(a => a.id === asset && a.missing)) {
+  if (asset !== undefined && current && admitted.audioAssets.some(a => a.id === asset && a.missing) &&
+      current.audioAssets.some(a => a.id === asset && a.missing)) {
     return { generation: current.generation, revision: current.revision };
   }
   return stampForPages(admitted, current);
