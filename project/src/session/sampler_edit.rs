@@ -98,8 +98,9 @@ fn channel_notes(project: &Project, channel: u32) -> impl Iterator<Item = &Note>
         .filter(move |n| n.channel == channel)
 }
 
-/// Recount against the current notes, including inactive patterns. A level
-/// change or a moved cut that keeps the same keys playable needs no approval.
+/// Count this channel's notes across all patterns when the key assignment
+/// changes or a trim cuts off or restores a hit. Direct mute and level edits
+/// leave the assignment intact and take effect without confirmation.
 fn affected(project: &Project, row: &Channel, next: Option<&SamplerEdit>) -> usize {
     let old = row.recipe();
     let mode = old.map_or(Playback::Whole, |e| e.mode);
@@ -173,10 +174,10 @@ impl Session {
         previewed: usize,
         decision: SamplerDecision,
     ) -> Result<Option<&Channel>, SessionError> {
-        let row = self.check_sampler(stamp)?;
         if decision == SamplerDecision::Discard {
             return Ok(None);
         }
+        let row = self.check_sampler(stamp)?;
         if affected(&self.project, row, recipe) != previewed {
             return Err(invalid("The notes changed. Check the sound again."));
         }

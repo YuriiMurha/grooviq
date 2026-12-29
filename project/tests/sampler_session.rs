@@ -322,9 +322,12 @@ fn first_cut_confirms_all_patterns_reserves_used_keys_and_restores_the_voice_mod
     assert_eq!(plan.affected_notes(), 2);
     assert_eq!(plan.recipe().unwrap().map.slices()[1].key, 62);
     let before = r.snapshot();
-    assert!(
+    let error =
         r.s.apply_sampler_edit(plan, SamplerDecision::Apply, Instant::now())
-            .is_err()
+            .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Confirm how existing notes will play first."
     );
     assert_eq!(r.snapshot(), before);
     let steps = r.s.history_usage().0;
@@ -337,9 +340,12 @@ fn first_cut_confirms_all_patterns_reserves_used_keys_and_restores_the_voice_mod
         Instant::now(),
     )
     .unwrap();
-    assert!(
+    let error =
         r.s.apply_sampler_edit(stale, SamplerDecision::Confirm, Instant::now())
-            .is_err()
+            .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The notes changed. Check the sound again."
     );
     r.step(true);
     r.cut();
@@ -528,6 +534,18 @@ fn replacing_a_kept_edit_restores_exact_text_silence_and_the_way_back() {
         r.reopen(&path);
         assert_eq!(r.s.sample(1).is_none(), missing);
         assert!(r.s.checked_export_state().is_err());
+        if !missing {
+            let before = r.snapshot();
+            let error =
+                r.s.plan_sampler_edit(&r.stamp(), Change::Level(0.5))
+                    .unwrap_err();
+            assert!(matches!(error, SessionError::InvalidValue(_)));
+            assert_eq!(r.snapshot(), before);
+            r.s.save(None, dir.path()).unwrap();
+            let mut archive = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+            let saved = std::io::read_to_string(archive.by_name("project.json").unwrap()).unwrap();
+            assert!(saved.contains(raw));
+        }
         if original {
             let plan = r.plan(Change::Original);
             assert_eq!(plan.affected_notes(), 2);
@@ -832,16 +850,19 @@ fn notes_added_during_decode_survive_plain_swaps_and_invalidate_edited_swaps() {
         let before = r.snapshot();
         let (file, pcm) = sound(-4096);
         if edited {
-            assert!(
+            let error =
                 r.s.replace_sampler_sound(
                     plan,
                     SamplerDecision::Confirm,
                     Path::new("other.wav"),
                     file,
                     pcm,
-                    Instant::now()
+                    Instant::now(),
                 )
-                .is_err()
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The notes changed. Check the sound again."
             );
             assert_eq!(r.snapshot(), before);
         } else {
@@ -1143,4 +1164,82 @@ fn edit_history_charges_the_retained_slice_snapshots() {
     };
     let slice = std::mem::size_of::<grooviq_project::sampler_edit::Slice<SliceSettings>>();
     assert_eq!(cost(60) - cost(2), 2 * 58 * slice);
+}
+
+#[test]
+fn discard_returns_the_current_view_even_after_the_project_changed() {
+    let mut r = Rig::new(false);
+    let edit = r.plan(Change::Level(0.5));
+    let swap = r.s.plan_sampler_replacement(&r.stamp()).unwrap();
+    r.open(loaded(true));
+    let before = r.snapshot();
+    let view =
+        r.s.apply_sampler_edit(edit, SamplerDecision::Discard, Instant::now())
+            .unwrap();
+    assert_eq!(view, r.s.view());
+    let (file, pcm) = sound(-4096);
+    let view =
+        r.s.replace_sampler_sound(
+            swap,
+            SamplerDecision::Discard,
+            Path::new("other.wav"),
+            file,
+            pcm,
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(view, r.s.view());
+    assert_eq!(r.snapshot(), before);
+}
+
+#[test]
+fn muting_a_played_slice_needs_no_confirmation() {
+    let mut r = Rig::new(false);
+    r.cut();
+    assert!(r.live().iter().any(|x| x.abs() > 0.01));
+    let mute = r.plan(Change::Settings(vec![(
+        0,
+        SliceSettings {
+            muted: true,
+            ..Default::default()
+        },
+    )]));
+    assert_eq!(mute.affected_notes(), 0);
+    r.s.apply_sampler_edit(mute, SamplerDecision::Apply, Instant::now())
+        .unwrap();
+    assert!(r.live().iter().all(|&x| x == 0.));
+}
+
+#[test]
+fn identical_keys_on_another_sampler_do_not_count_toward_the_edit() {
+    let mut r = Rig::new(false);
+    let mut song = loaded(false);
+    let mut other = song.project.channels[0].clone();
+    other.id = 5;
+    song.project.channels.push(other);
+    song.project.next_id = 6;
+    song.samples.insert(5, sound(-4096).0);
+    for pattern in &mut song.project.patterns {
+        pattern.notes.push(Note {
+            channel: 5,
+            id: 2,
+            ..pattern.notes[0]
+        });
+        pattern.next_note_id = 3;
+    }
+    r.open(song);
+    let first = r.plan(Change::Recut {
+        starts: vec![0, 1024],
+        mode: None,
+    });
+    assert_eq!(first.affected_notes(), 2);
+    r.s.apply_sampler_edit(first, SamplerDecision::Confirm, Instant::now())
+        .unwrap();
+    assert_eq!(r.plan(Change::Trim(1024..2048)).affected_notes(), 1);
+    assert_eq!(
+        r.s.plan_sampler_replacement(&r.stamp())
+            .unwrap()
+            .affected_notes(),
+        2
+    );
 }
