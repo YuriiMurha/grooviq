@@ -1543,6 +1543,7 @@ version = "0.1.0"
 dependencies = [
  "grooviq-dsp",
  "grooviq-engine",
+ "grooviq-offline",
  "libc",
  "serde",
  "serde_json",
