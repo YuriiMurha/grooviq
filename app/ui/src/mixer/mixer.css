@@ -338,6 +338,10 @@
   box-shadow: none;
 }
 
+.mx-strip.master .mx-pan .dk-label {
+  color: var(--muted);
+}
+
 .mx-pan .dk-label,
 .mx-pan .dk-value {
   font-size: 11px;

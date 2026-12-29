@@ -78,6 +78,7 @@
 .playlist-seek-playhead { position: absolute; inset: 0 auto 0 0; width: 2px; transform: translateX(-4px); background: var(--text); pointer-events: none; }
 .playlist-loop { position: absolute; top: 0; bottom: 0; background: var(--select); opacity: .25; pointer-events: none; border-inline: 1px solid var(--select); }
 .playlist-loop[data-enabled="false"] { opacity: .1; }
+.playlist-loop[data-enabled="true"] ~ span { color: var(--text); }
 
 /* Docked controls set the minimum for the Playlist. A long song must not. */
 .playlist > :not(.playlist-scroll) { flex-shrink: 0; }
