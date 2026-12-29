@@ -48,6 +48,13 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     trimRef.current = trimSink(channel, { trim: (...args) => contextRef.current.trim?.(...args) ?? Promise.resolve(null) });
     sendRef.current = send;
     const cancel = () => gestures.cancelAll();
+    // Graph drags can leave focus elsewhere. Cancel before a window handles Escape.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !cancel()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
     const offTransition = registerGestureCancellation(cancel);
     const offReplacing = onProjectReplacing(cancel);
@@ -56,6 +63,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
       sender.dispose();
     });
     return () => {
+      window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
       offTransition();
       offReplacing();

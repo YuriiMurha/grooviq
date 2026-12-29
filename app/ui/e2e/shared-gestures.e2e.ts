@@ -31,6 +31,7 @@ test("tempo previews are transient and each completed gesture has one inverse", 
     expect(await stored()).toBe(120);
     if (escape) await app.keyboard.press("Escape");
     else await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await app.mouse.move(30, 180);
     await app.mouse.up();
     await expect.poll(heard).toBe(120);
     expect(await stored()).toBe(120);
@@ -106,10 +107,16 @@ for (const surface of ["filter", "envelope"] as const) {
       Number.isFinite(v) && Math.abs(v - original[i]) > 0.001)).toBe(true);
     expect(await mock.eval(stored)).toEqual(original);
     await app.keyboard.press("Escape");
+    const editor = app.getByRole("dialog", { name: "Bass synth" });
+    await expect(editor).toBeVisible();
+    await app.mouse.move(0, 0);
     await app.mouse.up();
     await expect.poll(async () => (await mock.eval<number[]>(live)).map(Math.fround)).toEqual(original.map(Math.fround));
     expect(await mock.eval(stored)).toEqual(original);
     expect((await mock.view()).dirty).toBe(false);
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+    await app.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
   });
 
   test(`dragging both ${surface} axes produces one reversible change`, async ({ app, mock }) => {
@@ -127,6 +134,43 @@ for (const surface of ["filter", "envelope"] as const) {
     await expect.poll(values).toEqual(moved);
   });
 }
+
+for (const param of ["tune", "start"] as const) {
+  test(`Escape takes back the sampler ${param} drag before closing its window`, async ({ app, mock }) => {
+    await app.getByRole("button", { name: "Edit the Kick sampler" }).click();
+    const editor = app.getByRole("dialog", { name: "Kick sampler" });
+    const control = editor.locator(`[data-param="${param}"]`);
+    const original = Number(await control.getAttribute("aria-valuenow"));
+    const heard = () => mock.eval<number>(`m => m.state.liveParams.get("1:${param}")`);
+    await drag(app, control, param === "start" ? 50 : 0, param === "start" ? 0 : -40);
+    await expect.poll(heard).toBeGreaterThan(original);
+    await app.keyboard.press("Escape");
+    await expect(editor).toBeVisible();
+    await expect(control).toHaveAttribute("aria-valuenow", String(original));
+    await app.mouse.move(400, 100);
+    await app.mouse.up();
+    await expect.poll(heard).toBe(original);
+    expect(await mock.calls("project_edit")).toHaveLength(0);
+    expect((await mock.view()).dirty).toBe(false);
+    await app.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+  });
+}
+
+test("Escape drops a rack drag until the next press", async ({ app, mock }) => {
+  const knob = app.getByRole("slider", { name: "Kick volume", exact: true });
+  await drag(app, knob, 0, -20);
+  await expect(knob).toHaveAttribute("aria-valuenow", "1.4");
+  await app.keyboard.press("Escape");
+  await expect(knob).toHaveAttribute("aria-valuenow", "1");
+  await app.mouse.move(0, 0);
+  await app.mouse.up();
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  expect((await mock.view()).dirty).toBe(false);
+  await drag(app, knob, 0, -10);
+  await app.mouse.up();
+  await expect.poll(async () => (await mock.view()).channels[0].volume).toBe(1.2);
+});
 
 for (const target of ["volume", "filter", "marker"] as const) {
   test(`holding PageUp on the ${target} commits once on release`, async ({ app, mock }) => {
