@@ -756,12 +756,26 @@ test("reusing the same pick clears its previous cloud failure", async () => {
   expect(f.model.canPlace).toBe(true);
 });
 
-test("the first personal folder takes priority without displacing a later starter selection", async () => {
+test("adding another personal folder preserves the current search without a starter pack", () => {
   const { model, folder, update } = fixture();
+  model.filter("rim");
+  update([folder, { ...folder, id: 9 }]);
+  expect(model.text).toBe("rim");
+});
+
+test("the first personal folder takes priority without displacing a later starter selection", async () => {
+  const { model, folder, update, row, plays, stops } = fixture();
   const starter: Folder = { ...folder, id: 0, name: "Starter sounds", sounds: 8 };
   update([starter]);
   expect(model.folder).toBe(starter);
+  model.filter("kick", "Drums");
+  model.listen({ ...row(0), root: starter.id });
+  expect(model.playing).toBe(true);
   update([folder, starter]);
+  expect(stops).toEqual([plays[0].ticket]);
+  expect(model.playing).toBe(false);
+  expect(model.category).toBe("All");
+  expect(model.text).toBe("");
   expect(model.folder).toBe(folder);
   model.selectFolder(0);
   update([{ ...folder, revision: 2 }, starter]);

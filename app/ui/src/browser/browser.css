@@ -215,7 +215,7 @@
 .sb-empty > svg { height: 32px; width: 32px; color: var(--faint); }
 .sb-empty p { font-weight: 700; margin: 0; }
 .sb-host .sb-choose:not(.menu-item) { height: 34px; padding-inline: 12px; font-weight: 750; }
-.sb-host .sb-title .sb-choose:not(.menu-item) { height: 30px; padding-inline: 7px; }
+.sb-host .sb-add-folder:not(.menu-item) { height: 30px; padding-inline: 7px; }
 .sb-nothing { position: absolute; inset: 0; color: var(--muted); }
 .sb-nothing button:not(.menu-item) { text-decoration: underline; min-height: 26px; }
 @media (max-height: 600px) {
