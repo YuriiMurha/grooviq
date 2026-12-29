@@ -1,4 +1,5 @@
 import { folderNotice, removedNotice, unreadableNotice, workerNotice } from "./placementFlow";
+import { missingFolder } from "./folderHelp";
 import { invokeCommand } from "../api/ipc";
 import type { LibraryError, LibraryFolder, LibrarySnapshot } from "../api/generated/contract";
 
@@ -7,10 +8,11 @@ type Folder = Pick<LibraryFolder, "id" | "name" | "sounds"> & {
   status: Exclude<LibraryFolder["status"], "saveFailed" | "notAnswering" | "workerFailed"> | "stalled" | "failed";
   scanned?: number;
   warning?: string;
+  limits?: readonly string[];
 };
 type Ref = { root: number; revision: number; id: string };
 type Query = Omit<Ref, "id"> & { text: string; category: string; start: number };
-type Update = (folders: readonly Folder[], notice?: string) => void;
+type Update = (folders: readonly Folder[], notice?: string, help?: "choose" | Ref) => void;
 
 const notices: Record<LibraryError, string> = {
   storage: "Can’t save sound folders. Check the app’s storage.",
@@ -18,12 +20,12 @@ const notices: Record<LibraryError, string> = {
   otherInstance: "Change sound folders in the other Grooviq window or restart this one.",
   cacheCleanup: "Some old sound lists couldn’t be cleared.",
   unknownFolder: removedNotice,
-  invalidFolder: "Choose an accessible sound folder.",
+  invalidFolder: "Grooviq couldn’t open that folder. Choose a folder you can open on this computer.",
   tooManyFolders: "Remove a folder before adding more.",
   invalidQuery: "Shorten the search and try again.",
   invalidId: "Choose the sound again.",
   stale: "The folder changed. Try again.",
-  missing: "Reconnect the drive and refresh the folder.",
+  missing: missingFolder,
   gone: "That sound is no longer there.",
   online: "Only in the cloud. Download it first.",
   unreadable: unreadableNotice,
@@ -40,10 +42,10 @@ function folderView(folder: LibraryFolder, revision: number): Folder {
   const warning = [
     status === "saveFailed" && "Sounds are ready, but the list couldn’t be saved.",
     unreadable > 0 && "Some items couldn’t be read.",
-    limits.length > 0 && "Scan limit reached (" + limits.join(", ") + ").",
+    limits.length > 0 && "Some sounds may be missing from the list. Try adding a smaller folder that contains the sounds you want.",
   ].filter(Boolean).join(" ");
   return {
-    id, name, sounds, revision, scanned: scanned ?? undefined, warning: warning || undefined,
+    id, name, sounds, revision, limits, scanned: scanned ?? undefined, warning: warning || undefined,
     status: status === "notAnswering" ? "stalled" : status === "workerFailed" ? "failed" : status === "saveFailed" ? "ready" : status,
   };
 }
@@ -60,6 +62,7 @@ export function nativeLibrary(invoke = invokeCommand) {
   let snapshot: Folder[] | undefined;
   let listNotice: string | undefined;
   let actionNotice: string | undefined;
+  let help: "choose" | Ref | undefined;
   let actionId = 0;
   let failures = 0;
   let first = true;
@@ -67,21 +70,23 @@ export function nativeLibrary(invoke = invokeCommand) {
   let playing: { local: number; native: string } | undefined;
 
   function publish() {
-    if (snapshot) update?.(snapshot, actionNotice ?? listNotice);
+    if (snapshot) update?.(snapshot, actionNotice ?? listNotice, help);
   }
 
   function beginAction() {
     const id = ++actionId;
     if (actionNotice) {
       actionNotice = undefined;
+      help = undefined;
       publish();
     }
     return id;
   }
 
-  function report(id: number, error: LibraryError, message = notices[error]) {
+  function report(id: number, error: LibraryError, message = notices[error], sound?: Ref) {
     if (id !== actionId || !update || !open) return;
     actionNotice = message;
+    help = error === "invalidFolder" ? "choose" : error === "missing" ? sound : undefined;
     publish();
   }
 
@@ -229,7 +234,7 @@ export function nativeLibrary(invoke = invokeCommand) {
       } catch (error) {
         if (playing !== request || error === "superseded") return;
         if (error === "busy" || error === "memoryFull" || error === "timeout" || error === "noDevice" || error === "missing" || error === "stale") {
-          report(id, error);
+          report(id, error, notices[error], sound);
           return;
         }
         throw error;

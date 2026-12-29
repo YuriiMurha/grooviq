@@ -40,7 +40,8 @@ async function openLibrary(app: Page, hold?: "prepare" | "description") {
       ] };
       if (cmd === "library_search") {
         probe.searched = revision;
-        return { revision: String(revision), next: null, hits };
+        const matches = hits.filter(hit => hit.name.toLowerCase().includes(String(args?.text ?? "").toLowerCase()));
+        return { revision: String(revision), next: null, hits: args?.category === "All" ? matches : [] };
       }
       if (cmd === "library_describe") {
         await description;
@@ -1072,4 +1073,19 @@ test("time behind a focused waiting step does not expire a placement notice", as
   await expect(notice).toBeVisible();
   await app.clock.runFor(5500);
   await expect(notice).toHaveCount(0);
+});
+
+test("Clear filters restores the sounds and keyboard without placing the waiting sound", async ({ app, mock }) => {
+  await openLibrary(app);
+  const search = app.getByRole("textbox", { name: "Search sounds" });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await app.getByRole("button", { name: "Voices" }).click();
+  await search.fill("unknown");
+  const clear = app.getByRole("button", { name: "Clear filters" });
+  await clear.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(app.getByRole("option", { name: /Rim/ })).toBeVisible();
+  await expect(app.getByRole("option", { name: /Bell/ })).toBeVisible();
+  expect((await mock.view()).channels).toHaveLength(1);
 });
