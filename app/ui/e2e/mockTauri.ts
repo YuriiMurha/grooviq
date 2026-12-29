@@ -2441,6 +2441,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     let intent: MediaIntent | undefined;
     try {
       workspaceStamp(args);
+      const recheck = () => workspaceStamp(target.kind === "import" &&
+        playlistChangedAt <= args.revision && args.revision <= arrangementRevision
+        ? { generation: args.generation, revision: arrangementRevision } : args);
       const before = s.project.arrangement ?? emptyArrangement();
       if (target.kind === "import") {
         if (!before.tracks.some(track => track.id === target.track) || target.startTick >= 38_400_000) {
@@ -2461,7 +2464,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const file = files.get(path);
       if (!file) throw "No such file or directory (os error 2)";
       if (file.kind === "folder") throw "not a regular file";
-      workspaceStamp(args);
+      recheck();
       if (intent.cancelled || (latestMediaRequests.get(key) ?? 0) > request) {
         throw "Older or cancelled media request";
       }
@@ -2476,7 +2479,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const prepared = decodeAudio(decoded && file.kind === "sample" ? file.wav : undefined, true);
       const publishing = mediaPublicationHolds.get(path);
       if (publishing) await publishing.promise;
-      workspaceStamp(args);
+      recheck();
       if (intent.cancelled || pendingMedia.get(key) !== intent) throw "Media request cancelled or superseded";
       const arrangement = cloneArrangement(before);
       const candidate: Project = { ...s.project, arrangement };

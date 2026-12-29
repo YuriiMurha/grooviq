@@ -156,6 +156,34 @@ test("the clip picker uses an outer keyboard focus ring", async ({ app, mock }) 
   expect(await edits(mock)).toEqual([]);
 });
 
+for (const stage of ["file read", "publication"] as const) {
+  test(`an audio drop survives a rack volume edit during ${stage}`, async ({ app, mock }) => {
+    const { point, canvas } = await openPlaylist(app, mock);
+    const before = await arrangement(app);
+    const volume = app.getByRole("slider", { name: "Kick volume", exact: true });
+    const initial = (await mock.view()).channels[0].volume;
+    if (stage === "file read") await mock.holdAudioRead(audio);
+    else await mock.holdAudio(audio, "publication");
+    try {
+      await mock.dropAudio(audio, point, bytes);
+      await expect.poll(() => importArgs(mock)).toHaveLength(1);
+      expect((await arrangement(app)).pendingRequests).toHaveLength(stage === "file read" ? 0 : 1);
+      await volume.press("ArrowDown");
+      await expect.poll(async () => (await mock.view()).channels[0].volume).toBeLessThan(initial);
+      expect((await arrangement(app)).revision).toBe(before.revision + 1);
+    } finally {
+      if (stage === "file read") await mock.releaseAudioRead(audio);
+      else await mock.releaseAudio(audio);
+    }
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    expect(await arrangement(app)).toMatchObject({
+      revision: before.revision + 2, pendingRequests: [], clips: [{ track: 2, startTick: 960 }],
+    });
+    expect((await mock.view()).channels[0].volume).toBeLessThan(initial);
+    expect(await importArgs(mock)).toHaveLength(1);
+  });
+}
+
 test("undo removes the clip and its asset in one step", async ({ app, mock }) => {
   const { playlist, point } = await openPlaylist(app, mock);
   const { generation, revision } = await arrangement(app);
