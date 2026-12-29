@@ -39,9 +39,9 @@
   --rec: #e36b65;
   --on-rec: var(--bg);
   --hair: rgba(48, 55, 64, 0.64);
-  --step-a: #323a43;
-  --step-b: #2e363e;
-  --step-lit: #3b444e;
+  --step-a: #38414b;
+  --step-b: #323a43;
+  --step-lit: #48525e;
   --knob-track: #444d57;
   --reg-x: 0px;
   --reg-y: 0px;

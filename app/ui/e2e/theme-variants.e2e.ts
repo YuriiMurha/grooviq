@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { boxSelect, canvas, finishTool, keyTools, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
@@ -8,7 +8,8 @@ import { REQUIRED_THEME_TOKENS, THEME_COLOR_TOKENS, themeTokenProblems } from ".
 import { themes, THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { roundedVelocityFills } from "../src/theme/velocityFills";
 
-const drums = project(["Kick", "Snare", "Hat"], { 1: [0, 4, 8, 12], 2: [4, 12], 3: [2, 6, 10, 14] });
+const drums = project(["Kick", "Snare", "Hat"], { 1: [0, 4, 12], 2: [4, 12], 3: [2, 6, 10, 14] });
+drums.pattern.notes.push({ channel: 1, tick: 8 * 240, velocity: 0 });
 const beat = twoChannels([
   { id: 1, channel: 1, tick: 480, length: 720, key: 60, velocity: 1 },
   { id: 2, channel: 1, tick: 1440, length: 480, key: 64, velocity: 0.5 },
@@ -21,6 +22,37 @@ beat.nextId = beat.channels.length + 1;
 
 const rackViewport = { width: 1280, height: 800 };
 test.use({ seed: { project: beat, files: soundsFor(["Kick", "Snare", "Hat"]) }, viewport: rackViewport });
+
+const compactViewport = { width: 900, height: 560 };
+const pixelRgb = ([red, green, blue]: number[]) => [red / 255, green / 255, blue / 255] as const;
+
+async function checkDeviceContrast(app: Page, synth: Locator) {
+  const sub = synth.getByRole("slider", { name: "Sub level", exact: true });
+  const octave = synth.getByRole("slider", { name: "Osc 1 octave", exact: true });
+  await octave.press("Tab");
+  const field = synth.getByRole("slider", { name: "Osc 1 semi", exact: true });
+  await expect(field).toBeFocused();
+  await expect(sub).toHaveAttribute("aria-valuenow", "0");
+  for (const viewport of [compactViewport, rackViewport]) {
+    await app.setViewportSize(viewport);
+    await nextFrame(app);
+    const [frame, dial, box] = await Promise.all([synth.boundingBox(), sub.locator("svg").boundingBox(), field.boundingBox()]);
+    if (!frame || !dial || !box) throw new Error("Missing instrument controls");
+    // Sample the top of the unfilled arc, allowing for Riso dots and subpixel alignment.
+    const x = dial.x - frame.x + dial.width / 2;
+    const y = dial.y - frame.y;
+    const arc = Array.from({ length: 7 }, (_, i) => ({ x: x + i - 3, y: y + 2 }));
+    // Riso draws corner marks. The other themes draw a continuous outline.
+    const edge = [1, 2, 3].map(offset => ({ x: box.x - frame.x + 4, y: box.y - frame.y - offset }));
+    const [panel, backing, ...samples] = (await pixelsAt(app, synth, [
+      { x, y: y - 2 }, { x: box.x - frame.x + 4, y: box.y - frame.y - 5 }, ...arc, ...edge,
+    ])).map(pixelRgb);
+    const track = Math.max(...samples.slice(0, arc.length).map(pixel => contrastRatio(pixel, panel)));
+    const focus = Math.max(...samples.slice(arc.length).map(pixel => contrastRatio(pixel, backing)));
+    expect.soft(track, `${viewport.width}px quiet Sub knob track`).toBeGreaterThanOrEqual(1.5);
+    expect.soft(focus, `${viewport.width}px focused semitone field edge`).toBeGreaterThanOrEqual(3);
+  }
+}
 
 type Renderer = "webgl2" | "canvas2d";
 type RenderProbe = Window & { themeTestRenderers?: WeakMap<HTMLCanvasElement, Renderer> };
@@ -277,6 +309,7 @@ for (const { id } of themes) {
         expect(colourDistance(bytes("--roll-playhead"), bytes(ink)), `--roll-playhead versus ${ink}`).toBeGreaterThanOrEqual(48);
       }
       for (const ink of inks.filter((name) => !name.endsWith("b"))) {
+        expect(contrastRatio(rgb(ink), rgb("--step-lit")), `${ink} versus the unfilled step face`).toBeGreaterThanOrEqual(2.5);
         for (const { level, white, least } of flashes) {
           const lit = lightened(bytes(ink), white);
           expect(colourDistance(lit, bytes(ink)), `${ink} ${level} versus off the playhead's column`).toBeGreaterThanOrEqual(least);
@@ -308,30 +341,36 @@ for (const { id } of themes) {
         expect(colourDistance(below, clearBelow), "no second ink in the gap below").toBeLessThan(8);
       }
       await app.screenshot({ path: info.outputPath("rack.png"), scale: "css", animations: "disabled" });
-      if (id === "taste" || id === "luminous") {
-        const compactViewport = { width: 900, height: 560 };
-        const pixelRgb = ([red, green, blue]: number[]) => [red / 255, green / 255, blue / 255] as const;
-        for (const viewport of [rackViewport, compactViewport]) {
-          await app.setViewportSize(viewport);
-          await nextFrame(app);
-          const resized = await gridCells(app);
-          const gutter = { x: resized(2, 0).right + 2, y: resized(2, 0).y };
-          const [emptyA, emptyB, gap] = (await pixelsAt(app, stepGrid,
-            [resized(2, 1), resized(2, 5), gutter])).map(pixelRgb);
-          const firstBeat = contrastRatio(emptyA, gap);
-          const secondBeat = contrastRatio(emptyB, gap);
-          if (viewport === compactViewport) {
-            await app.screenshot({ path: info.outputPath("rack-compact.png"), scale: "css", animations: "disabled" });
-          }
-          // Visual regression floors for the two dark palettes' recessed step faces.
-          expect.soft(Math.min(firstBeat, secondBeat),
-            `${viewport.width}px empty Kick steps versus gutter: ${firstBeat.toFixed(3)} / ${secondBeat.toFixed(3)}`).toBeGreaterThanOrEqual(1.20);
-          expect.soft(contrastRatio(emptyA, emptyB),
-            `${viewport.width}px alternating empty beat shades`).toBeGreaterThanOrEqual(1.08);
-        }
-        await app.setViewportSize(rackViewport);
+      for (const viewport of [rackViewport, compactViewport]) {
+        await app.setViewportSize(viewport);
         await nextFrame(app);
+        const resized = await gridCells(app);
+        const gutter = { x: resized(2, 0).right + 2, y: resized(2, 0).y };
+        const [emptyA, emptyB, gap, quiet, filled] = (await pixelsAt(app, stepGrid,
+          [resized(2, 1), resized(2, 5), gutter, resized(2, 8), resized(2, 0)])).map(pixelRgb);
+        // A zero-velocity hit has no fill. Only its face distinguishes it from a gap in the beat.
+        expect.soft(Math.min(contrastRatio(quiet, emptyA), contrastRatio(quiet, emptyB)),
+          `${viewport.width}px zero-velocity Kick versus both empty shades`).toBeGreaterThanOrEqual(1.25);
+        expect.soft(contrastRatio(filled, quiet),
+          `${viewport.width}px Kick fill versus the unfilled face`).toBeGreaterThanOrEqual(2.5);
+        const firstBeat = contrastRatio(emptyA, gap);
+        const secondBeat = contrastRatio(emptyB, gap);
+        if (viewport === compactViewport) {
+          await app.screenshot({ path: info.outputPath("rack-compact.png"), scale: "css", animations: "disabled" });
+        }
+        if (renderer === "webgl2") {
+          // Pan rests at centre. Sample its unfilled right rim against the rack behind it.
+          const pan = app.getByRole("slider", { name: "Kick pan", exact: true });
+          const [track, panel] = (await pixelsAt(app, pan, [{ x: 19, y: 11 }, { x: 0, y: 0 }])).map(pixelRgb);
+          expect.soft(contrastRatio(track, panel), `${viewport.width}px rack Pan track`).toBeGreaterThanOrEqual(1.5);
+        }
+        expect.soft(Math.min(firstBeat, secondBeat),
+          `${viewport.width}px empty Kick steps versus gutter: ${firstBeat.toFixed(3)} / ${secondBeat.toFixed(3)}`).toBeGreaterThanOrEqual(1.20);
+        expect.soft(contrastRatio(emptyA, emptyB),
+          `${viewport.width}px alternating empty beat shades`).toBeGreaterThanOrEqual(1.08);
       }
+      await app.setViewportSize(rackViewport);
+      await nextFrame(app);
 
       // Put the focus on Kick's step 5 and the playhead on the same step. Kick and Snare are lit
       // there, Hat is empty, and a note of the Bass runs through.
@@ -379,6 +418,7 @@ for (const { id } of themes) {
       const osc = synth.getByRole("region", { name: "Osc 1", exact: true });
       const [card] = await pixelsAt(app, osc, [{ x: 20, y: 3 }]);
       expect(colourDistance(card, bytes("--dev-card")), "synth card surface").toBeLessThan(8);
+      if (renderer === "webgl2") await checkDeviceContrast(app, synth);
       await synth.getByRole("button", { name: /close/i }).click();
 
       await openRoll(app);
