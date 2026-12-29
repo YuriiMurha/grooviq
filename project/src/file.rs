@@ -1616,6 +1616,64 @@ mod tests {
     }
 
     #[test]
+    fn clip_admission_refuses_an_unloaded_embedded_sample_just_like_save() {
+        let (mut project, mut files) = project_of(1);
+        project.channels[0].sample.as_mut().unwrap().file = Some("samples/1-1.wav".into());
+        files.remove(&1);
+        let (_, checked) =
+            crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.grooviq");
+        let writer = save(checked.project(), &files, &path).unwrap_err();
+        let admission = validate_clip_save(checked, &files).unwrap_err();
+        assert!(writer.to_string().contains("sample was not loaded"));
+        assert_eq!(admission.kind(), writer.kind());
+        assert_eq!(admission.to_string(), writer.to_string());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn clip_admission_matches_archive_names_and_shared_entries_without_mutating_the_project() {
+        for (middle, shared) in [
+            ("samples/2-2.wav", false),
+            ("samples/9-old.wav", false),
+            ("samples/2-2.wav", true),
+        ] {
+            let (mut project, mut files) = project_of(3);
+            let stored = ["samples/1-1.wav", middle, "samples/3-3.wav"];
+            for (channel, name) in project.channels.iter_mut().zip(stored) {
+                channel.sample.as_mut().unwrap().file = Some(name.into());
+            }
+            if shared {
+                files.get_mut(&2).unwrap().bytes = files[&1].bytes.clone();
+            }
+            let (_, checked) =
+                crate::arrangement_edit::apply_for_session(&mut project, vec![]).unwrap();
+            let original = checked.project().clone();
+            let (writer, entries) = plan(checked.project(), &files, LIMITS).unwrap();
+            let (admitted, actual) =
+                plan_with_missing(SaveSource::Checked(checked), &files, LIMITS, false).unwrap();
+            let expected = if shared {
+                ["samples/1-1.wav", "samples/1-1.wav", "samples/2-3.wav"]
+            } else {
+                ["samples/1-1.wav", "samples/2-2.wav", "samples/3-3.wav"]
+            };
+            assert_eq!(admitted, writer);
+            assert_eq!(matches!(admitted, Cow::Borrowed(_)), stored == expected);
+            for (channel, name) in admitted.channels.iter().zip(expected) {
+                assert_eq!(channel.sample.as_ref().unwrap().file.as_deref(), Some(name));
+            }
+            assert_eq!(actual.len(), if shared { 2 } else { 3 });
+            assert_eq!(actual.len(), entries.len());
+            for (entry, planned) in actual.iter().zip(entries) {
+                assert_eq!(entry.name, planned.name);
+                assert_eq!(entry.bytes, planned.bytes);
+            }
+            assert_eq!(checked.project(), &original);
+        }
+    }
+
+    #[test]
     fn assets_share_channel_sample_budgets() {
         let (mut p, mut files) = project_of(1);
         p.arrangement.audio_assets.push(crate::AudioAsset {

@@ -211,6 +211,50 @@ fn mixed_batch_is_one_step_sound_exact_history_and_saved_originals() {
     assert_eq!(sound(&s), after);
 }
 #[test]
+fn single_pattern_clip_refuses_an_offset_past_the_song_limit_before_publication() {
+    let (mut s, c, _processor, _dir) = rig();
+    // Keep an entry on both stacks so an early clear of Redo is visible.
+    edit(&mut s, vec![draw(pattern(), 0)]);
+    edit(&mut s, vec![draw(pattern(), 960)]);
+    history(&mut s, true);
+    let at = s.arrangement_version();
+    let before = s.project().clone();
+    let usage = s.history_usage();
+    let heads = [true, false].map(|undo| s.history_head(undo).unwrap());
+    let engine = c.lock().unwrap().state().clone();
+
+    let content = ClipContent::Pattern {
+        pattern: 0,
+        offset_tick: 38_400_001,
+        length_ticks: 960,
+    };
+    let refusal = s
+        .edit_arrangement(
+            at.generation,
+            at.revision,
+            vec![draw(content, 1920)],
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(
+        refusal.message.starts_with(&format!(
+            "Clip {} (C): invalid track/source reference",
+            before.next_id
+        )),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.arrangement_version(), at);
+    assert_eq!(s.history_usage(), usage);
+    assert_eq!(
+        [true, false].map(|undo| s.history_head(undo).unwrap()),
+        heads
+    );
+    assert_eq!(c.lock().unwrap().state(), &engine);
+}
+
+#[test]
 fn single_move_refuses_an_oversized_document_before_publication() {
     let (mut s, c, _processor, dir) = rig();
     let clip = edit(&mut s, vec![draw(pattern(), 0)]).created_ids[0];
