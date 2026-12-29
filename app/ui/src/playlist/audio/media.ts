@@ -1,3 +1,4 @@
+import type { ArrangementStamp } from "../../api/arrangement";
 import { isMac } from "../../project/shortcuts";
 import type { PlaylistResult } from "../store";
 import type { DropPlatform } from "./dropPosition";
@@ -23,4 +24,9 @@ export function dropNotice(status: PlaylistResult["status"], skipped: number): D
   if (status === "blocked" || status === "stale" || status === "unsettled") return "retry";
   if (skipped <= 0) return null;
   return status === "applied" ? "imported-and-skipped" : "skipped-only";
+}
+
+// A refreshed snapshot can be a new object for the same published clip.
+export function audioRevealKey(stamp: ArrangementStamp, clip: number) {
+  return `${stamp.generation}/${stamp.revision}/${clip}`;
 }

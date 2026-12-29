@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { audioClipName, detectDropPlatform, dropNotice } from "./media";
+import { audioRevealKey, audioClipName, detectDropPlatform, dropNotice } from "./media";
 
 it.each([
   ["/qa/Break.Take.2.wav", "Break.Take.2"],
@@ -28,4 +28,13 @@ it.each([
   ["unsettled", 1, "retry"],
 ] as const)("a %s drop with %i skipped files gives notice %s", (status, skipped, notice) => {
   expect(dropNotice(status, skipped)).toBe(notice);
+});
+
+it("a second observation of the same drop does not request another reveal", () => {
+  const page = { generation: 1, revision: 12, tracks: [{ id: 8 }] };
+  const key = audioRevealKey(page, 18);
+  expect(audioRevealKey(structuredClone(page), 18)).toBe(key);
+  expect(audioRevealKey({ ...page, generation: 2 }, 18)).not.toBe(key);
+  expect(audioRevealKey({ ...page, revision: 13 }, 18)).not.toBe(key);
+  expect(audioRevealKey(page, 19)).not.toBe(key);
 });

@@ -498,6 +498,26 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
 test.describe("a missing audio asset", () => {
   test.use({ seed: { project: { ...scene, nextId: 6, arrangement: storedArrangement }, files: soundsFor(["Kick"]) } });
 
+  test("a missing asset can be relinked after a pending volume change", async ({ app, mock }) => {
+    const { playlist, canvas } = await openPlaylist(app, mock);
+    const before = await arrangement(app);
+    expect(before.warnings.length).toBeGreaterThan(0);
+    await clipPicker(playlist).click();
+    await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
+    await mock.registerAudio(audio, bytes);
+    await mock.eval(`m => { m.queueDialog(${JSON.stringify(audio)}); m.holdCommand('project_edit'); }`);
+    try {
+      await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
+      await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+      await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+      await expect(canvas).toHaveAttribute("aria-disabled", "true");
+      expect(await mock.calls("audio_relink")).toHaveLength(0);
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    expect(await mock.calls("audio_relink")).toMatchObject([{ args: { asset: 4, revision: before.revision + 1 } }]);
+    expect(await arrangement(app)).toMatchObject({ warnings: [], audioAssets: [{ id: 4, missing: false }] });
+  });
+
   for (const stage of ["file read", "publication"] as const) {
     test(`relink survives a volume change during ${stage} and Undo restores the missing source`, async ({ app, mock }) => {
       const { playlist, canvas } = await openPlaylist(app, mock);

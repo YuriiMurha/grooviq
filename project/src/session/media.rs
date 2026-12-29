@@ -432,9 +432,7 @@ fn import_track(
         .iter()
         .position(|t| t.id == requested)
         .ok_or("Import track removed")?;
-    let ticks = |frames: u64, rate: u32| {
-        (frames as f64 / f64::from(rate) * f64::from(project.bpm) * 16.).ceil() as u64
-    };
+    let ticks = |frames, rate| crate::arrangement::audio_duration_ticks(frames, rate, project.bpm);
     let end = start
         .checked_add(ticks(sample.len() as u64, sample.rate as u32))
         .filter(|&end| end <= crate::MAX_SONG_TICKS)
@@ -489,6 +487,26 @@ fn import_track(
 mod tests {
     use super::*;
     use crate::{arrangement_edit::ArrangementEdit, audio_assets::AudioAssets};
+    #[test]
+    fn search_accepts_the_exact_end_but_never_stages_an_overlong_sound() {
+        let mut project = Project::new();
+        project.bpm = 120.;
+        project.arrangement.tracks.push(crate::PlaylistTrack {
+            id: 1,
+            name: "Original".into(),
+            color: 2,
+            mute: false,
+        });
+        let sample = SampleBuf {
+            rate: 48000.,
+            l: vec![0.; 6000],
+            r: vec![0.; 6000],
+        };
+        let start = crate::MAX_SONG_TICKS - 240;
+        assert_eq!(import_track(&mut project, 1, start, &sample), Ok(1));
+        assert!(import_track(&mut project, 1, start + 1, &sample).is_err());
+    }
+
     #[test]
     fn final_generation_is_checked_independently_of_request_identity() {
         for cause in 0..4 {

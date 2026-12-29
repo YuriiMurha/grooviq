@@ -170,7 +170,20 @@ fn audio_room_browser_uses_the_current_project_and_appends_in_one_undo() {
         .receive()
         .unwrap();
     // A clip arrived while the browser sound was being prepared.
-    arrange(&mut s, vec![occupied(first, pattern, 130)]);
+    let second = arrange(
+        &mut s,
+        vec![ArrangementEdit::CreateTrack {
+            name: "Second".into(),
+            color: 2,
+        }],
+    )[0];
+    arrange(
+        &mut s,
+        vec![
+            occupied(first, pattern, 130),
+            occupied(second, pattern, 120),
+        ],
+    );
     let prior = s.project().arrangement.clone();
     let v = s.arrangement_version();
     s.set_precommit_validator(Some(Arc::new(|_| Err("reject".into()))));
@@ -186,11 +199,13 @@ fn audio_room_browser_uses_the_current_project_and_appends_in_one_undo() {
         .unwrap();
     let after = s.project().arrangement.clone();
     assert_eq!(ack.created_ids.len(), 2);
-    assert_eq!(after.tracks.len(), 2);
-    assert_eq!(after.clips[1].track, after.tracks[1].id);
-    assert_eq!(after.clips[1].start_tick, 120);
+    assert_eq!(after.tracks.len(), 3);
+    assert_eq!(after.tracks[..2], prior.tracks);
+    assert_eq!(after.tracks[2].name, "Track 3");
+    assert_eq!(after.clips[2].track, after.tracks[2].id);
+    assert_eq!(after.clips[2].start_tick, 120);
     assert_eq!(after.audio_assets[0].id, ack.created_ids[0]);
-    assert_eq!(after.clips[1].id, ack.created_ids[1]);
+    assert_eq!(after.clips[2].id, ack.created_ids[1]);
     for undo in [true, false] {
         let v = s.arrangement_version();
         s.step_project_history(v.generation, v.revision, undo, Instant::now())

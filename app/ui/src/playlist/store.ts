@@ -151,6 +151,16 @@ function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | n
   return { generation: current.generation, revision: current.revision };
 }
 
+// Missing audio forces a full page read. A relink targets the asset itself,
+// so a refreshed clip list is safe only while that same source is still missing.
+function stampForMedia(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null, asset?: number): ArrangementStamp | null {
+  if (asset !== undefined && current && admitted.generation === current.generation && current.revision >= admitted.revision &&
+      admitted.audioAssets.some(a => a.id === asset && a.missing) && current.audioAssets.some(a => a.id === asset && a.missing)) {
+    return { generation: current.generation, revision: current.revision };
+  }
+  return stampForPages(admitted, current);
+}
+
 /** Rejection travels through the real mutation lane so its flush also sees a refusal. */
 class PlaylistOutcome extends Error {
   constructor(readonly result: PlaylistResult) { super("Playlist command did not publish"); }
@@ -262,7 +272,7 @@ export class PlaylistController {
           }
           const isCurrent = current();
           const next = !this.value.requiresRefresh && this.adapter.latestView() === this.observedView
-            ? stampForPages(admitted, this.value.snapshot) : null;
+            ? stampForMedia(admitted, this.value.snapshot, relinkedAsset) : null;
           if (!settled || !isCurrent || !next) {
             if (flight.cancelRequested) {
               if (isCurrent) this.set({ ...this.value, cancelledMedia: kind });

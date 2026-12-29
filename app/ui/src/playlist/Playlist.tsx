@@ -3,7 +3,7 @@ import { Slider } from "../kit/Slider";
 import { PlaylistVisible } from "../layout/playlistVisibility";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
-import { dropNotice } from "./audio/media";
+import { audioRevealKey, dropNotice } from "./audio/media";
 import { createWaveformLoader, packWaveforms, visibleWaveforms } from "./audio/waveforms";
 import { AudioEditGesture } from "./audio/editGesture";
 import { AutomationPointEditor } from "./automation/AutomationPointEditor";
@@ -348,7 +348,12 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     setRelinkError(null);
     try {
       const path = await pickSound("Find the missing audio file");
-      if (path && current() && !modalIsOpen()) await model.relinkAudio(snapshot, missingAsset, path);
+      if (!path) return;
+      const result = current() && !modalIsOpen() ? await model.relinkAudio(snapshot, missingAsset, path) : null;
+      if (replacements === projectGeneration() &&
+          (!result || result.status === "blocked" || result.status === "stale" || result.status === "unsettled")) {
+        setRelinkError({ generation: snapshot.generation, message: "The audio couldn’t be relinked. Try again." });
+      }
     } catch (error) {
       if (current()) setRelinkError({ generation: snapshot.generation, message: errorText(error) });
     } finally {
@@ -674,11 +679,14 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     ? placementNotice : null;
   const placementText = placedAudio && placedAudio.from !== placedAudio.target.trackIndex
     ? movedNotice(placedAudio.from, placedAudio.target.trackIndex) : notice?.text;
-  const revealPlacement = useEffectEvent(revealCell);
-  const placementTarget = placedAudio?.target ?? notice?.target;
+  const revealKey = placedAudio && snapshot && selected !== null ? audioRevealKey(snapshot, selected) : notice?.target;
+  const revealPlacement = useEffectEvent(() => {
+    const target = placedAudio?.target ?? notice?.target;
+    if (target) revealCell(target);
+  });
   useLayoutEffect(() => {
-    if (placementTarget) revealPlacement(placementTarget);
-  }, [placementTarget]);
+    if (revealKey) revealPlacement();
+  }, [revealKey]);
   const trackTab = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) return;
     tabFocus.current = true;
