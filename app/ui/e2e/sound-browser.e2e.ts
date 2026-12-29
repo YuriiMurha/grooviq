@@ -237,10 +237,29 @@ test("putting a waiting sound back leaves the rack and Playlist in place", async
   expect(await mock.calls("project_edit")).toEqual([]);
 });
 
-test("losing the last folder returns the keyboard from a waiting step to Add channel", async ({ app }) => {
+test("clicking Put back returns the keyboard to Add channel", async ({ app }) => {
+  await openLibrary(app);
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await app.getByRole("button", { name: "Put Bell back" }).click();
+  await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
+});
+
+async function focusWaitingStep(app: Page) {
   await openLibrary(app);
   await app.getByRole("option", { name: /Bell/ }).click();
   await app.getByRole("button", { name: "Add Bell at step 4", exact: true }).focus();
+}
+
+test("Enter in the sound list keeps focus there after leaving a waiting step", async ({ app, mock }) => {
+  await focusWaitingStep(app);
+  const list = app.getByRole("listbox");
+  await list.press("Enter");
+  await expect(app.getByRole("group", { name: "Waiting sound" })).toHaveCount(0);
+  expect((await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Bell"]);
+  await expect(list).toBeFocused();
+});
+
+async function loseLastFolder(app: Page) {
   await app.evaluate(() => {
     const shell = (window as unknown as Host).__TAURI_INTERNALS__;
     const invoke = shell.invoke;
@@ -250,7 +269,22 @@ test("losing the last folder returns the keyboard from a waiting step to Add cha
   });
   // Receive a new folder list without moving the keyboard to the Refresh button.
   await app.getByRole("button", { name: "Refresh folder" }).dispatchEvent("click");
+  await expect(app.getByRole("group", { name: "Waiting sound" })).toHaveCount(0);
+}
+
+test("losing the last folder returns the keyboard from a waiting step to Add channel", async ({ app, mock }) => {
+  await focusWaitingStep(app);
+  await loseLastFolder(app);
   await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test("losing the last folder preserves focus moved from a waiting step to Swing", async ({ app }) => {
+  await focusWaitingStep(app);
+  const swing = app.getByRole("slider", { name: "Swing" });
+  await swing.focus();
+  await loseLastFolder(app);
+  await expect(swing).toBeFocused();
 });
 
 test("Escape stops the preview first, then puts the waiting sound back and restores focus", async ({ app, mock }) => {

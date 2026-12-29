@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import type { ProjectView } from "../api/project";
 import { EDGE, rackColumns } from "../rack/rackLayout";
 import { soundName } from "./browser";
@@ -29,6 +29,7 @@ export function WaitingRow({ sounds, view, rows, grid, children }: Props) {
   const focused = Math.min(step, view.pattern.steps - 1);
   const columns = rackColumns(width, view.pattern.steps);
   const hasRows = view.channels.length > 0;
+  const hintId = useId();
   const last = view.channels.at(-1)?.id;
   // Track focus before unmount. If a folder disappears the browser can already
   // have focused Add folder by the time this layout effect runs.
@@ -127,13 +128,14 @@ export function WaitingRow({ sounds, view, rows, grid, children }: Props) {
               event.preventDefault();
               (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
             }} />)}
-        </div> : <button className="waiting-open" type="button" aria-label="Open Sounds" style={{ width: columns.width }}
+        </div> : <button className="waiting-open" type="button" style={{ width: columns.width }}
+          aria-label={hasRows ? "Open Sounds" : undefined} aria-labelledby={hasRows ? undefined : hintId}
           data-hint="Open Sounds to choose a sound, or drop one here." onClick={() => sounds.focusBrowser.current?.()}>
           {columns.steps.map(({ left, width }, i) =>
             <span key={i} aria-hidden="true" data-waiting-step={i} style={{ left, width }} />)}
         </button>}
       </div>
-      {!waiting && !hasRows && <span className="waiting-hint">Pick a sound, or drop one here</span>}
+      {!waiting && !hasRows && <span id={hintId} className="waiting-hint">Pick a sound, or drop one here</span>}
     </div>
   </div>;
   return footer ? <footer className="rack-foot">{strip}</footer> : strip;
