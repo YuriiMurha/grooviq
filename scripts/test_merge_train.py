@@ -140,6 +140,18 @@ class FakeGit:
     def mac_decision(self, head, base):
         return "skip-mac"
 
+    def classify(self, native, *, last_native=False, combined="skip-mac"):
+        def decision(head, base):
+            if base is not None:
+                return combined
+            if head not in self.commits:
+                return "run-mac" if last_native else "skip-mac"
+            _, parent, message = self.commits[head]
+            if parent != self.trusted_main:
+                raise AssertionError("individual squash did not use main as its parent")
+            return "run-mac" if int(message.split("#")[1]) in native else "skip-mac"
+        self.mac_decision = decision
+
     def merge_tree(self, parent, head):
         if (parent, head) in self.conflicts:
             return None
@@ -242,6 +254,75 @@ class MacRebuildTests(unittest.TestCase):
             self.assertIn("Waiting for batch", self.tick())
             self.assertEqual(self.mac.path.read_text(), data)
         self.assertFalse(self.git.writes)
+
+    def test_exhaustion_yields_to_free_heads_then_restarts_native_budget(self):
+        self.mac.save(ACTIVE, self.mac.LIMIT)
+        self.git.classify({10, 30})
+        # Windows is already green. Only the Mac is still waiting for a runner.
+        self.repo.batch_native_jobs.side_effect = lambda head, allow_finished_windows=False: (
+            self.jobs(windows=640) if allow_finished_windows else None)
+        order = {n: sha(n) for n in (10, 20, 30, 40, 50)}
+        with redirect_stdout(io.StringIO()):
+            train.tick(self.repo, self.git, order, limit=2, agent_deadline=self.mac.deadline)
+        [(free, lease)] = self.git.writes
+        self.assertEqual(lease, ACTIVE)
+        self.git.active, self.git.description = free, self.git.commits[free][2]
+        self.assertEqual(train.Batch.parse(self.git.description),
+                         train.Batch(BASE, [(20, sha(20)), (40, sha(40))], []))
+        self.repo.mac_rebuilds = self.controller()
+        with redirect_stdout(io.StringIO()):
+            train.tick(self.repo, self.git, order, limit=2, agent_deadline=self.mac.deadline)
+        self.assertEqual(self.repo.merged, [(20, sha(20)), (40, sha(40))])
+        [(native, lease)] = self.git.writes[1:]
+        self.assertEqual(lease, free)
+        self.assertEqual(train.Batch.parse(self.git.commits[native][2]),
+                         train.Batch(sha(340), [(10, sha(10)), (30, sha(30))], [], True))
+        self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": native, "count": 0})
+
+    def test_exhaustion_keeps_active_if_no_proven_free_batch_or_late_change(self):
+        for case in ("all native", "combined needs Mac", "pending", "assignment", "other job", "other run",
+                     "stop", "disabled", "deadline", "moved main", "moved pin", "moved order", "bisection"):
+            with self.subTest(case=case):
+                self.mac.save(ACTIVE, self.mac.LIMIT)
+                self.git.classify({10, 20} if case == "all native" else {10},
+                                  combined="run-mac" if case == "combined needs Mac" else "skip-mac")
+                if case == "pending":
+                    self.repo.states[sha(20)] = {}
+                if case == "bisection":
+                    self.batch.suspects = [(20, sha(20))]
+                    self.git.description = self.batch.message()
+
+                def refresh(head, **kwargs):
+                    pair = self.jobs()
+                    if self.repo.batch_native_jobs.call_count == 2:
+                        if case == "assignment":
+                            return None
+                        if case == "other job":
+                            pair[0]["id"] += 1
+                        if case == "other run":
+                            pair[0]["run_id"] += 1
+                        if case == "disabled":
+                            (self.root / "disabled").touch()
+                        if case == "deadline":
+                            self.mac.deadline = self.now + 1
+                        if case == "stop":
+                            (self.root / ".grooviq-train").mkdir()
+                            (self.root / ".grooviq-train/STOP").touch()
+                        if case == "moved order":
+                            (self.root / "order").write_text("changed")
+                    return pair
+
+                self.repo.batch_native_jobs.side_effect = refresh
+                if case == "moved main":
+                    self.git.refs = Mock(side_effect=[(BASE, ACTIVE), (sha(321), ACTIVE)])
+                if case == "moved pin":
+                    self.git.fetch_pull = Mock(side_effect=lambda n, h: self.repo.prs[n].update(labels=[]) or True)
+                with redirect_stdout(io.StringIO()):
+                    train.tick(self.repo, self.git, {10: sha(10), 20: sha(20)}, agent_deadline=self.mac.deadline)
+                self.assertFalse(self.git.writes or self.repo.rejected or self.repo.merged)
+                self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": ACTIVE, "count": self.mac.LIMIT})
+                self.doCleanups()
+                self.setUp()
 
     def test_deferred_read_keeps_the_ordinary_batch_streak(self):
         from merge_train_agent import ordinary_batch_hold
@@ -506,19 +587,26 @@ class MacAcquisitionApiTests(unittest.TestCase):
                  "runner_id": None, "steps": []} for i, name in enumerate((*train.PILOT_REQUIRED, "changes"), 1)]
         jobs[-1].update(status="completed", conclusion="success")
 
-        def pair(rows, count=1, **changes):
+        def pair(rows, count=1, switching=False, **changes):
             repo.api = Mock(side_effect=[{"total_count": count, "workflow_runs": [{**run, **changes}]},
                                          {"total_count": len(rows), "jobs": rows}])
-            result = repo.batch_native_jobs(E2E_BATCH)
+            result = repo.batch_native_jobs(E2E_BATCH, allow_finished_windows=switching)
             self.assertEqual(repo.api.call_args_list[0].args[0], E2E_WORKFLOW_PATH)
             return result
 
         self.assertEqual(pair(jobs), tuple(jobs[:2]))
+        finished = deepcopy(jobs)
+        finished[1].update(status="completed", conclusion="success")
+        self.assertEqual(pair(finished, switching=True), tuple(finished[:2]))
+        self.assertIsNone(pair(finished))
+        finished[1]["conclusion"] = "failure"
+        self.assertIsNone(pair(finished, switching=True))
         self.assertFalse(pair(jobs, count=2))
         for changes in (dict(head_sha=BASE), dict(event="pull_request"), dict(head_branch="main"),
                         dict(run_attempt=2), dict(status="completed")):
             self.assertFalse(pair(jobs, **changes))
         for index, change in [(0, dict(status="in_progress")), (0, dict(runner_id=81)),
+                              (0, dict(runner_name="assigned")), (0, dict(runner_id=False)),
                               (0, dict(run_id=77)), (2, dict(conclusion="failure")),
                               (-1, dict(status="queued", conclusion=None)),
                               (1, dict(status="completed", conclusion="success")), (1, dict(id=0)),
@@ -529,6 +617,8 @@ class MacAcquisitionApiTests(unittest.TestCase):
             rows[index].update(change)
             with self.subTest(index=index, change=change):
                 self.assertFalse(pair(rows))
+                if index == 0:
+                    self.assertFalse(pair(rows, switching=True))
         self.assertFalse(pair([*jobs, {**jobs[1], "name": "e2e-browser (webkit, 1, 3)",
                                       "status": "completed", "conclusion": "failure"}]))
         self.assertFalse(pair([*jobs, jobs[0]]))
@@ -601,6 +691,39 @@ class MergeTrainTests(unittest.TestCase):
         self.run_tick((30, 10, 20, 40), limit=2)
         self.written([30, 10])
         self.assertFalse(self.repo.merged)
+
+    def test_independent_squashes_alternate_kinds_and_keep_order_within_each_kind(self):
+        for last_native in (False, True):
+            self.setUp()
+            self.git.classify({10, 40}, last_native=last_native)
+            self.run_tick((20, 40, 30, 10))
+            [(head, _)] = self.git.writes
+            batch = train.Batch.parse(self.git.commits[head][2])
+            self.assertEqual(batch.members, [(20, sha(20)), (30, sha(30))] if last_native else
+                             [(40, sha(40)), (10, sha(10))])
+            self.assertEqual(batch.mac_required, not last_native)
+
+    def test_unavailable_individual_selector_forces_mac_even_if_final_tree_skips(self):
+        self.git.mac_decision = lambda head, base: "skip-mac" if head == BASE or base else "run-mac (selector unavailable)"
+        self.run_tick((10, 20))
+        [(head, _)] = self.git.writes
+        self.assertTrue(train.Batch.parse(self.git.commits[head][2]).mac_required)
+
+    def test_combined_tree_can_require_mac_despite_portable_members(self):
+        self.git.classify(set(), combined="run-mac")
+        self.run_tick((10, 30))
+        [(head, _)] = self.git.writes
+        self.assertTrue(train.Batch.parse(self.git.commits[head][2]).mac_required)
+
+    def test_bisection_retains_the_other_kind_ahead_of_older_suspects(self):
+        self.git.classify({20})
+        self.git.batch([10, 20, 30], [40])
+        self.repo.states[ACTIVE] = {**GREEN, "ui": ("failure", "")}
+        self.run_tick()
+        [(head, lease)] = self.git.writes
+        self.assertEqual(lease, ACTIVE)
+        self.assertEqual(train.Batch.parse(self.git.commits[head][2]),
+                         train.Batch(BASE, [(20, sha(20))], [(10, sha(10)), (30, sha(30)), (40, sha(40))], True))
 
     def test_bad_policy_blocks_even_a_green_batch(self):
         self.git.batch([10])
@@ -2859,6 +2982,46 @@ class GitTests(unittest.TestCase):
 
 
 class GitIntegrationTest(unittest.TestCase):
+    def test_restart_reads_last_squash_kind_and_builds_only_matching_independent_heads(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = train.Git(root)
+            git.run("init", "--quiet", "--template=")
+            git.run("config", "user.name", "CI fixture")
+            git.run("config", "user.email", "ci@example.invalid")
+            (root / "scripts").mkdir()
+            shutil.copyfile(Path(__file__).with_name("ci-paths.cjs"), root / "scripts/ci-paths.cjs")
+            git.run("add", "scripts/ci-paths.cjs")
+            base = git.run("commit-tree", git.run("write-tree").stdout.strip(), "-m", "base").stdout.strip()
+
+            def edit(path):
+                git.run("read-tree", base)
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("portable")
+                git.run("add", path)
+                return git.commit(git.run("write-tree").stdout.strip(), base, path)
+
+            repo = Repo()
+            order = {10: edit("app/ui/a.ts"), 20: edit("engine/macos.rs"),
+                     30: edit("app/ui/b.ts"), 40: edit("engine/unix.rs")}
+            for number, head in order.items():
+                repo.prs[number]["head"]["sha"] = head
+            for last, expected, mac in (("app/ui/previous.ts", [20, 40], True), ("engine/apple.rs", [10, 30], False)):
+                tip = edit(last)
+                # Only the main commit is available to this fresh instance.
+                layer = train.Git(root)
+                layer.fetch = Mock()
+                layer.fetch_pull = lambda n, h: order[n] == h
+                layer.publish = Mock()
+                with redirect_stdout(io.StringIO()):
+                    train.build_batch(repo, layer, tip, "", order, 2)
+                published, lease = layer.publish.call_args.args
+                self.assertEqual(lease, "")
+                batch = train.Batch.parse(layer.message(published))
+                self.assertEqual(batch, train.Batch(tip, [(n, order[n]) for n in expected], [], mac))
+                layer.verify_chain(published, batch)
+                self.assertEqual(layer.mac_decision(published, tip) == "skip-mac", not mac)
+
     def test_skip_requires_exact_line_even_when_a_path_contains_skip_mac(self):
         layer = train.Git()
         layer.trusted_main = BASE
