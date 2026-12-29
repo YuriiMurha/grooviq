@@ -414,3 +414,339 @@ fn switching_to_slices_forgets_held_priority_but_keeps_the_last_pitch() {
     let start = play(&mut s, &[hit(72, true, true)]);
     assert!(((start[32] - start[0]) * 65536. / 32. - 1.).abs() < 0.02);
 }
+
+use grooviq_engine::{
+    AutomationClip, AutomationPoint, AutomationSchedule, AutomationSegment, AutomationTarget,
+    InstrumentKind, PlaybackMode, SamplerChange,
+};
+
+fn marked_pcm() -> Arc<SampleBuf> {
+    let mut l = vec![0.; 1024];
+    for (i, sample) in [(0, 0.125), (256, 0.25), (512, 0.375), (1023, 0.5)] {
+        l[i] = sample;
+    }
+    Arc::new(SampleBuf {
+        rate: CFG.sample_rate,
+        r: l.iter().map(|x| -x).collect(),
+        l,
+    })
+}
+
+#[test]
+fn replacement_merges_only_changed_values_and_restores_the_first_hit_after_rebuild() {
+    let (mut c, mut p) = engine_with(CFG, state());
+    let instance = c.channel_instance(ID).unwrap();
+    c.set_channel_params(ID, &[(3, 0.5), (4, 0.75), (16, 0.25)])
+        .unwrap();
+    let staged = SamplerChange::Replace(Some(marked_pcm()));
+    // A knob moves after staging. Reverse must still start at the new last frame.
+    c.set_channel_params(ID, &[(5, 1.)]).unwrap();
+    c.publish_sampler(ID, instance, staged, None, &[]).unwrap();
+    let params = c.state().channels[0].instrument.params();
+    assert_eq!(
+        (params[3], params[4], params[16], params[5]),
+        (0., 1., 0., 1.)
+    );
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p)[0], 0.5);
+    c.publish_sampler(
+        ID,
+        instance,
+        SamplerChange::Replace(Some(marked_pcm())),
+        None,
+        &[(3, 0.25), (5, 0.)],
+    )
+    .unwrap();
+    let snapshot = c.state().clone();
+    assert!(c.reconfigure(
+        &mut p,
+        EngineConfig {
+            sample_rate: 96000.
+        }
+    ));
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p)[0], 0.25);
+    let events = [(0, note(60, true))];
+    let offline = render_offline_with(CFG, snapshot.clone(), &events, 1024, 64);
+    assert_eq!(offline[0], 0.25);
+    assert_eq!(
+        offline,
+        render_offline_with(CFG, snapshot, &events, 1024, 512)
+    );
+}
+
+#[test]
+fn edit_then_original_preserves_old_voices_and_releases_on_their_own_keys() {
+    let (mut c, mut p) = engine_with(CFG, state());
+    let instance = c.channel_instance(ID).unwrap();
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p), [0.125; BLOCK]);
+    c.publish_sampler(
+        ID,
+        instance,
+        SamplerChange::Edit,
+        Some(revision(0.25, 61)),
+        &[],
+    )
+    .unwrap();
+    c.send(note(61, true)).unwrap();
+    assert_eq!(block(&mut p), [0.375; BLOCK]);
+    c.publish_sampler(ID, instance, SamplerChange::Edit, None, &[])
+        .unwrap();
+    assert_eq!(block(&mut p), [0.375; BLOCK]);
+    c.send(note(61, false)).unwrap();
+    for _ in 0..5 {
+        block(&mut p);
+    }
+    assert_eq!(block(&mut p), [0.125; BLOCK]);
+    c.send(note(60, false)).unwrap();
+    for _ in 0..5 {
+        block(&mut p);
+    }
+    assert_eq!(block(&mut p), [0.; BLOCK]);
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p), [0.125; BLOCK]);
+}
+
+#[test]
+fn automation_stays_audible_until_the_new_base_takes_over() {
+    let mut initial = state();
+    initial.bpm = 120.;
+    initial.playback_mode = PlaybackMode::Song;
+    initial.song.end_tick = 960;
+    initial.song.automation = AutomationSchedule::build(
+        vec![AutomationClip {
+            target: AutomationTarget::InstrumentParam {
+                channel: ID,
+                instrument: InstrumentKind::Sampler,
+                param: 3,
+            },
+            start_tick: 0,
+            priority: 1,
+            offset_tick: 0,
+            length_ticks: 5,
+            points: vec![AutomationPoint {
+                tick: 0,
+                value: 0.5,
+                segment: AutomationSegment::Hold,
+            }],
+        }],
+        &initial.channels,
+    )
+    .unwrap();
+    let (mut c, mut p) = engine_with(CFG, initial);
+    c.send(Command::Play).unwrap();
+    block(&mut p);
+    c.publish_sampler(
+        ID,
+        c.channel_instance(ID).unwrap(),
+        SamplerChange::Replace(Some(marked_pcm())),
+        None,
+        &[(3, 0.25)],
+    )
+    .unwrap();
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p)[0], 0.375);
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p)[0], 0.25);
+    assert_eq!(c.state().channels[0].instrument.params()[3], 0.25);
+}
+
+#[test]
+fn rejected_publications_cannot_change_audio_or_consume_the_next_channel_instance() {
+    let (mut c, mut p) = engine_with(CFG, state());
+    let stale = c.channel_instance(ID).unwrap();
+    c.load_state(state()).unwrap();
+    block(&mut p);
+    let instance = c.channel_instance(ID).unwrap();
+    assert_ne!(stale, instance);
+    let before = c.state().clone();
+    for (stamp, delta) in [
+        (stale, vec![(3, 0.25)]),
+        (instance, vec![(4, f32::NAN)]),
+        (instance, vec![(29, 1.)]),
+        (instance, vec![(3, 0.), (3, 0.5)]),
+    ] {
+        assert_eq!(
+            c.publish_sampler(
+                ID,
+                stamp,
+                SamplerChange::Replace(Some(marked_pcm())),
+                Some(revision(-0.75, 60)),
+                &delta
+            ),
+            Err(ControlError::Rejected)
+        );
+    }
+    while c
+        .send(Command::SetSamplerParam {
+            channel: ID,
+            index: 14,
+            value: 0.,
+        })
+        .is_ok()
+    {}
+    assert_eq!(
+        c.publish_sampler(ID, instance, SamplerChange::Replace(None), None, &[(5, 1.)]),
+        Err(ControlError::Full)
+    );
+    assert_eq!(c.state(), &before);
+    block(&mut p);
+    c.send(note(60, true)).unwrap();
+    assert_eq!(block(&mut p), [0.125; BLOCK]);
+}
+
+fn swap_bass(callback: usize, at: usize, replace: bool) -> Vec<f32> {
+    let mut initial = state();
+    let l: Vec<_> = (0..4096)
+        .map(|i| 0.6 * libm::sinf(i as f32 * std::f32::consts::TAU * 55. / CFG.sample_rate))
+        .collect();
+    let sound = Arc::new(SampleBuf {
+        rate: CFG.sample_rate,
+        r: l.iter().map(|x| -x).collect(),
+        l,
+    });
+    initial.channels[0] = ChannelSetup::sampler(
+        ID,
+        Some(sound),
+        initial.channels[0].instrument.params().to_vec(),
+        ChannelMix::default(),
+    );
+    let (mut c, mut p) = engine_with(CFG, initial);
+    c.send(note(60, true)).unwrap();
+    let mut out = vec![0.; 4096];
+    let (first, rest) = out.split_at_mut(at * 2);
+    for chunk in first.chunks_mut(callback * 2) {
+        p.process(chunk, 2);
+    }
+    if replace {
+        c.publish_sampler(
+            ID,
+            c.channel_instance(ID).unwrap(),
+            SamplerChange::Replace(Some(pcm(-0.25))),
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    for chunk in rest.chunks_mut(callback * 2) {
+        p.process(chunk, 2);
+    }
+    assert!(out.as_chunks::<2>().0.iter().all(|lr| lr[0] == -lr[1]));
+    out.into_iter().step_by(2).collect()
+}
+
+#[test]
+fn replacing_a_ringing_bass_has_no_larger_step_than_the_uninterrupted_note() {
+    let step = |pcm: &[f32]| {
+        pcm.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0., f32::max)
+    };
+    for at in [1024usize, 1024 + 17] {
+        let boundary = at.div_ceil(BLOCK) * BLOCK;
+        let mut reference = None;
+        for callback in [64, 512] {
+            let uncut = swap_bass(callback, at, false);
+            let swapped = swap_bass(callback, at, true);
+            assert_eq!(swapped[..boundary], uncut[..boundary]);
+            assert!(swapped[boundary - 1].abs() > 0.45);
+            assert!(swapped[boundary].abs() > 0.45);
+            let span = boundary - 1..boundary + 256;
+            let peak = step(&swapped[span.clone()]);
+            let limit = step(&uncut[span]);
+            assert!(
+                peak > 0. && peak <= limit,
+                "{callback} frames, at {at}: {peak} > {limit}"
+            );
+            assert!(swapped[boundary + 239..].iter().all(|&x| x == 0.));
+            if let Some(previous) = reference {
+                assert_eq!(previous, swapped);
+            }
+            reference = Some(swapped);
+        }
+    }
+}
+
+#[test]
+fn only_replacement_cuts_an_earlier_queued_note_including_on_rebuild() {
+    for rebuild in [false, true] {
+        for replace in [false, true] {
+            let (mut c, mut p) = engine_with(CFG, state());
+            let instance = c.channel_instance(ID).unwrap();
+            c.send(note(60, true)).unwrap();
+            let change = if replace {
+                SamplerChange::Replace(Some(pcm(0.5)))
+            } else {
+                SamplerChange::Edit
+            };
+            c.publish_sampler(ID, instance, change, Some(revision(0.25, 60)), &[])
+                .unwrap();
+            if rebuild {
+                assert!(c.reconfigure(
+                    &mut p,
+                    EngineConfig {
+                        sample_rate: 96000.
+                    }
+                ));
+            }
+            let expected = if replace { 0. } else { 0.25 };
+            assert_eq!(
+                block(&mut p),
+                [expected; BLOCK],
+                "rebuild {rebuild}, replace {replace}"
+            );
+            if replace {
+                c.send(note(60, true)).unwrap();
+                assert_eq!(block(&mut p), [0.25; BLOCK]);
+            }
+        }
+    }
+}
+
+#[test]
+fn restoring_an_edit_publishes_bank_and_original_together() {
+    let (mut c, mut p) = engine_with(CFG, state());
+    let instance = c.channel_instance(ID).unwrap();
+    let source = marked_pcm();
+    let bank = Arc::new(
+        RegionBank::prepare_trimmed(
+            source.clone(),
+            &[Region::new(0, 60, 0..1024)],
+            KeyMode::Whole,
+            0,
+            0,
+            1.,
+            Some(256..512),
+        )
+        .unwrap(),
+    );
+    for _ in 0..2 {
+        c.publish_sampler(ID, instance, SamplerChange::Replace(None), None, &[])
+            .unwrap();
+        for _ in 0..5 {
+            block(&mut p);
+        }
+        c.send(note(60, true)).unwrap();
+        assert_eq!(block(&mut p), [0.; BLOCK]);
+        c.publish_sampler(
+            ID,
+            instance,
+            SamplerChange::Replace(Some(source.clone())),
+            Some(bank.clone()),
+            &[(3, 0.5), (4, 0.75), (16, 0.25)],
+        )
+        .unwrap();
+        let instrument = &c.state().channels[0].instrument;
+        assert!(Arc::ptr_eq(instrument.sample().unwrap(), &source));
+        assert!(Arc::ptr_eq(instrument.sampler_revision().unwrap(), &bank));
+        assert_eq!(&instrument.params()[3..5], &[0., 1.]);
+        assert_eq!(instrument.params()[16], 0.25);
+        c.send(note(60, true)).unwrap();
+        assert_eq!(block(&mut p)[0], 0.25);
+        c.publish_sampler(ID, instance, SamplerChange::Edit, None, &[])
+            .unwrap();
+        c.send(note(60, true)).unwrap();
+        assert_eq!(block(&mut p)[0], 0.125);
+    }
+}
