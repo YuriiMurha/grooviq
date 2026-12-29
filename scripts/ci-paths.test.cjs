@@ -46,6 +46,9 @@ test("shared inputs, tooling and unknown paths retain all checks", async () => {
 
 test("only modifications to the existing bundled NOTICE are inert", async () => {
   await check(inertOnly, "NOTICE");
+  await check(rustOnly, "app/src-tauri/NOTICE");
+  await check(all, "sub/NOTICE");
+  await check(all, "notice");
   await check(uiOnly, "NOTICE", "app/ui/src/kit/icons.tsx");
   await check(all, "NOTICE", "app/ui/package.json");
   for (const status of ["added", "removed", "renamed", "copied", "changed"]) {
