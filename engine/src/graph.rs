@@ -20,7 +20,7 @@ use crate::mixer::live::{
 use crate::sequencer::{Delivery, Sequencer};
 use crate::state::{ChannelId, ChannelMix, MAX_CHANNELS, PatternData};
 use crate::transport::TransportClock;
-use grooviq_dsp::sampler::SampleBuf;
+use grooviq_dsp::sampler::{RegionBank, SampleBuf};
 use grooviq_dsp::{Device, NoteEvent, db_to_gain};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -567,6 +567,23 @@ impl Graph {
             Some(channel) => channel.set_sample(sample),
             None => sample,
         }
+    }
+
+    pub(crate) fn set_sampler_revision(
+        &mut self,
+        id: ChannelId,
+        bank: Arc<RegionBank>,
+    ) -> Option<Arc<RegionBank>> {
+        match self.channel(id) {
+            Some(channel) => channel.set_sampler_revision(bank),
+            None => Some(bank),
+        }
+    }
+
+    pub(crate) fn take_retired_revision(&mut self) -> Option<Arc<RegionBank>> {
+        self.channels
+            .iter_mut()
+            .find_map(|channel| channel.take_retired_revision())
     }
 
     /// Whether the channel's note buffer for this block is full (false for no such channel).

@@ -1,4 +1,4 @@
-use super::{Device, NoteEvent, SampleBuf, Sampler, Voice, resample};
+use super::{SampleBuf, Voice, resample};
 use std::{ops::Range, sync::Arc};
 
 const FIRST_KEY: u8 = 60;
@@ -355,43 +355,4 @@ fn continuous(
         l,
         r,
     })
-}
-
-pub struct RegionSampler {
-    sampler: Sampler,
-    bank: Arc<RegionBank>,
-}
-
-impl RegionSampler {
-    pub fn new(sample_rate: f32, bank: Arc<RegionBank>) -> Self {
-        let mut sampler = Sampler::new(sample_rate);
-        sampler.set_sample(Some(Arc::clone(bank.audio())));
-        Self { sampler, bank }
-    }
-
-    pub fn active_voices(&self) -> usize {
-        self.sampler.active_voices()
-    }
-}
-
-impl Device for RegionSampler {
-    fn set_param(&mut self, index: u32, value: f32) {
-        self.sampler.set_param(index, value);
-    }
-    fn process(
-        &mut self,
-        l: &mut [f32],
-        r: &mut [f32],
-        _: Option<(&[f32], &[f32])>,
-        events: &[NoteEvent],
-    ) {
-        self.sampler
-            .render_bank::<false, true>(l, r, events, Some(&self.bank));
-    }
-    fn reset(&mut self) {
-        self.sampler.reset();
-    }
-    fn choke(&mut self) {
-        self.sampler.choke();
-    }
 }
